@@ -355,6 +355,31 @@ describe('the states each call keeps', () => {
     60_000,
   );
 
+  // After the walk, walkPaints asks ObjectStore.spelling how the source writes each object it read, which reads again each one the store no longer keeps; the store remembers the answer, so a later walk of the same document reads none again. G2, parsed last, is still held for the call, so only G0 and G1 are read again.
+  it('walkPaints reads each state once during the walk, and after it reads again only the states the store dropped, on the first walk of a document', () => {
+    const { document, reads } = counted(statesPage(STATES.slice(0, 3), rounds(3, 3, STROKE)));
+    const walkReads = () => {
+      const before = stateReads(reads, 3);
+      let atLastPaint = before;
+      walkPaints(document, 0, () => {
+        atLastPaint = stateReads(reads, 3);
+        return undefined;
+      });
+      const after = stateReads(reads, 3);
+      return [atLastPaint.map((count, index) => count - (before[index] ?? 0)), after.map((count, index) => count - (atLastPaint[index] ?? 0))];
+    };
+    expect([walkReads(), walkReads()]).toStrictEqual([
+      [
+        [1, 1, 1],
+        [1, 1, 0],
+      ],
+      [
+        [1, 1, 1],
+        [0, 0, 0],
+      ],
+    ]);
+  });
+
   // scaledCount(4096, keptStateScaleBytes) is 4 at 32,768 and 3 at 24,576.
   it('renderPage keeps the states keptStateScaleBytes scales and draws the same pixels past them', () => {
     const bytes = statesPage(STATES, rounds(4, 3, STROKE));

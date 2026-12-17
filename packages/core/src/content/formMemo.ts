@@ -1,3 +1,4 @@
+import type { HeldCount } from '../error/heldCount.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { ColorSpaceUse, ColourUse, ContentSource, GraphicsState, MarkedContent } from './interpreter.ts';
@@ -20,10 +21,19 @@ const MAX_DESCRIPTION = 1024;
 const MAX_COMPONENTS = 32;
 const MAX_NAME = 64;
 
+/**
+ * What a key, a description or a long name the memo keeps is counted at under a held-bytes ledger, beside two bytes for each of its UTF-16 code units: 144, above the 113.1 bytes an entry and its record held beside a key's text, and the 90.4 bytes a description and the number of the colour use it describes held beyond two bytes a code unit, at most, for 4,096 to 20,000 entries on Node 26, measured as heap used plus ArrayBuffers after a forced collection, which leaves room for a string's own header.
+ */
+export const FORM_MEMO_ENTRY_HELD_BYTES = 144;
+
+const entryHeldBytes = (length: number): number => FORM_MEMO_ENTRY_HELD_BYTES + 2 * length;
+
 /** The long names met in one read of content, by their bytes as Latin-1 text, and the bytes they hold. */
 interface ReadNames {
   readonly representatives: Map<string, Uint8Array>;
   bytes: number;
+  // What is taken through the memo's `held` for them.
+  held: number;
 }
 
 /** What the first run of a form counted for the tiling cells and glyph procedures it is drawn in, which a skipped draw counts again, and the fewest sources of a paint event it made, undefined where it made none. */
@@ -127,9 +137,13 @@ const STATE_FIELDS: ReadonlyArray<(state: GraphicsState, memo: FormMemo) => stri
  * A key compares colours, the streams a draw is in and the streams being drawn by value, resource dictionaries by identity, which an object parsed again makes a miss rather than a wrong hit, and fonts by the identity their cache gives them. A new identity after an edit or a forgotten record makes a miss.
  * It holds at most `limits.entries` entries and `limits.characters` characters of keys and of the descriptions they share; past either, a draw is not stored, and a description is not kept but replaced by the identity of what it describes.
  * Beside them it shares resource names of more than 64 bytes within each read of content, keeping up to `limits.nameBytes` bytes of distinct names in reads still running.
+ * Given `held`, it takes FORM_MEMO_ENTRY_HELD_BYTES and two bytes for each UTF-16 code unit of each key, description and long name before keeping it, gives back a read's names when the read ends, and gives back the rest at `releaseHeld` (CWE-770); the numbers it gives objects, held weakly, are not counted.
  */
 export class FormMemo {
   private readonly limits: FormMemoLimits;
+  private readonly held: HeldCount | undefined;
+  // What is taken through `held` for the keys and descriptions kept, released at `releaseHeld`; a read's names are taken with its table.
+  private heldBytes = 0;
   private characters = 0;
   private built = 0;
   private next = 1;
@@ -142,8 +156,29 @@ export class FormMemo {
   private readonly readNames = new Map<number, ReadNames>();
   private nameBytes = 0;
 
-  constructor(limits: FormMemoLimits = FORM_MEMO_LIMITS) {
+  constructor(limits: FormMemoLimits = FORM_MEMO_LIMITS, held?: HeldCount) {
     this.limits = limits;
+    this.held = held;
+  }
+
+  /** Gives back what the memo took through `held`, when the interpretation ends. */
+  releaseHeld(): void {
+    let bytes = this.heldBytes;
+    for (const read of this.readNames.values()) {
+      bytes += read.held;
+      read.held = 0;
+    }
+    this.held?.release(bytes);
+    this.heldBytes = 0;
+  }
+
+  // Takes what keeping a key or description of `length` code units is counted at, before it is kept.
+  private hold(length: number): void {
+    if (this.held !== undefined) {
+      const bytes = entryHeldBytes(length);
+      this.held.reserve(bytes);
+      this.heldBytes += bytes;
+    }
   }
 
   /** The number of entries stored. */
@@ -178,10 +213,13 @@ export class FormMemo {
     const spelling = latin1(name);
     const representative = names?.representatives.get(spelling);
     if (representative === undefined && this.nameBytes + name.length <= this.limits.nameBytes) {
+      const held = this.held === undefined ? 0 : entryHeldBytes(spelling.length);
+      this.held?.reserve(held);
       if (names === undefined) {
-        names = { representatives: new Map(), bytes: 0 };
+        names = { representatives: new Map(), bytes: 0, held: 0 };
         this.readNames.set(read, names);
       }
+      names.held += held;
       names.representatives.set(spelling, name);
       names.bytes += name.length;
       this.nameBytes += name.length;
@@ -195,6 +233,7 @@ export class FormMemo {
       const names = this.readNames.get(read);
       if (names !== undefined) {
         this.nameBytes -= names.bytes;
+        this.held?.release(names.held);
         this.readNames.delete(read);
       }
     }
@@ -210,6 +249,7 @@ export class FormMemo {
     if (description.length > MAX_DESCRIPTION || this.characters + description.length > this.limits.characters) {
       return otherwise();
     }
+    this.hold(description.length);
     const id = this.next++;
     this.interned.set(description, id);
     this.characters += description.length;
@@ -316,6 +356,7 @@ export class FormMemo {
     if (this.runs.size >= this.limits.entries || this.characters + key.length > this.limits.characters) {
       return 'full';
     }
+    this.hold(key.length);
     this.runs.set(key, run);
     this.characters += key.length;
     return 'stored';

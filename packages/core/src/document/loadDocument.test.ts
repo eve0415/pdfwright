@@ -1199,6 +1199,7 @@ describe('document limits', () => {
       maxSourceReadBytes: 1011,
       maxRecoveredObjects: 1012,
       maxHeldBytes: 1014,
+      maxLoadHeldBytes: 100_015,
     });
     expect(document.limits).toStrictEqual({
       maxDecodedBytes: 1001,
@@ -1216,6 +1217,7 @@ describe('document limits', () => {
       maxSourceReadBytes: 1011,
       maxRecoveredObjects: 1012,
       maxHeldBytes: 1014,
+      maxLoadHeldBytes: 100_015,
     });
     // A limit option added to LoadOptions without a field here fails type checking.
     expectTypeOf<keyof DocumentLimits>().toEqualTypeOf<Extract<keyof LoadOptions, `max${string}`>>();
@@ -1238,6 +1240,7 @@ describe('document limits', () => {
       maxSourceReadBytes: Number.POSITIVE_INFINITY,
       maxRecoveredObjects: 1_000_000,
       maxHeldBytes: Number.POSITIVE_INFINITY,
+      maxLoadHeldBytes: Number.POSITIVE_INFINITY,
     });
   });
 
@@ -1270,7 +1273,10 @@ describe('document limits', () => {
       [
         loadDocument(base.bytes).limits,
         nulled,
-        ...[Number.POSITIVE_INFINITY, 0, Number.MAX_SAFE_INTEGER].map(maxHeldBytes => loadDocument(base.bytes, { maxHeldBytes }).limits),
+        // The load itself is left unbounded, so that a cap of 0 bounds only the calls after it.
+        ...[Number.POSITIVE_INFINITY, 0, Number.MAX_SAFE_INTEGER].map(
+          maxHeldBytes => loadDocument(base.bytes, { maxHeldBytes, maxLoadHeldBytes: Number.POSITIVE_INFINITY }).limits,
+        ),
       ].map(({ maxHeldBytes }) => maxHeldBytes),
     ).toStrictEqual([Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, 0, Number.MAX_SAFE_INTEGER]);
     for (const maxHeldBytes of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NEGATIVE_INFINITY, Number.NaN]) {

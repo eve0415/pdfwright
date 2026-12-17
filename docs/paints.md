@@ -181,7 +181,7 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 
 ## Limits and costs
 
-The walk takes `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes` and `cmapProvider` as `extractText` does.
+The walk takes `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes`, `maxHeldBytes` and `cmapProvider` as `extractText` does; [what `maxHeldBytes` bounds](rendering.md#what-maxheldbytes-bounds) lists what a walk counts.
 Each page can keep up to 4 MiB (4,194,304 bytes) of decoded form, soft-mask group and annotation appearance content for reuse and independently track up to 65,536 streams, including streams drawn only once.
 A tracked stream keeps its place for the page interpretation unless an edit to the document's objects drops the records.
 A stream first decoded past the count, or whose content would take the total past 4 MiB, is decoded and charged again at each draw that is walked.

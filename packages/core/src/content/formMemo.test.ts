@@ -3,6 +3,7 @@ import type { ColorSpaceUse, GraphicsState, PatternUse } from './interpreter.ts'
 
 import { describe, expect, it } from 'vitest';
 
+import { HeldBytes } from '../document/heldBytes.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 
@@ -326,5 +327,46 @@ describe('bounds', () => {
 
   it('is 4,096 entries, 1,048,576 characters and 1,048,576 bytes of long names', () => {
     expect(FORM_MEMO_LIMITS).toStrictEqual({ entries: 4096, characters: 1_048_576, nameBytes: 1_048_576 });
+  });
+});
+
+describe('held bytes', () => {
+  it('takes 144 bytes and two a code unit for each description, long name and key it keeps, gives back the names of a read when it ends, and the rest at releaseHeld', () => {
+    const account = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkPaints' }).account('The form states');
+    const memo = new FormMemo({ ...FORM_MEMO_LIMITS, entries: 1 }, account);
+    const taken: Array<number> = [];
+    const step = (run: () => void): void => {
+      run();
+      taken.push(account.rawBytes);
+    };
+    const run = { paints: 0, visible: 0, seen: 0, shallowest: undefined };
+    // The description of the colour, `cn10:DeviceGray|u|0.5|0|u`, of 25 code units, once however often it is met.
+    step(() => memo.colour(gray(0.5)));
+    step(() => memo.colour(gray(0.5)));
+    // A name of 65 bytes, kept for read 1, and the same name again in that read, which keeps nothing more.
+    step(() => noted(memo, 'L'.repeat(65), 1));
+    step(() => noted(memo, 'L'.repeat(65), 1));
+    // A key of 10 code units, the same key again, and another key, which the memo, full at one entry, does not keep.
+    step(() => memo.store('k'.repeat(10), run));
+    step(() => memo.store('k'.repeat(10), run));
+    step(() => memo.store('j'.repeat(10), run));
+    step(() => {
+      memo.endReads(1, 1);
+    });
+    step(() => {
+      memo.releaseHeld();
+    });
+    expect(taken).toStrictEqual([194, 194, 468, 468, 632, 632, 632, 358, 0]);
+  });
+
+  it('gives back at releaseHeld the names of a read that never ended', () => {
+    const account = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkPaints' }).account('The form states');
+    const memo = new FormMemo(FORM_MEMO_LIMITS, account);
+    const taken: Array<number> = [];
+    noted(memo, 'L'.repeat(65), 1);
+    taken.push(account.rawBytes);
+    memo.releaseHeld();
+    taken.push(account.rawBytes);
+    expect(taken).toStrictEqual([274, 0]);
   });
 });

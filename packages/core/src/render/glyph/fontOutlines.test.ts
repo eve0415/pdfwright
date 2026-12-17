@@ -1129,6 +1129,123 @@ describe("a program read in place of the descriptor's", () => {
       },
     );
   });
+
+  // ISO 32000-1:2008, 9.6.2.2 and 9.6.6.2: the built-in encoding of a standard 14 font that embeds no program is the one Annex D gives it, the Symbol encoding (D.5) for Symbol, the ZapfDingbats encoding (D.6) for ZapfDingbats and StandardEncoding for the others, whatever program draws it.
+  describe('for a standard 14 font that embeds no program', () => {
+    // Glyphs 1 to 5 named alpha, beta, gamma, delta and pi, which the Symbol encoding gives codes 0x61, 0x62, 0x67, 0x64 and 0x70, and which the program's own built-in encoding gives codes 0x70, 0x67, 0x64, 0x62 and 0x61, so that it disagrees with every name.
+    const greek = cffTable({
+      glyphs: [
+        CFF_GLYPHS[0],
+        { advance: 610, box: [10, 0, 110, 100], name: 'alpha' },
+        { advance: 520, box: [0, 10, 200, 30], name: 'beta' },
+        { advance: 430, box: [20, 20, 40, 90], name: 'gamma' },
+        { advance: 340, box: [5, 5, 15, 75], name: 'delta' },
+        { advance: 250, box: [30, 0, 90, 40], name: 'pi' },
+      ],
+      keying: { kind: 'name', encoding: [0x70, 0x67, 0x64, 0x62, 0x61] },
+    });
+    const GREEK = [
+      outline(1, cffBox(10, 0, 110, 100), 610),
+      outline(2, cffBox(0, 10, 200, 30), 520),
+      outline(3, cffBox(20, 20, 40, 90), 430),
+      outline(4, cffBox(5, 5, 15, 75), 340),
+      outline(5, cffBox(30, 0, 90, 40), 250),
+    ] as const;
+    const GREEK_NAMES = '/Differences[97/alpha/beta 100/delta 103/gamma 112/pi]';
+    // The widths the Symbol metrics give alpha, beta, gamma, delta and pi, scaled from glyph space as the model scales them.
+    const SYMBOL_WIDTHS = [631, 549, 411.00000000000006, 494, 549];
+    const symbolWidths = (indices: ReadonlyArray<number>, widths: ReadonlyArray<number>): Array<Outline> =>
+      indices.map((index, at) => widthOf(GREEK[index - 1] ?? GREEK[0], widths[at] ?? 0));
+
+    it('selects the glyphs the Symbol encoding names for Symbol with no Encoding, as a Differences array naming them does, not through the program built-in encoding', () => {
+      const reading = readingOf('<</Type/Font/Subtype/Type1/BaseFont/Symbol>>', [], 'abgdp', greek);
+      expect(reading).toStrictEqual({ program: twice(DRAWABLE), results: symbolWidths([1, 2, 3, 4, 5], SYMBOL_WIDTHS) });
+      expect(reading).toStrictEqual(readingOf(`<</Type/Font/Subtype/Type1/BaseFont/Symbol/Encoding<<${GREEK_NAMES}>>>>`, [], 'abgdp', greek));
+    });
+
+    it('selects the codes a Differences array without BaseEncoding lists by name and the rest through the Symbol encoding', () => {
+      // 0x61 is named beta; 0x62 is beta and 0x70 pi in the Symbol encoding, where the program's own encoding gives them delta and alpha.
+      expect(readingOf('<</Type/Font/Subtype/Type1/BaseFont/Symbol/Encoding<</Differences[97/beta]>>>>', [], 'abp', greek)).toStrictEqual({
+        program: twice(DRAWABLE),
+        results: symbolWidths([2, 2, 5], [549, 549, 549]),
+      });
+    });
+
+    it('selects the glyph the ZapfDingbats encoding names for ZapfDingbats with no Encoding, as a Differences array naming it does', () => {
+      // The ZapfDingbats encoding gives code 0x34 a20; the program's own encoding gives 0x34 glyph 2, a21.
+      const dingbats = cffTable({
+        glyphs: [CFF_GLYPHS[0], { advance: 700, box: [10, 0, 110, 100], name: 'a20' }, { advance: 300, box: [0, 10, 200, 30], name: 'a21' }],
+        keying: { kind: 'name', encoding: [0x35, 0x34] },
+      });
+      const reading = readingOf('<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats>>', [], '45', dingbats);
+      expect(reading).toStrictEqual({
+        program: twice(DRAWABLE),
+        results: [outline(1, cffBox(10, 0, 110, 100), 700, 846), outline(2, cffBox(0, 10, 200, 30), 300, 762)],
+      });
+      expect(reading).toStrictEqual(readingOf('<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats/Encoding<</Differences[52/a20/a21]>>>>', [], '45', dingbats));
+    });
+
+    it('selects through StandardEncoding for Helvetica with no Encoding', () => {
+      const named = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
+      expect(readingOf('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', [], 'ABC', named)).toStrictEqual({
+        program: twice(DRAWABLE),
+        results: [widthOf(CFF_OUTLINES[1], 667), widthOf(CFF_OUTLINES[2], 667), widthOf(CFF_OUTLINES[3], 722)],
+      });
+    });
+
+    it('selects through StandardEncoding for Helvetica with a nonsymbolic descriptor that names no program', () => {
+      const named = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
+      expect(readingOf('<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FontDescriptor 11 0 R>>', [descriptor(32, '')], 'ABC', named)).toStrictEqual({
+        program: twice(DRAWABLE),
+        results: [widthOf(CFF_OUTLINES[1], 667), widthOf(CFF_OUTLINES[2], 667), widthOf(CFF_OUTLINES[3], 722)],
+      });
+    });
+
+    // ISO 32000-1:2008, Table 114: an Encoding name that is not predefined leaves every code to the built-in encoding.
+    it('selects through the Symbol encoding for Symbol whose Encoding is a name that is not predefined', () => {
+      expect(readingOf('<</Type/Font/Subtype/Type1/BaseFont/Symbol/Encoding/Foo>>', [], 'abgdp', greek)).toStrictEqual({
+        program: twice(DRAWABLE),
+        results: symbolWidths([1, 2, 3, 4, 5], SYMBOL_WIDTHS),
+      });
+    });
+
+    it('keeps the built-in encoding of a program Symbol embeds', () => {
+      expect(
+        readingOf('<</Type/Font/Subtype/Type1/BaseFont/Symbol/FontDescriptor 11 0 R>>', embedded(4, 'FontFile3', '/Subtype/Type1C', greek), 'abgdp'),
+      ).toStrictEqual({
+        program: twice(DRAWABLE),
+        results: symbolWidths([5, 4, 2, 3, 1], SYMBOL_WIDTHS),
+      });
+    });
+
+    it('keeps the built-in encoding of the program given for Symbol whose embedded program cannot be read', () => {
+      const damaged = embedded(4, 'FontFile3', '/Subtype/Type1C', cffTable({ glyphs: NAMED_GLYPHS, malformed: 'two-names' }));
+      expect(readingOf('<</Type/Font/Subtype/Type1/BaseFont/Symbol/FontDescriptor 11 0 R>>', damaged, 'abgdp', greek)).toStrictEqual({
+        program: twice(DRAWABLE),
+        results: symbolWidths([5, 4, 2, 3, 1], SYMBOL_WIDTHS),
+      });
+    });
+
+    it('selects by name under a Differences array over a BaseEncoding, as before', () => {
+      expect(
+        readingOf(`<</Type/Font/Subtype/Type1/BaseFont/Symbol/Encoding<</BaseEncoding/WinAnsiEncoding${GREEK_NAMES}>>>>`, [], 'abgdp', greek),
+      ).toStrictEqual({
+        program: twice(DRAWABLE),
+        results: symbolWidths([1, 2, 3, 4, 5], SYMBOL_WIDTHS),
+      });
+    });
+
+    it.each([
+      ['a nonsymbolic font outside the standard 14', '/ArialMT', 32],
+      ['Helvetica with a symbolic descriptor, whose built-in encoding is not known', '/Helvetica', 4],
+    ] as const)('keeps the built-in encoding of the program given for %s', (_, baseFont, flags) => {
+      const named = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
+      expect(readingOf(`<</Type/Font/Subtype/Type1/BaseFont${baseFont}/FontDescriptor 11 0 R>>`, [descriptor(flags, '')], 'ABC', named)).toStrictEqual({
+        program: twice(DRAWABLE),
+        results: [CFF_OUTLINES[2], CFF_OUTLINES[3], CFF_OUTLINES[1]],
+      });
+    });
+  });
 });
 
 interface Charged {

@@ -21,6 +21,7 @@ import { readDecodeInputs } from '../../filter/decodeStream.ts';
 import { CharstringRefusalError } from '../../font/cff/charstring.ts';
 import { readDescriptorEntry } from '../../font/fontDescriptor.ts';
 import { decodedDataOrError, latin1, nameOf } from '../../font/fontValues.ts';
+import { knownStandardEncoding } from '../../font/simpleFont.ts';
 import { readPostNames } from '../../font/trueType/postNames.ts';
 import { findTable, sfntReader } from '../../font/trueType/sfnt.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -306,19 +307,21 @@ interface DescriptorEntries {
   readonly fontFile: PdfReference | undefined;
   readonly fontFile2: PdfReference | undefined;
   readonly fontFile3: PdfReference | undefined;
+  /** Whether the font is a standard 14 font whose descriptor names no FontFile, FontFile2 or FontFile3 and whose built-in encoding is the one Annex D gives it (`knownStandardEncoding`), which a program read in its place may not share. */
+  readonly standardEncoding: boolean;
 }
 
 const referenceOf = (value: PdfDirectObject | undefined): PdfReference | undefined => (value?.kind === 'reference' ? value : undefined);
 
 const descriptorEntries = (source: FontSource, font: OutlineFont): DescriptorEntries => {
-  const { dictionary, symbolic, nonsymbolic } = readDescriptorEntry(source, font.descriptor);
-  return {
-    symbolic,
-    nonsymbolic,
-    fontFile: referenceOf(dictionary?.get(FONT_FILE)),
-    fontFile2: referenceOf(dictionary?.get(FONT_FILE_2)),
-    fontFile3: referenceOf(dictionary?.get(FONT_FILE_3)),
-  };
+  const read = readDescriptorEntry(source, font.descriptor);
+  const { dictionary, symbolic, nonsymbolic } = read;
+  const fontFile = referenceOf(dictionary?.get(FONT_FILE));
+  const fontFile2 = referenceOf(dictionary?.get(FONT_FILE_2));
+  const fontFile3 = referenceOf(dictionary?.get(FONT_FILE_3));
+  const embedsNone = fontFile === undefined && fontFile2 === undefined && fontFile3 === undefined;
+  const baseFont = font.baseFont === undefined ? undefined : latin1(font.baseFont);
+  return { symbolic, nonsymbolic, fontFile, fontFile2, fontFile3, standardEncoding: embedsNone && knownStandardEncoding(font.subtype, baseFont, read) };
 };
 
 // Where a font's program is: the stream chosen, with its FontFile3 Subtype and the key a FontPrograms store keeps it under, or a program that cannot be drawn, found without decoding any stream.
@@ -413,7 +416,7 @@ const decodeProgram = (source: FontSource, location: Extract<ProgramLocation, { 
   return { program, data: bytes };
 };
 
-/** How a simple font's encoding gives a CFF glyph: by the glyph name the font's Encoding gives every code, by the program's built-in encoding for every code, or by the name for the codes Differences lists and by the built-in encoding for the rest. */
+/** How a simple font's encoding gives a CFF glyph: by the glyph name the font's Encoding, or the built-in encoding Annex D gives a standard 14 font, gives every code, by the program's built-in encoding for every code, or by the name for the codes Differences lists and by the program's built-in encoding for the rest. */
 type CffCodes = { readonly kind: 'names' } | { readonly kind: 'built-in'; readonly differences: ReadonlySet<number> };
 
 // ISO 32000-1:2008, 9.6.6.1 and Table 114: an embedded program's built-in encoding applies when the font has no Encoding, an Encoding name that is not predefined, or an encoding dictionary without a predefined BaseEncoding, the last with the codes its Differences array lists taking their names from it.
@@ -518,10 +521,10 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * - a simple font with a CFF program maps the code to a glyph name through the font's Encoding and Differences, the name to a glyph through the charset, and the code to a glyph through the program's built-in encoding where the Encoding defers to it (9.6.6.1, Table 114);
  * - a simple font with a TrueType program selects as simpleTrueTypeGlyph describes (9.6.6.4).
  * A CID or name no glyph has selects glyph 0, .notdef, as does an index past the program's glyphs.
- * `replacement`, when given, is read in place of the program the descriptor embeds, as if the descriptor embedded it. For a simple font, an sfnt is read as a FontFile2 or FontFile3 OpenType program is, by its `CFF ` or glyf outlines, and anything else as a bare CFF program, FontFile3 Type1C, each through the selection above. For a Type 0 font only a CID-keyed CFF program is used, bare or in an sfnt, its charset mapping each CID to a glyph whatever the descendant's Subtype; any other program gives `unsupported-program`, or `cff2` for CFF2 outlines, for every glyph, since a CIDFontType2's CIDToGIDMap names glyphs of the program it was made for. A Type 3 font ignores it.
+ * `replacement`, when given, is read in place of the program the descriptor embeds, as if the descriptor embedded it. For a simple font, an sfnt is read as a FontFile2 or FontFile3 OpenType program is, by its `CFF ` or glyf outlines, and anything else as a bare CFF program, FontFile3 Type1C, each through the selection above, except that for a standard 14 Type 1 font whose descriptor names no FontFile, FontFile2 or FontFile3 and whose built-in encoding Annex D gives (`knownStandardEncoding`), a CFF program selects every code the font leaves to its built-in encoding by the name that encoding gives, not through the program's own built-in encoding (ISO 32000-1:2008, 9.6.2.2, 9.6.6.2 and Annex D). For a Type 0 font only a CID-keyed CFF program is used, bare or in an sfnt, its charset mapping each CID to a glyph whatever the descendant's Subtype; any other program gives `unsupported-program`, or `cff2` for CFF2 outlines, for every glyph, since a CIDFontType2's CIDToGIDMap names glyphs of the program it was made for. A Type 3 font ignores it.
  * Results are kept in `cache` under the font's instance key (OutlineFont `instance`) whichever program gave them; a program that cannot be drawn as a whole keeps nothing there, so a replacement read after it can share the cache.
  * The program is kept in `programs`, a FontPrograms store, shared by every font that reads it: a program the descriptor embeds is keyed by its stream's reference under the document's object revision and read, through `decodedDataOrError` under the smaller of `maxDecodedBytes` and the bytes the store holds, when it is first needed and again, charged again, whenever the store has dropped it to make room for another; `replacement` is kept under the Uint8Array itself, pinned, so that it is never dropped and a Uint8Array given for several fonts is read and counted once; since it keeps the whole buffer it lies in alive, its data is counted as that buffer's length, once for all the programs pinned under views of one buffer. The fonts sharing a program share the cmap subtable lookups, post names and refused glyphs parsed from it, and the component glyphs a TrueType program keeps for reuse, which are counted as they are parsed or kept; a font keeps none of them itself, so a dropped program frees them. `programs` is a store of the returned value's own by default.
- * Of the font descriptor, read once when the returned value is made, it keeps the symbolic and nonsymbolic Flags and the references of FontFile, FontFile2 and FontFile3, not the dictionary, so that what a font keeps does not grow with its descriptor.
+ * Of the font descriptor, read once when the returned value is made, it keeps the symbolic and nonsymbolic Flags, the references of FontFile, FontFile2 and FontFile3, and whether the font is a standard 14 font that embeds no program and whose built-in encoding Annex D gives (`knownStandardEncoding`), worked out from the descriptor and the BaseFont, not the dictionary, so that what a font keeps does not grow with its descriptor.
  * A program the descriptor embeds whose stream states its decoded length, Length1 for FontFile2 or else DL, as a direct positive integer no greater than that limit, has the store make room for that length and PROGRAM_BYTES before it is decoded, dropping unpinned programs least recently used first, and nothing when the length does not fit beside the pinned programs; a length that understates leaves the rest to be dropped once the program is counted, and one that overstates drops programs that are then read again when needed, charged again.
  * A program, or a part of it parsed on demand, that does not fit the store beside its pinned programs gives `not-kept` for the program and for every glyph that needs it, and is not kept; so does a program decoding past the bytes the store holds when that is less than `maxDecodedBytes`. What cannot be drawn or kept is also remembered by the returned value, so that it is not read again for the font. A component glyph of a TrueType program is kept for reuse only once the store counts REUSED_UNIT_BYTES for each unit it counts against MAX_REUSED_POINTS, dropping other programs to make room; one that does not fit beside the pinned programs is not kept, and its glyph is drawn all the same, the component read again, charged again, wherever it is placed again.
  * Each glyph's result is kept in `cache` under the font's instance key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point and OUTLINE_COMPONENT_BYTES per component record, also when the read throws or is refused; a result taken from the cache charges nothing.
@@ -630,7 +633,8 @@ export const fontOutlines = (
       }
       return cff.charset.kind === 'charset' ? (cff.charset.glyphOf(cid) ?? 0) : unsupported(cff.charset.detail);
     }
-    codes ??= cffCodes(source, font);
+    // ISO 32000-1:2008, 9.6.6.2 and Annex D: a program read in place of a standard 14 font that embeds none is not the font's program, so the built-in encoding the font defers to is the one Annex D gives the font, which its glyph names give, not the program's own.
+    codes ??= replacement !== undefined && descriptor.standardEncoding ? { kind: 'names' } : cffCodes(source, font);
     if (codes.kind === 'built-in' && !codes.differences.has(glyph.code)) {
       const encoding = cff.encoding();
       if (encoding === undefined) {

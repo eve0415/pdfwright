@@ -17,11 +17,7 @@ import {
 import { forEachStoredEntry } from '../object/pdfDictionaryEntries.ts';
 import { isSourceStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
 
-/** The bytes the cross-reference index holds for each object number it has an entry for (docs/rendering.md, A document read from a random-access source). */
-export const XREF_ENTRY_BYTES = 16;
-
-/** The bytes each warning the document kept when loading returned is counted at: 1,280, the 1.25 MiB measured for the 1,024 warnings a document keeps at most, divided among them (docs/rendering.md, Memory). */
-export const LOAD_WARNING_BYTES = 1280;
+import { LOAD_WARNING_BYTES, XREF_ENTRY_BYTES } from './loadHeld.ts';
 
 /** The bytes an edited object's entry is counted at beside its value: its slot in the map of changes and the change object, which holds the generation and the value. */
 export const EDIT_ENTRY_BYTES = 128;

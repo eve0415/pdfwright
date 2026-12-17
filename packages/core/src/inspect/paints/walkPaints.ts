@@ -10,21 +10,34 @@ import type {
   PaintEvent,
 } from '../../content/interpreter.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
+import type { HeldCount } from '../../error/heldCount.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
 import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 
 import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
+import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import { INSPECTION_KEPT_CONTENT_LIMITS, FILLING_MODES, interpretPage, interpreterLimits, paintAlpha, STROKING_MODES } from '../../content/interpreter.ts';
+import {
+  CLIP_PATHS_HELD,
+  INSPECTION_KEPT_CONTENT_LIMITS,
+  FILLING_MODES,
+  interpretPage,
+  interpreterLimits,
+  paintAlpha,
+  STROKING_MODES,
+} from '../../content/interpreter.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
+import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { HeldBytes } from '../../document/heldBytes.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
@@ -42,6 +55,8 @@ const MAX_KEYED_COMPONENTS = 32;
 const PAINT_TYPE = pdfName('PaintType').bytes;
 const MCID = pdfName('MCID').bytes;
 const COLORANT_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+/** What each object number the walk reads is counted at under a held-bytes ledger with a bound, kept to check how the object is written once the walk ends: 80, above the 69.8 bytes a number, at most, that 4,097 to 262,145 numbers held in a set and in the arrays the check makes from it, on Node 26, measured as heap used plus ArrayBuffers after a forced collection, with 8 bytes more for the copy the sorted array is made from. */
+const READ_OBJECT_HELD_BYTES = 80;
 
 const colorantText = (bytes: Uint8Array): string | undefined => {
   // ISO 32000-1:2008, 7.3.5 recommends UTF-8 when interpreting a colorant name as text.
@@ -79,6 +94,12 @@ export interface WalkPaintsOptions {
    * A draw that is walked, in a new state or for any reason above, may read the form's content decoded earlier on the page rather than decoding it again, and then charges `maxProcessedBytes` what that decode charged for the stream's data and each filter's output. Since a skipped draw decodes nothing, a walked draw can decode the form where the same draw in `every-draw` reads kept content, and with a parsed-object cache too small to keep the objects that the form's Filter and DecodeParms name, that decode parses and charges them again, so the draw can charge more than in `every-draw`. `PaintWalk.formReuse` counts the draws skipped and the draws walked because the bounds were reached.
    */
   readonly forms?: 'every-draw' | 'once-per-state';
+  /**
+   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs counts what it holds of its own in the enclosing call's bound too, and a bounded call made from `visit` or a `cmapProvider` counts what it holds of its own in this call's bound, which bounds it even without a bound of its own; what the document holds is counted once, in the outermost call (CWE-770).
+   * It counts the number of each object the walk reads, at 80 bytes, kept to check how each is written once the walk ends; with `forms: 'once-per-state'`, each key of a form's state and each description keys share that the walk keeps, at 144 bytes beside two for each UTF-16 code unit, up to the 4,096 states and 1,048,576 characters above, and each resource name of more than 64 bytes kept for a read of content in the same way; the tint transforms kept, as the walk counts what they read and decode for its bound on them, with 640 bytes for each evaluation kept and 16 for each number the evaluations hold; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, and their W and W2 lookups; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The paints go to `visit` and are not kept. The figures are deterministic, not the heap.
+   * When a reservation does not fit, the document's caches first drop what they keep, least recently used first, to be read and charged again when next needed; a reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder, which every tolerant reader lets through (`mustPropagate`).
+   */
+  readonly maxHeldBytes?: number;
 }
 
 /** How a walk with `forms: 'once-per-state'` treated the draws of forms on its page. */
@@ -369,7 +390,7 @@ class PaintWalker {
   count = 0;
   stopped = false;
 
-  constructor(parts: NonNullable<ReturnType<typeof internalsOf>>, visit: (paint: PagePaint) => 'stop' | undefined) {
+  constructor(parts: NonNullable<ReturnType<typeof internalsOf>>, visit: (paint: PagePaint) => 'stop' | undefined, tintsHeld?: HeldCount) {
     this.read = value => {
       if (value?.kind === 'reference') {
         this.indirectReads++;
@@ -388,9 +409,14 @@ class PaintWalker {
     this.objects = parts.objects;
     this.defaults = new DefaultColorSpaces(this.read);
     this.palettes = new IndexedPalettes(parts, this.read);
-    this.tints = new TintTransforms(parts, this.read);
+    this.tints = new TintTransforms(parts, this.read, undefined, tintsHeld);
     // A callback without type checking can return anything; only `stop` stops.
     this.visit = paint => (visit(paint) === 'stop' ? 'stop' : undefined);
+  }
+
+  /** Gives back what the walker took through its counts, when the call ends. */
+  releaseHeld(): void {
+    this.tints.releaseHeld();
   }
 
   private deliver(paint: PagePaint): InterpretControl {
@@ -905,13 +931,24 @@ class PaintWalker {
  * A fill and stroke (`B`) and text that fills and strokes give two paints, fill first. A tiling pattern's paint and a Type 3 glyph's text are not paints of their own: their cell's or procedure's paints follow. Paths that only clip and text in render modes that paint nothing are not paints.
  * Each paint says what it marks (`mark`): `none` with the reason it leaves no mark, `colour` with the colour it deposits, or `unknown` with the reason the walk cannot say, which a caller deciding what the page shows treats as anything.
  * Each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
- * The objects given to `visit` are frozen or its own, and share no state with the document or with later calls. Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, a `visit` that is not a function, or an option outside its type throws InvalidArgumentError, and content past the limits, `maxProcessedBytes` among them, throws ResourceLimitError. The end check for inline image data past maxDecodedBytes reports an inline-image-decode-limit warning and leaves the walk incomplete.
+ * The objects given to `visit` are frozen or its own, and share no state with the document or with later calls. Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, a `visit` that is not a function, or an option outside its type throws InvalidArgumentError, and content past the limits, `maxProcessedBytes` among them, throws ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`. The end check for inline image data past maxDecodedBytes reports an inline-image-decode-limit warning and leaves the walk incomplete.
  */
 export const walkPaints = (
   document: LoadedDocument,
   pageIndex: number,
   visit: (paint: PagePaint) => 'stop' | undefined,
   options: WalkPaintsOptions = {},
+): PaintWalk => walkPaintsHeld(document, pageIndex, visit, options, undefined);
+
+/**
+ * walkPaints with `ledger` as the call's held-bytes ledger in place of the one `maxHeldBytes` makes, which it then does not read, so that a test can read what each holder takes and gives back.
+ */
+export const walkPaintsHeld = (
+  document: LoadedDocument,
+  pageIndex: number,
+  visit: (paint: PagePaint) => 'stop' | undefined,
+  options: WalkPaintsOptions,
+  ledger: HeldBytes | undefined,
 ): PaintWalk =>
   withCappedDocumentOperation(document, processedBytesCap('walkPaints', options), () => {
     const parts = internalsOf(document);
@@ -929,22 +966,82 @@ export const walkPaints = (
     if (!FORM_MODES.has(forms)) {
       throw new InvalidArgumentError(`walkPaints: forms ${shownValue(forms)} is not one of every-draw, once-per-state`);
     }
-    const walker = new PaintWalker(parts, visit);
-    // Every object the walk reads from the source is one a renderer reads too, and a renderer that fails to read one draws the page otherwise.
-    const read = new Set<number>();
+    const maxHeldBytes = heldBytesCap('walkPaints', options, parts);
+    const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'walkPaints' });
+    const unnest = nestHeld(parts, held);
+    try {
+      // The holders take through the ledger only while it has a bound, its own or that of a call it runs inside, so that without one they do no counting work and nothing they decide depends on it.
+      const holding = held.limited ? held : undefined;
+      const release = holding === undefined ? undefined : holdDocument(parts, holding);
+      try {
+        return walk(parts, pageIndex, visit, options, { limits, mode, forms }, holding);
+      } finally {
+        release?.();
+      }
+    } finally {
+      unnest();
+    }
+  });
+
+interface WalkSettings {
+  readonly limits: ReturnType<typeof interpreterLimits>;
+  readonly mode: ReturnType<typeof optionalContentMode>;
+  readonly forms: NonNullable<WalkPaintsOptions['forms']>;
+}
+
+// Walks the page's paints, with the holders taking through `holding` when it is given and giving everything back before it returns or throws.
+const walk = (
+  parts: NonNullable<ReturnType<typeof internalsOf>>,
+  pageIndex: number,
+  visit: (paint: PagePaint) => 'stop' | undefined,
+  options: WalkPaintsOptions,
+  settings: WalkSettings,
+  holding: HeldBytes | undefined,
+): PaintWalk => {
+  const { limits, mode, forms } = settings;
+  const fonts = new FontCache(
+    parts,
+    options.cmapProvider,
+    'least-recently-used',
+    'all',
+    holding?.account('The font metrics lookups'),
+    holding?.account('The font cache', FONT_CACHE_HELD),
+    holding?.account('The font programs'),
+  );
+  const reader = mode === 'ignore' ? 'ignore' : new OptionalContent(parts, mode, holding?.account('The optional content'));
+  const walker = new PaintWalker(parts, visit, holding?.account('The tint transforms'));
+  const readHeld = holding?.account('The objects read');
+  // Every object the walk reads from the source is one a renderer reads too, and a renderer that fails to read one draws the page otherwise.
+  const read = new Set<number>();
+  try {
     const result = parts.objects.store.watch(
-      objectNumber => read.add(objectNumber),
+      objectNumber => {
+        if (readHeld !== undefined && !read.has(objectNumber)) {
+          readHeld.reserve(READ_OBJECT_HELD_BYTES);
+        }
+        read.add(objectNumber);
+      },
       () => {
         const interpreted = interpretPage(parts, pageIndex, {
-          fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used'),
+          fonts,
           ...limits,
           ...INSPECTION_KEPT_CONTENT_LIMITS,
           maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
           annotations: options.annotations ?? 'none',
-          optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(parts, mode),
+          optionalContent: reader,
           forms,
           // A form walked once for each state keys its state by the resource chain's identity.
           resourceChains: forms === 'once-per-state' ? 'all' : 'bounded',
+          held: holding?.account('The content interpretation'),
+          kept:
+            holding === undefined
+              ? undefined
+              : {
+                  clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
+                  content: holding.account('The kept content'),
+                  fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
+                  forms: holding.account('The form states'),
+                },
           paint: event => walker.paint(event),
           drawn: event => walker.drawn(event),
           endsWait: shallowest => walker.endsWait(shallowest),
@@ -977,4 +1074,12 @@ export const walkPaints = (
       warnings: walker.warnings.result(),
     };
     return result.formReuse === undefined ? walked : { ...walked, formReuse: result.formReuse };
-  });
+  } finally {
+    readHeld?.release(readHeld.rawBytes);
+    walker.releaseHeld();
+    fonts.releaseHeld();
+    if (reader !== 'ignore') {
+      reader.releaseHeld();
+    }
+  }
+};

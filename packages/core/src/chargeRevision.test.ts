@@ -99,6 +99,7 @@ const expectedInputs = {
   recoverySharedSpansSource: '8c5dfc796187335a2d77b09c4c6442e0bc08f6ce3bcfb4ce24bf9373e8335d0b',
   xrefLengthSource: '45894e69bc9e85aa05b56c3ff8ca5c7e08c0bbee4a3aa98fa57d4a338210d335',
   longStringSource: '97659a6bac6736dbd0d45fee2df67c1b758734a2212d949e7ef448fe718eef97',
+  heldLoadSource: 'd70a38d0ec9ebb569c54be675b10b83578cdcc9e9ae5b4525ccbc04ec09dfaa9',
   pollStringSource: '20730eb9b3ca0a5969929ecdb1e32b11747e58ed77f707c538b55f33083b9e45',
   targetSource: '3926102fd5ed56f55583b1a90580131cb1f81c364a2fe54d15f4d5227729e0c8',
   imageSource: '133a931a2f7677cc96db52a2d7bea1ee78538682358bb2b71b1cc1873ae81702',
@@ -117,6 +118,8 @@ const expectedInputs = {
   sharedProfileSource: 'dc5a232b9c1b9780873d436471a50c6f41031ac19cd5fa2251fc8d75b23f047b',
   cffTextSource: 'fb432cdf53fc263d9852b3c6a918b6cd4bd5678caba6bfcc2348a1f0079772b4',
   providedFontSource: 'fae13bae3c4dbc39c03064181331309d9ab2faad6cab140f7c3a2b8f66c90294',
+  providedSymbolProgram: 'daa0cfc0a5d7781b1ff1f0e4c579498418c7d1cec1856acb45a291a1ef2f4889',
+  providedSymbolSource: 'a3be88251facc8f4778cb0c16dfc31a7a4fcaeb89dcce14636c9a3d6cac68622',
   tintSource: '09bacf40d6684c1a8d5912d1a1e00378d5529fd1b3829fab965e1fc60015a0ff',
   shadingSource: '0045f661863b7f6b88d0ff239b54b055fe553137e14d70b662a626c3128a6648',
   radialShadingSource: '618cf2ffdc3271fc02416ea997fc511a586100825f91dc777fa54be8e7bc7d54',
@@ -1156,6 +1159,20 @@ const longStringSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]).bytes;
 
+// Object 3 first in the file, a stream whose Length does not hold, so that the check for a linearization dictionary keeps its endstream search in the document's index, which a load under a maxHeldBytes of 1,500 drops to keep its warning, and a later read of object 3 searches and charges again.
+const heldLoadSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 3, body: '<</Length 1>>\nstream\nabcdefgh\nendstream' },
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+      ],
+    },
+  ]).bytes;
+
 // Object 3 a literal string of 131,072 bytes in a file held in memory, read under a maxProcessedBytes of 32,768: the read is refused at the poll 65,536 bytes into the string, before the string is allocated, and charged what it scanned up to there.
 const pollStringSource = (): Uint8Array<ArrayBuffer> =>
   buildPdf([
@@ -1913,6 +1930,19 @@ const cffTextSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
 // The TrueType text with no program embedded, which a fontProvider supplies; the program's length is charged once.
 const providedFontSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf 2 6 Td (ABA) Tj ET', trueTypeFontObjects(undefined));
+
+// A CFF program for Symbol whose glyphs alpha and beta its own built-in encoding gives codes 0x70 and 0x71, so that through that encoding codes 0x61 and 0x62 select .notdef, which draws nothing.
+const providedSymbolProgram = (): Uint8Array =>
+  syntheticCffTable({
+    name: 'ProvidedSymbol',
+    characters: [],
+    glyphs: [{ advance: 0 }, { advance: 600, box: [50, 0, 550, 450], name: 'alpha' }, { advance: 600, box: [100, -200, 450, 700], name: 'beta' }],
+    keying: { kind: 'name', encoding: [0x70, 0x71] },
+  }).bytes;
+
+// Symbol with no program and no Encoding, whose a and b a fontProvider program draws as alpha and beta, the names the Symbol encoding gives codes 0x61 and 0x62 (ISO 32000-1:2008, Annex D.5).
+const providedSymbolSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf 2 6 Td (ab) Tj ET', [{ number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Symbol>>' }]);
 
 // Two tints of a Separation space whose tint transform is a Type 2 function, and one of a space whose Type 4 transform pops more values than it is given: 3 evaluations, 1 of which fails.
 const tintSource = (): Uint8Array<ArrayBuffer> =>
@@ -3367,6 +3397,7 @@ const inputs = {
   rangeSource: rangeSource(),
   xrefLengthSource: xrefLengthSource(),
   longStringSource: longStringSource(),
+  heldLoadSource: heldLoadSource(),
   pollStringSource: pollStringSource(),
   recoverySource: recoverySource(),
   recoverySharedSpansSource: recoverySharedSpansSource(),
@@ -3412,6 +3443,8 @@ const inputs = {
   keptGraphicsStatesSource: keptGraphicsStatesSource(),
   cffTextSource: cffTextSource(cffProgram()),
   providedFontSource: providedFontSource(),
+  providedSymbolProgram: Uint8Array.from(providedSymbolProgram()),
+  providedSymbolSource: providedSymbolSource(),
   tintSource: tintSource(),
   shadingSource: shadingSource(),
   radialShadingSource: radialShadingSource(),
@@ -4247,6 +4280,16 @@ const chargeMeasurements = () => {
       ).toBe(true);
       return budget.processedBytes.spent;
     },
+    'get.afterHeldLoad': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.heldLoadSource, { maxHeldBytes: 1500, parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            document.get(pdfReference(3, 0));
+          },
+        };
+      }),
     'read.stream': () => charged(inputs.objectsSource, document => document.read(pdfReference(22, 0))),
     'get.segments': () => charged(segments, document => document.get(pdfReference(22, 0))),
     'get.compressedSegments': () => charged(segments, document => document.get(pdfReference(20, 0))),
@@ -4859,6 +4902,7 @@ const chargeMeasurements = () => {
     'renderPage.textClip': () => rendered(inputs.textClipSource),
     'renderPage.cffText': () => rendered(inputs.cffTextSource),
     'renderPage.providedFont': () => rendered(inputs.providedFontSource, { fontProvider: () => inputs.trueTypeProgram }),
+    'renderPage.providedSymbol': () => rendered(inputs.providedSymbolSource, { fontProvider: () => inputs.providedSymbolProgram }),
     'renderPage.tintTransforms': () => rendered(inputs.tintSource),
     'renderPage.shading': () => rendered(inputs.shadingSource),
     'renderPage.radialShading': () => drawn(inputs.radialShadingSource),
