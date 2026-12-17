@@ -1,3 +1,4 @@
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { DecodeContext, StreamFilter } from '../filter/decodeStream.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -6,6 +7,7 @@ import type { ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { CallbackResult } from './deferredResult.ts';
+import type { DocumentInternals } from './documentInternals.ts';
 import type { EditedObjects } from './editedObjects.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -18,6 +20,8 @@ import { inMemory } from '../object/publicObject.ts';
 import { chargeSourceCopy, memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
+import { holdDocument, nestHeld } from './documentHeld.ts';
+import { HeldBytes } from './heldBytes.ts';
 import { currentMeter } from './operation.ts';
 
 /** Options for a decoded stream read. An invalid value throws InvalidArgumentError with reason `stream-options`. */
@@ -30,6 +34,13 @@ export interface DecodeStreamOptions {
   readonly maxDecodedBytes?: number;
   /** Largest sum of bytes produced by the filters and predictors that run, without a separate allowance for row tags. Defaults to no additional limit. Past it, the read throws ResourceLimitError with reason `max-filter-output-bytes`. The operation's maxProcessedBytes still applies and takes precedence when the remaining budgets are equal. */
   readonly maxFilterOutputBytes?: number;
+  /**
+   * The most bytes the read may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, the document's cap alone bounds the read, and without one nothing is counted. A read made while another bounded call on the document runs, such as from `walkPaints`' `visit`, counts what it holds in that call's bound too, and a bounded call made from `onIndirectRead` counts in this read's bound (CWE-770).
+   * It counts, before each is allocated, every buffer a filter writes into, the old and the new buffer together while one is copied into the other as it grows, the array of each filter's and each predictor's output, the output of the filter before held until the next filter has written its own, the copy of the data returned when no filter decodes it, and what the document holds during the read, as `renderPage`'s `maxHeldBytes` counts it. The returned data stays counted until the read returns. The figures are byte lengths, not the heap.
+   * It leaves out the data of an image `convertToCmyk` converted, which is generated before the read decodes it and returned as it is when no filter decodes it, and each decoder's fixed working state, such as an LZW table or Flate's Huffman codes.
+   * A reservation that does not fit, once the document's caches have dropped what they keep, ends the read with ResourceLimitError `max-held-bytes`, whose detail names the holder, before the allocation it was for.
+   */
+  readonly maxHeldBytes?: number;
   /**
    * 'refuse', the default, throws on an image filter. 'stop' returns the bytes before the first image filter and lists that filter and the rest of the chain with copies of their decode parameters.
    * Before applying a filter, 'stop' checks the whole chain using the same checks on both sides of the image filter.
@@ -207,12 +218,18 @@ export const readEncodedStream = (objects: EditedObjects, reference: PdfReferenc
   return { dictionary: cloneDictionary(stream.dictionary), data, filters };
 };
 
+/**
+ * Decodes the stream `reference` names under `options`, as LoadedDocument.decodeStream does.
+ * Given `parts`, the internals of the document `objects` belongs to, the decode runs under a held-bytes ledger bounded by the smaller of `maxHeldBytes` and the document's own cap, nested in that of a bounded call running on the document, or under `ledger` in its place, which `maxHeldBytes` then does not bound, so that a test can read what the decode takes and gives back.
+ */
 export const readDecodedStream = (
   objects: EditedObjects,
   reference: PdfReference,
   defaultLimit: number,
   options: unknown = {},
   show: ShowObject = inMemory,
+  parts?: DocumentInternals,
+  ledger?: HeldBytes,
 ): DecodedStream => {
   if (options === null || typeof options !== 'object') {
     throw new InvalidArgumentError('stream decode options must be an object', 'stream-options');
@@ -221,6 +238,7 @@ export const readDecodedStream = (
   const filterLimit = 'maxFilterOutputBytes' in options ? options.maxFilterOutputBytes : undefined;
   const imagePolicy = 'imageFilters' in options ? options.imageFilters : undefined;
   const observer = 'onIndirectRead' in options ? options.onIndirectRead : undefined;
+  const heldLimit = 'maxHeldBytes' in options ? options.maxHeldBytes : undefined;
   const maxDecodedBytes = byteLimit === undefined ? defaultLimit : byteLimit;
   const imageFilters = imagePolicy === undefined ? 'refuse' : imagePolicy;
   if (typeof maxDecodedBytes !== 'number' || !Number.isSafeInteger(maxDecodedBytes) || maxDecodedBytes < 0) {
@@ -228,6 +246,9 @@ export const readDecodedStream = (
   }
   if (filterLimit !== undefined && (typeof filterLimit !== 'number' || !Number.isSafeInteger(filterLimit) || filterLimit < 0)) {
     throw new InvalidArgumentError('maxFilterOutputBytes must be a non-negative safe integer', 'stream-options');
+  }
+  if (heldLimit !== undefined && (typeof heldLimit !== 'number' || !Number.isSafeInteger(heldLimit) || heldLimit < 0)) {
+    throw new InvalidArgumentError('maxHeldBytes must be a non-negative safe integer', 'stream-options');
   }
   if (imageFilters !== 'refuse' && imageFilters !== 'stop') {
     throw new InvalidArgumentError("imageFilters must be 'refuse' or 'stop'", 'stream-options');
@@ -239,7 +260,49 @@ export const readDecodedStream = (
     observer === undefined
       ? value => objects.deref(value)
       : observedFollow(followed => objects.resolve(followed.objectNumber, followed.generation), observer, show);
+  const decode = (held: HeldCount | undefined): DecodedStream =>
+    decodeResolved(objects, reference, { maxDecodedBytes, filterLimit, imageFilters, follow, held });
+  if (parts === undefined) {
+    return decode(undefined);
+  }
+  const maxHeldBytes = Math.min(heldLimit ?? Number.POSITIVE_INFINITY, parts.maxHeldBytes);
+  const held =
+    ledger ?? new HeldBytes(maxHeldBytes === Number.POSITIVE_INFINITY ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'decodeStream' });
+  // The ledger is nested before the stream is resolved, so that a bounded call made from onIndirectRead counts in it.
+  const unnest = nestHeld(parts, held);
+  try {
+    // The decode takes through the ledger only while it has a bound, its own or that of a call it runs inside, so that without one it does no counting work.
+    if (!held.limited) {
+      return decode(undefined);
+    }
+    const release = holdDocument(parts, held);
+    const account = held.account('The stream decode');
+    try {
+      return decode(account);
+    } finally {
+      // The decoded data the caller receives, and whatever a failure left taken, are given back as the call ends.
+      account.release(account.rawBytes);
+      release();
+    }
+  } finally {
+    unnest();
+  }
+};
 
+interface ResolvedDecode {
+  readonly maxDecodedBytes: number;
+  readonly filterLimit: number | undefined;
+  readonly imageFilters: 'refuse' | 'stop';
+  readonly follow: Follow;
+  readonly held: HeldCount | undefined;
+}
+
+// Resolves the stream through `follow` and decodes it, with its buffers taken through `held` when it is given.
+const decodeResolved = (
+  objects: EditedObjects,
+  reference: PdfReference,
+  { maxDecodedBytes, filterLimit, imageFilters, follow, held }: ResolvedDecode,
+): DecodedStream => {
   const stream = resolveStream(objects, reference, follow);
   const generated = objects.generateStream(reference.objectNumber);
   const warnings: Array<LoadWarning> = [];
@@ -253,6 +316,7 @@ export const readDecodedStream = (
     warn: warning => {
       warnings.push(warning);
     },
+    held,
   };
   const { data, remainingFilters } = decodeOwnedStream(stream, context, imageFilters === 'stop', generated);
   return { data, filterOutputBytes: outputMeter.used, remainingFilters, warnings };
