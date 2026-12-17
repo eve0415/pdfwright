@@ -245,11 +245,12 @@ describe('TransferTables.read of what cannot be a transfer function', () => {
     },
   );
 
-  it('refuses a function stream with an unknown filter as a ParseError, the class its decode fails with, and not as the UnsupportedFeatureError the filter throws', () => {
+  it('refuses a function stream with an unknown filter with the UnsupportedFeatureError its decode throws, and its reason', () => {
+    // ISO 32000-1:2008, 7.3.8.2, Table 5, and 7.4: Foo names no filter, so the stream's data cannot be decoded.
     const unknownFilter = { number: 100, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[4]/BitsPerSample 8/Filter/Foo', 'abcd') };
     const tables = new TransferTables(documentOver([unknownFilter]));
     const first = charged(tables, pdfReference(100, 0));
-    expect(first.reading).toStrictEqual(functionFailed('ParseError', undefined));
+    expect(first.reading).toStrictEqual(functionFailed('UnsupportedFeatureError', 'stream-filter'));
     expect(charged(tables, pdfReference(100, 0))).toStrictEqual({ reading: first.reading, bytes: 0 });
   });
 

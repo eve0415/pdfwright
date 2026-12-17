@@ -206,8 +206,19 @@ export interface DecodedStream {
   readonly written: number;
 }
 
+// Throws again what decoding a stream threw, with `prefix` before its message: a ParseError or UnsupportedFeatureError as one of its class with its reason and, for a ParseError, its offset, so that the warning of what the stream fails says why (ISO 32000-1:2008, 7.3.8.2, Table 5, and 7.4); any other error as it was thrown. No cause is kept, since a kept failure is counted as holding one error.
+const rethrowUndecodable = (prefix: string, error: unknown): never => {
+  if (error instanceof ParseError) {
+    throw new ParseError(`${prefix}: ${error.message}`, error.offset, error.reason);
+  }
+  if (error instanceof UnsupportedFeatureError) {
+    throw new UnsupportedFeatureError(`${prefix}: ${error.message}`, error.reason);
+  }
+  throw error;
+};
+
 /**
- * A function stream decoded under `document`'s limits, its filters' output charged to the running operation through a meter that refuses with ResourceLimitError `shading-function-bytes`, naming `bound`, once that output would pass `room`, what the build has left of `bound`, before a filter writes it; a stream that cannot be decoded throws a ParseError.
+ * A function stream decoded under `document`'s limits, its filters' output charged to the running operation through a meter that refuses with ResourceLimitError `shading-function-bytes`, naming `bound`, once that output would pass `room`, what the build has left of `bound`, before a filter writes it. A stream that cannot be decoded throws the ParseError or UnsupportedFeatureError decoding threw, with its reason and, for a ParseError, its offset, its message after `a function stream cannot be decoded: ` (ISO 32000-1:2008, 7.3.8.2, Table 5, and 7.4).
  */
 export const meteredFunctionStream = (document: FontSource, object: PdfObject & { readonly kind: 'stream' }, room: number, bound: number): DecodedStream => {
   const { objects, maxDecodedBytes } = document;
@@ -226,10 +237,7 @@ export const meteredFunctionStream = (document: FontSource, object: PdfObject & 
     });
     return { data, written: outputMeter.used };
   } catch (error: unknown) {
-    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
-      throw new ParseError(`a function stream cannot be decoded: ${error.message}`, 0);
-    }
-    throw error;
+    return rethrowUndecodable('a function stream cannot be decoded', error);
   }
 };
 
@@ -267,7 +275,7 @@ export const paintStream = (document: DocumentInternals, event: PaintEvent): Hol
 // The value at `index` of `count` evenly spaced from `start` to `end`, both included, (start × (count − 1 − index) + end × index) / (count − 1), so that the ends are exact and the middle of an odd count is (start + end) / 2.
 const between = (start: number, end: number, index: number, count: number): number => (start * (count - 1 - index) + end * index) / (count - 1);
 
-// A mesh shading's stream decoded under `document`'s limits, its filters' output charged to the running operation; a stream that cannot be decoded throws a ParseError.
+// A mesh shading's stream (ISO 32000-1:2008, 8.7.4.5.5 to 8.7.4.5.8) decoded under `document`'s limits, its filters' output charged to the running operation; a stream that cannot be decoded throws as `meteredFunctionStream` does, its message after `a mesh shading's stream cannot be decoded: `.
 const shadingStream = (document: FontSource, object: PdfObject & { readonly kind: 'stream' }): Uint8Array => {
   const { objects, maxDecodedBytes } = document;
   try {
@@ -281,10 +289,7 @@ const shadingStream = (document: FontSource, object: PdfObject & { readonly kind
       deref: value => objects.deref(value),
     });
   } catch (error: unknown) {
-    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
-      throw new ParseError(`a mesh shading's stream cannot be decoded: ${error.message}`, 0);
-    }
-    throw error;
+    return rethrowUndecodable("a mesh shading's stream cannot be decoded", error);
   }
 };
 
