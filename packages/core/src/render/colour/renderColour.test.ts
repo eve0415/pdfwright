@@ -2997,6 +2997,11 @@ describe('the reasons of colour warnings', () => {
       ],
     ],
     [
+      'a Lab WhitePoint that is misplaced',
+      misplacedIn(onePage(cs0('[/Lab<</WhitePoint 9 0 R>>]'), fillCs0('50 0 0'), [{ number: 9, body: D65 }]), [9]),
+      [{ kind: 'colour-space-unreadable', detail: `${CS0}a Lab space has no WhitePoint with positive X and Z and Y of 1`, reason: 'xref-entry-offset' }],
+    ],
+    [
       'a DefaultRGB profile stream that is misplaced, whose Default space warning has no reason of its own',
       misplacedIn(onePage('/ColorSpace<</DefaultRGB[/ICCBased 9 0 R]>>', '1 0 0 rg 0 0 10 10 re f', [iccStream(9, 3, fograBytes)]), [9]),
       [
