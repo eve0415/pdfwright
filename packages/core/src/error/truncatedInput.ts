@@ -4,7 +4,7 @@ import { ParseError } from './parseError.ts';
 const truncated = new WeakSet<ParseError>();
 
 /**
- * A ParseError `stream-data` for encoded data that ends inside one of its elements, such as a deflate code, a zlib header, a stored block, a RunLength run or an ASCII85 group with no `~` after it, marked apart from corrupt encoding as zlib's `inflate()` reports input that ends before the stream does as `Z_BUF_ERROR` and corrupt input as `Z_DATA_ERROR` (RFC 1950; RFC 1951; ISO 32000-1:2008, 7.4.3 to 7.4.5).
+ * A ParseError `stream-data` for encoded data that ends inside one of its elements, such as a deflate code, a zlib header, a stored block, a RunLength run or an ASCII85 group with no `~` after it that another character can still complete within 2^32 - 1, marked apart from corrupt encoding as zlib's `inflate()` reports input that ends before the stream does as `Z_BUF_ERROR` and corrupt input as `Z_DATA_ERROR` (RFC 1950; RFC 1951; ISO 32000-1:2008, 7.4.3 to 7.4.5).
  * Internal: decodeStream reports it as any other `stream-data` error, and the row readers read it as data that ends early.
  */
 export const truncatedInputError = (message: string, offset: number): ParseError => {
