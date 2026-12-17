@@ -25,7 +25,7 @@ import { HeldWarnings } from '../parse/loadWarning.ts';
 import { VALUE_WEIGHT, chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 import { refuseEncryption } from './encryption.ts';
-import { ABSENT, COMPRESSED, IN_FILE, ObjectIndex } from './objectIndex.ts';
+import { ABSENT, COMPRESSED, IN_FILE, ObjectIndex, grown } from './objectIndex.ts';
 import { decodeObjectStream, parseMember } from './objectStream.ts';
 import { MAX_GENERATION, MAX_OBJECT_NUMBER } from './xrefSection.ts';
 
@@ -74,11 +74,6 @@ interface Copy {
 }
 
 const INITIAL_CAPACITY = 1024;
-
-const grown = <T extends Uint32Array | Int32Array | Float64Array>(column: T, empty: T): T => {
-  empty.set(column);
-  return empty;
-};
 
 // Object numbers are sorted 16 bits at a time.
 const RADIX_BITS = 16;

@@ -31,7 +31,8 @@ const ABSENT_ENTRY: IndexEntry = { type: ABSENT, location: 0, generation: 0 };
 
 const ENTRIES = 'the cross-reference entries';
 
-const grown = <T extends Uint8Array | Uint32Array | Float64Array>(column: T, empty: T): T => {
+/** Copies `column` into the start of `empty`, a longer column of the same kind, and returns it. */
+export const grown = <T extends Uint8Array | Uint32Array | Int32Array | Float64Array>(column: T, empty: T): T => {
   empty.set(column);
   return empty;
 };
