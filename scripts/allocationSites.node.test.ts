@@ -307,10 +307,10 @@ const ALLOWED = {
     sites: 1,
     why: 'wrapped by hand: a refusal is a ResourceLimitError with reason source-read-allocation-failed',
   },
-  'png/decodePng.ts: Uint8Array.from(chunk.data)': { sites: 1, why: 'A: a PLTE chunk of at most 768 bytes, checked just before (PNG Third Edition, 11.2.2)' },
+  'png/decodePng.ts: Uint8Array.from(chunk.data)': { sites: 1, why: 'D: a PLTE chunk of at most 768 bytes, checked just before (PNG Third Edition, 11.2.2)' },
   'png/decodePng.ts: Uint8Array.from(data)': {
     sites: 1,
-    why: 'A: a tRNS alpha table of at most 256 bytes, no more entries than PLTE, checked just before (PNG Third Edition, 11.3.1.1)',
+    why: 'D: a tRNS alpha table of at most 256 bytes, no more entries than PLTE, checked just before (PNG Third Edition, 11.3.1.1)',
   },
   'render/colour/defaultCmykProfile.ts: new Uint8Array(DEFAULT_CMYK_PROFILE_HEX.length / 2)': {
     sites: 1,
