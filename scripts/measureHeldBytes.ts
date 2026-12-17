@@ -167,7 +167,7 @@ if (process.argv[2] === '--measure') {
   let largest: { readonly fixture: string; readonly excess: number } | undefined;
   for (const name of Object.keys(FIXTURES)) {
     // Each page runs in a process of its own, so that no page's heap or compiled code is in another's baseline.
-    const child = spawn(process.execPath, ['--expose-gc', new URL(import.meta.url).pathname, '--measure', name]);
+    const child = spawn(process.execPath, ['--expose-gc', import.meta.filename, '--measure', name]);
     const [output, errors, closed] = await Promise.all([text(child.stdout), text(child.stderr), once(child, 'close')]);
     if (closed[0] !== 0) {
       throw new Error(`${name}: ${errors}`);
