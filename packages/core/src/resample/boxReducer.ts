@@ -121,28 +121,27 @@ export class BoxReducer {
           const source = at * channels;
           const offset = (cell - first) * stride;
           if (end <= edge) {
-            if (cell >= first && cell < last) {
-              const weight = cellColumns * opacity;
-              if (channels === 3) {
-                across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
-                across[offset + 1] = (across[offset + 1] ?? 0) + weight * (codes[source + 1] ?? 0);
-                across[offset + 2] = (across[offset + 2] ?? 0) + weight * (codes[source + 2] ?? 0);
-                across[offset + 3] = (across[offset + 3] ?? 0) + weight;
-              } else if (channels === 1) {
-                across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
-                across[offset + 1] = (across[offset + 1] ?? 0) + weight;
-              } else if (channels === 4) {
-                across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
-                across[offset + 1] = (across[offset + 1] ?? 0) + weight * (codes[source + 1] ?? 0);
-                across[offset + 2] = (across[offset + 2] ?? 0) + weight * (codes[source + 2] ?? 0);
-                across[offset + 3] = (across[offset + 3] ?? 0) + weight * (codes[source + 3] ?? 0);
-                across[offset + 4] = (across[offset + 4] ?? 0) + weight;
-              } else {
-                for (let channel = 0; channel < channels; channel++) {
-                  across[offset + channel] = (across[offset + channel] ?? 0) + weight * (codes[source + channel] ?? 0);
-                }
-                across[offset + channels] = (across[offset + channels] ?? 0) + weight;
+            // `columns` is the floor and ceiling of the window's edges, so a sample lying wholly inside one cell lies inside the window.
+            const weight = cellColumns * opacity;
+            if (channels === 3) {
+              across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
+              across[offset + 1] = (across[offset + 1] ?? 0) + weight * (codes[source + 1] ?? 0);
+              across[offset + 2] = (across[offset + 2] ?? 0) + weight * (codes[source + 2] ?? 0);
+              across[offset + 3] = (across[offset + 3] ?? 0) + weight;
+            } else if (channels === 1) {
+              across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
+              across[offset + 1] = (across[offset + 1] ?? 0) + weight;
+            } else if (channels === 4) {
+              across[offset] = (across[offset] ?? 0) + weight * (codes[source] ?? 0);
+              across[offset + 1] = (across[offset + 1] ?? 0) + weight * (codes[source + 1] ?? 0);
+              across[offset + 2] = (across[offset + 2] ?? 0) + weight * (codes[source + 2] ?? 0);
+              across[offset + 3] = (across[offset + 3] ?? 0) + weight * (codes[source + 3] ?? 0);
+              across[offset + 4] = (across[offset + 4] ?? 0) + weight;
+            } else {
+              for (let channel = 0; channel < channels; channel++) {
+                across[offset + channel] = (across[offset + channel] ?? 0) + weight * (codes[source + channel] ?? 0);
               }
+              across[offset + channels] = (across[offset + channels] ?? 0) + weight;
             }
           } else {
             const before = (edge - start) * opacity;
