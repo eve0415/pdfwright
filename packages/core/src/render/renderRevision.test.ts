@@ -61,6 +61,7 @@ const expectedInputs = {
   meshShadings: '261f374c1e11f325e164d48cc34a3fc79c4d2676d1532d6eb01a18582c349ba8',
   shadingPatterns: '70c8a59e9e169877d88f59514a5ea54997486fca85b7dd41ae62a6e5daf56b45',
   tilingPatterns: 'dcb6d11c2b7a89a69e7f8c91bf70bebc00eab6dbce56e7a0cea887bd03b7811c',
+  providedSymbol: '7715d9c177eeeb2f043469c13f937c76e2abb92e1d4f3a13d5b2a93d216d6683',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -219,6 +220,27 @@ const cffText = (): Uint8Array<ArrayBuffer> => {
     { number: 12, body: streamBody('/Subtype/Type1C', latin1Text(program)) },
   ]);
 };
+
+// A CFF program fontProvider gives for Symbol, whose glyphs alpha, beta, gamma, delta and pi its own built-in encoding gives codes 0x70, 0x67, 0x64, 0x62 and 0x61, none the code the Symbol encoding gives it.
+const PROVIDED_SYMBOL = syntheticCffTable({
+  name: 'ProvidedSymbol',
+  characters: [],
+  glyphs: [
+    { advance: 0 },
+    { advance: 600, box: [50, 0, 550, 450], name: 'alpha' },
+    { advance: 600, box: [100, -200, 450, 700], name: 'beta' },
+    { advance: 400, box: [0, -200, 400, 450], name: 'gamma' },
+    { advance: 500, box: [50, 0, 450, 700], name: 'delta' },
+    { advance: 500, box: [0, 0, 500, 450], name: 'pi' },
+  ],
+  keying: { kind: 'name', encoding: [0x70, 0x67, 0x64, 0x62, 0x61] },
+}).bytes;
+
+// Symbol with no program and no Encoding, its glyphs drawn from PROVIDED_SYMBOL by the names the Symbol encoding gives the codes shown (ISO 32000-1:2008, 9.6.6.2 and Annex D.5).
+const providedSymbol = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 40 20]', '/Font<</F 10 0 R>>', 'BT 0.1 0.2 0.6 rg /F 12 Tf 2.5 5.5 Td (abgdp) Tj ET', [
+    { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Symbol>>' },
+  ]);
 
 // A Type 3 font whose glyph a is set with d0 and paints in its own colour, and whose glyph b is set with d1 and paints in the text's fill colour (ISO 32000-1:2008, 9.6.5).
 const type3Text = (): Uint8Array<ArrayBuffer> =>
@@ -901,6 +923,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     meshShadings: meshShadings(),
     shadingPatterns: shadingPatterns(),
     tilingPatterns: tilingPatterns(),
+    providedSymbol: providedSymbol(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');
@@ -936,9 +959,11 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
               ? editOrdering
               : name === 'addedPastListed'
                 ? addWidths
-                : EDITED_FONT_PAGES.has(name)
-                  ? fontProvider
-                  : undefined;
+                : name === 'providedSymbol'
+                  ? (): Uint8Array => PROVIDED_SYMBOL
+                  : EDITED_FONT_PAGES.has(name)
+                    ? fontProvider
+                    : undefined;
         // Only editedProviderOrdering names GB-EUC-H.
         const cmapProvider = { cmap: (cmap: string): Uint8Array | undefined => (cmap === 'GB-EUC-H' ? GB_EUC_H : undefined) };
         const page = renderPage(document, 0, provider === undefined ? { size: PPI_144 } : { size: PPI_144, fontProvider: provider, cmapProvider });

@@ -18,7 +18,7 @@ export const instanceKey = ({ key, identitySerial }: Pick<FontModel, 'key' | 'id
   identitySerial === 0 ? key : `${key}@${String(identitySerial)}`;
 
 /**
- * What fontOutlines reads of a font: its key and the key its outlines are cached under (`instanceKey`), its subtype and its descendant CIDFont's, and its FontDescriptor entry (the descendant's for a Type 0 font) and Encoding entry, neither followed.
+ * What fontOutlines reads of a font: its key and the key its outlines are cached under (`instanceKey`), its subtype and its descendant CIDFont's, its FontDescriptor entry (the descendant's for a Type 0 font) and Encoding entry, neither followed, and its BaseFont.
  * `outlineFont` builds one from a model, so that the outlines keep none of the model; a model is not one, since its `descendant` and `encoding` differ.
  * A reference is kept as written. A dictionary written directly is kept as a dictionary of the entries fontOutlines reads of it, so that a font's outlines, which the renderer keeps after the content interpreter's font cache drops the model, keep no more of a direct descriptor or encoding dictionary than those entries: of a descriptor, Flags, MissingWidth, FontFile, FontFile2 and FontFile3; of an encoding dictionary, BaseEncoding and Differences (`differencesRead`). An entry whose value is an array or dictionary is left out, as is any other direct FontDescriptor or Encoding value, since each reader takes those as it takes an absent entry.
  */
@@ -29,6 +29,8 @@ export interface OutlineFont {
   readonly descendant: CidFontSubtype | undefined;
   readonly descriptor: PdfDirectObject | undefined;
   readonly encoding: PdfDirectObject | undefined;
+  /** BaseFont as stored, the bytes the model holds. */
+  readonly baseFont: Uint8Array | undefined;
 }
 
 const DESCRIPTOR_ENTRIES = [pdfName('Flags').bytes, pdfName('MissingWidth').bytes, FONT_FILE, FONT_FILE_2, FONT_FILE_3];
@@ -135,6 +137,7 @@ export const outlineFont = (font: FontModel): OutlineFont => ({
   descendant: font.descendant?.subtype,
   descriptor: descriptorRead((font.descendant?.dictionary ?? font.dictionary).get(FONT_DESCRIPTOR)),
   encoding: encodingRead(font.dictionary.get(ENCODING)),
+  baseFont: font.baseFont,
 });
 
 const CID_SYSTEM_INFO = pdfName('CIDSystemInfo').bytes;

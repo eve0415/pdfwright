@@ -671,6 +671,69 @@ describe('fontProvider', () => {
     expect(asked).toStrictEqual([MYSTERY, OTHER, MYSTERY, OTHER]);
   });
 
+  // ISO 32000-1:2008, 9.6.2.2, 9.6.6.2 and Annex D: Symbol and ZapfDingbats without a program take their built-in encodings from Annex D.5 and D.6, which a program the provider gives selects glyphs by name through. Each program's own built-in encoding gives the codes shown other glyphs, each a box of its own size.
+  describe.each([
+    {
+      font: 'Symbol',
+      shown: 'abgdp',
+      names: '97/alpha/beta 100/delta 103/gamma 112/pi',
+      // alpha, beta, gamma, delta and pi, which the program's own encoding gives codes 0x70, 0x67, 0x64, 0x62 and 0x61.
+      glyphs: [
+        { advance: 500, box: [0, 0, 500, 300], name: 'alpha' },
+        { advance: 500, box: [0, 0, 200, 700], name: 'beta' },
+        { advance: 500, box: [100, 0, 300, 500], name: 'gamma' },
+        { advance: 500, box: [0, 200, 400, 600], name: 'delta' },
+        { advance: 500, box: [0, 0, 300, 300], name: 'pi' },
+      ],
+      encoding: [0x70, 0x67, 0x64, 0x62, 0x61],
+    },
+    {
+      font: 'ZapfDingbats',
+      shown: '4',
+      names: '52/a20',
+      // a20, and a21, which the program's own encoding gives code 0x34.
+      glyphs: [
+        { advance: 800, box: [0, 0, 700, 300], name: 'a20' },
+        { advance: 800, box: [0, 0, 200, 700], name: 'a21' },
+      ],
+      encoding: [0x35, 0x34],
+    },
+  ] satisfies Array<{
+    font: string;
+    shown: string;
+    names: string;
+    glyphs: Array<SyntheticCffGlyph>;
+    encoding: Array<number>;
+  }>)('for $font without a program', ({ font, shown, names, glyphs, encoding }) => {
+    const program = syntheticCffTable({ name: font, characters: [], glyphs: [{ advance: 0 }, ...glyphs], keying: { kind: 'name', encoding } }).bytes;
+    const page = (entries: string, objects: ReadonlyArray<TestObject> = []) => {
+      const rendered = renderPage(
+        pageDocument({
+          content: `BT 0 0 0 rg /F1 10 Tf 1 2 Td (${shown}) Tj ET`,
+          fonts: '/F1 100 0 R',
+          box: '0 0 40 12',
+          objects: [{ number: 100, body: `<</Type/Font/Subtype/Type1/BaseFont/${font}${entries}>>` }, ...objects],
+        }),
+        0,
+        { size: PPI_72, fontProvider: () => program },
+      );
+      return { warnings: rendered.warnings, rgba: [...rendered.rgba] };
+    };
+
+    it('draws the glyphs of the Annex D encoding from the program the provider gives, as a Differences array naming them draws them', () => {
+      const drawn = page('');
+      expect(drawn).toStrictEqual(page(`/Encoding<</Differences[${names}]>>`));
+      // The same program embedded selects through its own built-in encoding (9.6.6.1, Table 114).
+      const embedded = page('/FontDescriptor 101 0 R', [
+        { number: 101, body: `<</Type/FontDescriptor/FontName/${font}/Flags 4/Ascent 800/Descent -200/FontFile3 102 0 R>>` },
+        programObject(102, '/Subtype/Type1C', program),
+      ]);
+      expect(embedded.warnings).toStrictEqual([]);
+      expect(drawn.warnings).toStrictEqual([]);
+      expect(drawn.rgba).not.toStrictEqual(embedded.rgba);
+    });
+  });
+
   // Mystery's boxes are 5 wide from y 0 to 4, rows 2 to 5, at x 1 and 6; Other's box is 4 wide from y 1 to 6, rows 0 to 4, at x 11.
   const boxes = grid('...........KKKK.', '...........KKKK.', '.KKKKKKKKKKKKKK.', '.KKKKKKKKKKKKKK.', '.KKKKKKKKKKKKKK.', '.KKKKKKKKKK.....');
 
