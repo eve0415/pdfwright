@@ -293,6 +293,7 @@ const expectedInputs = {
   spareStreamSource: 'f85eb11defbb71b6d39a37fe8b1b3ac5305a978a10c67e9955834c41e5a4eb36',
   pagedParseSource: '727757d825b69c92927df77ef2bc56adf57623440bdef92c15217e9f83610d75',
   pagedLongParseSource: 'c8c1b4884aa09bb95f9ee7925877134a70b7cbec55f1a94cc43176a899754a5c',
+  pagedContentStringSource: 'c4b2c351913f24e553d828c7640dff9bb71ec73c513fd95f80d07e02d7cfcd6c',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1120,6 +1121,9 @@ const pagedParseSource = (): Uint8Array<ArrayBuffer> => onePage('', FILL, [{ num
 
 // A page beside object 22, a dictionary whose literal string of 30,000 bytes runs from the first page of a source read in pages of 4,096 bytes across six more; a load reads neither the second page nor the third.
 const pagedLongParseSource = (): Uint8Array<ArrayBuffer> => onePage('', FILL, [{ number: 22, body: `<</Pad (${'p'.repeat(30_000)})>>` }]);
+
+// A page whose unfiltered content stream shows a literal string of 20,000 bytes, which runs across five pages of a source read in pages of 4,096 bytes.
+const pagedContentStringSource = (): Uint8Array<ArrayBuffer> => renderSource('', `BT (${'p'.repeat(20_000)}) Tj ET`);
 
 // `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
 const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -3549,6 +3553,7 @@ const inputs = {
   spareStreamSource: spareStreamSource(),
   pagedParseSource: pagedParseSource(),
   pagedLongParseSource: pagedLongParseSource(),
+  pagedContentStringSource: pagedContentStringSource(),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -4083,6 +4088,44 @@ const pagedLongParseSourceReads = (): number => {
   return budget.sourceReadBytes.spent;
 };
 
+// The processed bytes of reading object 22 of `pagedLongParseSource` as in `pagedLongParse` under a maxSourceReadBytes three pages short of what that call asks of the source, which covers the six pages the count pass reads and the first three that the decode pass reads again from the string's start: the decode pass is refused with max-source-read-bytes at its fourth, and the string counts as scanned to its end.
+const refusedPagedStringDecode = (): number => {
+  const offsets: Array<number> = [];
+  const document = pagedStream(inputs.pagedLongParseSource, offset => {
+    offsets.push(offset);
+  });
+  offsets.length = 0;
+  const budget = createBudget([document], { maxSourceReadBytes: pagedLongParseSourceReads() - 3 * 4096 });
+  let reason = '';
+  try {
+    budget.run(() => document.get(pdfReference(22, 0)));
+  } catch (error: unknown) {
+    if (!(error instanceof ResourceLimitError)) {
+      throw error;
+    }
+    reason = error.reason;
+  }
+  expect([reason, offsets], "The decode pass must be refused after it goes back to the string's start.").toStrictEqual([
+    'max-source-read-bytes',
+    [4096, 8192, 12_288, 16_384, 20_480, 24_576, 4096, 8192, 12_288],
+  ]);
+  return budget.processedBytes.spent;
+};
+
+// The bytes that `extractText` of `pagedContentStringSource` read in pages of 4,096 bytes asks of the source, from `createBudget(...).sourceReadBytes`: the lexer reads content data past the cache, so each page of the string is read as the string is counted and again as it is decoded.
+const pagedContentStringReads = (): number => {
+  const offsets: Array<number> = [];
+  const document = pagedStream(inputs.pagedContentStringSource, offset => {
+    offsets.push(offset);
+  });
+  offsets.length = 0;
+  const budget = createBudget([document]);
+  budget.run(() => extractText(document, 0));
+  const pages = [236, 4096, 8192, 12_288, 16_384];
+  expect(offsets, 'Each page of the string must be read twice.').toStrictEqual([...pages, ...pages]);
+  return budget.sourceReadBytes.spent;
+};
+
 // The processed bytes of reading object 22 of `pagedLongParseSource` read in pages of 4,096 bytes when the source's read of the second page makes a decode of stream 22 of `pagedStreamSource` in memory under the same budget, whose maxProcessedBytes leaves room for all of that decode and for one byte less than the bytes from the object's start to the second page, which the parse charges once it ends: the parse is refused once that read returns, one byte past the limit, reading no later page, where with room for those bytes it reads the third page too and is refused once that read returns.
 const spentWhenPagedReadExhausts = (): number => {
   const object = pdfReference(22, 0);
@@ -4250,6 +4293,8 @@ const chargeMeasurements = () => {
     'get.pagedParseReadExhausted': spentWhenPagedReadExhausts,
     'get.pagedLongParse': pagedLongParse,
     'get.pagedLongParseSourceReadBytes': pagedLongParseSourceReads,
+    'get.pagedStringDecodeRefused': refusedPagedStringDecode,
+    'extractText.pagedStringSourceReadBytes': pagedContentStringReads,
     'set.segments': () =>
       charged(inputs.objectsSource, document => {
         document.set(pdfReference(22, 0), {
