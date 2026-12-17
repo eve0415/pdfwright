@@ -1,3 +1,4 @@
+import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { IndexEntry } from './objectIndex.ts';
 import type { XrefEntry, XrefSection } from './xrefSection.ts';
 
@@ -6,12 +7,18 @@ import { describe, expect, it } from 'vitest';
 
 import { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { ABSENT, COMPRESSED, FREE, IN_FILE, ObjectIndex, validateHeaders as validateHeadersRaw } from './objectIndex.ts';
+import { defaultMaxRecoveredObjects, reconstructIndex as reconstructIndexRaw } from './recover.ts';
+import { readSectionChain as readSectionChainRaw, searchOrder } from './sectionChain.ts';
 
 const validateHeaders = inOperationOf(validateHeadersRaw);
+const readSectionChain = inOperationOf(readSectionChainRaw);
+const reconstructIndex = inOperationOf(reconstructIndexRaw);
 
 const entry = (objectNumber: number, type: XrefEntry['type'], [location, generation] = [0, 0]): XrefEntry => ({ objectNumber, type, location, generation });
 
@@ -256,6 +263,144 @@ describe('object index', () => {
       { type: ABSENT, location: 0, generation: 0 },
       ABSENT,
     ]);
+  });
+});
+
+// A classic original section, a cross-reference stream update with an object stream and a hybrid update, behind three bytes of junk that shift every offset.
+const chainPdf = buildPdf([
+  {
+    xref: 'classic',
+    objects: [
+      { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+      { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+      { number: 3, generation: 2, body: '(three, first)' },
+      { number: 5, body: '(five)' },
+      { number: 6, body: '(six)' },
+    ],
+    free: [{ number: 4, generation: 1 }],
+    trailer: '/Root 1 0 R',
+  },
+  {
+    xref: 'stream',
+    objects: [
+      { number: 3, generation: 2, body: '(three, second)' },
+      { number: 1080, body: '(far)' },
+    ],
+    objectStreams: [
+      {
+        number: 8,
+        members: [
+          { number: 7, body: '(seven)' },
+          { number: 9, body: '(nine)' },
+          { number: 6, body: '(six)' },
+        ],
+      },
+    ],
+    free: [{ number: 5, generation: 1 }],
+    trailer: '/Root 1 0 R',
+  },
+  {
+    xref: 'hybrid',
+    objects: [
+      { number: 10, body: '(ten)' },
+      { number: 7, body: '(seven, top)' },
+      { number: 13, body: '<</A 1' },
+    ],
+    objectStreams: [{ number: 11, members: [{ number: 12, body: '(twelve)' }] }],
+    free: [{ number: 9, generation: 3 }],
+    trailer: '/Root 1 0 R',
+  },
+]);
+
+const chainContext = (warnings: Array<LoadWarning>): Parameters<typeof reconstructIndexRaw>[1] => ({
+  warn: warning => {
+    warnings.push(warning);
+  },
+  maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  maxObjectBytes: Number.POSITIVE_INFINITY,
+  names: new Map(),
+  maxNesting: 256,
+  maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+  maxDecodedBytes: 1_048_576,
+  maxObjectStreamMembers: 100,
+  maxRecoveredObjects: defaultMaxRecoveredObjects(0),
+});
+
+// Every number from -1 to one past the highest, each as `get` answers it, against the entries listed as [number, type, location, generation] and ABSENT elsewhere.
+const answers = (index: ObjectIndex): Array<IndexEntry> => Array.from({ length: index.size + 2 }, (_, position) => index.get(position - 1));
+const expectedAnswers = (size: number, listed: ReadonlyArray<readonly [number, IndexEntry['type'], number, number]>): Array<IndexEntry> => {
+  const byNumber = new Map(listed.map(([objectNumber, type, location, generation]) => [objectNumber, { type, location, generation }]));
+  return Array.from({ length: size + 2 }, (_, position) => byNumber.get(position - 1) ?? { type: ABSENT, location: 0, generation: 0 });
+};
+
+describe('an index over a fixed file', () => {
+  const source = new ByteSource(latin1Bytes(`JUN${chainPdf.text}`));
+
+  // ISO 32000-1:2008, 7.5.4 and 7.5.8: the entries of every section, the newest first and a hybrid section's stream after its table (7.5.8.4), recorded before the entries were packed as they are parsed.
+  it('answers every number as the section chain gives it', () => {
+    const warnings: Array<LoadWarning> = [];
+    const chain = readSectionChain(source, { startxref: chainPdf.sections.at(-1) ?? 0, shift: 3 }, chainContext(warnings));
+    const index = ObjectIndex.fromSections(searchOrder(chain), 3);
+    const listed = [
+      [0, FREE, 9, 65_535],
+      [1, IN_FILE, 18, 0],
+      [2, IN_FILE, 63, 0],
+      [3, IN_FILE, 382, 2],
+      [4, FREE, 0, 1],
+      [5, FREE, 0, 1],
+      [6, COMPRESSED, 8, 2],
+      [7, IN_FILE, 776, 0],
+      [8, IN_FILE, 437, 0],
+      [9, FREE, 0, 3],
+      [10, IN_FILE, 754, 0],
+      [11, IN_FILE, 827, 0],
+      [12, COMPRESSED, 11, 0],
+      [13, IN_FILE, 804, 0],
+      [1080, IN_FILE, 413, 0],
+      [1081, IN_FILE, 545, 0],
+      [1082, IN_FILE, 915, 0],
+    ] as const;
+    expect([index.size, index.dense, answers(index), [...index.inUse()], [...index.freeEntries()], warnings.map(warning => warning.code)]).toStrictEqual([
+      1083,
+      true,
+      expectedAnswers(1083, listed),
+      [1, 2, 3, 6, 7, 8, 10, 11, 12, 13, 1080, 1081, 1082],
+      [0, 4, 5, 9],
+      ['mixed-xref-chain', 'mixed-xref-chain'],
+    ]);
+  });
+
+  it('answers every number as a reconstruction of the same file gives it', () => {
+    const reconstruction = reconstructIndex(source, chainContext([]));
+    const { index } = reconstruction;
+    const listed = [
+      [1, IN_FILE, 18, 0],
+      [2, IN_FILE, 63, 0],
+      [3, IN_FILE, 382, 2],
+      [5, IN_FILE, 139, 0],
+      [6, COMPRESSED, 8, 2],
+      [7, IN_FILE, 776, 0],
+      [8, IN_FILE, 437, 0],
+      [9, COMPRESSED, 8, 1],
+      [10, IN_FILE, 754, 0],
+      [11, IN_FILE, 827, 0],
+      [12, COMPRESSED, 11, 0],
+      [1080, IN_FILE, 413, 0],
+      [1081, IN_FILE, 545, 0],
+      [1082, IN_FILE, 915, 0],
+    ] as const;
+    expect([
+      index.size,
+      index.dense,
+      answers(index),
+      [...index.inUse()],
+      [...index.freeEntries()],
+      reconstruction.objects,
+      reconstruction.objectStreams,
+      reconstruction.ambiguous,
+      reconstruction.unreadable,
+      reconstruction.catalogs,
+    ]).toStrictEqual([1083, false, expectedAnswers(1083, listed), [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 1080, 1081, 1082], [], 14, 2, [3, 7], [13], [1]]);
   });
 });
 
