@@ -1256,9 +1256,16 @@ describe('imageRows', () => {
       expect([...rows].map(row => row.length)).toStrictEqual(Array.from({ length: expected.height }, () => expected.rowBytes));
     });
 
-    it('gives the header fields of a JPEG behind another filter', () => {
+    it('gives the header fields of a JPEG behind another filter, whose rows do not charge the encoded data again', () => {
       const document = load();
-      const rows = document.imageRows(addImage(document, dct('DeviceGray', 16, 24, ['FlateDecode', 'DCTDecode']), deflateZlib(TEN_SCANS)));
+      const encoded = deflateZlib(TEN_SCANS);
+      const reference = addImage(document, dct('DeviceGray', 16, 24, ['FlateDecode', 'DCTDecode']), encoded);
+      const budget = createBudget([document]);
+      const rows = budget.run(() => [document.imageRows(reference)] as const)[0];
+      // The call charges the FlateDecode input and output: 91 encoded bytes and the 230-byte JPEG.
+      expect([encoded.length, TEN_SCANS.length, budget.processedBytes.spent]).toStrictEqual([91, 230, 321]);
+      // The rows charge 512 coefficient bytes for each of 10 scans and 16 rows of 16 bytes, and not the encoded data.
+      expect([budget.run(() => [...rows].length), budget.processedBytes.spent]).toStrictEqual([16, 321 + 512 * 10 + 16 * 16]);
       expect(rows.jpeg).toStrictEqual({
         scans: 10,
         coefficientBytes: 512,
@@ -1290,6 +1297,8 @@ describe('imageRows', () => {
     it.each<readonly [string, Uint8Array, number, number, number]>([
       ['a 10-scan', TEN_SCANS, 230, 5478, 5606],
       ['a 2-scan', dcRefinementJpeg(2), 142, 1294, 1422],
+      // Bytes after EOI are part of the stream data and charged, though the decoded JPEG's byteLength excludes them.
+      ['a 10-scan (3 bytes after EOI)', Uint8Array.from([...dcRefinementJpeg(10), 0x0a, 0x0a, 0x0a]), 233, 5481, 5609],
     ])('reads %s progressive frame within the charge its header fields give, and a byte less stops it', (_name, data, encoded, firstRow, everyRow) => {
       const document = load();
       const reference = addImage(document, dct('DeviceGray', 16, 16), data);
