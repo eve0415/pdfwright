@@ -150,20 +150,66 @@ export class BoxReducer {
             const next = offset + stride;
             const inside = cell >= first && cell < last;
             const nextInside = cell + 1 >= first && cell + 1 < last;
-            for (let channel = 0; channel < channels; channel++) {
-              const code = codes[source + channel] ?? 0;
+            if (inside && nextInside) {
+              if (channels === 3) {
+                const c0 = codes[source] ?? 0;
+                const c1 = codes[source + 1] ?? 0;
+                const c2 = codes[source + 2] ?? 0;
+                across[offset] = (across[offset] ?? 0) + before * c0;
+                across[offset + 1] = (across[offset + 1] ?? 0) + before * c1;
+                across[offset + 2] = (across[offset + 2] ?? 0) + before * c2;
+                across[offset + 3] = (across[offset + 3] ?? 0) + before;
+                across[next] = (across[next] ?? 0) + after * c0;
+                across[next + 1] = (across[next + 1] ?? 0) + after * c1;
+                across[next + 2] = (across[next + 2] ?? 0) + after * c2;
+                across[next + 3] = (across[next + 3] ?? 0) + after;
+              } else if (channels === 1) {
+                const code = codes[source] ?? 0;
+                across[offset] = (across[offset] ?? 0) + before * code;
+                across[offset + 1] = (across[offset + 1] ?? 0) + before;
+                across[next] = (across[next] ?? 0) + after * code;
+                across[next + 1] = (across[next + 1] ?? 0) + after;
+              } else if (channels === 4) {
+                const c0 = codes[source] ?? 0;
+                const c1 = codes[source + 1] ?? 0;
+                const c2 = codes[source + 2] ?? 0;
+                const c3 = codes[source + 3] ?? 0;
+                across[offset] = (across[offset] ?? 0) + before * c0;
+                across[offset + 1] = (across[offset + 1] ?? 0) + before * c1;
+                across[offset + 2] = (across[offset + 2] ?? 0) + before * c2;
+                across[offset + 3] = (across[offset + 3] ?? 0) + before * c3;
+                across[offset + 4] = (across[offset + 4] ?? 0) + before;
+                across[next] = (across[next] ?? 0) + after * c0;
+                across[next + 1] = (across[next + 1] ?? 0) + after * c1;
+                across[next + 2] = (across[next + 2] ?? 0) + after * c2;
+                across[next + 3] = (across[next + 3] ?? 0) + after * c3;
+                across[next + 4] = (across[next + 4] ?? 0) + after;
+              } else {
+                for (let channel = 0; channel < channels; channel++) {
+                  const code = codes[source + channel] ?? 0;
+                  across[offset + channel] = (across[offset + channel] ?? 0) + before * code;
+                  across[next + channel] = (across[next + channel] ?? 0) + after * code;
+                }
+                across[offset + channels] = (across[offset + channels] ?? 0) + before;
+                across[next + channels] = (across[next + channels] ?? 0) + after;
+              }
+            } else {
+              // A sample across the window's first or last edge: only the part inside the window is kept.
+              for (let channel = 0; channel < channels; channel++) {
+                const code = codes[source + channel] ?? 0;
+                if (inside) {
+                  across[offset + channel] = (across[offset + channel] ?? 0) + before * code;
+                }
+                if (nextInside) {
+                  across[next + channel] = (across[next + channel] ?? 0) + after * code;
+                }
+              }
               if (inside) {
-                across[offset + channel] = (across[offset + channel] ?? 0) + before * code;
+                across[offset + channels] = (across[offset + channels] ?? 0) + before;
               }
               if (nextInside) {
-                across[next + channel] = (across[next + channel] ?? 0) + after * code;
+                across[next + channels] = (across[next + channels] ?? 0) + after;
               }
-            }
-            if (inside) {
-              across[offset + channels] = (across[offset + channels] ?? 0) + before;
-            }
-            if (nextInside) {
-              across[next + channels] = (across[next + channels] ?? 0) + after;
             }
           }
         }
