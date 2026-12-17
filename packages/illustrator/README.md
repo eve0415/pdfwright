@@ -90,6 +90,8 @@ Layers are supplied in paint order, bottom first; the Layers panel shows the rev
 
 `writeIllustratorPdf()` returns the file as a fresh `Uint8Array<ArrayBuffer>`.
 
+Each visible Illustrator layer appears as a PDF layer with the same name and in drawing order. All PDF layers start on, and a layer's opacity applies to its drawing within that layer. Layers with `visible: false` are kept in the Illustrator-native copy and are omitted from the PDF artwork and Layers panel.
+
 ## Native coordinate origin
 
 The `nativeOrigin` option of `writeIllustratorPdf` chooses where the Illustrator-native copy puts its coordinate origin. It changes only the native copy in the page-piece data; the model's coordinates and the visible PDF page are the same for both values, and each value writes the same bytes on every call.

@@ -115,7 +115,7 @@ describe('visible Illustrator page', () => {
     };
     // ISO 32000-1:2008, 8.6.8, Table 74: k sets nonstroking CMYK, K sets stroking CMYK.
     expect(pageContent(render(model([{ name: 'Art', items: [painted] }])))).toBe(
-      'q\n1 0 0 1 0 0 cm\nq\n/GS1 gs\n0.1 0.2 0.3 0.4 k\n0.7 0.6 0.5 0.4 K\n2 w\n10 10 m\n40 10 l\n40 30 l\n10 30 l\nh\nB\nQ\nQ\n',
+      'q\n1 0 0 1 0 0 cm\n/OC /MC0 BDC\nq\n/GS1 gs\n0.1 0.2 0.3 0.4 k\n0.7 0.6 0.5 0.4 K\n2 w\n10 10 m\n40 10 l\n40 30 l\n10 30 l\nh\nB\nQ\nEMC\nQ\n',
     );
   });
 
