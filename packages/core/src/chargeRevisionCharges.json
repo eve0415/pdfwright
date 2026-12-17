@@ -1,5 +1,5 @@
 {
-  "revision": 74,
+  "revision": 75,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -185,6 +185,7 @@
     "renderPage.textClip": 9924,
     "renderPage.cffText": 6468,
     "renderPage.providedFont": 6885,
+    "renderPage.providedSymbol": 2513,
     "renderPage.tintTransforms": 5619,
     "renderPage.shading": 125469,
     "renderPage.radialShading": 125469,

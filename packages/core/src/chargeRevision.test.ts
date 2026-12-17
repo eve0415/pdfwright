@@ -117,6 +117,8 @@ const expectedInputs = {
   sharedProfileSource: 'dc5a232b9c1b9780873d436471a50c6f41031ac19cd5fa2251fc8d75b23f047b',
   cffTextSource: 'fb432cdf53fc263d9852b3c6a918b6cd4bd5678caba6bfcc2348a1f0079772b4',
   providedFontSource: 'fae13bae3c4dbc39c03064181331309d9ab2faad6cab140f7c3a2b8f66c90294',
+  providedSymbolProgram: 'daa0cfc0a5d7781b1ff1f0e4c579498418c7d1cec1856acb45a291a1ef2f4889',
+  providedSymbolSource: 'a3be88251facc8f4778cb0c16dfc31a7a4fcaeb89dcce14636c9a3d6cac68622',
   tintSource: '09bacf40d6684c1a8d5912d1a1e00378d5529fd1b3829fab965e1fc60015a0ff',
   shadingSource: '0045f661863b7f6b88d0ff239b54b055fe553137e14d70b662a626c3128a6648',
   radialShadingSource: '618cf2ffdc3271fc02416ea997fc511a586100825f91dc777fa54be8e7bc7d54',
@@ -1914,6 +1916,19 @@ const cffTextSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
 const providedFontSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf 2 6 Td (ABA) Tj ET', trueTypeFontObjects(undefined));
 
+// A CFF program for Symbol whose glyphs alpha and beta its own built-in encoding gives codes 0x70 and 0x71, so that through that encoding codes 0x61 and 0x62 select .notdef, which draws nothing.
+const providedSymbolProgram = (): Uint8Array =>
+  syntheticCffTable({
+    name: 'ProvidedSymbol',
+    characters: [],
+    glyphs: [{ advance: 0 }, { advance: 600, box: [50, 0, 550, 450], name: 'alpha' }, { advance: 600, box: [100, -200, 450, 700], name: 'beta' }],
+    keying: { kind: 'name', encoding: [0x70, 0x71] },
+  }).bytes;
+
+// Symbol with no program and no Encoding, whose a and b a fontProvider program draws as alpha and beta, the names the Symbol encoding gives codes 0x61 and 0x62 (ISO 32000-1:2008, Annex D.5).
+const providedSymbolSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf 2 6 Td (ab) Tj ET', [{ number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Symbol>>' }]);
+
 // Two tints of a Separation space whose tint transform is a Type 2 function, and one of a space whose Type 4 transform pops more values than it is given: 3 evaluations, 1 of which fails.
 const tintSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -3412,6 +3427,8 @@ const inputs = {
   keptGraphicsStatesSource: keptGraphicsStatesSource(),
   cffTextSource: cffTextSource(cffProgram()),
   providedFontSource: providedFontSource(),
+  providedSymbolProgram: Uint8Array.from(providedSymbolProgram()),
+  providedSymbolSource: providedSymbolSource(),
   tintSource: tintSource(),
   shadingSource: shadingSource(),
   radialShadingSource: radialShadingSource(),
@@ -4859,6 +4876,7 @@ const chargeMeasurements = () => {
     'renderPage.textClip': () => rendered(inputs.textClipSource),
     'renderPage.cffText': () => rendered(inputs.cffTextSource),
     'renderPage.providedFont': () => rendered(inputs.providedFontSource, { fontProvider: () => inputs.trueTypeProgram }),
+    'renderPage.providedSymbol': () => rendered(inputs.providedSymbolSource, { fontProvider: () => inputs.providedSymbolProgram }),
     'renderPage.tintTransforms': () => rendered(inputs.tintSource),
     'renderPage.shading': () => rendered(inputs.shadingSource),
     'renderPage.radialShading': () => drawn(inputs.radialShadingSource),
