@@ -14,6 +14,7 @@ import { byteView, writeByteRange } from '../bytes/spanView.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { internalsOf } from '../document/documentInternals.ts';
+import { copiedBytes } from '../error/allocation.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { DEFAULT_FRACTION_DIGITS, formatNumber } from '../number/formatNumber.ts';
@@ -447,7 +448,7 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
     const [name] = operation.operands;
     context.state = {
       ...context.state,
-      font: name?.kind === 'name' ? { kind: 'resource', name: Uint8Array.from(name.bytes), resources: context.resources } : undefined,
+      font: name?.kind === 'name' ? { kind: 'resource', name: copiedBytes(name.bytes, 'the bytes of a name'), resources: context.resources } : undefined,
     };
     return;
   }
@@ -489,7 +490,7 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
   const { operator } = operation;
   if (operator === 'Do') {
     context.formUses.push({
-      name: Uint8Array.from(nameBytes(operation.operands[0])),
+      name: copiedBytes(nameBytes(operation.operands[0]), 'the bytes of a name'),
       entry: context.state,
       colors: context.colors,
       inherited: context.intentInherited,
@@ -503,7 +504,11 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
     return undefined;
   }
   if (operator === 'sh') {
-    context.shadingUses.push({ name: Uint8Array.from(nameBytes(operation.operands[0])), intent: context.state.intent, inherited: context.intentInherited });
+    context.shadingUses.push({
+      name: copiedBytes(nameBytes(operation.operands[0]), 'the bytes of a name'),
+      intent: context.state.intent,
+      inherited: context.intentInherited,
+    });
     return undefined;
   }
   if (operator === 'BI' && operation.inlineImage !== undefined && context.mode === 'convert') {
@@ -536,7 +541,7 @@ const COLOR_OPERATORS = new Set(['rg', 'RG', 'g', 'G', 'k', 'K', 'cs', 'CS', 'sc
 const selectPattern = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
   const { operator } = operation;
   const last = operation.operands.at(-1);
-  const pattern = (operator === 'scn' || operator === 'SCN') && last?.kind === 'name' ? Uint8Array.from(last.bytes) : undefined;
+  const pattern = (operator === 'scn' || operator === 'SCN') && last?.kind === 'name' ? copiedBytes(last.bytes, 'the bytes of a name') : undefined;
   context.colors = operator === operator.toUpperCase() ? { ...context.colors, stroke: pattern } : { ...context.colors, fill: pattern };
 };
 

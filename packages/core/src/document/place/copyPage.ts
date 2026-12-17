@@ -9,6 +9,7 @@ import type { PdfDocument } from '../pdfDocument.ts';
 import type { CopiedObject, PlacementHost, SourceCopy } from './placementHost.ts';
 
 import { isUint8Array } from '../../bytes/isUint8Array.ts';
+import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -840,7 +841,7 @@ class ValueCopier {
       case 'name':
       case 'string':
       case 'invalid': {
-        return { ...value, bytes: Uint8Array.from(value.bytes) };
+        return { ...value, bytes: copiedBytes(value.bytes, 'the bytes of a copied value') };
       }
       default: {
         return { ...value };
@@ -1211,7 +1212,7 @@ const copyObject = (input: {
   }
   if (isUint8Array(bytes)) {
     meter.charge(bytes.byteLength);
-    return { kind: 'stream', dictionary, data: Uint8Array.from(bytes), views: false };
+    return { kind: 'stream', dictionary, data: copiedBytes(bytes, 'the copy of the stream data'), views: false };
   }
   // Data in a paged source is read a page at a time, so that a source whose maxReadBytes is a page can be copied from.
   return { kind: 'stream', dictionary, data: isSourceStreamBytes(bytes) ? copySourceSpans(bytes, meter) : heldContiguousBytes(bytes, meter), views: false };
@@ -1290,7 +1291,7 @@ const tagOfCopy = (copy: CopiedObject | undefined, key: Uint8Array | undefined):
 
 // A name with its subset tag replaced by `tag`.
 const retagged = (name: Extract<PdfDirectObject, { kind: 'name' }>, tag: string): PdfDirectObject => {
-  const bytes = Uint8Array.from(name.bytes);
+  const bytes = copiedBytes(name.bytes, 'the bytes of a name');
   for (let index = 0; index < 6; index++) {
     bytes[index] = tag.codePointAt(index) ?? 0x41;
   }
