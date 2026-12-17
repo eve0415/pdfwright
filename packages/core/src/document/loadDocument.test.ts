@@ -400,6 +400,72 @@ describe('object byte limit', () => {
   });
 });
 
+// ISO 32000-1:2008, 7.3.4.2: an octal escape, a REVERSE SOLIDUS before a CR LF, a CR LF alone and an escape of Table 3, which decode to A, nothing, one LF and one LF.
+const ESCAPES = '\\101\\\r\n\r\n\\n';
+const ESCAPES_BYTES = [0x41, 0x0a, 0x0a];
+
+// Object 3 is a literal string whose escapes each straddle one of five page boundaries of 4,096 bytes, within them and at the end of nested parentheses, and object 4 a hexadecimal string over three pages with white space between and inside digit pairs and an odd final digit (7.3.4.3); with the bytes each decodes to.
+const pagedStrings = (() => {
+  const head = buildPdf([{ xref: 'classic', objects: [catalog, pages, limitedObject('(')], trailer: '/Root 1 0 R' }]);
+  // The first byte inside the string.
+  const first = head.text.indexOf('(', head.offsets.get(3)) + 1;
+  // The escapes cut 3, 5, 6 and 8 bytes into them, and the parentheses 1 byte in.
+  const cuts = [3, 5, 6, 8];
+  let text = '';
+  const literal: Array<number> = [];
+  const fill = (to: number): void => {
+    const count = to - first - text.length;
+    text += 'a'.repeat(count);
+    literal.push(...Array.from({ length: count }, () => 0x61));
+  };
+  cuts.forEach((cut, index) => {
+    fill(4096 * (index + 1) - cut);
+    text += ESCAPES;
+    literal.push(...ESCAPES_BYTES);
+  });
+  fill(5 * 4096 - 1);
+  text += '(b)';
+  literal.push(0x28, 0x62, 0x29);
+  const digits = '6 1\r\n'.repeat(2500);
+  const pdf = buildPdf([
+    { xref: 'classic', objects: [catalog, pages, limitedObject(`(${text})`), { number: 4, body: `<${digits}\t7>` }], trailer: '/Root 1 0 R' },
+  ]);
+  return { bytes: pdf.bytes, literal: Uint8Array.from(literal), hex: Uint8Array.from([...new Uint8Array(2500).fill(0x61), 0x70]) };
+})();
+
+// The bytes of the strings that objects 3 and 4 of `document` hold.
+const stringsOf = (document: LoadedDocument): Array<Uint8Array | undefined> =>
+  [3, 4].map(number => {
+    const value = document.get(pdfReference(number, 0));
+    return value.kind === 'string' ? value.bytes : undefined;
+  });
+
+describe('strings across pages of a RandomAccessSource', () => {
+  it('decodes a literal and a hexadecimal string over more than two pages as in memory, reading each page of them past the cache once to count and once to decode', () => {
+    const { bytes, literal, hex } = pagedStrings;
+    const reads: Array<number> = [];
+    const paged = loadDocument(
+      {
+        byteLength: bytes.length,
+        read(offset, target) {
+          reads.push(offset);
+          target.set(bytes.subarray(offset, offset + target.length));
+          return target.length;
+        },
+      },
+      { sourcePageBytes: 4096 },
+    );
+    const inMemory = loadDocument(bytes);
+    reads.length = 0;
+    expect([stringsOf(paged), stringsOf(inMemory)]).toStrictEqual([
+      [literal, hex],
+      [literal, hex],
+    ]);
+    // The load kept in the cache the pages that hold the header of each object and the end of the file: pages 0, 5 and 8. The pages of each string between them are read as it is counted and again as it is decoded: pages 1 to 4 for object 3, and 6 and 7 for object 4.
+    expect(reads).toStrictEqual([4096, 8192, 12_288, 16_384, 4096, 8192, 12_288, 16_384, 24_576, 28_672, 24_576, 28_672]);
+  });
+});
+
 // A file held in memory whose object 3 is a string of `length` bytes that stand for themselves, with no run of white space before it.
 const stringFile = (length: number): Uint8Array =>
   buildPdf([{ xref: 'classic', objects: [catalog, pages, limitedObject(`(${'a'.repeat(length)})`)], trailer: '/Root 1 0 R' }]).bytes;
