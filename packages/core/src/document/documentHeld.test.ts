@@ -1,18 +1,18 @@
-import type { ObjectChange } from '../document/editedObjects.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { RenderPageOptions } from './renderPage.ts';
+import type { RenderPageOptions } from '../render/renderPage.ts';
+import type { ObjectChange } from './editedObjects.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { createBudget } from '../document/budget.ts';
-import { internalsOf } from '../document/documentInternals.ts';
-import { loadDocument } from '../document/loadDocument.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { renderPage, renderPageInterpreted } from '../render/renderPage.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
+import { createBudget } from './budget.ts';
 import { editedObjectsHeldBytes } from './documentHeld.ts';
+import { internalsOf } from './documentInternals.ts';
 import { HeldBytes } from './heldBytes.ts';
-import { renderPage, renderPageInterpreted } from './renderPage.ts';
+import { loadDocument } from './loadDocument.ts';
 
 const OPTIONS: RenderPageOptions = { size: { kind: 'resolution', pixelsPerInch: 72 } };
 

@@ -1,7 +1,7 @@
-import type { DocumentInternals } from '../document/documentInternals.ts';
-import type { ObjectChange } from '../document/editedObjects.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
+import type { DocumentInternals } from './documentInternals.ts';
+import type { ObjectChange } from './editedObjects.ts';
 import type { HeldBytes } from './heldBytes.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';

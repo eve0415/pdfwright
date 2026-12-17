@@ -3,13 +3,13 @@ import type { RenderedPage, RenderPageOptions } from './renderPage.ts';
 import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../document/budget.ts';
+import { HeldBytes } from '../document/heldBytes.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { HeldBytes } from './heldBytes.ts';
 import { renderPage, renderPageInterpreted } from './renderPage.ts';
 
 const OPTIONS: RenderPageOptions = { size: { kind: 'resolution', pixelsPerInch: 72 } };

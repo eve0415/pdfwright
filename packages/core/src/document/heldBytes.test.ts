@@ -4,9 +4,9 @@ import { describe, expect, it } from 'vitest';
 
 import { isPaintRefusal } from '../error/heldCount.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { RenderMemory } from '../render/renderMemory.ts';
 
 import { HeldBytes } from './heldBytes.ts';
-import { RenderMemory } from './renderMemory.ts';
 
 // The ledger refuses with the reason its maker gives it; these tests give one that no sub-limit uses, so that which limit refused is visible.
 const TOTAL_REASON = 'max-processed-bytes';

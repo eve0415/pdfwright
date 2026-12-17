@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { HeldBytes } from '../heldBytes.ts';
+import { HeldBytes } from '../../document/heldBytes.ts';
 
 import { DEFAULT_FONT_PROGRAM_BYTES, FontPrograms } from './fontPrograms.ts';
 
