@@ -15,6 +15,7 @@ import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { writeTable } from '../save/xrefWriter.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
+import { entryList } from '../testing/xrefEntries.ts';
 
 import { readClassicSection as readClassicSectionRaw } from './classicSection.ts';
 
@@ -63,7 +64,7 @@ const parseErrorOffset = (run: () => void): { readonly offset: number } | string
 };
 
 const entries = (section: ClassicSection): Array<Array<number | string>> =>
-  section.entries.map(entry => [entry.objectNumber, entry.type, entry.location, entry.generation]);
+  entryList(section.entries).map(entry => [entry.objectNumber, entry.type, entry.location, entry.generation]);
 
 const generationSection = (generation: number): string => `xref\n7 1\n17 ${String(generation)} f\ntrailer<<>>`;
 
@@ -200,7 +201,7 @@ describe('classic cross-reference sections', () => {
     ['2147483646 2', [2_147_483_646, 2_147_483_647]],
   ])('accepts the subsection %s, whose last number is 2^31 - 1', (header, numbers) => {
     const lines = numbers.map(() => '0000000017 00000 n \n').join('');
-    expect(read(`xref\n${header}\n${lines}trailer<<>>`).entries.map(entry => entry.objectNumber)).toStrictEqual(numbers);
+    expect(entryList(read(`xref\n${header}\n${lines}trailer<<>>`).entries).map(entry => entry.objectNumber)).toStrictEqual(numbers);
   });
 
   it.each(['2147483647 2', '2147483646 3', '4294967297 1', '-1 1'])('rejects the subsection %s at its header', header => {

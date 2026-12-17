@@ -14,6 +14,7 @@ import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { fieldWidths, indexRuns, streamData } from '../save/xrefWriter.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
+import { entryList } from '../testing/xrefEntries.ts';
 
 import { readXrefStream as readXrefStreamRaw } from './xrefStream.ts';
 
@@ -92,7 +93,7 @@ const zeroRowsLength = (count: number): number => {
 const readZeroRows = (count: number): StreamSection => read(...zeroRows(count)).section;
 
 const entries = (section: StreamSection): Array<Array<number | string>> =>
-  section.entries.map(entry => [entry.objectNumber, entry.type, entry.location, entry.generation]);
+  entryList(section.entries).map(entry => [entry.objectNumber, entry.type, entry.location, entry.generation]);
 
 describe('cross-reference streams', () => {
   it('reads W [1 2 1] entries of every type with the default Index', () => {
@@ -211,7 +212,7 @@ describe('cross-reference streams', () => {
   });
 
   it('reads an empty Index without entries, even with no width', () => {
-    expect(read('/Type/XRef/Size 0/W[0 0 0]/Index[]', new Uint8Array()).section.entries).toStrictEqual([]);
+    expect(entryList(read('/Type/XRef/Size 0/W[0 0 0]/Index[]', new Uint8Array()).section.entries)).toStrictEqual([]);
   });
 
   it('reads a type field wider than one byte as one number', () => {
@@ -226,7 +227,7 @@ describe('cross-reference streams', () => {
     for (let step = 0; step < 10; step++) {
       limit = zeroRowsLength(limit) + 1024;
     }
-    expect([zeroRowsLength(limit) + 1024, zeroRowsLength(limit + 1) + 1024, readZeroRows(limit).entries.length]).toStrictEqual([limit, limit, limit]);
+    expect([zeroRowsLength(limit) + 1024, zeroRowsLength(limit + 1) + 1024, readZeroRows(limit).entries.count]).toStrictEqual([limit, limit, limit]);
     expect(parseErrorOffset(() => readZeroRows(limit + 1))).toStrictEqual({ offset: 0 });
   });
 

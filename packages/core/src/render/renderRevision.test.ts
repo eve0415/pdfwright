@@ -1,8 +1,8 @@
-import type { FontProvider, ResampleRowsOptions } from '@pdfwright/core/render';
+import type { FontProvider, ResampleRowsOptions, SubsampleRowsOptions } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
 import { deflateZlib, loadDocument } from '@pdfwright/core';
-import { RENDER_REVISION, encodePng, renderPage, resampleRows } from '@pdfwright/core/render';
+import { RENDER_REVISION, encodePng, renderPage, resampleRows, subsampleRows } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
 
@@ -1005,4 +1005,33 @@ it('pins the codes resampleRows gives for fixed rows', async () => {
   );
   const codes = joined(sources.flatMap(({ rows, options }) => Array.from(resampleRows(rows, options))));
   assert.equal(await sha256(codes), expected.resampleRows, revisionMessage);
+});
+
+// The source rows of the pinned subsampling: 4-bit grey of 19 by 11 samples onto 6 by 5, whose rows end in a pad nibble of all ones, and the 8-bit RGBA rows of the pinned resampling onto 10 by 7.
+const subsampleSources = (): Array<{ rows: Array<Uint8Array<ArrayBuffer>>; options: SubsampleRowsOptions }> => {
+  // 4-bit samples packed two to a byte from the most significant bit (ISO 32000-1:2008, 8.9.3).
+  const fourBit = Array.from({ length: 11 }, (_, y) => {
+    const row = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0f);
+    for (let x = 0; x < 19; x++) {
+      row[x >> 1] = (row[x >> 1] ?? 0) | (((x * x * 3 + y * 5 + x * y) % 16) << ((x & 1) === 0 ? 4 : 0));
+    }
+    return row;
+  });
+  const [rgba] = resampleSources();
+  return [
+    { rows: fourBit, options: { width: 19, height: 11, channels: 1, bitsPerComponent: 4, targetWidth: 6, targetHeight: 5 } },
+    { rows: rgba?.rows ?? [], options: { width: 37, height: 23, channels: 4, bitsPerComponent: 8, targetWidth: 10, targetHeight: 7 } },
+  ];
+};
+
+it('pins the rows subsampleRows gives for fixed rows', async () => {
+  expect(RENDER_REVISION, 'Set expected.revision to RENDER_REVISION and record the hashes for it.').toBe(expected.revision);
+  const sources = subsampleSources();
+  assert.equal(
+    await sha256(joined(sources.flatMap(({ rows }) => rows))),
+    'f2abfc0afdb16e0c5e5e366ed64b22df38b8519235965f4349f7c9b5430c1196',
+    'An input fixture changed. Record its new hash and the resulting hash at the same RENDER_REVISION.',
+  );
+  const picked = joined(sources.flatMap(({ rows, options }) => Array.from(subsampleRows(rows, options))));
+  assert.equal(await sha256(picked), expected.subsampleRows, revisionMessage);
 });

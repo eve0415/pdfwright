@@ -1,10 +1,11 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
 import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
-import { sourceClusters, textUnits } from './textUnits.ts';
+import { sourceClusterStarts, sourceClusters, textUnits } from './textUnits.ts';
 
 // U+845B maps to glyph 1 and, with VS17, to glyph 2 of its own; U+8FBB keeps its glyph with VS17; U+20BB7 is astral; U+0020 and U+00A0 share glyph 4.
 const FONT = parseOpenTypeFont(
@@ -79,5 +80,61 @@ describe('sourceClusters', () => {
     const past = () => sourceClusters(atLimit + '\u0301a').next();
     expect(past).toThrow(ResourceLimitError);
     expect(past).toThrow(expect.objectContaining({ reason: 'glyph-cluster-text' }));
+  });
+});
+
+// The offsets inside the text where sourceClusterStarts says a group starts, asked at every code point in increasing order.
+const starts = (text: string): Array<number> => {
+  const startsAt = sourceClusterStarts(text);
+  const offsets: Array<number> = [];
+  for (let offset = 1; offset < text.length; offset += (text.codePointAt(offset) ?? 0) > 0xff_ff ? 2 : 1) {
+    if (startsAt(offset)) {
+      offsets.push(offset);
+    }
+  }
+  return offsets;
+};
+
+// The same offsets from the groups sourceClusters yields.
+const groupStarts = (text: string): Array<number> => {
+  let end = 0;
+  return Array.from(sourceClusters(text), cluster => (end += cluster.text.length)).filter(offset => offset < text.length);
+};
+
+describe('sourceClusterStarts', () => {
+  it('starts no group at a variation selector, and one at an ignorable not followed by a mark', () => {
+    expect(starts('\uFE0Fa\u200D\uFE0Fb')).toStrictEqual([1, 2, 4]);
+    expect(starts('a\u200B\u0301b\u2060\u2060\u0301\u0302')).toStrictEqual([3]);
+    expect(starts('\u0301\u0308A\u0301\u1000\u102C')).toStrictEqual([1, 2, 4]);
+  });
+
+  describe('properties', () => {
+    it('agrees with the groups of sourceClusters', () => {
+      const texts = fc.string({
+        unit: fc.constantFrom(
+          'a',
+          '\u{20BB7}',
+          ' ',
+          '\u0301',
+          '\u034F',
+          '\u200B',
+          '\u200D',
+          '\u2060',
+          '\uFEFF',
+          '\u00AD',
+          '\uFE0F',
+          '\u{E0100}',
+          '\u1000',
+          '\u102C',
+          '\u0E33',
+        ),
+        maxLength: 40,
+      });
+      fc.assert(
+        fc.property(texts, text => {
+          expect(starts(text)).toStrictEqual(groupStarts(text));
+        }),
+      );
+    });
   });
 });
