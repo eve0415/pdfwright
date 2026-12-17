@@ -124,7 +124,10 @@ describe('object index', () => {
       },
     };
     const mismatch = (objectNumber: number, offset: number): ReturnType<typeof validateHeaders> =>
-      validateHeaders(source, ObjectIndex.fromEntries([entry(objectNumber, 'file', [offset, 0])]), validation, 4);
+      validateHeaders(source, ObjectIndex.fromEntries([entry(objectNumber, 'file', [offset, 0])]), validation, {
+        maxTokenBytes: 4,
+        maxObjectBytes: Number.POSITIVE_INFINITY,
+      });
     expect(mismatch(1234, 2)).toBeUndefined();
     expect(mismatch(12_345, 25)).toStrictEqual({ objectNumber: 12_345, offset: 25 });
   });

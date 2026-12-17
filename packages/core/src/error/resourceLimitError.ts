@@ -64,6 +64,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-image-bytes` — Decoded image bytes that colour conversion reads in one operation, bounded by maxImageBytes.
  * - `max-native-bytes` — Decompressed Illustrator native data and the private-data blocks that wrap it, bounded by maxNativeBytes.
  * - `max-nesting` — Nesting depth bounded by maxNesting.
+ * - `max-object-bytes` — Decoded bytes of the literal strings, hexadecimal strings and names that one parse of file syntax allocates, bounded by maxObjectBytes.
  * - `max-object-stream-members` — Members declared by an object stream, bounded by maxObjectStreamMembers.
  * - `max-object-values` — Values and dictionary keys in a file object or trailer, bounded by maxObjectValues.
  * - `max-operations` — Content operations executed per page by the interpreter, or read by `readContentOperations`, bounded by maxOperations.
@@ -174,6 +175,7 @@ export type ResourceLimitReason =
   | 'max-image-bytes'
   | 'max-native-bytes'
   | 'max-nesting'
+  | 'max-object-bytes'
   | 'max-object-stream-members'
   | 'max-object-values'
   | 'max-operations'

@@ -17,6 +17,7 @@ import { chargeLexer, parseObject } from '../parse/parseObject.ts';
 
 const quiet = (): LexContext => ({
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  maxObjectBytes: Number.POSITIVE_INFINITY,
   warn: (): void => {
     // Content is compared, not validated; malformed operands compare by their bytes.
   },

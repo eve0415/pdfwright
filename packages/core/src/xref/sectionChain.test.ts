@@ -34,7 +34,15 @@ const chainOf = (bytes: Uint8Array, shift = 0): Chain => {
   const chain = readSectionChain(
     source,
     { startxref, shift },
-    { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map(), maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES, maxDecodedBytes: 1_048_576 },
+    {
+      warn,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
+      names: new Map(),
+      maxNesting: 256,
+      maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+      maxDecodedBytes: 1_048_576,
+    },
   );
   return { chain, warnings };
 };
@@ -186,7 +194,15 @@ const viewOf = (bytes: Uint8Array | ReadonlyArray<Uint8Array>, startxref: number
   const chain = readSectionChain(
     new ByteSource(bytes),
     { startxref, shift: 0 },
-    { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map(), maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES, maxDecodedBytes: 1_048_576 },
+    {
+      warn,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
+      names: new Map(),
+      maxNesting: 256,
+      maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+      maxDecodedBytes: 1_048_576,
+    },
   );
   return {
     sections: searchOrder(chain).map(section => [section.kind, section.offset, section.entries, section.trailerStart, section.trailerEnd] as const),

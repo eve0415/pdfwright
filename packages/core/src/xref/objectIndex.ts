@@ -1,9 +1,9 @@
 import type { ByteSource } from '../parse/byteSource.ts';
-import type { LexContext } from '../parse/lexer.ts';
+import type { LexContext, LexLimits } from '../parse/lexer.ts';
 import type { XrefEntry, XrefSection } from './xrefSection.ts';
 
 import { currentMeter } from '../document/operation.ts';
-import { DEFAULT_MAX_TOKEN_BYTES, Lexer, isTokenLimit } from '../parse/lexer.ts';
+import { DEFAULT_LEX_LIMITS, Lexer, isTokenLimit } from '../parse/lexer.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
 
 import { MAX_GENERATION } from './xrefSection.ts';
@@ -206,8 +206,9 @@ export interface HeaderMismatch {
 }
 
 // A context per use, so that interned names do not outlive it.
-const quiet = (maxTokenBytes: number): LexContext => ({
+const quiet = ({ maxTokenBytes, maxObjectBytes }: LexLimits): LexContext => ({
   maxTokenBytes,
+  maxObjectBytes,
   warn: (): void => {
     // Only the header's presence is checked here; parsing the object later reports what it finds.
   },
@@ -215,10 +216,10 @@ const quiet = (maxTokenBytes: number): LexContext => ({
 });
 
 /** Whether the bytes at `offset` begin with the header "n g obj" of the expected object, white space allowed before it (ISO 32000-1:2008, 7.3.10); the three tokens read are charged to the running operation. */
-export const headerMatches = (source: ByteSource, offset: number, expected: { objectNumber: number; generation: number }, maxTokenBytes: number): boolean => {
+export const headerMatches = (source: ByteSource, offset: number, expected: { objectNumber: number; generation: number }, limits: LexLimits): boolean => {
   const meter = currentMeter();
   try {
-    return source.parseAt(offset, quiet(maxTokenBytes), meter, (window, local, context, parseMeter) => {
+    return source.parseAt(offset, quiet(limits), meter, (window, local, context, parseMeter) => {
       const lexer = new Lexer(window, local, context);
       try {
         const number = lexer.next();
@@ -261,7 +262,7 @@ export const validateHeaders = (
   source: ByteSource,
   index: ObjectIndex,
   validation: HeaderValidation,
-  maxTokenBytes: number = DEFAULT_MAX_TOKEN_BYTES,
+  limits: LexLimits = DEFAULT_LEX_LIMITS,
 ): HeaderMismatch | undefined => {
   const { offsetZero } = validation;
   const deferred = validation.headers === 'on-read';
@@ -282,9 +283,7 @@ export const validateHeaders = (
       continue;
     }
     const header =
-      entry.location > 0 &&
-      entry.location < source.length &&
-      headerMatches(source, entry.location, { objectNumber, generation: entry.generation }, maxTokenBytes);
+      entry.location > 0 && entry.location < source.length && headerMatches(source, entry.location, { objectNumber, generation: entry.generation }, limits);
     // An entry for a cross-reference stream's own number that points elsewhere described only that stream, which nothing locates through the index, so it is dropped.
     if (!header && validation.skip.has(objectNumber)) {
       index.free(objectNumber);
