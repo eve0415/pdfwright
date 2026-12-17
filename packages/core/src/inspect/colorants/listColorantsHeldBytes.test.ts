@@ -218,6 +218,22 @@ describe('listColorants maxHeldBytes', () => {
     expect(bounded.processed - unbounded.processed).toBe(51_489);
   });
 
+  it('drops the font read least recently, not the one loaded first', () => {
+    const font = { body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica${pad(300)}>>` };
+    const resources = '/Font<</FA 100 0 R/FB 101 0 R/FC 102 0 R>>';
+    const bytes = textPdfBytes({
+      pages: [
+        { content: 'BT /FA 1 Tf (a) Tj /FB 1 Tf (a) Tj /FA 1 Tf (a) Tj /FC 1 Tf (a) Tj ET', resources },
+        { content: 'BT /FB 1 Tf (a) Tj /FA 1 Tf (a) Tj ET', resources },
+      ],
+      objects: [100, 101, 102].map(number => ({ number, ...font })),
+    });
+    const bounded = listed(bytes, { maxHeldBytes: 66_000 });
+    expect(bounded.pages).toStrictEqual(listed(bytes).pages);
+    // At FC's load the font read least recently is FB, while the first loaded is FA, so that dropping in the order the fonts were loaded would drop FA instead and charge 561,854 bytes.
+    expect(bounded.processed).toBe(589_460);
+  });
+
   it("empties the document's caches before it drops a font for another, keeping both fonts where they fit without the caches", () => {
     // 100,677 bytes hold both fonts beside what the call holds, as the peak with the caches off gives, but not beside the parsed objects the cache keeps.
     const held = new HeldBytes({ maxBytes: 100_677, reason: 'max-held-bytes', call: 'listColorants' });
