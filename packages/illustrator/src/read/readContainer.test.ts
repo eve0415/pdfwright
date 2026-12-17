@@ -63,8 +63,9 @@ describe('Illustrator container reader', () => {
       illustratorShapedPdf({ streams: [metaStream, block], privateEntries: '/ContainerVersion 9 /NumBlock 1' }),
       decompress,
     );
-    const { pageTrimSize, ...data } = facts;
+    const { pageTrimSize, pageSpotColorants, ...data } = facts;
     expect(pageTrimSize(0)).toStrictEqual([pt(200), pt(200)]);
+    expect(pageSpotColorants()).toStrictEqual([]);
     expect(data).toStrictEqual({
       privateKeys: ['AIMetaData', 'AIPDFPrivateData1', 'ContainerVersion', 'NumBlock'],
       containerVersion: 9,
@@ -1047,7 +1048,11 @@ it('borrows segmented private-data blocks through the allowance check and reads 
   expect(tooLarge).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
   const loadedParts = readIllustratorContainer(cuts, decompress);
   const singleParts = readIllustratorContainer(pdf, decompress);
-  expect({ ...loadedParts, pageTrimSize: loadedParts.pageTrimSize(0) }).toStrictEqual({ ...singleParts, pageTrimSize: singleParts.pageTrimSize(0) });
+  expect({ ...loadedParts, pageTrimSize: loadedParts.pageTrimSize(0), pageSpotColorants: loadedParts.pageSpotColorants() }).toStrictEqual({
+    ...singleParts,
+    pageTrimSize: singleParts.pageTrimSize(0),
+    pageSpotColorants: singleParts.pageSpotColorants(),
+  });
   const artwork = writeIllustratorPdfExample();
   const parts = Array.from({ length: Math.ceil(artwork.length / 17) }, (_, index) => artwork.subarray(index * 17, (index + 1) * 17));
   expect(readIllustratorPdf(parts, { zstandard: decompress })).toStrictEqual(readIllustratorPdf(artwork, { zstandard: decompress }));

@@ -2,7 +2,6 @@ import type { IllustratorDocument, SpotColor } from '../model/illustratorDocumen
 import type { NativeWriter } from './nativeWriter.ts';
 
 import { writtenArtboard } from '../model/firstArtboard.ts';
-import { spotNameBytes } from '../model/spotName.ts';
 
 import { documentColors } from './writeHeader.ts';
 import { writeSpotPaint } from './writeSpotPaint.ts';
@@ -13,7 +12,7 @@ export const writePalette = (writer: NativeWriter, document: IllustratorDocument
   writer.line('%AI5_BeginPalette');
   writer.line('0 0 Pb');
   for (const spot of spots) {
-    const name = { literalBytes: spotNameBytes(spot) };
+    const name = { utf8: spot.name };
     writeSpotPaint(writer, spot, 1, 'fill');
     writer.line(name);
     writer.line('Pc');

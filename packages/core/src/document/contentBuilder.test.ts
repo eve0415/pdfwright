@@ -33,6 +33,7 @@ const DRAWING_OPERATIONS = [
   'lineJoin',
   'lineWidth',
   'miterLimit',
+  'optionalContent',
   'path',
   'restore',
   'save',

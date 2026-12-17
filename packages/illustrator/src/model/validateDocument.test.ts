@@ -516,33 +516,56 @@ describe('illustrator document validation', () => {
       expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-raster-spot-alternate' }));
     });
 
-    it('requires spot.name to match the decoding of spot.nameBytes', () => {
-      const nameBytes = new TextEncoder().encode('Red');
-      expect(outcomeOf(withItems([spotPath({ ...spot, name: 'Red', nameBytes })]))).toBe('accepted');
-      const validate = validates(withItems([spotPath({ ...spot, name: 'Blue', nameBytes })]));
-      expect(validate).toThrow(ValidationError);
-      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
-      expect(validate).toThrow(/^spot\.name /u);
+    it('accepts page colorant bytes that are no encoding of spot.name', () => {
+      // Illustrator on a Japanese system names the colorant Ｂｌｕｅ in Shift_JIS on the page.
+      const blue: SpotColor = { ...spot, name: 'Ｂｌｕｅ', nameBytes: Uint8Array.of(0x82, 0x61, 0x82, 0x8c, 0x82, 0x95, 0x82, 0x85) };
+      expect(outcomeOf(withItems([spotPath(blue), spotPath({ ...spot, name: 'Blue', nameBytes: new TextEncoder().encode('Red') })]))).toBe('accepted');
     });
 
-    it('identifies colorants by their bytes when distinct colorants have the same decoded name', () => {
-      const nameBytes = Uint8Array.of(0x80);
-      const first: SpotColor = { ...spot, name: '�', nameBytes };
-      const second: SpotColor = { ...spot, name: '�', nameBytes: Uint8Array.of(0xff), alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
-      expect(outcomeOf(withItems([spotPath(first), spotPath(second)]))).toBe('accepted');
-      const conflicting = validates(withItems([spotPath(first), spotPath({ ...second, nameBytes })]));
-      expect(conflicting).toThrow(ValidationError);
-      expect(conflicting).toThrow(expect.objectContaining({ reason: 'illustrator-spot-identity' }));
+    it('holds each spot name to one page colorant and each page colorant to one name', () => {
+      const blueBytes = Uint8Array.of(0x82, 0x61, 0x82, 0x8c, 0x82, 0x95, 0x82, 0x85);
+      const blue: SpotColor = { ...spot, name: 'Ｂｌｕｅ', nameBytes: blueBytes };
+      const red: SpotColor = {
+        ...spot,
+        name: 'Ｒｅｄ',
+        nameBytes: Uint8Array.of(0x82, 0x71, 0x82, 0x85, 0x82, 0x84),
+        alternate: { space: 'cmyk', components: [0, 1, 0, 0] },
+      };
+      expect(outcomeOf(withItems([spotPath(blue), spotPath(red), spotPath({ ...blue })]))).toBe('accepted');
+      const cases: ReadonlyArray<{ readonly pair: ReadonlyArray<SpotColor>; readonly message: RegExp }> = [
+        { pair: [blue, { ...blue, nameBytes: new TextEncoder().encode('Ｂｌｕｅ') }], message: /^spot name /u },
+        { pair: [blue, { ...red, nameBytes: blueBytes, alternate: blue.alternate }], message: /^spot colorant bytes /u },
+        {
+          pair: [
+            { ...spot, name: 'Blue', nameBytes: new TextEncoder().encode('Red') },
+            { ...spot, name: 'Red' },
+          ],
+          message: /^spot colorant bytes /u,
+        },
+      ];
+      for (const { pair, message } of cases) {
+        const validate = validates(withItems(pair.map(color => spotPath(color))));
+        expect(validate).toThrow(ValidationError);
+        expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-spot-identity' }));
+        expect(validate).toThrow(message);
+      }
     });
 
     it.each([
       { name: 'All', field: 'name', color: { ...spot, name: 'All' } },
-      { name: 'None', field: 'nameBytes', color: { ...spot, name: 'None', nameBytes: new TextEncoder().encode('None') } },
+      { name: 'None', field: 'nameBytes', color: { ...spot, name: 'X', nameBytes: new TextEncoder().encode('None') } },
     ])('refuses the reserved colorant $name with a typed reason', ({ field, color }) => {
       const validate = validates(withItems([spotPath(color)]));
       expect(validate).toThrow(ValidationError);
       expect(validate).toThrow(expect.objectContaining({ reason: 'reserved-colorant' }));
       expect(validate).toThrow(new RegExp(String.raw`^spot\.${field} `, 'u'));
+    });
+
+    it('holds the page colorant bytes, not the native name, to the colorant limits', () => {
+      const longName = 'é'.repeat(64);
+      expect(new TextEncoder().encode(longName)).toHaveLength(128);
+      expect(outcomeOf(withItems([spotPath({ ...spot, name: longName, nameBytes: new Uint8Array(127).fill(0x41) })]))).toBe('accepted');
+      expect(outcomeOf(withItems([spotPath({ ...spot, name: 'None', nameBytes: new TextEncoder().encode('X') })]))).toBe('accepted');
     });
 
     it.each([

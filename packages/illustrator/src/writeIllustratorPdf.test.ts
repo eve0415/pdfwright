@@ -1,7 +1,7 @@
 import type { WriteIllustratorPdfOptions } from './index.ts';
 import type { IllustratorDocument, Layer } from './model/illustratorDocument.ts';
 
-import { InvalidArgumentError, ValidationError, compareDocuments, loadDocument, md5, pdfDate, pdfDateString } from '@pdfwright/core';
+import { InvalidArgumentError, ValidationError, compareDocuments, loadDocument, md5, pdfDate, pdfDateString, pdfName } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { writeNative } from './native/writeNative.ts';
@@ -57,12 +57,12 @@ const printableTitled: IllustratorDocument = { ...pinned, title: printable };
 
 describe('single-artboard output', () => {
   it.each([
-    { name: 'the example document', bytes: () => writeIllustratorPdfExample(), digest: '6b8aa57d05b7b5ebd671cce0b9024684' },
-    { name: 'a named artboard with bleed sides', bytes: () => writeIllustratorPdf(pinned), digest: 'f164c9f2501371761782d916f7c0f03f' },
+    { name: 'the example document', bytes: () => writeIllustratorPdfExample(), digest: '30ab2169f2069039cf0bf5dfce09bf26' },
+    { name: 'a named artboard with bleed sides', bytes: () => writeIllustratorPdf(pinned), digest: '10b90166fdce05e74f6b1621e3d6f358' },
     {
       name: 'a named artboard with bleed sides from the top-left origin',
       bytes: () => writeIllustratorPdf(pinned, { nativeOrigin: 'artboard-top-left' }),
-      digest: '79b93a5ba386baaa871e7bff2d7f288e',
+      digest: 'a67c1b1e379a11359af5db6860520329',
     },
     { name: 'the native copy of a named artboard with bleed sides', bytes: () => writeNative(pinned).bytes, digest: '0fe6903fcc9a1fa70b8084660aef2299' },
     {
@@ -70,11 +70,11 @@ describe('single-artboard output', () => {
       bytes: () => writeNative(pinned, { nativeOrigin: 'artboard-top-left' }).bytes,
       digest: '52e259270b431b5e2bc1276337b23e83',
     },
-    { name: 'a title of every printable ASCII character', bytes: () => writeIllustratorPdf(printableTitled), digest: '01c2e7c93a0f33b6483f26511aa3c5a2' },
+    { name: 'a title of every printable ASCII character', bytes: () => writeIllustratorPdf(printableTitled), digest: 'ee74fae950751d6574caa636b66d16b6' },
     {
       name: 'a title of every printable ASCII character from the top-left origin',
       bytes: () => writeIllustratorPdf(printableTitled, { nativeOrigin: 'artboard-top-left' }),
-      digest: '2e8bf5ee058bfdff3aafe6d43fabf2d1',
+      digest: '0a7e0d87d0d1684ea9ca9e8b12efba17',
     },
     {
       name: 'the native copy of a title of every printable ASCII character',
@@ -87,6 +87,71 @@ describe('single-artboard output', () => {
 });
 
 describe('illustrator PDF writer', () => {
+  it('retains Japanese layer names in the native copy and wraps every visible layer in order', () => {
+    const names = ['プライマー', '白ベタ', 'デザイン', 'カットライン', '裏面', '裏白ベタ'];
+    const items = model.layers.flatMap(layer => layer.items);
+    const layers: Array<Layer> = names.map((name, index) => ({
+      name,
+      items: index === 5 ? [] : items,
+      ...(index === 1 ? { opacity: 0.6 } : null),
+      ...(index === 4 ? { visible: false } : null),
+    }));
+    const artwork: IllustratorDocument = { ...model, layers };
+    const bytes = writeIllustratorPdf(artwork);
+    const native = readIllustratorPdf(bytes).document;
+    expect(native).toStrictEqual(normalizeModel(artwork));
+    expect(native.layers.map(layer => layer.name)).toStrictEqual(names);
+
+    const document = loadDocument(bytes);
+    const contentProperties = document.catalog().get(pdfName('OCProperties').bytes);
+    const refs = contentProperties?.kind === 'dictionary' ? contentProperties.entries.get(pdfName('OCGs').bytes) : undefined;
+    if (refs?.kind !== 'array') {
+      throw new Error('the PDF has no optional content group list');
+    }
+    const decoder = new TextDecoder('utf-16be', { fatal: true });
+    expect(
+      refs.items.map(reference => {
+        const group = reference.kind === 'reference' ? document.get(reference) : undefined;
+        const name = group?.kind === 'dictionary' ? group.entries.get(pdfName('Name').bytes) : undefined;
+        if (name?.kind !== 'string') {
+          throw new Error('an optional content group has no name');
+        }
+        expect(name.bytes.subarray(0, 2)).toStrictEqual(Uint8Array.of(0xfe, 0xff));
+        return decoder.decode(name.bytes);
+      }),
+    ).toStrictEqual(['プライマー', '白ベタ', 'デザイン', 'カットライン', '裏白ベタ']);
+
+    const page = document.page(0);
+    const properties = page.resources().get(pdfName('Properties').bytes);
+    expect(properties?.kind === 'dictionary' ? Array.from(properties.entries.entries(), ([, value]) => value) : properties).toStrictEqual(refs.items);
+    const pageObject = document.get(page.reference);
+    const contents = pageObject.kind === 'dictionary' ? pageObject.entries.get(pdfName('Contents').bytes) : undefined;
+    if (contents?.kind !== 'reference') {
+      throw new Error('the page has no content stream');
+    }
+    const operators = new TextDecoder().decode(document.decodeStream(contents).data).split('\n');
+    expect(operators.filter(line => /(?: BDC| gs| Do|^S|^EMC)$/u.test(line))).toStrictEqual([
+      '/OC /MC0 BDC',
+      '/GS1 gs',
+      'S',
+      'EMC',
+      '/OC /MC1 BDC',
+      '/GS2 gs',
+      '/Fm1 Do',
+      'EMC',
+      '/OC /MC2 BDC',
+      '/GS1 gs',
+      'S',
+      'EMC',
+      '/OC /MC3 BDC',
+      '/GS1 gs',
+      'S',
+      'EMC',
+      '/OC /MC4 BDC',
+      'EMC',
+    ]);
+  });
+
   it('writes a deterministic one-page PDF with page-piece data', () => {
     const bytes = writeIllustratorPdf(model);
     const loaded = loadDocument(bytes);

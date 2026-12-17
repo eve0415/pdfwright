@@ -12,24 +12,18 @@ export const isUtf8 = (bytes: Uint8Array): boolean => {
   }
 };
 
-// PostScript Language Reference, 3.2.2 and ISO 32000-1:2008, 7.3.4.2 define the literal delimiters and octal byte escapes.
-const escapeLiteral = (bytes: Uint8Array, escapeHighBytes: boolean): Uint8Array => {
+// PostScript Language Reference, 3.2.2 and ISO 32000-1:2008, 7.3.4.2 define the literal delimiters, which a backslash escapes.
+const escapeLiteral = (bytes: Uint8Array): Uint8Array => {
   const escaped = [40];
   for (const byte of bytes) {
-    if (byte < 32 || byte === 127 || (byte > 127 && escapeHighBytes)) {
-      escaped.push(92, 48 + (byte >> 6), 48 + ((byte >> 3) & 7), 48 + (byte & 7));
-    } else {
-      if (byte === 40 || byte === 41 || byte === 92) {
-        escaped.push(92);
-      }
-      escaped.push(byte);
+    if (byte === 40 || byte === 41 || byte === 92) {
+      escaped.push(92);
     }
+    escaped.push(byte);
   }
   escaped.push(41);
   return Uint8Array.from(escaped);
 };
-
-export const escapeNativeBytes = (bytes: Uint8Array): Uint8Array => escapeLiteral(bytes, bytes.some(byte => byte > 127) && !isUtf8(bytes));
 
 /** Encodes a PostScript literal string, preserving UTF-8 bytes in name fields. */
 export const escapeNativeString = (value: string, encoding: 'utf8' | 'ascii' = 'utf8'): Uint8Array => {
@@ -48,7 +42,7 @@ export const escapeNativeString = (value: string, encoding: 'utf8' | 'ascii' = '
       throw new ValidationError('native field requires ASCII', 'illustrator-model');
     }
   }
-  return escapeLiteral(bytes, false);
+  return escapeLiteral(bytes);
 };
 
 /** Escapes a layer name into an XML name for its XMLUID; two different names can escape alike, which `layerXmlIdentifiers` resolves. */
