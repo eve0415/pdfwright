@@ -334,6 +334,11 @@ describe('wrapText', () => {
         { text: 'a 、', start: 0, end: 3, width: 29 },
         { text: '、', start: 3, end: 4, width: 17 },
       ]);
+      // UAX #14 LB7 and LB13 keep both spaces with the 、 after them in one segment, and the two space-only pieces add up: a 、 after them is 7 + 5 + 5 + 17 = 34.
+      expect(wrapText('a  、、', weigh, 35, { overflowWrap: 'anywhere' })).toStrictEqual([
+        { text: 'a  、', start: 0, end: 4, width: 34 },
+        { text: '、', start: 4, end: 5, width: 17 },
+      ]);
       // The space after the Prepend U+0600 ends its cluster (UAX #29 GB9b), and is measured apart from it as a segment's trailing spaces are.
       const prepended = recorded();
       expect(wrapText('a\u0600 、', prepended.measure, 20, { overflowWrap: 'anywhere' })).toStrictEqual([
