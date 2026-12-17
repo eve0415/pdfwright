@@ -182,29 +182,33 @@ describe('damaged data', () => {
     expect(page.warnings).toStrictEqual([damagedWarning('partial', 'image-truncated')]);
   });
 
-  it('draws the two rows a FlateDecode stream inflates before it breaks off inside its first block, short of a whole 64 KiB chunk', () => {
-    // A zlib header and one stored block declaring the 24 bytes of the four rows (RFC 1951, 3.2.4), cut after 13 of them: the two whole rows inflated before the damage are drawn, the third row's single byte is not.
+  it('draws the two rows a FlateDecode stream inflates before it breaks off inside its first block, short of a whole 64 KiB chunk, and warns that the data ends early', () => {
+    // A zlib header and one stored block declaring the 24 bytes of the four rows (RFC 1951, 3.2.4), cut after 13 of them: the two whole rows inflated before the cut are drawn, the third row's single byte is not.
     const data = Uint8Array.from([0x78, 0x01, 0x01, 24, 0, 255 - 24, 255, ...SAMPLES.subarray(0, 13)]);
     const page = drawRows('/Filter/FlateDecode', data);
     expect([...page.rgba]).toStrictEqual(rgbaRows(...ROWS.slice(0, 2).map(pixelsOf), [CLEAR, CLEAR], [CLEAR, CLEAR]));
-    expect(page.warnings).toStrictEqual([damagedWarning('partial', 'stream-data')]);
+    expect(page.warnings).toStrictEqual([damagedWarning('partial', 'image-truncated')]);
   });
 
   it.each([
-    // ISO 32000-1:2008, 7.4.4.2: a clear-table code, 15 literal codes, then code 400, past the 272 entries the table holds by then, so the decoder fails after 15 bytes.
-    ['LZWDecode', '/Filter/LZWDecode', lzwLiterals([...SAMPLES.subarray(0, 15), 400])],
-    // 7.4.5: a literal run of 15 bytes, then a run declaring 6 bytes of which only 2 follow, so the decoder fails after 15 bytes.
-    ['RunLengthDecode', '/Filter/RunLengthDecode', Uint8Array.of(14, ...SAMPLES.subarray(0, 15), 5, ...SAMPLES.subarray(15, 17))],
+    // ISO 32000-1:2008, 7.4.4.2: a clear-table code, 15 literal codes, then code 400, past the 272 entries the table holds by then, so the decoder fails after 15 bytes on data that does not end there.
+    ['LZWDecode', '/Filter/LZWDecode', lzwLiterals([...SAMPLES.subarray(0, 15), 400]), 'stream-data'],
+    // 7.4.5: a literal run of 15 bytes, then a run declaring 6 bytes of which only 2 follow, so the data ends inside that run after 15 bytes.
+    ['RunLengthDecode', '/Filter/RunLengthDecode', Uint8Array.of(14, ...SAMPLES.subarray(0, 15), 5, ...SAMPLES.subarray(15, 17)), 'image-truncated'],
     [
       'ASCIIHexDecode then RunLengthDecode',
       '/Filter[/ASCIIHexDecode/RunLengthDecode]',
       text(`${hex(Uint8Array.of(14, ...SAMPLES.subarray(0, 15), 5, ...SAMPLES.subarray(15, 17)))}>`),
+      'image-truncated',
     ],
-  ] as const)('draws the two rows %s decodes before its data fails inside the third, and leaves the rest undrawn', (_name, filter, data) => {
-    const page = drawRows(filter, data);
-    expect([...page.rgba]).toStrictEqual(rgbaRows(...ROWS.slice(0, 2).map(pixelsOf), [CLEAR, CLEAR], [CLEAR, CLEAR]));
-    expect(page.warnings).toStrictEqual([damagedWarning('partial', 'stream-data')]);
-  });
+  ] as const)(
+    'draws the two rows %s decodes before its data fails inside the third, leaves the rest undrawn, and warns with image-truncated only where the data ends inside an element',
+    (_name, filter, data, reason) => {
+      const page = drawRows(filter, data);
+      expect([...page.rgba]).toStrictEqual(rgbaRows(...ROWS.slice(0, 2).map(pixelsOf), [CLEAR, CLEAR], [CLEAR, CLEAR]));
+      expect(page.warnings).toStrictEqual([damagedWarning('partial', reason)]);
+    },
+  );
 
   describe('DCTDecode', () => {
     it('draws the whole MCU rows a JPEG decodes before its data ends short of its EOI marker, and leaves the rest undrawn', () => {

@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB2014.icc?icc-bytes';
 import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
+import { encodeAscii85 } from '../colorConvert/inlineAscii85.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -36,7 +37,7 @@ import {
   sof,
   sos,
 } from '../testing/jpegFixture.ts';
-import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { atCuts, atEveryCut, cutPositions } from '../testing/streamCuts.ts';
 import { zeroRunZlib } from '../testing/zeroRunZlib.ts';
 
@@ -209,8 +210,8 @@ const storedBlocksZlib = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
   return concat(parts);
 };
 
-// A zlib stream holding `bytes` as literals in one final fixed Huffman block (RFC 1950, 2.2; RFC 1951, 3.2.6), whose codes are packed from their most significant bit.
-const fixedLiteralsZlib = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
+// A zlib stream holding `symbols`, literals 0 to 255 or the length codes 280 to 287, in one final fixed Huffman block closed by its end-of-block code, with `check` as its Adler-32 (RFC 1950, 2.2; RFC 1951, 3.2.6), whose codes are packed from their most significant bit.
+const fixedCodesZlib = (symbols: ReadonlyArray<number>, check: number): Uint8Array<ArrayBuffer> => {
   const output: Array<number> = [];
   let buffer = 0;
   let count = 0;
@@ -232,20 +233,24 @@ const fixedLiteralsZlib = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
   };
   put(1, 1);
   put(1, 2);
-  for (const byte of bytes) {
-    if (byte < 144) {
-      code(0b0011_0000 + byte, 8);
+  for (const symbol of symbols) {
+    if (symbol < 144) {
+      code(0b0011_0000 + symbol, 8);
+    } else if (symbol < 256) {
+      code(0b1_1001_0000 + symbol - 144, 9);
     } else {
-      code(0b1_1001_0000 + byte - 144, 9);
+      code(0b1100_0000 + symbol - 280, 8);
     }
   }
   code(0, 7);
   if (count > 0) {
     output.push(buffer);
   }
-  const check = adler32(bytes);
   return Uint8Array.of(0x78, 0x01, ...output, check >>> 24, (check >>> 16) & 0xff, (check >>> 8) & 0xff, check & 0xff);
 };
+
+// A zlib stream holding `bytes` as literals in one final fixed Huffman block (RFC 1951, 3.2.6).
+const fixedLiteralsZlib = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => fixedCodesZlib([...bytes], adler32(bytes));
 
 // Literal LZW codes between Clear and EOD, all 9 bits wide (ISO 32000-1:2008, 7.4.4.2), for data of fewer than 250 bytes.
 const lzwLiterals = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
@@ -295,6 +300,57 @@ const rowsUntilError = (generator: Iterable<Uint8Array>) => {
 };
 
 const readUntilError = (document: LoadedDocument, reference: PdfReference) => rowsUntilError(document.imageRows(reference));
+
+const clamp = (value: number, high: number): number => Math.min(Math.max(value, 0), high);
+
+/**
+ * `rows` encoded so that the bytes decoded from the first `cut` encoded bytes can be counted from `cut` alone, without decoding:
+ * - `stored`, one stored deflate block, which holds the bytes after its 7-byte header as they are (RFC 1951, 3.2.4);
+ * - `fixed`, one fixed Huffman block of 8- and 9-bit literal codes after its 3 header bits, of which every code whose last bit is present decodes (RFC 1951, 3.2.6);
+ * - `png`, one stored block of the rows each led by its PNG tag, of which the predictor yields every sample present after its row's tag (ISO 32000-1:2008, 7.4.4.4);
+ * - `runs`, RunLengthDecode literal runs of `run` bytes, then 128, of which only whole runs decode (7.4.5).
+ */
+const cutFixture = (kind: 'stored' | 'fixed' | 'png' | 'runs', rows: ReadonlyArray<Uint8Array>, data: Uint8Array, run: number) => {
+  const size = rows[0]?.length ?? 0;
+  if (kind === 'stored') {
+    return { entries: flate(), encoded: storedZlib(data), decodedAt: (cut: number) => clamp(cut - STORED_HEADER, data.length) };
+  }
+  if (kind === 'fixed') {
+    // The bit after each literal's code, counted from the start of the deflate data.
+    const ends: Array<number> = [];
+    for (const byte of data) {
+      ends.push((ends.at(-1) ?? 3) + (byte < 144 ? 8 : 9));
+    }
+    return { entries: flate(), encoded: fixedLiteralsZlib(data), decodedAt: (cut: number) => ends.filter(end => end <= (cut - 2) * 8).length };
+  }
+  if (kind === 'png') {
+    const tagged = pngEncode(rows, 1, row => row % 5);
+    return {
+      entries: flate({ Predictor: pdfInteger(12), Columns: pdfInteger(size) }),
+      encoded: storedZlib(tagged),
+      decodedAt: (cut: number) => {
+        const inflated = clamp(cut - STORED_HEADER, tagged.length);
+        return Math.floor(inflated / (size + 1)) * size + Math.max((inflated % (size + 1)) - 1, 0);
+      },
+    };
+  }
+  const pieces = sampleRowsOf(data, run);
+  return {
+    entries: { Filter: pdfName('RunLengthDecode') },
+    encoded: Uint8Array.from([...pieces.flatMap(piece => [piece.length - 1, ...piece]), 128]),
+    decodedAt: (cut: number) => {
+      let at = 0;
+      let decoded = 0;
+      for (const piece of pieces) {
+        at += piece.length + 1;
+        if (at <= cut) {
+          decoded += piece.length;
+        }
+      }
+      return decoded;
+    },
+  };
+};
 
 // `data` with its last byte changed, which for a zlib stream damages the Adler-32 of the inflated data (RFC 1950, 2.2).
 const damagedLast = (data: Uint8Array): Uint8Array<ArrayBuffer> => {
@@ -720,17 +776,20 @@ describe('imageRows', () => {
       expect(error).toMatchObject({ reason: 'image-truncated', offset });
     });
 
-    it('yields the rows before a deflate stream cut inside the last row, then the decoder error', () => {
+    it('yields the rows before a deflate stream cut inside the last row, then throws image-truncated at the length inflated, where decodeStream throws the decoder error', () => {
       const document = load();
       const reference = addImage(document, { ...gray(6, 4), ...flate() }, storedZlib(concat(rows)).subarray(0, STORED_HEADER + 20));
       const { rows: read, error } = readUntilError(document, reference);
       expect(read).toStrictEqual(rows.slice(0, 3));
       expect(error).toBeInstanceOf(ParseError);
+      // The stored block holds 20 of the 24 bytes: three rows and two bytes of the fourth.
+      expect(error).toMatchObject({ reason: 'image-truncated', offset: 20 });
       // The deflate data after the 2-byte zlib header runs out at offset 25: the block header of 5 bytes and 20 bytes of the block.
-      expect(error).toMatchObject({ reason: 'stream-data', offset: 25 });
+      expect(() => document.decodeStream(reference)).toThrow(ParseError);
+      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 25 }));
     });
 
-    it('yields the predicted rows before a deflate stream cut inside the last row, then the decoder error', () => {
+    it('yields the predicted rows before a deflate stream cut inside the last row, then throws image-truncated at the length predicted, where decodeStream throws the decoder error', () => {
       const document = load();
       const encoded = storedZlib(pngEncode(rows, 1, row => row % 5));
       // The last row's tag and two of its six samples.
@@ -742,22 +801,110 @@ describe('imageRows', () => {
       const { rows: read, error } = readUntilError(document, reference);
       expect(read).toStrictEqual(rows.slice(0, 3));
       expect(error).toBeInstanceOf(ParseError);
+      // The predictor yields the two samples of the row its input breaks off inside.
+      expect(error).toMatchObject({ reason: 'image-truncated', offset: 20 });
       // The deflate data after the 2-byte zlib header runs out at offset 29: the block header of 5 bytes and 24 bytes of the block.
-      expect(error).toMatchObject({ reason: 'stream-data', offset: 29 });
+      expect(() => document.decodeStream(reference)).toThrow(ParseError);
+      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 29 }));
     });
 
-    it('yields the rows before a compressed block cut inside a Huffman code, then the decoder error, as decodeStream throws it', () => {
+    it('yields the rows before a compressed block cut inside a Huffman code, then throws image-truncated at the length inflated, and the decoder error for a code the block cannot hold at the same place', () => {
       const document = load();
       // The block's 3 header bits and 8- and 9-bit literal codes put the first three rows in its first 153 bits, and the code of the 21st byte, from bit 171 to 180, is the one the cut at 176 bits leaves short.
       const literals = Uint8Array.from({ length: 24 }, (_, index) => (index * 37 + 11) % 256);
-      const fixed = fixedLiteralsZlib(literals);
-      const reference = addImage(document, { ...gray(6, 4), ...flate() }, fixed.subarray(0, 2 + 22));
-      const { rows: read, error } = readUntilError(document, reference);
-      expect(read).toStrictEqual([literals.slice(0, 6), literals.slice(6, 12), literals.slice(12, 18)]);
-      expect(error).toBeInstanceOf(ParseError);
-      expect(error).toMatchObject({ reason: 'stream-data', offset: 22 });
-      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 22 }));
+      const cut = addImage(document, { ...gray(6, 4), ...flate() }, fixedLiteralsZlib(literals).subarray(0, 2 + 22));
+      // The same block whole, with the code of the 21st byte replaced by length code 286, which RFC 1951, 3.2.5 says does not occur, from bit 171 to 179.
+      const symbols = [...literals];
+      symbols[20] = 286;
+      const corrupt = addImage(document, { ...gray(6, 4), ...flate() }, fixedCodesZlib(symbols, adler32(literals)));
+      const before = [literals.slice(0, 6), literals.slice(6, 12), literals.slice(12, 18)];
+      const read = [readUntilError(document, cut), readUntilError(document, corrupt)];
+      expect(read.map(({ rows: decoded }) => decoded)).toStrictEqual([before, before]);
+      expect(read.map(({ error }) => error instanceof ParseError)).toStrictEqual([true, true]);
+      expect(read.map(({ error }) => error)).toStrictEqual([
+        expect.objectContaining({ reason: 'image-truncated', offset: 20 }),
+        expect.objectContaining({ reason: 'stream-data', offset: 23 }),
+      ]);
+      expect(() => document.decodeStream(cut)).toThrow(ParseError);
+      expect(() => document.decodeStream(cut)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 22 }));
+      expect(() => document.decodeStream(corrupt)).toThrow(ParseError);
+      expect(() => document.decodeStream(corrupt)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: 23 }));
     });
+
+    // Rows 0 to 2 and two bytes of row 3 in five ASCII85Decode groups of five characters (ISO 32000-1:2008, 7.4.3).
+    const groups = new TextDecoder().decode(encodeAscii85(concat(rows).subarray(0, 20))).replace('~>', '');
+
+    it.each<readonly [string, Entries, Uint8Array, number, number, number]>([
+      ['a zlib header cut after its first byte', flate(), Uint8Array.of(0x78), 0, 0, 1],
+      // Rows 0 to 2 in literal runs of one row each, then the length byte of row 3 and three of its six bytes.
+      [
+        'a RunLengthDecode literal run cut inside its data',
+        { Filter: pdfName('RunLengthDecode') },
+        Uint8Array.from(rows.flatMap(row => [5, ...row])).subarray(0, 3 * 7 + 4),
+        3,
+        18,
+        21,
+      ],
+      ['an ASCII85Decode final group of one character with no ~ after it', { Filter: pdfName('ASCII85Decode') }, latin1Bytes(`${groups}A`), 3, 20, 26],
+      // s!!!! is 82 × 85^4, at most 2^32 - 1, so another character can complete s (ISO 32000-1:2008, 7.4.3).
+      [
+        'an ASCII85Decode final group of the highest one character that can be completed',
+        { Filter: pdfName('ASCII85Decode') },
+        latin1Bytes(`${groups}s`),
+        3,
+        20,
+        26,
+      ],
+      // s8W-! is 2^32 - 1, so s8W- padded with u exceeds it, but ! completes it (ISO 32000-1:2008, 7.4.3).
+      ['an ASCII85Decode final group that exceeds 2^32 - 1 with no ~ after it', { Filter: pdfName('ASCII85Decode') }, latin1Bytes(`${groups}s8W-`), 3, 20, 29],
+    ])(
+      'yields the rows decoded and then throws image-truncated at the length decoded for %s, where decodeStream throws stream-data',
+      (_name, entries, data, count, offset, decoderOffset) => {
+        const document = load();
+        const reference = addImage(document, { ...gray(6, 4), ...entries }, data);
+        const { rows: read, error } = readUntilError(document, reference);
+        expect(read).toStrictEqual(rows.slice(0, count));
+        expect(error).toBeInstanceOf(ParseError);
+        expect(error).toMatchObject({ reason: 'image-truncated', offset });
+        expect(() => document.decodeStream(reference)).toThrow(ParseError);
+        expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset: decoderOffset }));
+      },
+    );
+
+    // A final group that ~> closes is the encoder's, so one of one character, which encodes no byte, or one that exceeds 2^32 - 1 is malformed rather than cut (ISO 32000-1:2008, 7.4.3).
+    it.each([
+      ['one character', 'A~>', 28],
+      ['four characters that exceed 2^32 - 1', 's8W-~>', 31],
+    ])('yields the rows decoded and then throws stream-data for an ASCII85Decode final group of %s that ~> closes', (_name, tail, offset) => {
+      const document = load();
+      const reference = addImage(document, { ...gray(6, 4), Filter: pdfName('ASCII85Decode') }, latin1Bytes(`${groups}${tail}`));
+      const { rows: read, error } = readUntilError(document, reference);
+      expect(read).toStrictEqual(rows.slice(0, 3));
+      expect(error).toBeInstanceOf(ParseError);
+      // The offset is the length of the whole input, as decodeStream gives it.
+      expect(error).toMatchObject({ reason: 'stream-data', offset });
+      expect(() => document.decodeStream(reference)).toThrow(ParseError);
+      expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset }));
+    });
+
+    // A final group above 2^32 - 1 even when completed with !, the lowest digit, is corrupt whatever follows it (ISO 32000-1:2008, 7.4.3): uu!!! is 4,436,439,000, t!!!! is 83 × 85^4 and s8W.! is 2^32 + 84.
+    it.each([
+      ['uu', 27],
+      ['t', 26],
+      ['s8W.', 29],
+    ])(
+      'yields the rows decoded and then throws stream-data for an ASCII85Decode final group %s that no characters can complete, with no ~ after it',
+      (tail, offset) => {
+        const document = load();
+        const reference = addImage(document, { ...gray(6, 4), Filter: pdfName('ASCII85Decode') }, latin1Bytes(`${groups}${tail}`));
+        const { rows: read, error } = readUntilError(document, reference);
+        expect(read).toStrictEqual(rows.slice(0, 3));
+        expect(error).toBeInstanceOf(ParseError);
+        expect(error).toMatchObject({ reason: 'stream-data', offset });
+        expect(() => document.decodeStream(reference)).toThrow(ParseError);
+        expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-data', offset }));
+      },
+    );
 
     it.each<readonly [string, Uint8Array]>([
       [
@@ -2713,6 +2860,34 @@ describe('imageRows', () => {
   });
 
   describe('properties', () => {
+    it('yields the rows a cut leaves whole and then throws image-truncated at the length decoded, or reads every row where the cut falls after them, for every cut of FlateDecode, FlateDecode with a PNG predictor and RunLengthDecode data', () => {
+      const document = load();
+      fc.assert(
+        fc.property(
+          fc.integer({ min: 1, max: 7 }),
+          fc.integer({ min: 1, max: 5 }),
+          fc.constantFrom('stored', 'fixed', 'png', 'runs'),
+          fc.integer({ min: 1, max: 9 }),
+          fc.nat(99),
+          (size, height, kind, run, seed) => {
+            const rows = sampleRows(size, height, seed);
+            const data = concat(rows);
+            const { entries, encoded, decodedAt } = cutFixture(kind, rows, data, run);
+            for (let cut = 0; cut <= encoded.length; cut++) {
+              const reference = addImage(document, { ...gray(size, height), ...entries }, encoded.subarray(0, cut));
+              const decoded = decodedAt(cut);
+              const { rows: read, error } = readUntilError(document, reference);
+              expect({ cut, rows: read, error: error instanceof ParseError ? { reason: error.reason, offset: error.offset } : error }).toStrictEqual(
+                decoded >= data.length
+                  ? { cut, rows, error: undefined }
+                  : { cut, rows: rows.slice(0, Math.floor(decoded / size)), error: { reason: 'image-truncated', offset: decoded } },
+              );
+            }
+          },
+        ),
+      );
+    });
+
     it('reads the rows decodeStream gives for images past 64 KiB, whatever the offset of a 64 KiB chunk boundary in a row and the input spans', () => {
       const document = load();
       fc.assert(
