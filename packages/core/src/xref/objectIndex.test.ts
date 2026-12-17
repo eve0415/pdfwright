@@ -1,6 +1,7 @@
 import type { LoadWarning } from '../parse/loadWarning.ts';
+import type { XrefEntry } from '../testing/xrefEntries.ts';
 import type { IndexEntry } from './objectIndex.ts';
-import type { XrefEntry, XrefSection } from './xrefSection.ts';
+import type { XrefSection } from './xrefSection.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -11,6 +12,7 @@ import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
+import { entryTable, indexOfEntries } from '../testing/xrefEntries.ts';
 
 import { ABSENT, COMPRESSED, FREE, IN_FILE, ObjectIndex, validateHeaders as validateHeadersRaw } from './objectIndex.ts';
 import { defaultMaxRecoveredObjects, reconstructIndex as reconstructIndexRaw } from './recover.ts';
@@ -41,12 +43,12 @@ const validate = (text: string, index: ObjectIndex, headers: 'all' | 'on-read' =
   return { mismatch, freed };
 };
 
-const mismatchOf = (text: string, entries: Array<XrefEntry>): ReturnType<typeof validateHeaders> => validate(text, ObjectIndex.fromEntries(entries)).mismatch;
+const mismatchOf = (text: string, entries: Array<XrefEntry>): ReturnType<typeof validateHeaders> => validate(text, indexOfEntries(entries)).mismatch;
 
 const section = (entries: ReadonlyArray<XrefEntry>): XrefSection => ({
   kind: 'classic',
   offset: 0,
-  entries,
+  entries: entryTable(entries),
   trailer: new PdfDictionaryEntries([]),
   trailerStart: 0,
   trailerEnd: 0,
@@ -56,7 +58,7 @@ const views = (index: ObjectIndex): Array<IndexEntry> => [index.get(1), index.ge
 
 describe('object index', () => {
   it('keeps the first entry for each object number, free entries included', () => {
-    const index = ObjectIndex.fromEntries(
+    const index = indexOfEntries(
       [entry(1, 'file', [10, 0]), entry(3, 'free'), entry(1, 'file', [99, 0]), entry(3, 'file', [50, 0]), entry(4, 'compressed', [7, 2])],
       5,
     );
@@ -76,7 +78,7 @@ describe('object index', () => {
       ...Array.from({ length: 10 }, (_, number) => entry(number + 1, 'file', [number * 10 + 20, 0])),
       entry(50_000_000, 'free'),
     ];
-    const index = ObjectIndex.fromEntries(entries);
+    const index = indexOfEntries(entries);
     expect([index.dense, index.size, index.get(50_000_000).location, index.get(7).location, index.get(11).type]).toStrictEqual([
       false,
       50_000_001,
@@ -98,7 +100,7 @@ describe('object index', () => {
       },
     ]);
     const offset = offsetOf(pdf.offsets, 2);
-    const index = ObjectIndex.fromEntries([entry(1, 'file', [0, 0]), entry(2, 'file', [offset - 1, 0])]);
+    const index = indexOfEntries([entry(1, 'file', [0, 0]), entry(2, 'file', [offset - 1, 0])]);
     expect(validate(pdf.text, index)).toStrictEqual({ mismatch: undefined, freed: [1] });
     expect(index.get(1).type).toBe(FREE);
   });
@@ -131,7 +133,7 @@ describe('object index', () => {
       },
     };
     const mismatch = (objectNumber: number, offset: number): ReturnType<typeof validateHeaders> =>
-      validateHeaders(source, ObjectIndex.fromEntries([entry(objectNumber, 'file', [offset, 0])]), validation, {
+      validateHeaders(source, indexOfEntries([entry(objectNumber, 'file', [offset, 0])]), validation, {
         maxTokenBytes: 4,
         maxObjectBytes: Number.POSITIVE_INFINITY,
       });
@@ -148,7 +150,7 @@ describe('object index', () => {
       },
     };
     const mismatch = (offset: number): ReturnType<typeof validateHeaders> =>
-      validateHeaders(source, ObjectIndex.fromEntries([entry(1, 'file', [offset, 0])]), validation, { maxTokenBytes: 4, maxObjectBytes: 3 });
+      validateHeaders(source, indexOfEntries([entry(1, 'file', [offset, 0])]), validation, { maxTokenBytes: 4, maxObjectBytes: 3 });
     expect([mismatch(2), mismatch(26)]).toStrictEqual([
       { objectNumber: 1, offset: 2 },
       { objectNumber: 1, offset: 26 },
@@ -172,9 +174,9 @@ describe('object index', () => {
       },
     ]);
     // The skip map gives offset 7 for object 99: an entry there is the stream's own and stays in use unchecked.
-    const own = ObjectIndex.fromEntries([entry(99, 'file', [7, 0])]);
-    const stream = ObjectIndex.fromEntries([entry(99, 'file', [offsetOf(pdf.offsets, 2), 0])]);
-    const zero = ObjectIndex.fromEntries([entry(99, 'file', [0, 0])]);
+    const own = indexOfEntries([entry(99, 'file', [7, 0])]);
+    const stream = indexOfEntries([entry(99, 'file', [offsetOf(pdf.offsets, 2), 0])]);
+    const zero = indexOfEntries([entry(99, 'file', [0, 0])]);
     expect([validate(pdf.text, own), own.get(99)]).toStrictEqual([
       { mismatch: undefined, freed: [] },
       { type: IN_FILE, location: 7, generation: 0 },
@@ -196,7 +198,7 @@ describe('object index', () => {
     ]);
     const wrong = offsetOf(pdf.offsets, 1) + 1;
     const entries = [entry(1, 'file', [wrong, 0]), entry(2, 'file', [offsetOf(pdf.offsets, 2), 0]), entry(3, 'file', [0, 0]), entry(99, 'file', [wrong, 0])];
-    const index = ObjectIndex.fromEntries(entries);
+    const index = indexOfEntries(entries);
     // Object 99's entry is dropped, which needs its header read; those of objects 1 and 2 are left unchecked, the wrong one included.
     expect([validate(pdf.text, index, 'on-read'), [index.headerChecked(1), index.headerChecked(2)], index.get(3).type, index.get(99).type]).toStrictEqual([
       { mismatch: undefined, freed: [3] },
@@ -204,14 +206,15 @@ describe('object index', () => {
       FREE,
       FREE,
     ]);
-    expect(validate(pdf.text, ObjectIndex.fromEntries(entries), 'all').mismatch).toStrictEqual({ objectNumber: 1, offset: wrong });
-    const end = ObjectIndex.fromEntries([...entries, entry(4, 'file', [pdf.text.length, 0]), entry(5, 'file', [pdf.text.length - 1, 0])]);
+    expect(validate(pdf.text, indexOfEntries(entries), 'all').mismatch).toStrictEqual({ objectNumber: 1, offset: wrong });
+    const end = indexOfEntries([...entries, entry(4, 'file', [pdf.text.length, 0]), entry(5, 'file', [pdf.text.length - 1, 0])]);
     expect(validate(pdf.text, end, 'on-read').mismatch).toStrictEqual({ objectNumber: 4, offset: pdf.text.length });
   });
 
   it('lets an entry from an earlier section win and shifts in-file entries only', () => {
     const newest = section([entry(1, 'file', [10, 0]), entry(2, 'compressed', [9, 1])]);
-    const oldest = section([entry(1, 'file', [20, 0]), entry(3, 'free', [5, 2]), entry(2, 'file', [30, 0])]);
+    const oldestEntries = [entry(1, 'file', [20, 0]), entry(3, 'free', [5, 2]), entry(2, 'file', [30, 0])];
+    const oldest = section(oldestEntries);
     const expected = [
       { type: IN_FILE, location: 14, generation: 0 },
       { type: COMPRESSED, location: 9, generation: 1 },
@@ -219,7 +222,7 @@ describe('object index', () => {
     ];
     expect(views(ObjectIndex.fromSections([newest, oldest], 4))).toStrictEqual(expected);
     // An object numbered 5,000 makes the numbering sparse.
-    const sparse = ObjectIndex.fromSections([newest, section([...oldest.entries, entry(5000, 'file', [40, 0])])], 4);
+    const sparse = ObjectIndex.fromSections([newest, section([...oldestEntries, entry(5000, 'file', [40, 0])])], 4);
     expect([sparse.dense, views(sparse), sparse.get(5000)]).toStrictEqual([false, expected, { type: IN_FILE, location: 44, generation: 0 }]);
   });
 
@@ -241,8 +244,8 @@ describe('object index', () => {
   });
 
   it('switches to sparse numbering above four slots per entry plus 1,024', () => {
-    const at = ObjectIndex.fromEntries([entry(1027, 'file', [50, 0])]);
-    const past = ObjectIndex.fromEntries([entry(1028, 'file', [50, 0])]);
+    const at = indexOfEntries([entry(1027, 'file', [50, 0])]);
+    const past = indexOfEntries([entry(1028, 'file', [50, 0])]);
     expect([at.dense, at.size, at.get(1027), at.get(1026).type]).toStrictEqual([true, 1028, { type: IN_FILE, location: 50, generation: 0 }, ABSENT]);
     expect([past.dense, past.size, past.get(1028), past.get(1027).type]).toStrictEqual([false, 1029, { type: IN_FILE, location: 50, generation: 0 }, ABSENT]);
   });
@@ -251,7 +254,7 @@ describe('object index', () => {
     ['dense', 10],
     ['sparse', 50_000],
   ])('lists free entries in ascending order and frees no number it does not hold, %s', (_, high) => {
-    const index = ObjectIndex.fromEntries([entry(high, 'free'), entry(4, 'file', [9, 0]), entry(2, 'free'), entry(7, 'free'), entry(3, 'file', [8, 0])]);
+    const index = indexOfEntries([entry(high, 'free'), entry(4, 'file', [9, 0]), entry(2, 'free'), entry(7, 'free'), entry(3, 'file', [8, 0])]);
     index.free(-1);
     index.free(high + 1);
     // 5 lies below the highest number but has no entry, so it stays absent in either layout.
@@ -422,7 +425,7 @@ describe('properties', () => {
             model.set(item.objectNumber, item);
           }
         }
-        const index = ObjectIndex.fromEntries(entries, shift);
+        const index = indexOfEntries(entries, shift);
         const types = { free: FREE, file: IN_FILE, compressed: COMPRESSED } as const;
         const expected = (objectNumber: number): IndexEntry => {
           const item = model.get(objectNumber);

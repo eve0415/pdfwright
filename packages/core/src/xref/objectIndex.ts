@@ -1,6 +1,6 @@
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { LexContext, LexLimits } from '../parse/lexer.ts';
-import type { XrefEntry, XrefSection } from './xrefSection.ts';
+import type { XrefSection } from './xrefSection.ts';
 
 import { currentMeter } from '../document/operation.ts';
 import { allocate } from '../error/allocation.ts';
@@ -27,9 +27,82 @@ export interface IndexEntry {
 /** The type of an entry a section lists: free, in the file or in an object stream. */
 export type EntryType = typeof FREE | typeof IN_FILE | typeof COMPRESSED;
 
-const TYPES: Readonly<Record<XrefEntry['type'], EntryType>> = { free: FREE, file: IN_FILE, compressed: COMPRESSED };
-
 const ABSENT_ENTRY: IndexEntry = { type: ABSENT, location: 0, generation: 0 };
+
+const ENTRIES = 'the cross-reference entries';
+
+const grown = <T extends Uint8Array | Uint32Array | Float64Array>(column: T, empty: T): T => {
+  empty.set(column);
+  return empty;
+};
+
+/**
+ * Cross-reference entries in the order a section lists them, packed in columns of 17 bytes an entry rather than held as one object each: the object number, the type, the location and the generation.
+ * For an in-file entry the location is the byte offset (ISO 32000-1:2008, 7.5.4); for an entry in an object stream it is the stream's number and the generation is the index within that stream (7.5.8.3).
+ */
+export class XrefEntries {
+  /** How many entries were added. */
+  count = 0;
+  /** The highest object number added, or -1. */
+  highest = -1;
+  private numbers: Uint32Array;
+  private types: Uint8Array;
+  private locations: Float64Array;
+  private generations: Uint32Array;
+  /** Generations above MAX_GENERATION by row, which `generations` cannot hold; created only when one occurs. */
+  private largeGenerations: Map<number, number> | undefined;
+
+  /** Columns for `capacity` entries, which grow when more are added. */
+  constructor(capacity: number) {
+    this.numbers = allocate(Uint32Array, capacity, ENTRIES);
+    this.types = allocate(Uint8Array, capacity, ENTRIES);
+    this.locations = allocate(Float64Array, capacity, ENTRIES);
+    this.generations = allocate(Uint32Array, capacity, ENTRIES);
+  }
+
+  add(objectNumber: number, type: EntryType, location: number, generation: number): void {
+    if (this.count === this.numbers.length) {
+      this.grow();
+    }
+    const row = this.count++;
+    this.numbers[row] = objectNumber;
+    this.types[row] = type;
+    this.locations[row] = location;
+    if (generation > MAX_GENERATION) {
+      this.largeGenerations ??= new Map();
+      this.largeGenerations.set(row, generation);
+    } else {
+      this.generations[row] = generation;
+    }
+    this.highest = Math.max(this.highest, objectNumber);
+  }
+
+  // One column is copied at a time, so that the old columns are not all held beside the new ones.
+  private grow(): void {
+    const capacity = Math.max(16, 2 * this.numbers.length);
+    this.numbers = grown(this.numbers, allocate(Uint32Array, capacity, ENTRIES));
+    this.types = grown(this.types, allocate(Uint8Array, capacity, ENTRIES));
+    this.locations = grown(this.locations, allocate(Float64Array, capacity, ENTRIES));
+    this.generations = grown(this.generations, allocate(Uint32Array, capacity, ENTRIES));
+  }
+
+  objectNumber(row: number): number {
+    return this.numbers[row] ?? 0;
+  }
+
+  type(row: number): EntryType {
+    const type = this.types[row];
+    return type === IN_FILE || type === COMPRESSED ? type : FREE;
+  }
+
+  location(row: number): number {
+    return this.locations[row] ?? 0;
+  }
+
+  generation(row: number): number {
+    return this.largeGenerations?.get(row) ?? this.generations[row] ?? 0;
+  }
+}
 
 // The layout the index takes: numbering that is dense enough is indexed directly by object number.
 const isDense = (size: number, entries: number): boolean => size <= 4 * entries + 1024;
@@ -60,39 +133,54 @@ export class ObjectIndex {
     this.generations = new Uint32Array(count);
   }
 
-  /** Builds the index from entries in precedence order: the first entry for an object number wins. */
-  static fromEntries(entries: ReadonlyArray<XrefEntry>, shift = 0): ObjectIndex {
+  /** Builds the index from tables of entries in precedence order: the first entry for an object number wins. */
+  static fromTables(tables: ReadonlyArray<XrefEntries>, shift = 0): ObjectIndex {
     let highest = -1;
-    for (const entry of entries) {
-      highest = Math.max(highest, entry.objectNumber);
+    let total = 0;
+    for (const table of tables) {
+      highest = Math.max(highest, table.highest);
+      total += table.count;
     }
     const size = highest + 1;
-    if (isDense(size, entries.length)) {
+    if (isDense(size, total)) {
       const index = new ObjectIndex(size, undefined, size);
-      for (const entry of entries) {
-        index.fill(entry.objectNumber, TYPES[entry.type], entry.location, entry.generation, shift);
+      for (const table of tables) {
+        for (let row = 0; row < table.count; row++) {
+          index.fill(table.objectNumber(row), table.type(row), table.location(row), table.generation(row), shift);
+        }
       }
       return index;
     }
-    const order = entries
-      .map((entry, position) => ({ entry, position }))
-      .toSorted((left, right) => left.entry.objectNumber - right.entry.objectNumber || left.position - right.position);
-    const unique = order.filter((item, position) => position === 0 || order[position - 1]?.entry.objectNumber !== item.entry.objectNumber);
-    const index = new ObjectIndex(
-      size,
-      Uint32Array.from(unique, item => item.entry.objectNumber),
-      unique.length,
-    );
-    for (const [slot, item] of unique.entries()) {
-      index.fill(slot, TYPES[item.entry.type], item.entry.location, item.entry.generation, shift);
+    // The distinct object numbers, sorted, are the slots; each entry then fills its number's slot unless an earlier entry did.
+    const all = allocate(Uint32Array, total, 'the object numbers of the cross-reference entries');
+    let position = 0;
+    for (const table of tables) {
+      for (let row = 0; row < table.count; row++) {
+        all[position++] = table.objectNumber(row);
+      }
+    }
+    all.sort();
+    let distinct = 0;
+    for (const number of all) {
+      if (distinct === 0 || all[distinct - 1] !== number) {
+        all[distinct++] = number;
+      }
+    }
+    const numbers = allocate(Uint32Array, distinct, 'the object numbers of the cross-reference index');
+    numbers.set(all.subarray(0, distinct));
+    const index = new ObjectIndex(size, numbers, distinct);
+    for (const table of tables) {
+      for (let row = 0; row < table.count; row++) {
+        index.fill(index.slot(table.objectNumber(row)), table.type(row), table.location(row), table.generation(row), shift);
+      }
     }
     return index;
   }
 
   /** Builds the index from cross-reference sections in search order. */
   static fromSections(sections: ReadonlyArray<XrefSection>, shift = 0): ObjectIndex {
-    return ObjectIndex.fromEntries(
-      sections.flatMap(section => section.entries),
+    return ObjectIndex.fromTables(
+      sections.map(section => section.entries),
       shift,
     );
   }
