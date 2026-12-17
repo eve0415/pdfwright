@@ -459,7 +459,7 @@ const onceFrom = <T>(compute: (source: FontSource) => T): ((source: FontSource) 
 };
 
 // Table 122, FontFile2: "(Optional; PDF 1.1) A stream containing a TrueType font program". The program is decoded once, on the first call that reads it, through the source of the model that calls, and each table is read once. `fontFile` is the descriptor's FontFile2 entry when it is a reference: a stream is always an indirect object (7.3.8.1), so a direct entry names no program.
-// The decoded program, kept for the call, is taken through `held` at its length once decoded, unless it is a view of bytes the document's source holds anyway; a refusal keeps nothing, so the next read decodes it again.
+// The decoded program, kept for the call, is taken through `held` at its length once decoded, unless it is a view of a file held in memory; a refusal keeps nothing, so the next read decodes it again.
 const readEmbeddedTables = (fontFile: PdfReference | undefined, held: HeldCount | undefined): EmbeddedTables => {
   const program = onceFrom((source): Uint8Array | string | undefined => {
     const stream = source.objects.deref(fontFile);
@@ -467,7 +467,8 @@ const readEmbeddedTables = (fontFile: PdfReference | undefined, held: HeldCount 
       return undefined;
     }
     const data = decodedData(source, stream);
-    if (held !== undefined && typeof data !== 'string' && !source.objects.store.source.holds(data)) {
+    const bytes = source.objects.store.source;
+    if (held !== undefined && typeof data !== 'string' && !(bytes.pages === undefined && bytes.holds(data))) {
       held.reserve(data.byteLength);
     }
     return data;

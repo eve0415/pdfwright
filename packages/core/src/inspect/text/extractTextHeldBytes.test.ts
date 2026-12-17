@@ -1,4 +1,5 @@
 import type { LoadOptions } from '../../document/loadDocument.ts';
+import type { RandomAccessSource } from '../../parse/sourcePages.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { ExtractTextOptions, PageText, TextFont } from './extractText.ts';
 
@@ -65,6 +66,15 @@ const type3 = textPdfBytes({
   ],
 });
 
+// `bytes` as a RandomAccessSource, which the document reads in pages on demand.
+const randomAccess = (bytes: Uint8Array): RandomAccessSource => ({
+  byteLength: bytes.length,
+  read(offset, target) {
+    target.set(bytes.subarray(offset, offset + target.length));
+    return target.length;
+  },
+});
+
 // A page's text with each font's embedded cmap, whose functions two loads make anew, replaced by the characters it maps glyph 1 from, so that the texts of two loads can be compared whole.
 type ComparableText = Omit<PageText, 'fonts'> & {
   readonly fonts: ReadonlyArray<Omit<TextFont, 'cmap'> & { readonly cmap: ReadonlyArray<number> | undefined }>;
@@ -78,7 +88,7 @@ interface Extracted {
 }
 
 // What extracting the first page of `bytes`, freshly loaded under `load`, gives and charges, under `options` and with `held` as the call's ledger when one is given.
-const extracted = (bytes: Uint8Array, options: ExtractTextOptions = {}, held?: HeldBytes, load: LoadOptions = UNCACHED): Extracted => {
+const extracted = (bytes: Uint8Array | RandomAccessSource, options: ExtractTextOptions = {}, held?: HeldBytes, load: LoadOptions = UNCACHED): Extracted => {
   const document = loadDocument(bytes, load);
   const budget = createBudget([document]);
   const text = budget.run(() => (held === undefined ? extractText(document, 0, options) : extractTextHeld(document, 0, options, held)));
@@ -86,7 +96,7 @@ const extracted = (bytes: Uint8Array, options: ExtractTextOptions = {}, held?: H
 };
 
 // Each holder's peak and what it still takes after the call, under a ledger with a bound no reservation reaches, with the ledger's peak, after checking that the call extracts and charges what one without a ledger does and gives everything back.
-const holders = (bytes: Uint8Array): { readonly peak: number; readonly holders: Record<string, readonly [number, number]> } => {
+const holders = (bytes: Uint8Array | RandomAccessSource): { readonly peak: number; readonly holders: Record<string, readonly [number, number]> } => {
   const held = new HeldBytes(LARGE);
   expect(extracted(bytes, {}, held)).toStrictEqual(extracted(bytes));
   expect(held.usedBytes).toBe(0);
@@ -212,8 +222,11 @@ describe('extractText under a held-bytes ledger with a bound', () => {
     });
   });
 
-  it('counts no program the document source already holds, as an unfiltered stream gives it', () => {
-    expect(holders(glyphs(3, true)).holders['The font programs']).toStrictEqual([0, 0]);
+  it('counts no program an unfiltered stream gives as a view of a file held in memory, and counts one a source read on demand gives', () => {
+    expect([holders(glyphs(3, true)).holders['The font programs'], holders(randomAccess(glyphs(3, true))).holders['The font programs']]).toStrictEqual([
+      [0, 0],
+      [796, 0],
+    ]);
   });
 
   it('gives everything back when a holder refuses, whichever refuses', () => {
