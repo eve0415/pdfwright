@@ -52,6 +52,7 @@ const CONVERTED = [
   'render/page/drawPath.ts',
   'render/page/glyphUnion.ts',
   'render/page/pageRender.ts',
+  'render/page/paintColour.ts',
   'render/renderPage.ts',
   'render/scan.ts',
   'render/shading/meshTriangles.ts',
