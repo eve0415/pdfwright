@@ -34,14 +34,13 @@ const partOf = (value: number, low: number, high: number, count: number): number
 
 const band = (value: number, low: number, high: number): number => partOf(value, low, high, LARGE_BANDS);
 
-// What a CoverIndex counts for what it adds, each above what the same structure held on Node 26, measured as heap used plus ArrayBuffers after a forced collection over 100,000 to 300,000 entries:
-// a rectangle's key among those seen under its clip, beside a byte for each character of the key, above the 84 bytes a key of 19 characters and its entry in a Set held, at most, in the index of 50,000 to 150,000 fills after one glyph, its entry in a list left out;
+// What a CoverIndex counts for a rectangle's key among those seen under its clip, beside a byte for each character of the key: 72, above the 84 bytes a key of 19 characters and its entry in a Set held at most in the index of 50,000 to 150,000 fills after one glyph, its entry in a list left out, on Node 26, measured as heap used plus ArrayBuffers after a forced collection.
 const INDEX_KEY_HELD_BYTES = 72;
-// a clip's Set of keys and its entry in the WeakMap of clips, above the 312 bytes they held with one such key;
+// What a CoverIndex counts for a clip's Set of keys and its entry in the WeakMap of clips: 248, above the 312 bytes they held with one such key on Node 26, measured as heap used plus ArrayBuffers after a forced collection over 100,000 to 300,000 entries.
 const INDEX_CLIP_HELD_BYTES = 248;
-// an entry of a list of fills, above the 10.4 bytes an entry held as a list grows;
+// What a CoverIndex counts for an entry of a list of fills: 12, above the 10.4 bytes an entry held as a list grows on Node 26, measured as heap used plus ArrayBuffers after a forced collection over 100,000 to 300,000 entries.
 const INDEX_SLOT_HELD_BYTES = 12;
-// and a new list of one fill under a new cell or band, above the 105 bytes it and its entry in a Map held.
+// What a CoverIndex counts for a new list of one fill under a new cell or band: 112, above the 105 bytes it and its entry in a Map held on Node 26, measured as heap used plus ArrayBuffers after a forced collection over 100,000 to 300,000 entries.
 const INDEX_LIST_HELD_BYTES = 112;
 
 // Adds `cover` to the list of `index` under `key`, making the list when there is none, after taking what that adds through `held`.
