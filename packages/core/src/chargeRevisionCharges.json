@@ -1,5 +1,5 @@
 {
-  "revision": 73,
+  "revision": 74,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -73,8 +73,9 @@
     "imageRows.unfiltered": 20480,
     "imageRows.identityCrypt": 20480,
     "imageRows.longPredictorRow": 136841,
-    "imageRows.failedPredictor": 135246,
+    "imageRows.failedPredictor": 69710,
     "imageRows.failedMiddleFilter": 200535,
+    "imageRows.endedChain": 69178,
     "imageRows.trailerStep": 266349,
     "imageRows.dct": 6669,
     "imageRows.dctAfterFlate": 7065,
@@ -170,7 +171,7 @@
     "budget.firstEntry": 36008,
     "budget.bothEntries": 66453,
     "budget.refusedInside": 2197,
-    "renderPage.failedPredictorChain": 149533,
+    "renderPage.failedPredictorChain": 83997,
     "renderPage.rectangleFill": 826,
     "renderPage.largeCidWidths": 6012,
     "renderPage.useCMapChain": 8646,

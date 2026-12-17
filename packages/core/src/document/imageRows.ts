@@ -72,7 +72,7 @@ export interface ImageRowsOptions {
   readonly onIndirectRead?: (reference: Readonly<PdfReference>, read: () => ReadonlyPdfObject) => void;
   /**
    * Called with each FlateDecode trailer warning `decodeStream` gives for the same data: `flate-truncated-trailer`, `flate-checksum-mismatch` or `flate-trailing-data` (RFC 1950, 2.2 and 2.3), in the order `decodeStream` gives them.
-   * With this callback, once the last row of an image whose filters include FlateDecode is yielded, the read takes one step more when it is asked for the row after it, as a `for…of` loop asks: it decodes what each filter has left, the trailer included, while the filters and predictors produce at most 65,536 bytes more. When every filter has reached its end within that step, the generator calls this callback synchronously with each warning, in the call that ends it; otherwise, as when decoded data runs on past Height rows beyond that bound, it reports none. A read without this callback, one of an image with no FlateDecode filter, or one that stops at the last row takes no step and reports nothing.
+   * With this callback, once the last row of an image whose filters include FlateDecode is yielded, the read takes one step more when it is asked for the row after it, as a `for…of` loop asks: it decodes what each filter has left, the trailer included, and reads on the output of the filters before each filter that ended before them, from the filter nearest the last toward the first, while the filters and predictors produce at most 65,536 bytes more. When every filter has reached its end within that step, the generator calls this callback synchronously with each warning, in the call that ends it; otherwise, as when decoded data runs on past Height rows beyond that bound, it reports none. A read without this callback, one of an image with no FlateDecode filter, or one that stops at the last row takes no step and reports nothing.
    * For an image whose last filter is DCTDecode, the filters before it are decoded whole by the call, so no step is taken: their warnings are given in the call of the generator that ends it once the last row is yielded, and none when the read stops before.
    * The step's output is charged like any other, and a limit, a `shouldStop` stop or damage that the step meets ends it without error and without warnings, since every row came first; a failure of the engine or of the document's source is thrown.
    * A throw ends the read and propagates unchanged; a value that is not a function throws InvalidArgumentError with reason `stream-options` from the call.
@@ -352,7 +352,7 @@ const openJpegImage = (image: JpegImage): OpenedImageRows => {
 /**
  * Opens the rows of the image XObject `reference` names, inside the running operation: resolves the stream, checks its filters, reads its geometry, checks `options` and every row size against maxRowBytes, and reads the decode parameters its filters read, telling `options.onIndirectRead` of each follow, so that every refusal that needs no data is thrown here.
  * Returns the reading itself, with the layout of its rows as `layout`, to run inside the steps of a read: it charges the encoded bytes once and each filter's output to the running meter, and nothing for the rows it copies out of the data, and yields Height rows of ceil(Width × components × BitsPerComponent / 8) bytes (ISO 32000-1:2008, 8.9.3), each a fresh array, reading no chunk past the last row; with `options.onWarning`, it then takes the step that option describes when it is asked for the row after the last.
- * A filter that ends or fails reads the output of the filters before it on only while each is within `maxDecodedBytes`, the document's limit on a filter's output, as streamedChunks describes.
+ * A filter that ends or fails reads the output of the filters before it no further, as streamedChunks describes, except in that step, which reads on, under its bound, the output of the filters before each filter that ended, so that their trailer warnings can be reported.
  * DCTDecode is read as the last filter only: the call decodes the filters before it whole and reads the JPEG's headers, checking BitsPerComponent 8, the frame's components against the colour space's, its coefficient bytes against `options.maxCoefficientBytes`, its scans against `options.maxScans` and its row against maxRowBytes, and the reading yields the frame's rows through the decoder `renderPage` uses, charging the encoded bytes of data no filter decoded, the coefficient bytes of each scan and each MCU row's output to the running meter.
  */
 export const openImageRows = (
@@ -446,6 +446,8 @@ export const openImageRows = (
     // The meter the stages charge, which the step after the last row bounds.
     let stageMeter: WorkMeter = outputMeter;
     const warnings: Array<LoadWarning> = [];
+    // Whether the read is in the step after the last row, where a filter that ends reads the output of the filters before it on to its end.
+    let step = false;
     // The predictor rows were checked against the image row when the read was opened.
     const chunks = streamedChunks(data, filters, {
       meter: {
@@ -469,7 +471,7 @@ export const openImageRows = (
       warn: warning => {
         warnings.push(warning);
       },
-      maxDecodedBytes,
+      readOn: () => step,
       maxPredictorRowBytes: Number.POSITIVE_INFINITY,
     })[Symbol.iterator]();
     try {
@@ -481,6 +483,7 @@ export const openImageRows = (
       }
       // RFC 1950, 2.3: a decompressor checks the Adler-32 that follows the deflate data, so the step reads on to each FlateDecode trailer, bounded so that data running on past the last row costs at most one chunk of output.
       stageMeter = new FilterOutputMeter(TRAILER_STEP_BYTES, outputMeter);
+      step = true;
       let ended = false;
       try {
         while (!ended) {
