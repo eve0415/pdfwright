@@ -74,13 +74,19 @@ const pick = (row: Uint8Array, width: number, targetWidth: number, channels: num
     }
     return;
   }
-  let bit = 0;
+  // A byte index and a shift rather than one bit index, which int32 bit operations would wrap past 2^31 bits; `bits` divides 8, so the shift reaches 0 exactly.
+  let at = 0;
+  let shift = 8 - bits;
   for (let target = 0; target < targetWidth; target++) {
     const first = columns.next() * channels;
     for (let channel = 0; channel < channels; channel++) {
-      const at = bit >> 3;
-      out[at] = (out[at] ?? 0) | (sampleAt(row, first + channel, bits) << (8 - bits - (bit & 7)));
-      bit += bits;
+      out[at] = (out[at] ?? 0) | (sampleAt(row, first + channel, bits) << shift);
+      if (shift === 0) {
+        at++;
+        shift = 8 - bits;
+      } else {
+        shift -= bits;
+      }
     }
   }
 };
