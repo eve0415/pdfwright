@@ -1,4 +1,5 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { HeldCount } from '../error/heldCount.ts';
 import type { Bounded, BoundedFunction } from '../function/boundedFunction.ts';
 import type { CalculatorWord } from '../function/calculatorFunction.ts';
 import type { FunctionResolver, PdfFunction } from '../function/pdfFunction.ts';
@@ -6,6 +7,7 @@ import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } f
 import type { ObjectReader } from './defaultColorSpace.ts';
 
 import { currentMeter } from '../document/operation.ts';
+import { HeldMirror } from '../error/heldCount.ts';
 import { ParseError } from '../error/parseError.ts';
 import { decodedData, numberOf } from '../font/fontValues.ts';
 import { boundedReal, createBoundedFunctionReader } from '../function/boundedFunction.ts';
@@ -107,6 +109,9 @@ const KEYED_TINT_BYTES = 4;
 // The evaluations one instance keeps, and the numbers they hold in all: their tints, outputs and the two bounds of each output.
 const MAX_EVALUATIONS = 4096;
 const MAX_EVALUATION_NUMBERS = 65_536;
+// What a kept evaluation is counted at under a held-bytes ledger, beside EVALUATION_NUMBER_HELD_BYTES for each number it holds: 640 and 16, above the 741 bytes an evaluation of 13 numbers of a Separation space, 555 of 14 of a DeviceN space of two colorants and 1,218 of 44 of one of 32, at most, that 1,000 to 4,095 evaluations kept held on Node 26, measured as heap used plus ArrayBuffers after a forced collection.
+const EVALUATION_HELD_BYTES = 640;
+const EVALUATION_NUMBER_HELD_BYTES = 16;
 // The bytes the built transforms one instance keeps are counted as holding in all, the one used last counted inside it but kept whatever its count, as a multiple of the document's `maxDecodedBytes`, so that the transforms of about four of the largest tables a stream may decode stay kept together; and what each is counted as holding, measured to cover its heap, apart from arrays nested hundreds of levels deep, which hold up to about 1.3 times their count: for the transform, for each function object it reads, for each byte of a calculator program besides its data, which is held read into words twice, for the function and on bounds, and for each value of the objects it reads (`countedObject`); the decoded data of each stream it reads counts once.
 const KEPT_DECODED_LIMITS = 4;
 const KEPT_BUILT_BYTES = 4096;
@@ -240,12 +245,29 @@ export class TintTransforms {
   private evaluations = 0;
   private numbers = 0;
   private revision: number;
+  private readonly heldCount: HeldMirror;
 
-  constructor(document: DocumentInternals, read: ObjectReader, maxKeptBytes: number = KEPT_DECODED_LIMITS * document.maxDecodedBytes) {
+  /**
+   * Given `held`, the instance takes through it what the transforms it keeps are counted as holding (`keptBytes`), with EVALUATION_HELD_BYTES for each evaluation kept and EVALUATION_NUMBER_HELD_BYTES for each number the evaluations hold, before it keeps a transform or an evaluation, gives back what it drops, and gives back the rest at `releaseHeld` (CWE-770).
+   */
+  constructor(document: DocumentInternals, read: ObjectReader, maxKeptBytes: number = KEPT_DECODED_LIMITS * document.maxDecodedBytes, held?: HeldCount) {
     this.document = document;
     this.read = read;
     this.maxKeptBytes = maxKeptBytes;
     this.revision = document.objects.objectRevision;
+    this.heldCount = new HeldMirror(held);
+  }
+
+  /** Gives back what the instance took through `held`, when the call ends. */
+  releaseHeld(): void {
+    this.heldCount.to(0);
+  }
+
+  // Takes through `held` what the kept transforms and evaluations are counted at, with `bytes` and `evaluations` evaluations holding `numbers` numbers about to be kept beside them.
+  private hold(bytes = 0, evaluations = 0, numbers = 0): void {
+    this.heldCount.to(
+      this.heldBytes + bytes + (this.evaluations + evaluations) * EVALUATION_HELD_BYTES + (this.numbers + numbers) * EVALUATION_NUMBER_HELD_BYTES,
+    );
   }
 
   /** The bytes the built transforms kept are counted as holding in all. */
@@ -297,6 +319,7 @@ export class TintTransforms {
       this.newest = undefined;
       this.evaluations = 0;
       this.numbers = 0;
+      this.hold();
     }
     const value = space.items[3];
     // A transform depends only on its function, so spaces that name one indirect function share its transform; a direct function is known by its indirect space.
@@ -382,10 +405,12 @@ export class TintTransforms {
       this.keyed.set(key, kept);
     }
     if (built !== undefined) {
+      this.hold(built.bytes);
       this.held.add(kept);
       this.heldBytes += built.bytes;
       this.newest = kept;
       this.trim(kept);
+      this.hold();
     }
     return built;
   }
@@ -453,6 +478,7 @@ export class TintTransforms {
     }
     const numbers = tints.length + (evaluation === undefined ? 0 : evaluation.outputs.length + 2 * (evaluation.bounded?.length ?? 0));
     if (this.evaluations < MAX_EVALUATIONS && this.numbers + numbers <= MAX_EVALUATION_NUMBERS) {
+      this.hold(0, 1, numbers);
       this.evaluations++;
       this.numbers += numbers;
       transform.numbers += numbers;

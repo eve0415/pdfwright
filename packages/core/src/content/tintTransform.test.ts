@@ -6,6 +6,7 @@ import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
+import { HeldBytes } from '../document/heldBytes.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -1312,5 +1313,39 @@ describe('objects counted', () => {
     const entries = { entries: yielded };
     // @ts-expect-error -- a caller without type checking can pass any object with an entries method as the entries.
     expect(countedObject(pdfDictionary(entries))).toStrictEqual({ bytes: 1226, values: 5 });
+  });
+});
+
+describe('held bytes', () => {
+  it('takes what the transforms it keeps count, with 640 bytes for each evaluation and 16 for each number they hold, gives back what its bound drops, and the rest at releaseHeld', () => {
+    const account = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkPaints' }).account('The tint transforms');
+    const figures = inOperation(() => {
+      const document = textPdf({ pages: [{ content: '' }], objects: sharedJunk('DeviceGray') });
+      const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+      // A bound of one transform, so that building the next drops the one before it with its evaluations.
+      const transforms = new TintTransforms(document, read, 200_000, account);
+      const kept = [
+        [100, 0.25],
+        [100, 0.5],
+        [100, 0.5],
+        [101, 0.25],
+      ].map(([number = 0, tint = 0]) => {
+        transforms.alternate(read(pdfReference(number, 0)), [tint]);
+        return [transforms.keptBytes, account.rawBytes] as const;
+      });
+      transforms.releaseHeld();
+      return [kept, account.peakBytes, account.rawBytes];
+    });
+    // 704 bytes an evaluation of one tint, one output and its two bounds; a tint met again keeps nothing more. The peak is taken before the transform the second space builds is kept, beside the first and its two evaluations, which the bound then drops.
+    expect(figures).toStrictEqual([
+      [
+        [174_914, 175_618],
+        [174_914, 176_322],
+        [174_914, 176_322],
+        [174_914, 175_618],
+      ],
+      2 * 174_914 + 2 * 704,
+      0,
+    ]);
   });
 });
