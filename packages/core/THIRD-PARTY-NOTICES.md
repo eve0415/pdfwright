@@ -138,6 +138,7 @@ This profile is made available by the International Color Consortium, and may be
 - Use: `scripts/generateCombiningClasses.ts` keeps the Mn, Mc and Me code points and the Below and Above canonical combining classes for Mn and Me in `src/font/fontFile/combiningClasses.ts`.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt>, Unicode 18.0.0 (sha256 `09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9`).
 - Use: `scripts/generateCombiningClasses.ts` keeps the Default_Ignorable_Code_Point ranges in `src/font/fontFile/combiningClasses.ts`.
+- Use: also the Indic_Conjunct_Break values Linker, Consonant and Extend, which the extended grapheme cluster rules read, generated into `src/font/lineBreak/graphemeBreakProperties.ts` by `scripts/generateGraphemeBreak.ts`, which keeps those ranges and drops the rest.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/DerivedAge.txt>, Unicode 18.0.0 (sha256 `58b04334e3a31f9612694bbc3f6bff4a302b7d424565bca9c47e30aa74f8dbac`).
 - Use: `scripts/generateCombiningClasses.ts` keeps the ranges assigned by Unicode 16.0 in `src/font/fontFile/combiningClasses.ts` for canonical composition.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/Scripts.txt>, Unicode 18.0.0 (sha256 `0071fd81b6aeae25f6e8bce8efec3066a6476a91b49bdb2f52dc76e817862a6a`).
@@ -148,6 +149,11 @@ This profile is made available by the International Color Consortium, and may be
 - Use: `scripts/generateLineBreak.ts` reads the General_Category values Mn, Mc, Pi, Pf and Cn to resolve and split the Line_Break classes and to find the unassigned Extended_Pictographic code points in `src/font/lineBreak/lineBreakProperties.ts`.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/emoji/emoji-data.txt>, Unicode 18.0.0 (sha256 `80d00f8e616a0ef27fd6b8de3b758c06383b5d917e2977709578e68baf733bf1`).
 - Use: `scripts/generateLineBreak.ts` keeps the Extended_Pictographic code points that are unassigned in `src/font/lineBreak/lineBreakProperties.ts`.
+- Use: also every Extended_Pictographic code point, which the extended grapheme cluster rules read, generated into `src/font/lineBreak/graphemeBreakProperties.ts` by `scripts/generateGraphemeBreak.ts`, which keeps those ranges and drops the other properties and the comments.
+- Source: <https://www.unicode.org/Public/18.0.0/ucd/auxiliary/GraphemeBreakProperty.txt>, Unicode 18.0.0 (sha256 `0839dcb79e4ac639ecd538b1abf7c9d22e3f9dd265b7e182d33627aa4d75b45a`).
+- Use: the Grapheme_Cluster_Break value of each character, which the extended grapheme cluster rules (UAX #29) read, generated into `src/font/lineBreak/graphemeBreakProperties.ts` by `scripts/generateGraphemeBreak.ts`, which writes each value as its short alias, joins adjacent ranges of one value and drops the comments.
+- Source: <https://www.unicode.org/Public/18.0.0/ucd/auxiliary/GraphemeBreakTest.txt>, Unicode 18.0.0 (sha256 `b0cf047ee94485bbdc846de2b902f5f8a815f6b674f9d04223cddadd91c9df31`).
+- Use: the conformance test cases of the extended grapheme cluster rules, generated into `src/font/lineBreak/graphemeBreakTestCases.ts` by `scripts/generateGraphemeBreak.ts`, which keeps each test line without its comment; only the tests read it, and it is not in the published package.
 - Copyright: "© 2026 Unicode®, Inc.".
 - Licence: Unicode License v3, which each file points to through <https://www.unicode.org/terms_of_use.html>, the text of <https://www.unicode.org/license.txt> (sha256 `e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96`):
 
