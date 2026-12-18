@@ -717,6 +717,9 @@ describe('read limits', () => {
   // Recorded from the implementation: the smallest caps under which the file with a full-width spot name reads, which move when core's charges or held figures or the Illustrator writer's bytes for this file change.
   const processedLimit = 71_199;
   const heldLimit = 4797;
+  // The same for the file with an ASCII spot name, which reads no page colorant, so its figures come from the load and the private-data block reads alone.
+  const asciiProcessedLimit = 20_984;
+  const asciiHeldLimit = 768;
 
   it('reads under the smallest maxProcessedBytes the read of the page colorants needs and refuses one byte less', () => {
     expect(limited(fullWidth, { maxProcessedBytes: processedLimit })()).toStrictEqual(readIllustratorPdf(fullWidth, options));
@@ -726,6 +729,15 @@ describe('read limits', () => {
 
   it('reads a spot name of printable ASCII, which needs no page colorant, under a maxProcessedBytes the colorant read exceeds', () => {
     expect(limited(ascii, { maxProcessedBytes: processedLimit - 1 })()).toStrictEqual(readIllustratorPdf(ascii, options));
+  });
+
+  it('bounds the load and the private-data block reads by maxProcessedBytes and maxHeldBytes', () => {
+    expect(limited(ascii, { maxProcessedBytes: asciiProcessedLimit })()).toStrictEqual(readIllustratorPdf(ascii, options));
+    expect(limited(ascii, { maxProcessedBytes: asciiProcessedLimit - 1 })).toThrow(ResourceLimitError);
+    expect(limited(ascii, { maxProcessedBytes: asciiProcessedLimit - 1 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(limited(ascii, { maxHeldBytes: asciiHeldLimit })()).toStrictEqual(readIllustratorPdf(ascii, options));
+    expect(limited(ascii, { maxHeldBytes: asciiHeldLimit - 1 })).toThrow(ResourceLimitError);
+    expect(limited(ascii, { maxHeldBytes: asciiHeldLimit - 1 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
   });
 
   it('reads under the smallest maxHeldBytes the read of the page colorants needs and refuses one byte less', () => {
