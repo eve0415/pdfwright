@@ -180,6 +180,8 @@ export type { EmbeddedCmap } from './inspect/text/glyphEvidence.ts';
 export type { InspectWarning, InspectWarningCode } from './content/inspectWarning.ts';
 export { readContentOperations } from './content/contentOperations.ts';
 export type { ContentOperand, ContentOperation, InlineImage, ReadContentOptions } from './content/contentOperations.ts';
+export { writeContentOperations } from './content/writeContentOperations.ts';
+export type { WriteContentOptions, WrittenContentOperation } from './content/writeContentOperations.ts';
 export type { FontWarningCode } from './font/fontModel.ts';
 export type { CreatedSaveOptions, DocumentOptions, PageOptions, PdfDocument, PdfPage } from './document/pdfDocument.ts';
 export type { ObjectStreamMode } from './save/objectStreamWriter.ts';

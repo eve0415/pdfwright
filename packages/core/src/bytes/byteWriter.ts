@@ -68,6 +68,12 @@ export class ByteWriter {
     }
   }
 
+  /** Writes the bytes written to this writer into `target` and empties this writer, which keeps its buffer for the bytes written next. */
+  moveTo(target: ByteWriter): void {
+    target.writeBytes(this.buffer.subarray(0, this.used));
+    this.used = 0;
+  }
+
   /** A copy of the bytes written, taken through `held` before it is allocated, which then stays taken. */
   toUint8Array(): Uint8Array<ArrayBuffer> {
     this.held?.reserve(this.used);
