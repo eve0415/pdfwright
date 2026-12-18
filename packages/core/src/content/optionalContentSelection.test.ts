@@ -327,8 +327,8 @@ describe('selections refused', () => {
     ).toStrictEqual(['returned', refusedBy(entry, 'optionalContent.on')]);
   });
 
-  it.each(entries)('%s takes generations 0 and 65535 and the largest safe object number', (_entry, call) => {
-    const on = [pdfReference(10, 0), { kind: 'reference', objectNumber: Number.MAX_SAFE_INTEGER, generation: 65_535 }];
+  it.each(entries)('%s takes object numbers 1 and the largest safe integer and generations 0 and 65535', (_entry, call) => {
+    const on = [pdfReference(1, 0), pdfReference(10, 0), { kind: 'reference', objectNumber: Number.MAX_SAFE_INTEGER, generation: 65_535 }];
     expect(
       refusal(() => {
         call({ on });
