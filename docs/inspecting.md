@@ -218,6 +218,7 @@ A node is a `group`, with `children`, or a `collection`, with a `label` that is 
 The node lists are frozen, and an array that the file reaches from several places through one indirect object gives one list, shared by every node that holds it, so the tree stays linear in the size of the file.
 A walk that visits every place a list is reached can still take time exponential in the file's size, so a caller that walks a tree from an untrusted file keeps a set of the lists it has visited.
 An array reached again while it is being read is left out, with an `optional-content` warning.
+Since each list is shared, a list read where it leads back to an array being read keeps that cut wherever else the file reaches it.
 
 ### Entry and depth limits
 
