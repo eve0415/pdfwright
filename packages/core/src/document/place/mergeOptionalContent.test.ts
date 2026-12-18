@@ -81,23 +81,28 @@ const placement = (source: LoadedDocument) => {
 
 type Description = string | PdfObject | undefined | ReadonlyArray<Description> | { readonly [name: string]: Description };
 
-// Represent each group reference by its name while retaining the shape of every configuration array and dictionary.
-const description = (document: LoadedDocument, value: PdfObject | undefined): Description => {
+type Label = (name: string, group: PdfDictionaryEntries) => string;
+
+// Represent each group reference by its label while retaining the shape of every configuration array and dictionary.
+const description = (document: LoadedDocument, value: PdfObject | undefined, label: Label = name => name): Description => {
   if (value?.kind === 'reference') {
     const object = document.get(value);
-    const name = dictionaryOf(object)?.get(key('Name'));
-    return name?.kind === 'string' ? latin1Text(name.bytes) : description(document, object);
+    const entries = dictionaryOf(object);
+    const name = entries?.get(key('Name'));
+    return name?.kind === 'string' && entries !== undefined ? label(latin1Text(name.bytes), entries) : description(document, object, label);
   }
   if (value?.kind === 'array') {
-    return value.items.map(item => description(document, item));
+    return value.items.map(item => description(document, item, label));
   }
   if (value?.kind === 'dictionary') {
-    return Object.fromEntries([...value.entries.entries()].map(([name, item]) => [latin1Text(name), description(document, item)]));
+    return Object.fromEntries([...value.entries.entries()].map(([name, item]) => [latin1Text(name), description(document, item, label)]));
   }
   return value?.kind === 'name' || value?.kind === 'string' ? latin1Text(value.bytes) : value;
 };
 
-const properties = (document: LoadedDocument): Description => description(document, document.catalog().get(key('OCProperties')));
+const properties = (document: LoadedDocument, label?: Label): Description => description(document, document.catalog().get(key('OCProperties')), label);
+// Tells equal-named groups apart by whether the placement separated them with an indirect usage dictionary.
+const separated: Label = (name, group) => (group.get(key('Usage'))?.kind === 'reference' ? `${name}+Usage` : name);
 const visible = (document: LoadedDocument, page = 0): string =>
   extractText(document, page)
     .glyphs.filter(glyph => glyph.visible)
@@ -949,11 +954,41 @@ it('checks the merged optional content entry count at the limit and one past it'
   expect(visible(over)).toBe('');
 }, 20_000);
 
-it('refuses a reached group when equal groups have opposite states in the source', () => {
+// ISO 32000-1:2008, 8.11.2.1 and Tables 100 and 101: a group is an indirect object, so equal dictionaries are distinct groups.
+it('places equal source groups with opposite states as two groups', () => {
   const source = pdf([basicPage], [group(20, 'Layer'), group(21, 'Layer')], config('/OFF[20 0 R]'));
-  const place = (): PdfForm => placePage(createDocument(), source, 0);
-  expect(place).toThrow(UnsupportedFeatureError);
-  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+  const { document, form } = placement(source);
+  expect([visible(source), visible(document), properties(document, separated)]).toStrictEqual([
+    'B',
+    'B',
+    { OCGs: ['Layer', 'Layer+Usage'], D: { ON: ['Layer+Usage'], OFF: ['Layer'], Order: ['Layer', 'Layer+Usage'] } },
+  ]);
+  expect(form.placement).toMatchObject({ optionalContent: { addedGroups: ['Layer', 'Layer'], hidden: 1 } });
+});
+
+it('places the one reached group of equal source groups with opposite states', () => {
+  const page = { content: marked('B', word('B', 40)), resources: font + '/Properties<</B 21 0 R>>' };
+  const source = pdf([page], [group(20, 'Layer'), group(21, 'Layer')], config('/OFF[20 0 R]'));
+  const { document } = placement(source);
+  expect([visible(document), properties(document, separated)]).toStrictEqual(['B', { OCGs: ['Layer'], D: { ON: ['Layer'], Order: ['Layer'] } }]);
+});
+
+it('places equal source groups that differ only in usage application membership as two groups', () => {
+  const source = pdf([basicPage], [group(20, 'Layer'), group(21, 'Layer')], config(usage(21)));
+  const { document } = placement(source);
+  expect([visible(document), properties(document, separated)]).toStrictEqual([
+    'AB',
+    {
+      OCGs: ['Layer', 'Layer+Usage'],
+      D: { ON: ['Layer', 'Layer+Usage'], AS: [{ Event: 'Print', Category: ['Print'], OCGs: ['Layer+Usage'] }], Order: ['Layer', 'Layer+Usage'] },
+    },
+  ]);
+});
+
+it('places a page beside an unreadable listed group it does not reach', () => {
+  const source = pdf([basicPage], [...layers, { number: 22, body: '<</Type/OCG' }], config('/OFF[21 0 R]', '20 0 R 21 0 R 22 0 R'));
+  const { document } = placement(source);
+  expect([visible(document), properties(document)]).toStrictEqual(['A', { OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'] } }]);
 });
 
 it('keeps the source order within reached usage and radio groups', () => {
