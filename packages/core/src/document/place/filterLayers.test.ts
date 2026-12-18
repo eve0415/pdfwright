@@ -1,9 +1,13 @@
+import type { StreamBytes } from '../../object/streamBytes.ts';
+
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { streamBytesFromSpans } from '../../object/streamBytes.ts';
 import { renderPage } from '../../render/renderPage.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
@@ -31,15 +35,17 @@ const SHADING = {
 };
 const FONT = { number: 23, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' };
 
-// A is off and B on in the default configuration, so the kept layer is the second one listed. U is a group OCProperties does not list, C a membership dictionary whose visibility expression hides its content while renderers that ignore VE draw it, and Gone names an object that does not exist.
+// A is off and B on in the default configuration, so the kept layer is the second one listed. U is a group OCProperties does not list, C a membership dictionary whose visibility expression hides its content while renderers that ignore VE draw it, Gone names an object that does not exist, and Bad one that cannot be parsed.
 const LAYERS: Fixture = {
   catalog: '/OCProperties<</OCGs[10 0 R 11 0 R]/D<</OFF[10 0 R]>>>>',
-  resources: '/Properties<</A 10 0 R/B 11 0 R/U 12 0 R/C 13 0 R/Gone 99 0 R>>/XObject<</Im 20 0 R/Fm 21 0 R>>/Shading<</Sh 22 0 R>>/Font<</F 23 0 R>>',
+  resources:
+    '/Properties<</A 10 0 R/B 11 0 R/U 12 0 R/C 13 0 R/Gone 99 0 R/Bad 14 0 R>>/XObject<</Im 20 0 R/Fm 21 0 R/Bad 14 0 R>>/Shading<</Sh 22 0 R>>/Font<</F 23 0 R>>',
   objects: [
     { number: 10, body: '<</Type/OCG/Name(A)>>' },
     { number: 11, body: '<</Type/OCG/Name(B)>>' },
     { number: 12, body: '<</Type/OCG/Name(U)>>' },
     { number: 13, body: '<</Type/OCMD/OCGs[11 0 R]/VE[/Not 11 0 R]>>' },
+    { number: 14, body: '<</Type/OCG/Name(Bad' },
     IMAGE,
     FORM,
     SHADING,
@@ -61,24 +67,30 @@ const references = (numbers: ReadonlyArray<number>): string => numbers.map(numbe
 
 type Limits = Parameters<typeof layerFilterBudget>[1];
 
-const filter = (content: string, unlayered: 'keep' | 'drop' = 'keep', limits: Limits = {}, fixture: Fixture = LAYERS): string => {
+// Filters content against the resources and optional content of a document made from `fixture`, read once for every call.
+const filterIn = (fixture: Fixture) => {
   const document = documentWith('', fixture);
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new Error('the document has no internals');
   }
-  const budget = layerFilterBudget('filterLayers', limits);
-  return latin1Text(
-    inOperation(() =>
-      filterLayers(latin1Bytes(content), document.page(0).resources(), {
-        document: internals,
-        optionalContent: new OptionalContent(internals, 'default'),
-        unlayered,
-        budget,
-      }),
-    ),
-  );
+  return (content: StreamBytes, unlayered: 'keep' | 'drop' = 'keep', limits: Limits = {}): string => {
+    const budget = layerFilterBudget('filterLayers', limits);
+    return latin1Text(
+      inOperation(() =>
+        filterLayers(content, document.page(0).resources(), {
+          document: internals,
+          optionalContent: new OptionalContent(internals, 'default'),
+          unlayered,
+          budget,
+        }),
+      ),
+    );
+  };
 };
+
+const filter = (content: string, unlayered: 'keep' | 'drop' = 'keep', limits: Limits = {}, fixture: Fixture = LAYERS): string =>
+  filterIn(fixture)(latin1Bytes(content), unlayered, limits);
 
 const render = (content: string, optionalContent: 'default' | 'ignore', fixture: Fixture = LAYERS) =>
   renderPage(documentWith(content, fixture), 0, { optionalContent, size: { kind: 'fit', width: fixture.size, height: fixture.size } }).rgba;
@@ -145,6 +157,33 @@ describe('filterLayers', () => {
 
   it('reads a name the Properties resources do not resolve as unlayered, and removes its marking', () => {
     expect([filter('/OC /Gone BDC 0 0 5 5 re f EMC'), filter('/OC /Gone BDC 0 0 5 5 re f EMC', 'drop')]).toStrictEqual(['0 0 5 5 re f ', '']);
+  });
+
+  it('reads a property list or an XObject that cannot be parsed as none, as the interpreter reads it', () => {
+    expect([filter('/OC /Bad BDC 0 0 5 5 re f EMC'), filter('/OC /Bad BDC 0 0 5 5 re f EMC', 'drop'), filter('/OC /A BDC /Bad Do EMC')]).toStrictEqual([
+      '0 0 5 5 re f ',
+      '',
+      '',
+    ]);
+  });
+
+  it('throws the ParseError of content that cannot be read', () => {
+    const content = '/OC /A BDC 0 0 5 5 re f EMC (unterminated';
+    expect(() => filter(content)).toThrow(ParseError);
+    expect(() => filter(content)).toThrow(expect.objectContaining({ offset: 28 }));
+  });
+
+  it('writes the same bytes for content split into spans at any position as for the content in one array', () => {
+    const content =
+      '/OC /A BDC 0 0 m 10 10 l S EMC  q /OC /A BDC 0 0 5 5 re f EMC Q\n/OC /B BDC 1 1 m 5 5 l S EMC q BX /OC /A BDC 1 1 3 3 re W f EMC EX Q q /OC /A BDC 1 1 3 3 re W f EMC /OC /B BDC 0 0 9 9 re f EMC Q';
+    const contiguous = filter(content);
+    const run = filterIn(LAYERS);
+    const bytes = latin1Bytes(content);
+    const split = Array.from({ length: bytes.length - 1 }, (_, index) =>
+      run(streamBytesFromSpans([bytes.subarray(0, index + 1), bytes.subarray(index + 1)], bytes.length)),
+    );
+    expect(contiguous).toBe('1 1 m 5 5 l S BX EX q 1 1 3 3 re W n 0 0 9 9 re f Q');
+    expect(split).toStrictEqual(split.map(() => contiguous));
   });
 
   it('decides a path at its painting operator, keeping the operators malformed content puts inside the path object', () => {
@@ -358,7 +397,10 @@ describe('filterLayers', () => {
             const pieces: ReadonlyArray<ReadonlyArray<Piece>> = [
               // A clip opened in the off group and used in the kept one.
               clipPieces({ clip: off, fill: kept, close: kept }, clipShape, clipPaint, [0, 0, SIZE, SIZE], '0.5 0.5 0.5'),
+              // The generated items inside one group, so that a cm they leave in force cannot move the probes below.
+              [{ scope: 'none', parts: ['q'] }],
               ...generated,
+              [{ scope: 'none', parts: ['Q'] }],
               // An unlayered paint, which 'drop' removes.
               [{ scope: 'none', parts: ['0.3 g', `${unlayered.join(' ')} re`, { paint: 'f' }] }],
               // The hidden paint and, last, the kept paint, each where nothing is painted over it.
