@@ -554,14 +554,15 @@ const printableAnnotations = (page: PageCopy): number => {
   return count;
 };
 
-/** Remaps copy ids to the target's object numbers and writes only the objects the form actually references. */
-const materialize = (
-  at: PageCopy['at'],
-  entries: PdfDictionaryEntries,
-  chunks: ReadonlyArray<Uint8Array>,
-  layers: PlacedOptionalContent,
-  objects: FormObjects,
-): number => {
+interface Copier {
+  readonly reference: (id: number) => PdfReference;
+  readonly dictionary: (entries: PdfDictionaryEntries) => PdfDictionaryEntries;
+  /** Writes the copies referenced since the last call, and the copies they reference. */
+  readonly flush: () => void;
+}
+
+/** Remaps copy ids to the target's object numbers, reserving a number for each copy the first time it is referenced, so that only the objects referenced are written. */
+const copier = (at: PageCopy['at'], layers: PlacedOptionalContent, objects: FormObjects): Copier => {
   const pending: Array<{ readonly number: number; readonly copy: CopiedObject }> = [];
   const reference = (id: number): PdfReference => {
     const original = layers.originals.get(id);
@@ -584,15 +585,36 @@ const materialize = (
   const map = (value: PdfDirectObject): PdfDirectObject => copyDirectWith(value, new ValueWalk('a placed value', DEFAULT_COPY_LIMITS), leaf);
   const dictionary = (entries: PdfDictionaryEntries): PdfDictionaryEntries =>
     copyDictionaryWith(entries, new ValueWalk('a placed dictionary', DEFAULT_COPY_LIMITS), leaf);
-  const root = objects.reserve();
-  objects.write(root, streamFromViews(dictionary(entries), chunks));
+  const flush = (): void => {
+    for (const { number, copy } of pending) {
+      objects.write(number, copy.kind === 'value' ? map(copy.value) : copiedStream(dictionary(copy.dictionary), copy.data, objects.sourceData));
+    }
+    pending.length = 0;
+  };
+  return { reference, dictionary, flush };
+};
+
+// Writes the copies of the groups the placement carries and what they reference, then registers its optional content.
+const registerGroups = (copies: Copier, layers: PlacedOptionalContent, objects: FormObjects): void => {
   for (const group of layers.groups) {
-    reference(group.id);
+    copies.reference(group.id);
   }
-  for (const { number, copy } of pending) {
-    objects.write(number, copy.kind === 'value' ? map(copy.value) : copiedStream(dictionary(copy.dictionary), copy.data, objects.sourceData));
-  }
-  registerOptionalContent(layers, objects, reference);
+  copies.flush();
+  registerOptionalContent(layers, objects, copies.reference);
+};
+
+/** Writes the form and the objects it references. */
+const materialize = (
+  at: PageCopy['at'],
+  entries: PdfDictionaryEntries,
+  chunks: ReadonlyArray<Uint8Array>,
+  layers: PlacedOptionalContent,
+  objects: FormObjects,
+): number => {
+  const copies = copier(at, layers, objects);
+  const root = objects.reserve();
+  objects.write(root, streamFromViews(copies.dictionary(entries), chunks));
+  registerGroups(copies, layers, objects);
   return root;
 };
 
