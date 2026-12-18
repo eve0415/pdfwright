@@ -552,7 +552,8 @@ const equalSource = (usage: string): Uint8Array =>
     layer(21, 'Layer', usage),
   ]);
 
-it('refuses to separate equal groups with inconsistent source visibility', async () => {
+// ISO 32000-1:2008, 8.11.2.1: equal dictionaries are distinct groups. MuPDF applies the source's ON and OFF arrays by value, so only the distinguished source reads as the standard does in its three modes.
+it('places equal groups with opposite source states as the standard reads them', async () => {
   await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-source-collision-'));
   const equal = equalSource('');
   const original = await renderLayerPage(dir.path, 'equal', equal);
@@ -566,9 +567,7 @@ it('refuses to separate equal groups with inconsistent source visibility', async
     true,
     true,
   ]);
-  const place = (): Uint8Array => placeLayerPage(equal, 'merge');
-  expect(place).toThrow(UnsupportedFeatureError);
-  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+  expect(await renderLayerPage(dir.path, 'placed', placeLayerPage(equal, 'merge'))).toStrictEqual(distinguished);
 });
 
 it('renders the layers from successive draws after refusing a changed registration', async () => {

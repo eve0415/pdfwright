@@ -1,5 +1,6 @@
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
-import type { MissingGlyph, PreparedText } from '../font/embed/textRun.ts';
+import type { PreparedText } from '../font/embed/textRun.ts';
+import type { MissingGlyph } from '../font/fontFile/horizontalRun.ts';
 import type { TextOptions } from '../font/fontFile/textOptions.ts';
 import type { ContentNumber, PaintOptions } from './contentBuilder.ts';
 import type { DrawGlyphsOptions } from './drawGlyphs.ts';

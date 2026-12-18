@@ -1,5 +1,6 @@
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
-import type { MissingGlyph, PreparedText } from '../font/embed/textRun.ts';
+import type { PreparedText } from '../font/embed/textRun.ts';
+import type { MissingGlyph } from '../font/fontFile/horizontalRun.ts';
 import type { Length } from '../length/length.ts';
 import type { Rational } from '../number/decimal.ts';
 import type { DeviceColor } from './color.ts';
