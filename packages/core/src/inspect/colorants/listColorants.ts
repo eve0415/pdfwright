@@ -63,7 +63,7 @@ export type SelectedBy = 'colour-space-only' | 'invisible-text' | 'clip-only';
  * - `d1-glyph` — Set inside a d1 glyph procedure, where ISO 32000-1:2008, 8.6.8 says colour operators are ignored.
  * - `uncoloured-pattern` — Set inside an uncoloured tiling pattern's cell, where colour operators are likewise ignored.
  * - `annotation-not-printed` — In the appearance of an annotation that does not print (ISO 32000-1:2008, Table 165).
- * - `hidden-optional-content` — Painted only where optional content hides it under the document's default configuration (ISO 32000-1:2008, 8.11), with each listed group's own PrintState applied in `print` mode, or selected only in a form, image, annotation, tiling cell or Type 3 glyph procedure a reader may skip because optional content hides it whole.
+ * - `hidden-optional-content` — Painted only where optional content hides it under the document's default configuration (ISO 32000-1:2008, 8.11), with each listed group's own PrintState applied in `print` mode or with the groups an `OptionalContentSelection` names on and every other off, or selected only in a form, image, annotation, tiling cell or Type 3 glyph procedure a reader may skip because optional content hides it whole.
  * - `nchannel-colorants` — Listed in the Colorants dictionary of a DeviceN space's attributes without being a component of the space, whether or not its Subtype is NChannel, and in an NChannel space not named by that space's own Process dictionary (ISO 32000-1:2008, Table 71 and 8.6.6.5).
  * - `separation-info` — Named by the page's SeparationInfo (ISO 32000-1:2008, 14.11.4).
  */

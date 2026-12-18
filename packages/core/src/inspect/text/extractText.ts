@@ -108,7 +108,7 @@ export interface PageGlyph {
   /** Tr, 0 to 7 (ISO 32000-1:2008, 9.3.6, Table 106). */
   readonly renderMode: number;
   /**
-   * False for text that optional content hides under the document's default configuration (ISO 32000-1:2008, 8.11), with each listed group's own PrintState applied in `print` mode, and for a Type 3 glyph whose procedure paints only where optional content hides it; for render modes 3 and 7 (for a Type 3 font only 3), text whose render mode paints only at alpha 0 (for a d1 Type 3 glyph the fill alpha, for any other every paint its description makes), text inside a soft mask's transparency group, a degenerate rendering matrix, and an empty Type 3 glyph.
+   * False for text that optional content hides under the document's default configuration (ISO 32000-1:2008, 8.11), with each listed group's own PrintState applied in `print` mode or with the groups an `OptionalContentSelection` names on and every other off, and for a Type 3 glyph whose procedure paints only where optional content hides it; for render modes 3 and 7 (for a Type 3 font only 3), text whose render mode paints only at alpha 0 (for a d1 Type 3 glyph the fill alpha, for any other every paint its description makes), text inside a soft mask's transparency group, a degenerate rendering matrix, and an empty Type 3 glyph.
    * Text painted under a soft mask stays visible, with `softMasked` set.
    */
   readonly visible: boolean;
