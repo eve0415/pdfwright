@@ -328,6 +328,22 @@ const chain = (count: number, wrapped = false): Fixture => ({
 const nested = (count: number, maxNesting: number, wrapped = false): number =>
   filterPage(wrapped ? '/Next Do /Wrap Do' : '/Next Do', 'keep', {}, chain(count, wrapped), { maxNesting }).plan.variants.length;
 
+// The number of variants made for a page that opens one marked-content sequence and draws F1, which opens 31 and draws F2, which opens `inner` and fills a square.
+const nestedMarked = (inner: number): number =>
+  filterPage(
+    '/S BMC /F1 Do EMC',
+    'keep',
+    {},
+    {
+      ...FORMS,
+      resources: '/XObject<</F1 73 0 R>>',
+      objects: [
+        form(73, '/Resources<</XObject<</F2 74 0 R>>>>', `${'/S BMC '.repeat(31)}/F2 Do${' EMC'.repeat(31)}`),
+        form(74, '', `${'/S BMC '.repeat(inner)}0 0 1 1 re f${' EMC'.repeat(inner)}`),
+      ],
+    },
+  ).plan.variants.length;
+
 // The text and origin of each glyph extractText gives for a page with `content`, other than x and y.
 const keptGlyphs = (content: string, optionalContent: 'default' | 'ignore') =>
   extractText(documentWith(content, { ...LAYERS, size: 200 }), 0, { optionalContent })
@@ -700,6 +716,96 @@ describe('filterLayers', () => {
       expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', FORMS));
     });
 
+    it('filters a form that draws a form reading the inherited font once for each Type 3-ness of that font', () => {
+      // G sets mode 5 and shows hidden text in the font it inherits, then fills a square away from the glyph; WrapG only draws G.
+      const fixture = withForms('/WrapG 81 0 R', [
+        form(80, LAYERED, 'BT 5 Tr 2 20 Td /OC /A BDC (A) Tj EMC ET 0 0 1 rg 40 40 4 4 re f'),
+        form(81, '/Resources<</XObject<</G 80 0 R>>>>', '/G Do'),
+      ]);
+      const content = 'q /TT 8 Tf /WrapG Do Q q /T3 8 Tf 1 0 0 1 20 0 cm /WrapG Do Q';
+      const filtered = filterPage(content, 'keep', {}, fixture);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual([
+        'q /TT 8 Tf /PWLAYER0 Do Q q /T3 8 Tf 1 0 0 1 20 0 cm /PWLAYER1 Do Q',
+        [
+          [80, 'unlayered', undefined, false, 'BT 5 Tr 2 20 Td 7 Tr (A) Tj 5 Tr ET 0 0 1 rg 40 40 4 4 re f'],
+          [81, 'unlayered', undefined, false, '/PWLAYER0 Do'],
+          [80, 'unlayered', undefined, true, 'BT 5 Tr 2 20 Td 3 Tr (A) Tj 5 Tr ET 0 0 1 rg 40 40 4 4 re f'],
+          [81, 'unlayered', undefined, true, '/PWLAYER1 Do'],
+        ],
+      ]);
+      expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
+    });
+
+    it('records that a form reads the inherited font when it reads the inherited mode, so that a later draw in a mode that leaves the wrapper to the font reuses its variant', () => {
+      // X shows hidden text in the mode and font it inherits, then fills the page.
+      const fixture = withForms('/X 82 0 R', [form(82, LAYERED, 'BT 2 20 Td /OC /A BDC (A) Tj EMC ET 0 0 1 rg 0 0 64 64 re f')]);
+      const content = 'q 0 Tr /TT 8 Tf /X Do Q q 5 Tr /TT 8 Tf /X Do Q q 5 Tr /TT 8 Tf /X Do Q';
+      const filtered = filterPage(content, 'keep', {}, fixture);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual([
+        'q 0 Tr /TT 8 Tf /PWLAYER0 Do Q q 5 Tr /TT 8 Tf /PWLAYER1 Do Q q 5 Tr /TT 8 Tf /PWLAYER1 Do Q',
+        [
+          [82, 'unlayered', 0, false, 'BT 2 20 Td 3 Tr (A) Tj 0 Tr ET 0 0 1 rg 0 0 64 64 re f'],
+          [82, 'unlayered', 5, false, 'BT 2 20 Td 7 Tr (A) Tj 5 Tr ET 0 0 1 rg 0 0 64 64 re f'],
+        ],
+      ]);
+      expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
+    });
+
+    it('filters a form inheriting a render mode past either end of Table 106 as in mode 8, which draws as that mode does', () => {
+      // Y shows hidden text and then kept text in the mode and font it inherits.
+      const fixture = withForms('/Y 83 0 R', [form(83, LAYERED, 'BT 2 20 Td /OC /A BDC (A) Tj EMC (A) Tj ET')]);
+      const content = 'q 9 Tr /TT 8 Tf /Y Do Q q 9 Tr /T3 8 Tf 1 0 0 1 0 20 cm /Y Do Q q 10 Tr /T3 8 Tf 1 0 0 1 20 20 cm /Y Do Q';
+      const filtered = filterPage(content, 'keep', {}, fixture);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual([
+        'q 9 Tr /TT 8 Tf /PWLAYER0 Do Q q 9 Tr /T3 8 Tf 1 0 0 1 0 20 cm /PWLAYER1 Do Q q 10 Tr /T3 8 Tf 1 0 0 1 20 20 cm /PWLAYER1 Do Q',
+        [
+          [83, 'unlayered', 8, false, 'BT 2 20 Td (A) Tj (A) Tj ET'],
+          [83, 'unlayered', 8, true, 'BT 2 20 Td 3 Tr (A) Tj 8 Tr (A) Tj ET'],
+        ],
+      ]);
+      expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
+    });
+
+    it("reads the page's resources in a form without Resources that a form with Resources draws", () => {
+      // Inner fills a square in A, which only the page's Properties name, and one outside any optional content.
+      const fixture = withForms('/Outer 85 0 R', [
+        form(84, '', '/OC /A BDC 0 0 32 32 re f EMC 0 0 1 rg 32 32 8 8 re f'),
+        form(85, '/Resources<</XObject<</Inner 84 0 R>>>>', '/Inner Do'),
+      ]);
+      const filtered = filterPage('/Outer Do', 'keep', {}, fixture);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual([
+        '/PWLAYER0 Do',
+        [
+          [84, 'unlayered', undefined, undefined, '0 0 1 rg 32 32 8 8 re f'],
+          [85, 'unlayered', undefined, undefined, '/PWLAYER0 Do'],
+        ],
+      ]);
+      expect(renderPlaced(filtered)).toStrictEqual(render('/Outer Do', 'default', fixture));
+    });
+
+    it('removes the Do of a form that draws only an XObject that is neither a form nor an image', () => {
+      const fixture = withForms('/FmM 86 0 R', [form(86, '/Resources<</XObject<</Missing 99 0 R>>>>', '/Missing Do')]);
+      const filtered = filterPage('/FmM Do', 'keep', {}, fixture);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual(['', [[86, 'unlayered', undefined, undefined, undefined]]]);
+    });
+
+    it('reads no inherited font in a form whose graphics state Font entry selects one before its hidden text', () => {
+      const fixture = withForms('/Gs 87 0 R', [
+        form(
+          87,
+          '/Resources<</Properties<</A 10 0 R/B 11 0 R>>/ExtGState<</STT<</Font[24 0 R 8]>>>>>>',
+          '/STT gs BT 4 Tr 2 20 Td /OC /A BDC (A) Tj EMC ET 0 0 1 rg 40 40 4 4 re f',
+        ),
+      ]);
+      const content = 'q /TT 8 Tf /Gs Do Q q /T3 8 Tf 1 0 0 1 20 0 cm /Gs Do Q';
+      const filtered = filterPage(content, 'keep', {}, fixture);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual([
+        'q /TT 8 Tf /PWLAYER0 Do Q q /T3 8 Tf 1 0 0 1 20 0 cm /PWLAYER0 Do Q',
+        [[87, 'unlayered', undefined, undefined, '/STT gs BT 4 Tr 2 20 Td 7 Tr (A) Tj 4 Tr ET 0 0 1 rg 40 40 4 4 re f']],
+      ]);
+      expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
+    });
+
     it("filters a form drawn in a kept layer and outside any optional content once for each scope under 'drop', and once under 'keep'", () => {
       const content = '/OC /B BDC /FmD Do EMC q 1 0 0 1 20 0 cm /FmD Do Q';
       const [kept, dropped] = [filterPage(content, 'keep', {}, FORMS), filterPage(content, 'drop', {}, FORMS)];
@@ -833,6 +939,21 @@ describe('filterLayers', () => {
         expect(() => run(content)).toThrow(ResourceLimitError);
         expect(() => run(content)).toThrow(expect.objectContaining({ reason: 'marked-content-depth' }));
       }
+      // Fm60 opens no sequence of its own and draws a form that opens 60, so a later draw under 10 open sequences goes past 64.
+      const outer: Fixture = {
+        ...FORMS,
+        resources: '/XObject<</Fm60 72 0 R>>',
+        objects: [form(71, '', `${'/S BMC '.repeat(60)}0 0 1 1 re f${' EMC'.repeat(60)}`), form(72, '/Resources<</XObject<</G 71 0 R>>>>', '/G Do')],
+      };
+      const redrawn = `/Fm60 Do ${'/S BMC '.repeat(10)}/Fm60 Do${' EMC'.repeat(10)}`;
+      expect(() => filterPage(redrawn, 'keep', {}, outer)).toThrow(ResourceLimitError);
+      expect(() => filterPage(redrawn, 'keep', {}, outer)).toThrow(expect.objectContaining({ reason: 'marked-content-depth' }));
+    });
+
+    it('counts the marked content open in every form a form is drawn inside', () => {
+      expect(nestedMarked(32)).toBe(2);
+      expect(() => nestedMarked(33)).toThrow(ResourceLimitError);
+      expect(() => nestedMarked(33)).toThrow(expect.objectContaining({ reason: 'marked-content-depth' }));
     });
   });
 

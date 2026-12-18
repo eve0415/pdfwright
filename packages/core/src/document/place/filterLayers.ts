@@ -449,7 +449,7 @@ class Filter {
     this.edits.push(restore);
   }
 
-  // Records what of the inherited text state a hidden show reads: the render mode whenever it is inherited, since it decides the wrapper and its restore, and an inherited font when the mode in force leaves the wrapper to the font.
+  // Records what of the inherited text state a hidden show reads: the render mode whenever it is inherited, since it decides the wrapper and its restore, and an inherited font when the mode in force leaves the wrapper to the font or is inherited too, since another caller's mode can leave it to the font and a form's entry records what it reads once.
   private readText(): void {
     const { inheritedMode, inheritedFont } = this.text;
     if (inheritedMode) {
