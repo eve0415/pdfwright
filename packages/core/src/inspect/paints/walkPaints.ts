@@ -48,14 +48,13 @@ import { REGULAR_NUMBER_LENGTH } from '../../parse/numberSpelling.ts';
 import { colorantText } from '../colorantName.ts';
 
 import { KeptResolutions } from './keptResolutions.ts';
+import { markBeforeColour, patternMark } from './paintMark.ts';
 
-const PATTERN_TYPE = pdfName('PatternType').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const MAX_GLYPHS = 1_000_000;
 // The colours a walk keeps resolved by value, and the most components a colour kept has, so that the keys they hold stay small.
 const MAX_KEPT_RESOLUTIONS = 4096;
 const MAX_KEYED_COMPONENTS = 32;
-const PAINT_TYPE = pdfName('PaintType').bytes;
 const MCID = pdfName('MCID').bytes;
 /** What each object number the walk reads is counted at under a held-bytes ledger with a bound, kept to check how the object is written once the walk ends: 80, above the 69.8 bytes a number, at most, that 4,097 to 262,145 numbers held in a set and in the arrays the check makes from it, on Node 26, measured as heap used plus ArrayBuffers after a forced collection, with 8 bytes more for the copy the sorted array is made from. */
 const READ_OBJECT_HELD_BYTES = 80;
@@ -323,8 +322,6 @@ const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke
 
 type ResourceChain = PaintEvent['resourceChain'];
 
-const IMAGES: ReadonlySet<PaintEvent['kind']> = new Set(['image', 'inline-image', 'image-mask', 'inline-image-mask']);
-
 const sameColour = (left: PaintColour | undefined, right: PaintColour | undefined): boolean =>
   left === right ||
   (left !== undefined &&
@@ -572,20 +569,10 @@ class PaintWalker {
     return Object.freeze(doubted ? { mark: 'unknown', unknownBecause: 'default-colour-space', colour } : { mark: 'colour', colour });
   }
 
-  // What a paint in a Pattern space marks: nothing without a pattern, its cell's paints for a tiling pattern (8.7.3.1), in the colour scn gave for an uncoloured one (8.7.3.3), and an unknown colour for a shading pattern.
+  // What a paint in a Pattern space marks; see `patternMark`.
   private pattern(use: ColorSpaceUse): Outcome | typeof CELLS {
-    if (use.pattern === undefined) {
-      return NONE['empty-pattern'];
-    }
-    const pattern = use.pattern.value;
-    const type = numberOf(this.read(dictionaryOf(pattern)?.get(PATTERN_TYPE)));
-    if (type === 1 && pattern?.kind === 'stream') {
-      const paintType = numberOf(this.read(pattern.dictionary.get(PAINT_TYPE)));
-      if (paintType === 1 || paintType === 2) {
-        return CELLS;
-      }
-    }
-    return type === 2 ? SHADING : UNRESOLVED;
+    const mark = patternMark(this.read, use);
+    return mark === 'cells' ? CELLS : mark === 'empty-pattern' ? NONE['empty-pattern'] : mark === 'shading' ? SHADING : UNRESOLVED;
   }
 
   // The outcome of a colour space use, read once for each use and chain of resource dictionaries, since colour operators make a use and paints share it.
@@ -713,42 +700,10 @@ class PaintWalker {
     return { sequence, operation, inline, alpha, blendMode, softMasked, transfer, hidden, transform, sources, markedContent, mark, colour };
   }
 
-  // Why a paint leaves no mark, before its colour is considered.
+  // Why a paint leaves no mark, before its colour is considered; see `markBeforeColour`.
   private noMark(event: PaintEvent, owner: number): Outcome | undefined {
-    if (event.hidden && !event.contested) {
-      return NONE['optional-content'];
-    }
-    const { sources } = event.context;
-    let glyph = false;
-    let undescribed = false;
-    let cell = false;
-    for (let index = 0; index < sources.length; index++) {
-      const source = sources[index];
-      if (source?.kind === 'soft-mask') {
-        return NONE['soft-mask-group'];
-      }
-      glyph ||= source?.kind === 'type3-glyph';
-      // Table 112: a glyph procedure's first operator is "either d0 or d1"; renderers paint one that begins otherwise in differing colours.
-      undescribed ||= source?.kind === 'type3-glyph' && source.described === undefined;
-      cell ||= source?.kind === 'tiling-pattern';
-    }
-    const { state } = event;
-    // A renderer paints a Type 3 glyph's shape at the fill or at the stroke alpha, as its render mode fills or strokes. In a tiling cell only its own alpha counts: 11.6.7 composites the cell at the paint's alpha, which MuPDF 1.25.1 does not. Table 58 gives no range for the alpha constants, and renderers paint nothing below 0.
-    const group = cell ? 1 : state.group.alpha;
-    const strokes =
-      event.kind === 'stroke' ||
-      (event.kind === 'fill-stroke' && owner === 1) ||
-      (event.kind === 'text' && (owner > 0 || !FILLING_MODES.has(state.renderMode)));
-    let own = glyph ? Math.max(state.fillAlpha, state.strokeAlpha) : strokes ? state.strokeAlpha : state.fillAlpha;
-    // Ghostscript 10.05.1 draws an image or image mask it downsamples whatever its own alpha constant, though not under a group's.
-    if (IMAGES.has(event.kind)) {
-      own = 1;
-    }
-    const alpha = own * group;
-    if (alpha <= 0 || Number.isNaN(alpha)) {
-      return NONE['alpha'];
-    }
-    return undescribed ? UNRESOLVED : undefined;
+    const reason = markBeforeColour(event, owner);
+    return reason === undefined ? undefined : reason === 'undescribed' ? UNRESOLVED : NONE[reason];
   }
 
   // What one of an event's own spaces marks; undefined for a tiling pattern, whose cell's paints follow.

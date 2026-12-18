@@ -1,5 +1,5 @@
 {
-  "revision": 81,
+  "revision": 82,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -183,6 +183,7 @@
     "compareDocuments.pages": 11484,
     "readTextString.indirectVersion": 147,
     "listOptionalContent.groupsAndOrder": 4766,
+    "listOptionalContent.pages": 11012,
     "writeGtsPdfxOutputIntent.pageProfile": 818781,
     "page.geometry": 9545,
     "page.resourcesEntry": 4964,

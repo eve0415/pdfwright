@@ -40,18 +40,18 @@ They throw `ResourceLimitError` past their limits.
 
 ### Per-call options
 
-`extractText`, `listFonts`, `listColorants` and `walkPaints` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page.
+`extractText`, `listFonts`, `listColorants`, `listOptionalContent` and `walkPaints` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page.
 An absent or `null` option is the default.
 `listFonts` checks them always, but they bound content only when `shownOn` has it interpret the pages.
-`walkPaints` and `extractText` also take `maxGlyphs`; `listFonts` and `listColorants` take no `maxGlyphs` option and count the glyphs each page shows, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000, `listFonts` only when `shownOn` has it interpret the pages.
+`walkPaints` and `extractText` also take `maxGlyphs`; `listFonts`, `listColorants` and `listOptionalContent` take no `maxGlyphs` option and count the glyphs each page shows, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000, `listFonts` only when `shownOn` has it interpret the pages.
 
-The same four take `maxProcessedBytes`, which caps the bytes the whole call processes below the document's own `maxProcessedBytes` and never raises it.
+The same five take `maxProcessedBytes`, which caps the bytes the whole call processes below the document's own `maxProcessedBytes` and never raises it.
 See [a cap on one call](../packages/core/README.md#a-cap-on-one-call).
 
 `extractText`, `walkPaints` and `listColorants` also take `maxHeldBytes`, which bounds what the call holds at once as its holders count it, the glyph records `extractText` returns and the fonts `listColorants` keeps for the call included, under the document's own `LoadOptions.maxHeldBytes`; an absent or `null` option leaves the document's cap alone to bound it.
 See [what `maxHeldBytes` bounds](rendering.md#what-maxheldbytes-bounds).
 
-`listOptionalContent` reads no content stream and takes only `maxProcessedBytes` and `maxHeldBytes`, which bound the whole call as they bound `listColorants`.
+`listOptionalContent` takes `maxHeldBytes` too, and its `maxProcessedBytes` and `maxHeldBytes` bound the catalog read and every page walk together; with `pages: []` it reads no content stream.
 
 ### Limits
 
@@ -183,7 +183,7 @@ It is not read that way where it is the alternate space of a Separation or Devic
 
 ## Optional content groups
 
-`listOptionalContent(document)` returns the optional content groups of a document and the tree in which its default configuration presents them ([ISO 32000-1:2008, 8.11](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), without reading any page.
+`listOptionalContent(document)` returns the optional content groups of a document and the tree in which its default configuration presents them ([ISO 32000-1:2008, 8.11](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), with the pages on which each group is named and painted.
 A document without `OCProperties` has no groups and no tree, and its inventory is complete.
 
 ### Groups
@@ -223,9 +223,42 @@ A walk that visits every place a list is reached can still take time exponential
 An array reached again while it is being read is left out, with an `optional-content` warning.
 Since each list is shared, a list read where it leads back to an array being read keeps that cut wherever else the file reaches it.
 
+### Pages
+
+Unless `pages` is `[]`, the call walks the content of the pages `pages` selects, every page by default, as `listColorants` does, and fills three page fields with 0-based page indexes in ascending order.
+Each page's printable annotation appearances are walked too, as `listFonts` and `listColorants` read them, so a group that only a PrinterMark annotation's `OC` entry names (12.5.6.20) is still reported; `annotations: 'all'` walks every annotation and `'none'` none.
+`pages: []` reads the catalog alone, as `listFonts` with `shownOn: false` reads resources alone, and leaves every page field empty.
+
+| Field              | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `namedOn`          | The pages whose executed content reaches an optional content value that names the group: a `BDC` with the tag `OC` and a named property list (8.11.3.2), or the `OC` entry of a form or image drawn, or of an annotation whose appearance is walked (8.11.3.3). A group names itself; a membership dictionary names the groups of its visibility expression `VE` when that is valid, and otherwise those of `OCGs` (Table 99). |
+| `paintedOn`        | The pages of `namedOn` on which a paint under such a value leaves a mark.                                                                                                                                                                                                                                                                                                                                                      |
+| `unlayeredPaintOn` | On the inventory: the pages with a paint that leaves a mark under no value naming a group of `groups`.                                                                                                                                                                                                                                                                                                                         |
+
+A page's groups in catalog order are `groups.filter((group) => group.namedOn.includes(page))`.
+
+Optional content is not applied while the pages are walked, so a group off by default, such as a Cut or White layer, reads as painted wherever it has artwork, and every draw of a form is walked and counted against the limits.
+A group `OCGs` does not list, an inline property list after `OC`, which 8.11.3.2 does not make optional content, and a group whose intents the default configuration does not use, which has no effect (8.11.2.3), name no group: content under them draws as content outside optional content does, so their paint counts toward `unlayeredPaintOn`.
+
+A paint leaves a mark as `walkPaints` judges it before resolving a colour, so no tint transform is evaluated:
+
+- A path fill or stroke (8.5.3), a shading (8.7.4.2), an inline or XObject image or image mask (8.9), and text in render modes 0 to 2 and 4 to 6 leave a mark, and so does text in a Type 3 font in mode 7, since only mode 3 affects text in a Type 3 font (9.3.6, Table 106).
+- A path that only clips (`W n`), an empty `BDC EMC`, text in mode 3, other text in mode 7, a paint in a soft mask's group and a paint in a Pattern space with no pattern chosen leave none, and a tiling pattern's paint is judged by the paints of its cell.
+- Text in a Type 3 font is judged by the paints of its glyph procedure; a glyph whose procedure is missing counts as painted, as `walkPaints` reports it, and an annotation without an appearance to walk paints nothing.
+- A path or text at alpha 0 leaves no mark (11.3.3). An image or image mask leaves one at any alpha of its own, unless a transparency group it is in is drawn at alpha 0, since Ghostscript 10.05.1 draws a downsampled image whatever its own alpha, and a paint in a Type 3 glyph procedure leaves none only when both `ca` and `CA` are 0, since a renderer may paint the glyph with either.
+- An object at alpha 0 in a knockout group still replaces what is below it in the group (11.4.6.3), which `paintedOn` does not report.
+
+Under a membership dictionary with policy `AnyOff` or `AllOff`, or a visibility expression with `Not`, the paint shows when the group is off, so a page in `paintedOn` means that the group takes part in the paint's visibility, not that turning the group on keeps the paint.
+For what a page shows under a choice of groups, walk it with `walkPaints` or render it with `renderPage` and an `OptionalContentSelection`.
+
+A preview with every layer on is the selection `{ on: listOptionalContent(document, { pages: [] }).groups.map((group) => group.reference) }`, read from the catalog alone.
+It differs from `optionalContent: 'ignore'` where a membership dictionary has policy `AnyOff` or `AllOff`, or a visibility expression with `Not`, whose content the selection hides and `ignore` draws.
+
+Damaged content of a walked page becomes a warning whose detail starts with `page` and the page index, and makes `complete` false, since a page field may then miss a page.
+
 ### Entry and depth limits
 
-Every array the call reads, the `Order` tree's arrays included, counts against the 1,000,000 array entries of `optional-content-entries`, an indirect array once however often it is reached.
+Every array the catalog read reads, the `Order` tree's arrays included, counts against the 1,000,000 array entries of `optional-content-entries`, an indirect array once however often it is reached, and the page walks count the arrays they read against another 1,000,000.
 An `Order` tree that nests more than 32 arrays, the `Order` array counting 1, throws `ResourceLimitError` with reason `optional-content-order-depth` (CWE-674), where a shared array is reached at a depth that takes it past the limit too.
 
 ## Text

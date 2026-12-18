@@ -11,7 +11,8 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { readTextString } from '../../metadata/readTextString.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
-import { buildPdf } from '../../testing/pdfBuilder.ts';
+import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
+import { walkPaints } from '../paints/walkPaints.ts';
 
 import { listOptionalContent } from './listOptionalContent.ts';
 
@@ -59,6 +60,8 @@ const entry = (number: number, letter: string | undefined, fields: Partial<Optio
   effective: true,
   printState: undefined,
   viewState: undefined,
+  namedOn: [],
+  paintedOn: [],
   ...fields,
 });
 
@@ -81,6 +84,7 @@ describe('listOptionalContent groups', () => {
     expect(listOptionalContent(document)).toStrictEqual({
       groups: [entry(12, 'C'), entry(10, 'A'), entry(11, 'B')],
       order: undefined,
+      unlayeredPaintOn: [],
       complete: true,
       warnings: [],
     });
@@ -140,6 +144,7 @@ describe('listOptionalContent groups', () => {
     expect(inventory).toStrictEqual({
       groups: [entry(10, 'A', { defaultState: states[0] }), entry(11, 'B', { defaultState: states[1] }), entry(12, 'C', { defaultState: states[2] })],
       order: undefined,
+      unlayeredPaintOn: [],
       complete: true,
       warnings,
     });
@@ -202,7 +207,13 @@ describe('listOptionalContent groups', () => {
         },
       ]).bytes,
     );
-    expect(listOptionalContent(document)).toStrictEqual({ groups: [entry(11, 'B'), entry(10, 'A')], order: undefined, complete: true, warnings: [] });
+    expect(listOptionalContent(document)).toStrictEqual({
+      groups: [entry(11, 'B'), entry(10, 'A')],
+      order: undefined,
+      unlayeredPaintOn: [],
+      complete: true,
+      warnings: [],
+    });
   });
 
   it('leaves out an OCGs entry that is not a group with a warning', () => {
@@ -214,6 +225,7 @@ describe('listOptionalContent groups', () => {
     expect(listOptionalContent(document)).toStrictEqual({
       groups: [entry(10, 'A')],
       order: [collection(undefined, [group(10)])],
+      unlayeredPaintOn: [],
       complete: true,
       warnings: [{ code: 'optional-content', detail: 'OCProperties OCGs lists 3 entries that are not an optional content group, which it leaves out' }],
     });
@@ -228,13 +240,14 @@ describe('listOptionalContent groups', () => {
 
   // ISO 32000-1:2008, 8.11.4.2: without OCProperties a document has no optional content.
   it('gives no groups, no order and a complete inventory without OCProperties', () => {
-    expect(listOptionalContent(file(''))).toStrictEqual({ groups: [], order: undefined, complete: true, warnings: [] });
+    expect(listOptionalContent(file(''))).toStrictEqual({ groups: [], order: undefined, unlayeredPaintOn: [], complete: true, warnings: [] });
   });
 
   it('warns when OCProperties is not a dictionary', () => {
     expect(listOptionalContent(file('/OCProperties[10 0 R]', groupObjects()))).toStrictEqual({
       groups: [],
       order: undefined,
+      unlayeredPaintOn: [],
       complete: false,
       warnings: [{ code: 'optional-content', detail: 'OCProperties is not a dictionary, so no group state is known and optional content is drawn' }],
     });
@@ -307,6 +320,7 @@ describe('listOptionalContent order', () => {
         collection('Sub', [group(12)]),
         collection(undefined, [group(12)]),
       ],
+      unlayeredPaintOn: [],
       complete: true,
       warnings: [{ code: 'optional-content', detail: "the default configuration's Order reaches 1 array again while reading it, which it leaves out" }],
     });
@@ -321,6 +335,7 @@ describe('listOptionalContent order', () => {
     expect(listOptionalContent(file(properties('10 0 R', '/Order 10 0 R'), groupObjects()))).toStrictEqual({
       groups: [entry(10, 'A')],
       order: undefined,
+      unlayeredPaintOn: [],
       complete: true,
       warnings: [{ code: 'optional-content', detail: "the default configuration's Order is not an array, so it is read as absent" }],
     });
@@ -395,21 +410,21 @@ const orderFile = () =>
   file(properties('10 0 R 11 0 R 12 0 R', '/Order[10 0 R 20 0 R]/Locked[11 0 R]'), [...groupObjects(), { number: 20, body: '[(Inks)11 0 R 12 0 R]' }]);
 
 describe('listOptionalContent limits', () => {
-  it('passes at a maxProcessedBytes equal to its charge and refuses one byte less', () => {
+  it('passes at a maxProcessedBytes equal to the charge of the catalog read and refuses one byte less', () => {
     const document = orderFile();
     const budget = createBudget([document]);
-    budget.run(() => listOptionalContent(document));
+    budget.run(() => listOptionalContent(document, { pages: [] }));
     expect(budget.processedBytes.spent).toBe(2580);
-    expect(() => listOptionalContent(orderFile(), { maxProcessedBytes: 2580 })).not.toThrow();
-    expect(() => listOptionalContent(orderFile(), { maxProcessedBytes: 2579 })).toThrow(ResourceLimitError);
-    expect(() => listOptionalContent(orderFile(), { maxProcessedBytes: 2579 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(() => listOptionalContent(orderFile(), { pages: [], maxProcessedBytes: 2580 })).not.toThrow();
+    expect(() => listOptionalContent(orderFile(), { pages: [], maxProcessedBytes: 2579 })).toThrow(ResourceLimitError);
+    expect(() => listOptionalContent(orderFile(), { pages: [], maxProcessedBytes: 2579 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   // What the reader keeps counts 192 bytes for each group OCGs lists, the state the configuration keeps and the group the inventory has met.
-  it('passes at a maxHeldBytes equal to what it holds and refuses one byte less', () => {
-    expect(listOptionalContent(orderFile(), { maxHeldBytes: 1008 })).toStrictEqual(listOptionalContent(orderFile()));
-    expect(() => listOptionalContent(orderFile(), { maxHeldBytes: 1007 })).toThrow(ResourceLimitError);
-    expect(() => listOptionalContent(orderFile(), { maxHeldBytes: 1007 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+  it('passes at a maxHeldBytes equal to what the catalog read holds and refuses one byte less', () => {
+    expect(listOptionalContent(orderFile(), { pages: [], maxHeldBytes: 1008 })).toStrictEqual(listOptionalContent(orderFile(), { pages: [] }));
+    expect(() => listOptionalContent(orderFile(), { pages: [], maxHeldBytes: 1007 })).toThrow(ResourceLimitError);
+    expect(() => listOptionalContent(orderFile(), { pages: [], maxHeldBytes: 1007 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
   });
 
   it.each([
@@ -425,5 +440,491 @@ describe('listOptionalContent limits', () => {
   it('refuses a copy of a loaded document, which loadDocument did not return', () => {
     expect(() => listOptionalContent({ ...orderFile() })).toThrow(InvalidArgumentError);
     expect(() => listOptionalContent({ ...orderFile() })).toThrow(expect.objectContaining({ argument: 'document' }));
+  });
+});
+
+const FILL = '0 0 10 10 re f';
+const HELVETICA = '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>';
+// A Type 3 font whose glyph a fills a square in the colour of the text (Table 113, d1).
+const TYPE3 =
+  '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 90 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<<>>>>';
+const GLYPH: TestObject = { number: 90, body: streamBody('', `1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f`) };
+// Groups 10 to 12 as /A to /C, group 13, which OCGs does not list, as /U, and the membership dictionary 20 as /M.
+const NAMES = '/Properties<</A 10 0 R/B 11 0 R/C 12 0 R/U 13 0 R/M 20 0 R>>';
+
+interface PageSpec {
+  readonly content: string;
+  readonly resources?: string;
+  readonly entries?: string;
+}
+
+// A file whose OCProperties lists groups 10 A, 11 B and 12 C, with one page for each spec, page i at object 100 + 2i and its content at 101 + 2i, each page's resources holding NAMES besides its own, and `objects` beside.
+const pagesFile = (
+  pages: ReadonlyArray<PageSpec>,
+  { objects = [], defaults = '', ocgs = '10 0 R 11 0 R 12 0 R' }: { objects?: ReadonlyArray<TestObject>; defaults?: string; ocgs?: string } = {},
+) =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: `<</Type/Catalog/Pages 2 0 R${properties(ocgs, defaults)}>>` },
+          { number: 2, body: `<</Type/Pages/Kids[${pages.map((_, index) => `${String(100 + 2 * index)} 0 R`).join(' ')}]/Count ${String(pages.length)}>>` },
+          ...pages.flatMap(({ content, resources = '', entries = '' }, index) => [
+            {
+              number: 100 + 2 * index,
+              body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<${NAMES}${resources}>>/Contents ${String(101 + 2 * index)} 0 R${entries}>>`,
+            },
+            { number: 101 + 2 * index, body: streamBody('', content) },
+          ]),
+          ...groupObjects([{ number: 13, body: '<</Type/OCG/Name(U)>>' }]),
+          ...objects,
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+
+// Each group's name with the pages that name it and those on which it paints, and the pages with paint outside any group.
+const pageFields = (inventory: ReturnType<typeof listOptionalContent>) => ({
+  groups: inventory.groups.map(({ name, namedOn, paintedOn }) => [name?.text, namedOn, paintedOn]),
+  unlayered: inventory.unlayeredPaintOn,
+});
+
+// Shows `glyph`, a by default, in `font` and render mode `mode` inside a sequence that optional content group `group` marks.
+const show = (group: string, font: string, mode: number, glyph = 'a') => `/OC /${group} BDC BT /${font} 12 Tf ${String(mode)} Tr (${glyph}) Tj ET EMC`;
+
+// The page fields of the annotation file, with groups B and C named and painted on the pages given.
+const used = (b: ReadonlyArray<number>, c: ReadonlyArray<number>) => ({
+  groups: [
+    ['A', [], []],
+    ['B', b, b],
+    ['C', c, c],
+  ],
+  unlayered: [],
+});
+
+// A coloured tiling pattern whose cell's content is `content`.
+const tilingCell = (number: number, content: string): TestObject => ({
+  number,
+  body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', content),
+});
+
+// The warning codes of a file whose OCGs lists one entry that is not a group and whose page draws `missing` XObjects that are not defined, each at an offset of its own.
+const warningCodes = (missing: number) =>
+  listOptionalContent(pagesFile([{ content: '/X Do '.repeat(missing) }], { ocgs: '10 0 R 0' })).warnings.map(({ code }) => code);
+
+// Two pages, each filling under one group.
+const twoGroupPages = () => pagesFile([{ content: `/OC /A BDC ${FILL} EMC` }, { content: `/OC /C BDC ${FILL} EMC` }]);
+
+describe('listOptionalContent pages', () => {
+  it('reports each group on the pages that name and paint it, in catalog order, and the pages with paint outside any group', () => {
+    const document = pagesFile([{ content: `/OC /B BDC ${FILL} EMC /OC /A BDC ${FILL} EMC` }, { content: FILL }, { content: `/OC /B BDC ${FILL} EMC` }]);
+    const inventory = listOptionalContent(document);
+    expect(pageFields(inventory)).toStrictEqual({
+      groups: [
+        ['A', [0], [0]],
+        ['B', [0, 2], [0, 2]],
+        ['C', [], []],
+      ],
+      unlayered: [1],
+    });
+    expect(inventory.complete).toBe(true);
+    expect(inventory.groups.filter(({ namedOn }) => namedOn.includes(0)).map(({ name }) => name?.text)).toStrictEqual(['A', 'B']);
+    expect(pageFields(listOptionalContent(document, { pages: [2, 1, 2] }))).toStrictEqual({
+      groups: [
+        ['A', [], []],
+        ['B', [2], [2]],
+        ['C', [], []],
+      ],
+      unlayered: [1],
+    });
+    // A selection out of order and with a repeat still gives each list ascending and distinct.
+    expect(pageFields(listOptionalContent(document, { pages: [2, 0, 1, 1] }))).toStrictEqual({
+      groups: [
+        ['A', [0], [0]],
+        ['B', [0, 2], [0, 2]],
+        ['C', [], []],
+      ],
+      unlayered: [1],
+    });
+  });
+
+  // ISO 32000-1:2008, 8.11.3.3: a form's or image's OC entry applies to what it draws.
+  it('reports groups that a form and an image OC entry name', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 11 0 R/Resources<<>>', FILL) },
+      { number: 31, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/OC 12 0 R', '\u0000') },
+    ];
+    expect(pageFields(listOptionalContent(pagesFile([{ content: '/F Do /Im Do', resources: '/XObject<</F 30 0 R/Im 31 0 R>>' }], { objects })))).toStrictEqual({
+      groups: [
+        ['A', [], []],
+        ['B', [0], [0]],
+        ['C', [0], [0]],
+      ],
+      unlayered: [],
+    });
+  });
+
+  // Table 99: a membership dictionary's visibility is a function of every group OCGs lists, whatever the policy, so each group takes part in its content's visibility, also where the content shows only when the group is off.
+  it.each(['AllOn', 'AnyOn', 'AnyOff', 'AllOff'])('reports every group a membership dictionary with policy %s lists', policy => {
+    const objects = [{ number: 20, body: `<</Type/OCMD/OCGs[10 0 R 12 0 R]/P/${policy}>>` }];
+    expect(pageFields(listOptionalContent(pagesFile([{ content: `/OC /M BDC ${FILL} EMC` }], { objects })))).toStrictEqual({
+      groups: [
+        ['A', [0], [0]],
+        ['B', [], []],
+        ['C', [0], [0]],
+      ],
+      unlayered: [],
+    });
+  });
+
+  // Table 99, NOTE 2: a valid VE is used in preference to OCGs; under AllOff and Not the content shows only when the groups are off, which the default configuration does not do here.
+  it.each([
+    [
+      'an AllOff policy',
+      '<</Type/OCMD/OCGs[10 0 R]/P/AllOff>>',
+      [
+        ['A', [0], [0]],
+        ['B', [], []],
+        ['C', [], []],
+      ],
+    ],
+    [
+      'a visibility expression with Not, whose OCGs it ignores',
+      '<</Type/OCMD/OCGs[12 0 R]/VE[/Not 10 0 R]>>',
+      [
+        ['A', [0], [0]],
+        ['B', [], []],
+        ['C', [], []],
+      ],
+    ],
+  ])('reports a group as painted under %s, where the content it paints is hidden while the group is on', (_name, membership, groups) => {
+    const document = pagesFile([{ content: `/OC /M BDC ${FILL} EMC` }], { objects: [{ number: 20, body: membership }] });
+    expect(pageFields(listOptionalContent(document))).toStrictEqual({ groups, unlayered: [] });
+    const hidden: Array<boolean> = [];
+    walkPaints(document, 0, paint => {
+      hidden.push(paint.hidden);
+      return undefined;
+    });
+    expect(hidden).toStrictEqual([true]);
+  });
+
+  // 9.3.6, Table 106: modes 3 and 7 paint no glyph, except that only mode 3 affects text in a Type 3 font.
+  it('reads text in mode 3 and other text in mode 7 as unpainted, and text in mode 0 and Type 3 text in mode 7 as painted', () => {
+    const resources = `/Font<</H ${HELVETICA}/T 91 0 R>>`;
+    const objects = [GLYPH, { number: 91, body: TYPE3 }];
+    expect(
+      pageFields(listOptionalContent(pagesFile([{ content: `${show('A', 'H', 3)} ${show('B', 'H', 0)} ${show('C', 'H', 7)}`, resources }], { objects }))),
+    ).toStrictEqual({
+      groups: [
+        ['A', [0], []],
+        ['B', [0], [0]],
+        ['C', [0], []],
+      ],
+      unlayered: [],
+    });
+    expect(pageFields(listOptionalContent(pagesFile([{ content: `${show('A', 'T', 7)} ${show('B', 'T', 3)}`, resources }], { objects })))).toStrictEqual({
+      groups: [
+        ['A', [0], [0]],
+        ['B', [0], []],
+        ['C', [], []],
+      ],
+      unlayered: [],
+    });
+  });
+
+  // 9.6.5, Table 113: a Type 3 glyph is painted by its procedure, and 8.5.4: a path that only clips paints nothing; a glyph without a procedure, and a paint in a procedure that begins with neither d0 nor d1, are reported as walkPaints reports them, paints whose colour is not known.
+  it('reads Type 3 text by what its glyph procedure paints, and a glyph without a procedure as painted', () => {
+    const font =
+      '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 90 0 R/b 93 0 R/d 94 0 R/e 95 0 R>>/Encoding<</Differences[97/a/b/c/d/e]>>/FirstChar 97/LastChar 101/Widths[1000 1000 1000 1000 1000]/Resources<<>>>>';
+    const objects = [
+      GLYPH,
+      { number: 92, body: font },
+      { number: 93, body: streamBody('', '1000 0 0 0 1000 1000 d1') },
+      { number: 94, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 1000 1000 re W n') },
+      { number: 95, body: streamBody('', '0 0 1000 1000 re f') },
+    ];
+    const read = (content: string) => pageFields(listOptionalContent(pagesFile([{ content, resources: '/Font<</E 92 0 R>>' }], { objects })));
+    expect(read(`${show('A', 'E', 0, 'b')} ${show('B', 'E', 0, 'c')} ${show('C', 'E', 0)}`)).toStrictEqual({
+      groups: [
+        ['A', [0], []],
+        ['B', [0], [0]],
+        ['C', [0], [0]],
+      ],
+      unlayered: [],
+    });
+    expect(read(`${show('A', 'E', 0, 'd')} ${show('B', 'E', 0, 'e')}`)).toStrictEqual({
+      groups: [
+        ['A', [0], []],
+        ['B', [0], [0]],
+        ['C', [], []],
+      ],
+      unlayered: [],
+    });
+  });
+
+  // 8.5.3, Table 59: n ends a path without filling or stroking it, also after W.
+  it('reads a group around a path that only clips, or around nothing, as named but unpainted', () => {
+    expect(pageFields(listOptionalContent(pagesFile([{ content: `/OC /A BDC 0 0 10 10 re W n EMC /OC /B BDC EMC /OC /C BDC ${FILL} EMC` }])))).toStrictEqual({
+      groups: [
+        ['A', [0], []],
+        ['B', [0], []],
+        ['C', [0], [0]],
+      ],
+      unlayered: [],
+    });
+  });
+
+  // 8.6.8, Table 74: a Pattern space's initial colour paints nothing; 8.7.3.1: a tiling pattern paints its cell.
+  it('reads a fill with no pattern chosen as unpainted and a tiling pattern fill by what its cell paints', () => {
+    const resources = '/Pattern<</P 50 0 R/E 51 0 R>>';
+    const content = `/OC /A BDC /Pattern cs ${FILL} EMC /OC /B BDC /Pattern cs /P scn ${FILL} EMC /OC /C BDC /Pattern cs /E scn ${FILL} EMC`;
+    expect(
+      pageFields(listOptionalContent(pagesFile([{ content, resources }], { objects: [tilingCell(50, `1 0 0 rg ${FILL}`), tilingCell(51, '0 0 5 5 re n')] }))),
+    ).toStrictEqual({
+      groups: [
+        ['A', [0], []],
+        ['B', [0], [0]],
+        ['C', [0], []],
+      ],
+      unlayered: [],
+    });
+  });
+
+  // 11.3.3: at source alpha 0 the result is the backdrop.
+  it('reads a fill at alpha 0 as unpainted and one at alpha 0.001 as painted', () => {
+    const resources = '/ExtGState<</Z<</ca 0>>/S<</ca 0.001>>>>';
+    expect(
+      pageFields(listOptionalContent(pagesFile([{ content: `q /OC /A BDC /Z gs ${FILL} EMC Q q /OC /B BDC /S gs ${FILL} EMC Q`, resources }]))),
+    ).toStrictEqual({
+      groups: [
+        ['A', [0], []],
+        ['B', [0], [0]],
+        ['C', [], []],
+      ],
+      unlayered: [],
+    });
+  });
+
+  it('reads an image at alpha 0 as painted and one in a transparency group drawn at alpha 0 as unpainted', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 30, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', '\u0000') },
+      { number: 31, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency>>/Resources<</XObject<</Im 30 0 R>>>>', '/Im Do') },
+    ];
+    const resources = '/ExtGState<</Z<</ca 0>>>>/XObject<</Im 30 0 R/G 31 0 R>>';
+    expect(
+      pageFields(listOptionalContent(pagesFile([{ content: 'q /Z gs /OC /A BDC /Im Do EMC /OC /B BDC /G Do EMC Q', resources }], { objects }))),
+    ).toStrictEqual({
+      groups: [
+        ['A', [0], [0]],
+        ['B', [0], []],
+        ['C', [], []],
+      ],
+      unlayered: [],
+    });
+  });
+
+  it('reads a group that the default configuration turns off as painted', () => {
+    const document = pagesFile([{ content: `/OC /A BDC ${FILL} EMC` }], { defaults: '/OFF[10 0 R]' });
+    const inventory = listOptionalContent(document);
+    expect(inventory.groups[0]?.defaultState).toBe('off');
+    expect(pageFields(inventory).groups[0]).toStrictEqual(['A', [0], [0]]);
+  });
+
+  // 8.11.3.2 makes optional content only of a named Properties resource; 8.11.2.3 and Table 100 give a group of an unused intent, and one OCGs does not list, no effect.
+  it('reads paint under a group OCGs does not list, an inline property list and a group of an unused intent as unlayered', () => {
+    const document = pagesFile(
+      [
+        { content: `/OC /U BDC ${FILL} EMC` },
+        { content: `/OC <</Type/OCG/Name(I)>> BDC ${FILL} EMC` },
+        { content: `/OC /D BDC ${FILL} EMC`, resources: '/Properties<</D 14 0 R>>' },
+        { content: `/OC /A BDC ${FILL} EMC /OC /D BDC EMC`, resources: '/Properties<</A 10 0 R/D 14 0 R>>' },
+      ],
+      { ocgs: '10 0 R 14 0 R', objects: [{ number: 14, body: '<</Type/OCG/Name(D)/Intent/Design>>' }] },
+    );
+    expect(pageFields(listOptionalContent(document))).toStrictEqual({
+      groups: [
+        ['A', [3], [3]],
+        ['D', [], []],
+      ],
+      unlayered: [0, 1, 2],
+    });
+  });
+
+  // 12.5.3, Table 165: flag 4 prints the annotation; 8.11.3.3: its OC entry applies to its appearance.
+  it('reports a group a printable annotation names by default, every annotation with all and none with none', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 40, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 11 0 R/AP<</N 42 0 R>>>>' },
+      { number: 41, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 0/OC 12 0 R/AP<</N 42 0 R>>>>' },
+      { number: 42, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', FILL) },
+    ];
+    const document = pagesFile([{ content: '', entries: '/Annots[40 0 R 41 0 R]' }], { objects });
+    const annotated = (annotations?: 'printable' | 'none' | 'all') =>
+      pageFields(listOptionalContent(document, annotations === undefined ? {} : { annotations }));
+    expect(annotated()).toStrictEqual(used([0], []));
+    expect(annotated('printable')).toStrictEqual(used([0], []));
+    expect(annotated('all')).toStrictEqual(used([0], [0]));
+    expect(annotated('none')).toStrictEqual(used([], []));
+  });
+
+  it('counts every draw of a form against maxOperations', () => {
+    const objects = [{ number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<>>', FILL) }];
+    // BDC, three Do operations and EMC, and the re and f of each of the three draws.
+    const document = pagesFile([{ content: '/OC /A BDC /F Do /F Do /F Do EMC', resources: '/XObject<</F 30 0 R>>' }], { objects });
+    expect(pageFields(listOptionalContent(document, { maxOperations: 11 })).groups[0]).toStrictEqual(['A', [0], [0]]);
+    expect(() => listOptionalContent(document, { maxOperations: 10 })).toThrow(ResourceLimitError);
+    expect(() => listOptionalContent(document, { maxOperations: 10 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+  });
+
+  it('reads no page content with an empty pages', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: `<</Type/Catalog/Pages 2 0 R${properties('10 0 R', '')}>>` },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>/Contents 4 0 R>>' },
+            { number: 4, body: '<</Length 5' },
+            ...groupObjects(),
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    expect(listOptionalContent(document, { pages: [] })).toStrictEqual({
+      groups: [entry(10, 'A')],
+      order: undefined,
+      unlayeredPaintOn: [],
+      complete: true,
+      warnings: [],
+    });
+    const walked = listOptionalContent(document);
+    expect(walked.complete).toBe(false);
+    expect(walked.warnings.map(({ code, detail }) => [code, detail.startsWith('page 0: ')])).toStrictEqual([['content-unreadable', true]]);
+  });
+
+  it('passes at a maxProcessedBytes equal to the charge of the catalog read and every page walk and refuses one byte less', () => {
+    const objects = [{ number: 20, body: '<</Type/OCMD/OCGs[10 0 R 11 0 R]>>' }];
+    const make = () => pagesFile([{ content: `/OC /M BDC ${FILL} EMC` }, { content: `/OC /C BDC ${FILL} EMC` }], { objects });
+    const document = make();
+    const budget = createBudget([document]);
+    budget.run(() => listOptionalContent(document));
+    expect(budget.processedBytes.spent).toBe(3879);
+    expect(() => listOptionalContent(make(), { maxProcessedBytes: 3879 })).not.toThrow();
+    expect(() => listOptionalContent(make(), { maxProcessedBytes: 3878 })).toThrow(ResourceLimitError);
+    expect(() => listOptionalContent(make(), { maxProcessedBytes: 3878 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    // The catalog read alone fits.
+    expect(() => listOptionalContent(make(), { pages: [], maxProcessedBytes: 3878 })).not.toThrow();
+  });
+
+  it('passes at a maxHeldBytes equal to what the catalog read and the page walks hold and refuses one byte less', () => {
+    expect(listOptionalContent(twoGroupPages(), { maxHeldBytes: 3467 })).toStrictEqual(listOptionalContent(twoGroupPages()));
+    expect(() => listOptionalContent(twoGroupPages(), { maxHeldBytes: 3466 })).toThrow(ResourceLimitError);
+    expect(() => listOptionalContent(twoGroupPages(), { maxHeldBytes: 3466 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+    // The catalog read alone fits.
+    expect(() => listOptionalContent(twoGroupPages(), { pages: [], maxHeldBytes: 3466 })).not.toThrow();
+  });
+
+  it.each([
+    [
+      "a form's OC entry",
+      { content: '/F Do', resources: '/XObject<</F 30 0 R>>' },
+      [
+        { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 20 0 R/Resources<<>>', FILL) },
+        { number: 20, body: '<</Type/OCMD/OCGs[10 0 R' },
+      ],
+    ],
+    [
+      "a form's OC entry written in place",
+      { content: '/F Do', resources: '/XObject<</F 30 0 R>>' },
+      [
+        { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC <</Type/OCMD/OCGs 20 0 R>>/Resources<<>>', FILL) },
+        { number: 20, body: '[10 0 R' },
+      ],
+    ],
+    [
+      "a membership dictionary's visibility expression",
+      { content: `/OC /M BDC ${FILL} EMC` },
+      [
+        { number: 20, body: '<</Type/OCMD/VE[/And 10 0 R 21 0 R]>>' },
+        { number: 21, body: '[/Or 11 0 R' },
+      ],
+    ],
+  ])('reports each page incomplete where %s reads an object that cannot be read', (_name, page, objects) => {
+    const inventory = listOptionalContent(pagesFile([page, page], { objects }));
+    expect(pageFields(inventory)).toStrictEqual({
+      groups: [
+        ['A', [], []],
+        ['B', [], []],
+        ['C', [], []],
+      ],
+      unlayered: [0, 1],
+    });
+    expect(inventory.complete).toBe(false);
+    expect(inventory.warnings.map(({ code, detail }) => [code, detail.slice(0, detail.indexOf(':'))])).toStrictEqual([
+      ['content-unreadable', 'page 0'],
+      ['content-unreadable', 'page 1'],
+    ]);
+  });
+
+  // ISO 32000-1:2008, 8.11.2.3: a group's Intent decides whether it has an effect, so a page whose form names group 14 may miss it when its Intent cannot be read; the reading falls back to View (Table 98). Usage decides no group's effect (8.11.4.4), so only the catalog read reports it.
+  it.each([
+    ['Intent', '/Intent 40 0 R', ['the optional content groups read 1 object that cannot be read, the first', 'page 0', 'page 1']],
+    ['Usage', '/Usage 40 0 R', ['the optional content groups read 1 object that cannot be read, the first']],
+  ])("reports where a listed group's %s cannot be read", (_entry, entries, places) => {
+    const form = { content: '/F Do', resources: '/XObject<</F 30 0 R>>' };
+    const objects = [
+      { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 14 0 R/Resources<<>>', FILL) },
+      { number: 14, body: `<</Type/OCG/Name(D)${entries}>>` },
+      { number: 40, body: '<</Print<</PrintState/OFF' },
+    ];
+    const inventory = listOptionalContent(pagesFile([form, form], { objects, ocgs: '10 0 R 11 0 R 12 0 R 14 0 R' }));
+    expect(pageFields(inventory)).toStrictEqual({
+      groups: [
+        ['A', [], []],
+        ['B', [], []],
+        ['C', [], []],
+        ['D', [0, 1], [0, 1]],
+      ],
+      unlayered: [],
+    });
+    expect(inventory.complete).toBe(false);
+    expect(inventory.warnings.map(({ code, detail }) => [code, detail.slice(0, detail.indexOf(':'))])).toStrictEqual(
+      places.map(place => ['content-unreadable', place]),
+    );
+  });
+
+  // The catalog read's warning takes one of the 1,024 places, so the page walks keep 1,023 and end with a warnings-truncated entry past them.
+  it('shares the 1,024 warning places between the catalog read and the page walks', () => {
+    const missingResources = Array.from({ length: 1023 }, () => 'resource-missing');
+    expect(warningCodes(1023)).toStrictEqual(['optional-content', ...missingResources]);
+    expect(warningCodes(1024)).toStrictEqual(['optional-content', ...missingResources, 'warnings-truncated']);
+  });
+
+  it.each([
+    ['pages', 0],
+    ['pages', [1]],
+    ['pages', [0.5]],
+    ['annotations', 'printed'],
+  ])('refuses %s %s, naming the option', (option, value) => {
+    expect(() => listOptionalContent(pagesFile([{ content: FILL }]), { [option]: value })).toThrow(InvalidArgumentError);
+    expect(() => listOptionalContent(pagesFile([{ content: FILL }]), { [option]: value })).toThrow(expect.objectContaining({ argument: `options.${option}` }));
+  });
+
+  // No page is walked, so only the call's own check can refuse the value.
+  it('refuses an annotations outside its type with an empty pages', () => {
+    const option: string = 'annotations';
+    expect(() => listOptionalContent(pagesFile([{ content: FILL }]), { pages: [], [option]: 'printed' })).toThrow(
+      expect.objectContaining({ argument: 'options.annotations' }),
+    );
+  });
+
+  it.each([
+    ['maxOperations', -1],
+    ['maxContentBytes', 1.5],
+  ])('refuses %s %s', (option, value) => {
+    expect(() => listOptionalContent(pagesFile([{ content: FILL }]), { [option]: value })).toThrow(InvalidArgumentError);
   });
 });
