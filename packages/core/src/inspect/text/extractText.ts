@@ -665,7 +665,10 @@ class TextCollector {
       if (!finiteGeometry(geometry)) {
         this.warnings.add('bad-operands', "a glyph is not reported: its place in the page's default user space is not finite");
         this.complete = false;
+        // The place it holds is counted as a pending glyph is, so that a string of such glyphs is bounded as one of drawn glyphs (CWE-770).
         if (glyph !== undefined && font.type3 !== undefined) {
+          this.held?.pending.reserve(PENDING_TYPE3_HELD_BYTES);
+          this.heldPending += PENDING_TYPE3_HELD_BYTES;
           pending.push(undefined);
         }
         return;
