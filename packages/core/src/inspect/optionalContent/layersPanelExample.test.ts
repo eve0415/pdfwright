@@ -1,11 +1,13 @@
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+
 import { describe, expect, it } from 'vitest';
 
 import { buildPdf } from '../../testing/pdfBuilder.ts';
 
 import { layersPanel } from './layersPanelExample.ts';
 
-// A file with groups Art, Cut and White, whose default configuration turns Cut off and locks it, behind `defaults`.
-const layered = (defaults: string): Uint8Array =>
+// A file with groups Art, Cut and White, whose default configuration turns Cut off and locks it, behind `defaults`, with `objects` beside them.
+const layered = (defaults: string, objects: ReadonlyArray<TestObject> = []): Uint8Array =>
   buildPdf([
     {
       xref: 'classic',
@@ -16,6 +18,7 @@ const layered = (defaults: string): Uint8Array =>
         { number: 10, body: '<</Type/OCG/Name(Art)>>' },
         { number: 11, body: '<</Type/OCG/Name(Cut)>>' },
         { number: 12, body: '<</Type/OCG/Name(White)>>' },
+        ...objects,
       ],
       trailer: '/Root 1 0 R',
     },
@@ -24,6 +27,15 @@ const layered = (defaults: string): Uint8Array =>
 describe('layersPanel', () => {
   it('indents the children of a group and the groups under a label as the Order nests them', () => {
     expect(layersPanel(layered('/Order[10 0 R[12 0 R][(Finishing)11 0 R]]'))).toStrictEqual(['[x] Art', '  [x] White', 'Finishing', '  [ ] Cut (locked)']);
+  });
+
+  it('shows an array the Order reaches from several places once', () => {
+    expect(layersPanel(layered('/Order[20 0 R 10 0 R 20 0 R]', [{ number: 20, body: '[(Finishing)11 0 R 12 0 R]' }]))).toStrictEqual([
+      'Finishing',
+      '  [ ] Cut (locked)',
+      '  [x] White',
+      '[x] Art',
+    ]);
   });
 
   it('lists the groups as OCGs does without an Order, and none for an empty one', () => {
