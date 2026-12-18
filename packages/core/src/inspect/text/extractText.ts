@@ -12,6 +12,7 @@ import type { ReadSet } from '../../font/readSet.ts';
 import type { WrittenForm } from '../../font/writtenForm.ts';
 import type { PdfReference } from '../../object/pdfObject.ts';
 import type { EmbeddedCmap } from './glyphEvidence.ts';
+import type { GlyphGeometry } from './glyphGeometry.ts';
 import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip } from '../../content/clip.ts';
@@ -314,6 +315,12 @@ interface Visibility {
 }
 
 // ISO 32000-1:2008, 8.11.3.1: hidden optional content "shall not be drawn". 9.3.6, Table 106 and 8.4.5, Table 58: what a glyph's render mode paints with, and whether any of it is seen; a transparency group's alpha applies to everything in it (11.6.4.4).
+const finiteNumbers = (values: ReadonlyArray<number>): boolean => values.every(value => Number.isFinite(value));
+
+// Whether every number of a glyph's geometry that its record reports is finite, so that it has a place to report; the core boxes, which are not reported, are only tested against fills and the clip.
+const finiteGeometry = ({ origin, advance, quad, fontSize }: GlyphGeometry): boolean =>
+  Number.isFinite(fontSize) && finiteNumbers(origin) && finiteNumbers(advance) && finiteNumbers(quad);
+
 const invisibility = (state: GraphicsState, { hidden, type3, seen, sources, degenerate, empty }: Visibility): InvisibleBecause | undefined => {
   if (hidden) {
     return 'optional-content';
@@ -566,19 +573,23 @@ class TextCollector {
   // The latest text-show event's sequence, and for each of its glyphs in a Type 3 font the index of its PageGlyph and what decides its visibility, until its procedure has run.
   private type3: { sequence: number; glyphs: Array<{ index: number; state: GraphicsState; visibility: Visibility } | undefined> } | undefined;
   readonly spans: ActualTextSpans;
+  // False once a glyph is left out because its geometry is not finite.
+  complete = true;
   private readonly document: DocumentInternals;
   private readonly maxGlyphs: number;
   private readonly changedBetween: ObjectEditHistory;
+  private readonly warnings: PageWarnings;
   private readonly held: CollectorHeld | undefined;
   // What is taken through `held`: for the records, for the boxes and sequences of the glyphs, and for the pending Type 3 glyphs of the latest text-show event, and of the one before it while this one's are added.
   private heldRecords = 0;
   private heldBoxes = 0;
   private heldPending = 0;
 
-  constructor(document: DocumentInternals, maxGlyphs: number, changedBetween: ObjectEditHistory, held?: CollectorHeld) {
+  constructor(document: DocumentInternals, maxGlyphs: number, changedBetween: ObjectEditHistory, warnings: PageWarnings, held?: CollectorHeld) {
     this.document = document;
     this.maxGlyphs = maxGlyphs;
     this.changedBetween = changedBetween;
+    this.warnings = warnings;
     this.held = held;
     this.spans = new ActualTextSpans(document);
   }
@@ -639,7 +650,8 @@ class TextCollector {
     const { unsplit } = event;
     // ISO 32000-1:2008, 8.7.3.1: "Painting with the pattern replicates the cell at fixed horizontal and vertical intervals to fill an area"; the area is not tracked, so where the cell's glyphs land is unknown.
     const inPattern = event.context.sources.some(({ kind }) => kind === 'tiling-pattern');
-    const pending: Array<{ index: number; state: GraphicsState; visibility: Visibility }> = [];
+    // Indexed as the event's glyphs are, so a glyph left out holds its place.
+    const pending: Array<{ index: number; state: GraphicsState; visibility: Visibility } | undefined> = [];
     // What `held` took for the entries pending from the previous text-show event, which this event's replace once it is done.
     const earlierPending = this.heldPending;
     // The glyph's text matrix is read in place, `textMatrix[at]` to `textMatrix[at + 5]`, from the string's packed matrices.
@@ -649,6 +661,15 @@ class TextCollector {
       layers: Pick<PageGlyph, 'text' | 'reason' | 'toUnicode'>,
     ): void => {
       const geometry = glyphGeometry(font, glyph, { state, textMatrix: place.textMatrix, at: place.at });
+      // Products of finite operands can overflow (ISO 32000-1:2008, 8.3.4, 9.4.4); a glyph with no finite place is left out, so that no NaN or infinity reaches the caller.
+      if (!finiteGeometry(geometry)) {
+        this.warnings.add('bad-operands', "a glyph is not reported: its place in the page's default user space is not finite");
+        this.complete = false;
+        if (glyph !== undefined && font.type3 !== undefined) {
+          pending.push(undefined);
+        }
+        return;
+      }
       const index = this.glyphs.length;
       const empty = glyph?.empty ?? false;
       const visibility: Visibility = {
@@ -795,8 +816,7 @@ class TextCollector {
       }
       const clip = this.clips[at] ?? Clip.NONE;
       const [core, inner] = this.cores[at] ?? [];
-      // A glyph whose quad is not finite has no place to test, so it stays neither covered nor hidden.
-      if (glyph === undefined || core === undefined || inner === undefined || !glyph.quad.every(value => Number.isFinite(value))) {
+      if (glyph === undefined || core === undefined || inner === undefined) {
         continue;
       }
       const covered = coveredBy(index, { quad: glyph.quad, clip });
@@ -830,7 +850,7 @@ const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: PageW
  * The glyphs a page shows, in content order, each with its code, font, text layers and advance box in the page's default user space.
  * Text that optional content hides under the document's default configuration is listed with `visible: false` and `invisibleBecause: 'optional-content'`, and a fill it hides covers nothing; `optionalContent: 'print'` also applies each listed group's own PrintState, and `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
  * Each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
- * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError, as do tests of glyphs and fills against the clipping path past the processed bytes of the call, which they charge by the paths and edges they visit, and a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
+ * Damaged content never throws: it becomes warnings and `complete: false`. A glyph whose origin, advance, quad or font size is not finite, as products of finite operands can make them, is left out with a `bad-operands` warning. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError, as do tests of glyphs and fills against the clipping path past the processed bytes of the call, which they charge by the paths and edges they visit, and a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
  */
 export const extractText = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions = {}): PageText =>
   extractTextHeld(document, pageIndex, options, undefined);
@@ -896,10 +916,12 @@ const collectText = (
     holding?.account('The font programs'),
   );
   const reader = optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts, optionalContent, holding?.account('The optional content'));
+  const warnings = new PageWarnings('with-repeats');
   const collector = new TextCollector(
     parts,
     maxGlyphs,
     changedBetween,
+    warnings,
     holding === undefined
       ? undefined
       : { records: holding.account('The glyph records'), boxes: holding.account('The glyph boxes'), pending: holding.account('The pending Type 3 glyphs') },
@@ -907,7 +929,6 @@ const collectText = (
   const coversHeld = holding?.account('The covers');
   const indexHeld = holding?.account('The cover index');
   const covers: Array<CoverEvent> = [];
-  const warnings = new PageWarnings('with-repeats');
   try {
     const result = interpretPage(parts, pageIndex, {
       fonts,
@@ -947,7 +968,7 @@ const collectText = (
       actualText: collector.spans.spans,
       cropBox,
       mediaBox,
-      complete: result.complete && cropBox !== undefined,
+      complete: result.complete && collector.complete && cropBox !== undefined,
       warnings: warnings.result(),
     };
   } finally {
