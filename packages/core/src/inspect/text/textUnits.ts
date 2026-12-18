@@ -5,7 +5,7 @@ import type { TextString } from '../../metadata/documentInfo.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { documentVersion } from '../../document/documentVersion.ts';
 import { latin1 } from '../../font/fontValues.ts';
-import { readTextString, utf8Marked } from '../../metadata/documentInfo.ts';
+import { decodeTextString, utf8Marked } from '../../metadata/documentInfo.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 const ACTUAL_TEXT = pdfName('ActualText').bytes;
@@ -48,7 +48,7 @@ export class ActualTextSpans {
   private text(value: MarkedContent['properties'], key: Uint8Array): TextString | undefined {
     try {
       const resolved = this.document.objects.deref(value?.get(key));
-      return resolved?.kind === 'string' ? readTextString(resolved.bytes, this.versionFor(resolved.bytes)) : undefined;
+      return resolved?.kind === 'string' ? decodeTextString(resolved.bytes, this.versionFor(resolved.bytes)) : undefined;
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
