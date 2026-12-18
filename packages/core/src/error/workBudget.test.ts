@@ -366,6 +366,7 @@ const propagatedLimits = {
   'native-group-depth': false,
   'object-values': false,
   'optional-content-entries': false,
+  'optional-content-order-depth': false,
   'path-points': false,
   'predictor-row-bytes': false,
   'read-refused': true,

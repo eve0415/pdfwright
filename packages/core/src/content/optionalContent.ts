@@ -30,7 +30,7 @@ const TYPE = pdfName('Type').bytes;
 const POLICY = pdfName('P').bytes;
 const EXPRESSION = pdfName('VE').bytes;
 
-/** Array entries read for optional content in one inspection call: OCProperties OCGs; the default configuration's ON, OFF, Intent and AS arrays, each AS dictionary's Category and OCGs, and its categories once more for each group it lists; a group's Intent array; a membership dictionary's OCGs, one for a single group; and the elements of each visibility expression array read. */
+/** Array entries read for optional content in one inspection call: OCProperties OCGs; the default configuration's ON, OFF, Intent and AS arrays, each AS dictionary's Category and OCGs, and its categories once more for each group it lists; a group's Intent array; a membership dictionary's OCGs, one for a single group; the elements of each visibility expression array read; and, in `listOptionalContent`, the default configuration's Locked array and the elements of each Order array read. */
 export const MAX_OPTIONAL_CONTENT_ENTRIES = 1_000_000;
 
 /** Nested arrays of one visibility expression, the outermost counting 1. */
@@ -245,7 +245,7 @@ export const checkOptionalContentEntries = (count: number): void => {
   }
 };
 
-class Reads {
+export class Reads {
   private readonly objects: OptionalContentObjects;
   private entries = 0;
   // The object store keeps no record of an object that failed to parse, so the failure is kept here rather than parsing the object again at each reference: its message and reason alone, since the error would keep its stack too.
@@ -425,7 +425,7 @@ export const readOptionalContentConfiguration = (
 ): OptionalContentConfiguration | undefined => readConfiguration(new Reads(objects), value);
 
 // Under a selection, which gives every listed group its state, BaseState, ON, OFF and AS are not read, so neither what they say nor how they are written is reported.
-const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined, selection?: SelectedGroups): OptionalContentConfiguration | undefined => {
+export const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined, selection?: SelectedGroups): OptionalContentConfiguration | undefined => {
   let failures = 0;
   let firstFailure: Failure | undefined;
   const failed = (failure: Failure): void => {

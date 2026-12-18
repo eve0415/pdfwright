@@ -1,6 +1,6 @@
 # Inspecting a file
 
-`listFonts`, `listColorants`, `walkPaints`, `extractText` and `matchText` read a loaded document without changing it.
+`listFonts`, `listColorants`, `listOptionalContent`, `walkPaints`, `extractText` and `matchText` read a loaded document without changing it.
 
 ## Errors, options and limits
 
@@ -51,6 +51,8 @@ See [a cap on one call](../packages/core/README.md#a-cap-on-one-call).
 `extractText`, `walkPaints` and `listColorants` also take `maxHeldBytes`, which bounds what the call holds at once as its holders count it, the glyph records `extractText` returns and the fonts `listColorants` keeps for the call included, under the document's own `LoadOptions.maxHeldBytes`; an absent or `null` option leaves the document's cap alone to bound it.
 See [what `maxHeldBytes` bounds](rendering.md#what-maxheldbytes-bounds).
 
+`listOptionalContent` reads no content stream and takes only `maxProcessedBytes` and `maxHeldBytes`, which bound the whole call as they bound `listColorants`.
+
 ### Limits
 
 The inspection functions bound content interpretation as follows.
@@ -79,6 +81,8 @@ The inspection functions bound content interpretation as follows.
 | Opaque-rectangle comparisons per page               |  4,000,000 | Fixed             | `ResourceLimitError` |
 | TrueType format 14 variation entries                |     16,384 | Fixed             | `ResourceLimitError` |
 | `listColorants` Colorants entries read per page     |     65,536 | Fixed             | `ResourceLimitError` |
+| Optional content array entries read per call        |  1,000,000 | Fixed             | `ResourceLimitError` |
+| Nested arrays of an optional content `Order` tree   |         32 | Fixed             | `ResourceLimitError` |
 
 Identical codespace ranges and opaque fills under the same clip are indexed once.
 Inherited codespace ranges are shared between CMaps instead of copied into each child.
@@ -176,6 +180,53 @@ It is not read that way where it is the alternate space of a Separation or Devic
 - A name is reported as its bytes, since a PDF name carries no encoding ([ISO 32000-1:2008, 7.3.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)). `readColorantName(bytes)` reads them as text: as UTF-8 when they are valid UTF-8, which 7.3.5 recommends, keeping a byte order mark as U+FEFF, and otherwise as Shift_JIS through the runtime's WHATWG `shift_jis` decoder, which is Windows-31J, the encoding Japanese Illustrator writes spot names in. It returns `{ text, encoding }`, with `encoding` `utf8` or `shift_jis`, or `undefined` when neither reading holds.
 - A Shift_JIS reading that holds a C0 control, U+007F, U+0080 or a private-use character is no reading, since Node's ICU decoder and workerd's differ from the WHATWG decoder there, so a name with a CP932 user-defined character (lead bytes F0 to F9) reads as `undefined`, as does every name that is not UTF-8 in a runtime without a Shift_JIS decoder, such as Node built without full ICU.
 - The result is a reading, not a detection: bytes valid in both encodings, such as `C3 A9`, read as UTF-8, and single-byte Latin text can read as Shift_JIS, as WinAnsi `52 E9 66 6C 65 78` (Réflex) reads `R馭lex`. The `colorant` and `colorants` that `walkPaints` reports are the UTF-8 reading alone, as [Walking paints](paints.md#colorant-names) describes.
+
+## Optional content groups
+
+`listOptionalContent(document)` returns the optional content groups of a document and the tree in which its default configuration presents them ([ISO 32000-1:2008, 8.11](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), without reading any page.
+A document without `OCProperties` has no groups and no tree, and its inventory is complete.
+
+### Groups
+
+`groups` holds each group that `OCProperties` `OCGs` lists (Table 100), in the order it lists them, a group listed twice at its first place.
+A free or stale reference is left out, as 7.3.10 reads it as null.
+An entry that is not a reference to a dictionary of Type `OCG` is left out with an `optional-content` warning, and one whose object cannot be read is left out with a `content-unreadable` warning and makes `complete` false.
+
+| Field                     | What it reads                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `reference`               | The group's object number and generation, which an `OptionalContentSelection` takes to turn the group on.                                                                                                                                                                                                                                                                |
+| `name`, `nameBytes`       | `Name` (Table 98), decoded as `readTextString` decodes it for the document, and a copy of its bytes; both `undefined` when `Name` is missing or not a string.                                                                                                                                                                                                            |
+| `defaultState`            | The state under the default configuration: `BaseState`, then `ON`, then `OFF`, so a group both arrays list is off (8.11.4.5). It is the state `renderPage`, `walkPaints`, `extractText` and `listColorants` apply by default, and a `BaseState` of `OFF`, which Table 101 does not allow in the default configuration, is applied with a warning, as renderers apply it. |
+| `locked`                  | Whether the default configuration's `Locked` array lists the group (Table 101).                                                                                                                                                                                                                                                                                          |
+| `intents`                 | `Intent`, a name or an array of names, `['View']` when absent (Table 98).                                                                                                                                                                                                                                                                                                |
+| `effective`               | False when none of `intents` is an intent the default configuration's `Intent` uses (`View` by default, every intent for `All`): such a group has no effect on visibility (8.11.2.3), so content it names is drawn whatever its state, under an `OptionalContentSelection` too.                                                                                          |
+| `printState`, `viewState` | `PrintState` of the `Usage` dictionary's `Print` entry and `ViewState` of its `View` entry (Table 102), `undefined` when absent or neither `ON` nor `OFF`. 8.11.4.5 applies them only through the configuration's `AS` entry; `renderPage` and the inspections apply `PrintState` in their `print` mode.                                                                 |
+
+The default configuration's own problems are warned as the inspections warn them, such as a `BaseState` of `OFF` or a missing `D`, and a configuration that leaves which groups exist or which are off unknown makes `complete` false.
+An `OCProperties` that is not a dictionary gives no groups, an `optional-content` warning and `complete: false`.
+
+### The Order tree
+
+`order` is the default configuration's `Order` (Table 101).
+It is `undefined` when the configuration has no `Order`, in which case a viewer chooses how to present the groups, and empty when the `Order` is empty, in which case no group is presented.
+An `Order` that is not an array is read as absent, with an `optional-content` warning.
+
+A node is a `group`, with `children`, or a `collection`, with a `label` that is `undefined` when it has none:
+
+- A reference to a group that `groups` lists is a group node.
+- An array without a label that is the next item after such a reference holds that group's children.
+- Any other array is a collection, labelled when its first element is a text string, since Table 101 has a labelled array present a collection rather than nest under a group.
+- A reference to a group `OCGs` does not list, and any other item, is left out, so an array after such a reference is a collection.
+
+The node lists are frozen, and an array that the file reaches from several places through one indirect object gives one list, shared by every node that holds it, so the tree stays linear in the size of the file.
+A walk that visits every place a list is reached can still take time exponential in the file's size, so a caller that walks a tree from an untrusted file keeps a set of the lists it has visited.
+An array reached again while it is being read is left out, with an `optional-content` warning.
+Since each list is shared, a list read where it leads back to an array being read keeps that cut wherever else the file reaches it.
+
+### Entry and depth limits
+
+Every array the call reads, the `Order` tree's arrays included, counts against the 1,000,000 array entries of `optional-content-entries`, an indirect array once however often it is reached.
+An `Order` tree that nests more than 32 arrays, the `Order` array counting 1, throws `ResourceLimitError` with reason `optional-content-order-depth` (CWE-674), where a shared array is reached at a depth that takes it past the limit too.
 
 ## Text
 

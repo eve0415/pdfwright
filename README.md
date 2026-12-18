@@ -211,6 +211,7 @@ These functions read a loaded document without changing it. Damaged content neve
 
 - `listFonts` lists each font dictionary the pages reach, with its embedding, subset tag and encoding.
 - `listColorants` lists each page's colorants as painted, selected or only declared.
+- `listOptionalContent` lists the optional content groups, with each group's default state and lock, and the tree in which the default configuration presents them.
 - `walkPaints` calls back with each painting operation of a page and what it marks.
 - `extractText` returns the glyphs a page shows with their text, position and visibility.
 - `matchText` compares the text a page shows with an intended text.
@@ -256,6 +257,46 @@ export const paintsOnlyWhite = (input: Uint8Array, pageIndex: number): boolean =
 ```
 
 It is not a proof: a caller who needs certainty for arbitrary files should render the page. [What the example reads as white](docs/paints.md#what-the-example-reads-as-white) explains the check and its limits.
+
+### Optional content groups
+
+`listOptionalContent(document)` returns the groups `OCProperties` lists, with each group's reference, name, default state, lock and intents, and the default configuration's `Order` tree. This example prints a layers panel from it, each group under the group or label the tree nests it under.
+
+```ts
+import type { OptionalContentOrderNode, PdfReference } from '@pdfwright/core';
+
+import { listOptionalContent, loadDocument } from '@pdfwright/core';
+
+const key = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
+
+export const layersPanel = (input: Uint8Array): ReadonlyArray<string> => {
+  const { groups, order } = listOptionalContent(loadDocument(input));
+  const byReference = new Map(groups.map(group => [key(group.reference), group]));
+  const lines: Array<string> = [];
+  // A list the file reaches from several places is one shared array, shown once here, so that a hostile file cannot make the panel exponential in its size.
+  const shown = new Set<ReadonlyArray<OptionalContentOrderNode>>();
+  const add = (nodes: ReadonlyArray<OptionalContentOrderNode>, indent: string): void => {
+    if (shown.has(nodes)) {
+      return;
+    }
+    shown.add(nodes);
+    for (const node of nodes) {
+      if (node.kind === 'group') {
+        const group = byReference.get(key(node.reference));
+        lines.push(`${indent}${group?.defaultState === 'off' ? '[ ]' : '[x]'} ${group?.name?.text ?? ''}${group?.locked === true ? ' (locked)' : ''}`);
+      } else if (node.label !== undefined && !shown.has(node.children)) {
+        lines.push(`${indent}${node.label.text}`);
+      }
+      add(node.children, `${indent}  `);
+    }
+  };
+  // Without an Order a viewer chooses how to present the groups; this panel lists them as OCGs does.
+  add(order ?? groups.map(({ reference }) => ({ kind: 'group', reference, children: [] })), '');
+  return lines;
+};
+```
+
+[Optional content groups](docs/inspecting.md#optional-content-groups) gives what each field reads and how the tree is read.
 
 ### Checking the text of a proof
 
