@@ -1,5 +1,7 @@
 import { InvalidArgumentError } from '@pdfwright/core';
 
+import { allocateBytes } from '../allocateBytes.ts';
+
 export interface BackwardBitWriter {
   write: (value: number, bits: number) => void;
   finish: () => Uint8Array;
@@ -14,7 +16,7 @@ export const createBackwardBitWriter = (): BackwardBitWriter => {
   let pendingBits = 0;
   const push = (byte: number): void => {
     if (length === bytes.length) {
-      const grown = new Uint8Array(bytes.length * 2);
+      const grown = allocateBytes(bytes.length * 2, 'a Zstandard bitstream');
       grown.set(bytes);
       bytes = grown;
     }
@@ -36,7 +38,7 @@ export const createBackwardBitWriter = (): BackwardBitWriter => {
     },
     finish: () => {
       // RFC 8878, 3.1.1.3.2.1.2: one final 1 bit marks the stream end; high padding bits are zero.
-      const output = new Uint8Array(length + 1);
+      const output = allocateBytes(length + 1, 'a Zstandard bitstream');
       output.set(bytes.subarray(0, length));
       output[length] = pending | (1 << pendingBits);
       return output;

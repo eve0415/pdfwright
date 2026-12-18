@@ -1,5 +1,7 @@
 import { InvalidArgumentError } from '@pdfwright/core';
 
+import { allocateBytes } from '../allocateBytes.ts';
+
 export interface MatchSequence {
   readonly literalLength: number;
   readonly matchLength: number;
@@ -26,7 +28,10 @@ const MIN_MATCH = 4;
 const MAX_MATCH = 131_074;
 
 const join = (parts: ReadonlyArray<Uint8Array>): Uint8Array => {
-  const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  const output = allocateBytes(
+    parts.reduce((sum, part) => sum + part.length, 0),
+    'the literals of a Zstandard block',
+  );
   let offset = 0;
   for (const part of parts) {
     output.set(part, offset);

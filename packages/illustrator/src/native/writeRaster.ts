@@ -1,6 +1,7 @@
 import type { RasterItem } from '../model/illustratorDocument.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 
+import { allocateBytes } from '../allocateBytes.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
@@ -34,7 +35,7 @@ export const rasterMatrix = (item: RasterItem, yOffset: number): readonly [strin
 /** Writes one CMYK or Separation raster with raw colour bytes and a separate alpha plane. */
 export const writeRaster = (writer: NativeWriter, item: RasterItem, options: NativeRasterOptions): void => {
   const spot = item.color.space === 'spot';
-  const samples = spot ? (item.color.samples ?? new Uint8Array(item.width * item.height).fill(255)) : item.color.samples;
+  const samples = spot ? (item.color.samples ?? allocateBytes(item.width * item.height, 'opaque spot raster samples').fill(255)) : item.color.samples;
   const tokens = rasterMatrix(item, options.yOffset ?? 0);
   const matrix = `[ ${tokens.join(' ')} ]`;
   if (item.color.space === 'spot') {

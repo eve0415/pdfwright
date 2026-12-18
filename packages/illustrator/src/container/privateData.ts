@@ -3,6 +3,7 @@ import type { PdfDate, PdfDocument, PdfPage } from '@pdfwright/core';
 
 import { InvalidArgumentError, PdfDictionaryEntries, pdfDictionary, pdfInteger, pdfName } from '@pdfwright/core';
 
+import { allocateBytes } from '../allocateBytes.ts';
 import { isUint8Array } from '../isUint8Array.ts';
 import { encodeRawFrame, encodeZstandardFrame, normalizeZstandardFrame } from '../zstd/frame.ts';
 
@@ -52,7 +53,7 @@ export const attachPrivateData = (document: PdfDocument, page: PdfPage, input: P
     throw new InvalidArgumentError('metadata length must be within native data');
   }
   const frame = options.frameOverride ?? compress(native.bytes, options.compression);
-  const wrapped = new Uint8Array(ZSTANDARD_WRAPPER.length + frame.length);
+  const wrapped = allocateBytes(ZSTANDARD_WRAPPER.length + frame.length, 'the wrapped Zstandard frame');
   wrapped.set(ZSTANDARD_WRAPPER);
   wrapped.set(frame, ZSTANDARD_WRAPPER.length);
 

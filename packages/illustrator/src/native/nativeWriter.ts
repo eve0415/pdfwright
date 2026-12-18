@@ -1,3 +1,5 @@
+import { allocateBytes } from '../allocateBytes.ts';
+
 import { escapeNativeString } from './nativeString.ts';
 
 export type NativeToken = string | { readonly utf8: string };
@@ -35,7 +37,7 @@ export const createNativeWriter = (): NativeWriter => {
     raw(new Uint8Array([13]));
   };
   const finish = (): Uint8Array => {
-    const output = new Uint8Array(offset);
+    const output = allocateBytes(offset, 'the native data');
     let position = 0;
     for (const chunk of chunks) {
       output.set(chunk, position);

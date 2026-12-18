@@ -1,5 +1,7 @@
 import { InvalidArgumentError, md5 } from '@pdfwright/core';
 
+import { allocateBytes } from '../allocateBytes.ts';
+
 const NAMESPACE = new Uint8Array([0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0, 0xc0, 0x4f, 0xd4, 0x30, 0xc8]);
 const encoder = new TextEncoder();
 
@@ -8,7 +10,7 @@ export const uuidV3 = (namespace: Uint8Array, name: Uint8Array): string => {
   if (namespace.length !== 16) {
     throw new InvalidArgumentError('UUID namespace must contain 16 bytes');
   }
-  const input = new Uint8Array(namespace.length + name.length);
+  const input = allocateBytes(namespace.length + name.length, 'a UUID name');
   input.set(namespace);
   input.set(name, namespace.length);
   const digest = md5(input);
@@ -25,7 +27,7 @@ export const uuidV3 = (namespace: Uint8Array, name: Uint8Array): string => {
 export const nameBasedUuid = (role: string, content: Uint8Array, path = ''): string => {
   const roleBytes = encoder.encode(role);
   const pathBytes = encoder.encode(path);
-  const name = new Uint8Array(roleBytes.length + 1 + 16 + 1 + pathBytes.length);
+  const name = allocateBytes(roleBytes.length + 1 + 16 + 1 + pathBytes.length, 'a UUID name');
   name.set(roleBytes);
   name.set(md5(content), roleBytes.length + 1);
   name.set(pathBytes, roleBytes.length + 18);

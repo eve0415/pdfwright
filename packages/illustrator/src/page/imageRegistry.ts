@@ -1,3 +1,5 @@
+import { allocateBytes } from '../allocateBytes.ts';
+
 export interface ImageRegistry {
   fullTint: (width: number, height: number) => Uint8Array;
 }
@@ -10,7 +12,7 @@ export const createImageRegistry = (): ImageRegistry => {
       const key = `${String(width)}:${String(height)}`;
       let tint = samples.get(key);
       if (tint === undefined) {
-        tint = new Uint8Array(width * height).fill(255);
+        tint = allocateBytes(width * height, 'full-tint spot raster samples').fill(255);
         samples.set(key, tint);
       }
       return tint;
