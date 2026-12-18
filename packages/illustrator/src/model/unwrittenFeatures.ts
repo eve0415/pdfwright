@@ -26,17 +26,21 @@ const refuseStyle = ({ cap, join, miterLimit, dash }: Stroke): void => {
 };
 
 /** A refused value the writer can write, named by the reason its refusal carries, which only the package's own tests and checks admit. */
-export type AdmittedFeature = 'illustrator-stroke-style';
+export type AdmittedFeature = 'illustrator-open-path' | 'illustrator-stroke-style';
 
 const refuseItems = (items: ReadonlyArray<Item>, admitted: ReadonlyArray<AdmittedFeature>): void => {
   for (const item of items) {
     if (item.kind === 'path') {
-      refuseOpen(item.geometry);
+      if (!admitted.includes('illustrator-open-path')) {
+        refuseOpen(item.geometry);
+      }
       if (item.stroke !== undefined && !admitted.includes('illustrator-stroke-style')) {
         refuseStyle(item.stroke);
       }
     } else if (item.kind === 'clipGroup') {
-      refuseOpen(item.clip);
+      if (!admitted.includes('illustrator-open-path')) {
+        refuseOpen(item.clip);
+      }
       refuseItems(item.items, admitted);
     } else if (item.kind === 'group') {
       refuseItems(item.items, admitted);
@@ -45,7 +49,7 @@ const refuseItems = (items: ReadonlyArray<Item>, admitted: ReadonlyArray<Admitte
 };
 
 /**
- * Refuses a validated document that uses a value the writer does not write: more than one artboard, an open subpath, or a stroke whose cap, join, miter limit or dash is not the default the writer draws. Their native form has not been confirmed in Illustrator, so the writer writes neither the native copy nor the page for them. The writer can write the stroke styles, which are refused unless `admitted` names them, so that files for that confirmation can be written.
+ * Refuses a validated document that uses a value the writer does not write: more than one artboard, an open subpath, or a stroke whose cap, join, miter limit or dash is not the default the writer draws. Their native form has not been confirmed in Illustrator, so the writer writes neither the native copy nor the page for them. The writer can write open subpaths and the stroke styles, which are refused unless `admitted` names them, so that files for that confirmation can be written.
  */
 export const refuseUnwrittenFeatures = (document: IllustratorDocument, admitted: ReadonlyArray<AdmittedFeature> = []): void => {
   writtenArtboard(document);

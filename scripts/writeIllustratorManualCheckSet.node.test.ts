@@ -1,3 +1,4 @@
+import type { Item } from '../packages/illustrator/src/model/illustratorDocument.ts';
 import type { ContainerFacts } from '../packages/illustrator/src/testing/readIllustratorPdf.ts';
 
 import { spawnSync } from 'node:child_process';
@@ -117,6 +118,36 @@ describe('illustrator manual-check file set', () => {
           ['round', 'miter', 10, dash],
           ['projecting', 'miter', 10, dash],
         ],
+      ]);
+    });
+  });
+
+  it('writes the open-path variant with every open subpath, cap and join it lists', async () => {
+    await withManualCheckSet(async directory => {
+      const open = readIllustratorPdf(await readFile(path.join(directory, '10-open-paths.pdf')));
+      const describeItem = (item: Item): ReadonlyArray<unknown> => {
+        if (item.kind === 'path') {
+          return [item.geometry.subpaths.map(subpath => subpath.closed), item.fill !== undefined, item.stroke?.cap, item.stroke?.join];
+        }
+        return item.kind === 'clipGroup' ? [item.clip.subpaths.map(subpath => subpath.closed), item.items.map(describeItem)] : [];
+      };
+      expect(open.document.layers.map(layer => [layer.name, layer.items.map(describeItem)])).toStrictEqual([
+        [
+          'Open strokes',
+          [
+            [[false], false, 'butt', 'miter'],
+            [[false], false, 'round', 'round'],
+            [[false], false, 'projecting', 'bevel'],
+          ],
+        ],
+        [
+          'Open fills',
+          [
+            [[false], true, undefined, undefined],
+            [[false], true, 'butt', 'miter'],
+          ],
+        ],
+        ['Open clip', [[[false], [[[true], true, undefined, undefined]]]]],
       ]);
     });
   });

@@ -653,7 +653,14 @@ describe('@pdfwright/core', () => {
       TrimBox: { explicit: true, rect: [10, 20, 190, 90] },
       BleedBox: { explicit: false, rect: [0, 0, 200, 100] },
     });
-    expect(loaded.page(0).geometry('TrimBox')).toStrictEqual({ bbox: [10, 20, 190, 90], rotate: 0, userUnit: 1, width: 180, height: 70 });
+    expect(loaded.page(0).geometry('TrimBox')).toStrictEqual({
+      bbox: [10, 20, 190, 90],
+      rotate: 0,
+      userUnit: 1,
+      width: 180,
+      height: 70,
+      matrix: [1, 0, 0, 1, -10, -20],
+    });
     const colorants = listColorants(loaded).flatMap(({ colorants: list }) =>
       list.map(({ name, kind, painted }) => ({ name: new TextDecoder().decode(name), kind, painted })),
     );

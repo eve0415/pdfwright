@@ -16,7 +16,7 @@ import { tokenizeNative } from '../read/nativeTokenizer.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { endCommentsLength } from './endComments.ts';
-import { strokeManualCheckModel } from './manualCheckModel.ts';
+import { openPathManualCheckModel, strokeManualCheckModel } from './manualCheckModel.ts';
 import { normalizeModel } from './normalizeModel.ts';
 import { readIllustratorContainer, readIllustratorPdf } from './readIllustratorPdf.ts';
 import { writeUnchecked } from './writeUnchecked.ts';
@@ -30,6 +30,7 @@ const manifest = exportsDirectory === undefined ? undefined : await readIllustra
 const samples = manifest?.samples ?? [];
 const lockSample = manifest?.lockSample ?? '';
 const strokeSample = manifest?.strokeSample ?? '';
+const openPathSample = manifest?.openPathSample ?? '';
 
 const localSource = async (file: string): Promise<Uint8Array> => {
   if (exportsDirectory === undefined) {
@@ -90,6 +91,17 @@ const styleLines = (lines: ReadonlyArray<string>): Array<string | undefined> => 
   return styles;
 };
 
+// The anchor count and the operators that end each path object in the layers, in order: an `N As` line, then a painting operator or the clipping lines h W n and H W N, so a closed and an open subpath end differently and the count of anchors written for each is compared with Illustrator's.
+const PATH_ENDING_LINES = new Set([...PATH_ENDINGS, 'h', 'H', 'W', 'n', 'N']);
+const ANCHOR_COUNT_LINE = /^\d+ As$/u;
+const pathEndings = (lines: ReadonlyArray<string>): Array<string> => {
+  const setupEnd = lines.indexOf('%%EndSetup');
+  if (setupEnd === -1) {
+    throw new Error('native data has no %%EndSetup');
+  }
+  return lines.slice(setupEnd).filter(line => PATH_ENDING_LINES.has(line) || ANCHOR_COUNT_LINE.test(line));
+};
+
 const rectangle: PathItem = {
   kind: 'path',
   geometry: {
@@ -140,6 +152,14 @@ describe('local Illustrator structure comparison', () => {
     const observed = styleLines(textLines(tokenizeNative(readIllustratorContainer(await localSource(strokeSample)).native)));
     const written = styleLines(textLines(tokenizeNative(readIllustratorContainer(writeUnchecked(strokeManualCheckModel())).native)));
     expect(written).toHaveLength(7);
+    expect(observed).toStrictEqual(written);
+  });
+
+  // The save is the open-path manual-check file opened and saved again by Illustrator 30.8.2 with editing capabilities, so its path objects are the ones the model writes, in the same order.
+  it.skipIf(openPathSample === '')('matches Illustrator anchor counts and path-ending operators path by path', async () => {
+    const observed = pathEndings(textLines(tokenizeNative(readIllustratorContainer(await localSource(openPathSample)).native)));
+    const written = pathEndings(textLines(tokenizeNative(readIllustratorContainer(writeUnchecked(openPathManualCheckModel())).native)));
+    expect(written).toStrictEqual(['2 As', 'S', '2 As', 'S', '2 As', 'S', '2 As', 'F', '2 As', 'B', '4 As', 'f', '3 As', 'H', 'W', 'N']);
     expect(observed).toStrictEqual(written);
   });
 
