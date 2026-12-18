@@ -306,6 +306,8 @@ const expectedInputs = {
   pagedContentStringSource: 'c4b2c351913f24e553d828c7640dff9bb71ec73c513fd95f80d07e02d7cfcd6c',
   indirectVersionSource: '7a93c375af435263d6d49ed043d76b5fd7dbbbb39473b6170ce90584b5632f49',
   pageProfileSource: 'c028ebac8bbb4ee67800dae2f7cd3df60d06c2e8f62fc24559a8c3d3a6a2c69a',
+  selfPlacementVersionSource: '1ff5a168df2035ba3e9e506ef7db2d6dcfa1b14e07b783d4ef5949905d354e52',
+  selfPlacementPdfDocSource: '49a3b86d4598e5bd98d6815cec741e56a98f9c2f94b4b2091774781ff782deb1',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1190,6 +1192,26 @@ const spareStreamSource = (): Uint8Array<ArrayBuffer> =>
 
 // A page beside object 22, a dictionary whose literal string of 10,000 bytes runs from the first page of a source read in pages of 4,096 bytes across the second into the third; the second holds no header nor cross-reference data, so a load does not read it.
 const pagedParseSource = (): Uint8Array<ArrayBuffer> => onePage('', FILL, [{ number: 22, body: `<</Pad (${'p'.repeat(10_000)})>>` }]);
+
+// A PDF 1.7 file whose catalog Version 2.0 is the indirect object 9 and whose page marks content with group 20, named by `name`, by default a string marked as UTF-8.
+const selfPlacementVersionSource = (name = '<EFBBBF41>'): Uint8Array<ArrayBuffer> =>
+  buildPdf(
+    [
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Version 9 0 R/OCProperties<</OCGs[20 0 R]/D<<>>>>>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Properties<</L 20 0 R>>>>/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('', '/OC /L BDC 0 0 1 1 re f EMC') },
+          { number: 9, body: '/2.0' },
+          { number: 20, body: `<</Type/OCG/Name${name}>>` },
+        ],
+      },
+    ],
+    { header: '%PDF-1.7' },
+  ).bytes;
 
 // A page beside object 22, a dictionary whose literal string of 30,000 bytes runs from the first page of a source read in pages of 4,096 bytes across six more; a load reads neither the second page nor the third.
 const pagedLongParseSource = (): Uint8Array<ArrayBuffer> => onePage('', FILL, [{ number: 22, body: `<</Pad (${'p'.repeat(30_000)})>>` }]);
@@ -3710,6 +3732,8 @@ const inputs = {
   pagedContentStringSource: pagedContentStringSource(),
   indirectVersionSource: indirectVersionSource(),
   pageProfileSource: pageProfileSource(),
+  selfPlacementVersionSource: selfPlacementVersionSource(),
+  selfPlacementPdfDocSource: selfPlacementVersionSource('(A)'),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -4885,6 +4909,19 @@ const chargeMeasurements = () => {
     'placePage.pagedView': () => placedPagedCharge('view'),
     'placePage.pagedCopy': () => placedPagedCharge('copy'),
     'placePage.pagedViewRenderRefused': refusedPagedView,
+    // A document placing itself reads its catalog Version only to decode a group name marked as UTF-8.
+    'placePage.selfUtf8GroupName': () =>
+      charged(inputs.selfPlacementVersionSource, document => {
+        expect(
+          placePage(document, document, 0).placement.optionalContent.groups.map(group => group.name),
+          'The catalog Version 2.0 must be read.',
+        ).toStrictEqual(['A']);
+      }),
+    // The same placement of a group named by a string not marked as UTF-8 leaves the catalog Version unread.
+    'placePage.selfPdfDocGroupName': () =>
+      charged(inputs.selfPlacementPdfDocSource, document => {
+        expect(placePage(document, document, 0).placement.optionalContent.groups.map(group => group.name)).toStrictEqual(['A']);
+      }),
     'convertToCmyk.paints': () => charged(paints, document => convertToCmyk(document, conversionOptions)),
     // A second conversion of the same document reads the profiles the first one read, so whether those reads are charged again is pinned here.
     'convertToCmyk.secondCall': () =>
