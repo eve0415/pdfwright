@@ -205,7 +205,7 @@ The read-only types allow some values taken from a borrowed object to be assigne
 
 [Editing an existing file](docs/editing.md) covers save modes, buffer ownership, object streams, comparison, memory use and reading objects and streams.
 
-### Placing chosen layers
+## Placing chosen layers
 
 `placePage` places a page of a loaded file as a form to draw in another document. Given an object `{ on }` of group references as its `optionalContent`, it draws only those groups, exactly as `renderPage` draws the page with that selection, and writes artwork with no layers of its own. This example places the layers named White as a plate of their own, leaving out content outside any layer with `unlayered: 'drop'`.
 
