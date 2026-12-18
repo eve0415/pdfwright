@@ -8,8 +8,8 @@ import type { BoxName, ObjectResolver, PlacementBoxes } from '../loadedPage.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
 import type { CopyPageOptions, PageCopy } from './copyPage.ts';
 import type { PlacedOptionalContent } from './mergeOptionalContent.ts';
-import type { SelectedPlacement } from './selectedLayers.ts';
 import type { CopiedObject } from './placementHost.ts';
+import type { SelectedPlacement } from './selectedLayers.ts';
 
 import { selectedGroups } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -17,8 +17,8 @@ import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../../error/validationError.ts';
 import { structureBytesBudget } from '../../error/workBudget.ts';
 import { decodeStreamBytes } from '../../filter/decodeStream.ts';
@@ -163,7 +163,9 @@ const optionalContentOf = (value: unknown): OptionalContentPolicy | SelectedGrou
     return given;
   }
   if (typeof given !== 'object') {
-    throw new InvalidArgumentError(`placePage: optionalContent ${shownValue(given)} is not merge, merge-all, refuse or an object with an array of references on`);
+    throw new InvalidArgumentError(
+      `placePage: optionalContent ${shownValue(given)} is not merge, merge-all, refuse or an object with an array of references on`,
+    );
   }
   return selectedGroups(given, (path, shown, expected) => new InvalidArgumentError(`placePage: ${path} ${shownValue(shown)} is not ${expected}`));
 };
@@ -612,8 +614,8 @@ const formRecord = (
  * The caller may place into a created or loaded document, including the source itself. The form's size includes source rotation and UserUnit.
  * Match the target page's blending colour space to the source page group's explicit blending space for the same appearance. 'isolated' separates the form from the target backdrop; 'as-page' keeps the original group's policy; 'none' writes no group.
  * With streamData: 'view', changing the source input bytes after placement can change what the target saves. From a document loaded from a RandomAccessSource, that data is read from the source when the target reads it, as `CopyPageOptions.streamData` describes, and with 'copy' during the call.
- * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target. Use optionalContent: 'merge-all' to register every listed group and the source layer order as well, or 'refuse' to reject pages that use layers.
- * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap, maxStructureBytes or a decoding limit, or for a source loaded from a RandomAccessSource, a read past its maxSourceReadBytes or longer than its maxReadBytes; ValidationError for a box with no area; and ParseError for unreadable page data, including a malformed box the placement reads: the chosen box, the MediaBox, the CropBox the chosen box defaults to, Rotate or UserUnit. A malformed box it does not read is ignored.
+ * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target. Use optionalContent: 'merge-all' to register every listed group and the source layer order as well, 'refuse' to reject pages that use layers, or an `OptionalContentSelection` to draw only the chosen groups as artwork with no optional content, the page and the forms it draws rewritten to keep what the selection draws (ISO 32000-1:2008, 8.11.3.1): hidden text stays as invisible text that text extraction finds, and the copy caps count the page's whole copy, since the filter runs after the copy.
+ * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap, maxStructureBytes, a decoding limit or, under a selection, maxOperations, maxContentBytes or a nesting limit, or for a source loaded from a RandomAccessSource, a read past its maxSourceReadBytes or longer than its maxReadBytes; ValidationError for a box with no area; and ParseError for unreadable page data, including a malformed box the placement reads: the chosen box, the MediaBox, the CropBox the chosen box defaults to, Rotate or UserUnit. A malformed box it does not read is ignored.
  * Throws InvalidArgumentError for an invalid document handle, page index or option. Drawing the returned form in a different target throws ValidationError with reason 'foreign-form'.
  */
 export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: PlacePageOptions = {}): PdfForm => {
@@ -660,9 +662,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
     const { colorants, overprint, transparency } = features;
     const layers =
       typeof optionalContent === 'string'
-        ? outside(() =>
-            prepareOptionalContent(target, page, catalog, optionalContent, features, { alternateConfigurations: fields.alternateConfigurations }),
-          )
+        ? outside(() => prepareOptionalContent(target, page, catalog, optionalContent, features, { alternateConfigurations: fields.alternateConfigurations }))
         : noOptionalContent(fields.alternateConfigurations);
     const group = formGroup(page, policy, transparency);
     const contents: FormContents = placed === undefined ? formContents(page) : { chunks: [placed.content], entries: [[FILTER, FLATE_DECODE]] };
