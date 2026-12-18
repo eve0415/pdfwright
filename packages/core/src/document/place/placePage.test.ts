@@ -1814,7 +1814,9 @@ describe('placePage with an optional content selection', () => {
         '/OCProperties<</OCGs[20 0 R]/D<<>>>>',
       ),
     );
-    expect(() => placePage(createDocument(), source, 0, { optionalContent: { on: [] } })).toThrow(expect.objectContaining({ reason: 'optional-content' }));
+    const place = (): PdfForm => placePage(createDocument(), source, 0, { optionalContent: { on: [] } });
+    expect(place).toThrow(UnsupportedFeatureError);
+    expect(place).toThrow(expect.objectContaining({ reason: 'optional-content' }));
   });
 
   it('writes no group for a soft-mask group copied unfiltered whose Resources list one it never names', () => {
