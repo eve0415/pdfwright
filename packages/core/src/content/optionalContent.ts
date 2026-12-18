@@ -84,7 +84,7 @@ export interface OptionalContentConfiguration {
   /** At most one warning of each kind, so that copying them into each membership costs a constant. */
   readonly warnings: ReadonlyArray<InspectWarning>;
   readonly complete: boolean;
-  /** Whether the catalog, OCProperties or D repeats a key, of which Ghostscript 10.05.1 reads the first and MuPDF 1.25.1, Poppler 25.03 and this the last, so that renderers may read every group's state otherwise. */
+  /** Whether the catalog, OCProperties or D repeats a key, of which Ghostscript 10.05.1 reads the first and MuPDF 1.25.1, Poppler 25.03 and this the last, so that renderers may read every group's state otherwise; under a selection, D counts only when it holds an Intent, the one entry of D a selection reads. */
   readonly repeated: boolean;
 }
 
