@@ -45,6 +45,7 @@ import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { REGULAR_NUMBER_LENGTH } from '../../parse/numberSpelling.ts';
+import { colorantText } from '../colorantName.ts';
 
 import { KeptResolutions } from './keptResolutions.ts';
 
@@ -56,18 +57,8 @@ const MAX_KEPT_RESOLUTIONS = 4096;
 const MAX_KEYED_COMPONENTS = 32;
 const PAINT_TYPE = pdfName('PaintType').bytes;
 const MCID = pdfName('MCID').bytes;
-const COLORANT_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 /** What each object number the walk reads is counted at under a held-bytes ledger with a bound, kept to check how the object is written once the walk ends: 80, above the 69.8 bytes a number, at most, that 4,097 to 262,145 numbers held in a set and in the arrays the check makes from it, on Node 26, measured as heap used plus ArrayBuffers after a forced collection, with 8 bytes more for the copy the sorted array is made from. */
 const READ_OBJECT_HELD_BYTES = 80;
-
-const colorantText = (bytes: Uint8Array): string | undefined => {
-  // ISO 32000-1:2008, 7.3.5 recommends UTF-8 when interpreting a colorant name as text.
-  try {
-    return COLORANT_DECODER.decode(bytes);
-  } catch {
-    return undefined;
-  }
-};
 
 /** Selects which annotations are walked, how optional content is read, and the interpreter limits of the page; an option outside its type throws InvalidArgumentError. */
 export interface WalkPaintsOptions {

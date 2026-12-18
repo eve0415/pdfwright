@@ -151,6 +151,8 @@ export type {
 } from './inspect/optionalContent/listOptionalContent.ts';
 export type { ColorantUse, DeclaredOnlyReason, ListColorantsOptions, PageColorants, PaintedBy, SelectedBy } from './inspect/colorants/listColorants.ts';
 export type { AlternateSummary, ColorantKind } from './inspect/colorants/colorSpaceColorants.ts';
+export { readColorantName } from './inspect/colorantName.ts';
+export type { ColorantNameText } from './inspect/colorantName.ts';
 export { walkPaints } from './inspect/paints/walkPaints.ts';
 export type {
   FormReuse,

@@ -77,17 +77,18 @@ export const writeVerticalLine = (fontBytes: Uint8Array, line: string): SavedPdf
 
 ## Colorant names and overprint
 
-A colorant name can be supplied as raw PDF name bytes, so its original byte spelling survives the save. `/All` and `/None` require matching `allow` values. Painting zero DeviceCMYK under fill overprint mode 1 raises `ValidationError` with reason `invisible-overprint` unless the caller acknowledges it. A stencil `image` paints with the current fill colour, so it is checked as a fill and takes `{ acknowledgeInvisibleOverprint: true }` on its own call; an image with its own colour space is not checked.
+A colorant name can be supplied as raw PDF name bytes, so its original byte spelling survives the save, and `readColorantName` reads such bytes as UTF-8 or, failing that, as Shift_JIS, the encoding Japanese Illustrator writes spot names in, giving `{ text: 'あ', encoding: 'shift_jis' }` for `82 A0`. `/All` and `/None` require matching `allow` values. Painting zero DeviceCMYK under fill overprint mode 1 raises `ValidationError` with reason `invisible-overprint` unless the caller acknowledges it. A stencil `image` paints with the current fill colour, so it is checked as a fill and takes `{ acknowledgeInvisibleOverprint: true }` on its own call; an image with its own colour space is not checked.
 
 ```ts
-import type { PageColorants, SavedPdf } from '@pdfwright/core';
+import type { ColorantNameText, PageColorants, SavedPdf } from '@pdfwright/core';
 
-import { ValidationError, cmyk, createDocument, listColorants, loadDocument, pt, rect } from '@pdfwright/core';
+import { ValidationError, cmyk, createDocument, listColorants, loadDocument, pt, readColorantName, rect } from '@pdfwright/core';
 
 export interface ColorantExample {
   readonly saved: SavedPdf;
   readonly colorants: PageColorants['colorants'];
   readonly whiteOverprintReason: string | undefined;
+  readonly rawNameText: ColorantNameText | undefined;
 }
 
 export const writeColorants = (): ColorantExample => {
@@ -126,7 +127,7 @@ export const writeColorants = (): ColorantExample => {
   }
   const saved = document.save();
   const colorants = listColorants(loadDocument(saved.toBytes()))[0]?.colorants ?? [];
-  return { saved, colorants, whiteOverprintReason };
+  return { saved, colorants, whiteOverprintReason, rawNameText: readColorantName(rawName) };
 };
 ```
 
