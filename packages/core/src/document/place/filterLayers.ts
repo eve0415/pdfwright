@@ -9,6 +9,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfO
 import type { MemoryStreamBytes, StreamBytes } from '../../object/streamBytes.ts';
 import type { LexContext } from '../../parse/lexer.ts';
 import type { DocumentInternals } from '../documentInternals.ts';
+import type { Pruning, ResourceCategory, UsedNames } from './resourceNames.ts';
 
 import { ByteWriter } from '../../bytes/byteWriter.ts';
 import { byteAt, byteView, writeByteRange } from '../../bytes/spanView.ts';
@@ -18,12 +19,16 @@ import { checkOperands } from '../../content/operands.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { decodedBytesOrError, numberOf } from '../../font/fontValues.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { decodedBytesOrError, latin1, numberOf } from '../../font/fontValues.ts';
 import { nameIs } from '../../object/nameBytes.ts';
+import { entryNamed } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { isRegular, isWhitespace } from '../../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../../parse/lexer.ts';
 import { pollStop } from '../operation.ts';
+
+import { addName, categoryKey, forEachNameUse, prunedResources } from './resourceNames.ts';
 
 /** The operations and decoded content bytes a layer filter may read, with the bytes its render-mode wrappers add, as `renderPage`'s `maxOperations` and `maxContentBytes` bound what it interprets, with what the filter has read so far; one budget is shared by every stream a placement filters. */
 export interface LayerFilterBudget extends InterpreterLimits {
@@ -89,6 +94,10 @@ export class LayerPlan {
   readonly names: Map<PdfDictionaryEntries | undefined, Names> = new Map();
   /** How many forms deep the pass is. */
   depth = 0;
+  /** The resource names the operations each stream keeps look up, by the resource dictionary they are looked up in: the page's for the page and for a form without Resources (7.8.3), and a form's own otherwise. A form variant that keeps nothing adds none, since it is not drawn. */
+  readonly used: Map<PdfDictionaryEntries, UsedNames> = new Map();
+  /** The Resources of forms whose kept operations name a resource absent from them, which are copied whole, as qpdf's QPDFPageObjectHelper::removeUnreferencedResourcesHelper leaves them. */
+  readonly unresolved: Set<PdfDictionaryEntries> = new Set();
 }
 
 /** What a layer filter reads its content with: the source's objects, the optional content reader that decides visibility, what happens to content outside any optional content, the budget it counts against and the plan it records form variants and images in. */
@@ -115,13 +124,15 @@ const MAX_CONTENT_DEPTH = 64;
 // A caller's shouldStop is asked after this many operations, as the interpreter asks it.
 const STOP_POLL_OPERATIONS = 256;
 
-const PROPERTIES = pdfName('Properties').bytes;
-const XOBJECT = pdfName('XObject').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const FONT = pdfName('Font').bytes;
-const EXT_G_STATE = pdfName('ExtGState').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const OPTIONAL_CONTENT = pdfName('OC').bytes;
+const SOFT_MASK = pdfName('SMask').bytes;
+const GROUP = pdfName('G').bytes;
+const PATTERN_TYPE = pdfName('PatternType').bytes;
+const EXT_G_STATE = pdfName('ExtGState').bytes;
+const CHAR_PROCS = pdfName('CharProcs').bytes;
 
 // ISO 32000-1:2008, 8.5.2, Table 59: path construction operators.
 const CONSTRUCTION = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
@@ -270,6 +281,39 @@ const tooManySequences = (): ResourceLimitError =>
 
 const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)} R`;
 
+// A resource name an operation looks up, with the offset the operation starts at and whether the name is absent from the resources the stream reads.
+interface NameUse {
+  readonly start: number;
+  readonly category: ResourceCategory;
+  readonly name: string;
+  readonly absent: boolean;
+}
+
+interface KeptNames {
+  readonly names: UsedNames;
+  readonly absent: boolean;
+}
+
+// Adds the names a stream keeps to those of the resource dictionary it reads; a form with Resources of its own that names a resource absent from them leaves them whole.
+const recordNames = (plan: LayerPlan, resources: PdfDictionaryEntries | undefined, { names, absent }: KeptNames, own: boolean): void => {
+  if (resources === undefined) {
+    return;
+  }
+  let used = plan.used.get(resources);
+  if (used === undefined) {
+    used = new Map();
+    plan.used.set(resources, used);
+  }
+  for (const [category, set] of names) {
+    for (const name of set) {
+      addName(used, category, name);
+    }
+  }
+  if (own && absent) {
+    plan.unresolved.add(resources);
+  }
+};
+
 // What a stream starts with: the page's resources, which a form without Resources reads, the text state, and the marked content open where it is drawn, which a form inherits as the interpreter's forms do, with the number of sequences open.
 interface StreamStart {
   readonly page: PdfDictionaryEntries | undefined;
@@ -301,10 +345,9 @@ class Filter {
   markedPeak = 0;
   // The bytes the render-mode wrappers among the edits add, charged to the budget.
   private charged = 0;
-  private properties: PdfDictionaryEntries | undefined | null = null;
-  private xObjects: PdfDictionaryEntries | undefined | null = null;
-  private fonts: PdfDictionaryEntries | undefined | null = null;
-  private states: PdfDictionaryEntries | undefined | null = null;
+  private readonly categories = new Map<ResourceCategory, PdfDictionaryEntries | undefined>();
+  // Every resource name an operation looks up, in the order of the operations, with the offset the operation starts at.
+  private readonly uses: Array<NameUse> = [];
   private readonly storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
   private readonly bytes: ByteView;
 
@@ -361,9 +404,12 @@ class Filter {
     }
   }
 
-  private category(name: Uint8Array): PdfDictionaryEntries | undefined {
-    const object = this.deref(this.resources?.get(name));
-    return object?.kind === 'dictionary' ? object.entries : undefined;
+  private named(category: ResourceCategory): PdfDictionaryEntries | undefined {
+    if (!this.categories.has(category)) {
+      const object = this.deref(this.resources?.get(categoryKey(category)));
+      this.categories.set(category, object?.kind === 'dictionary' ? object.entries : undefined);
+    }
+    return this.categories.get(category);
   }
 
   // 7.8.3: the value a resource name stands for, unresolved, or undefined when it is absent, null or cannot be read, as the interpreter's resource lookup gives it.
@@ -374,17 +420,11 @@ class Filter {
   }
 
   private propertyList(name: Uint8Array): PdfDirectObject | undefined {
-    if (this.properties === null) {
-      this.properties = this.category(PROPERTIES);
-    }
-    return this.resource(this.properties, name);
+    return this.resource(this.named('Properties'), name);
   }
 
   private xObject(name: Uint8Array): PdfDirectObject | undefined {
-    if (this.xObjects === null) {
-      this.xObjects = this.category(XOBJECT);
-    }
-    return this.resource(this.xObjects, name);
+    return this.resource(this.named('XObject'), name);
   }
 
   // 9.6.5, Table 112: a font dictionary whose Subtype is Type3 is a Type 3 font; a value that is not a dictionary is no font.
@@ -399,18 +439,12 @@ class Filter {
 
   // 9.3.1, Table 105: Tf selects the entry of the Font resources it names.
   private selectFont(name: Uint8Array): void {
-    if (this.fonts === null) {
-      this.fonts = this.category(FONT);
-    }
-    this.text = { ...this.text, font: this.fontClass(this.resource(this.fonts, name)), inheritedFont: false };
+    this.text = { ...this.text, font: this.fontClass(this.resource(this.named('Font'), name)), inheritedFont: false };
   }
 
   // 8.4.5, Table 58: a graphics state parameter dictionary's Font entry is an array [font size]; one of another form leaves the font in force, as the interpreter reads it.
   private selectStateFont(name: Uint8Array): void {
-    if (this.states === null) {
-      this.states = this.category(EXT_G_STATE);
-    }
-    const parameters = this.deref(this.resource(this.states, name));
+    const parameters = this.deref(this.resource(this.named('ExtGState'), name));
     const entry = parameters?.kind === 'dictionary' ? this.deref(parameters.entries.get(FONT)) : undefined;
     const [font, size] = entry?.kind === 'array' ? entry.items : [];
     if (font !== undefined && numberOf(this.deref(size)) !== undefined) {
@@ -470,6 +504,25 @@ class Filter {
     }
   }
 
+  // The resource names the operations the edits leave in place look up, by category, and whether one of them is absent from the resources. An edit that removes or rewrites an operation covers its first byte; one that only inserts bytes covers none.
+  kept(): KeptNames {
+    const covering = this.edits.filter(edit => edit.end > edit.start).toSorted((left, right) => left.start - right.start);
+    const names: UsedNames = new Map();
+    let absent = false;
+    let index = 0;
+    let reach = 0;
+    for (const use of this.uses) {
+      for (let edit = covering[index]; edit !== undefined && edit.start <= use.start; edit = covering[++index]) {
+        reach = Math.max(reach, edit.end);
+      }
+      if (reach <= use.start) {
+        addName(names, use.category, use.name);
+        absent ||= use.absent;
+      }
+    }
+    return { names, absent };
+  }
+
   step(operation: SpannedContentOperation<MemoryStreamBytes>): void {
     const { operator, start, end } = operation;
     const checked = checkOperands(operator, operation.operands, this.storage);
@@ -478,6 +531,9 @@ class Filter {
       return;
     }
     const { values } = checked;
+    forEachNameUse(operator, values, operation.inlineImage, (category, name) => {
+      this.uses.push({ start, category, name: latin1(name), absent: this.resource(this.named(category), name) === undefined });
+    });
     if (ENDS_HIDDEN_RUN.has(operator)) {
       this.run = undefined;
     }
@@ -595,12 +651,10 @@ class Filter {
     }
     let name = names.byVariant.get(variant);
     if (name === undefined) {
-      if (this.xObjects === null) {
-        this.xObjects = this.category(XOBJECT);
-      }
+      const xObjects = this.named('XObject');
       do {
         name = `PWLAYER${String(names.next++)}`;
-      } while (this.xObjects?.has(pdfName(name).bytes) === true);
+      } while (xObjects?.has(pdfName(name).bytes) === true);
       names.byVariant.set(variant, name);
     }
     this.names.set(name, variant);
@@ -630,7 +684,8 @@ class Filter {
         throw decoded;
       }
       const own = this.deref(stream.dictionary.get(RESOURCES));
-      const resources = own?.kind === 'dictionary' ? own.entries : this.start.page;
+      const owned = own?.kind === 'dictionary';
+      const resources = owned ? own.entries : this.start.page;
       const before = { operations: budget.operations, contentBytes: budget.contentBytes };
       const base: Marked = { oc: false, hidden: false, layered: scope === 'in-kept-layer', sequence: undefined };
       const text: TextState = { mode, spelling: String(mode), font: type3 ? 'type3' : 'other', inheritedMode: true, inheritedFont: true };
@@ -644,6 +699,9 @@ class Filter {
         plan.depth--;
       }
       const { content, filtering } = filtered;
+      if (filtering.drew) {
+        recordNames(plan, resources, filtering.kept(), owned);
+      }
       variant = {
         form: reference,
         scope,
@@ -887,10 +945,250 @@ const filterStream = (
  * Writes what one decoded content stream of a page draws under the visibility `filter.optionalContent` gives and nothing else, copying every kept operation byte for byte (ISO 32000-1:2008, 8.11.3.1).
  * Graphics state operators stay wherever they are. A hidden path object loses its construction and painting operators, or, with a pending clip, its painting operator becomes n (8.5.4). Hidden shadings, inline images and image XObjects are removed. Marked content with the tag OC is removed with its EMC, other marked content stays (14.6), and an EMC with no sequence open in the stream is removed. A q…Q group that keeps nothing is removed whole (8.4.2), unless it opens or closes inside a text object.
  * A hidden text show stays, so that it still moves the text position and `"` still sets the spacing (9.4.3, Table 109), and is wrapped as `<k> Tr <show> <restore> Tr`, `<restore>` being the Tr operand in force as written and consecutive hidden shows sharing one wrapper: `k` is 3 in modes 0 to 2 and 7 in modes 4 to 6, so that hidden clipping text still clips, and 3 in every mode for a Type 3 font or a font that cannot be resolved; a show in mode 3, or in mode 7 in another font, is not wrapped (9.3.6, Table 106). The stream starts in mode 0 with no font, and Tf or a graphics state's Font entry selects one (8.4.5, Table 58). A kept show, in any mode, is kept content of its group, and a hidden one is only outside a text object, where the text matrix it moves outlives Q.
- * A Do in hidden content, or of a form or image whose own OC entry hides it, is removed (8.11.3.1, 8.11.3.3); an image drawn is kept, and recorded in `filter.plan.images` when it has an OC entry. A form drawn is filtered by the same rules under the state it starts with (8.10.1): the marked content open where it is drawn, which gives its scope, in a group the selection keeps or outside any optional content, and the render mode and font in force. Each form has one variant for each scope and, where a hidden show reads them before the form sets its own, each inherited render mode and Type 3-ness of the inherited font; a hidden show restores the inherited mode as the variant records it, since q and Q cannot stand in for the restore inside a text object (8.2, Figure 9). The Do is renamed to a name of `PWLAYER` and a number that the resource dictionary the stream reads does not use, listed in the result's `names`, or removed when the variant keeps nothing. Variants are recorded in `filter.plan.variants`. A form drawn while it is filtered throws ParseError `content-cycle`, and a form whose data cannot be decoded throws the ParseError or UnsupportedFeatureError of its decoding. Soft-mask groups, tiling-pattern cells, shading patterns and Type 3 glyph procedures are not filtered.
+ * A Do in hidden content, or of a form or image whose own OC entry hides it, is removed (8.11.3.1, 8.11.3.3); an image drawn is kept, and recorded in `filter.plan.images` when it has an OC entry. A form drawn is filtered by the same rules under the state it starts with (8.10.1): the marked content open where it is drawn, which gives its scope, in a group the selection keeps or outside any optional content, and the render mode and font in force. Each form has one variant for each scope and, where a hidden show reads them before the form sets its own, each inherited render mode and Type 3-ness of the inherited font; a hidden show restores the inherited mode as the variant records it, since q and Q cannot stand in for the restore inside a text object (8.2, Figure 9). The Do is renamed to a name of `PWLAYER` and a number that the resource dictionary the stream reads does not use, listed in the result's `names`, or removed when the variant keeps nothing. Variants are recorded in `filter.plan.variants`. A form drawn while it is filtered throws ParseError `content-cycle`, and a form whose data cannot be decoded throws the ParseError or UnsupportedFeatureError of its decoding. Soft-mask groups, tiling-pattern cells, shading patterns and Type 3 glyph procedures are not filtered; `layerResources` checks them.
+ * The resource names the operations the result keeps look up are recorded in `filter.plan.used`, against the resource dictionary they are looked up in, for `layerResources` to prune the copied resources to.
  * Content that cannot be read, such as an unterminated string, throws the ParseError of the content reader rather than being cut short (ISO 32000-1:2008, 7.8.2).
  * A q…Q group holding whole text objects and no kept content is removed whole, so the text matrix they leave does not reach a later show outside any text object, which content conforming to 9.4.1 does not have.
  * The operations and decoded bytes read, and the bytes the render-mode wrappers and renamed Do operators add, count against `filter.budget`, a form's at every draw, a variant drawn again counting what its first pass counted: past its maxOperations throws ResourceLimitError `max-operations`, past its maxContentBytes `max-content-bytes`, graphics states or marked content nested deeper than 64 `graphics-state-depth` or `marked-content-depth`, the marked content of a form counting with that open where it is drawn, and forms nested deeper than the document's maxNesting or 64, as the interpreter limits them, `max-nesting` or `content-stream-depth`.
  */
-export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntries | undefined, filter: LayerFilter): FilteredContent =>
-  filterStream(content, resources, filter, { page: resources, text: INITIAL_TEXT, base: undefined, markedBase: 0 }).content;
+export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntries | undefined, filter: LayerFilter): FilteredContent => {
+  const { content: filtered, filtering } = filterStream(content, resources, filter, {
+    page: resources,
+    text: INITIAL_TEXT,
+    base: undefined,
+    markedBase: 0,
+  });
+  recordNames(filter.plan, resources, filtering.kept(), false);
+  return filtered;
+};
+
+/** The resource dictionaries that the streams a plan filtered, and the streams they use that are copied unfiltered, read, each as its copy keeps it. */
+export interface LayerResources {
+  /** Each resource dictionary read, by identity, with the copy that takes its place: the page's, a form's own and that of a stream copied unfiltered alike. */
+  readonly dictionaries: ReadonlyMap<PdfDictionaryEntries, PdfDictionaryEntries>;
+  /** The soft-mask groups, tiling patterns and forms copied unfiltered, and the Type 3 fonts whose glyph procedures are, whose own Resources are a dictionary whose copy differs from it, each with that dictionary, in the order they were reached. */
+  readonly holders: ReadonlyArray<{ readonly reference: PdfReference; readonly resources: PdfDictionaryEntries }>;
+}
+
+// A resource name to follow to the streams it makes the content use: the dictionary it is looked up in, and whether a stream copied unfiltered names it, for which an XObject is drawn unfiltered.
+interface Reach {
+  readonly resources: PdfDictionaryEntries;
+  readonly category: ResourceCategory;
+  readonly name: string;
+  readonly unfiltered: boolean;
+}
+
+const PRUNING_ORDER: ReadonlyArray<Pruning> = ['names', 'properties', 'whole'];
+
+const usesOptionalContent = (): UnsupportedFeatureError =>
+  new UnsupportedFeatureError(
+    'a soft-mask group, tiling pattern, Type 3 glyph procedure or form they draw, which are copied unfiltered, uses optional content',
+    'optional-content',
+  );
+
+/**
+ * Prunes the resource dictionaries that every stream filtered with `filter.plan` reads, `page` being the page's, to the names their kept operations look up, and checks the streams the content uses that are copied unfiltered. Call it once, after the last stream of the page is filtered.
+ * A dictionary that a filtered stream reads keeps, of XObject, Font, ExtGState, ColorSpace, Pattern, Shading and Properties, only the entries the operations kept name (7.8.3, Table 33), the names of an inline image's ColorSpace entry included (8.9.7, Table 93), and the default colour spaces DefaultGray, DefaultRGB and DefaultCMYK, which apply without being named (8.6.5.6); a category left empty is left out, and every other key, ProcSet among them, is copied as it is. A renamed Do names a variant, not its source form, so the form's own entry goes unless a kept operation still names it. The names a form without Resources, and a stream copied unfiltered without them, look up count against the page's dictionary, where 7.8.3 and the content interpreter look them up. The Resources of a form whose kept operations name a resource absent from them are copied whole, as qpdf leaves them.
+ * The streams copied unfiltered are those the kept names reach: the group of a graphics state's soft mask (11.6.5.2, Table 144), a tiling pattern's cell (8.7.3.1, Table 75), the ExtGState of a shading pattern (Table 76), the glyph procedures of a Type 3 font named by Tf or by a graphics state's Font entry (9.6.5, Table 112), and the forms those streams draw. Each is read once with the content reader. One that names a property list of its Properties resources in BDC with the tag OC (8.11.3.2), or draws an XObject that has an OC entry (8.11.3.3), throws UnsupportedFeatureError `optional-content`, since copying it would draw what the selection hides. Otherwise its bytes stay as they are and its own Resources keep every category whole but Properties, which keeps only the entries it names, so that a producer that copied a whole resource dictionary is not refused; a dictionary read both as such and by a filtered stream keeps the more of the two.
+ * The operations and decoded bytes of the streams copied unfiltered count against `filter.budget` as the filtered ones do, and a stream that cannot be decoded throws the ParseError or UnsupportedFeatureError of its decoding.
+ */
+export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries | undefined): LayerResources => {
+  const { plan, document, budget } = filter;
+  const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => {
+    try {
+      return document.objects.deref(value);
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      return undefined;
+    }
+  };
+  const dictionaryOf = (value: PdfDirectObject | undefined): PdfDictionaryEntries | undefined => {
+    const object = deref(value);
+    return object?.kind === 'dictionary' ? object.entries : undefined;
+  };
+  // 7.8.3: the value a resource name stands for, as the filter's own lookup gives it.
+  const lookup = (resources: PdfDictionaryEntries, category: ResourceCategory, name: string): PdfDirectObject | undefined => {
+    const entries = dictionaryOf(resources.get(categoryKey(category)));
+    const value = entries === undefined ? undefined : entryNamed(entries, name);
+    const resolved = deref(value);
+    return resolved === undefined || resolved.kind === 'null' ? undefined : value;
+  };
+  const pruning = new Map<PdfDictionaryEntries, Pruning>();
+  const used = new Map<PdfDictionaryEntries, UsedNames>();
+  const raise = (resources: PdfDictionaryEntries, level: Pruning): void => {
+    const current = pruning.get(resources);
+    if (current === undefined || PRUNING_ORDER.indexOf(level) > PRUNING_ORDER.indexOf(current)) {
+      pruning.set(resources, level);
+    }
+  };
+  const namesOf = (resources: PdfDictionaryEntries): UsedNames => {
+    let names = used.get(resources);
+    if (names === undefined) {
+      names = new Map();
+      used.set(resources, names);
+    }
+    return names;
+  };
+  const pending: Array<Reach> = [];
+  for (const [resources, names] of plan.used) {
+    raise(resources, plan.unresolved.has(resources) ? 'whole' : 'names');
+    const copy = namesOf(resources);
+    for (const [category, set] of names) {
+      for (const name of set) {
+        addName(copy, category, name);
+        pending.push({ resources, category, name, unfiltered: false });
+      }
+    }
+  }
+  const holders = new Map<string, { readonly reference: PdfReference; readonly resources: PdfDictionaryEntries }>();
+  const scanned = new Set<PdfDictionaryEntries | string>();
+  // Reads a stream copied unfiltered, whose names `resources` resolves: its own or those of `holder` when `own` is set, and the page's otherwise.
+  const scan = (stream: PdfStream, resources: PdfDictionaryEntries | undefined, own: boolean, holder: PdfReference | undefined): void => {
+    const decoded = decodedBytesOrError(document, stream);
+    if (decoded instanceof Error) {
+      throw decoded;
+    }
+    budget.contentBytes += decoded.byteLength;
+    if (budget.contentBytes > budget.maxContentBytes) {
+      throw tooManyBytes(budget.maxContentBytes);
+    }
+    const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
+    const names: Array<readonly [ResourceCategory, string]> = [];
+    for (const operation of readContentByteSpans(decoded, document.maxNesting)) {
+      if (++budget.operations > budget.maxOperations) {
+        throw tooManyOperations(budget.maxOperations);
+      }
+      if (budget.operations % STOP_POLL_OPERATIONS === 0) {
+        pollStop();
+      }
+      const { operator } = operation;
+      const checked = checkOperands(operator, operation.operands, storage);
+      if (checked.kind !== 'known' || resources === undefined) {
+        continue;
+      }
+      const [tag, list] = checked.values;
+      if (
+        operator === 'BDC' &&
+        tag?.kind === 'name' &&
+        nameIs(tag.bytes, 'OC') &&
+        list?.kind === 'name' &&
+        lookup(resources, 'Properties', latin1(list.bytes)) !== undefined
+      ) {
+        throw usesOptionalContent();
+      }
+      forEachNameUse(operator, checked.values, operation.inlineImage, (category, name) => {
+        names.push([category, latin1(name)]);
+      });
+    }
+    if (resources === undefined) {
+      return;
+    }
+    const kept = namesOf(resources);
+    let absent = false;
+    for (const [category, name] of names) {
+      absent ||= lookup(resources, category, name) === undefined;
+      addName(kept, category, name);
+      pending.push({ resources, category, name, unfiltered: true });
+    }
+    if (!own) {
+      raise(resources, 'names');
+      return;
+    }
+    raise(resources, absent ? 'whole' : 'properties');
+    if (holder !== undefined) {
+      holders.set(referenceKey(holder), { reference: holder, resources });
+    }
+  };
+  // A form, soft-mask group or tiling pattern copied unfiltered, read with its own Resources or, without them, the page's.
+  const scanStream = (value: PdfDirectObject | undefined): void => {
+    const object = deref(value);
+    if (value?.kind !== 'reference' || object?.kind !== 'stream' || scanned.has(referenceKey(value))) {
+      return;
+    }
+    scanned.add(referenceKey(value));
+    const own = dictionaryOf(object.dictionary.get(RESOURCES));
+    scan(object, own ?? page, own !== undefined, value);
+  };
+  // 9.6.5, Table 112: a Type 3 font's glyph procedures read its Resources or, without them, the page's.
+  const scanFont = (value: PdfDirectObject | undefined): void => {
+    const font = deref(value);
+    if (font?.kind !== 'dictionary' || scanned.has(value?.kind === 'reference' ? referenceKey(value) : font.entries)) {
+      return;
+    }
+    scanned.add(value?.kind === 'reference' ? referenceKey(value) : font.entries);
+    const subtype = deref(font.entries.get(SUBTYPE));
+    const procedures = dictionaryOf(font.entries.get(CHAR_PROCS));
+    if (subtype?.kind !== 'name' || !nameIs(subtype.bytes, 'Type3') || procedures === undefined) {
+      return;
+    }
+    const own = dictionaryOf(font.entries.get(RESOURCES));
+    const holder = value?.kind === 'reference' ? value : undefined;
+    for (const [, procedure] of procedures.entries()) {
+      const stream = deref(procedure);
+      if (procedure.kind === 'reference' && stream?.kind === 'stream' && !scanned.has(referenceKey(procedure))) {
+        scanned.add(referenceKey(procedure));
+        scan(stream, own ?? page, own !== undefined, holder);
+      }
+    }
+  };
+  // 8.4.5, Table 58: a graphics state's soft mask draws its group, and its Font entry selects a font.
+  const scanState = (value: PdfDirectObject | undefined): void => {
+    const state = dictionaryOf(value);
+    const mask = dictionaryOf(state?.get(SOFT_MASK));
+    scanStream(mask?.get(GROUP));
+    const font = deref(state?.get(FONT));
+    if (font?.kind === 'array') {
+      scanFont(font.items[0]);
+    }
+  };
+  const seen = new Map<PdfDictionaryEntries, Set<string>>();
+  for (let reach = pending.pop(); reach !== undefined; reach = pending.pop()) {
+    const { resources, category, name, unfiltered } = reach;
+    if (category === 'XObject' && !unfiltered) {
+      continue;
+    }
+    const key = `${category === 'XObject' ? '' : '-'}${category} ${name}`;
+    const done = seen.get(resources) ?? new Set<string>();
+    seen.set(resources, done);
+    if (done.has(key)) {
+      continue;
+    }
+    done.add(key);
+    const value = lookup(resources, category, name);
+    if (category === 'ExtGState') {
+      scanState(value);
+    } else if (category === 'Font') {
+      scanFont(value);
+    } else if (category === 'Pattern') {
+      // 8.7.3.1 and 8.7.4.1: a tiling pattern, PatternType 1, is a content stream; a shading pattern, 2, can carry a graphics state.
+      const pattern = deref(value);
+      const entries = pattern?.kind === 'stream' ? pattern.dictionary : pattern?.kind === 'dictionary' ? pattern.entries : undefined;
+      const type = numberOf(deref(entries?.get(PATTERN_TYPE)));
+      if (type === 1) {
+        scanStream(value);
+      } else if (type === 2) {
+        scanState(entries?.get(EXT_G_STATE));
+      }
+    } else if (category === 'XObject') {
+      const object = deref(value);
+      if (object?.kind !== 'stream') {
+        continue;
+      }
+      const entry = deref(object.dictionary.get(OPTIONAL_CONTENT));
+      if (entry !== undefined && entry.kind !== 'null') {
+        throw usesOptionalContent();
+      }
+      const subtype = deref(object.dictionary.get(SUBTYPE));
+      if (subtype?.kind === 'name' && nameIs(subtype.bytes, 'Form')) {
+        scanStream(value);
+      }
+    }
+  }
+  const dictionaries = new Map<PdfDictionaryEntries, PdfDictionaryEntries>();
+  for (const [resources, level] of pruning) {
+    dictionaries.set(resources, prunedResources(resources, used.get(resources), level, deref));
+  }
+  return { dictionaries, holders: [...holders.values()].filter(({ resources }) => dictionaries.get(resources) !== resources) };
+};

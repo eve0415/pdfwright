@@ -1,0 +1,131 @@
+import type { InlineImage } from '../../content/contentOperations.ts';
+import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { MemoryStreamBytes } from '../../object/streamBytes.ts';
+
+import { latin1 } from '../../font/fontValues.ts';
+import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import { pdfName } from '../../object/pdfObject.ts';
+
+/** A category of a resource dictionary that content operators name entries of (ISO 32000-1:2008, 7.8.3, Table 33). */
+export type ResourceCategory = 'XObject' | 'Font' | 'ExtGState' | 'ColorSpace' | 'Pattern' | 'Shading' | 'Properties';
+
+/** Resource names by category, each name as the Latin-1 text of its bytes. */
+export type UsedNames = Map<ResourceCategory, Set<string>>;
+
+/** What the copy of a resource dictionary keeps: in `names`, of each category content operators name, only the entries used, the default colour spaces always; in `properties`, every category whole but Properties, which keeps only the entries used; in `whole`, everything. Every key that is no such category is copied as it is. */
+export type Pruning = 'names' | 'properties' | 'whole';
+
+const CATEGORY_LIST = ['XObject', 'Font', 'ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'Properties'] as const;
+const CATEGORIES: ReadonlyMap<string, ResourceCategory> = new Map(CATEGORY_LIST.map(category => [category, category]));
+const CATEGORY_KEYS: ReadonlyMap<ResourceCategory, Uint8Array> = new Map(CATEGORY_LIST.map(category => [category, pdfName(category).bytes]));
+
+/** The key of a category in a resource dictionary. */
+export const categoryKey = (category: ResourceCategory): Uint8Array => CATEGORY_KEYS.get(category) ?? pdfName(category).bytes;
+
+// The operators whose first operand names a resource, with its category.
+const FIRST_OPERAND: ReadonlyMap<string, ResourceCategory> = new Map([
+  ['Do', 'XObject'],
+  ['Tf', 'Font'],
+  ['gs', 'ExtGState'],
+  ['sh', 'Shading'],
+]);
+
+// 8.6.8, Table 74: cs and CS take these names as the colour space family itself, not as a ColorSpace resource.
+const FAMILIES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
+
+// 8.9.7, Table 93: an inline image's ColorSpace names these spaces, abbreviated or not; any other name is "the name of a colour space in the ColorSpace subdictionary of the current resource dictionary".
+const INLINE_FAMILIES: ReadonlySet<string> = new Set(['G', 'RGB', 'CMYK', 'I', 'DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Indexed']);
+const INLINE_SPACE_KEYS: ReadonlySet<string> = new Set(['CS', 'ColorSpace']);
+
+// 8.6.5.6: the default colour spaces replace device spaces without being named, so a copy keeps them.
+const DEFAULT_SPACES: ReadonlySet<string> = new Set(['DefaultGray', 'DefaultRGB', 'DefaultCMYK']);
+
+/**
+ * Calls `use` with the category and name of each resource an operation looks up, given its operator and its checked operands (ISO 32000-1:2008, 7.8.3): Do an XObject, Tf a font, gs a graphics state parameter dictionary, sh a shading, cs and CS a colour space unless the name is a family (8.6.8, Table 74), scn and SCN a pattern by their last operand, BDC and DP a property list by name (14.6, Table 320), and an inline image a colour space by its ColorSpace entry, abbreviated or not, unless the name is a family (8.9.7, Table 93).
+ */
+export const forEachNameUse = (
+  operator: string,
+  values: ReadonlyArray<PdfDirectObject>,
+  image: InlineImage<MemoryStreamBytes> | undefined,
+  use: (category: ResourceCategory, name: Uint8Array) => void,
+): void => {
+  const first = FIRST_OPERAND.get(operator);
+  const [head, second] = values;
+  if (first !== undefined) {
+    if (head?.kind === 'name') {
+      use(first, head.bytes);
+    }
+  } else if (operator === 'cs' || operator === 'CS') {
+    if (head?.kind === 'name' && !FAMILIES.has(latin1(head.bytes))) {
+      use('ColorSpace', head.bytes);
+    }
+  } else if (operator === 'scn' || operator === 'SCN') {
+    const last = values.at(-1);
+    if (last?.kind === 'name') {
+      use('Pattern', last.bytes);
+    }
+  } else if (operator === 'BDC' || operator === 'DP') {
+    if (second?.kind === 'name') {
+      use('Properties', second.bytes);
+    }
+  } else if (image !== undefined) {
+    const { parameters } = image;
+    for (let index = 0; index + 1 < parameters.length; index += 2) {
+      const key = parameters[index];
+      const value = parameters[index + 1];
+      if (key?.kind === 'name' && INLINE_SPACE_KEYS.has(latin1(key.bytes)) && value?.kind === 'name' && !INLINE_FAMILIES.has(latin1(value.bytes))) {
+        use('ColorSpace', value.bytes);
+      }
+    }
+  }
+};
+
+/** Adds `name` to the names of `category` in `names`. */
+export const addName = (names: UsedNames, category: ResourceCategory, name: string): void => {
+  const set = names.get(category);
+  if (set === undefined) {
+    names.set(category, new Set([name]));
+  } else {
+    set.add(name);
+  }
+};
+
+/** The copy of a resource dictionary that `pruning` keeps of it, given the names used, with `deref` resolving its values: `resources` itself for `whole` or when the copy would drop nothing, and otherwise a new dictionary whose pruned categories are new direct dictionaries in the source's order, a category left empty or that is no dictionary being left out, since no name resolves in it. */
+export const prunedResources = (
+  resources: PdfDictionaryEntries,
+  used: UsedNames | undefined,
+  pruning: Pruning,
+  deref: (value: PdfDirectObject) => PdfObject | undefined,
+): PdfDictionaryEntries => {
+  if (pruning === 'whole') {
+    return resources;
+  }
+  const copy = new PdfDictionaryEntries();
+  let dropped = false;
+  for (const [key, value] of resources.entries()) {
+    const category = CATEGORIES.get(latin1(key));
+    if (category === undefined || (pruning === 'properties' && category !== 'Properties')) {
+      copy.set(key, value);
+      continue;
+    }
+    const object = deref(value);
+    if (object?.kind !== 'dictionary') {
+      dropped = true;
+      continue;
+    }
+    const names = used?.get(category);
+    const kept = new PdfDictionaryEntries();
+    for (const [name, entry] of object.entries.entries()) {
+      const text = latin1(name);
+      if (names?.has(text) === true || (category === 'ColorSpace' && DEFAULT_SPACES.has(text))) {
+        kept.set(name, entry);
+      } else {
+        dropped = true;
+      }
+    }
+    if (kept.size > 0) {
+      copy.set(key, { kind: 'dictionary', entries: kept });
+    }
+  }
+  return dropped ? copy : resources;
+};
