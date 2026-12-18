@@ -376,7 +376,7 @@ describe('extractText maxHeldBytes', () => {
   });
 
   it('takes a CIDToGIDMap stream as its decoder writes it, extracting at the peak the decode sets and refusing the map one byte below it', () => {
-    // The 2,113 bytes taken before the map, and its 105,536 bytes at their peak as its decoder copies it out: the decoder's buffer of 65,536 bytes, grown from 256 by doubling, beside the 40,000 bytes of the map, all given back once it is decoded, since the font cache's count of the model holds them.
+    // The 2,113 bytes taken before the map, and its 105,536 bytes at their peak as its decoder copies it out: the decoder's buffer of 65,536 bytes, grown from 256 by doubling, given back once the map is decoded, beside the 40,000 bytes of the map, which stay taken until the font cache counts the font.
     const counted = holders(largeMapGlyphs);
     expect([counted.peak, counted.holders['The font metrics lookups']]).toStrictEqual([107_649, [105_536, 0]]);
     expect(extracted(largeMapGlyphs, { maxHeldBytes: 107_649 })).toStrictEqual(extracted(largeMapGlyphs));
