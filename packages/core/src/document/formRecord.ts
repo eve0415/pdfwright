@@ -42,6 +42,8 @@ export interface PlacementReport {
     readonly groups: ReadonlyArray<{ readonly source: PdfReference; readonly name: string; readonly state: 'on' | 'off'; readonly added: boolean }>;
     /** Carried groups that are off under the source's default configuration, counting reused groups and excluding usage overrides. */
     readonly hidden: number;
+    /** Under an `optionalContent` selection, the groups the source's OCProperties OCGs array lists, in its order, that the page's content names, in a property list of marked content or a form or image OC entry, directly or through a membership dictionary, and that the selection turns on; references compare by object number and generation. Empty for every other `optionalContent`, and `groups` is empty and `hidden` 0 under a selection, since nothing is carried. */
+    readonly kept: ReadonlyArray<PdfReference>;
     /** Number of source alternate configurations that stay with the source. Absent when `report.alternateConfigurations` is false. */
     readonly alternateConfigurations?: number;
   };

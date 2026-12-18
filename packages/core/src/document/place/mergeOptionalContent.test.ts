@@ -376,6 +376,7 @@ it('uses the original layers when a document places itself', () => {
   expect(form.placement.optionalContent).toStrictEqual({
     groups: [carried(20, 'A', 'on', false), carried(21, 'B', 'off', false)],
     hidden: 1,
+    kept: [],
     alternateConfigurations: 0,
   });
 });
@@ -787,10 +788,10 @@ it('reports every carried group in catalog order and marks the groups each place
     content.form(third, [...matrix]);
   });
   expect([first, second, third, own].map(form => form.placement.optionalContent)).toStrictEqual([
-    { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1, alternateConfigurations: 0 },
-    { groups: [carried(20, 'A', 'on', false), carried(21, 'B', 'off', false)], hidden: 1, alternateConfigurations: 0 },
-    { groups: [carried(21, 'B', 'off', false)], hidden: 1, alternateConfigurations: 0 },
-    { groups: [carried(20, 'A', 'on', false), carried(21, 'B', 'off', false)], hidden: 1, alternateConfigurations: 0 },
+    { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1, kept: [], alternateConfigurations: 0 },
+    { groups: [carried(20, 'A', 'on', false), carried(21, 'B', 'off', false)], hidden: 1, kept: [], alternateConfigurations: 0 },
+    { groups: [carried(21, 'B', 'off', false)], hidden: 1, kept: [], alternateConfigurations: 0 },
+    { groups: [carried(20, 'A', 'on', false), carried(21, 'B', 'off', false)], hidden: 1, kept: [], alternateConfigurations: 0 },
   ]);
   const saved = loadDocument(target.save().chunks);
   expect([visible(saved), properties(saved, separated)]).toStrictEqual(['AA', { OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'] } }]);
@@ -1060,6 +1061,7 @@ it('places equal source groups with opposite states as two groups', () => {
   expect(form.placement.optionalContent).toStrictEqual({
     groups: [carried(20, 'Layer', 'off', true), carried(21, 'Layer', 'on', true)],
     hidden: 1,
+    kept: [],
     alternateConfigurations: 0,
   });
 });
@@ -1134,15 +1136,15 @@ it('refuses an alternate configuration list far past the caps unless the report 
   const caps = { maxCopiedObjects: copied.objects, maxCopiedBytes: copied.bytes, maxStructureBytes: 64 * 1024 };
   const place = (count: number, options: PlacePageOptions): PdfForm['placement'] => placePage(createDocument(), withConfigs(count), 0, options).placement;
   expect([place(1, caps).optionalContent, placePage(createDocument(), withConfigs(10_000), 0).placement.optionalContent]).toStrictEqual([
-    { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1, alternateConfigurations: 1 },
-    { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1, alternateConfigurations: 10_000 },
+    { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1, kept: [], alternateConfigurations: 1 },
+    { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1, kept: [], alternateConfigurations: 10_000 },
   ]);
   const refuse = () => place(10_000, caps);
   expect(refuse).toThrow(ResourceLimitError);
   expect(refuse).toThrow(expect.objectContaining({ reason: 'max-structure-bytes' }));
   const skipped = { ...caps, report: { alternateConfigurations: false } };
   expect(place(10_000, skipped)).toStrictEqual(place(1, skipped));
-  expect(place(1, skipped).optionalContent).toStrictEqual({ groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1 });
+  expect(place(1, skipped).optionalContent).toStrictEqual({ groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1, kept: [] });
 });
 
 const reachedA = { content: marked('A', word('A', 15)), resources: font + '/Properties<</A 20 0 R>>' };
@@ -1181,6 +1183,7 @@ it('carries every listed group and the labelled, nested source order into a crea
         carried(24, 'E', 'on', true),
       ],
       hidden: 1,
+      kept: [],
       alternateConfigurations: 0,
     },
   ]);
@@ -1408,7 +1411,7 @@ it("reports only the groups the page reaches and copies none when a document pla
   const form = mergeAll(document, document);
   append(document, form, 1);
   expect([form.placement.optionalContent, form.placement.copied.objects, document.catalog().get(key('OCProperties'))]).toStrictEqual([
-    { groups: [carried(20, 'A', 'on', false)], hidden: 0, alternateConfigurations: 0 },
+    { groups: [carried(20, 'A', 'on', false)], hidden: 0, kept: [], alternateConfigurations: 0 },
     2,
     original,
   ]);
