@@ -1,5 +1,5 @@
 {
-  "revision": 80,
+  "revision": 81,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -111,6 +111,7 @@
     "walkPaints.stateOperandsRefused": 133607,
     "walkPaints.keptChains": 12169652,
     "walkPaints.chargedChain": 12174521,
+    "walkPaints.unplacedForms": 7716,
     "walkPaints.redrawnTint": 8670361,
     "walkPaints.heldTintRefusal": 69763,
     "walkPaints.sharedCMapProblems": 656305,

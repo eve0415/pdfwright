@@ -103,7 +103,7 @@ type StateField = ((state: GraphicsState, memo: FormMemo) => string) | undefined
 
 // Each parameter of the graphics state a form starts in, as the key writes it; a parameter added to GraphicsState fails to type-check here until it is given a description or left out with a reason.
 const STATE = {
-  // Positions only: a paint reports the transformation matrix, which a skipped draw does not report.
+  // Positions only: a paint reports the transformation matrix, which a skipped draw does not report. A draw under a matrix that is not finite, and a run that made a paint under one, are neither keyed nor kept.
   ctm: undefined,
   // Read only for covered rectangles, which no handler of a memoised interpretation receives; a paint that the clip hides is reported all the same.
   clip: undefined,

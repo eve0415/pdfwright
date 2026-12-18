@@ -526,16 +526,6 @@ describe('paints whose colour is unknown', () => {
 // `cm` operands below 2^31 whose product passes the largest double: 2 × 10^9 to the 33rd power is about 8.6 × 10^306, to the 34th it is infinite, and later products make NaN from 0 × infinity.
 const overflowing = (count: number): string => '2000000000 0 0 2000000000 0 0 cm '.repeat(count);
 const overflowingFill = (count: number): Walked => walk({ content: `${overflowing(count)}1 0 0 rg ${FILL}` });
-type ModeWalk = readonly [ReadonlyArray<readonly [string, PagePaint['transform']]>, boolean, ReadonlyArray<string>];
-// The paints, completeness and warning codes of a page that draws form 100, a red fill, as `content` says, walked every draw and then once for each state.
-const formModes = (content: string): ReadonlyArray<ModeWalk> =>
-  (['every-draw', 'once-per-state'] as const).map(forms => {
-    const { paints, walk: result } = walkOnce(
-      textPdfBytes({ pages: [{ content, resources: '/XObject<</A 100 0 R>>' }], objects: [form(100, `1 0 0 rg ${FILL}`)] }),
-      { forms },
-    );
-    return [paints.map(paint => [describePaint(paint), paint.transform] as const), result.complete, result.warnings.map(warning => warning.code)] as const;
-  });
 // ISO 32000-1:2008, 8.3.4: `cm` premultiplies the CTM by its operand.
 const concatenated = (chain: ReadonlyArray<readonly [number, number, number, number, number, number]>): ReadonlyArray<number> =>
   chain.reduce<ReadonlyArray<number>>(
@@ -668,31 +658,43 @@ describe('transformation matrices that are not finite', () => {
     ]);
   });
 
-  it('judges a form draw skipped in once-per-state by the walked draw it repeats, whose matrix may be finite where its own is not', () => {
+  it('reports a form drawn under a matrix that is not finite as every-draw does in once-per-state, before or after a draw under a finite one', () => {
     const red = 'fill DeviceRGB 1 0 0';
     const overflowed = 'fill unknown geometry-not-finite [DeviceRGB 1 0 0]';
-    expect([formModes(`/A Do q ${overflowing(34)}/A Do Q`), formModes(`q ${overflowing(34)}/A Do Q /A Do`)]).toStrictEqual([
+    // `walk` expects once-per-state to give every-draw's judgement: here every draw is walked, since the draws under a matrix that is not finite, and the run of form B that made a paint under one, are not kept.
+    const drawn = (content: string): ReadonlyArray<unknown> => {
+      const { paints, walk: result } = walk({ content, resources: '/XObject<</A 100 0 R/B 101 0 R>>' }, [
+        form(100, `1 0 0 rg ${FILL}`),
+        form(101, `${overflowing(17)}1 0 0 rg ${FILL}`),
+      ]);
+      return [paints.map(paint => [describePaint(paint), paint.transform]), result.complete, result.warnings.map(warning => warning.code)];
+    };
+    // Form B's own 17 `cm` operators overflow under 17 more and stay finite alone.
+    const inner = concatenated(Array.from({ length: 17 }, () => [2_000_000_000, 0, 0, 2_000_000_000, 0, 0] as const));
+    expect([drawn(`/A Do q ${overflowing(34)}/A Do Q`), drawn(`q ${overflowing(34)}/A Do Q /A Do`), drawn(`q ${overflowing(17)}/B Do Q /B Do`)]).toStrictEqual([
       [
         [
-          [
-            [red, [1, 0, 0, 1, 0, 0]],
-            [overflowed, undefined],
-          ],
-          false,
-          ['bad-operands'],
+          [red, [1, 0, 0, 1, 0, 0]],
+          [overflowed, undefined],
         ],
-        [[[red, [1, 0, 0, 1, 0, 0]]], true, []],
+        false,
+        ['bad-operands'],
       ],
       [
         [
-          [
-            [overflowed, undefined],
-            [red, [1, 0, 0, 1, 0, 0]],
-          ],
-          false,
-          ['bad-operands'],
+          [overflowed, undefined],
+          [red, [1, 0, 0, 1, 0, 0]],
         ],
-        [[[overflowed, undefined]], false, ['bad-operands']],
+        false,
+        ['bad-operands'],
+      ],
+      [
+        [
+          [overflowed, undefined],
+          [red, inner],
+        ],
+        false,
+        ['bad-operands'],
       ],
     ]);
   });

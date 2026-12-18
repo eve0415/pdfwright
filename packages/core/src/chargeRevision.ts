@@ -18,6 +18,7 @@
  * They include walks whose `visit` edits the document between selections of a font, kept or dropped, written indirectly or directly in a form's resources, or whose reads lie in more than 16 ranges of object numbers, and a render whose `fontProvider` sets the font it is asked for to one of another BaseFont, so that it is asked again for the font selected again.
  * They also cover rendering two adjacent large CIDs with different W or W2 metrics and extracting text whose collection map only maps the smaller CID.
  * They include walks once per state that build 4,096 and 4,097 resource chains, charging the 4,097th, and an every-draw walk that charges another tint lookup when a form's chain is rebuilt.
+ * They include a walk once per state of a page that draws a form under a finite matrix and again under one that is not finite, and a form whose own `cm` operators overflow under one placement and not under the next, which walks every draw.
  * They include a direct Type 0 font with direct W and W2 arrays whose canonical form is counted and charged when the font is read again.
  * They include a page that shows text in fonts restored by Q after the content interpreter's font cache dropped them, past the 16 MiB of dropped fonts that graphics states keep, so that the oldest is read again, charged nothing past what the Tf that selected it charged and without the count a Tf selecting it again charges.
  * They include a text clip that fits with 512 reduced Differences items and is refused with `clip-paths` with 513, at a bound where every byte its font counts decides it.
@@ -86,4 +87,4 @@
  * They include `placePage` of a document into itself whose reached optional content group is named by a string marked as UTF-8 and whose catalog Version is an indirect object the load left unread, which the placement reads to decode the name it reports.
  * They include the same placement of a group named by a string not marked as UTF-8, which leaves the catalog Version unread.
  */
-export const CHARGE_REVISION: number = 80;
+export const CHARGE_REVISION: number = 81;
