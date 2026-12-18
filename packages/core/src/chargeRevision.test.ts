@@ -211,6 +211,7 @@ const expectedInputs = {
   reloadedProgramSource: '7d7aa95cf94e555dd7b27606e549272edb65ee459d5af7b3171ac108522733e9',
   heldProgramSource: '3f000ec7d1121777c26175f8f32fcd60a6ed20991cf6a58fcbfba7f35b4dc2cb',
   heldCidToGidSource: '6e014963b3e62a714dc500d40fe438c5883f756b065e747835fad994170156f3',
+  heldCidToGidWidthsSource: 'db1bf68550ef4b9beee6592ac58c0eb366c7f98c9445e5cd524d54b2815c1582',
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
   restoredFontsSource: '022fba260031fda18fc70fe3526c7f123e6e9424bdd1de9a88a4c0c69c487ceb',
   sharedCMapProblemsSource: '9baac4661fa5dda8e69fabc915473ce2f6c434508595d8eebd763b962702e141',
@@ -503,6 +504,18 @@ const heldCidToGidSource = (): Uint8Array<ArrayBuffer> =>
     {
       number: 11,
       body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Boxes/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/CIDToGIDMap 13 0 R/FontDescriptor 12 0 R>>',
+    },
+    { number: 12, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 4/Ascent 800/Descent -200>>' },
+    { number: 13, body: streamBody('/Filter/ASCIIHexDecode', `${Array.from({ length: 40_000 }, (_, at) => (at === 3 ? '01' : '00')).join('')}>`) },
+  ]);
+
+// The page of heldCidToGidSource with a W array of 500 widths from CID 0 (ISO 32000-1:2008, 9.7.4.3), whose lookup is built after the map is decoded; under a maxHeldBytes of 114,704, one byte under the 657 bytes that extractText holds before the map with no parsed object kept, the 40,000 of the decoded map, which stay taken until the font cache counts the font, and the 74,048 of the W lookup, its entries and the W2 lookup, the W2 lookup is refused, charged what the load read before it.
+const heldCidToGidWidthsSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</A 10 0 R>>', 'BT /A 10 Tf 10 10 Td <0001> Tj ET', [
+    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/Boxes/Encoding/Identity-H/DescendantFonts[11 0 R]>>' },
+    {
+      number: 11,
+      body: `<</Type/Font/Subtype/CIDFontType2/BaseFont/Boxes/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/W[0[${Array.from({ length: 500 }, () => '500').join(' ')}]]/CIDToGIDMap 13 0 R/FontDescriptor 12 0 R>>`,
     },
     { number: 12, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 4/Ascent 800/Descent -200>>' },
     { number: 13, body: streamBody('/Filter/ASCIIHexDecode', `${Array.from({ length: 40_000 }, (_, at) => (at === 3 ? '01' : '00')).join('')}>`) },
@@ -3618,6 +3631,7 @@ const inputs = {
   reloadedProgramSource: reloadedProgramSource(),
   heldProgramSource: heldProgramSource(),
   heldCidToGidSource: heldCidToGidSource(),
+  heldCidToGidWidthsSource: heldCidToGidWidthsSource(),
   droppedTextSource: droppedTextSource(),
   restoredFontsSource: restoredFontsSource(RESTORED_FONTS_CONTENT),
   restoredNumberSource: restoredFontsSource(RESTORED_NUMBER_CONTENT),
@@ -4750,6 +4764,12 @@ const chargeMeasurements = () => {
       heldRefusalCharge(inputs.heldProgramSource, document => extractText(document, 0, { maxHeldBytes: 36_907 }), 'The program must pass maxHeldBytes.'),
     'extractText.heldCidToGidRefusal': () =>
       heldRefusalCharge(inputs.heldCidToGidSource, document => extractText(document, 0, { maxHeldBytes: 49_809 }), 'The map must pass maxHeldBytes.'),
+    'extractText.heldCidToGidWidthsRefusal': () =>
+      heldRefusalCharge(
+        inputs.heldCidToGidWidthsSource,
+        document => extractText(document, 0, { maxHeldBytes: 114_704 }),
+        'The lookups must pass maxHeldBytes beside the decoded map.',
+      ),
     'extractText.droppedFontText': () => charged(inputs.droppedTextSource, document => extractText(document, 0)),
     'extractText.restoredFonts': () => charged(inputs.restoredFontsSource, document => extractText(document, 0)),
     'extractText.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => extractText(document, 0)),
