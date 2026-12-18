@@ -31,10 +31,10 @@ export interface PlacementReport {
   readonly overprint: boolean;
   /** The source's output intent names, which stay with that document. Absent when `report.outputIntents` is false. */
   readonly outputIntents?: ReadonlyArray<{ readonly subtype: string; readonly outputConditionIdentifier: string }>;
-  /** The optional content reached by the form, and under `optionalContent: 'merge-all'` every group the source lists. */
+  /** The optional content reached by the form, and under `optionalContent: 'merge-all'` every group the source lists unless the target is the source. */
   readonly optionalContent: {
     /**
-     * Every group the form carries, in the order the source's OCProperties OCGs array lists them, including groups an earlier placement already prepared; under `optionalContent: 'merge-all'` that is every group the array lists, reached or not.
+     * Every group the form carries, in the order the source's OCProperties OCGs array lists them, including groups an earlier placement already prepared; under `optionalContent: 'merge-all'` that is every group the array lists, reached or not, except for a document placing itself, which keeps its own groups, copies none and reports the groups the page reaches.
      * `source` is the group in the source document; references compare by object number and generation, and no key helper is exported. `name` is the group's Name decoded as a text string, and `state` its state under the source's default configuration.
      * `added` is true when this call first prepared the group's copy for this target. Copies are saved only if a form using them is drawn.
      * Reuse is scoped to one LoadedDocument: two loadDocument calls on identical bytes each report `added: true` and save two target groups, the second separated by a Usage dictionary. A document placing itself reports its own groups with `added: false`.

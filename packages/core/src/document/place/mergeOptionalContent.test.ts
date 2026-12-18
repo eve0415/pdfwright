@@ -1383,3 +1383,40 @@ it("leaves out a listed entry that is not a group under 'merge-all'", () => {
   const source = pdf([basicPage], [...layers, { number: 22, body: '<</Type/Foo>>' }], config('/OFF[21 0 R]', '20 0 R 21 0 R 22 0 R'));
   expect(mergeAll(createDocument(), source).placement.optionalContent.groups).toStrictEqual([carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)]);
 });
+
+it("reports only the groups the page reaches and copies none when a document places itself under 'merge-all'", () => {
+  const page = { content: marked('A', word('A', 15)), resources: font + '/Properties<</A 20 0 R>>' };
+  const document = pdf([page, { content: '', resources: '' }], [...layers, group(22, 'C')], config('/OFF[22 0 R]', '20 0 R 21 0 R 22 0 R'));
+  const original = document.catalog().get(key('OCProperties'));
+  const form = mergeAll(document, document);
+  append(document, form, 1);
+  expect([form.placement.optionalContent, form.placement.copied.objects, document.catalog().get(key('OCProperties'))]).toStrictEqual([
+    { groups: [carried(20, 'A', 'on', false)], hidden: 0, alternateConfigurations: 0 },
+    2,
+    original,
+  ]);
+});
+
+it("raises no version when a PDF 1.4 document places its own page without layered content under 'merge-all'", () => {
+  const document = loadDocument(
+    buildPdf(
+      [
+        {
+          xref: 'classic',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[20 0 R]/D<<>>>>>>' },
+            { number: 2, body: '<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 5 0 R>>' },
+            { number: 4, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>' },
+            { number: 5, body: streamBody('', '0 0 10 10 re f') },
+            group(20, 'A'),
+          ],
+        },
+      ],
+      { header: '%PDF-1.4' },
+    ).bytes,
+  );
+  append(document, mergeAll(document, document), 1);
+  expect(document.save().warnings.map(warning => warning.code)).toStrictEqual([]);
+});

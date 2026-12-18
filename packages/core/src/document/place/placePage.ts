@@ -68,7 +68,7 @@ export interface PlacePageOptions extends CopyPageOptions {
   readonly group?: 'isolated' | 'as-page' | 'none';
   /**
    * 'merge' (default) carries the source default layer states of the groups the page reaches, and lists them flat in the target's layer order.
-   * 'merge-all' carries every group the source configuration lists, reached or not, with the same states, locks, usage applications and radio groups, and the source default configuration's Order tree, with its labels and nesting, once for each group the target does not list yet. Reuse is per loaded source, so a caller that loads the source again for each placement gets every listed group and its tree once per load.
+   * 'merge-all' carries every group the source configuration lists, reached or not, with the same states, locks, usage applications and radio groups, and the source default configuration's Order tree, with its labels and nesting, once for each group the target does not list yet. Reuse is per loaded source, so a caller that loads the source again for each placement gets every listed group and its tree once per load. A document placing itself keeps its own groups, copies none and reports the groups the page reaches, as with 'merge'.
    * 'refuse' rejects pages with optional content.
    */
   readonly optionalContent?: 'merge' | 'merge-all' | 'refuse';
