@@ -1,5 +1,6 @@
 import type { InspectWarningCode } from '../content/inspectWarning.ts';
 import type { InterpretOptions } from '../content/interpreter.ts';
+import type { OptionalContentReading, OptionalContentSelection } from '../content/optionalContent.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PagePlacement } from '../document/pageGeometry.ts';
@@ -16,7 +17,7 @@ import { createColorTransform } from '../color/createColorTransform.ts';
 import { srgbColorSource } from '../color/srgbSource.ts';
 import { HELD_FONTS_HELD } from '../content/fontSelections.ts';
 import { CLIP_PATHS_HELD, DEFAULT_KEPT_CONTENT_BYTES, interpretPage, KEPT_GRAPHICS_STATES } from '../content/interpreter.ts';
-import { OptionalContent } from '../content/optionalContent.ts';
+import { OptionalContent, selectedGroups } from '../content/optionalContent.ts';
 import { holdDocument, nestHeld } from '../document/documentHeld.ts';
 import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../document/documentInternals.ts';
 import { HeldBytes } from '../document/heldBytes.ts';
@@ -69,8 +70,8 @@ export interface RenderPageOptions {
   readonly size?: RenderSize;
   /** The page boundary drawn, by default `CropBox`. */
   readonly box?: RenderBox;
-  /** `default` (the default) hides the optional content the document's default configuration turns off; `print` does so too, except that a group whose usage dictionary has a Print PrintState takes that state, as some renderers print it; `ignore` draws everything. */
-  readonly optionalContent?: 'default' | 'ignore' | 'print';
+  /** `default` (the default) hides the optional content the document's default configuration turns off; `print` does so too, except that a group whose usage dictionary has a Print PrintState takes that state, as some renderers print it; `ignore` draws everything; an `OptionalContentSelection` turns on the listed groups whose references `on` holds and turns off every other, reading membership dictionaries, OC entries and the configuration's Intent as `default` does (ISO 32000-1:2008, 8.11.4.3, Table 101). `ignore` is not every group on, since a membership dictionary with policy AllOff or a visibility expression `[/Not …]` hides its content when every group is on. */
+  readonly optionalContent?: 'default' | 'ignore' | 'print' | OptionalContentSelection;
   /** Which annotations' normal appearances are drawn over the page: those displayed on a screen, neither Hidden nor NoView (`view`, the default), those that print (`printable`), or none. Each annotation of an Annots array an edit set, written in a page dictionary an edit set or as an object an edit set or added, is charged 1,024 processed bytes before it is read, since no parse charges it. */
   readonly annotations?: 'view' | 'printable' | 'none';
   /** `honour` (the default) converts device colours through the document's output intent profile; `ignore` reads none. */
@@ -335,7 +336,7 @@ const cmykProfileOf = (value: unknown): IccProfile | undefined => {
 interface Checked {
   readonly size: RenderSize;
   readonly box: RenderBox;
-  readonly optionalContent: 'default' | 'ignore' | 'print';
+  readonly optionalContent: 'ignore' | OptionalContentReading;
   readonly annotations: 'view' | 'printable' | 'none';
   readonly outputIntent: 'honour' | 'ignore';
   readonly background: 'paper' | 'transparent';
@@ -384,6 +385,12 @@ const isOutputIntent = (value: unknown): value is 'honour' | 'ignore' => OUTPUT_
 const isBackground = (value: unknown): value is 'paper' | 'transparent' => BACKGROUND.has(value);
 const isPredictorRows = (value: unknown): value is 'within-image-row' | 'any' => PREDICTOR_ROWS.has(value);
 
+// A selection is checked and copied before anything is drawn, as the inspectors do.
+const optionalContentOf = (value: unknown): 'ignore' | OptionalContentReading =>
+  typeof value === 'object' && value !== null
+    ? selectedGroups(value, refused)
+    : oneOf('optionalContent', value, OPTIONAL_CONTENT, 'default', isOptionalContent);
+
 // A caller without type checking can pass anything, so every option is checked before anything is drawn.
 const checked = (options: RenderPageOptions): Checked => {
   const fontProvider: unknown = options.fontProvider;
@@ -400,7 +407,7 @@ const checked = (options: RenderPageOptions): Checked => {
   const result: Checked = {
     size: sizeOf(options.size),
     box: oneOf('box', options.box, BOXES, 'CropBox', isBox),
-    optionalContent: oneOf('optionalContent', options.optionalContent, OPTIONAL_CONTENT, 'default', isOptionalContent),
+    optionalContent: optionalContentOf(options.optionalContent),
     annotations: oneOf('annotations', options.annotations, ANNOTATIONS, 'view', isAnnotations),
     outputIntent: oneOf('outputIntent', options.outputIntent, OUTPUT_INTENT, 'honour', isOutputIntent),
     background: oneOf('background', options.background, BACKGROUND, 'paper', isBackground),

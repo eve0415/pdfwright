@@ -9,6 +9,7 @@ import type {
   InterpreterLimits,
   TextShowEvent,
 } from '../../content/interpreter.ts';
+import type { OptionalContentSelection } from '../../content/optionalContent.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { Found, InheritedCache } from '../../document/loadedPage.ts';
@@ -122,9 +123,10 @@ export interface ListColorantsOptions {
   readonly maxHeldBytes?: number;
   /**
    * `default` reads the optional content that the document's default configuration turns off as hidden, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `print` does so too, except that a group OCProperties OCGs lists whose usage dictionary has a Print entry with a PrintState takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints and `renderPage`'s `print` mode draws, where Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF; `ignore` reads every paint as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
+   * An `OptionalContentSelection` turns on the listed groups whose references `on` holds and turns off every other, reading membership dictionaries, OC entries and the configuration's Intent as `default` does (8.11.4.3, Table 101); `ignore` is not every group on, since a membership dictionary with policy AllOff or a visibility expression `[/Not …]` hides its content when every group is on.
    * Default `default`, also when `null`.
    */
-  readonly optionalContent?: 'default' | 'ignore' | 'print';
+  readonly optionalContent?: 'default' | 'ignore' | 'print' | OptionalContentSelection;
 }
 
 const PAINTED_ORDER: ReadonlyArray<PaintedBy> = [
