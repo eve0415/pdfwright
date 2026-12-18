@@ -288,6 +288,10 @@ const inTree = (tree: string, page: string): LoadedDocument =>
     ]).bytes,
   );
 
+// PDF numbers have no exponent (ISO 32000-1:2008, 7.3.3), so 1e300 is written as its 301 digits; UserUnit 1e8 then puts a right edge at 1.7e300 at 1.7e308 and one at 2e300 past the largest finite number.
+const farPage = (right: string, rotate: number) =>
+  inTree('', `/MediaBox[1${'0'.repeat(300)}.0 0 ${right}.0 1]/UserUnit 100000000/Rotate ${String(rotate)}`).page(0);
+
 describe('page geometry', () => {
   // ISO 32000-1:2008, 14.11.2: the CropBox is clipped to the MediaBox; 7.7.3.4: Rotate is inherited from the page tree; Table 30: UserUnit scales the size.
   it('reads the CropBox clipped to the MediaBox, Rotate inherited from the page tree and the UserUnit, without reading a malformed ArtBox or TrimBox', () => {
@@ -360,6 +364,30 @@ describe('page geometry', () => {
       height: 50,
       matrix: [1, 0, 0, 1, -139, 0],
     });
+  });
+
+  it('returns the matrix of a box whose right edge scaled by the UserUnit is just finite, and refuses one whose edge is not', () => {
+    expect(farPage(`17${'0'.repeat(299)}`, 180).geometry()).toStrictEqual({
+      bbox: [1e300, 0, 1.7e300, 1],
+      rotate: 180,
+      userUnit: 1e8,
+      width: 7e307,
+      height: 1e8,
+      matrix: [-1e8, 0, 0, -1e8, 1.7000000000000001e308, 1e8],
+    });
+    expect(() => farPage(`2${'0'.repeat(300)}`, 180).geometry()).toThrow(ParseError);
+  });
+
+  // The box is 1e308 wide under every Rotate; only Rotate 90 and 180 translate by its right edge, which overflows.
+  it.each([
+    [0, [1e8, 0, 0, 1e8, -1e308, 0]],
+    [270, [0, 1e8, -1e8, 0, 1e8, -1e308]],
+  ] as const)('returns the finite matrix of a box 1e308 wide under Rotate %i', (rotate, matrix) => {
+    expect(farPage(`2${'0'.repeat(300)}`, rotate).geometry().matrix).toStrictEqual(matrix);
+  });
+
+  it.each([90, 180])('refuses the same box under Rotate %i, whose matrix is not finite', rotate => {
+    expect(() => farPage(`2${'0'.repeat(300)}`, rotate).geometry()).toThrow(ParseError);
   });
 });
 

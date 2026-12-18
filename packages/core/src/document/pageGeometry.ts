@@ -21,7 +21,7 @@ export interface PageGeometry {
 /** The geometry of a page boundary with the matrix that maps the box to the origin. */
 export type PagePlacement = PageGeometry;
 
-/** The geometry of the page boundary `box` from the boxes, Rotate and UserUnit read for it; throws ValidationError with reason `page-box-empty` for a box with no area inside the MediaBox, and ParseError for a Rotate that is not a multiple of 90 or a UserUnit that does not give finite positive dimensions. */
+/** The geometry of the page boundary `box` from the boxes, Rotate and UserUnit read for it; throws ValidationError with reason `page-box-empty` for a box with no area inside the MediaBox, and ParseError for a Rotate that is not a multiple of 90 or a UserUnit that gives no finite positive dimensions or no finite matrix. */
 export const pageGeometry = (boxes: PlacementBoxes, box: BoxName): PagePlacement => {
   const [left, bottom, right, top] = boxes.box.rect;
   const [ml, mb, mr, mt] = boxes.mediaBox.rect;
@@ -39,9 +39,6 @@ export const pageGeometry = (boxes: PlacementBoxes, box: BoxName): PagePlacement
   const { userUnit } = boxes;
   const width = (x1 - x0) * userUnit;
   const height = (y1 - y0) * userUnit;
-  if (userUnit <= 0 || !Number.isFinite(width) || !Number.isFinite(height)) {
-    throw new ParseError('page UserUnit does not give finite positive dimensions', 0);
-  }
   // ISO 32000-1:2008, 8.10.1 and Table 95: Matrix maps the form's BBox from form space to user space.
   const matrices = {
     0: [1, 0, 0, 1, -x0, -y0],
@@ -51,6 +48,11 @@ export const pageGeometry = (boxes: PlacementBoxes, box: BoxName): PagePlacement
   } as const;
   const scaled = (value: number): number => (value === 0 ? 0 : value * userUnit);
   const [a, b, c, d, e, f] = matrices[rotate];
+  const matrix = [scaled(a), scaled(b), scaled(c), scaled(d), scaled(e), scaled(f)] as const;
+  // A box whose size is finite can still lie so far from the origin that the translation overflows.
+  if (userUnit <= 0 || !Number.isFinite(width) || !Number.isFinite(height) || !matrix.every(Number.isFinite)) {
+    throw new ParseError('page UserUnit does not give finite positive dimensions and a finite matrix', 0);
+  }
   const quarterTurn = rotate === 90 || rotate === 270;
   return {
     bbox,
@@ -58,6 +60,6 @@ export const pageGeometry = (boxes: PlacementBoxes, box: BoxName): PagePlacement
     userUnit,
     width: quarterTurn ? height : width,
     height: quarterTurn ? width : height,
-    matrix: Object.freeze([scaled(a), scaled(b), scaled(c), scaled(d), scaled(e), scaled(f)] as const),
+    matrix: Object.freeze(matrix),
   };
 };

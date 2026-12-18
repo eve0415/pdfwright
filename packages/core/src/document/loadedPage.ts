@@ -66,7 +66,7 @@ export interface LoadedPage {
   userUnit: () => number;
   /**
    * The page as shown by `box`, the CropBox by default as `renderPage` shows it: the box clipped to the MediaBox (ISO 32000-1:2008, 14.11.2), the page's Rotate and UserUnit, the size of the rotated box in points (7.7.3.3, Table 30), and a frozen matrix mapping the page's unrotated default user space onto that box at the origin, which `placePage` writes as the form's Matrix (8.10.1, Table 95). It reads only that box, the boxes it defaults to, the MediaBox, Rotate and UserUnit, so a malformed box it does not need is never read.
-   * A box with no area inside the MediaBox throws ValidationError with reason `page-box-empty`, a Rotate that is not a multiple of 90 ParseError with reason `page-rotate`, and a box, Rotate or UserUnit that cannot be read, or a UserUnit that gives no finite positive size, ParseError. A `box` that is not one of the five boxes throws InvalidArgumentError with reason `page-box-name` before anything is read.
+   * A box with no area inside the MediaBox throws ValidationError with reason `page-box-empty`, a Rotate that is not a multiple of 90 ParseError with reason `page-rotate`, and a box, Rotate or UserUnit that cannot be read, or a UserUnit that gives no finite positive size or no finite matrix, ParseError. A `box` that is not one of the five boxes throws InvalidArgumentError with reason `page-box-name` before anything is read.
    */
   geometry: (box?: BoxName) => PageGeometry;
   /** The effective resource dictionary, own or inherited, as a fresh copy; a Resources that does not parse or is not a dictionary throws ParseError. */
