@@ -225,6 +225,17 @@ describe('iccBased', () => {
   ])('accepts %s', (_, profile) => {
     expect(() => createDocument().iccBased({ profile })).not.toThrow();
   });
+
+  it('accepts a Gray profile with RGB TRC tags beside its grayTRC as one component with DeviceGray', () => {
+    // ICC.1:2022, 8.4 requires grayTRC of a monochrome display profile and forbids no other tag.
+    const profile = iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(2.2)], ...rgbTags.slice(3)] });
+    const document = createDocument();
+    const space = document.iccBased({ profile });
+    const loaded = reload(document.save());
+    const [number] = profileStreams(loaded);
+    const stream = resolved(loaded, number === undefined ? undefined : pdfReference(number, 0));
+    expect([space.components, objectText(stream).replace(/\/Length \d+/u, '')]).toStrictEqual([1, '<</N 1/Alternate/DeviceGray/Filter/FlateDecode>>']);
+  });
 });
 
 const space = (): IccBased => createDocument().iccBased({ profile: cmykProfile() });
