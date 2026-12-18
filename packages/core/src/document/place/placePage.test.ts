@@ -192,13 +192,20 @@ describe('placePage', () => {
     [270, 270, [0, 2.5, -2.5, 0, 147.5, -25], [105, 200]],
     [-90, 270, [0, 2.5, -2.5, 0, 147.5, -25], [105, 200]],
     [450, 90, [0, -2.5, 2.5, 0, -42.5, 225], [105, 200]],
-  ] as const)('maps an offset crop box, unit and rotation %s into the form', (rotate, normalized, matrix, size) => {
-    const input = loadDocument(makePdf('/UserUnit 2.5', [], '', `/CropBox[10 17 90 59]/Rotate ${String(rotate)}`));
-    const form = placePage(createDocument(), input, 0);
-    const saved = drawn(input);
-    expect([form.width, form.height, form.placement.rotate, form.placement.userUnit]).toStrictEqual([...size, normalized, 2.5]);
-    expect([numbers(formEntry(saved, 'Matrix')), numbers(formEntry(saved, 'BBox'))]).toStrictEqual([matrix, [10, 17, 90, 59]]);
-  });
+  ] as const)(
+    'maps an offset crop box, unit and rotation %s into the form under the matrix LoadedPage.geometry returns',
+    (rotate, normalized, matrix, size) => {
+      const input = loadDocument(makePdf('/UserUnit 2.5', [], '', `/CropBox[10 17 90 59]/Rotate ${String(rotate)}`));
+      const form = placePage(createDocument(), input, 0);
+      const saved = drawn(input);
+      expect([form.width, form.height, form.placement.rotate, form.placement.userUnit]).toStrictEqual([...size, normalized, 2.5]);
+      expect([numbers(formEntry(saved, 'Matrix')), numbers(formEntry(saved, 'BBox')), input.page(0).geometry().matrix]).toStrictEqual([
+        matrix,
+        [10, 17, 90, 59],
+        matrix,
+      ]);
+    },
+  );
 
   it.each([
     ['MediaBox', [0, 0, 140, 100]],

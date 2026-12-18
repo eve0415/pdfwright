@@ -458,10 +458,7 @@ export const createLoadedPage = (context: ContentContext, entry: PageEntry, inde
     boxes: () => effectiveBoxes(resolver, entry),
     box: name => effectivePageBox(resolver, entry, name),
     userUnit: () => userUnitOf(resolver, entry),
-    geometry: (box = 'CropBox') => {
-      const { bbox, rotate, userUnit, width, height } = pageGeometry(effectivePlacementBoxes(resolver, entry, box), box);
-      return { bbox, rotate, userUnit, width, height };
-    },
+    geometry: (box = 'CropBox') => pageGeometry(effectivePlacementBoxes(resolver, entry, box), box),
     resourcesEntry: () => {
       const found = inherited(resolver, entry, { key: RESOURCES });
       if (found === undefined) {
