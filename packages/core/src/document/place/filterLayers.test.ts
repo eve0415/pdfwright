@@ -206,13 +206,14 @@ interface FilteredPage {
   readonly pruned: LayerResources;
 }
 
-// Filters the page of a document made from `content` and `fixture`, loaded with `options`.
+// Filters the page of a document made from `content` and `fixture`, loaded with `options`, inside the operation `within` opens.
 const filterPage = (
   content: string,
   unlayered: 'keep' | 'drop' = 'keep',
   limits: Limits = {},
   fixture: Fixture = LAYERS,
   options: LoadOptions = {},
+  within: <T>(run: () => T) => T = inOperation,
 ): FilteredPage => {
   const document = loadDocument(
     textPdfBytes({
@@ -235,7 +236,7 @@ const filterPage = (
     budget: layerFilterBudget('filterLayers', limits),
     plan,
   };
-  const [filtered, pruned] = inOperation(() => {
+  const [filtered, pruned] = within(() => {
     const result = filterLayers(latin1Bytes(content), resources, layerFilter);
     return [result, layerResources(layerFilter, resources)] as const;
   });
@@ -441,6 +442,34 @@ const variantResources = ({ plan }: FilteredPage, number: number): PdfDictionary
   plan.variants.find(variant => variant.form.objectNumber === number)?.resources;
 
 const softMask = (group: number): string => `<</SMask<</S/Luminosity/G ${String(group)} 0 R>>>>`;
+
+// How many times a stop check that always stops is asked while the page's one operation and a soft-mask group's `count` are read, and what the pruned page is or what is thrown.
+const stoppedUnfiltered = (count: number): { readonly asks: number; readonly result: unknown } => {
+  const fixture = withResources(`/ExtGState<</SM${softMask(323)}>>`, [form(323, '/Resources<<>>', 'n '.repeat(count))]);
+  let armed = false;
+  let asks = 0;
+  const shouldStop = (): boolean => {
+    if (armed) {
+      asks++;
+    }
+    return armed;
+  };
+  let result: unknown;
+  try {
+    result = prunedPage(
+      filterPage('/SM gs', 'keep', {}, fixture, {}, run =>
+        withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER, stops: [stopCheck(shouldStop)] }, () => {
+          // The ask an operation makes when it starts is not the filter's.
+          armed = true;
+          return run();
+        }),
+      ),
+    );
+  } catch (error: unknown) {
+    result = error;
+  }
+  return { asks, result };
+};
 
 describe('filterLayers', () => {
   it('writes what a page mixing paths, a crossing clip, images, a shading, dead groups and invisible text draws in the kept layer, with unlayered content kept or dropped', () => {
@@ -1205,6 +1234,18 @@ describe('filterLayers', () => {
       expect(renderPlaced(filtered)).toStrictEqual(render('/GP gs /NoRes Do', 'default', fixture));
     });
 
+    it("keeps no name in the page's resources for a form without Resources whose variant keeps nothing, since it is not drawn", () => {
+      const fixture = withResources('/Properties<</A 10 0 R>>/XObject<</D 305 0 R>>/ExtGState<</GD<</CA 1>>>>', [
+        form(305, '', '/GD gs /OC /A BDC 0 0 1 1 re f EMC'),
+      ]);
+      const filtered = filterPage('/D Do', 'keep', {}, fixture);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered), prunedPage(filtered)]).toStrictEqual([
+        '',
+        [[305, 'unlayered', undefined, undefined, undefined]],
+        [],
+      ]);
+    });
+
     it('keeps whole every category of the Resources of a form whose kept operations name a resource absent from them, and prunes those of a form naming only families or hiding the absent name', () => {
       const fixture = withResources('/XObject<</Loose 302 0 R/Tight 303 0 R>>/ExtGState<</GU<</CA 1>>>>', [
         form(302, '/Resources<</ExtGState<</G1<</CA 1>>/G2<</CA 1>>>>>>', '/G1 gs /Missing gs 0 0 4 4 re f'),
@@ -1442,6 +1483,14 @@ describe('filterLayers', () => {
           ]);
           expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
         }
+      });
+
+      it("asks the operation's stop check after 256 operations, the page's and those of a stream copied unfiltered together, and not after 255", () => {
+        const [under, at] = [stoppedUnfiltered(254), stoppedUnfiltered(255)];
+        expect(under).toStrictEqual({ asks: 0, result: [['ExtGState', ['SM']]] });
+        expect(at.asks).toBe(1);
+        expect(at.result).toBeInstanceOf(ResourceLimitError);
+        expect(at.result).toStrictEqual(expect.objectContaining({ reason: 'stopped' }));
       });
 
       it('counts the operations and content bytes of a stream copied unfiltered against the budget', () => {
