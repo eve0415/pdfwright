@@ -1,3 +1,4 @@
+import type { ByteView } from '../../bytes/spanView.ts';
 import type { SpannedContentOperation } from '../../content/contentOperations.ts';
 import type { InterpretOptions, InterpreterLimits } from '../../content/interpreter.ts';
 import type { OperandStorage } from '../../content/operands.ts';
@@ -5,6 +6,7 @@ import type { OptionalContent } from '../../content/optionalContent.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../../object/streamBytes.ts';
+import type { LexContext } from '../../parse/lexer.ts';
 import type { DocumentInternals } from '../documentInternals.ts';
 
 import { ByteWriter } from '../../bytes/byteWriter.ts';
@@ -14,12 +16,14 @@ import { interpreterLimits } from '../../content/interpreter.ts';
 import { checkOperands } from '../../content/operands.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { numberOf } from '../../font/fontValues.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { isRegular, isWhitespace } from '../../parse/characterClass.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../../parse/lexer.ts';
 import { pollStop } from '../operation.ts';
 
-/** The operations and decoded content bytes a layer filter may read, as `renderPage`'s `maxOperations` and `maxContentBytes` bound what it interprets, with what the filter has read so far; one budget is shared by every stream a placement filters. */
+/** The operations and decoded content bytes a layer filter may read, with the bytes its render-mode wrappers add, as `renderPage`'s `maxOperations` and `maxContentBytes` bound what it interprets, with what the filter has read so far; one budget is shared by every stream a placement filters. */
 export interface LayerFilterBudget extends InterpreterLimits {
   operations: number;
   contentBytes: number;
@@ -50,6 +54,8 @@ const STOP_POLL_OPERATIONS = 256;
 const PROPERTIES = pdfName('Properties').bytes;
 const XOBJECT = pdfName('XObject').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
+const FONT = pdfName('Font').bytes;
+const EXT_G_STATE = pdfName('ExtGState').bytes;
 
 // ISO 32000-1:2008, 8.5.2, Table 59: path construction operators.
 const CONSTRUCTION = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
@@ -59,6 +65,71 @@ const PAINTING = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*']);
 
 // 9.4.3, Table 109: text-showing operators.
 const SHOWING = new Set(['Tj', 'TJ', "'", '"']);
+
+// Operators that end a run of hidden shows sharing one render-mode wrapper: those that set or save the render mode or the font, bound a text object, or draw a form, which inherits the render mode.
+const ENDS_HIDDEN_RUN = new Set(['Tr', 'Tf', 'gs', 'q', 'Q', 'BT', 'ET', 'Do']);
+
+// 9.3.6, Table 106: render modes that paint glyphs without adding them to the clipping path, and those that paint them and add them to it.
+const PAINTING_MODES: ReadonlySet<number> = new Set([0, 1, 2]);
+const PAINTING_CLIPPING_MODES: ReadonlySet<number> = new Set([4, 5, 6]);
+
+// What hidden text needs to know of the font in force: a Type 3 font, whose glyph procedures (9.6.5) the renderer runs in every render mode but 3 without adding to the clipping path, one that cannot be resolved, which the renderer neither shows nor clips with, or another font.
+type FontClass = 'type3' | 'unresolved' | 'other';
+
+// The render mode in force, the bytes its Tr operand was written with, and the class of the font in force; text state is part of the graphics state q saves (8.4.1, Table 52).
+interface TextState {
+  readonly mode: number;
+  readonly spelling: string;
+  readonly font: FontClass;
+}
+
+// Content starts in render mode 0 with no font selected (9.3.1, Table 105).
+const INITIAL_TEXT: TextState = { mode: 0, spelling: '0', font: 'unresolved' };
+
+/**
+ * The render mode a hidden show is written in, so that it paints nothing while it still advances the text position and still adds to the clipping path, as hidden text does (ISO 32000-1:2008, 8.11.3.1, 9.3.6, Table 106); undefined when the show already paints nothing.
+ * Mode 7 adds glyphs to the clipping path as modes 4 to 6 do, and mode 3 neither paints nor clips. A Type 3 font, and a font that cannot be resolved, take 3 in every mode but 3, since the renderer runs Type 3 glyph procedures in every other mode and adds nothing of them to the clipping path.
+ */
+const hiddenMode = ({ mode, font }: TextState): 3 | 7 | undefined => {
+  if (mode === 3) {
+    return undefined;
+  }
+  if (font !== 'other' || PAINTING_MODES.has(mode)) {
+    return 3;
+  }
+  return PAINTING_CLIPPING_MODES.has(mode) ? 7 : undefined;
+};
+
+// Reads the spelling of a Tr operand; the operations' reader has already lexed the same bytes, so nothing is reported.
+const SPELLING: LexContext = {
+  maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  maxObjectBytes: Number.POSITIVE_INFINITY,
+  keywordSpelling: true,
+  warn: (): void => {
+    // The operations' reader has read these bytes already.
+  },
+};
+
+// The bytes of the last number between `start` and `end`, which is the operand of a Tr operation the operand check accepted.
+const numberSpelling = (bytes: ByteView, start: number, end: number): string => {
+  const lexer = lexerForView(bytes, 0, start, true, SPELLING);
+  let spelling = '';
+  for (let token = lexer.next(); token.kind !== 'eof' && token.end < end; token = lexer.next()) {
+    if (token.kind === 'integer' || token.kind === 'real') {
+      spelling = '';
+      for (let position = token.start; position < token.end; position++) {
+        spelling += String.fromCharCode(byteAt(bytes, position) ?? 0);
+      }
+    }
+  }
+  return spelling;
+};
+
+// The wrapper of a run of hidden shows: the mode they are written in, and the index in the edits of the restore after the last of them.
+interface HiddenRun {
+  readonly mode: 3 | 7;
+  readonly restore: number;
+}
 
 interface Edit {
   readonly start: number;
@@ -86,7 +157,10 @@ interface Group {
   readonly start: number;
   // The number of edits made before the group opened, all of which lie before it.
   readonly mark: number;
+  // The wrapper bytes charged before the group opened, so that removing the group refunds those charged inside it.
+  readonly charged: number;
   readonly inText: boolean;
+  readonly text: TextState;
   // Whether the group keeps something, or must stay for another reason, so that it is not removed.
   kept: boolean;
   survivors: Array<Survivor>;
@@ -124,13 +198,21 @@ class Filter {
   private path: Path | undefined;
   private clip = false;
   private inText = false;
+  private text: TextState = INITIAL_TEXT;
+  private run: HiddenRun | undefined;
+  // The bytes the render-mode wrappers among the edits add, charged to the budget.
+  private charged = 0;
   private properties: PdfDictionaryEntries | undefined | null = null;
   private xObjects: PdfDictionaryEntries | undefined | null = null;
+  private fonts: PdfDictionaryEntries | undefined | null = null;
+  private states: PdfDictionaryEntries | undefined | null = null;
   private readonly storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
+  private readonly bytes: ByteView;
 
-  constructor(context: LayerFilter, resources: PdfDictionaryEntries | undefined) {
+  constructor(context: LayerFilter, resources: PdfDictionaryEntries | undefined, bytes: ByteView) {
     this.context = context;
     this.resources = resources;
+    this.bytes = bytes;
   }
 
   private remove(start: number, end: number): void {
@@ -205,7 +287,74 @@ class Filter {
     return subtype?.kind === 'name' && nameIs(subtype.bytes, 'Form');
   }
 
-  run(operation: SpannedContentOperation<MemoryStreamBytes>): void {
+  // 9.6.5, Table 112: a font dictionary whose Subtype is Type3 is a Type 3 font; a value that is not a dictionary is no font.
+  private fontClass(value: PdfDirectObject | undefined): FontClass {
+    const font = this.deref(value);
+    if (font?.kind !== 'dictionary') {
+      return 'unresolved';
+    }
+    const subtype = this.deref(font.entries.get(SUBTYPE));
+    return subtype?.kind === 'name' && nameIs(subtype.bytes, 'Type3') ? 'type3' : 'other';
+  }
+
+  // 9.3.1, Table 105: Tf selects the entry of the Font resources it names.
+  private selectFont(name: Uint8Array): void {
+    if (this.fonts === null) {
+      this.fonts = this.category(FONT);
+    }
+    this.text = { ...this.text, font: this.fontClass(this.resource(this.fonts, name)) };
+  }
+
+  // 8.4.5, Table 58: a graphics state parameter dictionary's Font entry is an array [font size]; one of another form leaves the font in force, as the interpreter reads it.
+  private selectStateFont(name: Uint8Array): void {
+    if (this.states === null) {
+      this.states = this.category(EXT_G_STATE);
+    }
+    const parameters = this.deref(this.resource(this.states, name));
+    const entry = parameters?.kind === 'dictionary' ? this.deref(parameters.entries.get(FONT)) : undefined;
+    const [font, size] = entry?.kind === 'array' ? entry.items : [];
+    if (font !== undefined && numberOf(this.deref(size)) !== undefined) {
+      this.text = { ...this.text, font: this.fontClass(font) };
+    }
+  }
+
+  // 9.4.3, Table 109: a hidden show stays, since it still moves the text position and, for ", sets the word and character spacing, but is written in a render mode that paints nothing (8.11.3.1). Consecutive hidden shows share one wrapper, which restores the Tr operand in force as it was written; the bytes a wrapper adds count against maxContentBytes, since a Tr operand can be long.
+  private show(start: number, end: number): void {
+    const hidden = this.hidden();
+    // Text kept in any mode, invisible text included, is kept content of its group, and so is a show outside a text object, hidden or not, since the text matrix it moves outlives Q (8.4.1, Table 52, 9.4.2).
+    if (!hidden || !this.inText) {
+      this.keep();
+    }
+    if (!hidden) {
+      this.run = undefined;
+      return;
+    }
+    const mode = hiddenMode(this.text);
+    if (mode === undefined) {
+      this.run = undefined;
+      return;
+    }
+    const restore: Edit = { start: end, end, text: `${this.text.spelling} Tr`, through: false };
+    if (this.run?.mode === mode) {
+      this.edits[this.run.restore] = restore;
+      return;
+    }
+    const open: Edit = { start, end: start, text: `${String(mode)} Tr `, through: false };
+    const { budget } = this.context;
+    // Each of the two may also take a space that keeps it apart from the byte before it.
+    const bytes = open.text.length + restore.text.length + 2;
+    this.charged += bytes;
+    budget.contentBytes += bytes;
+    // Inside a group that may still be removed, which refunds the charge, the limit is checked once that is decided or the stream ends.
+    if (budget.contentBytes > budget.maxContentBytes && !this.groups.some(group => !group.kept && !group.inText)) {
+      throw tooManyBytes(budget.maxContentBytes);
+    }
+    this.edits.push(open);
+    this.run = { mode, restore: this.edits.length };
+    this.edits.push(restore);
+  }
+
+  step(operation: SpannedContentOperation<MemoryStreamBytes>): void {
     const { operator, start, end } = operation;
     const checked = checkOperands(operator, operation.operands, this.storage);
     // An operator the interpreter ignores, unknown or with operands it cannot take, has no effect and is copied.
@@ -213,6 +362,23 @@ class Filter {
       return;
     }
     const { values } = checked;
+    if (ENDS_HIDDEN_RUN.has(operator)) {
+      this.run = undefined;
+    }
+    if (operator === 'Tr') {
+      // The interpreter takes any number as the render mode; one outside Table 106 paints and clips nothing, except in a Type 3 font.
+      this.text = { ...this.text, mode: numberOf(values[0]) ?? 0, spelling: numberSpelling(this.bytes, start, end) };
+    } else if (operator === 'Tf') {
+      const [name] = values;
+      if (name?.kind === 'name') {
+        this.selectFont(name.bytes);
+      }
+    } else if (operator === 'gs') {
+      const [name] = values;
+      if (name?.kind === 'name') {
+        this.selectStateFont(name.bytes);
+      }
+    }
     if (operator === 'q') {
       this.save(start);
     } else if (operator === 'Q') {
@@ -246,8 +412,7 @@ class Filter {
         this.draw(start, end);
       }
     } else if (SHOWING.has(operator)) {
-      // Text is shown as it is, whatever its visibility, and so is kept content of its group.
-      this.keep();
+      this.show(start, end);
     }
   }
 
@@ -298,7 +463,7 @@ class Filter {
     }
     // 8.5.4: a pending W or W* is not part of the graphics state q saves, so the paint that uses it can fall on either side of the group, which therefore stays.
     const pinned = this.pinPath() || this.clip;
-    this.groups.push({ start, mark: this.edits.length, inText: this.inText, kept: pinned, survivors: [] });
+    this.groups.push({ start, mark: this.edits.length, charged: this.charged, inText: this.inText, text: this.text, kept: pinned, survivors: [] });
   }
 
   // 8.4.2: Q restores all of the graphics state q saved, so a group that keeps nothing is removed whole, except the operators that set state that is not graphics state (8.11.3.1, 14.6). A group opened or closed inside a text object stays, since the text matrices are not saved (8.4.2, 9.4.2), and so does one a path object or a pending clip crosses. An unbalanced Q, which renderers ignore, is copied.
@@ -307,6 +472,7 @@ class Filter {
     if (group === undefined) {
       return;
     }
+    this.text = group.text;
     if (this.pinPath() || this.clip) {
       group.kept = true;
     }
@@ -319,6 +485,9 @@ class Filter {
       return;
     }
     this.edits.length = group.mark;
+    // The wrappers inside the group are discarded with it, so their bytes are never written.
+    this.context.budget.contentBytes -= this.charged - group.charged;
+    this.charged = group.charged;
     let cursor = group.start;
     const survivors: Array<Survivor> = [];
     for (const survivor of group.survivors) {
@@ -418,10 +587,12 @@ const writeEdited = (bytes: ReturnType<typeof byteView>, length: number, edits: 
 
 /**
  * Writes what one decoded content stream draws under the visibility `filter.optionalContent` gives and nothing else, copying every kept operation byte for byte (ISO 32000-1:2008, 8.11.3.1).
- * Graphics state operators stay wherever they are. A hidden path object loses its construction and painting operators, or, with a pending clip, its painting operator becomes n (8.5.4). Hidden shadings, inline images and image XObjects are removed. Marked content with the tag OC is removed with its EMC, other marked content stays (14.6), and an EMC with no sequence open in the stream is removed. A q…Q group that keeps nothing is removed whole (8.4.2).
- * Text and form XObjects are copied as they are, whatever their visibility, and count as kept content of their group.
+ * Graphics state operators stay wherever they are. A hidden path object loses its construction and painting operators, or, with a pending clip, its painting operator becomes n (8.5.4). Hidden shadings, inline images and image XObjects are removed. Marked content with the tag OC is removed with its EMC, other marked content stays (14.6), and an EMC with no sequence open in the stream is removed. A q…Q group that keeps nothing is removed whole (8.4.2), unless it opens or closes inside a text object.
+ * A hidden text show stays, so that it still moves the text position and `"` still sets the spacing (9.4.3, Table 109), and is wrapped as `<k> Tr <show> <restore> Tr`, `<restore>` being the Tr operand in force as written and consecutive hidden shows sharing one wrapper: `k` is 3 in modes 0 to 2 and 7 in modes 4 to 6, so that hidden clipping text still clips, and 3 in every mode for a Type 3 font or a font that cannot be resolved; a show in mode 3, or in mode 7 in another font, is not wrapped (9.3.6, Table 106). The stream starts in mode 0 with no font, and Tf or a graphics state's Font entry selects one (8.4.5, Table 58). A kept show, in any mode, is kept content of its group, and a hidden one is only outside a text object, where the text matrix it moves outlives Q.
+ * Form XObjects are copied as they are, whatever their visibility, and count as kept content of their group.
  * Content that cannot be read, such as an unterminated string, throws the ParseError of the content reader rather than being cut short (ISO 32000-1:2008, 7.8.2).
- * The operations and decoded bytes read count against `filter.budget`: past its maxOperations throws ResourceLimitError `max-operations`, past its maxContentBytes `max-content-bytes`, and graphics states or marked content nested deeper than 64 `graphics-state-depth` or `marked-content-depth`.
+ * A q…Q group holding whole text objects and no kept content is removed whole, so the text matrix they leave does not reach a later show outside any text object, which content conforming to 9.4.1 does not have.
+ * The operations and decoded bytes read, and the bytes the render-mode wrappers add, count against `filter.budget`: past its maxOperations throws ResourceLimitError `max-operations`, past its maxContentBytes `max-content-bytes`, and graphics states or marked content nested deeper than 64 `graphics-state-depth` or `marked-content-depth`.
  */
 export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntries | undefined, filter: LayerFilter): Uint8Array<ArrayBuffer> => {
   const { budget } = filter;
@@ -429,7 +600,8 @@ export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntri
   if (budget.contentBytes > budget.maxContentBytes) {
     throw tooManyBytes(budget.maxContentBytes);
   }
-  const filtering = new Filter(filter, resources);
+  const bytes = byteView(content);
+  const filtering = new Filter(filter, resources, bytes);
   for (const operation of readContentByteSpans(content, filter.document.maxNesting)) {
     if (++budget.operations > budget.maxOperations) {
       throw tooManyOperations(budget.maxOperations);
@@ -437,7 +609,10 @@ export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntri
     if (budget.operations % STOP_POLL_OPERATIONS === 0) {
       pollStop();
     }
-    filtering.run(operation);
+    filtering.step(operation);
   }
-  return writeEdited(byteView(content), content.byteLength, filtering.edits);
+  if (budget.contentBytes > budget.maxContentBytes) {
+    throw tooManyBytes(budget.maxContentBytes);
+  }
+  return writeEdited(bytes, content.byteLength, filtering.edits);
 };

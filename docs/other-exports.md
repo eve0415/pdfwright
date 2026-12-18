@@ -9,9 +9,11 @@
 - The [`@pdfwright/core` README](../packages/core/README.md#decoding-images) documents the output, errors and limits of `decodeJpeg`, `decodePng` and `pngToRgba8`.
 - `readContentOperations` reads the operations of decoded content with their parsed operands.
 - The [`@pdfwright/core` README](../packages/core/README.md#reading-content) documents what `readContentOperations` yields, its limits and what it throws.
+- `writeContentOperations` writes content operations back to the bytes of one content stream, as the [`@pdfwright/core` README](../packages/core/README.md#writing-content) describes.
 - The `pdfArray`, `pdfDictionary`, `pdfInteger`, `pdfLiteralString`, `pdfName`, `pdfNameFromBytes`, `pdfReal`, `pdfReference` and `pdfString` constructors work with `PdfDictionaryEntries` and `serializeObject`.
 - The length helpers `add`, `compare`, `equals`, `formatLength`, `inch`, `mm`, `multiply`, `negate`, `pt` and `subtract` use the `Length` type.
 - `parsePdfDate`, `pdfDate`, `pdfDateFromDate` and `pdfDateString` handle PDF date values.
+- `readTextString` decodes the bytes of a text string of a loaded document, as [Metadata](metadata.md#how-info-text-strings-are-decoded) describes.
 - `CORE_BOX_TOLERANCE` is the glyph-cover tolerance in ems.
 
 ## PDF functions

@@ -16,7 +16,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
-import { pdfTextString, readTextString } from '../metadata/documentInfo.ts';
+import { pdfTextString, decodeTextString } from '../metadata/documentInfo.ts';
 import { PdfDictionaryEntries as Entries, pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 
@@ -155,7 +155,7 @@ const readExisting = ({ internals, catalog, destination, replacement, version }:
     const subtype = subtypeOf(internals, value.entries.get(key('S')), !matches);
     // Only a kept intent's identifier is compared with the new one, so the identifier of an intent about to be removed is not read.
     const identifierValue = matches ? objects.deref(value.entries.get(key('OutputConditionIdentifier'))) : undefined;
-    const identifier = identifierValue?.kind === 'string' ? readTextString(identifierValue.bytes, version).text : undefined;
+    const identifier = identifierValue?.kind === 'string' ? decodeTextString(identifierValue.bytes, version).text : undefined;
     existing.push({ reference, entries: value.entries, identifier, profile, matches, subtype });
   }
   return existing;
@@ -172,7 +172,7 @@ interface Prepared {
 // pdfTextString writes ASCII or UTF-16BE, which every PDF version reads alike, so text is compared as it reads back once written, as checkPdfX4 reads it.
 const writtenText = (value: string): string => {
   const written = pdfTextString(value);
-  return written.kind === 'string' ? readTextString(written.bytes, 17).text : value;
+  return written.kind === 'string' ? decodeTextString(written.bytes, 17).text : value;
 };
 
 const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepared => {
