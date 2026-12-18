@@ -504,6 +504,15 @@ const used = (b: ReadonlyArray<number>, c: ReadonlyArray<number>) => ({
   unlayered: [],
 });
 
+// A coloured tiling pattern whose cell's content is `content`.
+const tilingCell = (number: number, content: string): TestObject => ({
+  number,
+  body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', content),
+});
+
+// Two pages, each filling under one group.
+const twoGroupPages = () => pagesFile([{ content: `/OC /A BDC ${FILL} EMC` }, { content: `/OC /C BDC ${FILL} EMC` }]);
+
 describe('listOptionalContent pages', () => {
   it('reports each group on the pages that name and paint it, in catalog order, and the pages with paint outside any group', () => {
     const document = pagesFile([{ content: `/OC /B BDC ${FILL} EMC /OC /A BDC ${FILL} EMC` }, { content: FILL }, { content: `/OC /B BDC ${FILL} EMC` }]);
@@ -640,6 +649,22 @@ describe('listOptionalContent pages', () => {
     });
   });
 
+  // 8.6.8, Table 74: a Pattern space's initial colour paints nothing; 8.7.3.1: a tiling pattern paints its cell.
+  it('reads a fill with no pattern chosen as unpainted and a tiling pattern fill by what its cell paints', () => {
+    const resources = '/Pattern<</P 50 0 R/E 51 0 R>>';
+    const content = `/OC /A BDC /Pattern cs ${FILL} EMC /OC /B BDC /Pattern cs /P scn ${FILL} EMC /OC /C BDC /Pattern cs /E scn ${FILL} EMC`;
+    expect(
+      pageFields(listOptionalContent(pagesFile([{ content, resources }], { objects: [tilingCell(50, `1 0 0 rg ${FILL}`), tilingCell(51, '0 0 5 5 re n')] }))),
+    ).toStrictEqual({
+      groups: [
+        ['A', [0], []],
+        ['B', [0], [0]],
+        ['C', [0], []],
+      ],
+      unlayered: [],
+    });
+  });
+
   // 11.3.3: at source alpha 0 the result is the backdrop.
   it('reads a fill at alpha 0 as unpainted and one at alpha 0.001 as painted', () => {
     const resources = '/ExtGState<</Z<</ca 0>>/S<</ca 0.001>>>>';
@@ -765,6 +790,14 @@ describe('listOptionalContent pages', () => {
     expect(() => listOptionalContent(make(), { maxProcessedBytes: 3878 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     // The catalog read alone fits.
     expect(() => listOptionalContent(make(), { pages: [], maxProcessedBytes: 3878 })).not.toThrow();
+  });
+
+  it('passes at a maxHeldBytes equal to what the catalog read and the page walks hold and refuses one byte less', () => {
+    expect(listOptionalContent(twoGroupPages(), { maxHeldBytes: 3467 })).toStrictEqual(listOptionalContent(twoGroupPages()));
+    expect(() => listOptionalContent(twoGroupPages(), { maxHeldBytes: 3466 })).toThrow(ResourceLimitError);
+    expect(() => listOptionalContent(twoGroupPages(), { maxHeldBytes: 3466 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+    // The catalog read alone fits.
+    expect(() => listOptionalContent(twoGroupPages(), { pages: [], maxHeldBytes: 3466 })).not.toThrow();
   });
 
   it.each([

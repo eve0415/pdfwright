@@ -87,6 +87,7 @@ class PageUse {
     if (this.pending !== undefined && event.context.sources.length <= this.pending.context.sources.length) {
       this.flush();
     }
+    // ISO 32000-1:2008, 8.5.4: a clipping path paints nothing.
     if (event.kind === 'clip') {
       return;
     }
