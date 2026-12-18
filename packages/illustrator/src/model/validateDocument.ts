@@ -12,7 +12,7 @@ import type {
   Subpath,
 } from './illustratorDocument.ts';
 
-import { UnsupportedFeatureError, ValidationError } from '@pdfwright/core';
+import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, formatLength, formatNumber } from '@pdfwright/core';
 
 import { isUint8Array } from '../isUint8Array.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
@@ -199,8 +199,20 @@ const validateHeader = (document: IllustratorDocument): void => {
   validateArtboards(document);
 };
 
-/** Validates every model value before any output is emitted. */
-export const validateDocument = (document: IllustratorDocument): void => {
+// The native copy writes at most 15 significant digits, so a value whose whole part needs more cannot be written there.
+const nativeNumber = (value: Coordinate, name: string): void => {
+  try {
+    formatNativeNumber(value);
+  } catch (error) {
+    if (error instanceof InvalidArgumentError) {
+      throw new ValidationError(`${name} exceeds the native number budget`, 'illustrator-model');
+    }
+    throw error;
+  }
+};
+
+/** Validates every model value before any output is emitted, with the page's reals written with `fractionDigits` fractional digits, 5 by default. */
+export const validateDocument = (document: IllustratorDocument, fractionDigits = 5): void => {
   knownFields(document, ['artboards', 'bleed', 'layers', 'lastModified', 'title'], 'document');
   const lastModified: unknown = document.lastModified;
   if (typeof lastModified !== 'object' || lastModified === null) {
@@ -330,7 +342,7 @@ export const validateDocument = (document: IllustratorDocument): void => {
       checkStrokeStyle(item.stroke);
     }
   };
-  // ISO 32000-1:2008, 8.4.3.3 to 8.4.3.6: three cap and join styles, a miter limit of at least 1, and dash lengths that are not negative and not all 0.
+  // ISO 32000-1:2008, 8.4.3.3 to 8.4.3.6: three cap and join styles, a miter limit of at least 1, dash lengths that are not negative and not all 0 as the page writes them, and a phase that is not negative.
   const checkStrokeStyle = ({ cap, join, miterLimit, dash }: Stroke): void => {
     const capValue: unknown = cap;
     if (capValue !== undefined && capValue !== 'butt' && capValue !== 'round' && capValue !== 'projecting') {
@@ -344,17 +356,27 @@ export const validateDocument = (document: IllustratorDocument): void => {
     if (limit !== undefined && (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 1)) {
       throw new ValidationError('miter limit must be a finite number of at least 1', 'illustrator-model');
     }
+    if (miterLimit !== undefined) {
+      nativeNumber(miterLimit, 'miter limit');
+    }
     if (dash !== undefined) {
       knownFields(dash, ['array', 'phase'], 'dash pattern');
       const array: unknown = dash.array;
       if (!Array.isArray(array)) {
         throw new ValidationError('dash array must be an array', 'illustrator-model');
       }
-      const lengths = dash.array.map(entry => positive(entry, 'dash length'));
-      if (lengths.length > 0 && lengths.every(entry => entry === 0)) {
-        throw new ValidationError('dash lengths cannot all be 0', 'illustrator-model');
+      for (const entry of dash.array) {
+        positive(entry, 'dash length');
+        nativeNumber(entry, 'dash length');
       }
-      coordinate(dash.phase);
+      const written = dash.array.map(entry => Number(typeof entry === 'number' ? formatNumber(entry, fractionDigits) : formatLength(entry, fractionDigits)));
+      if (written.length > 0 && written.every(entry => entry === 0)) {
+        throw new ValidationError('dash lengths cannot all round to 0', 'illustrator-model');
+      }
+      if (coordinate(dash.phase, 'dash phase') < 0) {
+        throw new ValidationError('dash phase cannot be negative', 'illustrator-model');
+      }
+      nativeNumber(dash.phase, 'dash phase');
     }
   };
   const checkRaster = (item: RasterItem): void => {
