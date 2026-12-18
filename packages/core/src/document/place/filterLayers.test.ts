@@ -472,6 +472,13 @@ const cyclicFont = (properties: string): Fixture =>
     { number: 342, body: streamBody('', '1000 0 d0 0 0 600 800 re f') },
   ]);
 
+// A page showing text in a Type 3 font written directly in Font category 360, whose procedure shows the font again and whose Resources name category 360, with `properties` besides.
+const selfShowingFont = (properties: string): Fixture =>
+  withResources('/Font 360 0 R', [
+    { number: 360, body: `<</T3 ${type3Font(361, `<</Font 360 0 R${properties}>>`)}>>` },
+    { number: 361, body: streamBody('', '1000 0 d0 BT /T3 1000 Tf (A) Tj ET') },
+  ]);
+
 const softMask = (group: number): string => `<</SMask<</S/Luminosity/G ${String(group)} 0 R>>>>`;
 
 // How many times a stop check that always stops is asked while the page's one operation and a soft-mask group's `count` are read, and what the pruned page is or what is thrown.
@@ -1607,6 +1614,19 @@ describe('filterLayers', () => {
         for (const content of ['BT /Plain 8 Tf (A) Tj /Layered 8 Tf (A) Tj ET', 'BT /Layered 8 Tf (A) Tj /Plain 8 Tf (A) Tj ET']) {
           expect(() => filterPage(content, 'keep', {}, fixture)).toThrow(UnsupportedFeatureError);
           expect(() => filterPage(content, 'keep', {}, fixture)).toThrow(expect.objectContaining({ reason: 'optional-content' }));
+        }
+      });
+
+      it('reads a glyph procedure of a font written directly in a Font category of its own that its Resources name once, however often the source reads the category, and refuses the font when its Resources change', () => {
+        const content = 'BT /T3 8 Tf 0 0 1 rg 10 10 Td (A) Tj ET';
+        // The page's 7 operations and the procedure's 6, read once.
+        for (const parsedObjectCacheBytes of [0, 8 * 1024 * 1024]) {
+          const filtered = filterPage(content, 'keep', { maxOperations: 7 + 6 }, selfShowingFont(''), { parsedObjectCacheBytes });
+          expect([prunedPage(filtered), filtered.pruned.holders]).toStrictEqual([[['Font', 'reference']], []]);
+          const changed = (): FilteredPage =>
+            filterPage(content, 'keep', { maxOperations: 7 + 6 }, selfShowingFont('/Properties<</A 10 0 R>>'), { parsedObjectCacheBytes });
+          expect(changed).toThrow(UnsupportedFeatureError);
+          expect(changed).toThrow(expect.objectContaining({ reason: 'optional-content' }));
         }
       });
 

@@ -1058,15 +1058,26 @@ const usesOptionalContent = (): UnsupportedFeatureError =>
  */
 export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries | undefined): LayerResources => {
   const { plan, document, budget } = filter;
+  // The dictionaries and arrays read by reference, so that every read of one object gives one instance and the values written directly in it keep one identity, however often the source reads the object again.
+  const read = new Map<string, PdfObject>();
   const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => {
+    const known = value?.kind === 'reference' ? read.get(referenceKey(value)) : undefined;
+    if (known !== undefined) {
+      return known;
+    }
+    let object: PdfObject | undefined;
     try {
-      return document.objects.deref(value);
+      object = document.objects.deref(value);
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
       }
       return undefined;
     }
+    if (value?.kind === 'reference' && (object?.kind === 'dictionary' || object?.kind === 'array')) {
+      read.set(referenceKey(value), object);
+    }
+    return object;
   };
   const dictionaryOf = (value: PdfDirectObject | undefined): PdfDictionaryEntries | undefined => {
     const object = deref(value);
