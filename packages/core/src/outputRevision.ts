@@ -4,6 +4,7 @@
  * - `classic` and `packed` save a new page with embedded fonts, positioned glyphs, strokes, clipping, images, spot colours and PieceInfo with a classic cross-reference table and with object streams, respectively.
  * - `combiningMarks` saves stacked Above and Below placements with character spacing and fractional glyph widths.
  * - `placed` places a page with an FT resource name, a non-field FT value, a deeply nested reference, escaped text and optional content.
+ * - `placedSelection` places the same page with only one of its optional content groups drawn.
  * - `optionalContent` saves a new page with optional content in both the page stream and a transparency group.
  * - `optionalContentStates` saves a new page with optional content groups created hidden, locked, and both.
  * - `optionalContentOrder` saves a new page with optional content groups in a nested layer order with a label, and a group the order does not name.

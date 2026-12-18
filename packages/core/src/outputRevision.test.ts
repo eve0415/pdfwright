@@ -1,3 +1,4 @@
+import type { PlacePageOptions } from '@pdfwright/core';
 import type { BuildPdfOptions, TestObject } from '@pdfwright/core/testing';
 
 import {
@@ -414,10 +415,10 @@ const placedSource = () => {
   );
 };
 
-const placedPage = (bytes: Uint8Array) => {
+const placedPage = (bytes: Uint8Array, options: PlacePageOptions = {}) => {
   const source = loadDocument(bytes, { maxNesting: 257 });
   const target = createDocument();
-  const form = placePage(target, source, 0);
+  const form = placePage(target, source, 0, options);
   target.addPage({ mediaBox }).draw(content => {
     content.form(form, [0.75, 0, 0, 0.75, 7, 12]);
   });
@@ -719,6 +720,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     combiningMarks: combiningMarks(),
     cffCombiningMarks: cffCombiningMarks(),
     placed: placedPage(inputs.placedSource),
+    placedSelection: placedPage(inputs.placedSource, { optionalContent: { on: [pdfReference(8, 0)] } }),
     edited: edited.save({ mode: 'full' }).toBytes(),
     editedPacked: edited.save({ mode: 'full', objectStreams: 'generate' }).toBytes(),
     preservedObjectStreams: loadDocument(inputs.streamSource).save({ mode: 'full', objectStreams: 'preserve' }).toBytes(),
