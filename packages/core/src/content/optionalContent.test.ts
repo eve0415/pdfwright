@@ -1097,4 +1097,66 @@ describe('the groups a value names', () => {
     expect(read(499_999)).toStrictEqual(['10 0']);
     expectLimit(() => read(500_000), 'optional-content-entries');
   });
+
+  it('charges a single group as OCGs as one entry', () => {
+    // The configuration reads OCGs, 2 entries, and membership the filler's OCGs, `count`; groupsOf then charges 1 for the single group.
+    const catalog = properties('', `${A} ${B}`);
+    const single = pdfDictionary(
+      parsedDictionaryEntries([
+        [pdfName('Type').bytes, pdfName('OCMD')],
+        [pdfName('OCGs').bytes, pdfReference(11, 0)],
+      ]),
+    );
+    const filled = (count: number): OptionalContent => {
+      const content = reader(catalog);
+      content.membership(
+        pdfDictionary(
+          parsedDictionaryEntries([
+            [pdfName('Type').bytes, pdfName('OCMD')],
+            [pdfName('OCGs').bytes, pdfArray(Array.from({ length: count }, () => pdfReference(10, 0)))],
+          ]),
+        ),
+      );
+      return content;
+    };
+    expect(filled(999_997).groupsOf(single)).toStrictEqual(['11 0']);
+    const full = filled(999_998);
+    expectLimit(() => full.groupsOf(single), 'optional-content-entries');
+  });
+
+  it('charges each visibility expression array it reads to the entries membership charges', () => {
+    // A direct VE of `count` items is charged three times: membership evaluates it, groupsOf evaluates it again to check that it is valid, since only an expression reached through a reference is memoised, and then collects its groups. With the configuration's OCGs, 2 entries, that is 2 + 3 × count.
+    const catalog = properties('', `${A} ${B}`);
+    const read = (count: number): ReadonlyArray<string> => {
+      const content = reader(catalog);
+      const value = pdfDictionary(
+        parsedDictionaryEntries([
+          [pdfName('Type').bytes, pdfName('OCMD')],
+          [pdfName('VE').bytes, pdfArray([pdfName('Or'), ...Array.from({ length: count - 1 }, () => pdfReference(10, 0))])],
+        ]),
+      );
+      content.membership(value);
+      return content.groupsOf(value);
+    };
+    expect(read(333_332)).toStrictEqual(['10 0']);
+    expectLimit(() => read(333_333), 'optional-content-entries');
+  });
+
+  it('charges the groups each nested expression adds to the entries membership charges', () => {
+    // A direct VE naming expression 30, of 3 items, `count` times is charged count + 1 by each of its three reads; expression 30 is charged 3 when membership evaluates it and 3 when groupsOf collects it once, and each of the `count` operands adds its 2 groups. With the configuration's OCGs, 2 entries, that is 5 × count + 11.
+    const catalog = properties('', `${A} ${B}`);
+    const read = (count: number): ReadonlyArray<string> => {
+      const content = reader(catalog, [{ number: 30, body: `[/Or ${A} ${B}]` }]);
+      const value = pdfDictionary(
+        parsedDictionaryEntries([
+          [pdfName('Type').bytes, pdfName('OCMD')],
+          [pdfName('VE').bytes, pdfArray([pdfName('Or'), ...Array.from({ length: count }, () => pdfReference(30, 0))])],
+        ]),
+      );
+      content.membership(value);
+      return content.groupsOf(value);
+    };
+    expect(read(199_997)).toStrictEqual(['10 0', '11 0']);
+    expectLimit(() => read(199_998), 'optional-content-entries');
+  });
 });
