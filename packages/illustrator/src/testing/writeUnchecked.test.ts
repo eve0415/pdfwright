@@ -114,6 +114,25 @@ describe('writing stroke styles behind the refusal', () => {
     expect(() => writeUnchecked(styled({ dash: { array: [0.004, 0.005], phase: 0 } }), { fractionDigits: 3 })).not.toThrow();
   });
 
+  // The base corners' miter ratio is 1/sin 22.5° ≈ 2.613 (ISO 32000-1:2008, 8.4.3.5), so a limit of 2.6 that the page wrote as 3 would miter corners that the native copy and the ArtBox bevel, and one of 2.62 written as 2.6 would bevel corners they miter.
+  it.each([
+    { miterLimit: 2.6, fractionDigits: 0 },
+    { miterLimit: 2.62, fractionDigits: 1 },
+  ])('refuses a miter limit of $miterLimit that $fractionDigits fractional digits would round, before writing', ({ miterLimit, fractionDigits }) => {
+    const write = (): void => {
+      writeUnchecked(styled({ miterLimit }), { fractionDigits });
+    };
+    expect(write).toThrow(ValidationError);
+    expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+  });
+  it.each([
+    { miterLimit: 3, fractionDigits: 0 },
+    { miterLimit: 2.6, fractionDigits: 1 },
+  ])('reads back a miter limit of $miterLimit that $fractionDigits fractional digits write exactly', ({ miterLimit, fractionDigits }) => {
+    const document = styled({ miterLimit });
+    expect(readIllustratorPdf(writeUnchecked(document, { fractionDigits })).document).toStrictEqual(normalizeModel(document));
+  });
+
   it('still refuses an open subpath, which it does not admit', () => {
     expect(writeOpen).toThrow(UnsupportedFeatureError);
     expect(writeOpen).toThrow(expect.objectContaining({ reason: 'illustrator-open-path' }));

@@ -342,7 +342,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       checkStrokeStyle(item.stroke);
     }
   };
-  // ISO 32000-1:2008, 8.4.3.3 to 8.4.3.6: three cap and join styles, a miter limit of at least 1, dash lengths that are not negative and not all 0 as the page writes them, and a phase that is not negative.
+  // ISO 32000-1:2008, 8.4.3.3 to 8.4.3.6: three cap and join styles, a miter limit of at least 1 that the page writes exactly, so the page, the native copy and the bounds miter the same joins, dash lengths that are not negative and not all 0 as the page writes them, and a phase that is not negative.
   const checkStrokeStyle = ({ cap, join, miterLimit, dash }: Stroke): void => {
     const capValue: unknown = cap;
     if (capValue !== undefined && capValue !== 'butt' && capValue !== 'round' && capValue !== 'projecting') {
@@ -358,6 +358,9 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
     if (miterLimit !== undefined) {
       nativeNumber(miterLimit, 'miter limit');
+      if (Number(formatNumber(miterLimit, fractionDigits)) !== miterLimit) {
+        throw new ValidationError('miter limit must be written exactly at fractionDigits', 'illustrator-model');
+      }
     }
     if (dash !== undefined) {
       knownFields(dash, ['array', 'phase'], 'dash pattern');

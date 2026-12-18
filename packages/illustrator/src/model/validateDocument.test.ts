@@ -651,6 +651,26 @@ describe('illustrator document validation', () => {
       }
     });
 
+    // ISO 32000-1:2008, 8.4.3.5: the page writes the miter limit with `fractionDigits` fractional digits, so a limit that rounding would move, up or down, could miter a join that the native copy and the bounds bevel, or bevel one they miter.
+    it.each([
+      { case: '2.6 at 0 digits', miterLimit: 2.6, fractionDigits: 0, outcome: 'model' },
+      { case: '3 at 0 digits', miterLimit: 3, fractionDigits: 0, outcome: 'accepted' },
+      { case: '2.62 at 1 digit', miterLimit: 2.62, fractionDigits: 1, outcome: 'model' },
+      { case: '2.6 at 1 digit', miterLimit: 2.6, fractionDigits: 1, outcome: 'accepted' },
+      { case: '1.00001 at 5 digits', miterLimit: 1.00001, fractionDigits: undefined, outcome: 'accepted' },
+      { case: '1.000011 at 5 digits', miterLimit: 1.000011, fractionDigits: undefined, outcome: 'model' },
+    ] as const)('gives a miter limit of $case the outcome $outcome', ({ miterLimit, fractionDigits, outcome }) => {
+      const validate = (): string => {
+        try {
+          validateDocument(withMiterLimit(miterLimit), fractionDigits);
+          return 'accepted';
+        } catch (error) {
+          return error instanceof ValidationError && error.reason === 'illustrator-model' ? 'model' : 'other';
+        }
+      };
+      expect(validate()).toBe(outcome);
+    });
+
     // ISO 32000-1:2008, 8.4.3.6: the phase is a distance into the pattern, and the page writer refuses one below 0, so the model refuses it rather than reduce it modulo the pattern, which would change its value.
     it.each([
       { case: 'the smallest negative phase', phase: -Number.MIN_VALUE, outcome: 'model' },
