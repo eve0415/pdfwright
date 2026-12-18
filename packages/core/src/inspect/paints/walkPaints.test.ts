@@ -682,6 +682,50 @@ describe('transformation matrices that are not finite', () => {
   });
 });
 
+// A page that sets ca to 10^`exponent`, written in full, and draws form 100, a transparency group, which sets it again and fills in red: the paint's alpha is the group's ca times its own (ISO 32000-1:2008, 11.6.4.4), 10^(2 × `exponent`). Ghostscript refuses a ca above 1 and the number passes 32 characters, which each give a renderers-differ warning, so the walk is never complete.
+const alphaGroupPage = (exponent: number): TestPage & { readonly objects: ReadonlyArray<TestObject> } => {
+  const resources = '/ExtGState<</G 101 0 R>>';
+  return {
+    content: '/G gs /A Do',
+    resources: `${resources}/XObject<</A 100 0 R>>`,
+    objects: [
+      {
+        number: 100,
+        body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency>>/Resources<<${resources}>>`, `/G gs 1 0 0 rg ${FILL}`),
+      },
+      { number: 101, body: `<</Type/ExtGState/ca 1${'0'.repeat(exponent)}.0>>` },
+    ],
+  };
+};
+
+describe('alpha constants whose product is not finite', () => {
+  it('reports the alpha below the largest double, and a paint whose alpha passes it without its alpha', () => {
+    const walked = [154, 155].map(exponent => {
+      const { objects, ...page } = alphaGroupPage(exponent);
+      const { paints, walk: result } = walk(page, objects);
+      return [paints, result.complete, result.warnings.map(warning => warning.code)];
+    });
+    const paint = {
+      sequence: 0,
+      operation: 'fill',
+      inline: false,
+      blendMode: 'Normal',
+      softMasked: false,
+      transfer: false,
+      hidden: false,
+      transform: [1, 0, 0, 1, 0, 0],
+      sources: [{ kind: 'page' }, { kind: 'form', objectNumber: 100 }],
+      markedContent: [],
+      mark: 'colour',
+      colour: { space: { family: 'DeviceRGB' }, components: [1, 0, 0], substituted: false, alternate: undefined },
+    } as const;
+    expect(walked).toStrictEqual([
+      [[{ ...paint, alpha: 1e308 }], false, ['renderers-differ', 'renderers-differ', 'renderers-differ']],
+      [[{ ...paint, alpha: undefined }], false, ['bad-operands', 'renderers-differ', 'renderers-differ', 'renderers-differ']],
+    ]);
+  });
+});
+
 describe('patterns and Type 3 glyphs', () => {
   it('reports whether each tiling pattern in the paint sources is coloured', () => {
     // ISO 32000-1:2008, 8.7.3.3: PaintType 1 sets colours in its cell, while PaintType 2 takes the colour of the paint that draws it.

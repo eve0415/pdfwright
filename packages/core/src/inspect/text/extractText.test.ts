@@ -1145,7 +1145,9 @@ describe('text extraction', () => {
         ),
       };
       const shown = glyphs('/Half gs /G Do', [maskGroup, group], `${FONT_RESOURCES}${states}/XObject<</G 126 0 R>>`);
-      expect(shown.map(glyph => [round([glyph.fillAlpha, glyph.strokeAlpha]), glyph.softMasked])).toStrictEqual([[[0.3, 0.125], false]]);
+      expect(shown.map(glyph => [round([glyph.fillAlpha ?? Number.NaN, glyph.strokeAlpha ?? Number.NaN]), glyph.softMasked])).toStrictEqual([
+        [[0.3, 0.125], false],
+      ]);
     });
 
     it('marks text in a transparency group drawn under a soft mask as soft-masked', () => {
@@ -1739,6 +1741,38 @@ describe('optional content', () => {
         'optional-content 133 0 R printing could change',
       ],
       ['optional-content 140 0 R printing could change', 'optional-content 130 0 R printing could change', 'optional-content 133 0 R printing could change'],
+    ]);
+  });
+});
+
+// 10^`exponent` written in full, which Table 58 reads as a number.
+const power = (exponent: number): string => `1${'0'.repeat(exponent)}.0`;
+// A page that sets ca to 10^154 and draws form 130, a transparency group, which sets ca to 10^`fill` and CA to 10^`stroke` and shows A: each alpha the glyph is seen at is its constant times the group's ca (ISO 32000-1:2008, 11.6.4.4).
+const alphaGroupText = (fill: number, stroke: number): PageText =>
+  extract({ content: '/O gs /A Do', resources: '/ExtGState<</O 131 0 R>>/XObject<</A 130 0 R>>' }, [
+    {
+      number: 130,
+      body: streamBody(
+        `/Type/XObject/Subtype/Form/BBox[0 0 600 800]/Group<</S/Transparency>>/Resources<<${FONT_RESOURCES}/ExtGState<</I 132 0 R>>>>`,
+        '/I gs BT /F1 10 Tf (A) Tj ET',
+      ),
+    },
+    { number: 131, body: `<</Type/ExtGState/ca ${power(154)}>>` },
+    { number: 132, body: `<</Type/ExtGState/ca ${power(fill)}/CA ${power(stroke)}>>` },
+  ]);
+
+describe('alpha constants whose product is not finite', () => {
+  it('reports each alpha below the largest double, and reports the glyph without an alpha that passes it', () => {
+    expect(
+      [alphaGroupText(154, 154), alphaGroupText(155, 154), alphaGroupText(154, 155)].map(text => [
+        text.glyphs.map(glyph => [glyph.fillAlpha, glyph.strokeAlpha, glyph.visible]),
+        text.complete,
+        text.warnings.map(warning => warning.code),
+      ]),
+    ).toStrictEqual([
+      [[[1e308, 1e308, true]], true, []],
+      [[[undefined, 1e308, true]], false, ['bad-operands']],
+      [[[1e308, undefined, true]], false, ['bad-operands']],
     ]);
   });
 });

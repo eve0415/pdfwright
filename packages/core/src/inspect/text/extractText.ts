@@ -114,10 +114,10 @@ export interface PageGlyph {
    */
   readonly visible: boolean;
   readonly invisibleBecause: InvisibleBecause | undefined;
-  /** The nonstroking alpha the glyph is seen at: the ExtGState ca in force times the alpha of the transparency groups it is drawn in, and in a tiling pattern's cell also the alpha of the paint that draws the cell. */
-  readonly fillAlpha: number;
-  /** The stroking alpha, CA, times the alpha of the enclosing transparency groups. */
-  readonly strokeAlpha: number;
+  /** The nonstroking alpha the glyph is seen at: the ExtGState ca in force times the alpha of the transparency groups it is drawn in, and in a tiling pattern's cell also the alpha of the paint that draws the cell; undefined when that product is not finite, which a `bad-operands` warning reports. */
+  readonly fillAlpha: number | undefined;
+  /** The stroking alpha, CA, times the alpha of the enclosing transparency groups; undefined when that product is not finite, which a `bad-operands` warning reports. */
+  readonly strokeAlpha: number | undefined;
   /** Whether a soft mask was active where the glyph was painted, by an ExtGState SMask or on an enclosing transparency group. */
   readonly softMasked: boolean;
   /** Whether later opaque fills of rectangles with sides parallel to the page axes cover the advance box where the clip shows it, tested at a 5 × 5 grid of points. Fills of other shapes, images and shadings are not considered. */
@@ -573,7 +573,7 @@ class TextCollector {
   // The latest text-show event's sequence, and for each of its glyphs in a Type 3 font the index of its PageGlyph and what decides its visibility, until its procedure has run.
   private type3: { sequence: number; glyphs: Array<{ index: number; state: GraphicsState; visibility: Visibility } | undefined> } | undefined;
   readonly spans: ActualTextSpans;
-  // False once a glyph is left out because its geometry is not finite.
+  // False once a glyph is left out because its geometry is not finite, or reported without an alpha that is not.
   complete = true;
   private readonly document: DocumentInternals;
   private readonly maxGlyphs: number;
@@ -674,6 +674,8 @@ class TextCollector {
         return;
       }
       const index = this.glyphs.length;
+      const fillAlpha = this.finiteAlpha(state.fillAlpha * state.group.alpha, 'nonstroking');
+      const strokeAlpha = this.finiteAlpha(state.strokeAlpha * state.group.alpha, 'stroking');
       const empty = glyph?.empty ?? false;
       const visibility: Visibility = {
         hidden: event.hidden,
@@ -724,8 +726,8 @@ class TextCollector {
         renderMode: state.renderMode,
         visible: invisibleBecause === undefined,
         invisibleBecause,
-        fillAlpha: state.fillAlpha * state.group.alpha,
-        strokeAlpha: state.strokeAlpha * state.group.alpha,
+        fillAlpha,
+        strokeAlpha,
         softMasked: state.softMask !== undefined || state.group.softMasked,
         covered: false,
         coreHidden: 'none',
@@ -749,6 +751,16 @@ class TextCollector {
     this.type3 = { sequence: event.sequence, glyphs: pending };
     this.held?.pending.release(earlierPending);
     this.heldPending -= earlierPending;
+  }
+
+  // Table 58 gives the alpha constants as numbers, and products of finite ones can overflow; such a product is not reported, and visibility is judged from it as a renderer clamps it.
+  private finiteAlpha(product: number, kind: 'nonstroking' | 'stroking'): number | undefined {
+    if (Number.isFinite(product)) {
+      return product;
+    }
+    this.warnings.add('bad-operands', `a glyph is reported without its ${kind} alpha: the product of its alpha constants is not finite`);
+    this.complete = false;
+    return undefined;
   }
 
   // Table 113: a d0 glyph's procedure "specifies both its shape and its colour", so whether it is hidden or seen at alpha 0 is what its own paints say, as for a procedure that declares neither; a d1 glyph's shape is painted with the text's colour and fill alpha, and only where its procedure paints, so a procedure that paints only in hidden content draws nothing.
@@ -853,7 +865,7 @@ const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: PageW
  * The glyphs a page shows, in content order, each with its code, font, text layers and advance box in the page's default user space.
  * Text that optional content hides under the document's default configuration is listed with `visible: false` and `invisibleBecause: 'optional-content'`, and a fill it hides covers nothing; `optionalContent: 'print'` also applies each listed group's own PrintState, and `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
  * Each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
- * Damaged content never throws: it becomes warnings and `complete: false`. A glyph whose origin, advance, quad or font size is not finite, as products of finite operands can make them, is left out with a `bad-operands` warning. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError, as do tests of glyphs and fills against the clipping path past the processed bytes of the call, which they charge by the paths and edges they visit, and a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
+ * Damaged content never throws: it becomes warnings and `complete: false`. A glyph whose origin, advance, quad or font size is not finite, as products of finite operands can make them, is left out with a `bad-operands` warning, and an alpha that is not finite is reported as undefined with one, so none of these fields holds NaN or infinity. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError, as do tests of glyphs and fills against the clipping path past the processed bytes of the call, which they charge by the paths and edges they visit, and a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
  */
 export const extractText = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions = {}): PageText =>
   extractTextHeld(document, pageIndex, options, undefined);

@@ -68,7 +68,8 @@ Compare defined text with `===`, since `trim()` can remove a leading U+00A0 (`#C
 ## What a paint carries
 
 Each paint also carries its operation, alpha, blend mode, soft mask, transform, the content streams it is in and its open marked content.
-A paint whose current transformation matrix is not finite has `transform: undefined`, with a `bad-operands` warning and `complete: false`, so no number given to `visit` is NaN or infinite; it still says `none` where it leaves no mark.
+A paint whose current transformation matrix is not finite has `transform: undefined`, with a `bad-operands` warning and `complete: false`, so no `transform` holds NaN or infinity; it still says `none` where it leaves no mark.
+A paint whose alpha, the product of its alpha constants and those of its groups, is not finite has `alpha: undefined`, with a `bad-operands` warning and `complete: false`; what it marks is judged from that product as for any other paint.
 What it shares with other paints is frozen, so the walk allocates one object a paint.
 
 ## Optional content

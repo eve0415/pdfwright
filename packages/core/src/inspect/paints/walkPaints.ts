@@ -252,8 +252,8 @@ export interface PaintCommon {
   readonly operation: PaintOperation;
   /** Whether the paint is an inline image or image mask. */
   readonly inline: boolean;
-  /** The alpha constant the paint is painted at (ca for fills and images, CA for strokes), times that of the transparency groups it is in. */
-  readonly alpha: number;
+  /** The alpha constant the paint is painted at (ca for fills and images, CA for strokes), times that of the transparency groups it is in; undefined when that product is not finite, which a `bad-operands` warning reports. */
+  readonly alpha: number | undefined;
   /** The blend mode the paint is composited with: that of the groups it is in when not Normal, else its own. */
   readonly blendMode: string;
   /** Whether a soft mask applies to the paint or to a group it is in. */
@@ -657,7 +657,13 @@ class PaintWalker {
     const { state } = event;
     const sequence = this.count;
     const inline = event.kind === 'inline-image' || event.kind === 'inline-image-mask';
-    const alpha = paintAlpha(event, owner);
+    const product = paintAlpha(event, owner);
+    // Table 58 gives the alpha constants as numbers, and products of finite ones can overflow; the mark is judged from the product, as a renderer clamps it.
+    const alpha = Number.isFinite(product) ? product : undefined;
+    if (alpha === undefined) {
+      this.warnings.add('bad-operands', `paint ${String(sequence)} is reported without its alpha: the product of its alpha constants is not finite`);
+      this.complete = false;
+    }
     const blendMode = state.group.blendMode === 'Normal' ? state.blendMode : state.group.blendMode;
     const softMasked = state.softMask !== undefined || state.group.softMasked;
     const transfer = state.transfer !== undefined || state.group.transfer !== undefined;
@@ -953,7 +959,7 @@ class PaintWalker {
  * A fill and stroke (`B`) and text that fills and strokes give two paints, fill first. A tiling pattern's paint and a Type 3 glyph's text are not paints of their own: their cell's or procedure's paints follow. Paths that only clip and text in render modes that paint nothing are not paints.
  * Each paint says what it marks (`mark`): `none` with the reason it leaves no mark, `colour` with the colour it deposits, or `unknown` with the reason the walk cannot say, which a caller deciding what the page shows treats as anything.
  * Each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
- * The objects given to `visit` are frozen or its own, and share no state with the document or with later calls. Damaged content never throws: it becomes warnings and `complete: false`. No number given to `visit` is NaN or infinite: a paint whose current transformation matrix is not finite is given with `transform: undefined`, a `bad-operands` warning and, unless it leaves no mark, `unknownBecause: 'geometry-not-finite'`. A page index that is not a page, a `visit` that is not a function, or an option outside its type throws InvalidArgumentError, and content past the limits, `maxProcessedBytes` among them, throws ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`. The end check for inline image data past maxDecodedBytes reports an inline-image-decode-limit warning and leaves the walk incomplete.
+ * The objects given to `visit` are frozen or its own, and share no state with the document or with later calls. Damaged content never throws: it becomes warnings and `complete: false`. No `transform` or `alpha` given to `visit` holds NaN or infinity: a paint whose current transformation matrix is not finite is given with `transform: undefined`, a `bad-operands` warning and, unless it leaves no mark, `unknownBecause: 'geometry-not-finite'`, and one whose alpha is not finite with `alpha: undefined` and a `bad-operands` warning. A page index that is not a page, a `visit` that is not a function, or an option outside its type throws InvalidArgumentError, and content past the limits, `maxProcessedBytes` among them, throws ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`. The end check for inline image data past maxDecodedBytes reports an inline-image-decode-limit warning and leaves the walk incomplete.
  */
 export const walkPaints = (
   document: LoadedDocument,
