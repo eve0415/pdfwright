@@ -32,6 +32,7 @@ import {
   rect,
   srgbProfileBytes,
   walkPaints,
+  writeGtsPdfxOutputIntent,
 } from '@pdfwright/core';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
@@ -304,6 +305,7 @@ const expectedInputs = {
   pagedLongParseSource: 'c8c1b4884aa09bb95f9ee7925877134a70b7cbec55f1a94cc43176a899754a5c',
   pagedContentStringSource: 'c4b2c351913f24e553d828c7640dff9bb71ec73c513fd95f80d07e02d7cfcd6c',
   indirectVersionSource: '7a93c375af435263d6d49ed043d76b5fd7dbbbb39473b6170ce90584b5632f49',
+  pageProfileSource: '00e53bc32e3f117ebfbcc6feca3465374c8a513fcf73a09efc4c2d64f59c7e36',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1194,6 +1196,14 @@ const pagedLongParseSource = (): Uint8Array<ArrayBuffer> => onePage('', FILL, [{
 
 // A page whose unfiltered content stream shows a literal string of 20,000 bytes, which runs across five pages of a source read in pages of 4,096 bytes.
 const pagedContentStringSource = (): Uint8Array<ArrayBuffer> => renderSource('', `BT (${'p'.repeat(20_000)}) Tj ET`);
+
+// A page whose ColorSpace resources name three ICCBased streams, all Flate-compressed: object 10 holds the synthetic CMYK profile under N 3, object 11 the FOGRA28L profile under N 4, and object 12 the synthetic CMYK profile under N 4.
+const pageProfileSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/ColorSpace<</CS0[/ICCBased 10 0 R]/CS1[/ICCBased 11 0 R]/CS2[/ICCBased 12 0 R]>>', FILL, [
+    { number: 10, body: flate('/N 3', outputProfileBytes) },
+    { number: 11, body: flate('/N 4', fograBytes) },
+    { number: 12, body: flate('/N 4', outputProfileBytes) },
+  ]);
 
 // A PDF 1.7 file whose catalog Version 2.0 is the indirect object 9, which a load leaves unread.
 const indirectVersionSource = (): Uint8Array<ArrayBuffer> =>
@@ -3699,6 +3709,7 @@ const inputs = {
   pagedLongParseSource: pagedLongParseSource(),
   pagedContentStringSource: pagedContentStringSource(),
   indirectVersionSource: indirectVersionSource(),
+  pageProfileSource: pageProfileSource(),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -4984,6 +4995,12 @@ const chargeMeasurements = () => {
     'readTextString.indirectVersion': () =>
       charged(inputs.indirectVersionSource, document => {
         expect(readTextString(document, Uint8Array.of(0xef, 0xbb, 0xbf, 0x41)).encoding, 'The catalog Version 2.0 must be read.').toBe('utf8');
+      }),
+    // The output intent shares object 12, after decoding object 11, whose N is 4 too, and not object 10, whose N is 3.
+    'writeGtsPdfxOutputIntent.pageProfile': () =>
+      charged(inputs.pageProfileSource, document => {
+        const { profile } = writeGtsPdfxOutputIntent(document, { outputProfile: outputProfileBytes, ...conversionOptions.outputIntent });
+        expect(profile, 'The intent must share the page space stream that holds the profile.').toStrictEqual(pdfReference(12, 0));
       }),
     ...Object.fromEntries(
       (['geometry', 'resourcesEntry'] as const).map(method => [
