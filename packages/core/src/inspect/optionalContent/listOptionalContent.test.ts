@@ -206,14 +206,14 @@ describe('listOptionalContent groups', () => {
   });
 
   it('leaves out an OCGs entry that is not a group with a warning', () => {
-    const document = file(properties('10 0 R 5 20 0 R 21 0 R', ''), [
+    const document = file(properties('10 0 R 5 20 0 R 21 0 R', '/Order[20 0 R[10 0 R]]'), [
       ...groupObjects(),
       { number: 20, body: '<</Type/OCMD/OCGs[10 0 R]>>' },
       { number: 21, body: '[10 0 R]' },
     ]);
     expect(listOptionalContent(document)).toStrictEqual({
       groups: [entry(10, 'A')],
-      order: undefined,
+      order: [collection(undefined, [group(10)])],
       complete: true,
       warnings: [{ code: 'optional-content', detail: 'OCProperties OCGs lists 3 entries that are not an optional content group, which it leaves out' }],
     });
@@ -335,11 +335,12 @@ describe('listOptionalContent order', () => {
   });
 
   it('refuses a shared array that nests past the limit only where it is reached again deeper', () => {
-    // Object 30 nests 30 arrays: at depth 2 it reaches depth 31, and at depth 4 depth 33.
+    // Object 30 nests 30 arrays: reached at depth 3 it reaches depth 32, and reached at depth 4 depth 33.
     const shared = { number: 30, body: `[${nested(30)}]` };
     const shallow = file(properties('10 0 R', '/Order[30 0 R[30 0 R]]'), [...groupObjects(), shared]);
     expect(() => listOptionalContent(shallow)).not.toThrow();
-    const deep = file(properties('10 0 R', '/Order[30 0 R[[[30 0 R]]]]'), [...groupObjects(), shared]);
+    const deep = file(properties('10 0 R', '/Order[30 0 R[[30 0 R]]]'), [...groupObjects(), shared]);
+    expect(() => listOptionalContent(deep)).toThrow(ResourceLimitError);
     expect(() => listOptionalContent(deep)).toThrow(expect.objectContaining({ reason: 'optional-content-order-depth' }));
   });
 
@@ -405,5 +406,6 @@ describe('listOptionalContent limits', () => {
 
   it('refuses a copy of a loaded document, which loadDocument did not return', () => {
     expect(() => listOptionalContent({ ...orderFile() })).toThrow(InvalidArgumentError);
+    expect(() => listOptionalContent({ ...orderFile() })).toThrow(expect.objectContaining({ argument: 'document' }));
   });
 });
