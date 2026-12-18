@@ -41,18 +41,17 @@ const entry = (index: number, objectNumber: number, data: string): PageContentSt
   data: latin1Bytes(data),
 });
 
-// With no parsed object kept between reads, the document's caches count nothing, so that the held figures below are the cross-reference index and the arrays alone.
+// With no parsed object kept between reads, the document's caches count nothing, so that the held figures below are the cross-reference index, the decodes and the entries alone.
+// Each entry returned is counted at 320 bytes beside its array's.
 const UNCACHED = { parsedObjectCacheBytes: 0 } as const satisfies LoadOptions;
 
 // An unfiltered stream of 3,000 bytes and a Flate stream that decodes to 1,000, so that the second decode holds more than the array it returns.
 const FIRST = 'a'.repeat(3000);
 const SECOND = 'b'.repeat(1000);
-const heldPdf = pdf('/Contents[9 0 R 10 0 R]', [
-  stream(9, FIRST),
-  { number: 10, body: streamBody('/Filter/FlateDecode', latin1Text(deflateZlib(latin1Bytes(SECOND)))) },
-]);
-// The peak, while the second stream decodes: the cross-reference index of 11 object numbers at 16 bytes each (176), the first array (3,000) and the 2,024 bytes the Flate decode holds at its peak, which decodeStream of that stream alone bounds at 2,200; with the first array or the decode not counted, the peak would be lower.
-const HELD = 5200;
+const SECOND_FLATE = { number: 10, body: streamBody('/Filter/FlateDecode', latin1Text(deflateZlib(latin1Bytes(SECOND)))) } as const satisfies TestObject;
+const heldPdf = pdf('/Contents[9 0 R 10 0 R]', [stream(9, FIRST), SECOND_FLATE]);
+// The peak, while the second stream decodes: the cross-reference index of 11 object numbers at 16 bytes each (176), the first entry (320) and its array (3,000), and the 2,024 bytes the Flate decode holds at its peak, which decodeStream of that stream alone bounds at 2,200; with the first entry or the decode not counted, the peak would be lower.
+const HELD = 5520;
 
 // Two streams of 300 and 200 bytes, each within a limit of 499 bytes and together past it.
 const decodedPdf = pdf('/Contents[9 0 R 10 0 R]', [stream(9, 'c'.repeat(300)), stream(10, 'd'.repeat(200))]);
@@ -205,7 +204,7 @@ describe('a page’s decoded content streams', () => {
     // Object 11 names its filter through object 12, so that onIndirectRead runs inside the decode.
     const bytes = pdf('/Contents[9 0 R 10 0 R]', [
       stream(9, FIRST),
-      stream(10, SECOND),
+      SECOND_FLATE,
       stream(11, '41>', '/Filter 12 0 R'),
       { number: 12, body: '/ASCIIHexDecode' },
     ]);
@@ -224,13 +223,21 @@ describe('a page’s decoded content streams', () => {
       });
       return lengths;
     };
-    // The index now has 13 object numbers.
-    const enclosing = 16 * 13 + FIRST.length + SECOND.length;
+    // As HELD, with an index of 13 object numbers.
+    const enclosing = 5552;
     expect(read(enclosing)).toStrictEqual([
       [3000, 1000],
       [3000, 1000],
     ]);
     expect(refusalOf(() => read(enclosing - 1))?.[0]).toBe('max-held-bytes');
+  });
+
+  it('counts each entry it returns in the held bound', () => {
+    // Three references to one empty stream, so that only the entries are counted beside the cross-reference index of 10 object numbers (160).
+    const bytes = pdf('/Contents[9 0 R 9 0 R 9 0 R]', [stream(9, '')]);
+    const read = (maxHeldBytes: number) => loadDocument(bytes, UNCACHED).page(0).contentStreams({ maxHeldBytes });
+    expect(lengths(read(160 + 3 * 320))).toStrictEqual([0, 0, 0]);
+    expect(refusalOf(() => read(160 + 3 * 320 - 1))?.[0]).toBe('max-held-bytes');
   });
 
   it.each([null, 'all'])('refuses the options %o', options => {

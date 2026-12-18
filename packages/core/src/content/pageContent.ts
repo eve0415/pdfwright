@@ -113,7 +113,7 @@ const optionalCount = (value: unknown, name: string): number | undefined => {
 
 /**
  * Decodes the streams of a page's Contents entry, as LoadedPage.contentStreams does, each into an array of the caller's own, read by the rule `pageContent` reads them by (ISO 32000-1:2008, 7.7.3.3, Table 30, 7.8.2 and 7.3.10).
- * Each stream is decoded as LoadedDocument.decodeStream decodes it, with the allowance the streams before it leave of the smaller of the document's maxDecodedBytes and `options.maxDecodedBytes`, so that a stream past that total is refused inside its decode. Under the smaller of `options.maxHeldBytes` and the document's own cap, the call runs one held-bytes ledger, in which each array already returned stays counted while the streams after it decode (CWE-770).
+ * Each stream is decoded as LoadedDocument.decodeStream decodes it, with the allowance the streams before it leave of the smaller of the document's maxDecodedBytes and `options.maxDecodedBytes`, so that a stream past that total is refused inside its decode. Under the smaller of `options.maxHeldBytes` and the document's own cap, the call runs one held-bytes ledger, in which each entry already returned stays counted, its array's bytes and a fixed figure for its objects, while the streams after it decode (CWE-770).
  */
 export const readPageContentStreams = (document: DocumentInternals, page: PageEntry, options: unknown = {}): PageContentStreams => {
   if (options === null || typeof options !== 'object') {
@@ -145,7 +145,10 @@ export const readPageContentStreams = (document: DocumentInternals, page: PageEn
   }
 };
 
-// Decodes each stream of the page's Contents under the total `maxDecodedBytes`, keeping each array it returns counted in `kept` while the call runs, when it is given.
+/** What each stream the call returns is counted at beside its array's bytes, for its entry, its reference and the array's own objects: 320, above the 305.3 bytes an entry, at most, that 10,000 to 99,000 entries for empty streams held on Node 26, measured as heap used plus ArrayBuffers after a forced collection. */
+const CONTENT_STREAM_ENTRY_HELD_BYTES = 320;
+
+// Decodes each stream of the page's Contents under the total `maxDecodedBytes`, keeping each entry it returns counted in `kept` while the call runs, when it is given.
 const readStreams = (document: DocumentInternals, page: PageEntry, maxDecodedBytes: number, kept: HeldAccount | undefined): PageContentStreams => {
   const warnings = new InspectWarnings();
   const streams: Array<PageContentStreams['streams'][number]> = [];
@@ -190,7 +193,7 @@ const readStreams = (document: DocumentInternals, page: PageEntry, maxDecodedByt
         warnings.add('content-unreadable', `${label(index)} cannot be read: ${error.message}`, error.reason);
         continue;
       }
-      kept?.reserve(data.byteLength);
+      kept?.reserve(CONTENT_STREAM_ENTRY_HELD_BYTES + data.byteLength);
       total += data.byteLength;
       streams.push({ index, reference, data });
     }
