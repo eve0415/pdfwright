@@ -173,6 +173,9 @@ It is not read that way where it is the alternate space of a Separation or Devic
 - `alternates` lists each distinct alternate definition, so that one spot defined two ways shows.
 - A name that any colour space on the page gives as a spot, as a component or as an extra `Colorants` entry, is `spot` even where an NChannel space's `Process` dictionary also lists it, and its `painted`, `selected` and `declared` then include its uses as that process component.
 - A `SeparationInfo` device colorant takes its kind from the colour spaces that name it, and from its name only where none does.
+- A name is reported as its bytes, since a PDF name carries no encoding ([ISO 32000-1:2008, 7.3.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)). `readColorantName(bytes)` reads them as text: as UTF-8 when they are valid UTF-8, which 7.3.5 recommends, keeping a byte order mark as U+FEFF, and otherwise as Shift_JIS through the runtime's WHATWG `shift_jis` decoder, which is Windows-31J, the encoding Japanese Illustrator writes spot names in. It returns `{ text, encoding }`, with `encoding` `utf8` or `shift_jis`, or `undefined` when neither reading holds.
+- A Shift_JIS reading that holds a C0 control, U+007F, U+0080 or a private-use character is no reading, since Node's ICU decoder and workerd's differ from the WHATWG decoder there, so a name with a CP932 user-defined character (lead bytes F0 to F9) reads as `undefined`, as does every name that is not UTF-8 in a runtime without a Shift_JIS decoder, such as Node built without full ICU.
+- The result is a reading, not a detection: bytes valid in both encodings, such as `C3 A9`, read as UTF-8, and single-byte Latin text can read as Shift_JIS, as WinAnsi `52 E9 66 6C 65 78` (Réflex) reads `R馭lex`. The `colorant` and `colorants` that `walkPaints` reports are the UTF-8 reading alone, as [Walking paints](paints.md#colorant-names) describes.
 
 ## Text
 
