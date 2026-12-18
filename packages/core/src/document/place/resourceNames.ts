@@ -33,7 +33,7 @@ const FIRST_OPERAND: ReadonlyMap<string, ResourceCategory> = new Map([
 // 8.6.8, Table 74: cs and CS take these names as the colour space family itself, not as a ColorSpace resource.
 const FAMILIES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
 
-// 8.9.7, Table 93: an inline image's ColorSpace names these spaces, abbreviated or not; any other name is "the name of a colour space in the ColorSpace subdictionary of the current resource dictionary".
+// 8.9.7, Table 93: an inline image's ColorSpace entry names a colour space in the ColorSpace resources unless it names one of these families, written in full or as an abbreviation of Table 94, which "always identify the corresponding colour spaces directly".
 const INLINE_FAMILIES: ReadonlySet<string> = new Set(['G', 'RGB', 'CMYK', 'I', 'DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Indexed']);
 const INLINE_SPACE_KEYS: ReadonlySet<string> = new Set(['CS', 'ColorSpace']);
 
@@ -41,7 +41,7 @@ const INLINE_SPACE_KEYS: ReadonlySet<string> = new Set(['CS', 'ColorSpace']);
 const DEFAULT_SPACES: ReadonlySet<string> = new Set(['DefaultGray', 'DefaultRGB', 'DefaultCMYK']);
 
 /**
- * Calls `use` with the category and name of each resource an operation looks up, given its operator and its checked operands (ISO 32000-1:2008, 7.8.3): Do an XObject, Tf a font, gs a graphics state parameter dictionary, sh a shading, cs and CS a colour space unless the name is a family (8.6.8, Table 74), scn and SCN a pattern by their last operand, BDC and DP a property list by name (14.6, Table 320), and an inline image a colour space by its ColorSpace entry, abbreviated or not, unless the name is a family (8.9.7, Table 93).
+ * Calls `use` with the category and name of each resource an operation looks up, given its operator and its checked operands (ISO 32000-1:2008, 7.8.3): Do an XObject, Tf a font, gs a graphics state parameter dictionary, sh a shading, cs and CS a colour space unless the name is a family (8.6.8, Table 74), scn and SCN a pattern by their last operand, BDC and DP a property list by name (14.6, Table 320), and an inline image a colour space by its ColorSpace entry, abbreviated or not, unless the name is a family or its abbreviation (8.9.7, Tables 93 and 94).
  */
 export const forEachNameUse = (
   operator: string,
