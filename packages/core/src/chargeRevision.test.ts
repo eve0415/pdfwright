@@ -315,6 +315,7 @@ const expectedInputs = {
   selectionSingleSource: '6cd28d5fab10c954ba93c987054718516dc0753a9dd01abfd8dc17797e24e07c',
   selectionStreamsSource: '46dc657cb82330fe053360c4023bbe269e5572fc1418c515fa6139d6e03f2907',
   selectionFormSource: '05ed3bd3387a57f1a035f3f1b787261886101e4f88a8d2abfd0fef20532b2343',
+  selectionMembershipSource: '686b1897c7e325abdbf87a25a57777b9747aca984c171d40c7430c95982fbd1c',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1277,6 +1278,26 @@ const selectionSource = (contents: ReadonlyArray<string>): Uint8Array<ArrayBuffe
           number: 30,
           body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</Properties<</A 20 0 R>>>>', '/OC /A BDC 0 0 1 1 re f EMC 0 g 2 2 1 1 re f'),
         },
+      ],
+    },
+  ]).bytes;
+
+// A page that fills in membership dictionary 40, which lists groups A and B in OCGs and has the visibility expression 41, A and not C, whose second operand is a nested array, for a placement that selects A.
+const selectionMembershipSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[20 0 R 21 0 R 22 0 R]>>>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Properties<</M 40 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', '/OC /M BDC 0 0 1 rg 0 0 10 10 re f EMC 0.5 g 40 0 10 10 re f') },
+        { number: 20, body: '<</Type/OCG/Name(A)>>' },
+        { number: 21, body: '<</Type/OCG/Name(B)>>' },
+        { number: 22, body: '<</Type/OCG/Name(C)>>' },
+        { number: 40, body: '<</Type/OCMD/OCGs[20 0 R 21 0 R]/VE 41 0 R>>' },
+        { number: 41, body: '[/And 20 0 R [/Not 22 0 R]]' },
       ],
     },
   ]).bytes;
@@ -3831,6 +3852,7 @@ const inputs = {
   selectionSingleSource: selectionSource(['/OC /A BDC 0 0 1 rg 0 0 10 10 re f EMC /OC /B BDC 1 0 0 rg 20 0 10 10 re f EMC 0.5 g 40 0 10 10 re f']),
   selectionStreamsSource: selectionSource(['/OC /A BDC 0 0 1 rg 0 0 10 10 re f', 'EMC /OC /B BDC 1 0 0 rg 20 0 10 10 re f EMC', '0.5 g 40 0 10 10 re f']),
   selectionFormSource: selectionSource(['/Fm Do /OC /B BDC /Fm Do EMC q 1 0 0 1 20 0 cm /Fm Do Q']),
+  selectionMembershipSource: selectionMembershipSource(),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -5013,6 +5035,8 @@ const chargeMeasurements = () => {
       charged(inputs.selectionStreamsSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [pdfReference(20, 0)] } })),
     'placePage.selectionForm': () =>
       charged(inputs.selectionFormSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [pdfReference(20, 0)] } })),
+    'placePage.selectionMembership': () =>
+      charged(inputs.selectionMembershipSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [pdfReference(20, 0)] } })),
     // The JPEG's data stays in the source and is read again for the read of the save; with 'copy' the placement reads it into the target a page at a time.
     'placePage.pagedView': () => placedPagedCharge('view'),
     'placePage.pagedCopy': () => placedPagedCharge('copy'),
