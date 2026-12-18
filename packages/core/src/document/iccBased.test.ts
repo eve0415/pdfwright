@@ -27,8 +27,8 @@ import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
-// An output CMYK profile whose corners differ from one another, with every rendering intent of both directions, or with the tags `omit` names left out.
-const cmykProfile = (omit: ReadonlyArray<string> = []): Uint8Array => {
+// A CMYK profile of class `profileClass`, an output profile by default, whose corners differ from one another, with every rendering intent of both directions, or with the tags `omit` names left out.
+const cmykProfile = (omit: ReadonlyArray<string> = [], profileClass = 'prtr'): Uint8Array => {
   const toLab = lut16Tag(
     4,
     3,
@@ -56,7 +56,7 @@ const cmykProfile = (omit: ReadonlyArray<string> = []): Uint8Array => {
     ['B2A1', toCmyk],
     ['B2A2', toCmyk],
   ];
-  return iccProfileBytes({ profileClass: 'prtr', colorSpace: 'CMYK', pcs: 'Lab ', tags: tags.filter(([name]) => !omit.includes(name)) });
+  return iccProfileBytes({ profileClass, colorSpace: 'CMYK', pcs: 'Lab ', tags: tags.filter(([name]) => !omit.includes(name)) });
 };
 
 const rgbTags: ReadonlyArray<readonly [string, Uint8Array]> = [
@@ -210,7 +210,9 @@ describe('iccBased', () => {
     });
 
     it('that is malformed with InvalidProfileError', () => {
-      expect(() => createDocument().iccBased({ profile: cmykProfile().subarray(0, 100) })).toThrow(InvalidProfileError);
+      expect(() => createDocument().iccBased({ profile: cmykProfile().subarray(0, 100) })).toThrow(
+        expect.objectContaining({ constructor: InvalidProfileError, reason: 'truncated' }),
+      );
     });
   });
 
@@ -221,7 +223,7 @@ describe('iccBased', () => {
       'an RGB profile with only AToB0',
       iccProfileBytes({ profileClass: 'scnr', colorSpace: 'RGB ', pcs: 'XYZ ', tags: [['A2B0', matrixLutTag('mAB ', [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])]] }),
     ],
-    ['a CMYK colour space profile with only AToB0', cmykProfile(['A2B1', 'A2B2', 'B2A0', 'B2A1', 'B2A2'])],
+    ['a CMYK colour space profile with only AToB0', cmykProfile(['A2B1', 'A2B2', 'B2A0', 'B2A1', 'B2A2'], 'spac')],
   ])('accepts %s', (_, profile) => {
     expect(() => createDocument().iccBased({ profile })).not.toThrow();
   });
@@ -295,13 +297,15 @@ describe('ICCBased colours', () => {
     });
 
     it('the space passed in place of a colour', () => {
-      const cmykSpace = space();
-      const { content, finish } = createContentBuilder(5, { registerIccSpace: () => 'CS1' });
-      expect(() => {
-        // @ts-expect-error -- a caller without type checking can pass the space itself.
-        content.fillColor(cmykSpace);
-      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-components' }));
-      expect(ascii(finish().data)).toBe('');
+      const document = createDocument();
+      const cmykSpace = document.iccBased({ profile: cmykProfile() });
+      document.addPage(PAGE).draw(content => {
+        expect(() => {
+          // @ts-expect-error -- a caller without type checking can pass the space itself.
+          content.fillColor(cmykSpace);
+        }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-components' }));
+      });
+      expect(pageContent(reload(document.save()), 0)).toBe('q\nQ\n');
     });
 
     it('a tint', () => {
@@ -346,11 +350,15 @@ describe('ICCBased colours', () => {
   });
 
   it('accepts no other colour kind for the space', () => {
-    const { content } = createContentBuilder(5, { registerIccSpace: () => 'CS1' });
-    expect(() => {
-      // @ts-expect-error -- a caller without type checking can pass a colour of any kind.
-      content.fillColor({ kind: 'CalRGB', space: space(), components: [0.1, 0.2, 0.3] });
-    }).toThrow(expect.objectContaining({ constructor: InvalidArgumentError, reason: 'color-kind' }));
+    const document = createDocument();
+    const cmykSpace = document.iccBased({ profile: cmykProfile() });
+    document.addPage(PAGE).draw(content => {
+      expect(() => {
+        // @ts-expect-error -- a caller without type checking can pass a colour of any kind.
+        content.fillColor({ kind: 'CalRGB', space: cmykSpace, components: [0.1, 0.2, 0.3] });
+      }).toThrow(expect.objectContaining({ constructor: InvalidArgumentError, reason: 'color-kind' }));
+    });
+    expect(pageContent(reload(document.save()), 0)).toBe('q\nQ\n');
   });
 
   // Either kind first, so that a sequence of its own for either kind would give both CS1.
