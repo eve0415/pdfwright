@@ -869,32 +869,32 @@ describe('listOptionalContent pages', () => {
     ]);
   });
 
-  // ISO 32000-1:2008, 8.11.2.3: a group's Intent decides whether it has an effect, so a page whose form names group 14 may miss it when its Intent cannot be read; the reading falls back to View (Table 98).
-  it.each([['Intent', '/Intent 40 0 R', ['the optional content groups read 1 object that cannot be read, the first', 'page 0', 'page 1']]])(
-    "reports each page incomplete where a listed group's %s cannot be read",
-    (_entry, entries, places) => {
-      const form = { content: '/F Do', resources: '/XObject<</F 30 0 R>>' };
-      const objects = [
-        { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 14 0 R/Resources<<>>', FILL) },
-        { number: 14, body: `<</Type/OCG/Name(D)${entries}>>` },
-        { number: 40, body: '<</Print<</PrintState/OFF' },
-      ];
-      const inventory = listOptionalContent(pagesFile([form, form], { objects, ocgs: '10 0 R 11 0 R 12 0 R 14 0 R' }));
-      expect(pageFields(inventory)).toStrictEqual({
-        groups: [
-          ['A', [], []],
-          ['B', [], []],
-          ['C', [], []],
-          ['D', [0, 1], [0, 1]],
-        ],
-        unlayered: [],
-      });
-      expect(inventory.complete).toBe(false);
-      expect(inventory.warnings.map(({ code, detail }) => [code, detail.slice(0, detail.indexOf(':'))])).toStrictEqual(
-        places.map(place => ['content-unreadable', place]),
-      );
-    },
-  );
+  // ISO 32000-1:2008, 8.11.2.3: a group's Intent decides whether it has an effect, so a page whose form names group 14 may miss it when its Intent cannot be read; the reading falls back to View (Table 98). Usage decides no group's effect (8.11.4.4), so only the catalog read reports it.
+  it.each([
+    ['Intent', '/Intent 40 0 R', ['the optional content groups read 1 object that cannot be read, the first', 'page 0', 'page 1']],
+    ['Usage', '/Usage 40 0 R', ['the optional content groups read 1 object that cannot be read, the first']],
+  ])("reports where a listed group's %s cannot be read", (_entry, entries, places) => {
+    const form = { content: '/F Do', resources: '/XObject<</F 30 0 R>>' };
+    const objects = [
+      { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 14 0 R/Resources<<>>', FILL) },
+      { number: 14, body: `<</Type/OCG/Name(D)${entries}>>` },
+      { number: 40, body: '<</Print<</PrintState/OFF' },
+    ];
+    const inventory = listOptionalContent(pagesFile([form, form], { objects, ocgs: '10 0 R 11 0 R 12 0 R 14 0 R' }));
+    expect(pageFields(inventory)).toStrictEqual({
+      groups: [
+        ['A', [], []],
+        ['B', [], []],
+        ['C', [], []],
+        ['D', [0, 1], [0, 1]],
+      ],
+      unlayered: [],
+    });
+    expect(inventory.complete).toBe(false);
+    expect(inventory.warnings.map(({ code, detail }) => [code, detail.slice(0, detail.indexOf(':'))])).toStrictEqual(
+      places.map(place => ['content-unreadable', place]),
+    );
+  });
 
   // The catalog read's warning takes one of the 1,024 places, so the page walks keep 1,023 and end with a warnings-truncated entry past them.
   it('shares the 1,024 warning places between the catalog read and the page walks', () => {

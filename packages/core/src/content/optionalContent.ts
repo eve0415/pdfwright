@@ -117,8 +117,17 @@ export type OptionalContentObjects = Pick<DocumentInternals['objects'], 'generat
 
 type State = 'on' | 'off' | 'none';
 
-// What reading a membership met, reported once for the value read.
-type Note = 'unlisted' | 'print-changed' | 'unreadable' | 'missing' | 'not-group' | 'malformed-expression' | 'unknown-policy' | 'renderers-differ';
+// What reading a membership met, reported once for the value read. usage-unreadable is an object of a group's usage dictionary that cannot be read, kept apart from unreadable because usage never decides whether a group has an effect (ISO 32000-1:2008, 8.11.2.3 and 8.11.4.4), so `groupsOf` misses no group through it.
+type Note =
+  | 'unlisted'
+  | 'print-changed'
+  | 'unreadable'
+  | 'missing'
+  | 'not-group'
+  | 'malformed-expression'
+  | 'unknown-policy'
+  | 'renderers-differ'
+  | 'usage-unreadable';
 
 // Each note is one bit of a set of notes, so that a group or expression read is kept as one small integer.
 const NOTE_BITS = {
@@ -130,10 +139,11 @@ const NOTE_BITS = {
   'malformed-expression': 32,
   'unknown-policy': 64,
   'renderers-differ': 128,
+  'usage-unreadable': 256,
 } as const satisfies Record<Note, number>;
 
 // The notes that give a membership a warning of its own: every note but renderers-differ.
-const WARNED_NOTES = 127;
+const WARNED_NOTES = 383;
 
 // The notes a reading met, as bits of NOTE_BITS.
 class Trace {
@@ -653,7 +663,7 @@ export class OptionalContent {
   private readonly mode: OptionalContentReading;
 
   /**
-   * `held`, where given, takes the bytes of what the reader keeps for its call before it keeps them, and releaseHeld gives them back: OC_ENTRY_BYTES for each entry of the maps it keeps, the state of each group its configuration lists and the print categories of each group a usage application dictionary with Event Print names (ISO 32000-1:2008, 8.11.4.3 and 8.11.4.4), and each group (8.11.2.1), visibility expression (8.11.2.2) and membership by reference or by dictionary it reads; OC_FAILURE_BYTES more and two bytes for each UTF-16 code unit of the message for each object it cannot read; OC_MEMBERSHIP_BYTES for its configuration, with OC_ENTRY_BYTES and two bytes for each UTF-16 code unit of each intent it uses (8.11.2.3) and the bytes of its warnings, as OC_WARNING_BYTES gives them; for each membership it makes, OC_MEMBERSHIP_BYTES, with, for one that keeps warnings of its own, OC_WARNING_SLOT_BYTES for each warning of the configuration it copies and the bytes of each of its own; and for each value `groupsOf` reads and each expression reached through a reference whose groups it collects, OC_ENTRY_BYTES, with OC_GROUPS_BYTES for a list that names a group and OC_GROUP_KEY_BYTES for each group it names, and OC_ENTRY_BYTES more for a value whose reading met an object that cannot be read. Each figure is at least what it counts holds in V8, and identical input is counted identically by a freshly made reader.
+   * `held`, where given, takes the bytes of what the reader keeps for its call before it keeps them, and releaseHeld gives them back: OC_ENTRY_BYTES for each entry of the maps it keeps, the state of each group its configuration lists and the print categories of each group a usage application dictionary with Event Print names (ISO 32000-1:2008, 8.11.4.3 and 8.11.4.4), and each group (8.11.2.1), visibility expression (8.11.2.2) and membership by reference or by dictionary it reads; OC_FAILURE_BYTES more and two bytes for each UTF-16 code unit of the message for each object it cannot read; OC_MEMBERSHIP_BYTES for its configuration, with OC_ENTRY_BYTES and two bytes for each UTF-16 code unit of each intent it uses (8.11.2.3) and the bytes of its warnings, as OC_WARNING_BYTES gives them; for each membership it makes, OC_MEMBERSHIP_BYTES, with, for one that keeps warnings of its own, OC_WARNING_SLOT_BYTES for each warning of the configuration it copies and the bytes of each of its own; and for each value `groupsOf` reads and each expression reached through a reference whose groups it collects, OC_ENTRY_BYTES, with OC_GROUPS_BYTES for a list that names a group and OC_GROUP_KEY_BYTES for each group it names, and OC_ENTRY_BYTES more for a value whose reading met an object that cannot be read other than one of a group's usage dictionary. Each figure is at least what it counts holds in V8, and identical input is counted identically by a freshly made reader.
    */
   constructor(document: Pick<DocumentInternals, 'objects' | 'structure'>, mode: OptionalContentReading = 'default', held?: HeldCount) {
     this.document = document;
@@ -695,7 +705,7 @@ export class OptionalContent {
    * The groups whose states decide the visibility a property list, or a form, image or annotation OC entry, gives its content, as keys of object number and generation in the order first named: a group gives itself, and a membership dictionary with a valid visibility expression VE the groups the expression names, at any depth, and otherwise the groups its OCGs names (ISO 32000-1:2008, 8.11.2.2, Table 99, NOTE 2: a valid VE is used in preference to OCGs and P).
    * Whether a group's state makes the content visible or hidden does not matter, so a group under the AllOff policy or a Not operator counts. Only a group that OCProperties OCGs lists and whose intents the configuration uses counts, since any other "shall have no effect on visibility" (8.11.2.3); a value that has no effect, a membership dictionary whose expression has no effect among them, names none.
    * It reads only what `membership` reads for the value, with the same limits, memoises its answer for each value, and charges the arrays it reads again to the same entries; a visibility expression nested past MAX_EXPRESSION_DEPTH throws ResourceLimitError `visibility-expression-depth`, as `membership` does.
-   * When reading the value met an object that cannot be read, so that a group it names may be missing from the answer, it calls `unreadable` with a label of the value, each time it is given the value.
+   * When reading the value met an object that cannot be read, so that a group it names may be missing from the answer, it calls `unreadable` with a label of the value, each time it is given the value; an object of a group's usage dictionary is not such an object, since usage never decides whether a group has an effect.
    */
   groupsOf(value: PdfDirectObject | undefined, unreadable: (label: string) => void = ignoreFailure): ReadonlyArray<string> {
     const configuration = this.defaultConfiguration();
@@ -908,14 +918,19 @@ export class OptionalContent {
       ['unknown-policy', `${label} has a visibility policy P other than AllOn, AnyOn, AnyOff and AllOff, which reads as AnyOn`],
     ];
     const own = details.flatMap(([note, detail]) => (hasNote(notes, note) ? [recovery(detail)] : []));
-    if (hasNote(notes, 'unreadable')) {
+    if (hasNote(notes, 'unreadable') || hasNote(notes, 'usage-unreadable')) {
       own.push({ code: 'content-unreadable', detail: `${label} reads an object that cannot be read, which is ignored` });
     }
     if (this.reads.held !== undefined) {
       this.reads.take(OC_MEMBERSHIP_BYTES + configuration.warnings.length * OC_WARNING_SLOT_BYTES + warningsBytes(own));
     }
     const warnings = [...configuration.warnings, ...own];
-    return { visibility, warnings, complete: configuration.complete && !hasNote(notes, 'unreadable') && !hasNote(notes, 'missing'), contested };
+    return {
+      visibility,
+      warnings,
+      complete: configuration.complete && !hasNote(notes, 'unreadable') && !hasNote(notes, 'usage-unreadable') && !hasNote(notes, 'missing'),
+      contested,
+    };
   }
 
   // The state of a group dictionary: none for a group OCProperties OCGs does not list (a group must be indirect to be listed, Table 100) and for one whose intents the configuration does not use (8.11.2.3: "the group shall have no effect on visibility").
@@ -944,7 +959,7 @@ export class OptionalContent {
       // 8.11.4.5 applies usage only through AS, for viewer and printing applications; a selection sets every listed group's state itself, so no usage is read for it and no note says printing could change it.
       if (state !== 'none' && typeof this.mode !== 'object') {
         const failed = (): void => {
-          own.add('unreadable');
+          own.add('usage-unreadable');
         };
         const usage = this.reads.dictionary(entries.get(USAGE), failed);
         const named = key === undefined ? undefined : configuration.printCategories.get(key);
