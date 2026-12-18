@@ -2,9 +2,10 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 
 import { decimalRational, formatRational } from './decimal.ts';
-import { DEFAULT_FRACTION_DIGITS, formatInteger, formatNumber } from './formatNumber.ts';
+import { DEFAULT_FRACTION_DIGITS, formatInteger, formatNumber, formatShortestReal } from './formatNumber.ts';
 
 // The exact rational of the shortest round-trip text, rounded with BigInt arithmetic: the result and the refusal formatNumber must match for every input.
 const reference = (value: number, fractionDigits: number): string => formatRational(decimalRational(value), fractionDigits);
@@ -112,7 +113,56 @@ describe('number formatting', () => {
   });
 });
 
+// The token the lexer reads from the whole of `text`, with no warning expected.
+const lexedToken = (text: string): ReturnType<Lexer['next']> =>
+  new Lexer({ bytes: new TextEncoder().encode(text), base: 0, final: true }, 0, {
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
+    names: new Map(),
+    warn: warning => expect.unreachable(warning.detail),
+  }).next();
+
+describe('shortest real formatting', () => {
+  it.each([
+    [1, '1.0'],
+    [-1, '-1.0'],
+    [1.5, '1.5'],
+    [0.12345678901, '0.12345678901'],
+    [0.1 + 0.2, '0.30000000000000004'],
+    [0.000001, '0.000001'],
+    [1.234e-7, '0.0000001234'],
+    [-1.234e-7, '-0.0000001234'],
+    [123_456_789_012_345_680_000, '123456789012345680000.0'],
+    [1e21, '1000000000000000000000.0'],
+    [-1e21, '-1000000000000000000000.0'],
+    [1.2345678901234568e21, '1234567890123456800000.0'],
+    [3.5e38, '350000000000000000000000000000000000000.0'],
+    [5e-324, `0.${'0'.repeat(323)}5`],
+    [Number.MAX_VALUE, `17976931348623157${'0'.repeat(292)}.0`],
+    [0, '0.0'],
+    [-0, '0.0'],
+  ])('writes %s as %s', (value, expected) => {
+    expect(formatShortestReal(value)).toBe(expected);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])('refuses %s', value => {
+    expect(() => formatShortestReal(value)).toThrow(InvalidArgumentError);
+  });
+});
+
 describe('properties', () => {
+  it('writes every finite double as a real the lexer reads back as the same number', () => {
+    // The lexer reads −0 as 0, which toStrictEqual tells apart, so negative zero is left to the unit case.
+    const finite = fc.double({ noNaN: true, noDefaultInfinity: true }).filter(value => !Object.is(value, -0));
+    fc.assert(
+      fc.property(finite, value => {
+        const text = formatShortestReal(value);
+        expect(lexedToken(text)).toStrictEqual({ kind: 'real', value, start: 0, end: text.length });
+      }),
+      { numRuns: 1000 },
+    );
+  });
+
   const value = fc.double({ min: -3.4e38, max: 3.4e38, noNaN: true });
   const fractionDigits = fc.integer({ min: 0, max: 10 });
 
