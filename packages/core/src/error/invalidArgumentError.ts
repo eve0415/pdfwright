@@ -73,6 +73,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `resample-rows` — `resampleRows` or `subsampleRows` was given rows that are not iterable, or a row that is not a `Uint8Array` of the row size its options give; `argument` is `rows`.
  * - `resample-options` — `resampleRows` or `subsampleRows` was given options that are not an object, an option outside its domain, or a target larger than the source on either axis, which `argument` names.
  * - `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.
+ * - `color-kind` — `fillColor` or `strokeColor` was given a colour whose `kind` is not DeviceGray, DeviceRGB, DeviceCMYK or Separation; `argument` is `color`.
  */
 export type InvalidArgumentReason =
   | 'metadata-history'
@@ -144,7 +145,8 @@ export type InvalidArgumentReason =
   | 'decoded-png'
   | 'resample-rows'
   | 'resample-options'
-  | 'page-box-name';
+  | 'page-box-name'
+  | 'color-kind';
 
 /** A caller supplied an argument or save mode this operation does not accept. */
 export class InvalidArgumentError extends PdfwrightError {

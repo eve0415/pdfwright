@@ -1,5 +1,6 @@
 import type { ClipGroup, IllustratorDocument, Item, PathItem, Subpath } from '../model/illustratorDocument.ts';
-import type { ReadIllustratorPdfOptions } from './readIllustratorPdf.ts';
+import type { IllustratorPdfContents, ReadIllustratorPdfOptions } from './readIllustratorPdf.ts';
+import type { PdfReference } from '@pdfwright/core';
 
 import {
   InvalidArgumentError,
@@ -10,16 +11,19 @@ import {
   ValidationError,
   createDocument,
   deflateZlib,
+  loadDocument,
   mm,
   pdfDate,
   pdfDateString,
+  pdfArray,
   pdfDictionary,
+  pdfInteger,
   pdfName,
   pt,
   rect,
 } from '@pdfwright/core';
 import { decompress } from 'fzstd';
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
 import { writeNative } from '../native/writeNative.ts';
 import { illustratorShapedPdf, privateDataBlocks, privateDataTextHeader, splitBlocks, zlibWrapped, zstandardWrapped } from '../testing/illustratorShapedPdf.ts';
@@ -594,6 +598,26 @@ const artwork = (item: PathItem): IllustratorDocument => ({
   lastModified: date,
 });
 
+// Two pages, the first holding the Illustrator page-piece data, with the Shift_JIS colorant painted on one of them only.
+const twoPages = (nativeData: Uint8Array, colorantPage: 1 | 2, secondBox: string): Uint8Array => {
+  const separation =
+    '/Resources<</ColorSpace<</CS0[/Separation/#82a#82#8C#82#95#82#85/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.9 0.7 0 0]/N 1>>]>>>>/Contents 40 0 R';
+  const pageObject = (box: string, colorant: boolean, pieceInfo: string): string =>
+    `<</Type/Page/Parent 2 0 R${box}${colorant ? separation : '/Resources<<>>/Contents 41 0 R'}${pieceInfo}/LastModified(${pdfDateString(date)})>>`;
+  const painted = '/CS0 cs 1 scn 10 10 20 20 re f';
+  return illustratorShapedPdf({
+    streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(nativeData) }],
+    pageDate: pdfDateString(date),
+    pageBoxes: ['/MediaBox[0 0 200 200]', secondBox],
+    update: [
+      { number: 3, body: pageObject('/MediaBox[0 0 200 200]', colorantPage === 1, '/PieceInfo<< /Illustrator 5 0 R >>') },
+      { number: 1000, body: pageObject(secondBox, colorantPage === 2, '') },
+      { number: 40, body: `<</Length ${String(painted.length)}>>\nstream\n${painted}\nendstream` },
+      { number: 41, body: '<</Length 0>>\nstream\n\nendstream' },
+    ],
+  });
+};
+
 describe('page colorant names', () => {
   // As Illustrator saves it on a Japanese system: the native copy names the swatch Ｂｌｕｅ in UTF-8, and the page names its colorant in Shift_JIS.
   const blue = { name: 'Ｂｌｕｅ', alternate: { space: 'cmyk', components: [0.9, 0.7, 0, 0] } } as const;
@@ -621,5 +645,134 @@ describe('page colorant names', () => {
   it('pairs no page colorant when a page could not be read completely', () => {
     const read = readIllustratorPdf(pdfWith('/CS0 cs 1 scn 10 10 20 20 re f /Missing Do'), options);
     expect(read.document).toStrictEqual(normalizeModel(artwork(square)));
+  });
+
+  const paired = { ...square, fill: { paint: { kind: 'spot', spot: { ...blue, nameBytes: blueShiftJis } } } } as const;
+
+  // One artboard is page 1, so a colorant on another page names no swatch, while the same colorant on page 1 does.
+  it('reads the colorants of the one artboard page only', () => {
+    expect(readIllustratorPdf(twoPages(native, 1, '/MediaBox[0 0 200 200]'), options).document).toStrictEqual(normalizeModel(artwork(paired)));
+    expect(readIllustratorPdf(twoPages(native, 2, '/MediaBox[0 0 200 200]'), options).document).toStrictEqual(normalizeModel(artwork(square)));
+  });
+
+  // Artboard 2 is page 2, so its colorants are read as well as those of page 1.
+  it('reads the colorants of every artboard page', () => {
+    const artboards = withArtboards(
+      native,
+      [artboardEntry({ left: 0, bottom: 0, right: 200, top: 200 }), artboardEntry({ left: 300, bottom: 0, right: 400, top: 100, name: 'Back' })],
+      [0, 0, 200, 200],
+    );
+    const read = readIllustratorPdf(twoPages(artboards, 2, '/MediaBox[0 0 100 100]'), options);
+    expect(read.document).toStrictEqual(
+      normalizeModel({
+        ...artwork(paired),
+        artboards: [
+          { width: 200, height: 200 },
+          { x: 300, y: 0, width: 100, height: 100, name: 'Back' },
+        ],
+      }),
+    );
+  });
+});
+
+// A package-written file whose page also draws a tree of forms four levels deep, each form drawing the one below it eight times, so 4,096 strokes in all, which only the read of the page colorants interprets.
+const nestedForms = (name: string): Uint8Array => {
+  const spot = { name, alternate: { space: 'cmyk', components: [0.9, 0.7, 0, 0] } } as const;
+  const document = loadDocument(writeIllustratorPdf(artwork({ kind: 'path', geometry: { subpaths: [outline] }, fill: { paint: { kind: 'spot', spot } } })));
+  const form = (content: string, child: PdfReference | undefined): PdfReference => {
+    const dictionary = new PdfDictionaryEntries();
+    dictionary.set(pdfName('Subtype').bytes, pdfName('Form'));
+    dictionary.set(pdfName('BBox').bytes, pdfArray([pdfInteger(0), pdfInteger(0), pdfInteger(10), pdfInteger(10)]));
+    if (child !== undefined) {
+      const forms = new PdfDictionaryEntries();
+      forms.set(pdfName('F').bytes, child);
+      const resources = new PdfDictionaryEntries();
+      resources.set(pdfName('XObject').bytes, pdfDictionary(forms));
+      dictionary.set(pdfName('Resources').bytes, pdfDictionary(resources));
+    }
+    return document.object({ kind: 'stream', dictionary, data: encoder.encode(content.repeat(8)) });
+  };
+  let tree = form('0 0 m 1 1 l S\n', undefined);
+  for (let level = 1; level < 4; level++) {
+    tree = form('/F Do\n', tree);
+  }
+  const page = document.page(0);
+  const resource = decoder.decode(page.addResource('XObject', tree));
+  const drawn = document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data: encoder.encode(`/${resource} Do\n`) });
+  const pageObject = document.get(page.reference);
+  assert(pageObject.kind === 'dictionary');
+  const contents = pageObject.entries.get(pdfName('Contents').bytes);
+  assert(contents?.kind === 'reference');
+  pageObject.entries.set(pdfName('Contents').bytes, pdfArray([contents, drawn]));
+  document.set(page.reference, pageObject);
+  return document.save().toBytes();
+};
+const limited = (pdf: Uint8Array, limits: Omit<ReadIllustratorPdfOptions, 'zstandard'>) => (): IllustratorPdfContents =>
+  readIllustratorPdf(pdf, { ...options, ...limits });
+
+describe('read limits', () => {
+  const fullWidth = nestedForms('Ｂｌｕｅ');
+  const ascii = nestedForms('Blue');
+
+  // Recorded from the implementation: the smallest caps under which the file with a full-width spot name reads, which move when core's charges or held figures or the Illustrator writer's bytes for this file change.
+  const processedLimit = 71_199;
+  const heldLimit = 4797;
+  // The same for the file with an ASCII spot name, which reads no page colorant, so its figures come from the load and the private-data block reads alone.
+  const asciiProcessedLimit = 20_984;
+  const asciiHeldLimit = 768;
+
+  it('reads under the smallest maxProcessedBytes the read of the page colorants needs and refuses one byte less', () => {
+    expect(limited(fullWidth, { maxProcessedBytes: processedLimit })()).toStrictEqual(readIllustratorPdf(fullWidth, options));
+    expect(limited(fullWidth, { maxProcessedBytes: processedLimit - 1 })).toThrow(ResourceLimitError);
+    expect(limited(fullWidth, { maxProcessedBytes: processedLimit - 1 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('reads a spot name of printable ASCII, which needs no page colorant, under a maxProcessedBytes the colorant read exceeds', () => {
+    expect(limited(ascii, { maxProcessedBytes: processedLimit - 1 })()).toStrictEqual(readIllustratorPdf(ascii, options));
+  });
+
+  it('bounds the load and the private-data block reads by maxProcessedBytes and maxHeldBytes', () => {
+    expect(limited(ascii, { maxProcessedBytes: asciiProcessedLimit })()).toStrictEqual(readIllustratorPdf(ascii, options));
+    expect(limited(ascii, { maxProcessedBytes: asciiProcessedLimit - 1 })).toThrow(ResourceLimitError);
+    expect(limited(ascii, { maxProcessedBytes: asciiProcessedLimit - 1 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(limited(ascii, { maxHeldBytes: asciiHeldLimit })()).toStrictEqual(readIllustratorPdf(ascii, options));
+    expect(limited(ascii, { maxHeldBytes: asciiHeldLimit - 1 })).toThrow(ResourceLimitError);
+    expect(limited(ascii, { maxHeldBytes: asciiHeldLimit - 1 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+  });
+
+  it('reads under the smallest maxHeldBytes the read of the page colorants needs and refuses one byte less', () => {
+    expect(limited(fullWidth, { maxHeldBytes: heldLimit })()).toStrictEqual(readIllustratorPdf(fullWidth, options));
+    expect(limited(fullWidth, { maxHeldBytes: heldLimit - 1 })).toThrow(ResourceLimitError);
+    expect(limited(fullWidth, { maxHeldBytes: heldLimit - 1 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+    expect(limited(ascii, { maxHeldBytes: heldLimit - 1 })()).toStrictEqual(readIllustratorPdf(ascii, options));
+  });
+
+  it('stops when shouldStop returns true, also once only the read of the page colorants is left', () => {
+    expect(limited(fullWidth, { shouldStop: () => true })).toThrow(ResourceLimitError);
+    expect(limited(fullWidth, { shouldStop: () => true })).toThrow(expect.objectContaining({ reason: 'stopped' }));
+    let asked = 0;
+    expect(limited(ascii, { shouldStop: () => (asked++, false) })()).toStrictEqual(readIllustratorPdf(ascii, options));
+    const asksWithoutColorants = asked;
+    asked = 0;
+    expect(limited(fullWidth, { shouldStop: () => ++asked > asksWithoutColorants })).toThrow(expect.objectContaining({ reason: 'stopped' }));
+  });
+
+  it('forwards no other load option', () => {
+    const untyped = { ...options, maxLoadProcessedBytes: 0, maxDecodedBytes: 0 };
+    expect(readIllustratorPdf(fullWidth, untyped)).toStrictEqual(readIllustratorPdf(fullWidth, options));
+  });
+
+  it.each([-1, 1.5, Number.NaN])('refuses a maxProcessedBytes or maxHeldBytes of %s', value => {
+    expect(limited(fullWidth, { maxProcessedBytes: value })).toThrow(InvalidArgumentError);
+    expect(limited(fullWidth, { maxProcessedBytes: value })).toThrow(/maxProcessedBytes/u);
+    expect(limited(fullWidth, { maxHeldBytes: value })).toThrow(InvalidArgumentError);
+    expect(limited(fullWidth, { maxHeldBytes: value })).toThrow(/maxHeldBytes/u);
+  });
+
+  it('refuses a shouldStop that is not a function', () => {
+    const notFunction: ReadIllustratorPdfOptions = { ...options };
+    Object.defineProperty(notFunction, 'shouldStop', { value: true, enumerable: true });
+    expect(() => readIllustratorPdf(fullWidth, notFunction)).toThrow(InvalidArgumentError);
+    expect(() => readIllustratorPdf(fullWidth, notFunction)).toThrow(expect.objectContaining({ argument: 'options.shouldStop' }));
   });
 });

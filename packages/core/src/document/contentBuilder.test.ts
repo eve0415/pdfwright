@@ -219,6 +219,71 @@ describe('content builder', () => {
     ]).toStrictEqual(['ValidationError', 'ValidationError', '0.25 0.5 1 rg\n0.5 G\n']);
   });
 
+  // ISO 32000-1:2008, 8.6.8, Table 74: each colour kind the builder writes has its own operator for stroking and nonstroking paint.
+  it('writes the operator of each colour kind for fill and stroke', () => {
+    expect(
+      outcome(content => {
+        content.fillColor(cmyk(0.1, 0.2, 0.3, 0.4));
+        content.strokeColor(cmyk(0.4, 0.3, 0.2, 0.1));
+        content.fillColor(rgb(0.1, 0.2, 0.3));
+        content.strokeColor(rgb(0.3, 0.2, 0.1));
+        content.fillColor(gray(0.1));
+        content.strokeColor(gray(0.2));
+        content.fillColor(spot, 0.25);
+        content.strokeColor(spot, 0.75);
+      }),
+    ).toBe('0.1 0.2 0.3 0.4 k\n0.4 0.3 0.2 0.1 K\n0.1 0.2 0.3 rg\n0.3 0.2 0.1 RG\n0.1 g\n0.2 G\n/CS1 cs\n0.25 scn\n/CS1 CS\n0.75 SCN\n');
+  });
+
+  // A kind inherited from Object.prototype, such as toString, is not one the builder writes either.
+  it.each([
+    ['ICCBased', 'fillColor', undefined],
+    ['ICCBased', 'strokeColor', undefined],
+    ['ICCBased', 'fillColor', 1],
+    ['toString', 'fillColor', undefined],
+    ['constructor', 'strokeColor', undefined],
+  ] as const)('refuses colour kind %s in %s with tint %s and keeps the content written so far', (kind, operation, tint) => {
+    const { content, finish } = createContentBuilder(5);
+    content.fillColor(gray(0.5));
+    const paint = (): void => {
+      // @ts-expect-error -- a caller without type checking can pass a colour of any kind.
+      content[operation]({ kind, components: [0.1, 0.2, 0.3, 0.4] }, tint);
+    };
+    expect(paint).toThrow(InvalidArgumentError);
+    expect(paint).toThrow(expect.objectContaining({ reason: 'color-kind', argument: 'color' }));
+    expect(ascii(finish().data)).toBe('0.5 g\n');
+  });
+
+  // The refused colour does not become the current colour, so the white check still sees the zero DeviceCMYK set before it (ISO 32000-1:2008, 8.6.7).
+  it.each([
+    [
+      'fillColor',
+      { overprintFill: true, overprintMode: 1 },
+      (content: ContentBuilder): void => {
+        content.fill('nonzero');
+      },
+    ],
+    [
+      'strokeColor',
+      { overprintStroke: true, overprintMode: 1 },
+      (content: ContentBuilder): void => {
+        content.stroke();
+      },
+    ],
+  ] as const)('keeps the current colour in the graphics state when %s refuses a colour kind', (operation, overprint, paint) => {
+    const { content } = createContentBuilder(5);
+    content[operation](cmyk(0, 0, 0, 0));
+    content.graphicsState(overprint);
+    expect(() => {
+      // @ts-expect-error -- a caller without type checking can pass a colour of any kind.
+      content[operation]({ kind: 'ICCBased', components: [0.1, 0.2, 0.3, 0.4] });
+    }).toThrow(expect.objectContaining({ constructor: InvalidArgumentError, reason: 'color-kind' }));
+    content.path(path => path.rect(0, 0, 5, 5));
+    expect(() => {
+      paint(content);
+    }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+  });
+
   // ISO 32000-1:2008, 8.4.3.2 allows width 0; the check runs on the value as written, so a width that rounds to zero is accepted.
   it.each([
     [-1, 'ValidationError'],
