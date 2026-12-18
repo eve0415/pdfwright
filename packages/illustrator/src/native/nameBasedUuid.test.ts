@@ -1,8 +1,8 @@
-import { InvalidArgumentError } from '@pdfwright/core';
+import { InvalidArgumentError, md5 } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { nameBasedUuid, uuidV3 } from './nameBasedUuid.ts';
+import { nameBasedUuid, nameBasedUuidOfDigest, uuidV3 } from './nameBasedUuid.ts';
 
 // RFC 9562, 6.6, Table 3: the DNS namespace ID.
 const dnsNamespace = new Uint8Array([0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0, 0xc0, 0x4f, 0xd4, 0x30, 0xc8]);
@@ -28,9 +28,16 @@ describe('name-based native identifiers', () => {
   it.each([
     { role: 'artboard', content: [1, 2, 3], path: '0/1', uuid: 'd7bc2e2c-2961-3ae6-9c1a-ea48eecb77be' },
     { role: 'artboard', content: [1, 2, 3], path: '', uuid: '8a78700d-5a07-303b-9cf2-c4ee311c405f' },
+    { role: 'artboard', content: [1, 2, 3], path: '1', uuid: 'bbebfbbe-c8d1-3dcc-9b62-39962cd41b77' },
+    { role: 'artboard', content: [1, 2, 3], path: '2', uuid: '1a400b39-1051-3a6b-9865-258d1998f773' },
     { role: 'raster-alpha', content: [255, 0], path: '0/1', uuid: 'a9bc2b95-d2f8-36be-aeb6-e3fc01b1ef52' },
   ])('derives the recorded identifier for role $role and path "$path"', ({ role, content, path, uuid }) => {
     expect(nameBasedUuid(role, new Uint8Array(content), path)).toBe(uuid);
+    expect(nameBasedUuidOfDigest(role, md5(new Uint8Array(content)), path)).toBe(uuid);
+  });
+
+  it.each([15, 17])('rejects a %i-byte digest', length => {
+    expect(() => nameBasedUuidOfDigest('artboard', new Uint8Array(length))).toThrow(InvalidArgumentError);
   });
 
   it('changes identifiers with content, role or path but repeats identical input', () => {

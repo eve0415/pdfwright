@@ -13,9 +13,11 @@ import { formatNativeNumber } from '../packages/illustrator/src/native/formatNat
 import { writeNative } from '../packages/illustrator/src/native/writeNative.ts';
 import { drawPage } from '../packages/illustrator/src/page/drawPage.ts';
 import {
+  artboardManualCheckModel,
   compoundManualCheckModel,
   lockedManualCheckModel,
   manualCheckModel,
+  openPathManualCheckModel,
   strokeManualCheckModel,
 } from '../packages/illustrator/src/testing/manualCheckModel.ts';
 import { readIllustratorContainer } from '../packages/illustrator/src/testing/readIllustratorPdf.ts';
@@ -32,6 +34,8 @@ const FILENAMES = [
   '07-locked.pdf',
   '08-compound.pdf',
   '09-stroke-styles.pdf',
+  '10-open-paths.pdf',
+  '11-artboards.pdf',
 ] as const;
 const CHECKLIST = `# Illustrator 30.8.2 manual check
 
@@ -45,6 +49,8 @@ Every file must open with the artboard in view. For each file, record the initia
 - \`07-locked.pdf\`: Check padlocks on Locked layer, the path inside Locked object while its layer stays unlocked, and Locked and hidden while its eye is off. Reopen the PDF and check that all three locks survive.
 - \`08-compound.pdf\`: This file has its own artwork. Check three layers in panel order: Compound die, Compound fills, Even-odd clip. In Compound die, check that the Cut stroke is one compound path of the rounded outline and the round hole. In Even-odd clip, check that the pale cyan raster shows inside the rounded outline but not inside the round hole, and that the clipping path is one compound path. In Compound fills, check that the left pair of squares fills solid and holds the arch, and that the right pair leaves a square hole. Record the fill rule the Attributes panel shows for the left compound path, the right compound path and the clipping path, and whether the Layers panel names each one Compound Path.
 - \`09-stroke-styles.pdf\`: This file has its own artwork, written with stroke styles that \`writeIllustratorPdf\` refuses. Check two layers in panel order: Dashes, Joins. In Joins, check that the Stroke panel shows, from left to right, a miter join with limit 10, a round join, a bevel join, and a miter join with limit 2, and that the fourth triangle's apex is beveled while its base corners stay mitered. In Dashes, check that each rectangle shows 4 mm dashes and 3 mm gaps, with butt, round and projecting caps from left to right, and record where the first dash of each rectangle begins, which a 2 mm phase moves along the path. Then save the file as a PDF with Preserve Illustrator Editing Capabilities and name that save as \`strokeSample\` in the export manifest.
+- \`10-open-paths.pdf\`: This file has its own artwork, written with open subpaths that \`writeIllustratorPdf\` refuses. Check three layers in panel order: Open clip, Open fills, Open strokes. In Open strokes, check that each chevron is an open path with two ends, and that the Stroke panel shows, from left to right, butt caps with a miter join, round caps with a round join, and projecting caps with a bevel join. In Open fills, check that both paths are open, each a bottom and a right side with no segment along the diagonal from its upper right corner back to its lower left one, that the orange fill still covers the triangle that diagonal closes, and that the right path's black stroke runs along the bottom and right sides only. In Open clip, check that the clipping path is open, missing its left side, and that the cyan rectangle shows only inside the clipping path's rectangle. Then save the file as a PDF with Preserve Illustrator Editing Capabilities and name that save as \`openPathSample\` in the export manifest.
+- \`11-artboards.pdf\`: This file has its own artwork, written with three artboards that \`writeIllustratorPdf\` refuses. Check that the Artboards panel lists Front, Back and 帯 ラベル in that order, at 100 × 70 mm, 60 × 50 mm and 80 × 30 mm, with Back 120 mm right of Front's left edge and 30 mm below its bottom edge and 帯 ラベル 10 mm left of Front's left edge and 90 mm above its bottom edge, and that Front is the active artboard. Check two layers in panel order: Frames, Fills. On each artboard, check a black frame 5 mm inside its edges and one filled rectangle in its lower left: cyan on Front, magenta on Back and yellow on 帯 ラベル, each 15, 25 and 35 mm wide. Record each artboard's ruler origin. Then save the file as a PDF with Preserve Illustrator Editing Capabilities and name that save as \`artboardSample\` in the export manifest.
 `;
 
 /** Re-encodes the native data as a single-segment Zstandard frame that declares its 4-byte content size (RFC 8878, 3.1.1.1.1 and 3.1.1.1.4). */
@@ -133,6 +139,8 @@ export const writeManualCheckSet = async (directory: string): Promise<ReadonlyAr
     writeIllustratorPdf(lockedManualCheckModel()),
     writeIllustratorPdf(compoundManualCheckModel()),
     writeUnchecked(strokeManualCheckModel()),
+    writeUnchecked(openPathManualCheckModel()),
+    writeUnchecked(artboardManualCheckModel()),
   ];
   await Promise.all(
     FILENAMES.map(async (filename, index) => {

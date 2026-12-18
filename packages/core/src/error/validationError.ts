@@ -28,6 +28,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `foreign-form` — A placed form is drawn outside the document that owns it.
  * - `optional-content-name` — An optional content group name is empty or cannot be written as a PDF text string.
  * - `foreign-optional-content-group` — An optional content group is drawn outside the document that owns it.
+ * - `color-components` — A colour has a component count its colour space does not take, or a component outside 0 to 1.
+ * - `foreign-color-space` — A colour is drawn outside the document that created its colour space.
  * - `optional-content-scope` — A path or graphics state save crosses an optional content boundary, or a callback left the marked-content sequence open.
  * - `page-box-empty` — A page box selected for placement has no area inside the MediaBox.
  * - `illustrator-spot-identity` — Illustrator spot colorants with the same name bytes have conflicting definitions.
@@ -61,6 +63,8 @@ export type ValidationReason =
   | 'foreign-form'
   | 'optional-content-name'
   | 'foreign-optional-content-group'
+  | 'color-components'
+  | 'foreign-color-space'
   | 'optional-content-scope'
   | 'page-box-empty'
   | 'illustrator-spot-identity'

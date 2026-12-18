@@ -28,9 +28,11 @@ import {
   prepareFlateImage,
   prepareJpegImage,
   pt,
+  readTextString,
   rect,
   srgbProfileBytes,
   walkPaints,
+  writeGtsPdfxOutputIntent,
 } from '@pdfwright/core';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
@@ -302,6 +304,10 @@ const expectedInputs = {
   pagedParseSource: '727757d825b69c92927df77ef2bc56adf57623440bdef92c15217e9f83610d75',
   pagedLongParseSource: 'c8c1b4884aa09bb95f9ee7925877134a70b7cbec55f1a94cc43176a899754a5c',
   pagedContentStringSource: 'c4b2c351913f24e553d828c7640dff9bb71ec73c513fd95f80d07e02d7cfcd6c',
+  indirectVersionSource: '7a93c375af435263d6d49ed043d76b5fd7dbbbb39473b6170ce90584b5632f49',
+  pageProfileSource: 'c028ebac8bbb4ee67800dae2f7cd3df60d06c2e8f62fc24559a8c3d3a6a2c69a',
+  selfPlacementVersionSource: '1ff5a168df2035ba3e9e506ef7db2d6dcfa1b14e07b783d4ef5949905d354e52',
+  selfPlacementPdfDocSource: '49a3b86d4598e5bd98d6815cec741e56a98f9c2f94b4b2091774781ff782deb1',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1187,11 +1193,57 @@ const spareStreamSource = (): Uint8Array<ArrayBuffer> =>
 // A page beside object 22, a dictionary whose literal string of 10,000 bytes runs from the first page of a source read in pages of 4,096 bytes across the second into the third; the second holds no header nor cross-reference data, so a load does not read it.
 const pagedParseSource = (): Uint8Array<ArrayBuffer> => onePage('', FILL, [{ number: 22, body: `<</Pad (${'p'.repeat(10_000)})>>` }]);
 
+// A PDF 1.7 file whose catalog Version 2.0 is the indirect object 9 and whose page marks content with group 20, named by `name`, by default a string marked as UTF-8.
+const selfPlacementVersionSource = (name = '<EFBBBF41>'): Uint8Array<ArrayBuffer> =>
+  buildPdf(
+    [
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Version 9 0 R/OCProperties<</OCGs[20 0 R]/D<<>>>>>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Properties<</L 20 0 R>>>>/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('', '/OC /L BDC 0 0 1 1 re f EMC') },
+          { number: 9, body: '/2.0' },
+          { number: 20, body: `<</Type/OCG/Name${name}>>` },
+        ],
+      },
+    ],
+    { header: '%PDF-1.7' },
+  ).bytes;
+
 // A page beside object 22, a dictionary whose literal string of 30,000 bytes runs from the first page of a source read in pages of 4,096 bytes across six more; a load reads neither the second page nor the third.
 const pagedLongParseSource = (): Uint8Array<ArrayBuffer> => onePage('', FILL, [{ number: 22, body: `<</Pad (${'p'.repeat(30_000)})>>` }]);
 
 // A page whose unfiltered content stream shows a literal string of 20,000 bytes, which runs across five pages of a source read in pages of 4,096 bytes.
 const pagedContentStringSource = (): Uint8Array<ArrayBuffer> => renderSource('', `BT (${'p'.repeat(20_000)}) Tj ET`);
+
+// A page whose ColorSpace resources name three ICCBased streams, all Flate-compressed, one of them under two names: object 10 holds the synthetic CMYK profile under N 3, object 11, named by CS1 and CS2, the FOGRA28L profile under N 4, and object 12 the synthetic CMYK profile under N 4.
+const pageProfileSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/ColorSpace<</CS0[/ICCBased 10 0 R]/CS1[/ICCBased 11 0 R]/CS2[/ICCBased 11 0 R]/CS3[/ICCBased 12 0 R]>>', FILL, [
+    { number: 10, body: flate('/N 3', outputProfileBytes) },
+    { number: 11, body: flate('/N 4', fograBytes) },
+    { number: 12, body: flate('/N 4', outputProfileBytes) },
+  ]);
+
+// A PDF 1.7 file whose catalog Version 2.0 is the indirect object 9, which a load leaves unread.
+const indirectVersionSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf(
+    [
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Version 9 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>>>' },
+          { number: 9, body: '/2.0' },
+        ],
+      },
+    ],
+    { header: '%PDF-1.7' },
+  ).bytes;
 
 // `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
 const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -3678,6 +3730,10 @@ const inputs = {
   pagedParseSource: pagedParseSource(),
   pagedLongParseSource: pagedLongParseSource(),
   pagedContentStringSource: pagedContentStringSource(),
+  indirectVersionSource: indirectVersionSource(),
+  pageProfileSource: pageProfileSource(),
+  selfPlacementVersionSource: selfPlacementVersionSource(),
+  selfPlacementPdfDocSource: selfPlacementVersionSource('(A)'),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -4471,6 +4527,7 @@ const chargeMeasurements = () => {
         () => charged(inputs.filtersSource, document => document.decodeStream(pdfReference(number, 0))),
       ]),
     ),
+    'contentStreams.unfiltered': () => charged(inputs.filtersSource, document => document.page(0).contentStreams()),
     'decodeStream.wrongLength': () => charged(inputs.wrongLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.blankRun': () => charged(inputs.blankRunSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.afterLastEndstream': () => charged(inputs.afterLastEndstreamSource, document => document.decodeStream(pdfReference(4, 0))),
@@ -4852,6 +4909,19 @@ const chargeMeasurements = () => {
     'placePage.pagedView': () => placedPagedCharge('view'),
     'placePage.pagedCopy': () => placedPagedCharge('copy'),
     'placePage.pagedViewRenderRefused': refusedPagedView,
+    // A document placing itself reads its catalog Version only to decode a group name marked as UTF-8.
+    'placePage.selfUtf8GroupName': () =>
+      charged(inputs.selfPlacementVersionSource, document => {
+        expect(
+          placePage(document, document, 0).placement.optionalContent.groups.map(group => group.name),
+          'The catalog Version 2.0 must be read.',
+        ).toStrictEqual(['A']);
+      }),
+    // The same placement of a group named by a string not marked as UTF-8 leaves the catalog Version unread.
+    'placePage.selfPdfDocGroupName': () =>
+      charged(inputs.selfPlacementPdfDocSource, document => {
+        expect(placePage(document, document, 0).placement.optionalContent.groups.map(group => group.name)).toStrictEqual(['A']);
+      }),
     'convertToCmyk.paints': () => charged(paints, document => convertToCmyk(document, conversionOptions)),
     // A second conversion of the same document reads the profiles the first one read, so whether those reads are charged again is pinned here.
     'convertToCmyk.secondCall': () =>
@@ -4957,6 +5027,17 @@ const chargeMeasurements = () => {
             compareDocuments(a, b);
           },
         };
+      }),
+    // A string marked as UTF-8 reads the catalog Version, whose indirect object the load left unread.
+    'readTextString.indirectVersion': () =>
+      charged(inputs.indirectVersionSource, document => {
+        expect(readTextString(document, Uint8Array.of(0xef, 0xbb, 0xbf, 0x41)).encoding, 'The catalog Version 2.0 must be read.').toBe('utf8');
+      }),
+    // The output intent shares object 12, after decoding object 11, whose N is 4 too, once for its two names, and not object 10, whose N is 3.
+    'writeGtsPdfxOutputIntent.pageProfile': () =>
+      charged(inputs.pageProfileSource, document => {
+        const { profile } = writeGtsPdfxOutputIntent(document, { outputProfile: outputProfileBytes, ...conversionOptions.outputIntent });
+        expect(profile, 'The intent must share the page space stream that holds the profile.').toStrictEqual(pdfReference(12, 0));
       }),
     ...Object.fromEntries(
       (['geometry', 'resourcesEntry'] as const).map(method => [

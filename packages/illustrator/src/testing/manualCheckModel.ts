@@ -1,4 +1,15 @@
-import type { IllustratorDocument, Item, LineCap, PathGeometry, Point, RasterItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
+import type {
+  IllustratorDocument,
+  Item,
+  LineCap,
+  LineJoin,
+  PathGeometry,
+  Point,
+  RasterItem,
+  SpotColor,
+  Stroke,
+  Subpath,
+} from '../model/illustratorDocument.ts';
 
 import { mm, pdfDate } from '@pdfwright/core';
 
@@ -318,5 +329,115 @@ export const strokeManualCheckModel = (): IllustratorDocument => {
     ],
     lastModified: pdfDate({ year: 2026, month: 12, day: 18, hour: 12, minute: 0, second: 0, offset: 'Z' }),
     title: 'Illustrator stroke style check',
+  };
+};
+
+/**
+ * Builds open subpaths for the Illustrator open-path check, written only through the internal path that admits them.
+ * Each stroked chevron pairs one line cap with one line join (ISO 32000-1:2008, 8.4.3.3 and 8.4.3.4), the two filled paths leave their closing side open, and the clipping path leaves out the left side of its rectangle, which encloses the same area as the closed rectangle (8.5.4).
+ */
+export const openPathManualCheckModel = (): IllustratorDocument => {
+  const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+  const chevron = (left: number, cap: LineCap, join: LineJoin): Item => ({
+    kind: 'path',
+    geometry: {
+      subpaths: [
+        {
+          start: point(left, 60),
+          segments: [
+            { kind: 'line', to: point(left + 10, 42) },
+            { kind: 'line', to: point(left + 20, 60) },
+          ],
+          closed: false,
+        },
+      ],
+    },
+    stroke: { paint: black, width: mm(3), cap, join },
+  });
+  const corner = (left: number): Subpath => ({
+    start: point(left, 12),
+    segments: [
+      { kind: 'line', to: point(left + 20, 12) },
+      { kind: 'line', to: point(left + 20, 30) },
+    ],
+    closed: false,
+  });
+  return {
+    artboards: [{ width: mm(100), height: mm(70) }],
+    bleed: mm(3),
+    layers: [
+      { name: 'Open strokes', items: [chevron(8, 'butt', 'miter'), chevron(40, 'round', 'round'), chevron(72, 'projecting', 'bevel')] },
+      {
+        name: 'Open fills',
+        items: [
+          { kind: 'path', geometry: { subpaths: [corner(8)] }, fill: { paint: { kind: 'process', cmyk: [0, 0.6, 1, 0] } } },
+          {
+            kind: 'path',
+            geometry: { subpaths: [corner(40)] },
+            fill: { paint: { kind: 'process', cmyk: [0, 0.6, 1, 0] } },
+            stroke: { paint: black, width: mm(1) },
+          },
+        ],
+      },
+      {
+        name: 'Open clip',
+        items: [
+          {
+            kind: 'clipGroup',
+            clip: {
+              subpaths: [
+                {
+                  start: point(72, 10),
+                  segments: [
+                    { kind: 'line', to: point(92, 10) },
+                    { kind: 'line', to: point(92, 30) },
+                    { kind: 'line', to: point(72, 30) },
+                  ],
+                  closed: false,
+                },
+              ],
+            },
+            items: [{ kind: 'path', geometry: rectangle([70, 8, 94, 32]), fill: { paint: { kind: 'process', cmyk: [1, 0, 0, 0] } } }],
+          },
+        ],
+      },
+    ],
+    lastModified: pdfDate({ year: 2026, month: 12, day: 18, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+    title: 'Illustrator open path check',
+  };
+};
+
+/**
+ * Three artboards of different sizes at different positions for the Illustrator 30.8.2 manual check of several artboards, which `writeIllustratorPdf` refuses: Front, 100 × 70 mm, at the origin; Back, 60 × 50 mm, 20 mm right of Front and 30 mm lower; and 帯 ラベル, 80 × 30 mm, 20 mm above Front and 10 mm left of it. Each layer draws on every artboard, so a page that misplaces an artboard shows another artboard's artwork.
+ */
+export const artboardManualCheckModel = (): IllustratorDocument => {
+  const artboards = [
+    { left: 0, bottom: 0, width: 100, height: 70, name: 'Front' },
+    { left: 120, bottom: -30, width: 60, height: 50, name: 'Back' },
+    { left: -10, bottom: 90, width: 80, height: 30, name: '帯 ラベル' },
+  ] as const;
+  return {
+    artboards: artboards.map(({ left, bottom, width, height, name }) => ({ x: mm(left), y: mm(bottom), width: mm(width), height: mm(height), name })),
+    bleed: mm(3),
+    layers: [
+      {
+        name: 'Fills',
+        items: artboards.map(({ left, bottom }, index) => ({
+          kind: 'path',
+          geometry: rectangle([left + 10, bottom + 10, left + 25 + 10 * index, bottom + 25]),
+          fill: { paint: { kind: 'process', cmyk: [index === 0 ? 1 : 0, index === 1 ? 1 : 0, index === 2 ? 1 : 0, 0] } },
+        })),
+      },
+      {
+        name: 'Frames',
+        items: artboards.map(({ left, bottom, width, height }) => ({
+          kind: 'path',
+          geometry: rectangle([left + 5, bottom + 5, left + width - 5, bottom + height - 5]),
+          stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: mm(0.5) },
+        })),
+      },
+    ],
+    lastModified: pdfDate({ year: 2026, month: 12, day: 18, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+    title: 'Illustrator artboard check',
   };
 };

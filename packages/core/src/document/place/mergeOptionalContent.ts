@@ -1,7 +1,7 @@
 import type { OptionalContentConfiguration, OptionalContentObjects } from '../../content/optionalContent.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
-import type { FormCatalogObjects, FormCatalogUpdate, FormObjects } from '../formRecord.ts';
+import type { FormCatalogObjects, FormCatalogUpdate, FormObjects, PlacementReport } from '../formRecord.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
 import type { PageCopy } from './copyPage.ts';
@@ -10,7 +10,7 @@ import { checkOptionalContentEntries, readOptionalContentConfiguration } from '.
 import { unreadable } from '../../content/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { dictionaryOf, latin1, nameOf } from '../../font/fontValues.ts';
-import { readTextString } from '../../metadata/documentInfo.ts';
+import { decodeTextString, utf8Marked } from '../../metadata/documentInfo.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
@@ -78,7 +78,8 @@ export interface PlacedOptionalContent {
   readonly applications: ReadonlyArray<Application<number>>;
   readonly radios: ReadonlyArray<Radio>;
   readonly originals: ReadonlyMap<number, PdfReference>;
-  readonly addedGroups: ReadonlyArray<Group>;
+  /** Every reached group in source catalog order, as the placement reports it, with the copy id that keys its reuse. */
+  readonly reported: ReadonlyArray<PlacementReport['optionalContent']['groups'][number] & { readonly id: number }>;
   /** Undefined when the caller does not ask for it. */
   readonly alternateConfigurations: number | undefined;
 }
@@ -401,7 +402,6 @@ interface SourceRadio {
 }
 
 interface SourceRules {
-  readonly ambiguous: ReadonlySet<string>;
   readonly locked: ReadonlySet<string>;
   readonly applications: ReadonlyMap<string, ReadonlyArray<RuleMember<ConfigApplication>>>;
   readonly radios: ReadonlyMap<string, ReadonlyArray<RuleMember<SourceRadio>>>;
@@ -462,45 +462,12 @@ const byGroup = <T extends { readonly groups: ReadonlyArray<PdfReference> }>(rul
   return index;
 };
 
-// Equal group dictionaries in one source can be resolved as a single group by a reader.
-const ambiguousSourceGroups = (source: SourceIndex, usage: SourceRules['applications']): ReadonlySet<string> => {
-  const byValue = new Map<string, { readonly state: State; readonly signatures: ReadonlyArray<string>; readonly labels: Set<string>; differs: boolean }>();
-  for (const ref of references(items(source.read, source.properties?.get(GROUPS), refuse))) {
-    const label = referenceKey(ref);
-    const state = source.config?.states.get(label);
-    const group = source.read(ref);
-    if (state === undefined || group?.kind !== 'dictionary') {
-      continue;
-    }
-    const value = groupValue(group);
-    const signatures = [...new Set(usage.get(label)?.map(({ rule }) => rule.signature))].sort();
-    const known = byValue.get(value);
-    if (known === undefined) {
-      byValue.set(value, { state, signatures, labels: new Set([label]), differs: false });
-    } else {
-      known.labels.add(label);
-      known.differs ||= known.state !== state || known.signatures.length !== signatures.length || known.signatures.some((rule, i) => rule !== signatures[i]);
-    }
-  }
-  const ambiguous = new Set<string>();
-  for (const value of byValue.values()) {
-    if (value.differs) {
-      for (const label of value.labels) {
-        ambiguous.add(label);
-      }
-    }
-  }
-  return ambiguous;
-};
-
 const sourceRules = (objects: OptionalContentObjects, source: SourceIndex): SourceRules => {
   if (source.rules === undefined) {
     const { read, defaults } = source;
-    const usage = byGroup(applications(read, items(read, defaults?.get(AS), refuse), refuse));
     source.rules = {
-      ambiguous: ambiguousSourceGroups(source, usage),
       locked: new Set(references(items(read, defaults?.get(LOCKED), refuse)).map(referenceKey)),
-      applications: usage,
+      applications: byGroup(applications(read, items(read, defaults?.get(AS), refuse), refuse)),
       radios: byGroup(
         items(read, defaults?.get(RADIO), refuse).map((item, index) => {
           const groups = references(items(read, item, refuse));
@@ -576,12 +543,12 @@ export const prepareOptionalContent = (
     return refuse();
   }
   const rules = reached.length === 0 || own ? undefined : sourceRules(objects, source);
-  const version =
-    rules === undefined ? 0 : Math.max(versionNumber(page.source.structure.headerVersion), versionNumber(nameOf(read(catalog?.get(VERSION))) ?? ''));
+  const sourceVersion = (): number => Math.max(versionNumber(page.source.structure.headerVersion), versionNumber(nameOf(read(catalog?.get(VERSION))) ?? ''));
+  // A document placing itself reads the catalog Version only to decode a name marked as UTF-8, the only text strings the version changes (ISO 32000-2:2020, 7.9.2.2), as readTextString does.
+  let version = rules === undefined ? undefined : sourceVersion();
+  const known = placementHostOf(target)?.optionalGroups;
+  const reported: Array<PlacedOptionalContent['reported'][number]> = [];
   for (const { reference, label, id, state } of reached.sort((left, right) => left.order - right.order)) {
-    if (rules?.ambiguous.has(label) === true) {
-      conflict('equal source optional content groups have different states or usage');
-    }
     const object = read(reference);
     const entries = object?.kind === 'dictionary' ? object.entries : undefined;
     if (entries === undefined || repeatsKeys(entries) || nameOf(read(entries.get(TYPE))) !== 'OCG') {
@@ -591,12 +558,14 @@ export const prepareOptionalContent = (
     const intents = groupIntents(read, entries);
     const effective = applies(intents, config?.intents ?? view);
     hidden += Number(effective && state === 'off');
+    const labelValue = read(entries.get(NAME));
+    const name = labelValue?.kind === 'string' ? decodeTextString(labelValue.bytes, utf8Marked(labelValue.bytes) ? (version ??= sourceVersion()) : 0).text : '';
+    const { objectNumber, generation } = reference;
+    reported.push({ id, source: { kind: 'reference', objectNumber, generation }, name, state, added: !own && known?.has(id) !== true });
     if (own) {
       originals.set(id, reference);
       continue;
     }
-    const labelValue = read(entries.get(NAME));
-    const name = labelValue?.kind === 'string' ? readTextString(labelValue.bytes, version).text : '';
     groups.push({ id, name, state, intents, effective, locked: rules?.locked.has(label) ?? false });
   }
   if (policy === 'merge') {
@@ -613,7 +582,7 @@ export const prepareOptionalContent = (
       ? 0
       : (source.alternateCount ??= items(read, properties?.get(CONFIGS), refuse).length);
   if (groups.length === 0) {
-    return { used, hidden, groups, originals, applications: [], radios: [], addedGroups: [], alternateConfigurations };
+    return { used, hidden, groups, originals, applications: [], radios: [], reported, alternateConfigurations };
   }
   if ('page' in target) {
     const parts = internalsOf(target);
@@ -641,9 +610,7 @@ export const prepareOptionalContent = (
     }
   }
   const usage = [...byRule.values()].map(app => ({ ...app, groups: [...app.groups] }));
-  const known = placementHostOf(target)?.optionalGroups;
-  const addedGroups = groups.filter(group => known?.has(group.id) !== true);
-  return { used, hidden, groups, originals, applications: usage, radios: [...radios.values()], addedGroups, alternateConfigurations };
+  return { used, hidden, groups, originals, applications: usage, radios: [...radios.values()], reported, alternateConfigurations };
 };
 
 type ArrayObject = Extract<PdfDirectObject, { kind: 'array' }>;

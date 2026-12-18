@@ -59,6 +59,19 @@ describe('fields the writer reads but does not write', () => {
     expect(write).toThrow(expect.objectContaining({ reason }));
   });
 
+  // Admitting one feature leaves the other refused, so a document with both is refused for the one not admitted.
+  it.each([
+    { admitted: 'illustrator-open-path', reason: 'illustrator-stroke-style' },
+    { admitted: 'illustrator-stroke-style', reason: 'illustrator-open-path' },
+  ] as const)('refuses $reason when only $admitted is admitted', ({ admitted, reason }) => {
+    const prepare = (): void => {
+      prepareDocument(board([stroked({ cap: 'round' }, false)]), undefined, [admitted]);
+    };
+    expect(prepare).toThrow(UnsupportedFeatureError);
+    expect(prepare).toThrow(expect.objectContaining({ reason }));
+    expect(() => prepareDocument(board([stroked({ cap: 'round' }, false)]), undefined, ['illustrator-open-path', 'illustrator-stroke-style'])).not.toThrow();
+  });
+
   // A second artboard that validates on its own, so only the count is refused.
   const twoBoards: IllustratorDocument = {
     ...board([stroked({})]),

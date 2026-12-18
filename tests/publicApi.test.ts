@@ -53,12 +53,15 @@ import {
   pngToRgba8,
   pt,
   readContentOperations,
+  readMetadata,
+  readTextString,
   splitByFont,
   rect,
   ResourceLimitError,
   UnsupportedFeatureError,
   walkPaints,
   wrapText,
+  writeContentOperations,
 } from '@pdfwright/core';
 import { encodePng, renderPage, resampleRows, subsampleRows } from '@pdfwright/core/render';
 import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
@@ -202,6 +205,7 @@ describe('public API', () => {
         'pt',
         'readContentOperations',
         'readMetadata',
+        'readTextString',
         'readXmp',
         'rect',
         'registeredPrintingConditions',
@@ -214,6 +218,7 @@ describe('public API', () => {
         'subtract',
         'walkPaints',
         'wrapText',
+        'writeContentOperations',
         'writeGtsPdfxOutputIntent',
         'writePdfX4Metadata',
       ],
@@ -648,7 +653,14 @@ describe('@pdfwright/core', () => {
       TrimBox: { explicit: true, rect: [10, 20, 190, 90] },
       BleedBox: { explicit: false, rect: [0, 0, 200, 100] },
     });
-    expect(loaded.page(0).geometry('TrimBox')).toStrictEqual({ bbox: [10, 20, 190, 90], rotate: 0, userUnit: 1, width: 180, height: 70 });
+    expect(loaded.page(0).geometry('TrimBox')).toStrictEqual({
+      bbox: [10, 20, 190, 90],
+      rotate: 0,
+      userUnit: 1,
+      width: 180,
+      height: 70,
+      matrix: [1, 0, 0, 1, -10, -20],
+    });
     const colorants = listColorants(loaded).flatMap(({ colorants: list }) =>
       list.map(({ name, kind, painted }) => ({ name: new TextDecoder().decode(name), kind, painted })),
     );
@@ -793,6 +805,14 @@ describe('@pdfwright/core', () => {
     ]);
   });
 
+  it('writes content operations that read back as the operations', () => {
+    const operations = [...readContentOperations(latin1Bytes('q 1 0 0 1 10 20 cm BI /W 2 /H 1 /BPC 8 /CS /G ID ab EI Q'))];
+    const written = writeContentOperations(operations);
+    expect(latin1Text(written)).toBe('q\n1 0 0 1 10 20 cm\nBI /W 2 /H 1 /BPC 8 /CS /G ID ab\nEI\nQ\n');
+    const placeless = ({ operator, operands, inlineImage }: (typeof operations)[number]): object => ({ operator, operands, inlineImage });
+    expect([...readContentOperations(written)].map(placeless)).toEqual(operations.map(placeless));
+  });
+
   it('writes a named optional content group through the main entry', () => {
     const document = createDocument();
     const group = document.optionalContentGroup('Finishing');
@@ -808,6 +828,23 @@ describe('@pdfwright/core', () => {
     const entry = reference?.kind === 'reference' ? loaded.get(reference) : undefined;
     const name = entry?.kind === 'dictionary' ? entry.entries.get(pdfName('Name').bytes) : undefined;
     expect(name?.kind === 'string' ? new TextDecoder().decode(name.bytes) : name).toBe('Finishing');
+  });
+
+  it('decodes the bytes of a text string it wrote as its metadata reader reports them', () => {
+    const modificationDate = pdfDate({ year: 2026, month: 12, day: 18, hour: 9, minute: 0, second: 0, offset: 'Z' });
+    const loaded = loadDocument(
+      createDocument({ info: { title: '山A', modificationDate } })
+        .save()
+        .toBytes(),
+    );
+    const { info } = readMetadata(loaded, { scope: 'catalog' });
+    const dictionary = info?.reference === undefined ? undefined : loaded.get(info.reference);
+    const title = dictionary?.kind === 'dictionary' ? dictionary.entries.get(pdfName('Title').bytes) : undefined;
+    const expected = { text: '山A', encoding: 'utf-16be', languages: [], replaced: 0 };
+    expect([title?.kind === 'string' ? readTextString(loaded, title.bytes) : title, info?.values.get('Title')]).toStrictEqual([
+      expected,
+      { kind: 'text', ...expected },
+    ]);
   });
 
   it('refuses bytes that are not a PDF with the exported error classes', () => {

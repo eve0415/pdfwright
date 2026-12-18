@@ -20,7 +20,7 @@ import { structureBytesBudget } from '../../error/workBudget.ts';
 import { decodeStreamBytes } from '../../filter/decodeStream.ts';
 import { deflateStreamBytes } from '../../flate/deflateStreamBytes.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
-import { readTextString } from '../../metadata/documentInfo.ts';
+import { decodeTextString } from '../../metadata/documentInfo.ts';
 import { copyDictionaryWith, copyDirectWith } from '../../object/cloneObject.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
@@ -40,7 +40,7 @@ import { placementHostOf } from './placementHost.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
 const optionalContentPolicies: ReadonlySet<string> = new Set(['merge', 'refuse']);
-const groupPolicies: ReadonlySet<string> = new Set(['isolated', 'as-page']);
+const groupPolicies: ReadonlySet<string> = new Set(['isolated', 'as-page', 'none']);
 const boxNames = new Set<BoxName>(['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox']);
 const TYPE = key('Type');
 const SUBTYPE = key('Subtype');
@@ -62,9 +62,10 @@ export interface PlacePageOptions extends CopyPageOptions {
   /**
    * 'isolated' (default) isolates transparency from the target backdrop and preserves the source group's blending space and knockout setting.
    * 'as-page' copies the source Group unchanged, so a non-isolated form blends with the target backdrop.
-   * With either option, a source page with an explicit blending colour space requires a target page with the same blending space to match its appearance.
+   * 'none' writes no Group and does not copy the source Group, so the form is not a transparency group and its objects composite one by one where it is drawn (ISO 32000-1:2008, 8.10.3, 11.6.6), and `placement.group` is undefined. Under an alpha below 1, a soft mask or a blend mode other than Normal, overlapping objects then show through each other, and the source group's isolation, knockout and blending colour space are lost.
+   * With 'isolated' or 'as-page', a source page with an explicit blending colour space requires a target page with the same blending space to match its appearance.
    */
-  readonly group?: 'isolated' | 'as-page';
+  readonly group?: 'isolated' | 'as-page' | 'none';
   /** 'merge' (default) carries the source default layer states. 'refuse' rejects pages with optional content. */
   readonly optionalContent?: 'merge' | 'refuse';
   /**
@@ -268,6 +269,9 @@ interface FormGroup {
 }
 
 const formGroup = (page: PageCopy, policy: NonNullable<PlacePageOptions['group']>, transparency: boolean): FormGroup => {
+  if (policy === 'none') {
+    return { value: undefined, report: undefined };
+  }
   const source = deref(page, page.copy.group);
   if (source?.kind !== 'dictionary' && source !== undefined && source.kind !== 'null') {
     throw new ParseError('the page Group is not a dictionary', 0);
@@ -451,7 +455,7 @@ const outputIntents = (page: PageCopy, catalog: PdfDictionaryEntries | undefined
     const subtype = nameOf(objects.deref(intent?.get(S)));
     const identifier = objects.deref(intent?.get(key('OutputConditionIdentifier')));
     if (subtype !== undefined && identifier?.kind === 'string') {
-      result.push({ subtype, outputConditionIdentifier: readTextString(identifier.bytes, version).text });
+      result.push({ subtype, outputConditionIdentifier: decodeTextString(identifier.bytes, version).text });
     }
   }
   return result;
@@ -532,7 +536,7 @@ const formRecord = (
 /**
  * Places a zero-based page of a loaded PDF as a Form XObject for use with `content.form` in the target.
  * The caller may place into a created or loaded document, including the source itself. The form's size includes source rotation and UserUnit.
- * Match the target page's blending colour space to the source page group's explicit blending space for the same appearance. 'isolated' separates the form from the target backdrop; 'as-page' keeps the original group's policy.
+ * Match the target page's blending colour space to the source page group's explicit blending space for the same appearance. 'isolated' separates the form from the target backdrop; 'as-page' keeps the original group's policy; 'none' writes no group.
  * With streamData: 'view', changing the source input bytes after placement can change what the target saves. From a document loaded from a RandomAccessSource, that data is read from the source when the target reads it, as `CopyPageOptions.streamData` describes, and with 'copy' during the call.
  * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target. Use optionalContent: 'refuse' to reject pages that use layers.
  * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap, maxStructureBytes or a decoding limit, or for a source loaded from a RandomAccessSource, a read past its maxSourceReadBytes or longer than its maxReadBytes; ValidationError for a box with no area; and ParseError for unreadable page data, including a malformed box the placement reads: the chosen box, the MediaBox, the CropBox the chosen box defaults to, Rotate or UserUnit. A malformed box it does not read is ignored.
@@ -602,7 +606,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       overprint,
       ...present('outputIntents', reported.outputIntents),
       optionalContent: {
-        addedGroups: layers.addedGroups.map(group => group.name),
+        groups: layers.reported.map(({ source, name, state, added }) => ({ source, name, state, added })),
         hidden: layers.hidden,
         ...present('alternateConfigurations', layers.alternateConfigurations),
       },
@@ -616,10 +620,21 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
     const handle: PdfForm = Object.freeze({ kind: 'PdfForm', width, height, placement: report });
     return { handle, record: formRecord(page.at, entries, contents.chunks, layers, features.expression), layers };
   };
-  const { handle, record, layers } = preparePageCopy(target, source, pageIndex, options, readPlacementBoxes(box), prepare, uncopied);
+  const { handle, record, layers } = preparePageCopy(
+    target,
+    source,
+    pageIndex,
+    options,
+    readPlacementBoxes(box),
+    prepare,
+    uncopied,
+    policy === 'none' ? 'omit' : 'copy',
+  );
   const known = placementHostOf(target)?.optionalGroups;
-  for (const group of layers.addedGroups) {
-    known?.add(group.id);
+  for (const group of layers.reported) {
+    if (group.added) {
+      known?.add(group.id);
+    }
   }
   records.set(handle, record);
   return handle;

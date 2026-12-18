@@ -35,8 +35,7 @@ export const deviceSpace = (geometry: PagePlacement, size: RenderSize, memory: R
   const height = Math.max(1, Math.floor(deviceHeight + 0.5));
   const pixels = width * height;
   memory.checkPixels(Number.isSafeInteger(width) && Number.isSafeInteger(height) && Number.isSafeInteger(pixels * 4) ? pixels : Infinity);
-  const [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0] = geometry.matrix;
   // The box's lower left corner goes to the bottom left of the buffer and y turns downward.
-  const matrix = multiply([a, b, c, d, e, f], [scale, 0, 0, -scale, 0, deviceHeight]);
+  const matrix = multiply(geometry.matrix, [scale, 0, 0, -scale, 0, deviceHeight]);
   return { width, height, scale, matrix, page: { left: 0, top: 0, right: Math.min(width, deviceWidth), bottom: Math.min(height, deviceHeight) } };
 };

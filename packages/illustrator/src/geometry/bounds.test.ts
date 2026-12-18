@@ -103,6 +103,22 @@ const styledBounds = (style: Partial<Stroke>): readonly [number, number, number,
   });
   return [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY];
 };
+const openBounds = (subpaths: ReadonlyArray<Subpath>, style: Partial<Stroke>): readonly [number, number, number, number] => {
+  const bounds = artBounds({
+    artboards: [{ width: 120, height: 100 }],
+    lastModified: date,
+    layers: [
+      {
+        name: 'Open',
+        items: [
+          { kind: 'path', geometry: { subpaths: subpaths.map(subpath => ({ ...subpath, closed: false })) }, stroke: { paint: black, width: 10, ...style } },
+        ],
+      },
+    ],
+  });
+  return [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY];
+};
+
 describe('native art bounds', () => {
   it('includes the miter tip of a stroked triangle', () => {
     const document: IllustratorDocument = {
@@ -197,6 +213,59 @@ describe('native art bounds', () => {
     'bounds a closed stroke with $case',
     ({ style, expected }) => {
       const actual = styledBounds(style);
+      for (const [index, value] of expected.entries()) {
+        expect(actual[index]).toBeCloseTo(value, 9);
+      }
+    },
+  );
+
+  // The triangle above left open: its apex still joins, but its base corners are its ends, which take caps rather than joins (ISO 32000-1:2008, 8.5.3.2).
+  // A projecting cap reaches 5 beyond each end along the 45° direction the path leaves (10, 10) and enters (110, 10), so its outer corners lie at (10 − 5√2, 10) and (10, 10 − 5√2) on the left, mirrored on the right (8.4.3.3), beyond the 5 that every other point of the stroke reaches.
+  // A curve leaves its start toward its first control point and enters its end from its second, so the curve below takes its start cap along 45° and its end cap straight down; its chord would point both caps along x instead. Its height is 20 + 30t − 30t³, highest at t = 1/√3, where it is 20 + 20/√3, 5 below the top of its bounds.
+  // A zero-length segment has no direction, so a cap takes the direction of the nearest segment that has one; the triangle above with a zero-length segment at each end takes the same caps as without them.
+  // A subpath whose points all coincide has no direction at its ends, so its projecting caps add nothing beyond half the width.
+  it.each([
+    { case: 'butt caps and miter joins, which miter only the apex', subpaths: triangle, style: {}, expected: [5, 5, 115, 60 + 5 * root2] },
+    { case: 'round caps', subpaths: triangle, style: { cap: 'round' }, expected: [5, 5, 115, 60 + 5 * root2] },
+    { case: 'projecting caps', subpaths: triangle, style: { cap: 'projecting' }, expected: [10 - 5 * root2, 10 - 5 * root2, 110 + 5 * root2, 60 + 5 * root2] },
+    {
+      case: 'projecting caps and round joins',
+      subpaths: triangle,
+      style: { cap: 'projecting', join: 'round' },
+      expected: [10 - 5 * root2, 10 - 5 * root2, 110 + 5 * root2, 65],
+    },
+    {
+      case: 'projecting caps at curved ends',
+      subpaths: [{ start: [20, 20], segments: [{ kind: 'curve', control1: [30, 30], control2: [60, 40], to: [60, 20] }] }],
+      style: { cap: 'projecting' },
+      expected: [20 - 5 * root2, 20 - 5 * root2, 65, 25 + 20 / Math.sqrt(3)],
+    },
+    {
+      case: 'projecting caps past zero-length end segments',
+      subpaths: [
+        {
+          start: [10, 10],
+          segments: [
+            { kind: 'line', to: [10, 10] },
+            { kind: 'line', to: [60, 60] },
+            { kind: 'line', to: [110, 10] },
+            { kind: 'line', to: [110, 10] },
+          ],
+        },
+      ],
+      style: { cap: 'projecting' },
+      expected: [10 - 5 * root2, 10 - 5 * root2, 110 + 5 * root2, 60 + 5 * root2],
+    },
+    {
+      case: 'projecting caps on a degenerate subpath',
+      subpaths: [{ start: [50, 50], segments: [{ kind: 'line', to: [50, 50] }] }],
+      style: { cap: 'projecting' },
+      expected: [45, 45, 55, 55],
+    },
+  ] as const satisfies Array<{ case: string; subpaths: ReadonlyArray<Subpath>; style: Partial<Stroke>; expected: readonly [number, number, number, number] }>)(
+    'bounds an open stroke with $case',
+    ({ subpaths, style, expected }) => {
+      const actual = openBounds(subpaths, style);
       for (const [index, value] of expected.entries()) {
         expect(actual[index]).toBeCloseTo(value, 9);
       }

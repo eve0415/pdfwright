@@ -192,13 +192,20 @@ describe('placePage', () => {
     [270, 270, [0, 2.5, -2.5, 0, 147.5, -25], [105, 200]],
     [-90, 270, [0, 2.5, -2.5, 0, 147.5, -25], [105, 200]],
     [450, 90, [0, -2.5, 2.5, 0, -42.5, 225], [105, 200]],
-  ] as const)('maps an offset crop box, unit and rotation %s into the form', (rotate, normalized, matrix, size) => {
-    const input = loadDocument(makePdf('/UserUnit 2.5', [], '', `/CropBox[10 17 90 59]/Rotate ${String(rotate)}`));
-    const form = placePage(createDocument(), input, 0);
-    const saved = drawn(input);
-    expect([form.width, form.height, form.placement.rotate, form.placement.userUnit]).toStrictEqual([...size, normalized, 2.5]);
-    expect([numbers(formEntry(saved, 'Matrix')), numbers(formEntry(saved, 'BBox'))]).toStrictEqual([matrix, [10, 17, 90, 59]]);
-  });
+  ] as const)(
+    'maps an offset crop box, unit and rotation %s into the form under the matrix LoadedPage.geometry returns',
+    (rotate, normalized, matrix, size) => {
+      const input = loadDocument(makePdf('/UserUnit 2.5', [], '', `/CropBox[10 17 90 59]/Rotate ${String(rotate)}`));
+      const form = placePage(createDocument(), input, 0);
+      const saved = drawn(input);
+      expect([form.width, form.height, form.placement.rotate, form.placement.userUnit]).toStrictEqual([...size, normalized, 2.5]);
+      expect([numbers(formEntry(saved, 'Matrix')), numbers(formEntry(saved, 'BBox')), input.page(0).geometry().matrix]).toStrictEqual([
+        matrix,
+        [10, 17, 90, 59],
+        matrix,
+      ]);
+    },
+  );
 
   it.each([
     ['MediaBox', [0, 0, 140, 100]],
@@ -459,7 +466,7 @@ describe('placePage', () => {
       droppedEntries: 0,
       resourceless: 0,
     });
-    expect(report.optionalContent).toStrictEqual({ addedGroups: [], hidden: 0, alternateConfigurations: 0 });
+    expect(report.optionalContent).toStrictEqual({ groups: [], hidden: 0, alternateConfigurations: 0 });
   });
 
   it('joins an array with whitespace so graphics state and operands cross stream boundaries', () => {
@@ -531,6 +538,9 @@ describe('placePage', () => {
     ['', '/CA .6', 'isolated', { isolated: true, knockout: false, colorSpace: undefined, added: true }],
     ['', '/SMask<</S/Alpha>>', 'isolated', { isolated: true, knockout: false, colorSpace: undefined, added: true }],
     ['', '/BM/Difference', 'as-page', undefined],
+    ['/Group<</S/Transparency/I false/K true/CS/DeviceRGB>>', '', 'none', undefined],
+    ['/Group 5 0 R', '/BM/Difference', 'none', undefined],
+    ['', '/BM/Difference', 'none', undefined],
   ] as const)('writes the page group %s with graphics state %s and policy %s', (group, state, policy, expected) => {
     const input = loadDocument(
       makePdf(`${group}/Resources<</ExtGState<</GS<</Type/ExtGState${state}>>>>>>`, [{ number: 5, body: '<</S/Transparency/I false/K true/CS/DeviceGray>>' }]),
@@ -553,6 +563,26 @@ describe('placePage', () => {
             expected.colorSpace,
           ],
     );
+  });
+
+  it('copies no page group under group none', () => {
+    const input = loadDocument(
+      makePdf('/Contents 4 0 R/Group 5 0 R', [
+        { number: 4, body: streamBody('', contents) },
+        { number: 5, body: '<</S/Transparency/CS[/ICCBased 6 0 R]>>' },
+        { number: 6, body: streamBody('/N 3', 'profile') },
+      ]),
+    );
+    expect(placePage(createDocument(), input, 0, { group: 'as-page' }).placement.copied.objects).toBe(3);
+    expect(placePage(createDocument(), input, 0, { group: 'none' }).placement.copied.objects).toBe(1);
+  });
+
+  it('ignores a malformed page group under group none', () => {
+    const input = loadDocument(makePdf('/Contents 4 0 R/Group 7', [{ number: 4, body: streamBody('', contents) }]));
+    const isolated = (): PdfForm => placePage(createDocument(), input, 0);
+    expect(isolated).toThrow(ParseError);
+    expect(isolated).toThrow(expect.objectContaining({ offset: 0 }));
+    expect(placePage(createDocument(), input, 0, { group: 'none' }).placement.group).toBeUndefined();
   });
 
   it('enforces both copy caps at the limit and one past it', () => {
