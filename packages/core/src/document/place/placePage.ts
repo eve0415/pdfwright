@@ -1,3 +1,4 @@
+import type { OptionalContentSelection, SelectedGroups } from '../../content/optionalContent.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { SourceData } from '../../save/emitter.ts';
@@ -8,13 +9,16 @@ import type { PdfDocument } from '../pdfDocument.ts';
 import type { CopyPageOptions, PageCopy } from './copyPage.ts';
 import type { PlacedOptionalContent } from './mergeOptionalContent.ts';
 import type { CopiedObject } from './placementHost.ts';
+import type { SelectedPlacement } from './selectedLayers.ts';
 
+import { selectedGroups } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../../error/validationError.ts';
 import { structureBytesBudget } from '../../error/workBudget.ts';
 import { decodeStreamBytes } from '../../filter/decodeStream.ts';
@@ -35,11 +39,12 @@ import { pageGeometry } from '../pageGeometry.ts';
 import { versionNumber } from '../readStructure.ts';
 
 import { preparePageCopy } from './copyPage.ts';
+import { layerFilterBudget } from './filterLayers.ts';
 import { listedGroups, prepareOptionalContent, registerOptionalContent } from './mergeOptionalContent.ts';
 import { placementHostOf } from './placementHost.ts';
+import { placeSelection } from './selectedLayers.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
-const optionalContentPolicies: ReadonlySet<string> = new Set(['merge', 'merge-all', 'refuse']);
 const groupPolicies: ReadonlySet<string> = new Set(['isolated', 'as-page', 'none']);
 const boxNames = new Set<BoxName>(['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox']);
 const TYPE = key('Type');
@@ -53,6 +58,8 @@ const K = key('K');
 const FILTER = key('Filter');
 const DECODE_PARMS = key('DecodeParms');
 const XOBJECT = pdfName('XObject');
+const FLATE_DECODE = pdfName('FlateDecode');
+const OC = key('OC');
 const TRUE = { kind: 'boolean', value: true } as const;
 
 /** Selects the page boundary and transparency policy, the report fields to fill, and bounds the objects copied into a target and the source reads outside them. */
@@ -70,8 +77,18 @@ export interface PlacePageOptions extends CopyPageOptions {
    * 'merge' (default) carries the source default layer states of the groups the page reaches, and lists them flat in the target's layer order.
    * 'merge-all' carries every group the source configuration lists, reached or not, with the same states, locks, usage applications and radio groups, and the source default configuration's Order tree, with its labels and nesting, once for each group the target does not list yet. Reuse is per loaded source, so a caller that loads the source again for each placement gets every listed group and its tree once per load. A document placing itself keeps its own groups, copies none and reports the groups the page reaches, as with 'merge'.
    * 'refuse' rejects pages with optional content.
+   * An `OptionalContentSelection` draws exactly what the page draws with the groups `on` holds on and every other group off, as `renderPage` draws it with that selection, as artwork with no optional content: the form names no group, `placement.optionalContent.groups` is empty and `kept` lists the selected groups the page's content names. The selection is read once, before anything is copied; an item that is not a reference with a positive safe-integer object number and a generation from 0 to 65535, or more than 1,000,000 items, throws InvalidArgumentError. The strings 'default', 'print' and 'ignore' that the inspectors accept are refused here; to bake the default states, select the groups `listOptionalContent` reports with `defaultState` 'on'.
    */
-  readonly optionalContent?: 'merge' | 'merge-all' | 'refuse';
+  readonly optionalContent?: 'merge' | 'merge-all' | 'refuse' | OptionalContentSelection;
+  /**
+   * With an `OptionalContentSelection`: 'keep' (default) draws content outside any optional content, including content under a group OCProperties does not list; 'drop' leaves it out, still drawing what a selected group shows inside a form drawn there.
+   * Given with any other `optionalContent`, InvalidArgumentError.
+   */
+  readonly unlayered?: 'keep' | 'drop';
+  /** With an `OptionalContentSelection`, the most content operations the filter reads, a form's at every draw, as `renderPage`'s `maxOperations` bounds what it interprets; past it ResourceLimitError `max-operations`. Checked on every call. Default 10,000,000. */
+  readonly maxOperations?: number;
+  /** With an `OptionalContentSelection`, the most decoded content bytes the filter reads, a form's at every draw, as `renderPage`'s `maxContentBytes`; past it ResourceLimitError `max-content-bytes`. Checked on every call. Default 268,435,456. */
+  readonly maxContentBytes?: number;
   /**
    * The report fields to fill that read source objects only the report needs, each true by default.
    * A field set to false is absent from `placement`, and the call reads nothing for it. A key that names no field throws InvalidArgumentError.
@@ -135,6 +152,47 @@ const reportFields = (report: PlacePageOptions['report']): ReportFields => {
   };
 };
 
+type OptionalContentPolicy = 'merge' | 'merge-all' | 'refuse';
+
+const isPolicy = (value: string): value is OptionalContentPolicy => value === 'merge' || value === 'merge-all' || value === 'refuse';
+
+// A caller without type checking can pass anything; a selection is checked and copied before anything is copied, as the inspectors check theirs.
+const optionalContentOf = (value: unknown): OptionalContentPolicy | SelectedGroups => {
+  const given = value ?? 'merge';
+  if (typeof given === 'string' && isPolicy(given)) {
+    return given;
+  }
+  if (typeof given !== 'object') {
+    throw new InvalidArgumentError(
+      `placePage: optionalContent ${shownValue(given)} is not merge, merge-all, refuse or an object with an array of references on`,
+    );
+  }
+  return selectedGroups(given, (path, shown, expected) => new InvalidArgumentError(`placePage: ${path} ${shownValue(shown)} is not ${expected}`));
+};
+
+const unlayeredOf = (value: unknown, optionalContent: OptionalContentPolicy | SelectedGroups): 'keep' | 'drop' => {
+  if (value !== undefined && typeof optionalContent === 'string') {
+    throw new InvalidArgumentError('placePage: unlayered is valid only with an optionalContent selection');
+  }
+  if (value !== undefined && value !== 'keep' && value !== 'drop') {
+    throw new InvalidArgumentError(`placePage: unlayered ${shownValue(value)} is not keep or drop`);
+  }
+  return value ?? 'keep';
+};
+
+// What a placement under a selection carries: nothing.
+const noOptionalContent = (alternateConfigurations: boolean): PlacedOptionalContent => ({
+  used: false,
+  hidden: 0,
+  groups: [],
+  applications: [],
+  radios: [],
+  originals: new Map(),
+  reported: [],
+  alternateConfigurations: alternateConfigurations ? 0 : undefined,
+  order: undefined,
+});
+
 const maxStructureBytes = (value: number | undefined, source: LoadedDocument): number => {
   // An invalid source is refused when the copy starts; the fallback only keeps this check total.
   const limit = value ?? internalsOf(source)?.maxProcessedBytes ?? 1;
@@ -144,7 +202,12 @@ const maxStructureBytes = (value: number | undefined, source: LoadedDocument): n
   return limit;
 };
 
-const deref = (page: PageCopy, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
+// What `deref` and `featuresOf` read copies through: a page copy's own lookup, or one that writes some objects in place of their copies.
+interface Copies {
+  readonly at: PageCopy['at'];
+}
+
+const deref = (page: Copies, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
   if (value?.kind !== 'reference') {
     return value;
   }
@@ -154,7 +217,7 @@ const deref = (page: PageCopy, value: PdfDirectObject | undefined): PdfDirectObj
 
 const enabled = (value: PdfDirectObject | undefined): boolean => value?.kind === 'boolean' && value.value;
 
-const blends = (page: PageCopy, value: PdfDirectObject | undefined): boolean => {
+const blends = (page: Copies, value: PdfDirectObject | undefined): boolean => {
   const mode = deref(page, value);
   const modes = mode?.kind === 'array' ? mode.items : [mode];
   return modes.some(item => {
@@ -172,12 +235,16 @@ interface Features {
   readonly colorants: ReadonlyArray<Uint8Array<ArrayBuffer>>;
 }
 
+// The copied values a placement scans for features: the page's Resources and Group, and its content streams.
+const pageRoots = (page: PageCopy): Array<PdfDirectObject | undefined> => [
+  page.copy.resources,
+  page.copy.group,
+  ...page.copy.contents.map((id): PdfDirectObject => ({ kind: 'reference', objectNumber: id, generation: 0 })),
+];
+
 // Scan copied dictionaries without decoding painting streams, so a single content stream can keep its encoding.
-const featuresOf = (page: PageCopy): Features => {
-  const pending: Array<PdfDirectObject | undefined> = [page.copy.resources, page.copy.group];
-  for (const id of page.copy.contents) {
-    pending.push({ kind: 'reference', objectNumber: id, generation: 0 });
-  }
+const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefined>): Features => {
+  const pending: Array<PdfDirectObject | undefined> = [...roots];
   const visited = new Set<number>();
   const colorants = new Map<string, Uint8Array>();
   let transparency = false;
@@ -343,6 +410,14 @@ const formContents = (page: PageCopy): FormContents => {
     }
     return { chunks: streamSpans(stream.data), entries };
   }
+  const { spans, length } = decodedContents(page);
+  currentMeter().charge(length);
+  const encoded = deflateStreamBytes(streamBytesFromSpans(spans, length));
+  return { chunks: [encoded], entries: [[FILTER, pdfName('FlateDecode')]] };
+};
+
+/** The page's content streams decoded and joined, a line feed between each two, as the spans of the joined bytes and their length. */
+const decodedContents = (page: PageCopy): { readonly spans: ReadonlyArray<Uint8Array>; readonly length: number } => {
   const spans: Array<Uint8Array> = [];
   const { maxDecodedBytes } = page.source;
   let total = 0;
@@ -381,10 +456,7 @@ const formContents = (page: PageCopy): FormContents => {
     }
   }
   // ISO 32000-1:2008, Table 30: the streams are concatenated at lexical token boundaries, retaining state across streams.
-  const length = total + page.copy.contents.length - 1;
-  currentMeter().charge(length);
-  const encoded = deflateStreamBytes(streamBytesFromSpans(spans, length));
-  return { chunks: [encoded], entries: [[FILTER, pdfName('FlateDecode')]] };
+  return { spans, length: Math.max(0, total + page.copy.contents.length - 1) };
 };
 
 interface ResourceSharing {
@@ -542,8 +614,8 @@ const formRecord = (
  * The caller may place into a created or loaded document, including the source itself. The form's size includes source rotation and UserUnit.
  * Match the target page's blending colour space to the source page group's explicit blending space for the same appearance. 'isolated' separates the form from the target backdrop; 'as-page' keeps the original group's policy; 'none' writes no group.
  * With streamData: 'view', changing the source input bytes after placement can change what the target saves. From a document loaded from a RandomAccessSource, that data is read from the source when the target reads it, as `CopyPageOptions.streamData` describes, and with 'copy' during the call.
- * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target. Use optionalContent: 'merge-all' to register every listed group and the source layer order as well, or 'refuse' to reject pages that use layers.
- * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap, maxStructureBytes or a decoding limit, or for a source loaded from a RandomAccessSource, a read past its maxSourceReadBytes or longer than its maxReadBytes; ValidationError for a box with no area; and ParseError for unreadable page data, including a malformed box the placement reads: the chosen box, the MediaBox, the CropBox the chosen box defaults to, Rotate or UserUnit. A malformed box it does not read is ignored.
+ * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target. Use optionalContent: 'merge-all' to register every listed group and the source layer order as well, 'refuse' to reject pages that use layers, or an `OptionalContentSelection` to draw only the chosen groups as artwork with no optional content, the page and the forms it draws rewritten to keep what the selection draws (ISO 32000-1:2008, 8.11.3.1): hidden text stays as invisible text that text extraction finds, and the copy caps count the page's whole copy, since the filter runs after the copy.
+ * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap, maxStructureBytes, a decoding limit or, under a selection, maxOperations, maxContentBytes or a nesting limit, or for a source loaded from a RandomAccessSource, a read past its maxSourceReadBytes or longer than its maxReadBytes; ValidationError for a box with no area; and ParseError for unreadable page data, including a malformed box the placement reads: the chosen box, the MediaBox, the CropBox the chosen box defaults to, Rotate or UserUnit. A malformed box it does not read is ignored.
  * Throws InvalidArgumentError for an invalid document handle, page index or option. Drawing the returned form in a different target throws ValidationError with reason 'foreign-form'.
  */
 export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: PlacePageOptions = {}): PdfForm => {
@@ -553,29 +625,47 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
   }
   const box = options.box ?? 'CropBox';
   const policy = options.group ?? 'isolated';
-  const optionalContent = options.optionalContent ?? 'merge';
+  const optionalContent = optionalContentOf(options.optionalContent);
+  const unlayered = unlayeredOf(options.unlayered, optionalContent);
+  const budget = layerFilterBudget('placePage', options);
   if (!boxNames.has(box)) {
     throw new InvalidArgumentError('placePage: box must name a page boundary');
   }
   if (!groupPolicies.has(policy)) {
     throw new InvalidArgumentError(`placePage: unsupported group policy ${shownValue(policy)}`);
   }
-  if (!optionalContentPolicies.has(optionalContent)) {
-    throw new InvalidArgumentError('placePage: optionalContent must be merge, merge-all or refuse');
-  }
   const fields = reportFields(options.report);
   const uncopied = structureBytesBudget(maxStructureBytes(options.maxStructureBytes, source));
   const outside = <R>(read: () => R): R => withinBudget(uncopied, read);
+  // ISO 32000-1:2008, 8.11.3.1: the page filtered to what it draws under the selection, written over its copy.
+  const selected = (page: PageCopy<PlacementBoxes>, selection: SelectedGroups): SelectedPlacement => {
+    // Page dictionaries are outside the form closure, and page-level OC has no form-independent meaning (8.11.3).
+    if (page.page.has(OC)) {
+      throw new UnsupportedFeatureError('the source page uses optional content that cannot be placed', 'optional-content');
+    }
+    const resources = deref(page, page.copy.resources);
+    if (resources !== undefined && resources.kind !== 'null' && resources.kind !== 'dictionary') {
+      throw new ParseError('the effective page Resources is not a dictionary', 0);
+    }
+    if (page.hasNonStreamContents()) {
+      throw new ParseError('a member of the page Contents is not a stream', 0);
+    }
+    const { spans, length } = decodedContents(page);
+    return placeSelection({ page, content: streamBytesFromSpans(spans, length), selection, unlayered, budget, outside });
+  };
   const prepare = (page: PageCopy<PlacementBoxes>) => {
     const { bbox, rotate, userUnit, width, height, matrix } = pageGeometry(page.boxes, box);
     const { catalog } = page;
-    const features = featuresOf(page);
+    const placed = typeof optionalContent === 'string' ? undefined : selected(page, optionalContent);
+    const copies: Copies = placed ?? page;
+    const features = placed === undefined ? featuresOf(page, pageRoots(page)) : featuresOf(placed, [pdfDictionary(placed.resources), page.copy.group]);
     const { colorants, overprint, transparency } = features;
-    const layers = outside(() =>
-      prepareOptionalContent(target, page, catalog, optionalContent, features, { alternateConfigurations: fields.alternateConfigurations }),
-    );
+    const layers =
+      typeof optionalContent === 'string'
+        ? outside(() => prepareOptionalContent(target, page, catalog, optionalContent, features, { alternateConfigurations: fields.alternateConfigurations }))
+        : noOptionalContent(fields.alternateConfigurations);
     const group = formGroup(page, policy, transparency);
-    const contents = formContents(page);
+    const contents: FormContents = placed === undefined ? formContents(page) : { chunks: [placed.content], entries: [[FILTER, FLATE_DECODE]] };
     const resources = deref(page, page.copy.resources);
     if (resources !== undefined && resources.kind !== 'null' && resources.kind !== 'dictionary') {
       throw new ParseError('the effective page Resources is not a dictionary', 0);
@@ -591,7 +681,14 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       [SUBTYPE, pdfName('Form')],
       [key('BBox'), pdfArray(bbox.map(pdfReal))],
       [key('Matrix'), pdfArray(matrix.map(pdfReal))],
-      [RESOURCES, resources?.kind === 'dictionary' && page.copy.resources !== undefined ? page.copy.resources : pdfDictionary()],
+      [
+        RESOURCES,
+        placed !== undefined
+          ? pdfDictionary(placed.resources)
+          : resources?.kind === 'dictionary' && page.copy.resources !== undefined
+            ? page.copy.resources
+            : pdfDictionary(),
+      ],
       ...contents.entries,
     ]);
     if (group.value !== undefined) {
@@ -612,6 +709,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       optionalContent: {
         groups: layers.reported.map(({ source, name, state, added }) => ({ source, name, state, added })),
         hidden: layers.hidden,
+        kept: placed?.kept ?? [],
         ...present('alternateConfigurations', layers.alternateConfigurations),
       },
       leftBehind: {
@@ -622,7 +720,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       },
     };
     const handle: PdfForm = Object.freeze({ kind: 'PdfForm', width, height, placement: report });
-    return { handle, record: formRecord(page.at, entries, contents.chunks, layers, features.expression), layers };
+    return { handle, record: formRecord(copies.at, entries, contents.chunks, layers, features.expression), layers };
   };
   const { handle, record, layers } = preparePageCopy(
     target,

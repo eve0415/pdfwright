@@ -205,6 +205,27 @@ The read-only types allow some values taken from a borrowed object to be assigne
 
 [Editing an existing file](docs/editing.md) covers save modes, buffer ownership, object streams, comparison, memory use and reading objects and streams.
 
+## Placing chosen layers
+
+`placePage` places a page of a loaded file as a form to draw in another document. Given an object `{ on }` of group references as its `optionalContent`, it draws only those groups, exactly as `renderPage` draws the page with that selection, and writes artwork with no layers of its own. This example places the layers named White as a plate of their own, leaving out content outside any layer with `unlayered: 'drop'`.
+
+```ts
+import type { PdfDocument, PdfForm } from '@pdfwright/core';
+
+import { listOptionalContent, loadDocument, placePage } from '@pdfwright/core';
+
+// Places the first page of `input` into `target` with only the layers named `name` drawn, as artwork with no layers of its own, leaving out the content outside any layer.
+export const placeLayer = (target: PdfDocument, input: Uint8Array, name: string): PdfForm => {
+  const source = loadDocument(input);
+  const on = listOptionalContent(source)
+    .groups.filter(group => group.name?.text === name)
+    .map(group => group.reference);
+  return placePage(target, source, 0, { optionalContent: { on }, unlayered: 'drop' });
+};
+```
+
+[Placing a PDF page](packages/core/README.md#placing-a-pdf-page) gives what the filter keeps and removes, including hidden text, which stays as invisible text that extraction finds, and how the copy caps count a page whose hidden layers are large.
+
 ## Inspecting a file
 
 These functions read a loaded document without changing it. Damaged content never makes them throw: what cannot be read becomes a warning or a problem. A warning of `listColorants`, `walkPaints` or `extractText` built from a `ParseError` or `UnsupportedFeatureError` carries that error's `reason`, so a caller can act on why something could not be read without matching its `detail` ([Inspecting a file](docs/inspecting.md#errors) names the exceptions).

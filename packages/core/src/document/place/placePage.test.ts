@@ -29,7 +29,9 @@ import {
   rgb,
   walkPaints,
 } from '../../index.ts';
+import { extractText } from '../../inspect/text/extractText.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
+import { renderPage } from '../../render/renderPage.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
@@ -466,7 +468,7 @@ describe('placePage', () => {
       droppedEntries: 0,
       resourceless: 0,
     });
-    expect(report.optionalContent).toStrictEqual({ groups: [], hidden: 0, alternateConfigurations: 0 });
+    expect(report.optionalContent).toStrictEqual({ groups: [], hidden: 0, kept: [], alternateConfigurations: 0 });
   });
 
   it('joins an array with whitespace so graphics state and operands cross stream boundaries', () => {
@@ -1471,5 +1473,418 @@ describe('placePage counts every read of an object it does not copy', () => {
       probe(bytes, {}, { maxProcessedBytes: structureBytes }).outcome,
       probe(bytes, {}, { maxProcessedBytes: structureBytes - 1 }).outcome,
     ]).toStrictEqual(['placed', 'ResourceLimitError max-structure-bytes']);
+  });
+});
+
+// The number of channels two renderings of one size differ in.
+const differing = (left: Uint8ClampedArray, right: Uint8ClampedArray): number =>
+  left.reduce((count, value, index) => count + (value === right[index] ? 0 : 1), 0);
+const glyphs = (document: LoadedDocument, options: Parameters<typeof extractText>[2] = {}) =>
+  extractText(document, 0, options).glyphs.map(glyph => [glyph.text, ...glyph.origin, glyph.visible]);
+
+// A page whose `content` can select a White separation, in groups A and B, for a placement that selects B.
+const spotSource = (content: string): LoadedDocument =>
+  loadDocument(
+    makePdf(
+      '/Contents 4 0 R/Resources<</Properties<</A 20 0 R/B 21 0 R>>/ColorSpace<</SW 30 0 R>>>>',
+      [
+        { number: 4, body: streamBody('', content) },
+        { number: 20, body: '<</Type/OCG/Name(A)>>' },
+        { number: 21, body: '<</Type/OCG/Name(B)>>' },
+        { number: 30, body: '[/Separation/White/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 0.1]/N 1>>]' },
+      ],
+      '/OCProperties<</OCGs[20 0 R 21 0 R]>>',
+    ),
+  );
+const colorants = (content: string): Array<string> =>
+  placePage(createDocument(), spotSource(content), 0, { optionalContent: { on: [pdfReference(21, 0)] } }).placement.colorants.map(name => latin1Text(name));
+
+// The groups a placement that selects group 20 reports it keeps.
+const keptOfA = (document: LoadedDocument) =>
+  placePage(createDocument(), document, 0, { optionalContent: { on: [pdfReference(20, 0)] } }).placement.optionalContent.kept;
+
+describe('placePage with an optional content selection', () => {
+  // Groups A, B, C and D, the default configuration turning B off. The page fills red, draws an image in a White separation and shows text in A, fills blue and a Gold separation and draws an image whose own OC entry names B in B, fills green and shows text in C, and fills grey outside any optional content; D is listed in Properties but no content names it.
+  const LAYERED = makePdf(
+    '/Contents 4 0 R/Resources 5 0 R',
+    [
+      {
+        number: 4,
+        body: streamBody(
+          '',
+          [
+            '/OC /A BDC 1 0 0 rg 10 10 30 20 re f q 10 0 0 10 10 40 cm /ImW Do Q BT /F 10 Tf 60 88 Td (Gone) Tj ET EMC',
+            '/OC /B BDC 0 0 1 rg 50 10 20 40 re f /SG cs 1 scn 75 60 10 10 re f q 20 0 0 10 100 10 cm /Im Do Q EMC',
+            '/OC /C BDC 0 1 0 rg 80 30 20 20 re f BT /F 10 Tf 10 88 Td (Kept) Tj ET EMC',
+            '0.5 g 5 70 20 10 re f',
+          ].join('\n'),
+        ),
+      },
+      {
+        number: 5,
+        body: '<</Properties<</A 20 0 R/B 21 0 R/C 22 0 R/D 23 0 R>>/ColorSpace<</SG 31 0 R>>/XObject<</Im 32 0 R/ImW 34 0 R>>/Font<</F 33 0 R>>>>',
+      },
+      { number: 20, body: '<</Type/OCG/Name(A)>>' },
+      { number: 21, body: '<</Type/OCG/Name(B)>>' },
+      { number: 22, body: '<</Type/OCG/Name(C)>>' },
+      { number: 23, body: '<</Type/OCG/Name(D)>>' },
+      { number: 30, body: '[/Separation/White/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 0.1]/N 1>>]' },
+      { number: 31, body: '[/Separation/Gold/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.2 0.9 0.1]/N 1>>]' },
+      {
+        number: 32,
+        body: streamBody(
+          '/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/OC 21 0 R/Filter/ASCIIHexDecode',
+          'ff00ff00ffff>',
+        ),
+      },
+      { number: 33, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      { number: 34, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace 30 0 R/BitsPerComponent 8/Filter/ASCIIHexDecode', 'ff>') },
+    ],
+    '/OCProperties<</OCGs[20 0 R 21 0 R 22 0 R 23 0 R]/D<</OFF[21 0 R]>>>>',
+  );
+  // Listed in an order other than the catalog's, with D, which no content names.
+  const SELECTION = { on: [pdfReference(22, 0), pdfReference(21, 0), pdfReference(23, 0)] };
+  const SIZE = { kind: 'fit', width: 140, height: 100 } as const;
+
+  it('draws what the source draws under the selection, as artwork with no optional content', () => {
+    const source = loadDocument(LAYERED);
+    const target = createDocument();
+    const form = placePage(target, source, 0, { optionalContent: SELECTION });
+    target.addPage({ mediaBox: pageBox }).draw(content => {
+      content.form(form, [...identity]);
+    });
+    const placed = loadDocument(target.save().chunks);
+    const drawnPixels = renderPage(placed, 0, { size: SIZE }).rgba;
+    expect([
+      differing(drawnPixels, renderPage(source, 0, { size: SIZE, optionalContent: SELECTION }).rgba),
+      differing(drawnPixels, renderPage(source, 0, { size: SIZE }).rgba) > 0,
+      placed.catalog().has(key('OCProperties')),
+      form.placement.optionalContent,
+      form.placement.colorants.map(name => latin1Text(name)),
+    ]).toStrictEqual([0, true, false, { groups: [], hidden: 0, kept: [pdfReference(21, 0), pdfReference(22, 0)], alternateConfigurations: 0 }, ['Gold']]);
+    // Text in a hidden group stays as invisible text, which extraction finds.
+    expect(glyphs(placed).map(([text, , , visible]) => [text, visible])).toStrictEqual([
+      ...['G', 'o', 'n', 'e'].map(text => [text, false]),
+      ...['K', 'e', 'p', 't'].map(text => [text, true]),
+    ]);
+    expect(glyphs(placed)).toStrictEqual(glyphs(source, { optionalContent: SELECTION }));
+  });
+
+  it('reports a spot colour set in hidden content, which still applies to what follows, and leaves out one in a hidden group that keeps nothing', () => {
+    expect([
+      colorants('/OC /A BDC /SW cs 1 scn 0 0 5 5 re f EMC /OC /B BDC 10 0 5 5 re f EMC'),
+      colorants('/OC /A BDC q /SW cs 1 scn 0 0 5 5 re f Q EMC /OC /B BDC 10 0 5 5 re f EMC'),
+    ]).toStrictEqual([['White'], []]);
+  });
+
+  it('leaves the source unchanged and the copies a later merge placement reuses', () => {
+    const source = loadDocument(LAYERED);
+    const saved = (): Array<number> => source.save().chunks.flatMap(chunk => [...chunk]);
+    const before = saved();
+    const target = createDocument();
+    const selected = placePage(target, source, 0, { optionalContent: SELECTION });
+    const merged = placePage(target, source, 0);
+    target.addPage({ mediaBox: pageBox }).draw(content => {
+      content.form(selected, [...identity]);
+      content.form(merged, [...identity]);
+    });
+    const placed = loadDocument(target.save().chunks);
+    const image = (index: number): PdfDictionaryEntries | undefined => {
+      const form = forms(placed)[index];
+      const resources = form?.kind === 'stream' ? dictionaryOf(get(placed, form.dictionary.get(key('Resources')))) : undefined;
+      const xObjects = dictionaryOf(get(placed, resources?.get(key('XObject'))));
+      const drawn = get(placed, xObjects?.get(key('Im')));
+      return drawn?.kind === 'stream' ? drawn.dictionary : undefined;
+    };
+    expect([image(0)?.has(key('OC')), image(1)?.has(key('OC')), merged.placement.optionalContent.kept]).toStrictEqual([false, true, []]);
+    expect(saved()).toStrictEqual(before);
+  });
+
+  // Two content streams, marked content opened in the first and closed in the second, drawing a form with its own Resources outside any optional content, in C and in A; the form fills in B and outside any optional content, and the page fills outside any too. `wrap` puts each fill outside any optional content under X, which the selection leaves off.
+  const twoStreams = (wrap: (content: string) => string = content => content) =>
+    makePdf(
+      '/Contents[4 0 R 6 0 R]/Resources<</Properties<</A 20 0 R/B 21 0 R/C 22 0 R/X 24 0 R>>/XObject<</Fm 50 0 R>>>>',
+      [
+        { number: 4, body: streamBody('', `q 1 0 0 1 10 10 cm /Fm Do Q /OC /C BDC q 1 0 0 1 40 40 cm /Fm Do Q`) },
+        { number: 6, body: streamBody('', `EMC /OC /A BDC q 1 0 0 1 80 10 cm /Fm Do Q EMC ${wrap('0.5 g 100 60 10 10 re f')}`) },
+        { number: 20, body: '<</Type/OCG/Name(A)>>' },
+        { number: 21, body: '<</Type/OCG/Name(B)>>' },
+        { number: 22, body: '<</Type/OCG/Name(C)>>' },
+        { number: 24, body: '<</Type/OCG/Name(X)>>' },
+        {
+          number: 50,
+          body: streamBody(
+            '/Type/XObject/Subtype/Form/BBox[0 0 30 30]/Resources<</Properties<</B 21 0 R/X 24 0 R>>>>',
+            `/OC /B BDC 0 0 1 rg 0 0 10 10 re f EMC ${wrap('0 g 12 0 10 10 re f')}`,
+          ),
+        },
+      ],
+      '/OCProperties<</OCGs[20 0 R 21 0 R 22 0 R 24 0 R]/D<</OFF[21 0 R]>>>>',
+    );
+  const placedPixels = (source: LoadedDocument, options: PlacePageOptions): Uint8ClampedArray => renderPage(drawn(source, options), 0, { size: SIZE }).rgba;
+
+  it('draws a form and several content streams as the source draws them, and leaves out content outside any optional content under unlayered drop', () => {
+    const selection = { on: [pdfReference(21, 0)] };
+    const keep = placedPixels(loadDocument(twoStreams()), { optionalContent: selection });
+    const drop = placedPixels(loadDocument(twoStreams()), { optionalContent: selection, unlayered: 'drop' });
+    expect([
+      differing(keep, renderPage(loadDocument(twoStreams()), 0, { size: SIZE, optionalContent: selection }).rgba),
+      differing(drop, renderPage(loadDocument(twoStreams(content => `/OC /X BDC ${content} EMC`)), 0, { size: SIZE, optionalContent: selection }).rgba),
+      differing(keep, drop) > 0,
+    ]).toStrictEqual([0, 0, true]);
+  });
+
+  it('selects only its own square of two groups with the same name in different states', () => {
+    const source = loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources<</Properties<</S1 40 0 R/S2 41 0 R>>>>',
+        [
+          { number: 4, body: streamBody('', '/OC /S1 BDC 1 0 0 rg 10 10 20 20 re f EMC /OC /S2 BDC 0 0 1 rg 50 10 20 20 re f EMC') },
+          { number: 40, body: '<</Type/OCG/Name(Same)>>' },
+          { number: 41, body: '<</Type/OCG/Name(Same)>>' },
+        ],
+        '/OCProperties<</OCGs[40 0 R 41 0 R]/D<</OFF[41 0 R]>>>>',
+      ),
+    );
+    const first = { on: [pdfReference(40, 0)] };
+    const second = { on: [pdfReference(41, 0)] };
+    const rendered = (selection: { on: ReadonlyArray<ReturnType<typeof pdfReference>> }) =>
+      renderPage(source, 0, { size: SIZE, optionalContent: selection }).rgba;
+    const placedFirst = placedPixels(source, { optionalContent: first });
+    const placedSecond = placedPixels(source, { optionalContent: second });
+    expect([
+      differing(placedFirst, rendered(first)),
+      differing(placedSecond, rendered(second)),
+      differing(placedFirst, placedSecond) > 0,
+      placePage(createDocument(), source, 0, { optionalContent: second }).placement.optionalContent.kept,
+    ]).toStrictEqual([0, 0, true, [pdfReference(41, 0)]]);
+  });
+
+  it('keeps the selected groups named through a membership dictionary or an XObject OC entry, in the order OCGs lists them', () => {
+    // Selected groups A, B, C and D, and E, F and G, which the selection leaves off: membership dictionary M1 lists A and E in OCGs, M2 names B and F only in its visibility expression, form Fm has the OC entry C and image Im the OC entry G, and no content names D.
+    const source = loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources<</Properties<</M1<</Type/OCMD/OCGs[20 0 R 24 0 R]>>/M2 40 0 R>>/XObject<</Fm 50 0 R/Im 51 0 R>>>>',
+        [
+          { number: 4, body: streamBody('', '/OC /M1 BDC 0 0 10 10 re f EMC /OC /M2 BDC 20 0 10 10 re f EMC /Fm Do q 10 0 0 10 60 0 cm /Im Do Q') },
+          ...['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((name, index) => ({ number: 20 + index, body: `<</Type/OCG/Name(${name})>>` })),
+          { number: 40, body: '<</Type/OCMD/VE 41 0 R>>' },
+          { number: 41, body: '[/Or 21 0 R [/Not 25 0 R]]' },
+          { number: 50, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 140 100]/OC 22 0 R', '40 0 10 10 re f') },
+          {
+            number: 51,
+            body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/OC 26 0 R/Filter/ASCIIHexDecode', '00>'),
+          },
+        ],
+        '/OCProperties<</OCGs[26 0 R 25 0 R 24 0 R 23 0 R 22 0 R 21 0 R 20 0 R]>>',
+      ),
+    );
+    const selection = { on: [20, 21, 22, 23].map(number => pdfReference(number, 0)) };
+    expect(placePage(createDocument(), source, 0, { optionalContent: selection }).placement.optionalContent.kept).toStrictEqual([
+      pdfReference(22, 0),
+      pdfReference(21, 0),
+      pdfReference(20, 0),
+    ]);
+  });
+
+  // A page that fills in membership dictionary 40, which lists A in OCGs and has the visibility expression 41, which is the first of `expressions`, objects 41 onwards.
+  const sharedExpressions = (expressions: ReadonlyArray<string>): LoadedDocument =>
+    loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources<</Properties<</M 40 0 R>>>>',
+        [
+          { number: 4, body: streamBody('', '/OC /M BDC 0 0 10 10 re f EMC') },
+          { number: 20, body: '<</Type/OCG/Name(A)>>' },
+          { number: 40, body: '<</Type/OCMD/OCGs 20 0 R/VE 41 0 R>>' },
+          ...expressions.map((body, index) => ({ number: 41 + index, body })),
+        ],
+        '/OCProperties<</OCGs[20 0 R]>>',
+      ),
+    );
+
+  it('reads a visibility expression whose arrays share their parts or lead back to themselves once for each object', () => {
+    // Expressions 41 to 64 each name the next twice and 65 names A, which 2^24 walks of every path would take; expression 41 of the second page names A and itself.
+    const chain = [...Array.from({ length: 24 }, (_, index) => `[/Or ${String(42 + index)} 0 R ${String(42 + index)} 0 R]`), '[/Or 20 0 R]'];
+    expect([keptOfA(sharedExpressions(chain)), keptOfA(sharedExpressions(['[/Or 20 0 R 41 0 R 41 0 R]']))]).toStrictEqual([
+      [pdfReference(20, 0)],
+      [pdfReference(20, 0)],
+    ]);
+  });
+
+  const refused = (options: unknown): string => {
+    try {
+      // @ts-expect-error -- a caller without type checking can pass any value.
+      placePage(createDocument(), loadDocument(LAYERED), 0, options);
+      return 'placed';
+    } catch (error: unknown) {
+      return error instanceof InvalidArgumentError ? 'InvalidArgumentError' : String(error);
+    }
+  };
+
+  it('refuses unlayered without a selection, the inspector strings and a malformed selection, before anything is copied', () => {
+    const reference = pdfReference(21, 0);
+    expect(
+      [
+        { unlayered: 'drop' },
+        { optionalContent: 'merge', unlayered: 'keep' },
+        { optionalContent: { on: [reference] }, unlayered: 'none' },
+        { optionalContent: 'default' },
+        { optionalContent: 'print' },
+        { optionalContent: 'ignore' },
+        { optionalContent: 1 },
+        { optionalContent: { on: reference } },
+        { optionalContent: { on: [pdfName('B')] } },
+        { optionalContent: { on: [{ kind: 'reference', objectNumber: 21, generation: 65_536 }] } },
+        { optionalContent: { on: [{ kind: 'reference', objectNumber: 21, generation: 65_535 }] } },
+        { optionalContent: { on: [{ kind: 'reference', objectNumber: 0, generation: 0 }] } },
+        { optionalContent: { on: Array.from({ length: 1_000_001 }, () => reference) } },
+        { optionalContent: { on: Array.from({ length: 1_000_000 }, () => reference) } },
+        { optionalContent: { on: [reference] }, maxOperations: -1 },
+        { maxContentBytes: 0.5 },
+      ].map(refused),
+    ).toStrictEqual([
+      'InvalidArgumentError',
+      'InvalidArgumentError',
+      'InvalidArgumentError',
+      'InvalidArgumentError',
+      'InvalidArgumentError',
+      'InvalidArgumentError',
+      'InvalidArgumentError',
+      'InvalidArgumentError',
+      'InvalidArgumentError',
+      'InvalidArgumentError',
+      'placed',
+      'InvalidArgumentError',
+      'InvalidArgumentError',
+      'placed',
+      'InvalidArgumentError',
+      'InvalidArgumentError',
+    ]);
+  });
+
+  // A page whose Resources, object 5, define GS0, a constant alpha of 0.5, and image Im, and whose `content` draws form Fm, whose Resources name object 5, form Fn, which has none, or form G, whose own Resources name only Fm; Fm and Fn each fill in A under GS0 and draw Im in A, and fill in B, for a placement that selects A.
+  const sharedResources = (content: string): LoadedDocument => {
+    const drawing = '/OC /A BDC /GS0 gs 1 0 0 rg 0 0 10 10 re f q 10 0 0 10 20 0 cm /Im Do Q EMC /OC /B BDC 0 0 1 rg 0 20 10 10 re f EMC';
+    return loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources 5 0 R',
+        [
+          { number: 4, body: streamBody('', content) },
+          { number: 5, body: '<</Properties<</A 20 0 R/B 21 0 R>>/ExtGState<</GS0<</ca 0.5>>>>/XObject<</Fm 30 0 R/Fn 31 0 R/G 32 0 R/Im 33 0 R>>>>' },
+          { number: 20, body: '<</Type/OCG/Name(A)>>' },
+          { number: 21, body: '<</Type/OCG/Name(B)>>' },
+          { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 140 100]/Resources 5 0 R', drawing) },
+          { number: 31, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 140 100]', drawing) },
+          { number: 32, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 140 100]/Resources<</XObject<</Fm 30 0 R>>>>', 'q 1 0 0 1 40 40 cm /Fm Do Q') },
+          {
+            number: 33,
+            body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode', '00ff00>'),
+          },
+        ],
+        '/OCProperties<</OCGs[20 0 R 21 0 R]>>',
+      ),
+    );
+  };
+
+  it("draws a form whose Resources are the page's, and one without Resources, with the page's resources wherever it is drawn", () => {
+    const selection = { on: [pdfReference(20, 0)] };
+    const compared = (content: string): [number, boolean] => {
+      const source = sharedResources(content);
+      const placed = placedPixels(source, { optionalContent: selection });
+      return [
+        differing(placed, renderPage(source, 0, { size: SIZE, optionalContent: selection }).rgba),
+        differing(placed, renderPage(source, 0, { size: SIZE, optionalContent: { on: [] } }).rgba) > 0,
+      ];
+    };
+    expect([compared('/Fm Do'), compared('/Fn Do'), compared('/G Do')]).toStrictEqual([
+      [0, true],
+      [0, true],
+      [0, true],
+    ]);
+  });
+
+  it('refuses a page whose own dictionary has an OC entry', () => {
+    const source = loadDocument(
+      makePdf(
+        '/Contents 4 0 R/OC 20 0 R',
+        [
+          { number: 4, body: streamBody('', contents) },
+          { number: 20, body: '<</Type/OCG/Name(A)>>' },
+        ],
+        '/OCProperties<</OCGs[20 0 R]/D<<>>>>',
+      ),
+    );
+    const place = (): PdfForm => placePage(createDocument(), source, 0, { optionalContent: { on: [] } });
+    expect(place).toThrow(UnsupportedFeatureError);
+    expect(place).toThrow(expect.objectContaining({ reason: 'optional-content' }));
+  });
+
+  it('writes no group for a soft-mask group copied unfiltered whose Resources list one it never names', () => {
+    // The soft mask's group is reached through an indirect graphics state, and its Properties list A, which its content does not name.
+    const source = loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources<</ExtGState<</GS 60 0 R>>/Properties<</B 21 0 R>>>>',
+        [
+          { number: 4, body: streamBody('', '/OC /B BDC /GS gs 0 0 1 rg 10 10 100 80 re f EMC') },
+          { number: 20, body: '<</Type/OCG/Name(A)>>' },
+          { number: 21, body: '<</Type/OCG/Name(B)>>' },
+          { number: 60, body: '<</Type/ExtGState/SMask<</S/Luminosity/G 61 0 R>>>>' },
+          {
+            number: 61,
+            body: streamBody(
+              '/Type/XObject/Subtype/Form/BBox[0 0 140 100]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</Properties<</Unused 20 0 R>>>>',
+              '1 g 0 0 70 100 re f',
+            ),
+          },
+        ],
+        '/OCProperties<</OCGs[20 0 R 21 0 R]/D<</OFF[21 0 R]>>>>',
+      ),
+    );
+    const selection = { on: [pdfReference(21, 0)] };
+    const saved = (options: PlacePageOptions): string => {
+      const target = createDocument();
+      const form = placePage(target, source, 0, options);
+      target.addPage({ mediaBox: pageBox }).draw(content => {
+        content.form(form, [...identity]);
+      });
+      return target
+        .save()
+        .chunks.map(chunk => latin1Text(chunk))
+        .join('');
+    };
+    expect([
+      differing(placedPixels(source, { optionalContent: selection }), renderPage(source, 0, { size: SIZE, optionalContent: selection }).rgba),
+      saved({ optionalContent: selection }).includes('OCG'),
+      saved({}).includes('OCG'),
+    ]).toStrictEqual([0, false, true]);
+  });
+
+  it('counts the operations and content bytes of a form at every draw, placing at each limit and refusing one past it', () => {
+    // Three draws of a form whose four operations and 27 bytes are read at every draw, beside the page's three operations and 20 bytes and the 13 bytes each renamed Do writes: 15 operations and 140 bytes.
+    const source = loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources<</XObject<</Fm 50 0 R>>>>',
+        [
+          { number: 4, body: streamBody('', '/Fm Do /Fm Do /Fm Do') },
+          { number: 20, body: '<</Type/OCG/Name(A)>>' },
+          { number: 50, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</Properties<</A 20 0 R>>>>', '/OC /A BDC 0 0 1 1 re f EMC') },
+        ],
+        '/OCProperties<</OCGs[20 0 R]/D<</OFF[20 0 R]>>>>',
+      ),
+    );
+    const outcome = (limits: Pick<PlacePageOptions, 'maxOperations' | 'maxContentBytes'>): string => {
+      try {
+        placePage(createDocument(), source, 0, { optionalContent: { on: [pdfReference(20, 0)] }, ...limits });
+        return 'placed';
+      } catch (error: unknown) {
+        return error instanceof ResourceLimitError ? error.reason : String(error);
+      }
+    };
+    expect([
+      outcome({ maxOperations: 15 }),
+      outcome({ maxOperations: 14 }),
+      outcome({ maxContentBytes: 140 }),
+      outcome({ maxContentBytes: 139 }),
+    ]).toStrictEqual(['placed', 'max-operations', 'placed', 'max-content-bytes']);
   });
 });
