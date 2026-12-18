@@ -1369,3 +1369,8 @@ it("refuses an unreadable listed group under 'merge-all' that 'merge' leaves unr
   expect(place).toThrow(UnsupportedFeatureError);
   expect(place).toThrow(expect.objectContaining({ reason: 'optional-content' }));
 });
+
+it("leaves out a listed entry that is not a group under 'merge-all'", () => {
+  const source = pdf([basicPage], [...layers, { number: 22, body: '<</Type/Foo>>' }], config('/OFF[21 0 R]', '20 0 R 21 0 R 22 0 R'));
+  expect(mergeAll(createDocument(), source).placement.optionalContent.groups).toStrictEqual([carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)]);
+});
