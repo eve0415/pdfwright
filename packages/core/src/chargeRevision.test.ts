@@ -5156,6 +5156,13 @@ const chargeMeasurements = () => {
     'renderPage.textClipReadAgain': () => drawn(inputs.textClipReadAgainSource, { keptStateScaleBytes: 262_144, maxRenderBytes: 211_396 }),
     'renderPage.longNameTextClip': () => drawn(inputs.longNameTextClipSource),
     'renderPage.sharedProfile': () => drawn(inputs.sharedProfileSource, { keptStateScaleBytes: 16_000 }),
+    // The page of heldTintSource drawn into 2 by 2 pixels under a maxHeldBytes of 59,681, one short of the 208 bytes renderPage holds before the tint transform with no parsed object kept and the 59,474 its decoder's buffer of 32,768 bytes beside the 16,384 it replaces counts at the colour resolver's 1.21 times: refused growing that buffer, charged the 16,384 bytes it wrote.
+    'renderPage.heldTintRefusal': () =>
+      heldRefusalCharge(
+        inputs.heldTintSource,
+        document => renderPage(document, 0, { size: { kind: 'fit', width: 2, height: 2 }, maxHeldBytes: 59_681 }),
+        'The tint transform must pass maxHeldBytes.',
+      ),
     'renderPage.untrackedForms': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.untrackedFormsSource, { parsedObjectCacheBytes: 0 });

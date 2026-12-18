@@ -20,7 +20,7 @@ import { srgbColorSource } from '../../color/srgbSource.ts';
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { currentMeter } from '../../document/operation.ts';
-import { HeldMirror } from '../../error/heldCount.ts';
+import { HeldMirror, TakenCount } from '../../error/heldCount.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../../error/invalidProfileError.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -765,7 +765,7 @@ export interface RenderColoursOptions {
   readonly omitColorants?: OmittedColorants | undefined;
   /** renderPage's `keptStateScaleBytes`, DEFAULT_KEPT_STATE_SCALE_BYTES by default, which scales KEPT_SPACE_BYTES, KEPT_SPACES, MEMO_COLOURS and MEMO_KEY_CHARACTERS (`scaledBound`, each count kept at least 1). */
   readonly keptStateScaleBytes?: number;
-  /** Takes what the kept spaces count, once the spaces dropped to make room for one are given back and before it is kept, and gives back what is dropped, and everything at `releaseHeld`. Absent, nothing is counted. */
+  /** Takes what the kept spaces count, once the spaces dropped to make room for one are given back and before it is kept, and gives back what is dropped, and everything at `releaseHeld`; while a kept space is built, each buffer a stream it decodes writes, before the buffer is allocated, so that a stream past the room left is refused before its bytes are, keeping the decoded data taken until the space is kept or refused (CWE-770). Absent, nothing is counted. */
   readonly held?: HeldCount | undefined;
 }
 
@@ -802,6 +802,8 @@ export class RenderColours {
   private readonly uncalibratedDevices = new Map<DeviceFamily, Converter>();
   // What the kept space being built has read so far, while one is.
   private reading: Reading | undefined;
+  // What the decodes of the kept space being built have taken through the `held` option, while one is built with it: each buffer before it is allocated, and the decoded data until the space is kept, where what the kept spaces count, the data among it, is taken in its place.
+  private decodeHeld: TakenCount | undefined;
   // The deepest level checked against MAX_SPACE_DEPTH since the kept space being built, if any, began.
   private deepest = 0;
   // What gives the name the warnings raised while a space is resolved give it, while one is resolved with a name.
@@ -1144,10 +1146,23 @@ export class RenderColours {
     };
   }
 
-  // A stream's decoded data, counted; one that cannot be decoded throws the error decoding threw, of its class and with its reason, its message after `the stream cannot be decoded: ` (ISO 32000-1:2008, 7.3.8.2, Table 5, and 7.4).
+  // A stream's decoded data, counted; one that cannot be decoded throws the error decoding threw, of its class and with its reason, its message after `the stream cannot be decoded: ` (ISO 32000-1:2008, 7.3.8.2, Table 5, and 7.4). While a kept space is built under the `held` option, the decode takes each buffer through it before it is allocated, as decodedData takes them, and leaves the decoded data taken until the space is kept; a decode that fails gives back what it took.
   private decoded(stream: PdfObject & { readonly kind: 'stream' }): Uint8Array {
-    const data = decodedDataOrError(this.document, stream);
+    const taken = this.decodeHeld === undefined ? undefined : new TakenCount(this.decodeHeld);
+    const giveBack = (): void => {
+      if (taken !== undefined && taken.bytes > 0) {
+        taken.release(taken.bytes);
+      }
+    };
+    let data: Uint8Array | Unreadable;
+    try {
+      data = decodedDataOrError(this.document, stream, taken);
+    } catch (error: unknown) {
+      giveBack();
+      throw error;
+    }
     if (unreadable(data)) {
+      giveBack();
       return rethrowUndecodable('the stream cannot be decoded', data);
     }
     this.count(data.byteLength);
@@ -1331,6 +1346,15 @@ export class RenderColours {
     const outerDeepest = this.deepest;
     this.deepest = scope.depth;
     this.ledger.startAlone();
+    // The decodes of this space take through a count of their own, so that a space built inside it, once kept, gives back only what its own decodes took.
+    const outerDecodeHeld = this.decodeHeld;
+    const decodeHeld = this.options.held === undefined ? undefined : new TakenCount(this.options.held);
+    this.decodeHeld = decodeHeld;
+    const giveBack = (): void => {
+      if (decodeHeld !== undefined && decodeHeld.bytes > 0) {
+        decodeHeld.release(decodeHeld.bytes);
+      }
+    };
     try {
       let found: { readonly known: KeptSpace } | { readonly built: Resolved } | undefined;
       try {
@@ -1376,6 +1400,8 @@ export class RenderColours {
       const added = this.ledger.aloneAdded(built);
       // The kept spaces count it in the same way from what they hold: what it read beside the profiles they already held, without the profiles it adds to them.
       const kept = Math.max(keptBytesOf(built), reading.bytes - reading.held - this.ledger.freshProfiles(built).bytes);
+      // What its decodes took is given back right before the kept spaces take what they count, its decoded data among it, so that the data is never counted twice.
+      giveBack();
       return this.keep(
         keyed.key,
         at,
@@ -1386,6 +1412,9 @@ export class RenderColours {
       );
     } finally {
       this.deepest = Math.max(outerDeepest, this.deepest);
+      this.decodeHeld = outerDecodeHeld;
+      // A space refused or whose build throws keeps nothing its decodes took.
+      giveBack();
     }
   }
 

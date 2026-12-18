@@ -107,9 +107,9 @@ const messageOf = <Data extends StreamBytes>(data: Data | ParseError | Unsupport
 export const decodedData = (source: FontSource, stream: PdfStream, held?: HeldCount): Uint8Array | string =>
   messageOf(decode(source, stream, decodeStream, undefined, held));
 
-/** A stream's decoded data as decodedData decodes it, or the error that stopped the decoding, for a reader that reports the error's reason; decoded data past `maxDecodedBytes` throws ResourceLimitError. */
-export const decodedDataOrError = (source: FontSource, stream: PdfStream): Uint8Array | ParseError | UnsupportedFeatureError =>
-  decode(source, stream, decodeStream);
+/** A stream's decoded data as decodedData decodes it, `held` included, or the error that stopped the decoding, for a reader that reports the error's reason; decoded data past `maxDecodedBytes` throws ResourceLimitError. */
+export const decodedDataOrError = (source: FontSource, stream: PdfStream, held?: HeldCount): Uint8Array | ParseError | UnsupportedFeatureError =>
+  decode(source, stream, decodeStream, undefined, held);
 
 /** Decoded bytes for readers that can read an unfiltered stream directly from its spans; `meter`, the operation's by default, is charged the raw data and each filter's output, and the objects Filter and DecodeParms name are read under the operation's. */
 export const decodedBytes = (source: FontSource, stream: PdfStream, meter?: WorkMeter): StreamBytes | string =>
