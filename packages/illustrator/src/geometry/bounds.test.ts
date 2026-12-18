@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Paint, PathGeometry, PathItem, Subpath } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Paint, PathGeometry, PathItem, Stroke, Subpath } from '../model/illustratorDocument.ts';
 
 import { mm, pdfDate } from '@pdfwright/core';
 import fc from 'fast-check';
@@ -92,6 +92,17 @@ const sampledRange = (coordinates: readonly [number, number, number, number]): r
   return [around(samples.indexOf(Math.min(...samples)), -1), around(samples.indexOf(Math.max(...samples)), 1)];
 };
 
+// The triangle above, closed, stroked 10 wide: its apex joins at 90°, a miter ratio of √2, and its base corners at 45°, a ratio of 1 / sin 22.5° ≈ 2.61 (ISO 32000-1:2008, 8.4.3.5).
+// A mitered apex reaches 60 + 5√2 and a mitered base corner x = 5 − 5√2 on the left and 115 + 5√2 on the right; every other join stays within 5 of the path, and so does a cap that is not projecting.
+// A projecting cap, which a closed path has only at the ends of dashes, reaches 5√2 from the path at its corners (8.4.3.3).
+const styledBounds = (style: Partial<Stroke>): readonly [number, number, number, number] => {
+  const bounds = artBounds({
+    artboards: [{ width: 120, height: 100 }],
+    lastModified: date,
+    layers: [{ name: 'Styled', items: [{ kind: 'path', geometry: { subpaths: triangle }, stroke: { paint: black, width: 10, ...style } }] }],
+  });
+  return [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY];
+};
 describe('native art bounds', () => {
   it('includes the miter tip of a stroked triangle', () => {
     const document: IllustratorDocument = {
@@ -154,6 +165,41 @@ describe('native art bounds', () => {
     };
     expect(artBounds(document).maxY).toBe(65);
   });
+
+  const root2 = Math.sqrt(2);
+  const mitered = [5 - 5 * root2, 5, 115 + 5 * root2, 60 + 5 * root2] as const;
+  const within = [5, 5, 115, 65] as const;
+  it.each([
+    { case: 'miter joins at the default limit', style: {}, expected: mitered },
+    { case: 'round joins', style: { join: 'round' }, expected: within },
+    { case: 'bevel joins', style: { join: 'bevel' }, expected: within },
+    { case: 'a miter limit of 2, which bevels the base and miters the apex', style: { miterLimit: 2 }, expected: [5, 5, 115, 60 + 5 * root2] },
+    { case: 'a miter limit just above the apex ratio √2', style: { miterLimit: Math.SQRT2 + 1e-9 }, expected: [5, 5, 115, 60 + 5 * root2] },
+    { case: 'a miter limit just below the apex ratio √2', style: { miterLimit: Math.SQRT2 - 1e-9 }, expected: within },
+    { case: 'a miter limit of 1', style: { miterLimit: 1 }, expected: within },
+    { case: 'round caps on a dash', style: { cap: 'round', join: 'round', dash: { array: [3, 3], phase: 0 } }, expected: within },
+    { case: 'butt caps on a dash', style: { cap: 'butt', join: 'round', dash: { array: [3, 3], phase: 0 } }, expected: within },
+    { case: 'projecting caps without a dash', style: { cap: 'projecting', join: 'round' }, expected: within },
+    { case: 'projecting caps on an empty dash', style: { cap: 'projecting', join: 'round', dash: { array: [], phase: 2 } }, expected: within },
+    {
+      case: 'projecting caps on a dash',
+      style: { cap: 'projecting', join: 'round', dash: { array: [3, 3], phase: 0 } },
+      expected: [10 - 5 * root2, 10 - 5 * root2, 110 + 5 * root2, 60 + 5 * root2],
+    },
+    {
+      case: 'projecting caps on a dash with miter joins',
+      style: { cap: 'projecting', dash: { array: [3, 3], phase: 0 } },
+      expected: [5 - 5 * root2, 10 - 5 * root2, 115 + 5 * root2, 60 + 5 * root2],
+    },
+  ] as const satisfies Array<{ case: string; style: Partial<Stroke>; expected: readonly [number, number, number, number] }>)(
+    'bounds a closed stroke with $case',
+    ({ style, expected }) => {
+      const actual = styledBounds(style);
+      for (const [index, value] of expected.entries()) {
+        expect(actual[index]).toBeCloseTo(value, 9);
+      }
+    },
+  );
 
   it('uses a curve end tangent at a miter join', () => {
     // The curve arrives at (60, 60) travelling straight up, from its second control point (60, 40), while its chord from (10, 10) runs at 45°.
