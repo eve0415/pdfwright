@@ -1,5 +1,5 @@
 {
-  "revision": 76,
+  "revision": 77,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -115,6 +115,8 @@
     "extractText.clips": 102398,
     "extractText.reloadedFont": 70220633,
     "extractText.reloadedProgram": 70239408,
+    "extractText.heldProgramRefusal": 92032,
+    "extractText.heldCidToGidRefusal": 125275,
     "extractText.droppedFontText": 70215122,
     "extractText.restoredFonts": 16225358,
     "extractText.sharedCMapProblems": 655876,
