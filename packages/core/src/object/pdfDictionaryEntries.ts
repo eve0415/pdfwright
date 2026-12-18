@@ -47,8 +47,8 @@ const readsOwn = (instance: PdfDictionaryEntries, name: 'get' | 'entries', own: 
   return descriptor !== undefined && 'value' in descriptor && descriptor.value === own;
 };
 
-// Parsed dictionaries that repeated a key, of which the last value is kept.
-const repeated = new WeakSet<PdfDictionaryEntries>();
+// Parsed dictionaries that repeated a key, of which the last value is kept, each with the names it repeated as byteKey spells them.
+const repeated = new WeakMap<PdfDictionaryEntries, ReadonlySet<string>>();
 
 // Set only while parsedDictionaryEntries runs: parsed keys are kept as read, and they are already private arrays the lexer made.
 let parsedKeys = false;
@@ -159,7 +159,16 @@ export const parsedDictionaryEntries = (entries: ReadonlyArray<readonly [Uint8Ar
   try {
     const parsed = new PdfDictionaryEntries(entries);
     if (storedCount(parsed) < entries.length) {
-      repeated.add(parsed);
+      const seen = new Set<string>();
+      const names = new Set<string>();
+      for (const [key] of entries) {
+        const name = byteKey(key);
+        if (seen.has(name)) {
+          names.add(name);
+        }
+        seen.add(name);
+      }
+      repeated.set(parsed, names);
     }
     return parsed;
   } finally {
@@ -174,11 +183,15 @@ export const copiedDictionaryEntries = (source: ReadonlyPdfDictionary, entries: 
 /** Whether a parsed dictionary wrote a key more than once; 7.3.7 says no two entries "should have the same key", and the last value is kept. Internal: not exported from the package. */
 export const repeatsKeys = (entries: PdfDictionaryEntries): boolean => repeated.has(entries);
 
-/** Copies the entries and repeated-key flag, sharing their values with the original owned dictionary. */
+/** Whether a parsed dictionary wrote the name of ASCII characters, given as the string those characters spell, more than once. Internal: not exported from the package. */
+export const repeatsKey = (entries: PdfDictionaryEntries, asciiName: string): boolean => repeated.get(entries)?.has(asciiName) === true;
+
+/** Copies the entries and the names they repeated, sharing their values with the original owned dictionary. */
 export const cloneDictionaryShallow = (entries: PdfDictionaryEntries): PdfDictionaryEntries => {
   const copy = parsedDictionaryEntries([...entries.entries()]);
-  if (repeatsKeys(entries)) {
-    repeated.add(copy);
+  const names = repeated.get(entries);
+  if (names !== undefined) {
+    repeated.set(copy, names);
   }
   return copy;
 };

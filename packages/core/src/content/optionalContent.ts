@@ -8,7 +8,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { nameOf } from '../font/fontValues.ts';
-import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
+import { repeatsKey, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { inspectWarning } from './inspectWarning.ts';
@@ -84,7 +84,7 @@ export interface OptionalContentConfiguration {
   /** At most one warning of each kind, so that copying them into each membership costs a constant. */
   readonly warnings: ReadonlyArray<InspectWarning>;
   readonly complete: boolean;
-  /** Whether the catalog, OCProperties or D repeats a key, of which Ghostscript 10.05.1 reads the first and MuPDF 1.25.1, Poppler 25.03 and this the last, so that renderers may read every group's state otherwise; under a selection, D counts only when it holds an Intent, the one entry of D a selection reads. */
+  /** Whether the catalog, OCProperties or D repeats a key, of which Ghostscript 10.05.1 reads the first and MuPDF 1.25.1, Poppler 25.03 and this the last, so that renderers may read every group's state otherwise; under a selection, D counts only when it repeats Intent, the one entry of D a selection reads. */
   readonly repeated: boolean;
 }
 
@@ -520,7 +520,6 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined, sel
   }
   const printCategoriesOf = entries === undefined || selection !== undefined ? new Map<string, number>() : printCategories(reads, entries, states, failed);
   if (selection !== undefined) {
-    // The parser keeps no record of which key a dictionary repeats, so a D that repeats one is counted only when it holds the Intent a selection still reads.
     return {
       readable: true,
       entryCount: reads.entryCount,
@@ -533,7 +532,7 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined, sel
         ...unreadableWarnings(),
       ],
       complete: failures === 0 && !shape.groupsMalformed,
-      repeated: repeatsKeys(properties.entries) || (entries !== undefined && repeatsKeys(entries) && entries.has(INTENT)),
+      repeated: repeatsKeys(properties.entries) || (entries !== undefined && repeatsKey(entries, 'Intent')),
     };
   }
   return {
