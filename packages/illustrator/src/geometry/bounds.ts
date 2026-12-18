@@ -218,7 +218,8 @@ const strokedBounds = (geometry: PathGeometry, stroke: Stroke | undefined): Boun
   return stroked;
 };
 
-const itemBounds = (item: Item): Bounds | undefined => {
+/** The bounds of what an item draws, in model coordinates, or `undefined` for a group that draws nothing. */
+export const itemBounds = (item: Item): Bounds | undefined => {
   switch (item.kind) {
     case 'path': {
       return strokedBounds(item.geometry, item.stroke);
@@ -291,7 +292,8 @@ const writtenItem = (item: Item, written: WrittenNumbers): Item => {
   }
 };
 
-const visibleBounds = (layers: ReadonlyArray<Layer>, bound: (item: Item) => Bounds | undefined): Bounds | undefined => {
+/** The union of the bounds of the visible layers' items, or `undefined` when none of them draws anything. */
+export const visibleBounds = (layers: ReadonlyArray<Layer>, bound: (item: Item) => Bounds | undefined): Bounds | undefined => {
   let bounds: Bounds | undefined;
   for (const layer of layers) {
     if (layer.visible === false) {

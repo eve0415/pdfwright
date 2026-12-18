@@ -1,5 +1,5 @@
 {
-  "revision": 79,
+  "revision": 80,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -152,6 +152,8 @@
     "placePage.pagedView": 11646,
     "placePage.pagedCopy": 21301,
     "placePage.pagedViewRenderRefused": 27536,
+    "placePage.selfUtf8GroupName": 4514,
+    "placePage.selfPdfDocGroupName": 4360,
     "convertToCmyk.paints": 455076,
     "convertToCmyk.secondCall": 1012625,
     "convertToCmyk.imageBytes": 6,

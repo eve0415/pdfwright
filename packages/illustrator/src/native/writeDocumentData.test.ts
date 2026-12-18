@@ -1,7 +1,7 @@
 import type { Artboard, Bleed, IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 
-import { mm, pdfDate } from '@pdfwright/core';
+import { InvalidArgumentError, mm, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { createNativeWriter } from './nativeWriter.ts';
@@ -15,7 +15,7 @@ const render = ({ bleed, ...artboard }: Artboard & { readonly bleed?: Bleed }, n
   const document: IllustratorDocument =
     bleed === undefined ? { artboards: [artboard], layers: [], lastModified: date } : { artboards: [artboard], bleed, layers: [], lastModified: date };
   const writer = createNativeWriter();
-  writeDocumentData(writer, document, nativeOrigin === undefined ? { artboardUuid: uuid } : { artboardUuid: uuid, nativeOrigin });
+  writeDocumentData(writer, document, nativeOrigin === undefined ? { artboardUuids: [uuid] } : { artboardUuids: [uuid], nativeOrigin });
   return new TextDecoder().decode(writer.finish());
 };
 
@@ -60,5 +60,85 @@ describe('native document data', () => {
     const text = render(name === undefined ? { width: 100, height: 70 } : { width: 100, height: 70, name });
     expect(text).toContain(flag);
     expect(text).toContain(nameLine);
+  });
+});
+
+// Three artboards of different sizes, the second below and right of the first and the third above and left of it, so that each entry's corners, ruler origin, name and identifier tell it from the others; the second keeps its default name, which carries its number.
+const artboards: ReadonlyArray<Artboard> = [
+  { width: 100, height: 70, name: 'Front' },
+  { x: 150, y: -40, width: 60, height: 50 },
+  { x: -120, y: 90, width: 80, height: 30, name: '裏面 ③' },
+];
+const renderAll = (nativeOrigin?: NativeOrigin): string => {
+  const writer = createNativeWriter();
+  const uuids = ['00000000-0000-3000-8000-000000000001', '00000000-0000-3000-8000-000000000002', '00000000-0000-3000-8000-000000000003'];
+  writeDocumentData(
+    writer,
+    { artboards, layers: [], lastModified: date },
+    nativeOrigin === undefined ? { artboardUuids: uuids } : { artboardUuids: uuids, nativeOrigin },
+  );
+  return new TextDecoder().decode(writer.finish());
+};
+const entry = (selected: 0 | 1, defaultName: 0 | 1, topLeft: string, bottomRight: string, name: string, ruler: string, uuid: number): Array<string> => [
+  '%_/Dictionary :',
+  `%_${String(selected)} /Bool (IsArtboardSelected) ,`,
+  `%_${String(defaultName)} /Bool (IsArtboardDefaultName) ,`,
+  '%_0 /Bool (IsArtboardLocked) ,',
+  '%_/FillStyle : 0 1 0 0 0 Xy',
+  '%_0 J 0 j 1 w 10 M []0 d',
+  '%_0 XR',
+  '%_0 0 Xd',
+  '%_/Def ; ',
+  '%_ (EachArtboardColor) ,',
+  `%_${topLeft} /RealPointRelToROrigin`,
+  '%_ (PositionPoint1) ,',
+  `%_${bottomRight} /RealPointRelToROrigin`,
+  '%_ (PositionPoint2) ,',
+  '%_1 /Real (PAR) ,',
+  `%_(${name}) /UnicodeString (Name) ,`,
+  '%_0 /Int (DisplayMark) ,',
+  `%_${ruler} /RealPoint`,
+  '%_ (RulerOrigin) ,',
+  `%_(00000000-0000-3000-8000-00000000000${String(uuid)}) /String (ArtboardUUID) ,`,
+  '%_; ,',
+];
+// The artboard array alone, from its opening line through its closing one.
+const artboardArray = (text: string): Array<string> => {
+  const lines = text.split('\r');
+  return lines.slice(lines.indexOf('%_/Array :'), lines.indexOf('%_; (ArtboardArray) ,') + 1);
+};
+
+describe('native document data of several artboards', () => {
+  // Under the default origin native coordinates are the model's: each entry's upper-left and lower-right corners are (x, y + h) and (x + w, y), and its ruler origin is (⌊8191.5 − w/2⌋, ⌊8191.5 − h/2⌋) from its own size.
+  it('writes one entry for each artboard, the first alone selected', () => {
+    expect(artboardArray(renderAll())).toStrictEqual([
+      '%_/Array :',
+      ...entry(1, 0, '0 70', '100 0', 'Front', '8141 8156', 1),
+      ...entry(0, 1, '150 10', '210 -40', 'Artboard 2', '8161 8166', 2),
+      ...entry(0, 0, '-120 120', '-40 90', '裏面 ③', '8151 8176', 3),
+      '%_; (ArtboardArray) ,',
+    ]);
+    expect(renderAll()).toContain('%_; (ArtboardArray) ,\r%_0 /Int (CropAreaActive) ,\r');
+  });
+
+  // Under the top-left origin every native y is moved down by the first artboard's height, 70, not by each artboard's own, and each ruler origin is (8191.5 − w/2, 8191.5 + h/2) from its own size.
+  it('measures every entry from the first artboard under the top-left origin', () => {
+    expect(artboardArray(renderAll('artboard-top-left'))).toStrictEqual([
+      '%_/Array :',
+      ...entry(1, 0, '0 0', '100 -70', 'Front', '8141.5 8226.5', 1),
+      ...entry(0, 1, '150 -60', '210 -110', 'Artboard 2', '8161.5 8216.5', 2),
+      ...entry(0, 0, '-120 50', '-40 20', '裏面 ③', '8151.5 8206.5', 3),
+      '%_; (ArtboardArray) ,',
+    ]);
+  });
+
+  // The three artboards take exactly three identifiers, so two and four are each refused.
+  it.each([2, 4])('refuses %i identifiers for three artboards', count => {
+    const uuids = Array.from({ length: count }, (_value, index) => `00000000-0000-3000-8000-00000000000${String(index + 1)}`);
+    const write = (): void => {
+      writeDocumentData(createNativeWriter(), { artboards, layers: [], lastModified: date }, { artboardUuids: uuids });
+    };
+    expect(write).toThrow(InvalidArgumentError);
+    expect(write).toThrow(expect.objectContaining({ argument: 'options.artboardUuids' }));
   });
 });

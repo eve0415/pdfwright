@@ -425,6 +425,20 @@ describe('illustrator document validation', () => {
       expect(outcomeOf(withStart(x, y, artboard))).toBe(outcome);
     });
 
+    // A second artboard's corners are native coordinates on the canvas the first places, so its lower-left corner and its upper-right one, x + 20 and y + 30, meet the same limits as a path point.
+    it.each([
+      { x: -8141, y: 0, outcome: 'accepted' },
+      { x: -8141.5, y: 0, outcome: 'model' },
+      { x: 8222, y: 0, outcome: 'accepted' },
+      { x: 8222.5, y: 0, outcome: 'model' },
+      { x: 0, y: -8091, outcome: 'accepted' },
+      { x: 0, y: -8091.5, outcome: 'model' },
+      { x: 0, y: 8262, outcome: 'accepted' },
+      { x: 0, y: 8262.5, outcome: 'model' },
+    ] as const)('gives a 20 × 30 second artboard at ($x, $y) the outcome $outcome', ({ x, y, outcome }) => {
+      expect(outcomeOf({ ...withItems([], artboard), artboards: [artboard, { x, y, width: 20, height: 30 }] })).toBe(outcome);
+    });
+
     it.each([
       { width: 10, height: 10, outcome: 'accepted' },
       { width: 10.5, height: 10, outcome: 'model' },

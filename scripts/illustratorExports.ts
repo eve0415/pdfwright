@@ -24,6 +24,7 @@ export interface IllustratorExportManifest {
   readonly lockSample?: string;
   readonly strokeSample?: string;
   readonly openPathSample?: string;
+  readonly artboardSample?: string;
 }
 
 const fileInside = (directory: string, relative: string, extensions: ReadonlyArray<string>): string => {
@@ -124,6 +125,7 @@ export const readIllustratorExportManifest = async (directory: string): Promise<
   const lockSample = optionalSample('lockSample' in input ? input.lockSample : undefined, 'lock', directory);
   const strokeSample = optionalSample('strokeSample' in input ? input.strokeSample : undefined, 'stroke', directory);
   const openPathSample = optionalSample('openPathSample' in input ? input.openPathSample : undefined, 'open path', directory);
+  const artboardSample = optionalSample('artboardSample' in input ? input.artboardSample : undefined, 'artboard', directory);
   return {
     samples,
     ladderSample: input.ladderSample,
@@ -131,5 +133,6 @@ export const readIllustratorExportManifest = async (directory: string): Promise<
     ...(lockSample === undefined ? null : { lockSample }),
     ...(strokeSample === undefined ? null : { strokeSample }),
     ...(openPathSample === undefined ? null : { openPathSample }),
+    ...(artboardSample === undefined ? null : { artboardSample }),
   };
 };

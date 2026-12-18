@@ -545,3 +545,109 @@ describe('visible-page render oracle', () => {
     }
   });
 });
+
+const blackFill = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
+const block = (left: number, bottom: number, right: number, top: number): PathItem => ({
+  kind: 'path',
+  geometry: {
+    subpaths: [
+      {
+        start: [left, bottom],
+        segments: [
+          { kind: 'line', to: [right, bottom] },
+          { kind: 'line', to: [right, top] },
+          { kind: 'line', to: [left, top] },
+        ],
+      },
+    ],
+  },
+  fill: blackFill,
+});
+// One black block on each artboard, at a different place on each page: (5, 5) to (20, 25) on the first, (25, 5) to (38, 25) on the second and, inside an isolated group, (45, 5) to (58, 25) on the third, each relative to its artboard's lower-left corner.
+const boards: IllustratorDocument = {
+  artboards: [
+    { width: 100, height: 70 },
+    { x: 150, y: -40, width: 60, height: 50 },
+    { x: -120, y: 90, width: 80, height: 30 },
+  ],
+  lastModified: date,
+  layers: [
+    { name: 'Blocks', items: [block(5, 5, 20, 25), block(175, -35, 188, -15)] },
+    { name: 'Grouped', items: [{ kind: 'group', isolated: true, items: [block(-75, 95, -62, 115)] }] },
+  ],
+};
+// Page n's RGB pixels at 72 dpi, drawn by Ghostscript and by MuPDF.
+const renderPage = async (file: string, directory: string, page: number) => {
+  const gsFile = path.join(directory, `gs-${String(page)}.tif`);
+  const gsPixel = await renderRgbTiff(
+    'gs',
+    [
+      '-q',
+      '-dBATCH',
+      '-dNOPAUSE',
+      '-sDEVICE=tiff24nc',
+      '-sCompression=none',
+      '-r72',
+      `-dFirstPage=${String(page)}`,
+      `-dLastPage=${String(page)}`,
+      `-sOutputFile=${gsFile}`,
+      file,
+    ],
+    gsFile,
+  );
+  const muFile = path.join(directory, `mu-${String(page)}.pam`);
+  const child = spawn('mutool', ['draw', '-q', '-r', '72', '-c', 'rgb', '-F', 'pam', '-o', muFile, file, String(page)]);
+  const [closed, stderr] = await Promise.all([once(child, 'close'), text(child.stderr)]);
+  if (closed[0] !== 0) {
+    throw new Error(`MuPDF exited ${String(closed[0])}: ${stderr}`);
+  }
+  const image = parsePam(await readFile(muFile));
+  const muPixel = (x: number, y: number): ReadonlyArray<number> => {
+    const offset = sampleIndex(image, x, y);
+    return [...image.data.subarray(offset, offset + 3)];
+  };
+  return { gsPixel, muPixel };
+};
+
+describe('several-artboard render oracle', () => {
+  // Each page shows its own block and none of the others: a page drawn without its artboard's offset would show the first artboard's block at (12, 15) instead, and a form bounded in the first artboard's coordinates would leave the third page's grouped block out.
+  it('draws each artboard on its own page, which qpdf checks', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-artboards-'));
+    try {
+      const file = path.join(directory, 'artboards.pdf');
+      await writeFile(file, writeUnchecked(boards));
+      await expect(checkQpdf(file)).resolves.toBe(0);
+      const samples: ReadonlyArray<readonly [x: number, y: number]> = [
+        [12, 15],
+        [31, 15],
+        [51, 15],
+      ];
+      const pages = [];
+      for (const [index, artboard] of boards.artboards.entries()) {
+        const { gsPixel, muPixel } = await renderPage(file, directory, index + 1);
+        const height = Number(artboard.height);
+        const pixel = (x: number, y: number) => [Math.floor(x), Math.floor(height - y)] as const;
+        pages.push(samples.map(([x, y]) => [coverage(gsPixel(...pixel(x, y))), coverage(muPixel(...pixel(x, y)))]));
+      }
+      expect(pages).toStrictEqual([
+        [
+          ['ink', 'ink'],
+          ['paper', 'paper'],
+          ['paper', 'paper'],
+        ],
+        [
+          ['paper', 'paper'],
+          ['ink', 'ink'],
+          ['paper', 'paper'],
+        ],
+        [
+          ['paper', 'paper'],
+          ['paper', 'paper'],
+          ['ink', 'ink'],
+        ],
+      ]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

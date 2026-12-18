@@ -1,17 +1,27 @@
-import type { Coordinate, IllustratorDocument, Item, Paint, PathGeometry, PathItem, RasterItem, SpotColor, Stroke } from '../model/illustratorDocument.ts';
+import type {
+  Coordinate,
+  IllustratorDocument,
+  Item,
+  Layer,
+  Paint,
+  PathGeometry,
+  PathItem,
+  RasterItem,
+  SpotColor,
+  Stroke,
+} from '../model/illustratorDocument.ts';
 import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { ImageRegistry } from './imageRegistry.ts';
-import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfPage, PdfRect, Separation } from '@pdfwright/core';
+import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfOptionalContentGroup, PdfPage, PdfRect, Separation } from '@pdfwright/core';
 
-import { UnsupportedFeatureError, add, cmyk, negate, pt, rect, rgb } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, add, cmyk, pt, rect, rgb, subtract } from '@pdfwright/core';
 
-import { artBounds } from '../geometry/bounds.ts';
+import { artBounds, itemBounds, visibleBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
-import { writtenArtboard } from '../model/firstArtboard.ts';
 import { roundSpotComponent } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { refuseUnwrittenFeatures } from '../model/unwrittenFeatures.ts';
+import { refuseArtboards, refuseUnwrittenFeatures } from '../model/unwrittenFeatures.ts';
 import { validateDocument } from '../model/validateDocument.ts';
 
 import { createImageRegistry } from './imageRegistry.ts';
@@ -186,35 +196,28 @@ const drawItem = (content: ContentBuilder, item: Item, resources: PageResources)
   }
 };
 
-/** Draws the visible layers as optional content in a PDF 1.7 CMYK page. */
+// A box in model coordinates, left, bottom, right and top.
+type Box = readonly [number, number, number, number];
+
+// An item meets a box when its bounds and the box share a point; an item without bounds draws nothing.
+const meets = (item: Item, [left, bottom, right, top]: Box): boolean => {
+  const bounds = itemBounds(item);
+  return bounds !== undefined && bounds.minX <= right && bounds.maxX >= left && bounds.minY <= top && bounds.maxY >= bottom;
+};
+
+/**
+ * Draws one PDF 1.7 CMYK page for each artboard, in the order of the artboards, with the visible layers as optional content, and returns the first page, which carries the private data.
+ *
+ * Each page's MediaBox is its artboard with the bleed around it and its TrimBox the artboard (ISO 32000-1:2008, 14.11.2), and its content is the layers moved by minus the artboard's corner. Each layer is one optional content group for the whole document, which every page's content names. With several artboards, each page draws only the items whose bounds meet its MediaBox, and its ArtBox encloses those items; a single artboard's page draws every item.
+ */
 export const drawPage = (document: PdfDocument, model: IllustratorDocument, prepared?: PreparedDocument): PdfPage => {
   if (prepared === undefined) {
     validateDocument(model);
     refuseUnwrittenFeatures(model);
+  } else {
+    refuseArtboards(model, prepared.admitted);
   }
   const { left, right, top, bottom } = bleedSides(model);
-  const artboard = writtenArtboard(model);
-  const width = length(artboard.width);
-  const height = length(artboard.height);
-  const mediaWidth = add(add(length(left), width), length(right));
-  const mediaHeight = add(add(length(bottom), height), length(top));
-  const mediaBox = rect(pt(0), pt(0), mediaWidth, mediaHeight);
-  const art = prepared?.bounds ?? artBounds(model);
-  const x0 = Math.max(0, number(left) + art.minX);
-  const y0 = Math.max(0, number(bottom) + art.minY);
-  const x1 = Math.min(number(mediaWidth), number(left) + art.maxX);
-  const y1 = Math.min(number(mediaHeight), number(bottom) + art.maxY);
-  const options: PageOptions = {
-    mediaBox,
-    cropBox: mediaBox,
-    bleedBox: mediaBox,
-    trimBox: rect(length(left), length(bottom), add(length(left), width), add(length(bottom), height)),
-    group: { colorSpace: 'DeviceCMYK' },
-  };
-  if (x1 > x0 && y1 > y0) {
-    options.artBox = rect(pt(x0), pt(y0), pt(x1), pt(y1));
-  }
-  const page = document.addPage(options);
   const spots = new Map<string, Separation>();
   const separation = (spot: SpotColor): Separation => {
     const name = pageColorantBytes(spot);
@@ -232,33 +235,95 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
     }
     return value;
   };
-  const bbox = rect(negate(length(left)), negate(length(bottom)), add(width, length(right)), add(height, length(top)));
-  const resources: PageResources = { document, separation, images: createImageRegistry(), bbox };
-  page.draw(content => {
-    content.transform(1, 0, 0, 1, left, bottom);
-    for (const layer of model.layers) {
-      if (layer.visible === false) {
-        continue;
-      }
-      const optional = document.optionalContentGroup(layer.name);
-      content.optionalContent(optional, drawing => {
-        if (layer.opacity === undefined || layer.opacity === 1) {
-          for (const item of layer.items) {
-            drawItem(drawing, item, resources);
-          }
-          return;
-        }
-        const group = document.group({ bbox, isolated: false, knockout: false }, groupContent => {
-          for (const item of layer.items) {
-            drawItem(groupContent, item, resources);
-          }
-        });
-        drawing.save();
-        drawing.graphicsState({ fillAlpha: layer.opacity, strokeAlpha: layer.opacity });
-        drawing.group(group, [1, 0, 0, 1, 0, 0]);
-        drawing.restore();
-      });
+  const images = createImageRegistry();
+  // core creates a new group on each call, so each layer's group is created where the first page names it and named again by every later page.
+  const groups = new Map<number, PdfOptionalContentGroup>();
+  const optionalContentGroup = (index: number, layer: Layer): PdfOptionalContentGroup => {
+    let group = groups.get(index);
+    if (group === undefined) {
+      group = document.optionalContentGroup(layer.name);
+      groups.set(index, group);
     }
+    return group;
+  };
+  const several = model.artboards.length > 1;
+  const pages = model.artboards.map((artboard, artboardIndex): PdfPage => {
+    const x = length(artboard.x ?? 0);
+    const y = length(artboard.y ?? 0);
+    const width = length(artboard.width);
+    const height = length(artboard.height);
+    const mediaWidth = add(add(length(left), width), length(right));
+    const mediaHeight = add(add(length(bottom), height), length(top));
+    const mediaBox = rect(pt(0), pt(0), mediaWidth, mediaHeight);
+    // The page's MediaBox in model coordinates.
+    const box: Box = [
+      number(x) - number(left),
+      number(y) - number(bottom),
+      number(x) + number(width) + number(right),
+      number(y) + number(height) + number(top),
+    ];
+    // The layers with only the items the page draws.
+    const pageLayers = several ? model.layers.map(layer => ({ ...layer, items: layer.items.filter(item => meets(item, box)) })) : model.layers;
+    const art = several ? visibleBounds(pageLayers, itemBounds) : (prepared?.bounds ?? artBounds(model));
+    const { minX, minY, maxX, maxY } = art ?? { minX: number(x), minY: number(y), maxX: number(x) + number(width), maxY: number(y) + number(height) };
+    const x0 = Math.max(0, number(left) + minX - number(x));
+    const y0 = Math.max(0, number(bottom) + minY - number(y));
+    const x1 = Math.min(number(mediaWidth), number(left) + maxX - number(x));
+    const y1 = Math.min(number(mediaHeight), number(bottom) + maxY - number(y));
+    const options: PageOptions = {
+      mediaBox,
+      cropBox: mediaBox,
+      bleedBox: mediaBox,
+      trimBox: rect(length(left), length(bottom), add(length(left), width), add(length(bottom), height)),
+      group: { colorSpace: 'DeviceCMYK' },
+    };
+    if (x1 > x0 && y1 > y0) {
+      options.artBox = rect(pt(x0), pt(y0), pt(x1), pt(y1));
+    }
+    const page = document.addPage(options);
+    // ISO 32000-1:2008, 8.10.2, Table 95: a form's BBox is in form space, the user space its content is drawn in, which is the model's, so it is the MediaBox moved by the artboard's corner.
+    const bbox = rect(subtract(x, length(left)), subtract(y, length(bottom)), add(add(x, width), length(right)), add(add(y, height), length(top)));
+    const resources: PageResources = { document, separation, images, bbox };
+    page.draw(content => {
+      // The first artboard lies at 0 0, so its page is moved by the bleed alone, written as given.
+      if (artboardIndex === 0) {
+        content.transform(1, 0, 0, 1, left, bottom);
+      } else {
+        content.transform(1, 0, 0, 1, subtract(length(left), x), subtract(length(bottom), y));
+      }
+      for (const [index, layer] of pageLayers.entries()) {
+        if (layer.visible === false) {
+          continue;
+        }
+        const { items } = layer;
+        content.optionalContent(optionalContentGroup(index, layer), drawing => {
+          if (layer.opacity === undefined || layer.opacity === 1) {
+            for (const item of items) {
+              drawItem(drawing, item, resources);
+            }
+            return;
+          }
+          // An opacity group of no items would draw nothing, so a page that draws none of the layer's items writes none.
+          if (several && items.length === 0) {
+            return;
+          }
+          const group = document.group({ bbox, isolated: false, knockout: false }, groupContent => {
+            for (const item of items) {
+              drawItem(groupContent, item, resources);
+            }
+          });
+          drawing.save();
+          drawing.graphicsState({ fillAlpha: layer.opacity, strokeAlpha: layer.opacity });
+          drawing.group(group, [1, 0, 0, 1, 0, 0]);
+          drawing.restore();
+        });
+      }
+    });
+    return page;
   });
-  return page;
+  const [first] = pages;
+  if (first === undefined) {
+    throw new ValidationError('a document needs at least one artboard', 'illustrator-model');
+  }
+  return first;
 };

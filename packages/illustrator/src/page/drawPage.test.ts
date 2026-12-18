@@ -491,3 +491,131 @@ describe('visible Illustrator page', () => {
     expect(() => drawPage(createDocument(), duplicated)).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
   });
 });
+
+const rectangle = (left: number, bottom: number, right: number, top: number): PathGeometry => ({
+  subpaths: [
+    {
+      start: [left, bottom],
+      segments: [
+        { kind: 'line', to: [right, bottom] },
+        { kind: 'line', to: [right, top] },
+        { kind: 'line', to: [left, top] },
+      ],
+    },
+  ],
+});
+const filled = (left: number, bottom: number, right: number, top: number): PathItem => ({
+  kind: 'path',
+  geometry: rectangle(left, bottom, right, top),
+  fill,
+});
+// The second artboard lies below and right of the first and the third above and left of it, each of its own size; every visible layer is named on every page, the second draws only on the first artboard and the third only on the third, and the hidden layer's item lies on the second artboard outside the art the visible layers draw there.
+const boards: IllustratorDocument = {
+  artboards: [
+    { width: 100, height: 70 },
+    { x: 150, y: -40, width: 60, height: 50 },
+    { x: -120, y: 90, width: 80, height: 30 },
+  ],
+  bleed: 3,
+  layers: [
+    { name: 'Base', items: [filled(10, 10, 40, 30), filled(160, -30, 190, 0), filled(-110, 95, -50, 115)] },
+    { name: 'First only', items: [filled(50, 40, 60, 50)] },
+    { name: 'Faded', opacity: 0.5, items: [{ kind: 'group', opacity: 0.5, isolated: true, items: [filled(-100, 100, -60, 110)] }] },
+    { name: 'Hidden', visible: false, items: [filled(195, -38, 205, 5)] },
+  ],
+  lastModified: date,
+};
+const renderBoards = (document: IllustratorDocument): LoadedDocument => {
+  const created = createDocument();
+  drawPage(created, document, prepareDocument(document, undefined, ['illustrator-artboards']));
+  return loadDocument(created.save().toBytes());
+};
+const contentOf = (loaded: LoadedDocument, index: number): string =>
+  streamText(loaded, dictionaryOf(loaded, loaded.page(index).reference)?.get(key('Contents')));
+// The first point of each subpath the page draws, in the order drawn.
+const moves = (content: string): Array<string> => [...content.matchAll(/^(\S+ \S+) m$/gmu)].map(match => match[1] ?? '');
+const referenceKey = (value: PdfObject | undefined): string => (value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)}` : '');
+
+// The numbers of a form's BBox, each undefined that is not a number.
+const bboxOf = (form: PdfDictionaryEntries | undefined): Array<number | undefined> | undefined => {
+  const value = form?.get(key('BBox'));
+  return value?.kind === 'array' ? value.items.map(item => (item.kind === 'integer' || item.kind === 'real' ? Number(item.value) : undefined)) : undefined;
+};
+const drawBoardsPreparedFromOne = (): void => {
+  drawPage(createDocument(), boards, prepareDocument({ ...boards, artboards: boards.artboards.slice(0, 1) }));
+};
+
+describe('pages of several artboards', () => {
+  // ISO 32000-1:2008, 14.11.2: each page's MediaBox is its artboard with the bleed around it, its TrimBox the artboard and its ArtBox the art it draws, so the page of an artboard at (x, y) draws the model moved by (3 − x, 3 − y).
+  it('draws one page for each artboard, moved by minus its corner, with the items that meet its MediaBox', () => {
+    const loaded = renderBoards(boards);
+    expect(loaded.pageCount).toBe(3);
+    expect(
+      [0, 1, 2].map(index => {
+        const boxes = loaded.page(index).boxes();
+        const content = contentOf(loaded, index);
+        return { media: boxes.MediaBox.rect, trim: boxes.TrimBox.rect, art: boxes.ArtBox.rect, move: content.split('\n')[1], moves: moves(content) };
+      }),
+    ).toStrictEqual([
+      { media: [0, 0, 106, 76], trim: [3, 3, 103, 73], art: [13, 13, 63, 53], move: '1 0 0 1 3 3 cm', moves: ['10 10', '50 40'] },
+      { media: [0, 0, 66, 56], trim: [3, 3, 63, 53], art: [13, 13, 43, 43], move: '1 0 0 1 -147 43 cm', moves: ['160 -30'] },
+      { media: [0, 0, 86, 36], trim: [3, 3, 83, 33], art: [13, 8, 73, 28], move: '1 0 0 1 123 -87 cm', moves: ['-110 95'] },
+    ]);
+  });
+
+  // core creates a new optional content group on each call, so the writer creates each layer's once and every page names the same three.
+  it('names one optional content group per layer on every page', () => {
+    const loaded = renderBoards(boards);
+    const properties = loaded.catalog().get(key('OCProperties'));
+    const groups = properties?.kind === 'dictionary' ? properties.entries.get(key('OCGs')) : undefined;
+    const listed = groups?.kind === 'array' ? groups.items.map(referenceKey) : [];
+    expect(listed).toHaveLength(3);
+    for (const index of [0, 1, 2]) {
+      const named = [...(dictionaryOf(loaded, loaded.page(index).resources().get(key('Properties')))?.entries() ?? [])].map(([, value]) => referenceKey(value));
+      expect(named).toStrictEqual(listed);
+      expect(contentOf(loaded, index).match(/ BDC\n/gu)).toHaveLength(3);
+    }
+  });
+
+  // ISO 32000-1:2008, 8.10.2, Table 95: a form's BBox is in form space, the user space its content is drawn in, which is the model's, so on the third page both the layer's opacity form and the group's form are bounded by its MediaBox moved by the artboard's corner, (−120 − 3, 90 − 3) to (−120 + 80 + 3, 90 + 30 + 3).
+  it('bounds the forms of a page by its MediaBox in model coordinates', () => {
+    const loaded = renderBoards(boards);
+    const xObjects = (resources: PdfDictionaryEntries | undefined): Array<PdfDictionaryEntries | undefined> =>
+      [...(dictionaryOf(loaded, resources?.get(key('XObject')))?.entries() ?? [])].map(([, value]) => dictionaryOf(loaded, value));
+    const [layerForm] = xObjects(loaded.page(2).resources());
+    const [groupForm] = xObjects(dictionaryOf(loaded, layerForm?.get(key('Resources'))));
+    expect([bboxOf(layerForm), bboxOf(groupForm)]).toStrictEqual([
+      [-123, 87, -37, 123],
+      [-123, 87, -37, 123],
+    ]);
+    // The pages without the layer's items draw no form for it.
+    expect([formCount(loaded), xObjects(loaded.page(1).resources())]).toStrictEqual([0, []]);
+  });
+
+  // An item meets a page's MediaBox when one of its edges lies on the opposite edge of the box, and not when it is half a point beyond: the first page's box is (−3, −3) to (103, 73) and the second's (147, −43) to (213, 13) in model coordinates.
+  it.each([
+    { edge: 'left edge at 103', page: 0, item: filled(103, 10, 110, 20), moves: ['10 10', '103 10'] },
+    { edge: 'left edge at 103.5', page: 0, item: filled(103.5, 10, 110, 20), moves: ['10 10'] },
+    { edge: 'right edge at 147', page: 1, item: filled(140, -20, 147, -10), moves: ['160 -30', '140 -20'] },
+    { edge: 'right edge at 146.5', page: 1, item: filled(140, -20, 146.5, -10), moves: ['160 -30'] },
+    { edge: 'top edge at -3', page: 0, item: filled(20, -10, 30, -3), moves: ['10 10', '20 -10'] },
+    { edge: 'top edge at -3.5', page: 0, item: filled(20, -10, 30, -3.5), moves: ['10 10'] },
+    { edge: 'bottom edge at 73', page: 0, item: filled(20, 73, 30, 80), moves: ['10 10', '20 73'] },
+    { edge: 'bottom edge at 73.5', page: 0, item: filled(20, 73.5, 30, 80), moves: ['10 10'] },
+  ])('draws an item whose $edge on page $page as $moves', ({ page, item, moves: expected }) => {
+    const edged: IllustratorDocument = { ...boards, layers: [{ name: 'Base', items: [filled(10, 10, 40, 30), filled(160, -30, 190, 0), item] }] };
+    expect(moves(contentOf(renderBoards(edged), page))).toStrictEqual(expected);
+  });
+
+  // A page that draws no item has the artboard as its ArtBox, as a single empty artboard does, wherever the artboard lies.
+  it('gives a page that draws no item its TrimBox as its ArtBox', () => {
+    const empty: IllustratorDocument = { ...boards, artboards: boards.artboards.slice(0, 2), layers: [{ name: 'Base', items: [filled(10, 10, 40, 30)] }] };
+    const boxes = renderBoards(empty).page(1).boxes();
+    expect({ art: boxes.ArtBox.rect, trim: boxes.TrimBox.rect }).toStrictEqual({ art: [3, 3, 63, 53], trim: [3, 3, 63, 53] });
+  });
+
+  it('refuses several artboards unless the prepared document admits them', () => {
+    expect(drawBoardsPreparedFromOne).toThrow(UnsupportedFeatureError);
+    expect(drawBoardsPreparedFromOne).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
+  });
+});

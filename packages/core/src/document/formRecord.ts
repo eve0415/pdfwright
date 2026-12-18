@@ -1,6 +1,6 @@
 import type { OptionalContentObjects } from '../content/optionalContent.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfObject } from '../object/pdfObject.ts';
+import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { SourceData } from '../save/emitter.ts';
 import type { EditedObjects } from './editedObjects.ts';
 import type { LoadedDocument } from './loadDocument.ts';
@@ -33,8 +33,13 @@ export interface PlacementReport {
   readonly outputIntents?: ReadonlyArray<{ readonly subtype: string; readonly outputConditionIdentifier: string }>;
   /** The optional content reached by the form. */
   readonly optionalContent: {
-    /** Names of group copies first prepared for this target by this call. They are saved only if a form using them is drawn. */
-    readonly addedGroups: ReadonlyArray<string>;
+    /**
+     * Every group the form carries, in the order the source's OCProperties OCGs array lists them, including groups an earlier placement already prepared.
+     * `source` is the group in the source document; references compare by object number and generation, and no key helper is exported. `name` is the group's Name decoded as a text string, and `state` its state under the source's default configuration.
+     * `added` is true when this call first prepared the group's copy for this target. Copies are saved only if a form using them is drawn.
+     * Reuse is scoped to one LoadedDocument: two loadDocument calls on identical bytes each report `added: true` and save two target groups, the second separated by a Usage dictionary. A document placing itself reports its own groups with `added: false`.
+     */
+    readonly groups: ReadonlyArray<{ readonly source: PdfReference; readonly name: string; readonly state: 'on' | 'off'; readonly added: boolean }>;
     /** Reached groups that are off under the source's default configuration, counting reused groups and excluding usage overrides. */
     readonly hidden: number;
     /** Number of source alternate configurations that stay with the source. Absent when `report.alternateConfigurations` is false. */
