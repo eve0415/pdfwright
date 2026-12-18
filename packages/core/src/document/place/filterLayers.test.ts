@@ -868,6 +868,28 @@ describe('filterLayers', () => {
       expect(at.result).toStrictEqual(expect.objectContaining({ reason: 'stopped' }));
     });
 
+    it("asks the operation's stop check when a variant drawn again counts past a multiple of 256 operations", () => {
+      // A form of 255 operations that draws nothing, drawn 1000 times: each Do and the 255 operations it counts again pass one multiple of 256, and every Do is removed.
+      const run = filterIn({ ...FORMS, resources: '/XObject<</F 75 0 R>>', objects: [form(75, '', 'n '.repeat(255))] });
+      let armed = false;
+      let asks = 0;
+      const shouldStop = (): boolean => {
+        if (armed) {
+          asks++;
+        }
+        return false;
+      };
+      const content = '/F Do '.repeat(1000);
+      const result = run(latin1Bytes(content), 'keep', layerFilterBudget('filterLayers', {}), filtering =>
+        withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER, stops: [stopCheck(shouldStop)] }, () => {
+          // The ask an operation makes when it starts is not the filter's.
+          armed = true;
+          return filtering();
+        }),
+      );
+      expect([result, asks]).toStrictEqual(['', 1000]);
+    });
+
     it('counts the bytes render-mode wrappers add against maxContentBytes, so that a long Tr operand cannot grow the output past it', () => {
       const spelling = `${'0'.repeat(1000)}2`;
       const hidden = `BT /F 8 Tf ${spelling} Tr /OC /A BDC (A) Tj EMC ET`;

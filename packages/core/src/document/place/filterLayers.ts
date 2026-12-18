@@ -670,9 +670,14 @@ class Filter {
       if (markedBase + variant.marked > MAX_STATE_DEPTH) {
         throw tooManySequences();
       }
+      const counted = budget.operations;
       budget.operations += variant.operations;
       if (budget.operations > budget.maxOperations) {
         throw tooManyOperations(budget.maxOperations);
+      }
+      // A draw that counts past a multiple of STOP_POLL_OPERATIONS asks the stop check, as the operations it counts again would.
+      if (Math.floor(counted / STOP_POLL_OPERATIONS) !== Math.floor(budget.operations / STOP_POLL_OPERATIONS)) {
+        pollStop();
       }
       budget.contentBytes += variant.contentBytes;
       if (budget.contentBytes > budget.maxContentBytes) {
