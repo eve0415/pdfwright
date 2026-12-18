@@ -570,7 +570,13 @@ it('places equal groups with opposite source states as the standard reads them',
   expect(await renderLayerPage(dir.path, 'placed', placeLayerPage(equal, 'merge'))).toStrictEqual(distinguished);
 });
 
-const carried = (number: number, name: string, state: 'on' | 'off', added: boolean) => ({ source: pdfReference(number, 0), name, state, added });
+const carried = (number: number, name: string, state: 'on' | 'off', added: boolean) => ({
+  source: pdfReference(number, 0),
+  name,
+  state,
+  added,
+  target: { kind: 'PdfOptionalContentGroup' },
+});
 
 it('renders the layers from successive draws after refusing a changed registration', async () => {
   const source = twoLayerSource('/OFF[21 0 R]');

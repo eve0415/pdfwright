@@ -6,7 +6,7 @@ import { pdfTextString } from '../metadata/documentInfo.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 
-/** A document-owned optional content group, drawn with `ContentBuilder.optionalContent`. */
+/** An optional content group of one document, drawn with `ContentBuilder.optionalContent` in that document only: one `PdfDocument.optionalContentGroup` created, or one a placement into the document carries, as `placement.optionalContent.groups[].target` gives it. */
 export interface PdfOptionalContentGroup {
   readonly kind: 'PdfOptionalContentGroup';
 }
