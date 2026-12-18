@@ -52,6 +52,7 @@
     "get.pagedStringDecodeRefused": 30274,
     "set.segments": 640,
     "set.resizable": 1000,
+    "contentStreams.unfiltered": 448,
     "decodeStream.none": 3283,
     "decodeStream.flate": 2296,
     "decodeStream.flatePng": 1612,

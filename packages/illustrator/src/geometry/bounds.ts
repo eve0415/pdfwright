@@ -1,4 +1,4 @@
-import type { Coordinate, IllustratorDocument, Item, Layer, PathGeometry, Point, RasterItem, Segment, Subpath } from '../model/illustratorDocument.ts';
+import type { Coordinate, IllustratorDocument, Item, Layer, PathGeometry, Point, RasterItem, Segment, Stroke, Subpath } from '../model/illustratorDocument.ts';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
@@ -139,7 +139,7 @@ const segmentTangents = (subpath: Subpath): Array<SegmentTangents> => {
 };
 
 // Each subpath is stroked as its own closed outline, so its joins are found without reference to the others.
-const miterBounds = (subpath: Subpath, radius: number): Bounds => {
+const miterBounds = (subpath: Subpath, radius: number, miterLimit: number): Bounds => {
   const [startX, startY] = xy(subpath.start);
   let stroked: Bounds = { minX: startX, minY: startY, maxX: startX, maxY: startY };
   // A segment whose points all coincide has no direction, and ISO 32000-1:2008, 8.5.3.2 speaks only of whole degenerate subpaths, so the join there is taken between the segments with a direction on either side; a renderer that bevels there instead stays inside that miter tip.
@@ -154,8 +154,8 @@ const miterBounds = (subpath: Subpath, radius: number): Bounds => {
     }
     const dot = Math.max(-1, Math.min(1, incoming[0] * outgoing[0] + incoming[1] * outgoing[1]));
     const sinHalf = Math.sqrt((1 + dot) / 2);
-    // ISO 32000-1:2008, 8.4.3.4-8.4.3.5: miter joins bevel when the full miter length / line width exceeds 10.
-    if (sinHalf === 0 || 1 / sinHalf > 10) {
+    // ISO 32000-1:2008, 8.4.3.4-8.4.3.5: miter joins bevel when the full miter length / line width exceeds the miter limit.
+    if (sinHalf === 0 || 1 / sinHalf > miterLimit) {
       continue;
     }
     const cross = incoming[0] * outgoing[1] - incoming[1] * outgoing[0];
@@ -169,14 +169,18 @@ const miterBounds = (subpath: Subpath, radius: number): Bounds => {
   return stroked;
 };
 
-const strokedBounds = (geometry: PathGeometry, radius: number): Bounds => {
+// Every point of a stroke lies within half its width of the path, except at a miter join, which reaches up to the miter limit times that, and at a projecting cap, whose corners lie half the width along the path and half across it (ISO 32000-1:2008, 8.4.3.3 to 8.4.3.5). A closed subpath has caps only at the ends of dashes, and with a dash any point of the path can be one.
+const strokedBounds = (geometry: PathGeometry, stroke: Stroke | undefined): Bounds => {
   const bounds = pathBounds(geometry);
-  let stroked: Bounds = { minX: bounds.minX - radius, minY: bounds.minY - radius, maxX: bounds.maxX + radius, maxY: bounds.maxY + radius };
-  if (radius === 0) {
+  const radius = stroke === undefined ? 0 : number(stroke.width) / 2;
+  const dashed = stroke?.dash !== undefined && stroke.dash.array.length > 0;
+  const reach = dashed && stroke.cap === 'projecting' ? radius * Math.sqrt(2) : radius;
+  let stroked: Bounds = { minX: bounds.minX - reach, minY: bounds.minY - reach, maxX: bounds.maxX + reach, maxY: bounds.maxY + reach };
+  if (radius === 0 || (stroke?.join ?? 'miter') !== 'miter') {
     return stroked;
   }
   for (const subpath of geometry.subpaths) {
-    stroked = union(stroked, miterBounds(subpath, radius));
+    stroked = union(stroked, miterBounds(subpath, radius, stroke?.miterLimit ?? 10));
   }
   return stroked;
 };
@@ -184,8 +188,7 @@ const strokedBounds = (geometry: PathGeometry, radius: number): Bounds => {
 const itemBounds = (item: Item): Bounds | undefined => {
   switch (item.kind) {
     case 'path': {
-      const radius = item.stroke === undefined ? 0 : number(item.stroke.width) / 2;
-      return strokedBounds(item.geometry, radius);
+      return strokedBounds(item.geometry, item.stroke);
     }
     case 'raster': {
       const x = number(item.bounds.x);

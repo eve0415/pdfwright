@@ -25,28 +25,31 @@ const refuseStyle = ({ cap, join, miterLimit, dash }: Stroke): void => {
   }
 };
 
-const refuseItems = (items: ReadonlyArray<Item>): void => {
+/** A refused value the writer can write, named by the reason its refusal carries, which only the package's own tests and checks admit. */
+export type AdmittedFeature = 'illustrator-stroke-style';
+
+const refuseItems = (items: ReadonlyArray<Item>, admitted: ReadonlyArray<AdmittedFeature>): void => {
   for (const item of items) {
     if (item.kind === 'path') {
       refuseOpen(item.geometry);
-      if (item.stroke !== undefined) {
+      if (item.stroke !== undefined && !admitted.includes('illustrator-stroke-style')) {
         refuseStyle(item.stroke);
       }
     } else if (item.kind === 'clipGroup') {
       refuseOpen(item.clip);
-      refuseItems(item.items);
+      refuseItems(item.items, admitted);
     } else if (item.kind === 'group') {
-      refuseItems(item.items);
+      refuseItems(item.items, admitted);
     }
   }
 };
 
 /**
- * Refuses a validated document that uses a value the writer does not write: more than one artboard, an open subpath, or a stroke whose cap, join, miter limit or dash is not the default the writer draws. Their native form has not been confirmed in Illustrator, so the writer writes neither the native copy nor the page for them.
+ * Refuses a validated document that uses a value the writer does not write: more than one artboard, an open subpath, or a stroke whose cap, join, miter limit or dash is not the default the writer draws. Their native form has not been confirmed in Illustrator, so the writer writes neither the native copy nor the page for them. The writer can write the stroke styles, which are refused unless `admitted` names them, so that files for that confirmation can be written.
  */
-export const refuseUnwrittenFeatures = (document: IllustratorDocument): void => {
+export const refuseUnwrittenFeatures = (document: IllustratorDocument, admitted: ReadonlyArray<AdmittedFeature> = []): void => {
   writtenArtboard(document);
   for (const layer of document.layers) {
-    refuseItems(layer.items);
+    refuseItems(layer.items, admitted);
   }
 };

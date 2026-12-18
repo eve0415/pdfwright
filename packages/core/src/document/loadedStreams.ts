@@ -220,7 +220,7 @@ export const readEncodedStream = (objects: EditedObjects, reference: PdfReferenc
 
 /**
  * Decodes the stream `reference` names under `options`, as LoadedDocument.decodeStream does.
- * Given `parts`, the internals of the document `objects` belongs to, the decode runs under a held-bytes ledger bounded by the smaller of `maxHeldBytes` and the document's own cap, nested in that of a bounded call running on the document, or under `ledger` in its place, which `maxHeldBytes` then does not bound, so that a test can read what the decode takes and gives back.
+ * Given `parts`, the internals of the document `objects` belongs to, the decode runs under a held-bytes ledger bounded by the smaller of `maxHeldBytes` and the document's own cap, nested in that of a bounded call running on the document, or under `ledger` in its place, which `maxHeldBytes` then does not bound, so that a test can read what the decode takes and gives back and a call that runs several decodes under one bound, such as a page's `contentStreams`, can nest a fresh ledger for each in its own.
  */
 export const readDecodedStream = (
   objects: EditedObjects,

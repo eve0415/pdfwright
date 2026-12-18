@@ -19,6 +19,8 @@ import {
 } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
+import { prepareDocument } from '../model/prepareDocument.ts';
+
 import { drawPage } from './drawPage.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 0, second: 0, offset: 'Z' });
@@ -392,6 +394,44 @@ describe('visible Illustrator page', () => {
     { opacity: 0.999, forms: 1 },
   ])('draws a layer of opacity $opacity through $forms forms', ({ opacity, forms }) => {
     expect(formCount(render(model([{ name: 'Art', opacity, items: [path] }])))).toBe(forms);
+  });
+
+  describe('stroke styles', () => {
+    const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+    // The page of a document prepared with stroke styles admitted, drawn with `fractionDigits` fractional digits.
+    const styledContent = (style: Partial<Stroke>, fractionDigits?: number): string => {
+      const styled = model([{ name: 'Art', items: [{ kind: 'path', geometry: path.geometry, stroke: { paint: black, width: 2, ...style } }] }]);
+      const document = createDocument(fractionDigits === undefined ? {} : { fractionDigits });
+      drawPage(document, styled, prepareDocument(styled, fractionDigits, ['illustrator-stroke-style']));
+      return pageContent(loadDocument(document.save().toBytes()));
+    };
+
+    // ISO 32000-1:2008, 8.4.3.3 to 8.4.3.6 and 8.4.4, Table 57: J, j, M and d; a value at its initial value in 8.4.1, Table 52 writes no operator, so the page of a default stroke keeps its bytes.
+    it.each([
+      { case: 'the defaults left out', style: {}, operators: '' },
+      { case: 'the defaults given', style: { cap: 'butt', join: 'miter', miterLimit: 10, dash: { array: [], phase: 0 } }, operators: '' },
+      { case: 'round caps', style: { cap: 'round' }, operators: '1 J\n' },
+      { case: 'projecting caps', style: { cap: 'projecting' }, operators: '2 J\n' },
+      { case: 'round joins', style: { join: 'round' }, operators: '1 j\n' },
+      { case: 'bevel joins', style: { join: 'bevel' }, operators: '2 j\n' },
+      { case: 'a miter limit of 1', style: { miterLimit: 1 }, operators: '1 M\n' },
+      { case: 'a miter limit of 2', style: { miterLimit: 2 }, operators: '2 M\n' },
+      { case: 'a dash with a phase', style: { dash: { array: [3, 2, 1], phase: 1.5 } }, operators: '[3 2 1] 1.5 d\n' },
+      { case: 'an empty dash with a phase', style: { dash: { array: [], phase: 3 } }, operators: '' },
+      {
+        case: 'every style',
+        style: { cap: 'projecting', join: 'round', miterLimit: 4, dash: { array: [3, 2], phase: 0 } },
+        operators: '2 J\n1 j\n4 M\n[3 2] 0 d\n',
+      },
+    ] as const satisfies Array<{ case: string; style: Partial<Stroke>; operators: string }>)('strokes $case', ({ style, operators }) => {
+      expect(styledContent(style)).toBe(
+        `q\n1 0 0 1 0 0 cm\n/OC /MC0 BDC\nq\n/GS1 gs\n0 0 0 1 K\n2 w\n${operators}10 10 m\n40 10 l\n40 30 l\n10 30 l\nh\nS\nQ\nEMC\nQ\n`,
+      );
+    });
+
+    it('writes a dash length one unit of the page precision long', () => {
+      expect(styledContent({ dash: { array: [0, 0.01], phase: 0 } }, 2)).toContain('\n[0 0.01] 0 d\n');
+    });
   });
 
   it('validates the model when no prepared document is given', () => {
