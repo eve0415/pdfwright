@@ -96,7 +96,7 @@ export class LayerPlan {
   depth = 0;
   /** The resource names the operations each stream keeps look up, by the resource dictionary they are looked up in: the page's for the page and for a form without Resources (7.8.3), and a form's own otherwise. A form variant that keeps nothing adds none, since it is not drawn. */
   readonly used: Map<PdfDictionaryEntries, UsedNames> = new Map();
-  /** The Resources of forms whose kept operations name a resource absent from them, which are copied whole, as qpdf leaves them (QPDFPageObjectHelper.cc:605-618). */
+  /** The Resources of forms whose kept operations name a resource absent from them, whose copies keep every category whole but Properties, as qpdf's QPDFPageObjectHelper::removeUnreferencedResourcesHelper leaves such a dictionary unpruned; Properties keeps only the entries named, since a property list is reached only by a name that BDC or DP gives. */
   readonly unresolved: Set<PdfDictionaryEntries> = new Set();
   /** The resource dictionaries held by reference, by that reference, so that every holder naming one object reads one instance of it, however often the source reads the object again. */
   readonly shared: Map<string, PdfDictionaryEntries> = new Map();
@@ -296,7 +296,7 @@ interface KeptNames {
   readonly absent: boolean;
 }
 
-// Adds the names a stream keeps to those of the resource dictionary it reads; a form with Resources of its own that names a resource absent from them leaves them whole.
+// Adds the names a stream keeps to those of the resource dictionary it reads; a form with Resources of its own that names a resource absent from them leaves every category of them whole but Properties.
 const recordNames = (plan: LayerPlan, resources: PdfDictionaryEntries | undefined, { names, absent }: KeptNames, own: boolean): void => {
   if (resources === undefined) {
     return;
@@ -998,7 +998,7 @@ interface Reach {
   readonly unfiltered: boolean;
 }
 
-const PRUNING_ORDER: ReadonlyArray<Pruning> = ['names', 'properties', 'whole'];
+const PRUNING_ORDER: ReadonlyArray<Pruning> = ['names', 'properties'];
 
 const usesOptionalContent = (): UnsupportedFeatureError =>
   new UnsupportedFeatureError(
@@ -1008,8 +1008,8 @@ const usesOptionalContent = (): UnsupportedFeatureError =>
 
 /**
  * Prunes the resource dictionaries that every stream filtered with `filter.plan` reads, `page` being the page's, to the names their kept operations look up, and checks the streams the content uses that are copied unfiltered. Call it once, after the last stream of the page is filtered.
- * A dictionary that a filtered stream reads keeps, of XObject, Font, ExtGState, ColorSpace, Pattern, Shading and Properties, only the entries the operations kept name (7.8.3, Table 33), the names of an inline image's ColorSpace entry included (8.9.7, Table 93), and the default colour spaces DefaultGray, DefaultRGB and DefaultCMYK, which apply without being named (8.6.5.6); a category left empty is left out, and every other key, ProcSet among them, is copied as it is. A renamed Do names a variant, not its source form, so the form's own entry goes unless a kept operation still names it. The names a form without Resources, and a stream copied unfiltered without them, look up count against the page's dictionary, where 7.8.3 and the content interpreter look them up. The Resources of a form whose kept operations name a resource absent from them are copied whole, as qpdf leaves them (QPDFPageObjectHelper.cc:605-618).
- * The streams copied unfiltered are those the kept names reach: the group of a graphics state's soft mask (11.6.5.2, Table 144), a tiling pattern's cell (8.7.3.1, Table 75), the ExtGState of a shading pattern (Table 76), the glyph procedures of a Type 3 font named by Tf or by a graphics state's Font entry (9.6.5, Table 112), and the forms those streams draw. Each is read once with the content reader. One that names a property list of its Properties resources in BDC with the tag OC (8.11.3.2), or draws an XObject that has an OC entry (8.11.3.3), throws UnsupportedFeatureError `optional-content`, since copying it would draw what the selection hides. Otherwise its bytes stay as they are and its own Resources keep every category whole but Properties, which keeps only the entries it names, so that a producer that copied a whole resource dictionary is not refused, and keep them whole when it names a resource absent from them; a dictionary read both as such and by a filtered stream keeps the more of the two.
+ * A dictionary that a filtered stream reads keeps, of XObject, Font, ExtGState, ColorSpace, Pattern, Shading and Properties, only the entries the operations kept name (7.8.3, Table 33), the names of an inline image's ColorSpace entry included (8.9.7, Table 93), and the default colour spaces DefaultGray, DefaultRGB and DefaultCMYK, which apply without being named (8.6.5.6); a category left empty is left out, and every other key, ProcSet among them, is copied as it is. A renamed Do names a variant, not its source form, so the form's own entry goes unless a kept operation still names it. The names a form without Resources, and a stream copied unfiltered without them, look up count against the page's dictionary, where 7.8.3 and the content interpreter look them up. The Resources of a form whose kept operations name a resource absent from them keep every category whole but Properties, as qpdf's QPDFPageObjectHelper::removeUnreferencedResourcesHelper leaves such a dictionary unpruned, and Properties keeps only the entries the kept operations name, since a property list is reached only by a name that BDC or DP gives (14.6).
+ * The streams copied unfiltered are those the kept names reach: the group of a graphics state's soft mask (11.6.5.2, Table 144), a tiling pattern's cell (8.7.3.1, Table 75), the ExtGState of a shading pattern (Table 76), the glyph procedures of a Type 3 font named by Tf or by a graphics state's Font entry (9.6.5, Table 112), and the forms those streams draw. Each is read once with the content reader. One that names a property list of its Properties resources in BDC with the tag OC (8.11.3.2), or draws an XObject that has an OC entry (8.11.3.3), throws UnsupportedFeatureError `optional-content`, since copying it would draw what the selection hides. Otherwise its bytes stay as they are and its own Resources keep every category whole but Properties, which keeps only the entries it names, so that a producer that copied a whole resource dictionary is not refused, whether or not it names a resource absent from them; a dictionary read both as such and by a filtered stream keeps the more of the two.
  * The operations and decoded bytes of the streams copied unfiltered count against `filter.budget` as the filtered ones do, and a stream that cannot be decoded throws the ParseError or UnsupportedFeatureError of its decoding.
  */
 export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries | undefined): LayerResources => {
@@ -1053,7 +1053,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
   };
   const pending: Array<Reach> = [];
   for (const [resources, names] of plan.used) {
-    raise(resources, plan.unresolved.has(resources) ? 'whole' : 'names');
+    raise(resources, plan.unresolved.has(resources) ? 'properties' : 'names');
     const copy = namesOf(resources);
     for (const [category, set] of names) {
       for (const name of set) {
@@ -1106,9 +1106,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
       return;
     }
     const kept = namesOf(resources);
-    let absent = false;
     for (const [category, name] of names) {
-      absent ||= lookup(resources, category, name) === undefined;
       addName(kept, category, name);
       pending.push({ resources, category, name, unfiltered: true });
     }
@@ -1116,7 +1114,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
       raise(resources, 'names');
       return;
     }
-    raise(resources, absent ? 'whole' : 'properties');
+    raise(resources, 'properties');
     if (holder !== undefined) {
       holders.set(referenceKey(holder), { reference: holder, resources });
     }

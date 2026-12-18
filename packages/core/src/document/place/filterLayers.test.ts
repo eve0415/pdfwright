@@ -1205,7 +1205,7 @@ describe('filterLayers', () => {
       expect(renderPlaced(filtered)).toStrictEqual(render('/GP gs /NoRes Do', 'default', fixture));
     });
 
-    it('leaves whole the Resources of a form whose kept operations name a resource absent from them, and prunes those of a form naming only families or hiding the absent name', () => {
+    it('keeps whole every category of the Resources of a form whose kept operations name a resource absent from them, and prunes those of a form naming only families or hiding the absent name', () => {
       const fixture = withResources('/XObject<</Loose 302 0 R/Tight 303 0 R>>/ExtGState<</GU<</CA 1>>>>', [
         form(302, '/Resources<</ExtGState<</G1<</CA 1>>/G2<</CA 1>>>>>>', '/G1 gs /Missing gs 0 0 4 4 re f'),
         form(
@@ -1225,6 +1225,27 @@ describe('filterLayers', () => {
         true,
         [['ExtGState', ['G1']]],
         [],
+      ]);
+      expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
+    });
+
+    it('drops from the Resources of a form whose kept operations name a resource absent from them the property lists no kept operation names, and keeps every other category whole', () => {
+      const fixture = withResources('/XObject<</Loose 304 0 R>>', [
+        form(
+          304,
+          '/Resources<</Properties<</A 10 0 R/Tag<</MCID 1>>>>/ExtGState<</G1<</CA 1>>/G2<</CA 1>>>>>>',
+          '/OC /A BDC 0 0 1 1 re f EMC /Span /Tag BDC /Missing gs 0 0 1 rg 0 0 4 4 re f EMC',
+        ),
+      ]);
+      const content = '/Loose Do';
+      const filtered = filterPage(content, 'keep', {}, fixture);
+      const loose = variantResources(filtered, 304);
+      expect([variantsOf(filtered), shape(loose === undefined ? undefined : filtered.pruned.dictionaries.get(loose))]).toStrictEqual([
+        [[304, 'unlayered', undefined, undefined, '/Span /Tag BDC /Missing gs 0 0 1 rg 0 0 4 4 re f EMC']],
+        [
+          ['Properties', ['Tag']],
+          ['ExtGState', ['G1', 'G2']],
+        ],
       ]);
       expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
     });
@@ -1387,19 +1408,39 @@ describe('filterLayers', () => {
         }
       });
 
-      it('keeps whole the Resources two soft-mask groups share when either names a resource absent from them, whichever is read first', () => {
+      it('drops the property lists no stream names from the Resources two soft-mask groups share when either names a resource absent from them, and keeps every other category whole, whichever is read first', () => {
         const fixture = withResources(`/ExtGState<</S1${softMask(333)}/S2${softMask(334)}>>`, [
           form(333, '/Group<</S/Transparency/CS/DeviceGray>>/Resources 335 0 R', '/Missing gs 1 g 0 0 64 64 re f'),
-          form(334, '/Group<</S/Transparency/CS/DeviceGray>>/Resources 335 0 R', '1 g 0 0 64 64 re f'),
-          { number: 335, body: '<</Properties<</A 10 0 R>>>>' },
+          form(334, '/Group<</S/Transparency/CS/DeviceGray>>/Resources 335 0 R', '/Span /Tag BDC 1 g 0 0 32 64 re f EMC'),
+          { number: 335, body: '<</Properties<</A 10 0 R/Tag<</MCID 1>>>>/ExtGState<</Unused<</CA 1>>>>>>' },
         ]);
         for (const content of ['/S1 gs /S2 gs 0 0 1 rg 0 0 8 8 re f', '/S2 gs /S1 gs 0 0 1 rg 0 0 8 8 re f']) {
           const filtered = filterPage(content, 'keep', {}, fixture);
           const kept = [...filtered.pruned.dictionaries].filter(([resources]) => resources !== filtered.resources);
-          expect([kept.map(([resources, copy]) => [shape(resources), copy === resources]), filtered.pruned.holders]).toStrictEqual([
-            [[[['Properties', ['A']]], true]],
-            [],
+          expect([
+            kept.map(([resources, copy]) => [shape(resources), shape(copy)]),
+            filtered.pruned.holders
+              .toSorted((left, right) => left.reference.objectNumber - right.reference.objectNumber)
+              .map(({ reference, resources }) => [reference.objectNumber, resources === kept[0]?.[0]]),
+          ]).toStrictEqual([
+            [
+              [
+                [
+                  ['Properties', ['A', 'Tag']],
+                  ['ExtGState', ['Unused']],
+                ],
+                [
+                  ['Properties', ['Tag']],
+                  ['ExtGState', ['Unused']],
+                ],
+              ],
+            ],
+            [
+              [333, true],
+              [334, true],
+            ],
           ]);
+          expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
         }
       });
 

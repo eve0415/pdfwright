@@ -12,8 +12,8 @@ export type ResourceCategory = 'XObject' | 'Font' | 'ExtGState' | 'ColorSpace' |
 /** Resource names by category, each name as the Latin-1 text of its bytes. */
 export type UsedNames = Map<ResourceCategory, Set<string>>;
 
-/** What the copy of a resource dictionary keeps: in `names`, of each category content operators name, only the entries used, the default colour spaces always; in `properties`, every category whole but Properties, which keeps only the entries used; in `whole`, everything. Every key that is no such category is copied as it is. */
-export type Pruning = 'names' | 'properties' | 'whole';
+/** What the copy of a resource dictionary keeps: in `names`, of each category content operators name, only the entries used, the default colour spaces always; in `properties`, every category whole but Properties, which keeps only the entries used. Every key that is no such category is copied as it is. */
+export type Pruning = 'names' | 'properties';
 
 const CATEGORY_LIST = ['XObject', 'Font', 'ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'Properties'] as const;
 const CATEGORIES: ReadonlyMap<string, ResourceCategory> = new Map(CATEGORY_LIST.map(category => [category, category]));
@@ -90,16 +90,13 @@ export const addName = (names: UsedNames, category: ResourceCategory, name: stri
   }
 };
 
-/** The copy of a resource dictionary that `pruning` keeps of it, given the names used, with `deref` resolving its values: `resources` itself for `whole` or when the copy would drop nothing, and otherwise a new dictionary whose pruned categories are new direct dictionaries in the source's order, a category left empty or that is no dictionary being left out, since no name resolves in it. */
+/** The copy of a resource dictionary that `pruning` keeps of it, given the names used, with `deref` resolving its values: `resources` itself when the copy would drop nothing, and otherwise a new dictionary whose pruned categories are new direct dictionaries in the source's order, a category left empty or that is no dictionary being left out, since no name resolves in it. */
 export const prunedResources = (
   resources: PdfDictionaryEntries,
   used: UsedNames | undefined,
   pruning: Pruning,
   deref: (value: PdfDirectObject) => PdfObject | undefined,
 ): PdfDictionaryEntries => {
-  if (pruning === 'whole') {
-    return resources;
-  }
   const copy = new PdfDictionaryEntries();
   let dropped = false;
   for (const [key, value] of resources.entries()) {
