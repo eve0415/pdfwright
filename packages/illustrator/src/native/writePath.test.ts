@@ -1,4 +1,4 @@
-import type { Coordinate, PathItem, Point, SpotColor, Stroke } from '../model/illustratorDocument.ts';
+import type { Coordinate, PathItem, Point, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
 import type { FillRuleState, NativePathOptions } from './writePath.ts';
 import type { Length } from '@pdfwright/core';
 
@@ -258,6 +258,69 @@ describe('native stroke style line', () => {
     const lines = render(compound).split('\r');
     expect(lines.filter(line => line.endsWith(' d'))).toStrictEqual(['1 J 2 j 2 w 3 M [5 1 ]2 d']);
     expect(lines.indexOf('1 J 2 j 2 w 3 M [5 1 ]2 d')).toBeLessThan(lines.indexOf('s'));
+  });
+});
+
+// The rectangle's outline, whose last point is not its start, closed or left open.
+const sides: Subpath = {
+  start: [10, 10],
+  segments: [
+    { kind: 'line', to: [30, 10] },
+    { kind: 'line', to: [30, 20] },
+    { kind: 'line', to: [10, 20] },
+  ],
+};
+const outline = (closed: boolean): PathItem['geometry'] => ({ subpaths: [{ ...sides, closed }] });
+
+describe('native open subpaths', () => {
+  const process = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+  const points = '10 10 m\r30 10 L\r30 20 L\r10 20 L\r';
+
+  // A closed subpath gets a closing line and a lowercase operator; the same points left open get neither, with one anchor fewer.
+  it.each([
+    { case: 'filled', paints: { fill: { paint: process } }, closed: 'f', open: 'F' },
+    { case: 'stroked', paints: { stroke: { paint: process, width: 1 } }, closed: 's', open: 'S' },
+    { case: 'filled and stroked', paints: { fill: { paint: process }, stroke: { paint: process, width: 1 } }, closed: 'b', open: 'B' },
+  ] as const)('ends a $case subpath with $closed when closed and $open when open', ({ paints, closed, open }) => {
+    const written = [true, false].map(isClosed => render({ kind: 'path', geometry: outline(isClosed), ...paints }));
+    expect(written.map(text => text.slice(0, 5))).toStrictEqual(['4 As\r', '3 As\r']);
+    expect(written.map(text => text.slice(text.indexOf('0 XR\r') + 5))).toStrictEqual([`${points}10 10 L\r${closed}\r`, `${points}${open}\r`]);
+  });
+
+  it('leaves an open subpath whose last point is its start without a closing line', () => {
+    const loop: PathItem = {
+      kind: 'path',
+      geometry: { subpaths: [{ ...sides, segments: [...sides.segments, { kind: 'line', to: [10, 10] }], closed: false }] },
+      stroke: { paint: process, width: 1 },
+    };
+    expect(render(loop)).toMatch(/^4 As\r[^]*\r10 10 m\r30 10 L\r30 20 L\r10 20 L\r10 10 L\rS\r$/u);
+  });
+
+  it('ends each member of a compound path by its own closing', () => {
+    const compound: PathItem = {
+      kind: 'path',
+      geometry: {
+        subpaths: [
+          {
+            start: [0, 0],
+            segments: [
+              { kind: 'line', to: [5, 0] },
+              { kind: 'line', to: [5, 5] },
+            ],
+            closed: false,
+          },
+          {
+            start: [1, 1],
+            segments: [
+              { kind: 'line', to: [2, 1] },
+              { kind: 'line', to: [2, 2] },
+            ],
+          },
+        ],
+      },
+      stroke: { paint: process, width: 1 },
+    };
+    expect(render(compound)).toMatch(/\r2 As\r[^]*\r0 0 m\r5 0 L\r5 5 L\rS\r3 As\r1 1 m\r2 1 L\r2 2 L\r1 1 L\rs\r\*U\r$/u);
   });
 });
 

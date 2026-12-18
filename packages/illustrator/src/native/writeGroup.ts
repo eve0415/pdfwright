@@ -16,7 +16,7 @@ export interface WriteGroupOptions {
 
 /**
  * Writes a clipping group with its clipping path after the painted items.
- * A clipping path writes `XR` only when its fill rule differs from the one its layer last selected, as the clipping paths in Illustrator 30.8.2 saves carry no `XR`. A clip of several subpaths is a compound path whose members each end with `h W n`; those saves contain no compound clipping path, so this form is inferred from their compound paths.
+ * A clipping path writes `XR` only when its fill rule differs from the one its layer last selected, as the clipping paths in Illustrator 30.8.2 saves carry no `XR`. A closed clipping subpath ends with `h W n` and an open one with `H W N`, the grammar the reader accepts from files saved by Illustrator 28 to 31. A clip of several subpaths is a compound path whose members each end that way; those saves contain no compound clipping path, so this form is inferred from their compound paths.
  */
 export const writeClipGroup = (writer: NativeWriter, group: ClipGroup, options: WriteGroupOptions): void => {
   const state = options.fillRuleState ?? { value: 'nonzero' };
@@ -35,7 +35,7 @@ export const writeClipGroup = (writer: NativeWriter, group: ClipGroup, options: 
   writeNativeGeometry(writer, group.clip, {
     yOffset: options.yOffset ?? 0,
     writeState,
-    ending: ['h', 'W', 'n'],
+    ending: closed => (closed ? ['h', 'W', 'n'] : ['H', 'W', 'N']),
     formatPoint: options.formatPoint ?? createPointFormatter(),
   });
   writer.line('Q');

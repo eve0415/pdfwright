@@ -102,7 +102,7 @@ interface SegmentTangents {
 const direction = (from: Vector, to: Vector): Vector | undefined => {
   const dx = to[0] - from[0];
   const dy = to[1] - from[1];
-  const length = Math.hypot(dx, dy);
+  const length = Math.sqrt(dx * dx + dy * dy);
   return length === 0 ? undefined : [dx / length, dy / length];
 };
 
@@ -132,19 +132,19 @@ const segmentTangents = (subpath: Subpath): Array<SegmentTangents> => {
     });
     current = end;
   }
-  if (current[0] !== start[0] || current[1] !== start[1]) {
+  if (subpath.closed !== false && (current[0] !== start[0] || current[1] !== start[1])) {
     segments.push({ start: current, leaving: direction(current, start), entering: direction(current, start) });
   }
   return segments;
 };
 
-// Each subpath is stroked as its own closed outline, so its joins are found without reference to the others.
+// Each subpath is stroked as its own outline, so its joins are found without reference to the others; a closed subpath joins its last segment to its first, and an open one has caps there instead (ISO 32000-1:2008, 8.5.3.2).
 const miterBounds = (subpath: Subpath, radius: number, miterLimit: number): Bounds => {
   const [startX, startY] = xy(subpath.start);
   let stroked: Bounds = { minX: startX, minY: startY, maxX: startX, maxY: startY };
   // A segment whose points all coincide has no direction, and ISO 32000-1:2008, 8.5.3.2 speaks only of whole degenerate subpaths, so the join there is taken between the segments with a direction on either side; a renderer that bevels there instead stays inside that miter tip.
   const segments = segmentTangents(subpath).filter(segment => segment.leaving !== undefined);
-  for (let index = 0; index < segments.length; index++) {
+  for (let index = subpath.closed === false ? 1 : 0; index < segments.length; index++) {
     const previous = segments[(index + segments.length - 1) % segments.length];
     const next = segments[index];
     const incoming = previous?.entering;
@@ -169,6 +169,31 @@ const miterBounds = (subpath: Subpath, radius: number, miterLimit: number): Boun
   return stroked;
 };
 
+// ISO 32000-1:2008, 8.4.3.3: a projecting cap extends the stroke half its width beyond each end of an open subpath, along the direction the path leaves its start and enters its end, so its outer corners lie that far along the path and that far across it. A subpath whose points all coincide has no direction there and adds nothing beyond half the width.
+const capBounds = (subpath: Subpath, radius: number): Bounds | undefined => {
+  const segments = segmentTangents(subpath);
+  const first = segments.find(segment => segment.leaving !== undefined);
+  const last = segments.findLast(segment => segment.entering !== undefined);
+  const end = subpath.segments.at(-1)?.to;
+  if (first?.leaving === undefined || last?.entering === undefined || end === undefined) {
+    return undefined;
+  }
+  let capped: Bounds | undefined;
+  for (const [point, outward] of [
+    [first.start, [-first.leaving[0], -first.leaving[1]]],
+    [xy(end), last.entering],
+  ] as const) {
+    const tipX = point[0] + radius * outward[0];
+    const tipY = point[1] + radius * outward[1];
+    for (const side of [1, -1] as const) {
+      const cornerX = tipX - side * radius * outward[1];
+      const cornerY = tipY + side * radius * outward[0];
+      capped = capped === undefined ? { minX: cornerX, minY: cornerY, maxX: cornerX, maxY: cornerY } : includePoint(capped, cornerX, cornerY);
+    }
+  }
+  return capped;
+};
+
 // Every point of a stroke lies within half its width of the path, except at a miter join, which reaches up to the miter limit times that, and at a projecting cap, whose corners lie half the width along the path and half across it (ISO 32000-1:2008, 8.4.3.3 to 8.4.3.5). A closed subpath has caps only at the ends of dashes, and with a dash any point of the path can be one.
 const strokedBounds = (geometry: PathGeometry, stroke: Stroke | undefined): Bounds => {
   const bounds = pathBounds(geometry);
@@ -176,6 +201,14 @@ const strokedBounds = (geometry: PathGeometry, stroke: Stroke | undefined): Boun
   const dashed = stroke?.dash !== undefined && stroke.dash.array.length > 0;
   const reach = dashed && stroke.cap === 'projecting' ? radius * Math.sqrt(2) : radius;
   let stroked: Bounds = { minX: bounds.minX - reach, minY: bounds.minY - reach, maxX: bounds.maxX + reach, maxY: bounds.maxY + reach };
+  if (radius !== 0 && stroke?.cap === 'projecting') {
+    for (const subpath of geometry.subpaths) {
+      const capped = subpath.closed === false ? capBounds(subpath, radius) : undefined;
+      if (capped !== undefined) {
+        stroked = union(stroked, capped);
+      }
+    }
+  }
   if (radius === 0 || (stroke?.join ?? 'miter') !== 'miter') {
     return stroked;
   }
@@ -222,6 +255,7 @@ export interface WrittenNumbers {
 }
 
 const writtenSubpath = (subpath: Subpath, written: WrittenNumbers): Subpath => ({
+  ...(subpath.closed === undefined ? null : { closed: subpath.closed }),
   start: written.point(subpath.start),
   segments: cubicSegments(subpath).map((segment): Segment =>
     segment.kind === 'line'

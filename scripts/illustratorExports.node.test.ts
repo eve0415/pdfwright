@@ -54,7 +54,7 @@ const insideRefusal = (error: unknown): undefined => {
 };
 
 describe('local Illustrator export manifest', () => {
-  it('reads every sample field, the ladder sample, the acceptance list and the lock sample', async () => {
+  it('reads every sample field, the ladder sample, the acceptance list and the lock, stroke and open path samples', async () => {
     await expect(
       readManifest({
         samples: [sample, second],
@@ -65,6 +65,7 @@ describe('local Illustrator export manifest', () => {
         ],
         lockSample: 'lock.pdf',
         strokeSample: 'strokes.pdf',
+        openPathSample: 'open.pdf',
       }),
     ).resolves.toStrictEqual({
       samples: [sample, second],
@@ -75,12 +76,13 @@ describe('local Illustrator export manifest', () => {
       ],
       lockSample: 'lock.pdf',
       strokeSample: 'strokes.pdf',
+      openPathSample: 'open.pdf',
     });
   });
 
-  it('omits the lock and stroke samples when the manifest names neither', async () => {
+  it('omits the lock, stroke and open path samples when the manifest names none of them', async () => {
     const manifest = await readManifest({ samples: [sample], ladderSample: 0, acceptance: [] });
-    expect(['lockSample' in manifest, 'strokeSample' in manifest]).toStrictEqual([false, false]);
+    expect(['lockSample' in manifest, 'strokeSample' in manifest, 'openPathSample' in manifest]).toStrictEqual([false, false, false]);
   });
 
   it('reads a stroke sample without a lock sample', async () => {
@@ -199,6 +201,24 @@ describe('local Illustrator export manifest', () => {
     { case: 'an Illustrator file', lockSample: 'lock.ai', message: /inside the selected directory/u },
   ])('refuses a lock sample that is $case', async ({ lockSample, message }) => {
     await expect(readManifest({ samples: [sample], ladderSample: 0, acceptance: [], lockSample })).rejects.toThrow(message);
+  });
+
+  it('reads an open path sample without the other samples', async () => {
+    await expect(readManifest({ samples: [sample], ladderSample: 0, acceptance: [], openPathSample: 'sub/open.pdf' })).resolves.toStrictEqual({
+      samples: [sample],
+      ladderSample: 0,
+      acceptance: [],
+      openPathSample: path.join('sub', 'open.pdf'),
+    });
+  });
+
+  it.each([
+    { case: 'a number', openPathSample: 5, message: /invalid Illustrator open path sample/u },
+    { case: 'null', openPathSample: null, message: /invalid Illustrator open path sample/u },
+    { case: 'outside the directory', openPathSample: '../x.pdf', message: /inside the selected directory/u },
+    { case: 'an Illustrator file', openPathSample: 'open.ai', message: /inside the selected directory/u },
+  ])('refuses an open path sample that is $case', async ({ openPathSample, message }) => {
+    await expect(readManifest({ samples: [sample], ladderSample: 0, acceptance: [], openPathSample })).rejects.toThrow(message);
   });
 
   it.each([
