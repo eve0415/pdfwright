@@ -157,6 +157,8 @@ interface Group {
   readonly start: number;
   // The number of edits made before the group opened, all of which lie before it.
   readonly mark: number;
+  // The wrapper bytes charged before the group opened, so that removing the group refunds those charged inside it.
+  readonly charged: number;
   readonly inText: boolean;
   readonly text: TextState;
   // Whether the group keeps something, or must stay for another reason, so that it is not removed.
@@ -198,6 +200,8 @@ class Filter {
   private inText = false;
   private text: TextState = INITIAL_TEXT;
   private run: HiddenRun | undefined;
+  // The bytes the render-mode wrappers among the edits add, charged to the budget.
+  private charged = 0;
   private properties: PdfDictionaryEntries | undefined | null = null;
   private xObjects: PdfDictionaryEntries | undefined | null = null;
   private fonts: PdfDictionaryEntries | undefined | null = null;
@@ -338,8 +342,11 @@ class Filter {
     const open: Edit = { start, end: start, text: `${String(mode)} Tr `, through: false };
     const { budget } = this.context;
     // Each of the two may also take a space that keeps it apart from the byte before it.
-    budget.contentBytes += open.text.length + restore.text.length + 2;
-    if (budget.contentBytes > budget.maxContentBytes) {
+    const bytes = open.text.length + restore.text.length + 2;
+    this.charged += bytes;
+    budget.contentBytes += bytes;
+    // Inside a group that may still be removed, which refunds the charge, the limit is checked once that is decided or the stream ends.
+    if (budget.contentBytes > budget.maxContentBytes && !this.groups.some(group => !group.kept && !group.inText)) {
       throw tooManyBytes(budget.maxContentBytes);
     }
     this.edits.push(open);
@@ -456,7 +463,7 @@ class Filter {
     }
     // 8.5.4: a pending W or W* is not part of the graphics state q saves, so the paint that uses it can fall on either side of the group, which therefore stays.
     const pinned = this.pinPath() || this.clip;
-    this.groups.push({ start, mark: this.edits.length, inText: this.inText, text: this.text, kept: pinned, survivors: [] });
+    this.groups.push({ start, mark: this.edits.length, charged: this.charged, inText: this.inText, text: this.text, kept: pinned, survivors: [] });
   }
 
   // 8.4.2: Q restores all of the graphics state q saved, so a group that keeps nothing is removed whole, except the operators that set state that is not graphics state (8.11.3.1, 14.6). A group opened or closed inside a text object stays, since the text matrices are not saved (8.4.2, 9.4.2), and so does one a path object or a pending clip crosses. An unbalanced Q, which renderers ignore, is copied.
@@ -478,6 +485,9 @@ class Filter {
       return;
     }
     this.edits.length = group.mark;
+    // The wrappers inside the group are discarded with it, so their bytes are never written.
+    this.context.budget.contentBytes -= this.charged - group.charged;
+    this.charged = group.charged;
     let cursor = group.start;
     const survivors: Array<Survivor> = [];
     for (const survivor of group.survivors) {
@@ -600,6 +610,9 @@ export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntri
       pollStop();
     }
     filtering.step(operation);
+  }
+  if (budget.contentBytes > budget.maxContentBytes) {
+    throw tooManyBytes(budget.maxContentBytes);
   }
   return writeEdited(bytes, content.byteLength, filtering.edits);
 };

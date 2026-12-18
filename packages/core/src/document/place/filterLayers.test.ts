@@ -526,6 +526,22 @@ describe('filterLayers', () => {
       expect(() => filter(hidden, 'keep', { maxContentBytes: needed - 1 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
     });
 
+    it('refunds the bytes of wrappers inside a q…Q group it removes, which are never written', () => {
+      const content = 'q BT /TT 8 Tf /OC /A BDC (A) Tj EMC ET Q';
+      expect(filter(content, 'keep', { maxContentBytes: content.length })).toBe('');
+      expect(() => filter(content, 'keep', { maxContentBytes: content.length - 1 })).toThrow(ResourceLimitError);
+      expect(() => filter(content, 'keep', { maxContentBytes: content.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+    });
+
+    it('counts the wrappers inside a q…Q group that stays once the group has decided to keep them', () => {
+      const content = 'q BT /TT 8 Tf /OC /A BDC (A) Tj EMC ET 0 0 1 1 re f Q';
+      // 3 Tr and 0 Tr, each with a space that may separate it from the byte before it, and the space after 3 Tr.
+      const needed = content.length + ' 3 Tr '.length + ' 0 Tr'.length;
+      expect(filter(content, 'keep', { maxContentBytes: needed })).toBe('q BT /TT 8 Tf 3 Tr (A) Tj 0 Tr ET 0 0 1 1 re f Q');
+      expect(() => filter(content, 'keep', { maxContentBytes: needed - 1 })).toThrow(ResourceLimitError);
+      expect(() => filter(content, 'keep', { maxContentBytes: needed - 1 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+    });
+
     it('refuses a limit that is not a non-negative safe integer', () => {
       expect(() => layerFilterBudget('filterLayers', { maxOperations: -1 })).toThrow(InvalidArgumentError);
       expect(() => layerFilterBudget('filterLayers', { maxContentBytes: 0.5 })).toThrow(InvalidArgumentError);
