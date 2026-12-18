@@ -217,7 +217,7 @@ import { listOptionalContent, loadDocument, placePage } from '@pdfwright/core';
 // Places the first page of `input` into `target` with only the layers named `name` drawn, as artwork with no layers of its own, leaving out the content outside any layer.
 export const placeLayer = (target: PdfDocument, input: Uint8Array, name: string): PdfForm => {
   const source = loadDocument(input);
-  const on = listOptionalContent(source)
+  const on = listOptionalContent(source, { pages: [] })
     .groups.filter(group => group.name?.text === name)
     .map(group => group.reference);
   return placePage(target, source, 0, { optionalContent: { on }, unlayered: 'drop' });
@@ -232,7 +232,7 @@ These functions read a loaded document without changing it. Damaged content neve
 
 - `listFonts` lists each font dictionary the pages reach, with its embedding, subset tag and encoding.
 - `listColorants` lists each page's colorants as painted, selected or only declared.
-- `listOptionalContent` lists the optional content groups, with each group's default state and lock, and the tree in which the default configuration presents them.
+- `listOptionalContent` lists the optional content groups, with each group's default state and lock, the pages that name and paint each group, and the tree in which the default configuration presents them.
 - `walkPaints` calls back with each painting operation of a page and what it marks.
 - `extractText` returns the glyphs a page shows with their text, position and visibility.
 - `matchText` compares the text a page shows with an intended text.
@@ -281,7 +281,7 @@ It is not a proof: a caller who needs certainty for arbitrary files should rende
 
 ### Optional content groups
 
-`listOptionalContent(document)` returns the groups `OCProperties` lists, with each group's reference, name, default state, lock and intents, and the default configuration's `Order` tree. This example prints a layers panel from it, each group under the group or label the tree nests it under.
+`listOptionalContent(document)` returns the groups `OCProperties` lists, with each group's reference, name, default state, lock and intents and the pages that name and paint it, and the default configuration's `Order` tree; `pages: []` reads the catalog alone. This example prints a layers panel from it, each group under the group or label the tree nests it under.
 
 ```ts
 import type { OptionalContentOrderNode, PdfReference } from '@pdfwright/core';
@@ -291,7 +291,7 @@ import { listOptionalContent, loadDocument } from '@pdfwright/core';
 const key = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 
 export const layersPanel = (input: Uint8Array): ReadonlyArray<string> => {
-  const { groups, order } = listOptionalContent(loadDocument(input));
+  const { groups, order } = listOptionalContent(loadDocument(input), { pages: [] });
   const byReference = new Map(groups.map(group => [key(group.reference), group]));
   const lines: Array<string> = [];
   // A list the file reaches from several places is one shared array, shown once here, so that a hostile file cannot make the panel exponential in its size.

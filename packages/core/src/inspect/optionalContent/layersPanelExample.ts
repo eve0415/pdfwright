@@ -5,7 +5,7 @@ import { listOptionalContent, loadDocument } from '@pdfwright/core';
 const key = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 
 export const layersPanel = (input: Uint8Array): ReadonlyArray<string> => {
-  const { groups, order } = listOptionalContent(loadDocument(input));
+  const { groups, order } = listOptionalContent(loadDocument(input), { pages: [] });
   const byReference = new Map(groups.map(group => [key(group.reference), group]));
   const lines: Array<string> = [];
   // A list the file reaches from several places is one shared array, shown once here, so that a hostile file cannot make the panel exponential in its size.

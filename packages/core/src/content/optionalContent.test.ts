@@ -23,8 +23,8 @@ class OptionalContent extends OptionalContentOutsideOperation {
     return inOperation(() => super.membership(value));
   }
 
-  override groupsOf(value: PdfDirectObject | undefined): ReadonlyArray<string> {
-    return inOperation(() => super.groupsOf(value));
+  override groupsOf(value: PdfDirectObject | undefined, unreadable?: (label: string) => void): ReadonlyArray<string> {
+    return inOperation(() => super.groupsOf(value, unreadable));
   }
 }
 
@@ -1074,6 +1074,50 @@ describe('the groups a value names', () => {
     const content = reader(CATALOG, [...OTHERS, ...objects]);
     expect(content.groupsOf(pdfReference(20, 0))).toStrictEqual(['11 0']);
     expectLimit(() => content.groupsOf(pdfReference(21, 0)), 'visibility-expression-depth');
+  });
+
+  it('reports each value whose reading meets an object that cannot be read each time it is given, with the groups it could read', () => {
+    const objects = [
+      { number: 20, body: `<</Type/OCMD/OCGs[${A}` },
+      // Object 30 cannot be read, so the expression is malformed and OCGs, absent, is used.
+      { number: 21, body: `<</Type/OCMD/VE[/And ${A} 30 0 R]>>` },
+      { number: 30, body: `[/Or ${B}` },
+      { number: 22, body: `<</Type/OCMD/OCGs[${A} 31 0 R]>>` },
+      { number: 31, body: '<</Type/OCG' },
+      { number: 23, body: `<</Type/OCMD/OCGs[${A} ${B}]>>` },
+    ];
+    const content = reader(CATALOG, [...OTHERS, ...objects]);
+    const labels: Array<string> = [];
+    const named = [20, 21, 22, 23, 20].map(number =>
+      content.groupsOf(pdfReference(number, 0), label => {
+        labels.push(label);
+      }),
+    );
+    expect(named).toStrictEqual([[], [], ['10 0'], ['10 0', '11 0'], []]);
+    expect(labels).toStrictEqual([
+      'the optional content value 20 0 R',
+      'the optional content value 21 0 R',
+      'the optional content value 22 0 R',
+      'the optional content value 20 0 R',
+    ]);
+  });
+
+  it('reports a value written in place whose reading meets an object that cannot be read each time it is given', () => {
+    const content = reader(CATALOG, [...OTHERS, { number: 30, body: `[${A}` }]);
+    const value = pdfDictionary(
+      parsedDictionaryEntries([
+        [pdfName('Type').bytes, pdfName('OCMD')],
+        [pdfName('OCGs').bytes, pdfReference(30, 0)],
+      ]),
+    );
+    const labels: Array<string> = [];
+    const named = [value, value].map(given =>
+      content.groupsOf(given, label => {
+        labels.push(label);
+      }),
+    );
+    expect(named).toStrictEqual([[], []]);
+    expect(labels).toStrictEqual(['an optional content value written in place', 'an optional content value written in place']);
   });
 
   it('names no group where no configuration is read', () => {
