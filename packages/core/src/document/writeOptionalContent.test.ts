@@ -1,19 +1,24 @@
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { LoadedDocument } from './loadDocument.ts';
-import type { PdfOptionalContentGroup } from './writeOptionalContent.ts';
+import type { OptionalContentGroupOptions, PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
 import fc from 'fast-check';
 import { assert, describe, expect, it } from 'vitest';
 
 import { interpretPage } from '../content/interpreter.ts';
 import { OptionalContent, readOptionalContentConfiguration } from '../content/optionalContent.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { dictionaryOf, nameOf } from '../font/fontValues.ts';
+import { listOptionalContent } from '../inspect/optionalContent/listOptionalContent.ts';
 import { pt } from '../length/length.ts';
 import { decodeTextString } from '../metadata/documentInfo.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { renderPage } from '../render/renderPage.ts';
+import { serializeObject } from '../serialize/serializeObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
+import { latin1Text } from '../testing/pdfBuilder.ts';
 
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -309,6 +314,226 @@ describe('writing optional content', () => {
       content.optionalContent(group, paint);
     });
     expect(visibility(loadDocument(document.save().toBytes()))).toStrictEqual([{ hidden: false, scopes: ['visible'] }]);
+  });
+});
+
+// The OCProperties of a saved document, as written.
+const ocProperties = (bytes: Uint8Array): string => {
+  const properties = loadDocument(bytes).catalog().get(key('OCProperties'));
+  assert.isDefined(properties);
+  return latin1Text(serializeObject(properties, { fractionDigits: 6 }));
+};
+
+type Created = readonly [name: string, options?: unknown];
+
+// A caller without type checking can pass any options, so the tests do.
+const create = (document: ReturnType<typeof createDocument>, [name, options]: Created): PdfOptionalContentGroup => {
+  if (options === undefined) {
+    return document.optionalContentGroup(name);
+  }
+  // @ts-expect-error -- a caller without type checking can pass any value.
+  return document.optionalContentGroup(name, options);
+};
+
+const withGroups = (groups: ReadonlyArray<Created>): ReturnType<typeof createDocument> => {
+  const document = createDocument();
+  for (const group of groups) {
+    create(document, group);
+  }
+  return document;
+};
+
+// Three and two groups, all on, in creation order, in the default configuration named Default.
+const ALL_ON_THREE = '<</OCGs[3 0 R 4 0 R 5 0 R]/D<</Name(Default)/ON[3 0 R 4 0 R 5 0 R]/Order[3 0 R 4 0 R 5 0 R]/RBGroups[]>>>>';
+const ALL_ON_TWO = '<</OCGs[3 0 R 4 0 R]/D<</Name(Default)/ON[3 0 R 4 0 R]/Order[3 0 R 4 0 R]/RBGroups[]>>>>';
+
+const left = (content: ContentBuilder): void => {
+  content.path(path => path.rect(2, 2, 10, 10));
+  content.fill('nonzero');
+};
+const right = (content: ContentBuilder): void => {
+  content.path(path => path.rect(25, 30, 10, 10));
+  content.fill('nonzero');
+};
+
+const pixels = ({ rgba }: { readonly rgba: Uint8ClampedArray<ArrayBuffer> }): string => new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength).toHex();
+
+describe('initial state and lock', () => {
+  it.each<{ groups: ReadonlyArray<Created>; written: string }>([
+    {
+      groups: [['Art'], ['Cut', { visible: false }], ['White', { locked: true }]],
+      written: '<</OCGs[3 0 R 4 0 R 5 0 R]/D<</Name(Default)/ON[3 0 R 5 0 R]/OFF[4 0 R]/Order[3 0 R 4 0 R 5 0 R]/RBGroups[]/Locked[5 0 R]>>>>',
+    },
+    {
+      groups: [['Art', { visible: false, locked: true }], ['Cut', { locked: true }], ['White']],
+      written: '<</OCGs[3 0 R 4 0 R 5 0 R]/D<</Name(Default)/ON[4 0 R 5 0 R]/OFF[3 0 R]/Order[3 0 R 4 0 R 5 0 R]/RBGroups[]/Locked[3 0 R 4 0 R]>>>>',
+    },
+    {
+      groups: [
+        ['Art', { visible: false }],
+        ['Cut', { visible: false }],
+      ],
+      written: '<</OCGs[3 0 R 4 0 R]/D<</Name(Default)/ON[]/OFF[3 0 R 4 0 R]/Order[3 0 R 4 0 R]/RBGroups[]>>>>',
+    },
+  ])('writes ON, OFF and Locked in creation order for $groups', ({ groups, written }) => {
+    expect(ocProperties(withGroups(groups).save().toBytes())).toBe(written);
+  });
+
+  it.each<ReadonlyArray<Created>>([
+    [['Art'], ['Cut'], ['White']],
+    [
+      ['Art', {}],
+      ['Cut', { visible: true }],
+      ['White', { locked: false, visible: undefined }],
+    ],
+  ])('writes groups whose options are all defaults as groups created with no options: %j', (...groups) => {
+    expect(ocProperties(withGroups(groups).save().toBytes())).toBe(ALL_ON_THREE);
+  });
+
+  it('hides a hidden group in renderPage by default and when printing', () => {
+    const layered = (hidden: OptionalContentGroupOptions): Uint8Array => {
+      const document = createDocument();
+      const cut = document.optionalContentGroup('Cut', hidden);
+      const art = document.optionalContentGroup('Art', { locked: true });
+      document.addPage({ mediaBox }).draw(content => {
+        content.optionalContent(cut, left);
+        content.optionalContent(art, right);
+      });
+      return document.save().toBytes();
+    };
+    const reference = createDocument();
+    reference.addPage({ mediaBox }).draw(right);
+    const expected = renderPage(loadDocument(reference.save().toBytes()), 0);
+    expect(expected.warnings).toStrictEqual([]);
+    for (const optionalContent of ['default', 'print'] as const) {
+      const shown = renderPage(loadDocument(layered({})), 0, { optionalContent });
+      const hidden = renderPage(loadDocument(layered({ visible: false })), 0, { optionalContent });
+      expect([hidden.warnings, shown.warnings]).toStrictEqual([[], []]);
+      // Compared as hex, so that a failure prints one string rather than a diff of every pixel.
+      expect(pixels(hidden)).toBe(pixels(expected));
+      expect(pixels(shown)).not.toBe(pixels(expected));
+    }
+  });
+
+  it('reads visible back as defaultState and locked as locked', () => {
+    const document = withGroups([['Art'], ['Cut', { visible: false }], ['White', { locked: true }], ['Trim', { visible: false, locked: true }]]);
+    const { groups } = listOptionalContent(loadDocument(document.save().toBytes()));
+    expect(groups.map(group => [group.name?.text, group.defaultState, group.locked])).toStrictEqual([
+      ['Art', 'on', false],
+      ['Cut', 'off', false],
+      ['White', 'on', true],
+      ['Trim', 'off', true],
+    ]);
+  });
+
+  it.each<{ earlier: ReadonlyArray<Created>; refused: Created }>([
+    { earlier: [['Design']], refused: ['Design', { visible: false }] },
+    { earlier: [['Design', { visible: false }]], refused: ['Design'] },
+    { earlier: [['Design']], refused: ['Design', { locked: true }] },
+    { earlier: [['Design', { locked: true }]], refused: ['Design'] },
+    { earlier: [['Design', { visible: false }]], refused: ['Design', { visible: false }] },
+    { earlier: [['Design'], ['Art'], ['Design']], refused: ['Design', { visible: false }] },
+  ])('refuses $refused after $earlier and creates nothing', ({ earlier, refused }) => {
+    const document = withGroups(earlier);
+    const call = (): PdfOptionalContentGroup => create(document, refused);
+    expect(call).toThrow(ValidationError);
+    expect(call).toThrow(expect.objectContaining({ reason: 'optional-content-duplicate' }));
+    expect(document.save().toBytes()).toStrictEqual(withGroups(earlier).save().toBytes());
+  });
+
+  it('accepts equal names that are all visible and unlocked, and names that differ only in case', () => {
+    expect(
+      ocProperties(
+        withGroups([['Design'], ['Design']])
+          .save()
+          .toBytes(),
+      ),
+    ).toBe(ALL_ON_TWO);
+    expect(
+      ocProperties(
+        withGroups([['Design'], ['Design'], ['Design']])
+          .save()
+          .toBytes(),
+      ),
+    ).toBe(ALL_ON_THREE);
+    expect(
+      ocProperties(
+        withGroups([
+          ['Design', { visible: false }],
+          ['design', { locked: true }],
+        ])
+          .save()
+          .toBytes(),
+      ),
+    ).toBe('<</OCGs[3 0 R 4 0 R]/D<</Name(Default)/ON[4 0 R]/OFF[3 0 R]/Order[3 0 R 4 0 R]/RBGroups[]/Locked[4 0 R]>>>>');
+  });
+
+  it('records no name for a refused call', () => {
+    const document = withGroups([['Design']]);
+    expect(() => create(document, ['Design', { visible: false }])).toThrow(ValidationError);
+    create(document, ['Design']);
+    expect(ocProperties(document.save().toBytes())).toBe(ALL_ON_TWO);
+    const other = createDocument();
+    expect(() => create(other, ['Design', { visible: 'no' }])).toThrow(InvalidArgumentError);
+    create(other, ['Design', { visible: false }]);
+    expect(ocProperties(other.save().toBytes())).toBe('<</OCGs[3 0 R]/D<</Name(Default)/ON[]/OFF[3 0 R]/Order[3 0 R]/RBGroups[]>>>>');
+  });
+
+  it.each<{ options: unknown; argument: string }>([
+    { options: null, argument: 'options' },
+    { options: 'hidden', argument: 'options' },
+    { options: [], argument: 'options' },
+    { options: false, argument: 'options' },
+    { options: { visible: 'false' }, argument: 'options.visible' },
+    { options: { visible: null }, argument: 'options.visible' },
+    { options: { visible: 0 }, argument: 'options.visible' },
+    { options: { locked: 1 }, argument: 'options.locked' },
+    { options: { visible: true, locked: 'true' }, argument: 'options.locked' },
+  ])('refuses the options $options before creating a group', ({ options, argument }) => {
+    const document = createDocument();
+    const call = (): PdfOptionalContentGroup => create(document, ['Art', options]);
+    expect(call).toThrow(InvalidArgumentError);
+    expect(call).toThrow(expect.objectContaining({ reason: 'optional-content-group-options', argument }));
+    expect(document.save().toBytes()).toStrictEqual(createDocument().save().toBytes());
+  });
+
+  it('keeps the created OFF and Locked entries when a page is placed', () => {
+    const source = createDocument();
+    const imported = source.optionalContentGroup('Imported');
+    source.addPage({ mediaBox }).draw(content => {
+      content.optionalContent(imported, paint);
+    });
+    const target = createDocument();
+    target.optionalContentGroup('Art');
+    const cut = target.optionalContentGroup('Cut', { visible: false });
+    target.optionalContentGroup('White', { locked: true });
+    const form = placePage(target, loadDocument(source.save().toBytes()), 0);
+    target.addPage({ mediaBox }).draw(content => {
+      content.optionalContent(cut, drawing => {
+        drawing.form(form, [1, 0, 0, 1, 0, 0]);
+      });
+    });
+    const saved = target.save().toBytes();
+    const loaded = loadDocument(saved);
+    const refs = groupRefs(loaded);
+    expect(refs.map(group => groupName(loaded, group))).toStrictEqual(['Art', 'Cut', 'White', 'Imported']);
+    expect(ocProperties(saved)).toBe(
+      '<</OCGs[3 0 R 4 0 R 5 0 R 9 0 R]/D<</Name(Default)/ON[9 0 R 3 0 R 5 0 R]/OFF[4 0 R]/Order[3 0 R 4 0 R 5 0 R 9 0 R]/RBGroups[]/Locked[5 0 R]>>>>',
+    );
+  });
+
+  it('writes no configuration name in a created document whose only groups are placed', () => {
+    const source = createDocument();
+    const imported = source.optionalContentGroup('Imported');
+    source.addPage({ mediaBox }).draw(content => {
+      content.optionalContent(imported, paint);
+    });
+    const target = createDocument();
+    const form = placePage(target, loadDocument(source.save().toBytes()), 0);
+    target.addPage({ mediaBox }).draw(content => {
+      content.form(form, [1, 0, 0, 1, 0, 0]);
+    });
+    expect(ocProperties(target.save().toBytes())).toBe('<</OCGs[6 0 R]/D<</ON[6 0 R]/Order[6 0 R]>>>>');
   });
 });
 

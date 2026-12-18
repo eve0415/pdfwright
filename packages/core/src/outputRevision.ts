@@ -5,6 +5,7 @@
  * - `combiningMarks` saves stacked Above and Below placements with character spacing and fractional glyph widths.
  * - `placed` places a page with an FT resource name, a non-field FT value, a deeply nested reference, escaped text and optional content.
  * - `optionalContent` saves a new page with optional content in both the page stream and a transparency group.
+ * - `optionalContentStates` saves a new page with optional content groups created hidden, locked, and both.
  * - `edited` and `editedPacked` fully rewrite a PDF 1.4 file with metadata and content edits and a derived ID, using a classic table and generated object streams, respectively.
  * - `preservedObjectStreams` rewrites a PDF with an existing object stream.
  * - `incrementalClassic` appends an edit after a classic table and `incrementalXrefStream` appends a produced stream and a freed object after a cross-reference stream.
@@ -16,4 +17,4 @@
  *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 12;
+export const OUTPUT_REVISION: number = 13;

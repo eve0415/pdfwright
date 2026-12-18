@@ -1145,7 +1145,9 @@ describe('text extraction', () => {
         ),
       };
       const shown = glyphs('/Half gs /G Do', [maskGroup, group], `${FONT_RESOURCES}${states}/XObject<</G 126 0 R>>`);
-      expect(shown.map(glyph => [round([glyph.fillAlpha, glyph.strokeAlpha]), glyph.softMasked])).toStrictEqual([[[0.3, 0.125], false]]);
+      expect(shown.map(glyph => [round([glyph.fillAlpha ?? Number.NaN, glyph.strokeAlpha ?? Number.NaN]), glyph.softMasked])).toStrictEqual([
+        [[0.3, 0.125], false],
+      ]);
     });
 
     it('marks text in a transparency group drawn under a soft mask as soft-masked', () => {
@@ -1263,25 +1265,23 @@ describe('text extraction', () => {
     });
 
     it('marks glyphs a later rectangle covers when another glyph on the page has a quad that is not finite', () => {
-      // Two scalings by 10^200 overflow the CTM, so the first glyph's quad is not finite; the second glyph lies under the white rectangle.
+      // Two scalings by 10^200 overflow the CTM, so the first glyph's quad is not finite and the glyph is left out; the second glyph lies under the white rectangle.
       const huge = `1${'0'.repeat(200)}.0`;
       const shown = glyphs(
         `q ${huge} 0 0 ${huge} 0 0 cm ${huge} 0 0 ${huge} 0 0 cm BT /F1 10 Tf (A) Tj ET Q BT /F1 10 Tf 100 200 Td (A) Tj ET 1 g 90 190 30 30 re f`,
       );
       expect(shown.map(glyph => [glyph.quad.every(value => Number.isFinite(value)), glyph.covered, glyph.coreHidden])).toStrictEqual([
-        [false, false, 'none'],
         [true, true, 'entirely'],
       ]);
     });
 
-    it('leaves a glyph whose quad is not finite neither covered nor hidden, under a clip and a fill that span the page', () => {
-      // A point that is not finite lies outside every clip path, so testing the glyph's samples would report its core box hidden entirely.
+    it('marks glyphs a clip and a fill that span the page cover when another glyph on the page has a quad that is not finite', () => {
+      // A point that is not finite lies outside every clip path, so the glyph whose quad is not finite, which is left out, must not stretch the grid the other glyph is tested on.
       const huge = `1${'0'.repeat(200)}.0`;
       const shown = glyphs(
         `0 0 600 800 re W n q ${huge} 0 0 ${huge} 0 0 cm ${huge} 0 0 ${huge} 0 0 cm BT /F1 10 Tf (A) Tj ET Q BT /F1 10 Tf 100 200 Td (A) Tj ET 1 g 0 0 600 800 re f`,
       );
       expect(shown.map(glyph => [glyph.quad.every(value => Number.isFinite(value)), glyph.covered, glyph.coreHidden])).toStrictEqual([
-        [false, false, 'none'],
         [true, true, 'entirely'],
       ]);
     });
@@ -1742,6 +1742,157 @@ describe('optional content', () => {
       ],
       ['optional-content 140 0 R printing could change', 'optional-content 130 0 R printing could change', 'optional-content 133 0 R printing could change'],
     ]);
+  });
+});
+
+// 10^`exponent` written in full, which Table 58 reads as a number.
+const power = (exponent: number): string => `1${'0'.repeat(exponent)}.0`;
+// A page that sets ca to 10^154 and draws form 130, a transparency group, which sets ca to 10^`fill` and CA to 10^`stroke` and shows A: each alpha the glyph is seen at is its constant times the group's ca (ISO 32000-1:2008, 11.6.4.4).
+const alphaGroupText = (fill: number, stroke: number): PageText =>
+  extract({ content: '/O gs /A Do', resources: '/ExtGState<</O 131 0 R>>/XObject<</A 130 0 R>>' }, [
+    {
+      number: 130,
+      body: streamBody(
+        `/Type/XObject/Subtype/Form/BBox[0 0 600 800]/Group<</S/Transparency>>/Resources<<${FONT_RESOURCES}/ExtGState<</I 132 0 R>>>>`,
+        '/I gs BT /F1 10 Tf (A) Tj ET',
+      ),
+    },
+    { number: 131, body: `<</Type/ExtGState/ca ${power(154)}>>` },
+    { number: 132, body: `<</Type/ExtGState/ca ${power(fill)}/CA ${power(stroke)}>>` },
+  ]);
+
+describe('alpha constants whose product is not finite', () => {
+  it('reports each alpha below the largest double, and reports the glyph without an alpha that passes it', () => {
+    expect(
+      [alphaGroupText(154, 154), alphaGroupText(155, 154), alphaGroupText(154, 155)].map(text => [
+        text.glyphs.map(glyph => [glyph.fillAlpha, glyph.strokeAlpha, glyph.visible]),
+        text.complete,
+        text.warnings.map(warning => warning.code),
+      ]),
+    ).toStrictEqual([
+      [[[1e308, 1e308, true]], true, []],
+      [[[undefined, 1e308, true]], false, ['bad-operands']],
+      [[[1e308, undefined, true]], false, ['bad-operands']],
+    ]);
+  });
+});
+
+// `cm` operands below 2^31 whose product passes the largest double: 2 × 10^9 to the 33rd power is about 8.6 × 10^306, to the 34th it is infinite, and later products make NaN from 0 × infinity.
+const overflowing = (count: number): string => '2000000000 0 0 2000000000 0 0 cm '.repeat(count);
+const overflowingText = (count: number): PageText => extract({ content: `${overflowing(count)}BT /F1 1 Tf (A) Tj ET`, resources: FONT_RESOURCES });
+const geometryOf = ({
+  origin,
+  advance,
+  quad,
+  fontSize,
+  visible,
+  clip,
+}: PageGlyph): Pick<PageGlyph, 'origin' | 'advance' | 'quad' | 'fontSize' | 'visible' | 'clip'> => ({
+  origin,
+  advance,
+  quad,
+  fontSize,
+  visible,
+  clip,
+});
+
+describe('transformation matrices that are not finite', () => {
+  it('leaves out a glyph under a NaN matrix, with a warning', () => {
+    const text = overflowingText(40);
+    expect([text.glyphs, text.complete, text.warnings.map(warning => warning.code)]).toStrictEqual([[], false, ['bad-operands']]);
+  });
+
+  it('reports the glyph at the largest finite matrix the fixture reaches, and leaves it out at an infinite one', () => {
+    const finite = overflowingText(33);
+    const infinite = overflowingText(34);
+    // A is 600 thousandths wide; the descriptor gives descent −200 and ascent 800.
+    const scale = 8.589934592000001e306;
+    expect([
+      [finite.glyphs.map(geometryOf), finite.complete, finite.warnings],
+      [infinite.glyphs, infinite.complete, infinite.warnings.map(warning => warning.code)],
+    ]).toStrictEqual([
+      [
+        [
+          {
+            origin: [0, 0],
+            advance: [5.153960755200001e306, 0],
+            quad: [
+              0, -1.7179869184000003e306, 5.153960755200001e306, -1.7179869184000003e306, 5.153960755200001e306, 6.871947673600001e306, 0,
+              6.871947673600001e306,
+            ],
+            fontSize: scale,
+            visible: true,
+            clip: 'inside',
+          },
+        ],
+        true,
+        [],
+      ],
+      [[], false, ['bad-operands']],
+    ]);
+  });
+
+  it('reports a glyph in a tiling cell painted under the largest finite matrix the fixture reaches, and leaves it out under an infinite one', () => {
+    // ISO 32000-1:2008, 8.7.3.1: the glyph runs at the pattern matrix, which is finite here, but is replicated over an area the paint's matrix gives no position.
+    const pattern: TestObject = {
+      number: 127,
+      body: streamBody(
+        `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<${FONT_RESOURCES}>>`,
+        'BT /F1 50 Tf 0 0 Td (A) Tj ET',
+      ),
+    };
+    const inCell = (count: number): ReadonlyArray<unknown> => {
+      const text = extract({ content: `q ${overflowing(count)}/Pattern cs /C scn 0 0 10 10 re f Q`, resources: `${FONT_RESOURCES}/Pattern<</C 127 0 R>>` }, [
+        pattern,
+      ]);
+      return [text.glyphs.map(glyph => [glyph.source.kind, glyph.origin]), text.complete, text.warnings.map(warning => warning.code)];
+    };
+    expect([inCell(33), inCell(34)]).toStrictEqual([
+      [[['pattern', [0, 0]]], true, []],
+      [[], false, ['bad-operands']],
+    ]);
+  });
+
+  it('keeps the visibility each Type 3 glyph procedure gives to the glyph it draws when an earlier glyph of the string is left out', () => {
+    // Glyph a's procedure paints opaquely and glyph b's paints at alpha 0, which only the procedure's run can show. At font size 1 under the largest finite matrix, a at x = 30 lies past the largest double, and the character spacing of −19 brings b, in the same string, back to x = 12.
+    const font: TestObject = {
+      number: 120,
+      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 121 0 R/b 122 0 R>>/Encoding<</Differences[97/a/b]>>/FirstChar 97/LastChar 98/Widths[1000 1000]/Resources<</ExtGState<</Z<</ca 0>>>>>>>>',
+    };
+    const objects = [
+      font,
+      { number: 121, body: streamBody('', '1000 0 d0 0 0 1000 1000 re f') },
+      { number: 122, body: streamBody('', '1000 0 d0 /Z gs 0 0 1000 1000 re f') },
+    ];
+    const text = extract({ content: `${overflowing(33)}BT /T3 1 Tf -19 Tc 30 0 Td (ab) Tj ET`, resources: '/Font<</T3 120 0 R>>' }, objects);
+    expect([
+      text.glyphs.map(glyph => [glyph.code, glyph.origin, glyph.visible, glyph.invisibleBecause]),
+      text.complete,
+      text.warnings.map(warning => warning.code),
+    ]).toStrictEqual([[[latin1Bytes('b'), [1.0307921510400001e308, 0], false, 'alpha']], false, ['bad-operands']]);
+  });
+
+  describe('properties', () => {
+    // Operands up to the largest magnitude the interpreter accepts, and ones that keep a product small, in chains long enough to overflow.
+    const operand = fc.oneof(fc.integer({ min: -2_147_483_647, max: 2_147_483_647 }), fc.constantFrom(0, 1, -1, 2_147_483_647, -2_147_483_647));
+    const matrix = fc.tuple(operand, operand, operand, operand, operand, operand);
+    const numbersIn = (value: unknown): Array<number> =>
+      typeof value === 'number' ? [value] : typeof value === 'object' && value !== null ? Object.values(value).flatMap(numbersIn) : [];
+
+    it('reports the glyph exactly when the call is complete, and no number that is not finite', () => {
+      fc.assert(
+        fc.property(fc.array(matrix, { maxLength: 48, size: 'max' }), chain => {
+          const content = `${chain.map(operands => `${operands.join(' ')} cm`).join(' ')} BT /F1 12 Tf (A) Tj ET`;
+          const text = extract({ content, resources: FONT_RESOURCES });
+          const warned = text.warnings.some(warning => warning.code === 'bad-operands');
+          expect([text.glyphs.length, text.complete, numbersIn(text.glyphs).every(value => Number.isFinite(value))]).toStrictEqual([
+            warned ? 0 : 1,
+            !warned,
+            true,
+          ]);
+        }),
+      );
+    });
   });
 });
 

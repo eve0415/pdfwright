@@ -10,12 +10,12 @@ import { pt } from '../length/length.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
-it('writes optional content groups and a default configuration that qpdf reads', async () => {
+it('writes optional content groups and a default configuration with a name, OFF and Locked that qpdf reads', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-ocg-'));
   try {
     const document = createDocument();
-    const artwork = document.optionalContentGroup('Café');
-    const white = document.optionalContentGroup('白ベタ');
+    const artwork = document.optionalContentGroup('Café', { locked: true });
+    const white = document.optionalContentGroup('白ベタ', { visible: false });
     document.addPage({ mediaBox: rect(pt(0), pt(0), pt(20), pt(20)) }).draw(content => {
       content.optionalContent(white, drawing => {
         drawing.path(shape => shape.rect(2, 3, 4, 5));
@@ -38,7 +38,14 @@ it('writes optional content groups and a default configuration that qpdf reads',
     const objects: unknown = result.qpdf[1];
     const groups = ['3 0 R', '4 0 R'];
     expect(objects).toMatchObject({
-      'obj:1 0 R': { value: { '/OCProperties': { '/OCGs': groups, '/D': { '/ON': groups, '/Order': groups, '/RBGroups': [] } } } },
+      'obj:1 0 R': {
+        value: {
+          '/OCProperties': {
+            '/OCGs': groups,
+            '/D': { '/Name': 'u:Default', '/ON': ['3 0 R'], '/OFF': ['4 0 R'], '/Order': groups, '/RBGroups': [], '/Locked': ['3 0 R'] },
+          },
+        },
+      },
       'obj:3 0 R': { value: { '/Type': '/OCG', '/Name': 'b:436166e9' } },
       'obj:4 0 R': { value: { '/Type': '/OCG', '/Name': 'u:白ベタ' } },
       'obj:5 0 R': { value: { '/Resources': { '/Properties': { '/MC0': '4 0 R', '/MC1': '3 0 R' } } } },

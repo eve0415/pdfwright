@@ -718,8 +718,8 @@ describe('read limits', () => {
   const processedLimit = 71_199;
   const heldLimit = 4797;
   // The same for the file with an ASCII spot name, which reads no page colorant, so its figures come from the load and the private-data block reads alone.
-  const asciiProcessedLimit = 20_984;
-  const asciiHeldLimit = 768;
+  const asciiProcessedLimit = 21_254;
+  const asciiHeldLimit = 775;
 
   it('reads under the smallest maxProcessedBytes the read of the page colorants needs and refuses one byte less', () => {
     expect(limited(fullWidth, { maxProcessedBytes: processedLimit })()).toStrictEqual(readIllustratorPdf(fullWidth, options));

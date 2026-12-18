@@ -57,12 +57,12 @@ const printableTitled: IllustratorDocument = { ...pinned, title: printable };
 
 describe('single-artboard output', () => {
   it.each([
-    { name: 'the example document', bytes: () => writeIllustratorPdfExample(), digest: '30ab2169f2069039cf0bf5dfce09bf26' },
-    { name: 'a named artboard with bleed sides', bytes: () => writeIllustratorPdf(pinned), digest: '10b90166fdce05e74f6b1621e3d6f358' },
+    { name: 'the example document', bytes: () => writeIllustratorPdfExample(), digest: 'd64e6e9de679a7375b9a17f27d8942b1' },
+    { name: 'a named artboard with bleed sides', bytes: () => writeIllustratorPdf(pinned), digest: 'eca5dac4a0055dc49b1c6a3d82afd092' },
     {
       name: 'a named artboard with bleed sides from the top-left origin',
       bytes: () => writeIllustratorPdf(pinned, { nativeOrigin: 'artboard-top-left' }),
-      digest: 'a67c1b1e379a11359af5db6860520329',
+      digest: '45c82f206ab4ea03592c6e60250b0c96',
     },
     { name: 'the native copy of a named artboard with bleed sides', bytes: () => writeNative(pinned).bytes, digest: '0fe6903fcc9a1fa70b8084660aef2299' },
     {
@@ -70,11 +70,11 @@ describe('single-artboard output', () => {
       bytes: () => writeNative(pinned, { nativeOrigin: 'artboard-top-left' }).bytes,
       digest: '52e259270b431b5e2bc1276337b23e83',
     },
-    { name: 'a title of every printable ASCII character', bytes: () => writeIllustratorPdf(printableTitled), digest: 'ee74fae950751d6574caa636b66d16b6' },
+    { name: 'a title of every printable ASCII character', bytes: () => writeIllustratorPdf(printableTitled), digest: '384ad8a3a63116b5231739bd5b2d8584' },
     {
       name: 'a title of every printable ASCII character from the top-left origin',
       bytes: () => writeIllustratorPdf(printableTitled, { nativeOrigin: 'artboard-top-left' }),
-      digest: '0a7e0d87d0d1684ea9ca9e8b12efba17',
+      digest: '25313c51180374a8a044d1a17ae19585',
     },
     {
       name: 'the native copy of a title of every printable ASCII character',
@@ -108,6 +108,9 @@ describe('illustrator PDF writer', () => {
     if (refs?.kind !== 'array') {
       throw new Error('the PDF has no optional content group list');
     }
+    const defaults = contentProperties?.kind === 'dictionary' ? contentProperties.entries.get(pdfName('D').bytes) : undefined;
+    const configurationName = defaults?.kind === 'dictionary' ? defaults.entries.get(pdfName('Name').bytes) : undefined;
+    expect(configurationName?.kind === 'string' ? new TextDecoder('latin1').decode(configurationName.bytes) : configurationName).toBe('Default');
     const decoder = new TextDecoder('utf-16be', { fatal: true });
     expect(
       refs.items.map(reference => {
