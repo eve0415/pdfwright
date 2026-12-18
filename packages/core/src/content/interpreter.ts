@@ -708,7 +708,7 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly optionalContent?: OptionalContent | 'ignore';
   /**
    * `every-draw`, the default, runs a form XObject each time Do draws it. `once-per-state` runs it once for each distinct state that can change what it paints, as `FormMemo` keys a draw, and skips a later draw in an equal state: the skipped draw makes no events and counts nothing past its own Do operation: no decode, no content bytes, operations or glyphs of the form. A draw whose first run made a paint event that `endsWait` says would end a wait is run instead.
-   * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, one drawn under a current transformation matrix that is not finite, and one whose run made a paint event under such a matrix are run each time, and a run in which the paint handler or a font load fails with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
+   * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, one drawn under a current transformation matrix that is not finite or in a tiling cell that a paint under one draws, and one whose run made a paint event under such a matrix are run each time, and a run in which the paint handler or a font load fails with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
    */
   readonly forms?: 'every-draw' | 'once-per-state';
   /**
@@ -1422,11 +1422,12 @@ class Interpreter {
   private readonly maxKeptContentBytes: number | undefined;
   private readonly maxKeptContentRecords: number;
   private keptRevision: number;
-  // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; the Type 3 glyph text paints made in a colour, which tell a run that made one; the paint events made under a current transformation matrix that is not finite, which tell a run that made one; the reads of streams an edit set or added, which tell a run that read one; the unreadable errors swallowed from a paint handler, which cut a stream's run short, and from a font load, which can call the caller's CMap provider, either of which may succeed at the next draw; and the fewest sources of a paint event made since the innermost run began.
+  // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; the Type 3 glyph text paints made in a colour, which tell a run that made one; the paint events made under a current transformation matrix that is not finite, which tell a run that made one, and the tiling cells running for a paint under one; the reads of streams an edit set or added, which tell a run that read one; the unreadable errors swallowed from a paint handler, which cut a stream's run short, and from a font load, which can call the caller's CMap provider, either of which may succeed at the next draw; and the fewest sources of a paint event made since the innermost run began.
   private readonly memo: FormMemo | undefined;
   private activeStreams = 0;
   private colouredGlyphPaints = 0;
   private unplacedPaints = 0;
+  private unplacedCells = 0;
   private editedReads = 0;
   private failedCallouts = 0;
   private shallowest: number | undefined = undefined;
@@ -2247,8 +2248,15 @@ class Interpreter {
     const transfer = this.takeShadingTransfer();
     const state = transfer === undefined ? this.state : { ...this.state, transfer };
     this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking, shape, font);
+    // 8.7.3.1: a cell runs at the pattern matrix, so a cell replicated over an area under a matrix that is not finite is told apart from any other only here.
+    const unplaced = finiteMatrix(this.state.ctm) ? 0 : 1;
     for (const cell of cells) {
-      cell(paint, drawn);
+      this.unplacedCells += unplaced;
+      try {
+        cell(paint, drawn);
+      } finally {
+        this.unplacedCells -= unplaced;
+      }
     }
   }
 
@@ -4210,9 +4218,9 @@ class Interpreter {
     return this.draw === undefined ? undefined : { kind: 'image', image, reference: value?.kind === 'reference' ? value : undefined };
   }
 
-  // The key of a draw of a form that can be skipped, or undefined for a form an edit set or added, whose data its caller may change without an edit, and for a draw under a current transformation matrix that is not finite, whose paints a consumer reports as having no position, which the key, leaving out the matrix, cannot tell from a draw under a finite one. Its parts other than colours and sources are a few numbers each, and colours and sources are described once for each object, so a key costs a bounded amount whatever the content.
+  // The key of a draw of a form that can be skipped, or undefined for a form an edit set or added, whose data its caller may change without an edit, and for a draw under a current transformation matrix that is not finite or in a tiling cell a paint under one draws, whose paints a consumer reports as having no position, which the key, leaving out the matrix, cannot tell from a draw under a finite one. Its parts other than colours and sources are a few numbers each, and colours and sources are described once for each object, so a key costs a bounded amount whatever the content.
   private formKey({ scope }: Step, reference: PdfReference, hidden: Hiding, revision: number): string | undefined {
-    if (this.memo === undefined || this.document.objects.changes.has(reference.objectNumber) || !finiteMatrix(this.state.ctm)) {
+    if (this.memo === undefined || this.document.objects.changes.has(reference.objectNumber) || !finiteMatrix(this.state.ctm) || this.unplacedCells > 0) {
       return undefined;
     }
     const key = this.memo.key({

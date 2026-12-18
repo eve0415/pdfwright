@@ -149,7 +149,7 @@ These forms are walked at every draw:
 - a form an edit set or added, whose data the caller may change in place
 - a form whose walk reads another stream an edit set or added, such as a nested form, a pattern cell, a glyph procedure, an Indexed lookup or the tint transform that a selected Separation or DeviceN colour space names directly
 - a form whose walk shows Type 3 text in a glyph that paints in the colour of the text or has no procedure, whose paint the walk pairs with the paints after it
-- any form drawn under a current transformation matrix that is not finite, whose paints have no position
+- any form drawn under a current transformation matrix that is not finite, or in the cell of a tiling pattern that a paint under one draws, whose paints have no position
 
 So are tiling pattern cells, Type 3 glyph procedures, soft-mask groups and annotation appearances, though a form drawn inside one can be skipped.
 

@@ -658,6 +658,43 @@ describe('transformation matrices that are not finite', () => {
     ]);
   });
 
+  it('reports a form drawn in the cell of a tiling pattern under a matrix that is not finite as every-draw does in once-per-state, in either order', () => {
+    const red = 'fill DeviceRGB 1 0 0';
+    const overflowed = 'fill unknown geometry-not-finite [DeviceRGB 1 0 0]';
+    // `walk` expects once-per-state to give every-draw's judgement. Both cells run at the finite pattern matrix (ISO 32000-1:2008, 8.7.3.1), so only the matrix of the paint drawing the cell tells them apart.
+    const objects = [
+      {
+        number: 100,
+        body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<</XObject<</A 101 0 R>>>>', '/A Do'),
+      },
+      form(101, `1 0 0 rg ${FILL}`),
+    ];
+    const drawn = (content: string): ReadonlyArray<unknown> => {
+      const { paints, walk: result } = walk({ content, resources: '/Pattern<</C 100 0 R>>' }, objects);
+      return [paints.map(paint => [describePaint(paint), paint.transform]), result.complete, result.warnings.map(warning => warning.code)];
+    };
+    const unplaced = `q ${overflowing(34)}/Pattern cs /C scn ${FILL} Q`;
+    const placed = `/Pattern cs /C scn ${FILL}`;
+    expect([drawn(`${unplaced} ${placed}`), drawn(`${placed} ${unplaced}`)]).toStrictEqual([
+      [
+        [
+          [overflowed, undefined],
+          [red, [1, 0, 0, 1, 0, 0]],
+        ],
+        false,
+        ['bad-operands', 'bad-operands'],
+      ],
+      [
+        [
+          [red, [1, 0, 0, 1, 0, 0]],
+          [overflowed, undefined],
+        ],
+        false,
+        ['bad-operands', 'bad-operands'],
+      ],
+    ]);
+  });
+
   it('reports a form drawn under a matrix that is not finite as every-draw does in once-per-state, before or after a draw under a finite one', () => {
     const red = 'fill DeviceRGB 1 0 0';
     const overflowed = 'fill unknown geometry-not-finite [DeviceRGB 1 0 0]';

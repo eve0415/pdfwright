@@ -237,7 +237,7 @@ const expectedInputs = {
   keptChainsSource: 'eede5760d947d915da0aa09d366690c8f7b04fc98ab58509a46e277c2dc6f8d7',
   chargedChainSource: 'cfd245b66bff8472344e869ae929c64576dbee454bd3da149c42351d1a7e8284',
   inheritedTintSource: '98083e5ed6cdeb441855531a3da89ef9b6b6f090b88193f58bfa40034af4cc4f',
-  unplacedFormsSource: 'b3d9aca1a2b957b3037d730e215815e185374f238057b09309028e1d23f881ad',
+  unplacedFormsSource: '854cd1a7a6a67bb426b0282c3f8704d9fb22d9e6bc0141ea7ca34e8d808e0fc7',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
   cidWidthsSource: 'f7826f7265678b6b7a469cc3b707e940dd2d2ba5abcee3c7008ec3f554bf743d',
   useCMapChainSource: '26b30901ac29eed565789c65316c29690ab008cb77c0f01950e08a766c6b271b',
@@ -847,13 +847,22 @@ const keptChainsSource = (count: number): Uint8Array<ArrayBuffer> => {
 
 // `count` `cm` operators scaling by 2 × 10^9, whose product overflows past 33 of them.
 const scaled = (count: number): string => '2000000000 0 0 2000000000 0 0 cm '.repeat(count);
-// A page that draws form A, then A under 34 `cm` operators whose product overflows (ISO 32000-1:2008, 8.3.4), then form B, whose own 17 `cm` operators overflow under 17 more, under those 17, and then alone. A walk once per state walks all four draws: none under a matrix that is not finite, and no run that made a paint under one, is kept.
+// A page that draws form A, then A under 34 `cm` operators whose product overflows (ISO 32000-1:2008, 8.3.4), then form B, whose own 17 `cm` operators overflow under 17 more, under those 17, and then alone, and then fills with pattern P, whose cell draws A, under the 34 and then alone. A walk once per state walks all six draws: none under a matrix that is not finite or in a cell a paint under one draws, and no run that made a paint under one, is kept.
 const unplacedFormsSource = (): Uint8Array<ArrayBuffer> => {
   const dictionary = '/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>';
-  return onePage('/XObject<</A 100 0 R/B 101 0 R>>', `/A Do q ${scaled(34)}/A Do Q q ${scaled(17)}/B Do Q /B Do`, [
-    { number: 100, body: streamBody(dictionary, '0 0 10 10 re f') },
-    { number: 101, body: streamBody(dictionary, `${scaled(17)}0 0 10 10 re f`) },
-  ]);
+  const fill = '/Pattern cs /P scn 0 0 10 10 re f';
+  return onePage(
+    '/XObject<</A 100 0 R/B 101 0 R>>/Pattern<</P 102 0 R>>',
+    `/A Do q ${scaled(34)}/A Do Q q ${scaled(17)}/B Do Q /B Do q ${scaled(34)}${fill} Q ${fill}`,
+    [
+      { number: 100, body: streamBody(dictionary, '0 0 10 10 re f') },
+      { number: 101, body: streamBody(dictionary, `${scaled(17)}0 0 10 10 re f`) },
+      {
+        number: 102,
+        body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<</XObject<</A 100 0 R>>>>', '/A Do'),
+      },
+    ],
+  );
 };
 
 // Both draws of F use the colour the page selects once. The empty forms between or after them each build a distinct resource chain.
