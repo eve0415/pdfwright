@@ -3,8 +3,9 @@ import type { SpannedContentOperation } from '../../content/contentOperations.ts
 import type { InterpretOptions, InterpreterLimits } from '../../content/interpreter.ts';
 import type { OperandStorage } from '../../content/operands.ts';
 import type { OptionalContent } from '../../content/optionalContent.ts';
+import type { PdfStream } from '../../font/fontValues.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../../object/streamBytes.ts';
 import type { LexContext } from '../../parse/lexer.ts';
 import type { DocumentInternals } from '../documentInternals.ts';
@@ -15,8 +16,9 @@ import { readContentByteSpans } from '../../content/contentOperations.ts';
 import { interpreterLimits } from '../../content/interpreter.ts';
 import { checkOperands } from '../../content/operands.ts';
 import { unreadable } from '../../content/unreadable.ts';
+import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { numberOf } from '../../font/fontValues.ts';
+import { decodedBytesOrError, numberOf } from '../../font/fontValues.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { isRegular, isWhitespace } from '../../parse/characterClass.ts';
@@ -29,13 +31,74 @@ export interface LayerFilterBudget extends InterpreterLimits {
   contentBytes: number;
 }
 
-/** What a layer filter reads its content with: the source's objects, the optional content reader that decides visibility, what happens to content outside any optional content, and the budget it counts against. */
+/** Where a form is drawn: in content that a group the selection keeps makes optional, or in content outside any optional content. Under `unlayered: 'keep'` the two draw alike, so every form is filtered as `unlayered`. */
+export type FormScope = 'in-kept-layer' | 'unlayered';
+
+/** What one content stream draws once filtered. */
+export interface FilteredContent {
+  readonly bytes: Uint8Array<ArrayBuffer>;
+  /** The XObject names the renamed Do operators of `bytes` draw, each with the form variant it draws; the resource dictionary the stream reads has no entry of that name, so one is added to it. */
+  readonly names: ReadonlyMap<string, FormVariant>;
+}
+
+/** A form XObject filtered under the state it is drawn in, which every draw in an equal state shares. */
+export interface FormVariant {
+  /** The source form, whose dictionary the variant copies without its OC entry. */
+  readonly form: PdfReference;
+  readonly scope: FormScope;
+  /** The render mode the form inherits from its caller, as one of 0 to 7 or 8 for any other value, or undefined when the variant draws alike in every mode because no hidden show reads it (ISO 32000-1:2008, 8.10.1, 9.3.6, Table 106). */
+  readonly renderMode: number | undefined;
+  /** Whether the font the form inherits is a Type 3 font or one that cannot be resolved, or undefined when no hidden show reads it. */
+  readonly type3: boolean | undefined;
+  /** The resource dictionary the form's names resolve against: its own Resources or, without them, the page's (7.8.3). */
+  readonly resources: PdfDictionaryEntries | undefined;
+  /** What the form draws, or undefined when it keeps nothing, so that the Do drawing it is removed. */
+  readonly content: FilteredContent | undefined;
+  /** The operations and the content bytes the variant's pass counted, its nested forms and render-mode wrappers included, which every later draw of the variant counts again. */
+  readonly operations: number;
+  readonly contentBytes: number;
+  /** How many forms deep the variant's nested forms go, and the most marked-content sequences it holds open at once, so that a later draw checks the nesting limits as its first pass did. */
+  readonly height: number;
+  readonly marked: number;
+}
+
+// The variants of one form in one scope, and what of the inherited text state they read, which is the same for every pass, since it depends only on the form's own operators.
+interface FormEntry {
+  readonly readsMode: boolean;
+  readonly readsFont: boolean;
+  readonly variants: Map<string, FormVariant>;
+}
+
+// The names made for variants in one XObject resource dictionary, and the number of the next.
+interface Names {
+  readonly byVariant: Map<FormVariant, string>;
+  next: number;
+}
+
+/** What filtering the streams of one placement makes beyond their bytes, shared by every stream it filters: the form variants and the images whose OC entry is dropped. */
+export class LayerPlan {
+  /** Every variant made, in the order of its first draw. */
+  readonly variants: Array<FormVariant> = [];
+  /** The images drawn in kept content whose dictionary has an OC entry, by reference, which are copied without it (ISO 32000-1:2008, 8.11.3.3). */
+  readonly images: Map<string, PdfReference> = new Map();
+  /** The variants by form, scope and the inherited state they read. */
+  readonly entries: Map<string, FormEntry> = new Map();
+  /** The forms being filtered, by reference. */
+  readonly active: Set<string> = new Set();
+  /** The names made in each XObject resource dictionary, by its identity, so that the page and the forms without Resources, which read the page's, share them. */
+  readonly names: Map<PdfDictionaryEntries | undefined, Names> = new Map();
+  /** How many forms deep the pass is. */
+  depth = 0;
+}
+
+/** What a layer filter reads its content with: the source's objects, the optional content reader that decides visibility, what happens to content outside any optional content, the budget it counts against and the plan it records form variants and images in. */
 export interface LayerFilter {
-  readonly document: Pick<DocumentInternals, 'objects' | 'maxNesting'>;
+  readonly document: Pick<DocumentInternals, 'objects' | 'maxNesting' | 'maxDecodedBytes'>;
   readonly optionalContent: OptionalContent;
   /** `keep` copies content whose visibility is `none` throughout; `drop` treats it as hidden. */
   readonly unlayered: 'keep' | 'drop';
   readonly budget: LayerFilterBudget;
+  readonly plan: LayerPlan;
 }
 
 /** A budget with nothing read yet, with the limits and defaults of the content interpreter; a limit that is not a non-negative safe integer throws InvalidArgumentError naming `caller`. */
@@ -45,8 +108,9 @@ export const layerFilterBudget = (caller: string, options: Pick<InterpretOptions
   contentBytes: 0,
 });
 
-// The interpreter's limits on saved graphics states and open marked-content sequences.
+// The interpreter's limits on saved graphics states and open marked-content sequences, and on content streams drawn inside one another.
 const MAX_STATE_DEPTH = 64;
+const MAX_CONTENT_DEPTH = 64;
 
 // A caller's shouldStop is asked after this many operations, as the interpreter asks it.
 const STOP_POLL_OPERATIONS = 256;
@@ -56,6 +120,8 @@ const XOBJECT = pdfName('XObject').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const FONT = pdfName('Font').bytes;
 const EXT_G_STATE = pdfName('ExtGState').bytes;
+const RESOURCES = pdfName('Resources').bytes;
+const OPTIONAL_CONTENT = pdfName('OC').bytes;
 
 // ISO 32000-1:2008, 8.5.2, Table 59: path construction operators.
 const CONSTRUCTION = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
@@ -76,15 +142,20 @@ const PAINTING_CLIPPING_MODES: ReadonlySet<number> = new Set([4, 5, 6]);
 // What hidden text needs to know of the font in force: a Type 3 font, whose glyph procedures (9.6.5) the renderer runs in every render mode but 3 without adding to the clipping path, one that cannot be resolved, which the renderer neither shows nor clips with, or another font.
 type FontClass = 'type3' | 'unresolved' | 'other';
 
-// The render mode in force, the bytes its Tr operand was written with, and the class of the font in force; text state is part of the graphics state q saves (8.4.1, Table 52).
+// The render mode in force, the bytes its Tr operand was written with, and the class of the font in force, with whether each is still the one a form inherited from its caller; text state is part of the graphics state q saves (8.4.1, Table 52).
 interface TextState {
   readonly mode: number;
   readonly spelling: string;
   readonly font: FontClass;
+  readonly inheritedMode: boolean;
+  readonly inheritedFont: boolean;
 }
 
-// Content starts in render mode 0 with no font selected (9.3.1, Table 105).
-const INITIAL_TEXT: TextState = { mode: 0, spelling: '0', font: 'unresolved' };
+// A page's content starts in render mode 0 with no font selected (9.3.1, Table 105).
+const INITIAL_TEXT: TextState = { mode: 0, spelling: '0', font: 'unresolved', inheritedMode: false, inheritedFont: false };
+
+// The render modes of Table 106 stand for themselves; any other value, which paints and clips nothing except in a Type 3 font, as 8 does, is written 8.
+const modeClass = (mode: number): number => (Number.isInteger(mode) && mode >= 0 && mode <= 7 ? mode : 8);
 
 /**
  * The render mode a hidden show is written in, so that it paints nothing while it still advances the text position and still adds to the clipping path, as hidden text does (ISO 32000-1:2008, 8.11.3.1, 9.3.6, Table 106); undefined when the show already paints nothing.
@@ -189,17 +260,45 @@ const tooManyOperations = (limit: number): ResourceLimitError =>
 const tooManyBytes = (limit: number): ResourceLimitError =>
   new ResourceLimitError('max-content-bytes', `the filtered content is more than maxContentBytes (${String(limit)} bytes)`);
 
+const tooDeep = (maxNesting: number): ResourceLimitError => {
+  const limit = Math.min(maxNesting, MAX_CONTENT_DEPTH);
+  return new ResourceLimitError(maxNesting <= MAX_CONTENT_DEPTH ? 'max-nesting' : 'content-stream-depth', `content streams nest deeper than ${String(limit)}`);
+};
+
+const tooManySequences = (): ResourceLimitError =>
+  new ResourceLimitError('marked-content-depth', `marked content nests deeper than ${String(MAX_STATE_DEPTH)}`);
+
+const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)} R`;
+
+// What a stream starts with: the page's resources, which a form without Resources reads, the text state, and the marked content open where it is drawn, which a form inherits as the interpreter's forms do, with the number of sequences open.
+interface StreamStart {
+  readonly page: PdfDictionaryEntries | undefined;
+  readonly text: TextState;
+  readonly base: Marked | undefined;
+  readonly markedBase: number;
+}
+
 class Filter {
   private readonly context: LayerFilter;
   private readonly resources: PdfDictionaryEntries | undefined;
+  private readonly start: StreamStart;
   readonly edits: Array<Edit> = [];
+  readonly names: Map<string, FormVariant> = new Map();
   private readonly groups: Array<Group> = [];
   private readonly marked: Array<Marked> = [];
   private path: Path | undefined;
   private clip = false;
   private inText = false;
-  private text: TextState = INITIAL_TEXT;
+  private text: TextState;
   private run: HiddenRun | undefined;
+  // Whether a hidden show, or a form drawn, read the render mode or the font the stream inherited.
+  readsMode = false;
+  readsFont = false;
+  // Whether the stream draws anything: a kept paint, show, image or form that draws.
+  drew = false;
+  // How many forms deep the stream's forms go, and the most marked-content sequences it holds open at once.
+  height = 0;
+  markedPeak = 0;
   // The bytes the render-mode wrappers among the edits add, charged to the budget.
   private charged = 0;
   private properties: PdfDictionaryEntries | undefined | null = null;
@@ -209,10 +308,17 @@ class Filter {
   private readonly storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
   private readonly bytes: ByteView;
 
-  constructor(context: LayerFilter, resources: PdfDictionaryEntries | undefined, bytes: ByteView) {
+  constructor(context: LayerFilter, resources: PdfDictionaryEntries | undefined, bytes: ByteView, start: StreamStart) {
     this.context = context;
     this.resources = resources;
     this.bytes = bytes;
+    this.start = start;
+    this.text = start.text;
+  }
+
+  // The innermost marked-content sequence open, in this stream or where it is drawn.
+  private top(): Marked | undefined {
+    return this.marked.at(-1) ?? this.start.base;
   }
 
   private remove(start: number, end: number): void {
@@ -221,7 +327,7 @@ class Filter {
 
   // Whether optional content hides what is drawn now: an enclosing sequence's group hides it, or, with `drop`, no enclosing sequence names optional content that has an effect.
   private hidden(): boolean {
-    const top = this.marked.at(-1);
+    const top = this.top();
     if (top?.hidden === true) {
       return true;
     }
@@ -274,17 +380,11 @@ class Filter {
     return this.resource(this.properties, name);
   }
 
-  // Table 95: a form XObject's Subtype is Form; any other XObject draws as an image or not at all.
-  private isForm(name: Uint8Array): boolean {
+  private xObject(name: Uint8Array): PdfDirectObject | undefined {
     if (this.xObjects === null) {
       this.xObjects = this.category(XOBJECT);
     }
-    const object = this.deref(this.resource(this.xObjects, name));
-    if (object?.kind !== 'stream') {
-      return false;
-    }
-    const subtype = this.deref(object.dictionary.get(SUBTYPE));
-    return subtype?.kind === 'name' && nameIs(subtype.bytes, 'Form');
+    return this.resource(this.xObjects, name);
   }
 
   // 9.6.5, Table 112: a font dictionary whose Subtype is Type3 is a Type 3 font; a value that is not a dictionary is no font.
@@ -302,7 +402,7 @@ class Filter {
     if (this.fonts === null) {
       this.fonts = this.category(FONT);
     }
-    this.text = { ...this.text, font: this.fontClass(this.resource(this.fonts, name)) };
+    this.text = { ...this.text, font: this.fontClass(this.resource(this.fonts, name)), inheritedFont: false };
   }
 
   // 8.4.5, Table 58: a graphics state parameter dictionary's Font entry is an array [font size]; one of another form leaves the font in force, as the interpreter reads it.
@@ -314,7 +414,7 @@ class Filter {
     const entry = parameters?.kind === 'dictionary' ? this.deref(parameters.entries.get(FONT)) : undefined;
     const [font, size] = entry?.kind === 'array' ? entry.items : [];
     if (font !== undefined && numberOf(this.deref(size)) !== undefined) {
-      this.text = { ...this.text, font: this.fontClass(font) };
+      this.text = { ...this.text, font: this.fontClass(font), inheritedFont: false };
     }
   }
 
@@ -326,9 +426,11 @@ class Filter {
       this.keep();
     }
     if (!hidden) {
+      this.drew = true;
       this.run = undefined;
       return;
     }
+    this.readText();
     const mode = hiddenMode(this.text);
     if (mode === undefined) {
       this.run = undefined;
@@ -340,18 +442,32 @@ class Filter {
       return;
     }
     const open: Edit = { start, end: start, text: `${String(mode)} Tr `, through: false };
-    const { budget } = this.context;
     // Each of the two may also take a space that keeps it apart from the byte before it.
-    const bytes = open.text.length + restore.text.length + 2;
-    this.charged += bytes;
-    budget.contentBytes += bytes;
-    // Inside a group that may still be removed, which refunds the charge, the limit is checked once that is decided or the stream ends.
-    if (budget.contentBytes > budget.maxContentBytes && !this.groups.some(group => !group.kept && !group.inText)) {
-      throw tooManyBytes(budget.maxContentBytes);
-    }
+    this.charge(open.text.length + restore.text.length + 2);
     this.edits.push(open);
     this.run = { mode, restore: this.edits.length };
     this.edits.push(restore);
+  }
+
+  // Records what of the inherited text state a hidden show reads: the render mode whenever it is inherited, since it decides the wrapper and its restore, and an inherited font when the mode in force leaves the wrapper to the font.
+  private readText(): void {
+    const { inheritedMode, inheritedFont } = this.text;
+    if (inheritedMode) {
+      this.readsMode = true;
+    }
+    if (inheritedFont && (inheritedMode || hiddenMode({ ...this.text, font: 'other' }) !== hiddenMode({ ...this.text, font: 'type3' }))) {
+      this.readsFont = true;
+    }
+  }
+
+  // Charges bytes an edit adds to the output against maxContentBytes. Inside a group that may still be removed, which refunds the charge, the limit is checked once that is decided or the stream ends.
+  private charge(bytes: number): void {
+    const { budget } = this.context;
+    this.charged += bytes;
+    budget.contentBytes += bytes;
+    if (budget.contentBytes > budget.maxContentBytes && !this.groups.some(group => !group.kept && !group.inText)) {
+      throw tooManyBytes(budget.maxContentBytes);
+    }
   }
 
   step(operation: SpannedContentOperation<MemoryStreamBytes>): void {
@@ -367,7 +483,7 @@ class Filter {
     }
     if (operator === 'Tr') {
       // The interpreter takes any number as the render mode; one outside Table 106 paints and clips nothing, except in a Type 3 font.
-      this.text = { ...this.text, mode: numberOf(values[0]) ?? 0, spelling: numberSpelling(this.bytes, start, end) };
+      this.text = { ...this.text, mode: numberOf(values[0]) ?? 0, spelling: numberSpelling(this.bytes, start, end), inheritedMode: false };
     } else if (operator === 'Tf') {
       const [name] = values;
       if (name?.kind === 'name') {
@@ -405,24 +521,170 @@ class Filter {
       this.draw(start, end);
     } else if (operator === 'Do') {
       const [name] = values;
-      if (name?.kind === 'name' && this.isForm(name.bytes)) {
-        // Forms are drawn as they are until they are filtered under the scope that draws them.
-        this.keep();
-      } else {
-        this.draw(start, end);
+      if (name?.kind === 'name') {
+        this.drawXObject(name.bytes, start, end);
       }
     } else if (SHOWING.has(operator)) {
       this.show(start, end);
     }
   }
 
-  // 8.11.3.1: a hidden shading or image paints nothing and sets no state, so it is removed.
-  private draw(start: number, end: number): void {
+  // 8.11.3.1: a hidden shading or image paints nothing and sets no state, so it is removed. An XObject that is neither a form nor an image draws nothing, as the interpreter reads it, and is copied where it is visible.
+  private draw(start: number, end: number, draws = true): void {
     if (this.hidden()) {
       this.remove(start, end);
     } else {
       this.keep();
+      this.drew ||= draws;
     }
+  }
+
+  // 8.11.3.3: a form's or image's visibility is that of its own OC entry along with the visibility where Do draws it, and 8.11.3.1 lets a form or image its entry hides be skipped entirely, so a Do in hidden content, or of an XObject whose entry hides it, is removed; a contested reading is hidden, as the renderer hides it. An image drawn is kept, and with `drop` only where optional content, its own entry included, has an effect. A form is drawn as the variant filtered under the scope that draws it, renamed, or removed when the variant keeps nothing.
+  private drawXObject(name: Uint8Array, start: number, end: number): void {
+    const value = this.xObject(name);
+    const object = this.deref(value);
+    const subtype = object?.kind === 'stream' ? this.deref(object.dictionary.get(SUBTYPE)) : undefined;
+    // Table 95 and Table 89: a form's Subtype is Form and an image's Image.
+    const kind = subtype?.kind !== 'name' ? undefined : nameIs(subtype.bytes, 'Form') ? 'form' : nameIs(subtype.bytes, 'Image') ? 'image' : undefined;
+    // 7.3.8.1: a stream is an indirect object, so a resource that resolves to one is a reference.
+    if (object?.kind !== 'stream' || value?.kind !== 'reference' || kind === undefined) {
+      this.draw(start, end, false);
+      return;
+    }
+    const entry = object.dictionary.get(OPTIONAL_CONTENT);
+    const top = this.top();
+    const { visibility } = this.context.optionalContent.membership(entry);
+    if (top?.hidden === true || visibility === 'hidden') {
+      this.remove(start, end);
+      return;
+    }
+    const layered = top?.layered === true || visibility === 'visible';
+    const unlayered = this.context.unlayered === 'drop' && !layered;
+    if (kind === 'image') {
+      if (unlayered) {
+        this.remove(start, end);
+        return;
+      }
+      this.keep();
+      this.drew = true;
+      if (entry !== undefined) {
+        this.context.plan.images.set(referenceKey(value), value);
+      }
+      return;
+    }
+    const variant = this.formVariant(value, object, this.context.unlayered === 'drop' && layered ? 'in-kept-layer' : 'unlayered', start);
+    if (variant.content === undefined) {
+      this.remove(start, end);
+      return;
+    }
+    const text = `/${this.nameFor(variant)} Do`;
+    this.keep();
+    this.drew = true;
+    this.edits.push({ start, end, text, through: false });
+    // The name may also take a space that keeps it apart from the byte before it.
+    this.charge(text.length + 1);
+  }
+
+  // The name the variant is drawn by in this stream's XObject resources, made once for each dictionary as one its entries do not use, as colour conversion names its form copies.
+  private nameFor(variant: FormVariant): string {
+    const { plan } = this.context;
+    let names = plan.names.get(this.resources);
+    if (names === undefined) {
+      names = { byVariant: new Map(), next: 0 };
+      plan.names.set(this.resources, names);
+    }
+    let name = names.byVariant.get(variant);
+    if (name === undefined) {
+      if (this.xObjects === null) {
+        this.xObjects = this.category(XOBJECT);
+      }
+      do {
+        name = `PWLAYER${String(names.next++)}`;
+      } while (this.xObjects?.has(pdfName(name).bytes) === true);
+      names.byVariant.set(variant, name);
+    }
+    this.names.set(name, variant);
+    return name;
+  }
+
+  // The variant of a form for the scope and the text state it is drawn in: one made by an earlier draw in a state that agrees in what the form reads, whose counts are counted again, or one filtered now. A form drawn while it is filtered throws ParseError `content-cycle`, and nesting past the interpreter's limits throws its ResourceLimitError.
+  private formVariant(reference: PdfReference, stream: PdfStream, scope: FormScope, offset: number): FormVariant {
+    const { plan, budget, document } = this.context;
+    const key = referenceKey(reference);
+    if (plan.active.has(key)) {
+      throw new ParseError(`the form ${key} draws itself`, offset, 'content-cycle');
+    }
+    const markedBase = this.start.markedBase + this.marked.length;
+    const mode = modeClass(this.text.mode);
+    const type3 = this.text.font !== 'other';
+    const entryKey = `${key} ${scope}`;
+    const entry = plan.entries.get(entryKey);
+    const variantKey = (readsMode: boolean, readsFont: boolean): string => `${readsMode ? String(mode) : '-'} ${readsFont ? String(type3) : '-'}`;
+    let variant = entry?.variants.get(variantKey(entry.readsMode, entry.readsFont));
+    if (variant === undefined) {
+      if (plan.depth >= Math.min(document.maxNesting, MAX_CONTENT_DEPTH)) {
+        throw tooDeep(document.maxNesting);
+      }
+      const decoded = decodedBytesOrError(document, stream);
+      if (decoded instanceof Error) {
+        throw decoded;
+      }
+      const own = this.deref(stream.dictionary.get(RESOURCES));
+      const resources = own?.kind === 'dictionary' ? own.entries : this.start.page;
+      const before = { operations: budget.operations, contentBytes: budget.contentBytes };
+      const base: Marked = { oc: false, hidden: false, layered: scope === 'in-kept-layer', sequence: undefined };
+      const text: TextState = { mode, spelling: String(mode), font: type3 ? 'type3' : 'other', inheritedMode: true, inheritedFont: true };
+      plan.active.add(key);
+      plan.depth++;
+      let filtered: ReturnType<typeof filterStream>;
+      try {
+        filtered = filterStream(decoded, resources, this.context, { page: this.start.page, text, base, markedBase });
+      } finally {
+        plan.active.delete(key);
+        plan.depth--;
+      }
+      const { content, filtering } = filtered;
+      variant = {
+        form: reference,
+        scope,
+        renderMode: filtering.readsMode ? mode : undefined,
+        type3: filtering.readsFont ? type3 : undefined,
+        resources,
+        content: filtering.drew ? content : undefined,
+        operations: budget.operations - before.operations,
+        contentBytes: budget.contentBytes - before.contentBytes,
+        height: filtering.height,
+        marked: filtering.markedPeak,
+      };
+      const variants = entry?.variants ?? new Map<string, FormVariant>();
+      if (entry === undefined) {
+        plan.entries.set(entryKey, { readsMode: filtering.readsMode, readsFont: filtering.readsFont, variants });
+      }
+      variants.set(variantKey(filtering.readsMode, filtering.readsFont), variant);
+      plan.variants.push(variant);
+    } else {
+      // A draw of a variant made before counts what its pass counted, and is checked against the nesting limits as that pass was.
+      if (plan.depth + variant.height >= Math.min(document.maxNesting, MAX_CONTENT_DEPTH)) {
+        throw tooDeep(document.maxNesting);
+      }
+      if (markedBase + variant.marked > MAX_STATE_DEPTH) {
+        throw tooManySequences();
+      }
+      budget.operations += variant.operations;
+      if (budget.operations > budget.maxOperations) {
+        throw tooManyOperations(budget.maxOperations);
+      }
+      budget.contentBytes += variant.contentBytes;
+      if (budget.contentBytes > budget.maxContentBytes) {
+        throw tooManyBytes(budget.maxContentBytes);
+      }
+    }
+    // What the variant reads of the text state it inherits is read of this stream's where this stream's own is inherited too.
+    this.readsMode ||= variant.renderMode !== undefined && this.text.inheritedMode;
+    this.readsFont ||= variant.type3 !== undefined && this.text.inheritedFont;
+    this.height = Math.max(this.height, variant.height + 1);
+    this.markedPeak = Math.max(this.markedPeak, this.marked.length + variant.marked);
+    return variant;
   }
 
   // 8.5.3 and 8.5.4: a hidden path paints nothing, and a pending W or W* still clips, so with a clip its painting operator becomes n; without one the path object is removed, since the current point does not outlive it (8.5.2). Visibility is decided at the painting operator, as the interpreter decides it.
@@ -433,6 +695,7 @@ class Filter {
     if (!this.hidden()) {
       if (operator !== 'n') {
         this.keep();
+        this.drew = true;
       }
       return;
     }
@@ -515,11 +778,12 @@ class Filter {
   // 14.6, Table 320, and 8.11.3.2: BDC with the tag OC begins optional content only when its property list is a name the Properties resources define; its operators are removed whether named or written in place, and other marked content is copied.
   private begin(operation: SpannedContentOperation<MemoryStreamBytes>, values: ReadonlyArray<PdfDirectObject>): void {
     const { operator, start, end } = operation;
-    if (this.marked.length >= MAX_STATE_DEPTH) {
-      throw new ResourceLimitError('marked-content-depth', `marked content nests deeper than ${String(MAX_STATE_DEPTH)}`);
+    if (this.start.markedBase + this.marked.length >= MAX_STATE_DEPTH) {
+      throw tooManySequences();
     }
+    this.markedPeak = Math.max(this.markedPeak, this.marked.length + 1);
     const [tag, list] = values;
-    const parent = this.marked.at(-1);
+    const parent = this.top();
     const oc = operator === 'BDC' && tag?.kind === 'name' && nameIs(tag.bytes, 'OC');
     if (oc) {
       const named = list?.kind === 'name' ? this.propertyList(list.bytes) : undefined;
@@ -585,23 +849,20 @@ const writeEdited = (bytes: ReturnType<typeof byteView>, length: number, edits: 
   return result;
 };
 
-/**
- * Writes what one decoded content stream draws under the visibility `filter.optionalContent` gives and nothing else, copying every kept operation byte for byte (ISO 32000-1:2008, 8.11.3.1).
- * Graphics state operators stay wherever they are. A hidden path object loses its construction and painting operators, or, with a pending clip, its painting operator becomes n (8.5.4). Hidden shadings, inline images and image XObjects are removed. Marked content with the tag OC is removed with its EMC, other marked content stays (14.6), and an EMC with no sequence open in the stream is removed. A q…Q group that keeps nothing is removed whole (8.4.2), unless it opens or closes inside a text object.
- * A hidden text show stays, so that it still moves the text position and `"` still sets the spacing (9.4.3, Table 109), and is wrapped as `<k> Tr <show> <restore> Tr`, `<restore>` being the Tr operand in force as written and consecutive hidden shows sharing one wrapper: `k` is 3 in modes 0 to 2 and 7 in modes 4 to 6, so that hidden clipping text still clips, and 3 in every mode for a Type 3 font or a font that cannot be resolved; a show in mode 3, or in mode 7 in another font, is not wrapped (9.3.6, Table 106). The stream starts in mode 0 with no font, and Tf or a graphics state's Font entry selects one (8.4.5, Table 58). A kept show, in any mode, is kept content of its group, and a hidden one is only outside a text object, where the text matrix it moves outlives Q.
- * Form XObjects are copied as they are, whatever their visibility, and count as kept content of their group.
- * Content that cannot be read, such as an unterminated string, throws the ParseError of the content reader rather than being cut short (ISO 32000-1:2008, 7.8.2).
- * A q…Q group holding whole text objects and no kept content is removed whole, so the text matrix they leave does not reach a later show outside any text object, which content conforming to 9.4.1 does not have.
- * The operations and decoded bytes read, and the bytes the render-mode wrappers add, count against `filter.budget`: past its maxOperations throws ResourceLimitError `max-operations`, past its maxContentBytes `max-content-bytes`, and graphics states or marked content nested deeper than 64 `graphics-state-depth` or `marked-content-depth`.
- */
-export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntries | undefined, filter: LayerFilter): Uint8Array<ArrayBuffer> => {
+// Filters one decoded content stream from `start`, counting against the filter's budget.
+const filterStream = (
+  content: StreamBytes,
+  resources: PdfDictionaryEntries | undefined,
+  filter: LayerFilter,
+  start: StreamStart,
+): { readonly content: FilteredContent; readonly filtering: Filter } => {
   const { budget } = filter;
   budget.contentBytes += content.byteLength;
   if (budget.contentBytes > budget.maxContentBytes) {
     throw tooManyBytes(budget.maxContentBytes);
   }
   const bytes = byteView(content);
-  const filtering = new Filter(filter, resources, bytes);
+  const filtering = new Filter(filter, resources, bytes, start);
   for (const operation of readContentByteSpans(content, filter.document.maxNesting)) {
     if (++budget.operations > budget.maxOperations) {
       throw tooManyOperations(budget.maxOperations);
@@ -614,5 +875,17 @@ export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntri
   if (budget.contentBytes > budget.maxContentBytes) {
     throw tooManyBytes(budget.maxContentBytes);
   }
-  return writeEdited(bytes, content.byteLength, filtering.edits);
+  return { content: { bytes: writeEdited(bytes, content.byteLength, filtering.edits), names: filtering.names }, filtering };
 };
+
+/**
+ * Writes what one decoded content stream of a page draws under the visibility `filter.optionalContent` gives and nothing else, copying every kept operation byte for byte (ISO 32000-1:2008, 8.11.3.1).
+ * Graphics state operators stay wherever they are. A hidden path object loses its construction and painting operators, or, with a pending clip, its painting operator becomes n (8.5.4). Hidden shadings, inline images and image XObjects are removed. Marked content with the tag OC is removed with its EMC, other marked content stays (14.6), and an EMC with no sequence open in the stream is removed. A q…Q group that keeps nothing is removed whole (8.4.2), unless it opens or closes inside a text object.
+ * A hidden text show stays, so that it still moves the text position and `"` still sets the spacing (9.4.3, Table 109), and is wrapped as `<k> Tr <show> <restore> Tr`, `<restore>` being the Tr operand in force as written and consecutive hidden shows sharing one wrapper: `k` is 3 in modes 0 to 2 and 7 in modes 4 to 6, so that hidden clipping text still clips, and 3 in every mode for a Type 3 font or a font that cannot be resolved; a show in mode 3, or in mode 7 in another font, is not wrapped (9.3.6, Table 106). The stream starts in mode 0 with no font, and Tf or a graphics state's Font entry selects one (8.4.5, Table 58). A kept show, in any mode, is kept content of its group, and a hidden one is only outside a text object, where the text matrix it moves outlives Q.
+ * A Do in hidden content, or of a form or image whose own OC entry hides it, is removed (8.11.3.1, 8.11.3.3); an image drawn is kept, and recorded in `filter.plan.images` when it has an OC entry. A form drawn is filtered by the same rules under the state it starts with (8.10.1): the marked content open where it is drawn, which gives its scope, in a group the selection keeps or outside any optional content, and the render mode and font in force. Each form has one variant for each scope and, where a hidden show reads them before the form sets its own, each inherited render mode and Type 3-ness of the inherited font; a hidden show restores the inherited mode as the variant records it, since q and Q cannot stand in for the restore inside a text object (8.2, Figure 9). The Do is renamed to a name of `PWLAYER` and a number that the resource dictionary the stream reads does not use, listed in the result's `names`, or removed when the variant keeps nothing. Variants are recorded in `filter.plan.variants`. A form drawn while it is filtered throws ParseError `content-cycle`, and a form whose data cannot be decoded throws the ParseError or UnsupportedFeatureError of its decoding. Soft-mask groups, tiling-pattern cells, shading patterns and Type 3 glyph procedures are not filtered.
+ * Content that cannot be read, such as an unterminated string, throws the ParseError of the content reader rather than being cut short (ISO 32000-1:2008, 7.8.2).
+ * A q…Q group holding whole text objects and no kept content is removed whole, so the text matrix they leave does not reach a later show outside any text object, which content conforming to 9.4.1 does not have.
+ * The operations and decoded bytes read, and the bytes the render-mode wrappers and renamed Do operators add, count against `filter.budget`, a form's at every draw, a variant drawn again counting what its first pass counted: past its maxOperations throws ResourceLimitError `max-operations`, past its maxContentBytes `max-content-bytes`, graphics states or marked content nested deeper than 64 `graphics-state-depth` or `marked-content-depth`, the marked content of a form counting with that open where it is drawn, and forms nested deeper than the document's maxNesting or 64, as the interpreter limits them, `max-nesting` or `content-stream-depth`.
+ */
+export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntries | undefined, filter: LayerFilter): FilteredContent =>
+  filterStream(content, resources, filter, { page: resources, text: INITIAL_TEXT, base: undefined, markedBase: 0 }).content;

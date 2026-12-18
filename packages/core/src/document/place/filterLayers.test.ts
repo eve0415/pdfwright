@@ -1,5 +1,7 @@
+import type { PdfReference } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
-import type { LayerFilterBudget } from './filterLayers.ts';
+import type { LoadedDocument, LoadOptions } from '../loadDocument.ts';
+import type { FilteredContent, FormVariant, LayerFilterBudget } from './filterLayers.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -9,6 +11,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { extractText } from '../../inspect/text/extractText.ts';
+import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { streamBytesFromSpans } from '../../object/streamBytes.ts';
 import { renderPage } from '../../render/renderPage.ts';
 import { inOperation } from '../../testing/inOperation.ts';
@@ -19,7 +22,7 @@ import { internalsOf } from '../documentInternals.ts';
 import { loadDocument } from '../loadDocument.ts';
 import { stopCheck, withOperation } from '../operation.ts';
 
-import { filterLayers, layerFilterBudget } from './filterLayers.ts';
+import { filterLayers, LayerPlan, layerFilterBudget } from './filterLayers.ts';
 
 interface Fixture {
   readonly catalog: string;
@@ -83,6 +86,62 @@ const LAYERS: Fixture = {
   size: 64,
 };
 
+// A form XObject with BBox [0 0 64 64] and `entries` besides.
+const form = (number: number, entries: string, content: string) => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 64 64]${entries}`, content),
+});
+
+// Forms and images for the form rules, with the groups of LAYERS, A off and B on. FmH shows hidden text before it sets the render mode, and FmS after; FmF sets mode 5 and shows hidden text in the font it inherits; Wrap draws FmH; FmD paints outside any optional content and in B; FmE paints only in A. The forms named for a P policy or a visibility expression each fill their own square under an OC entry naming a membership dictionary of A and B; ImOff and ImOn are images under an OC entry naming A and B.
+const OWN = '/Resources<</Properties<</A 10 0 R/B 11 0 R>>/Font<</TT 24 0 R>>>>';
+const square = (index: number): string => `0 ${String(0.1 * index)} 1 rg ${String(8 * index)} 0 6 6 re f`;
+const MEMBERSHIPS = [
+  ['FmOff', '10 0 R'],
+  ['FmOn', '11 0 R'],
+  ['FmAllOn', '<</Type/OCMD/OCGs[10 0 R 11 0 R]/P/AllOn>>'],
+  ['FmAnyOn', '<</Type/OCMD/OCGs[10 0 R 11 0 R]/P/AnyOn>>'],
+  ['FmAnyOff', '<</Type/OCMD/OCGs[10 0 R 11 0 R]/P/AnyOff>>'],
+  ['FmAllOff', '<</Type/OCMD/OCGs[10 0 R 11 0 R]/P/AllOff>>'],
+  ['FmVE', '<</Type/OCMD/OCGs[10 0 R 11 0 R]/VE[/And 11 0 R [/Not 10 0 R]]>>'],
+  ['FmVEOff', '<</Type/OCMD/OCGs[11 0 R]/VE[/Not 11 0 R]>>'],
+] as const;
+const FORMS: Fixture = {
+  catalog: LAYERS.catalog,
+  resources:
+    '/Properties<</A 10 0 R/B 11 0 R>>/Font<</TT 24 0 R/T3 27 0 R>>/XObject<<' +
+    '/FmH 40 0 R/FmS 41 0 R/FmF 42 0 R/Wrap 43 0 R/FmD 44 0 R/FmE 45 0 R/ImOff 46 0 R/ImOn 47 0 R/Im 20 0 R/Self 48 0 R/Ping 49 0 R/Broken 51 0 R/Fm 21 0 R' +
+    MEMBERSHIPS.map(([name], index) => `/${name} ${String(60 + index)} 0 R`).join('') +
+    '>>',
+  objects: [
+    { number: 10, body: '<</Type/OCG/Name(A)>>' },
+    { number: 11, body: '<</Type/OCG/Name(B)>>' },
+    IMAGE,
+    FORM,
+    ...TRUE_TYPE,
+    ...TYPE3,
+    form(40, OWN, 'BT /TT 8 Tf 2 40 Td /OC /A BDC (A) Tj EMC (A) Tj ET'),
+    form(41, OWN, 'BT /TT 8 Tf 0 Tr 2 30 Td /OC /A BDC (A) Tj EMC (A) Tj ET'),
+    form(42, OWN, 'BT 5 Tr 2 20 Td /OC /A BDC (A) Tj EMC ET 0 0 1 rg 0 0 64 64 re f'),
+    form(43, '/Resources<</XObject<</FmH 40 0 R>>>>', '/FmH Do'),
+    form(44, OWN, '0 0 1 rg 0 0 8 8 re f /OC /B BDC 1 0 0 rg 8 8 8 8 re f EMC'),
+    form(45, OWN, '0.5 g /OC /A BDC 0 0 8 8 re f EMC'),
+    {
+      number: 46,
+      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/OC 10 0 R/Filter/ASCIIHexDecode', '40>'),
+    },
+    {
+      number: 47,
+      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/OC 11 0 R/Filter/ASCIIHexDecode', '80>'),
+    },
+    form(48, '/Resources<</XObject<</Self 48 0 R>>>>', '0 g /Self Do'),
+    form(49, '/Resources<</XObject<</Pong 50 0 R>>>>', '/Pong Do'),
+    form(50, '/Resources<</XObject<</Ping 49 0 R>>>>', '/Ping Do'),
+    form(51, '/Filter/FlateDecode', 'not deflate data'),
+    ...MEMBERSHIPS.map(([, entry], index) => form(60 + index, `/OC ${entry}`, square(index))),
+  ],
+  size: 64,
+};
+
 const documentWith = (content: string, fixture: Fixture) =>
   loadDocument(
     textPdfBytes({
@@ -110,13 +169,15 @@ const filterIn = (fixture: Fixture) => {
     within: (run: () => Uint8Array<ArrayBuffer>) => Uint8Array<ArrayBuffer> = inOperation,
   ): string =>
     latin1Text(
-      within(() =>
-        filterLayers(content, document.page(0).resources(), {
-          document: internals,
-          optionalContent: new OptionalContent(internals, 'default'),
-          unlayered,
-          budget,
-        }),
+      within(
+        () =>
+          filterLayers(content, document.page(0).resources(), {
+            document: internals,
+            optionalContent: new OptionalContent(internals, 'default'),
+            unlayered,
+            budget,
+            plan: new LayerPlan(),
+          }).bytes,
       ),
     );
 };
@@ -126,6 +187,138 @@ const filter = (content: string, unlayered: 'keep' | 'drop' = 'keep', limits: Li
 
 const render = (content: string, optionalContent: 'default' | 'ignore', fixture: Fixture = LAYERS) =>
   renderPage(documentWith(content, fixture), 0, { optionalContent, size: { kind: 'fit', width: fixture.size, height: fixture.size } }).rgba;
+
+// A page filtered with the document it was read from, the resources it read and the plan its forms and images were recorded in.
+interface FilteredPage {
+  readonly document: LoadedDocument;
+  readonly resources: PdfDictionaryEntries;
+  readonly content: FilteredContent;
+  readonly plan: LayerPlan;
+}
+
+// Filters the page of a document made from `content` and `fixture`, loaded with `options`.
+const filterPage = (
+  content: string,
+  unlayered: 'keep' | 'drop' = 'keep',
+  limits: Limits = {},
+  fixture: Fixture = LAYERS,
+  options: LoadOptions = {},
+): FilteredPage => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [{ content, resources: fixture.resources, mediaBox: `0 0 ${String(fixture.size)} ${String(fixture.size)}` }],
+      objects: fixture.objects,
+      catalog: fixture.catalog,
+    }),
+    options,
+  );
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('the document has no internals');
+  }
+  const resources = document.page(0).resources();
+  const plan = new LayerPlan();
+  const filtered = inOperation(() =>
+    filterLayers(latin1Bytes(content), resources, {
+      document: internals,
+      optionalContent: new OptionalContent(internals, 'default'),
+      unlayered,
+      budget: layerFilterBudget('filterLayers', limits),
+      plan,
+    }),
+  );
+  return { document, resources, content: filtered, plan };
+};
+
+// Each variant as its form's object number, scope, inherited render mode and Type 3-ness, and content, in the order the plan made them.
+const variantsOf = ({ plan }: FilteredPage) =>
+  plan.variants.map(variant => [
+    variant.form.objectNumber,
+    variant.scope,
+    variant.renderMode,
+    variant.type3,
+    variant.content === undefined ? undefined : latin1Text(variant.content.bytes),
+  ]);
+
+const XOBJECT = latin1Bytes('XObject');
+const DROPPED = new Set(['OC', 'Filter', 'DecodeParms', 'Length']);
+
+// Writes the filtered page into its document as placement draws it: the page's content the filtered bytes, each variant that draws a form XObject copied from its source without its OC entry, and each name the filtered streams add an entry of the XObject resources they read, the page's for a form without Resources.
+const applyPlan = ({ document, resources: pageResources, content, plan }: FilteredPage): LoadedDocument => {
+  const references = new Map<FormVariant, PdfReference>();
+  for (const variant of plan.variants) {
+    if (variant.content !== undefined) {
+      references.set(variant, document.object({ kind: 'null' }));
+    }
+  }
+  const added = new Map<PdfDictionaryEntries | undefined, Array<readonly [string, PdfReference]>>();
+  const record = (resources: PdfDictionaryEntries | undefined, filtered: FilteredContent): void => {
+    const names = added.get(resources) ?? [];
+    added.set(resources, names);
+    for (const [name, variant] of filtered.names) {
+      const reference = references.get(variant);
+      if (reference === undefined) {
+        throw new Error(`the name ${name} draws a variant that draws nothing`);
+      }
+      names.push([name, reference]);
+    }
+  };
+  record(pageResources, content);
+  for (const variant of plan.variants) {
+    if (variant.content !== undefined) {
+      record(variant.resources, variant.content);
+    }
+  }
+  const extended = (resources: PdfDictionaryEntries | undefined): PdfDictionaryEntries => {
+    const copy = new PdfDictionaryEntries(resources?.entries() ?? []);
+    const category = resources?.get(XOBJECT);
+    const resolved = category?.kind === 'reference' ? document.get(category) : category;
+    const xObjects = new PdfDictionaryEntries(resolved?.kind === 'dictionary' ? resolved.entries.entries() : []);
+    for (const [name, reference] of added.get(resources) ?? []) {
+      xObjects.set(latin1Bytes(name), reference);
+    }
+    copy.set(XOBJECT, { kind: 'dictionary', entries: xObjects });
+    return copy;
+  };
+  for (const [variant, reference] of references) {
+    const source = document.get(variant.form);
+    if (source.kind !== 'stream' || variant.content === undefined) {
+      throw new Error('a variant is not of a form');
+    }
+    const dictionary = new PdfDictionaryEntries([...source.dictionary.entries()].filter(([key]) => !DROPPED.has(latin1Text(key))));
+    if (variant.resources !== pageResources) {
+      dictionary.set(latin1Bytes('Resources'), { kind: 'dictionary', entries: extended(variant.resources) });
+    }
+    document.set(reference, { kind: 'stream', dictionary, data: variant.content.bytes });
+  }
+  const page = document.get(document.page(0).reference);
+  if (page.kind !== 'dictionary') {
+    throw new Error('the page is not a dictionary');
+  }
+  page.entries.set(latin1Bytes('Contents'), document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data: content.bytes }));
+  page.entries.set(latin1Bytes('Resources'), { kind: 'dictionary', entries: extended(pageResources) });
+  document.set(document.page(0).reference, page);
+  return document;
+};
+
+// Renders with optional content ignored the page as placement writes it.
+const renderPlaced = (filtered: FilteredPage, size: number = LAYERS.size) =>
+  renderPage(applyPlan(filtered), 0, { optionalContent: 'ignore', size: { kind: 'fit', width: size, height: size } }).rgba;
+
+// A page that draws `count` forms, each drawing the next and the last filling a square, and, given `wrapped`, draws the first again through a form that draws it.
+const chain = (count: number, wrapped = false): Fixture => ({
+  catalog: '',
+  resources: `/XObject<</Next 110 0 R/Wrap 109 0 R>>`,
+  objects: [
+    form(109, '/Resources<</XObject<</Next 110 0 R>>>>', '/Next Do'),
+    ...Array.from({ length: count }, (_, index) =>
+      form(110 + index, `/Resources<</XObject<</Next ${String(111 + index)} 0 R>>>>`, index === count - 1 ? '0 0 1 1 re f' : '/Next Do'),
+    ),
+  ],
+  size: wrapped ? 2 : 1,
+});
+const nested = (count: number, maxNesting: number, wrapped = false): number =>
+  filterPage(wrapped ? '/Next Do /Wrap Do' : '/Next Do', 'keep', {}, chain(count, wrapped), { maxNesting }).plan.variants.length;
 
 // The text and origin of each glyph extractText gives for a page with `content`, other than x and y.
 const keptGlyphs = (content: string, optionalContent: 'default' | 'ignore') =>
@@ -299,8 +492,8 @@ describe('filterLayers', () => {
     expect(filter(`q q ${'BX '.repeat(count)}Q Q`)).toBe(Array.from({ length: count }, () => 'BX').join(' '));
   });
 
-  it('copies a form XObject whatever its visibility, keeping its group, and removes a hidden image XObject or a missing one', () => {
-    expect(filter('q /OC /A BDC /Fm Do EMC Q q /OC /A BDC /Im Do EMC Q q /OC /A BDC /Missing Do EMC Q')).toBe('q /Fm Do Q ');
+  it('removes a hidden form, image or missing XObject with the group it leaves empty', () => {
+    expect(filter('q /OC /A BDC /Fm Do EMC Q q /OC /A BDC /Im Do EMC Q q /OC /A BDC /Missing Do EMC Q q /OC /B BDC /Missing Do EMC Q')).toBe('q /Missing Do Q');
   });
 
   it('copies operators the interpreter ignores, such as BDC without its property list', () => {
@@ -364,11 +557,11 @@ describe('filterLayers', () => {
           'BT /TT 8 Tf 2 50 Td 3 Tr (A) Tj 0 Tr q 3 Tr (A) Tj 0 Tr Q (A) Tj ET',
         ],
         // A form between hidden shows draws in the render mode in force.
-        ['BT /TT 8 Tf 2 50 Td /OC /A BDC (A) Tj EMC /FmT Do /OC /A BDC (A) Tj EMC ET', 'BT /TT 8 Tf 2 50 Td 3 Tr (A) Tj 0 Tr /FmT Do 3 Tr (A) Tj 0 Tr ET'],
+        ['BT /TT 8 Tf 2 50 Td /OC /A BDC (A) Tj EMC /FmT Do /OC /A BDC (A) Tj EMC ET', 'BT /TT 8 Tf 2 50 Td 3 Tr (A) Tj 0 Tr /PWLAYER0 Do 3 Tr (A) Tj 0 Tr ET'],
       ] as const;
       expect(cases.map(([content]) => filter(content))).toStrictEqual(cases.map(([, filtered]) => filtered));
-      expect(cases.map(([content]) => render(filter(content), 'ignore'))).toStrictEqual(cases.map(([content]) => render(content, 'default')));
-      expect(filter('BT /TT 8 Tf /OC /A BDC (A) Tj /Fm Do (A) Tj EMC ET')).toBe('BT /TT 8 Tf 3 Tr (A) Tj 0 Tr /Fm Do 3 Tr (A) Tj 0 Tr ET');
+      expect(cases.map(([content]) => renderPlaced(filterPage(content)))).toStrictEqual(cases.map(([content]) => render(content, 'default')));
+      expect(filter('BT /TT 8 Tf /OC /B BDC (A) Tj /Fm Do EMC /OC /A BDC (A) Tj EMC ET')).toBe('BT /TT 8 Tf (A) Tj /PWLAYER0 Do 3 Tr (A) Tj 0 Tr ET');
     });
 
     it('takes the render mode and font that Q restores, and draws with optional content ignored what the original draws under the selection', () => {
@@ -452,6 +645,165 @@ describe('filterLayers', () => {
       expect(keptGlyphs(filtered, 'ignore')).toStrictEqual(keptGlyphs(content, 'default'));
       // After xyxy, each Helvetica glyph 5 wide.
       expect(keptGlyphs(content, 'default')).toStrictEqual([['B', 70, 50]]);
+    });
+  });
+
+  describe('forms and images', () => {
+    it('filters a form once for each render mode it inherits and reads before setting its own, each variant restoring the mode its caller has', () => {
+      const content =
+        'q 1 Tr /FmH Do Q q 2 Tr 1 0 0 1 20 0 cm /FmH Do Q q 1 Tr 1 0 0 1 40 0 cm /FmH Do Q q 1 Tr 0 -20 Td /FmS Do Q q 2 Tr 1 0 0 1 20 -20 cm /FmS Do Q';
+      const filtered = filterPage(content, 'keep', {}, FORMS);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual([
+        'q 1 Tr /PWLAYER0 Do Q q 2 Tr 1 0 0 1 20 0 cm /PWLAYER1 Do Q q 1 Tr 1 0 0 1 40 0 cm /PWLAYER0 Do Q q 1 Tr 0 -20 Td /PWLAYER2 Do Q q 2 Tr 1 0 0 1 20 -20 cm /PWLAYER2 Do Q',
+        [
+          [40, 'unlayered', 1, undefined, 'BT /TT 8 Tf 2 40 Td 3 Tr (A) Tj 1 Tr (A) Tj ET'],
+          [40, 'unlayered', 2, undefined, 'BT /TT 8 Tf 2 40 Td 3 Tr (A) Tj 2 Tr (A) Tj ET'],
+          [41, 'unlayered', undefined, undefined, 'BT /TT 8 Tf 0 Tr 2 30 Td 3 Tr (A) Tj 0 Tr (A) Tj ET'],
+        ],
+      ]);
+      expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', FORMS));
+    });
+
+    it('filters a form once for each Type 3-ness of the font it inherits where its render mode leaves the wrapper to the font', () => {
+      const content = 'q /TT 8 Tf /FmF Do Q q /T3 8 Tf 1 0 0 1 20 0 cm /FmF Do Q q /Missing 8 Tf 1 0 0 1 40 0 cm /FmF Do Q';
+      const filtered = filterPage(content, 'keep', {}, FORMS);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual([
+        'q /TT 8 Tf /PWLAYER0 Do Q q /T3 8 Tf 1 0 0 1 20 0 cm /PWLAYER1 Do Q q /Missing 8 Tf 1 0 0 1 40 0 cm /PWLAYER1 Do Q',
+        [
+          [42, 'unlayered', undefined, false, 'BT 5 Tr 2 20 Td 7 Tr (A) Tj 5 Tr ET 0 0 1 rg 0 0 64 64 re f'],
+          [42, 'unlayered', undefined, true, 'BT 5 Tr 2 20 Td 3 Tr (A) Tj 5 Tr ET 0 0 1 rg 0 0 64 64 re f'],
+        ],
+      ]);
+      expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', FORMS));
+    });
+
+    it('filters a form that draws a form reading the inherited render mode once for each mode, and nesting adds no variants of its own', () => {
+      const content = 'q 1 Tr /Wrap Do Q q 2 Tr 1 0 0 1 20 0 cm /Wrap Do Q q 1 Tr 1 0 0 1 40 0 cm /Wrap Do Q';
+      const filtered = filterPage(content, 'keep', {}, FORMS);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual([
+        'q 1 Tr /PWLAYER0 Do Q q 2 Tr 1 0 0 1 20 0 cm /PWLAYER1 Do Q q 1 Tr 1 0 0 1 40 0 cm /PWLAYER0 Do Q',
+        [
+          [40, 'unlayered', 1, undefined, 'BT /TT 8 Tf 2 40 Td 3 Tr (A) Tj 1 Tr (A) Tj ET'],
+          [43, 'unlayered', 1, undefined, '/PWLAYER0 Do'],
+          [40, 'unlayered', 2, undefined, 'BT /TT 8 Tf 2 40 Td 3 Tr (A) Tj 2 Tr (A) Tj ET'],
+          [43, 'unlayered', 2, undefined, '/PWLAYER1 Do'],
+        ],
+      ]);
+      expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', FORMS));
+    });
+
+    it("filters a form drawn in a kept layer and outside any optional content once for each scope under 'drop', and once under 'keep'", () => {
+      const content = '/OC /B BDC /FmD Do EMC q 1 0 0 1 20 0 cm /FmD Do Q';
+      const [kept, dropped] = [filterPage(content, 'keep', {}, FORMS), filterPage(content, 'drop', {}, FORMS)];
+      expect([latin1Text(kept.content.bytes), variantsOf(kept), latin1Text(dropped.content.bytes), variantsOf(dropped)]).toStrictEqual([
+        '/PWLAYER0 Do q 1 0 0 1 20 0 cm /PWLAYER0 Do Q',
+        [[44, 'unlayered', undefined, undefined, '0 0 1 rg 0 0 8 8 re f 1 0 0 rg 8 8 8 8 re f ']],
+        '/PWLAYER0 Do q 1 0 0 1 20 0 cm /PWLAYER1 Do Q',
+        [
+          [44, 'in-kept-layer', undefined, undefined, '0 0 1 rg 0 0 8 8 re f 1 0 0 rg 8 8 8 8 re f '],
+          [44, 'unlayered', undefined, undefined, '0 0 1 rg 1 0 0 rg 8 8 8 8 re f '],
+        ],
+      ]);
+      expect(renderPlaced(kept)).toStrictEqual(render(content, 'default', FORMS));
+    });
+
+    it('names a variant by a name the XObject resources it is added to do not use', () => {
+      const taken: Fixture = { ...FORMS, resources: '/XObject<</Fm 21 0 R/PWLAYER0 20 0 R/PWLAYER2 20 0 R>>' };
+      const content = 'q 8 0 0 8 30 30 cm /PWLAYER0 Do Q /Fm Do q 1 0 0 1 10 10 cm 1 Tr /Fm Do Q';
+      const filtered = filterPage(content, 'keep', {}, taken);
+      expect(latin1Text(filtered.content.bytes)).toBe('q 8 0 0 8 30 30 cm /PWLAYER0 Do Q /PWLAYER1 Do q 1 0 0 1 10 10 cm 1 Tr /PWLAYER1 Do Q');
+      expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', taken));
+    });
+
+    it('removes the Do of a form whose variant keeps nothing, with the group it leaves empty, and of a form in hidden content', () => {
+      const filtered = filterPage('q 1 0 0 1 5 5 cm /FmE Do Q /OC /A BDC /FmD Do EMC 0 0 1 1 re f', 'keep', {}, FORMS);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual(['0 0 1 1 re f', [[45, 'unlayered', undefined, undefined, undefined]]]);
+    });
+
+    it('removes a form whose own OC entry hides it under each P policy and a visibility expression, and keeps the others without it', () => {
+      const content = MEMBERSHIPS.map(([name]) => `/${name} Do`).join(' ');
+      const filtered = filterPage(content, 'keep', {}, FORMS);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered).map(([number]) => number)]).toStrictEqual([
+        '/PWLAYER0 Do /PWLAYER1 Do /PWLAYER2 Do /PWLAYER3 Do ',
+        [61, 63, 64, 66],
+      ]);
+      expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', FORMS));
+    });
+
+    it("filters a form whose own OC entry is visible as drawn in a kept layer under 'drop', even outside any optional content", () => {
+      expect(variantsOf(filterPage('/FmOn Do /FmAnyOn Do', 'drop', {}, FORMS))).toStrictEqual([
+        [61, 'in-kept-layer', undefined, undefined, square(1)],
+        [63, 'in-kept-layer', undefined, undefined, square(3)],
+      ]);
+    });
+
+    it('removes an image whose own OC entry hides it, keeps one it shows, and records it to be copied without the entry', () => {
+      const content = 'q 8 0 0 8 0 0 cm /ImOff Do Q q 8 0 0 8 10 0 cm /ImOn Do Q q 8 0 0 4 20 0 cm /Im Do Q';
+      const [kept, dropped] = [filterPage(content, 'keep', {}, FORMS), filterPage(content, 'drop', {}, FORMS)];
+      expect([
+        latin1Text(kept.content.bytes),
+        [...kept.plan.images.values()],
+        latin1Text(dropped.content.bytes),
+        [...dropped.plan.images.values()],
+      ]).toStrictEqual([
+        'q 8 0 0 8 10 0 cm /ImOn Do Q q 8 0 0 4 20 0 cm /Im Do Q',
+        [{ kind: 'reference', objectNumber: 47, generation: 0 }],
+        'q 8 0 0 8 10 0 cm /ImOn Do Q ',
+        [{ kind: 'reference', objectNumber: 47, generation: 0 }],
+      ]);
+      expect(renderPlaced(kept)).toStrictEqual(render(content, 'default', FORMS));
+    });
+
+    it('throws ParseError content-cycle for a form that draws itself, directly or through another form', () => {
+      for (const content of ['/Self Do', '/Ping Do']) {
+        expect(() => filterPage(content, 'keep', {}, FORMS)).toThrow(ParseError);
+        expect(() => filterPage(content, 'keep', {}, FORMS)).toThrow(expect.objectContaining({ reason: 'content-cycle' }));
+      }
+    });
+
+    it('throws the ParseError of a form whose data cannot be decoded', () => {
+      expect(() => filterPage('/Broken Do', 'keep', {}, FORMS)).toThrow(ParseError);
+      expect(() => filterPage('/Broken Do', 'keep', {}, FORMS)).toThrow(expect.objectContaining({ reason: 'stream-data' }));
+    });
+
+    it('counts the operations and content bytes of a form at every draw, a variant drawn again counting what its first pass counted', () => {
+      const content = '/Fm Do '.repeat(3);
+      // Three Do operations and three draws of the form's 3 operations; the page's 21 bytes, three draws of the form's 21 and three renamed Do operators of 12 bytes and a space each.
+      const [operations, bytes] = [3 + 3 * 3, 21 + 3 * 21 + 3 * 13];
+      const filtered = (limits: Limits): string => latin1Text(filterPage(content, 'keep', limits, FORMS).content.bytes);
+      expect(filtered({ maxOperations: operations, maxContentBytes: bytes })).toBe('/PWLAYER0 Do /PWLAYER0 Do /PWLAYER0 Do ');
+      expect(() => filtered({ maxOperations: operations - 1 })).toThrow(ResourceLimitError);
+      expect(() => filtered({ maxOperations: operations - 1 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+      expect(() => filtered({ maxContentBytes: bytes - 1 })).toThrow(ResourceLimitError);
+      expect(() => filtered({ maxContentBytes: bytes - 1 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+    });
+
+    it('filters forms nested as deep as maxNesting, and refuses one deeper as the interpreter does', () => {
+      expect([nested(7, 7), nested(64, 200)]).toStrictEqual([7, 64]);
+      expect(() => nested(8, 7)).toThrow(ResourceLimitError);
+      expect(() => nested(8, 7)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
+      expect(() => nested(65, 200)).toThrow(ResourceLimitError);
+      expect(() => nested(65, 200)).toThrow(expect.objectContaining({ reason: 'content-stream-depth' }));
+    });
+
+    it('checks a variant drawn again deeper than its first draw against the nesting limit', () => {
+      expect(nested(6, 7, true)).toBe(7);
+      expect(() => nested(7, 7, true)).toThrow(ResourceLimitError);
+      expect(() => nested(7, 7, true)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
+    });
+
+    it('counts the marked content a form opens with that open where it is drawn, its first draw and a later one alike', () => {
+      const deep: Fixture = {
+        ...FORMS,
+        resources: '/XObject<</Fm 70 0 R>>',
+        objects: [form(70, '', `${'/S BMC '.repeat(63)}0 0 1 1 re f${' EMC'.repeat(63)}`)],
+      };
+      const run = (content: string): number => filterPage(content, 'keep', {}, deep).plan.variants.length;
+      expect(run('/S BMC /Fm Do EMC')).toBe(1);
+      for (const content of ['/S BMC /S BMC /Fm Do EMC EMC', '/Fm Do /S BMC /S BMC /Fm Do EMC EMC']) {
+        expect(() => run(content)).toThrow(ResourceLimitError);
+        expect(() => run(content)).toThrow(expect.objectContaining({ reason: 'marked-content-depth' }));
+      }
     });
   });
 
@@ -579,6 +931,8 @@ describe('filterLayers', () => {
     interface Case {
       readonly states: ReadonlyArray<boolean>;
       readonly pieces: ReadonlyArray<Piece>;
+      // The content of the form the page draws in the kept group, in the off group and outside any optional content.
+      readonly form: ReadonlyArray<Piece>;
       readonly separator: string;
       readonly glued: boolean;
     }
@@ -727,49 +1081,80 @@ describe('filterLayers', () => {
           const scopes: fc.Arbitrary<Scope> = fc.oneof(fc.integer({ min: 0, max: count - 1 }), fc.constant<Scope>('none'));
           const items = fc.array(fc.oneof(fill(scopes), clip(scopes), image(scopes), shading(scopes), text(scopes)), { maxLength: 8 });
           const shownText = fc.record({ font, mode, hidden: fc.constantFrom(...SHOWS), kept: fc.constantFrom(...SHOWS), rgb: colour });
-          return fc.tuple(items, rect, rect, fc.constantFrom(...PAINTS), shownText).map(([generated, unlayered, clipShape, clipPaint, shown]): Case => {
-            const pieces: ReadonlyArray<ReadonlyArray<Piece>> = [
-              // A clip opened in the off group and used in the kept one.
-              clipPieces({ clip: off, fill: kept, close: kept }, clipShape, clipPaint, [0, 0, SIZE, SIZE], '0.5 0.5 0.5'),
-              // The generated items inside one group, so that a cm they leave in force cannot move the probes below.
-              [{ scope: 'none', parts: ['q'] }],
-              ...generated,
-              [{ scope: 'none', parts: ['Q'] }],
-              // A hidden show and a kept one after it in one text object, away from the probes below.
-              textPieces(
-                shown.font,
-                shown.mode,
-                [8, 14],
-                [
-                  { scope: off, show: shown.hidden },
-                  { scope: kept, show: shown.kept },
-                ],
-                shown.rgb,
-              ),
-              // An unlayered paint, which 'drop' removes.
-              [{ scope: 'none', parts: ['0.3 g', `${unlayered.join(' ')} re`, { paint: 'f' }] }],
-              // The hidden paint and, last, the kept paint, each where nothing is painted over it.
-              [{ scope: off, parts: ['1 0 1 rg', '0 0 6 6 re', { paint: 'f' }] }],
-              [{ scope: kept, parts: ['0 1 1 rg', '26 26 6 6 re', { paint: 'f' }] }],
-            ];
-            return { states: forced, pieces: pieces.flat(), separator, glued };
-          });
+          // A show before the form sets a render mode or a font, so that it reads those it inherits, with a fill after it that text in a clipping mode clips.
+          const inheritedText = fc
+            .record({
+              scope: scopes,
+              show: fc.constantFrom(...SHOWS),
+              origin: fc.tuple(fc.integer({ min: 0, max: 24 }), fc.integer({ min: 4, max: 26 })),
+              rgb: colour,
+            })
+            .map(({ scope, show, origin: [x, y], rgb }): ReadonlyArray<Piece> => [
+              { scope: 'none', parts: ['q', 'BT', '5 TL', `${String(x)} ${String(y)} Td`] },
+              { scope, parts: [{ paint: show }] },
+              { scope: 'none', parts: ['ET', `${rgb} rg`, `${String(x)} ${String(y - 16)} 16 24 re`, { paint: 'f' }, 'Q'] },
+            ]);
+          const formContent = fc.tuple(items, inheritedText, rect, rect, rect).map(([generated, inherited, hidden, shown, unlayered]): ReadonlyArray<Piece> => [
+            ...inherited,
+            { scope: 'none', parts: ['q'] },
+            ...generated.flat(),
+            { scope: 'none', parts: ['Q'] },
+            // A paint in the off group, one in the kept group and one outside any optional content, so that each scope draws the form apart.
+            { scope: off, parts: ['0.6 0 0.6 rg', `${hidden.join(' ')} re`, { paint: 'f' }] },
+            { scope: kept, parts: ['0 0.6 0.6 rg', `${shown.join(' ')} re`, { paint: 'f' }] },
+            { scope: 'none', parts: ['0.6 0.6 0 rg', `${unlayered.join(' ')} re`, { paint: 'f' }] },
+          ]);
+          // A draw of the form at half size in each scope, each in its own render mode and font, which the form inherits.
+          const draw = fc.record({ mode, font, x: fc.integer({ min: 0, max: 16 }), y: fc.integer({ min: 0, max: 16 }) });
+          const drawn: ReadonlyArray<Piece> = [
+            { scope: kept, parts: ['/FmK Do'] },
+            { scope: off, parts: ['/FmK Do'] },
+            { scope: 'none', parts: ['/FmU Do'] },
+          ];
+          const draws = fc
+            .tuple(draw, draw, draw)
+            .map((placed): ReadonlyArray<Piece> =>
+              placed.flatMap(({ mode: value, font: name, x, y }, index): ReadonlyArray<Piece> => [
+                { scope: 'none', parts: ['q', `${String(value)} Tr`, `/${name} 6 Tf`, `0.5 0 0 0.5 ${String(x)} ${String(y)} cm`] },
+                drawn[index] ?? { scope: 'none', parts: [] },
+                { scope: 'none', parts: ['Q'] },
+              ]),
+            );
+          return fc
+            .tuple(items, rect, rect, fc.constantFrom(...PAINTS), shownText, formContent, draws)
+            .map(([generated, unlayered, clipShape, clipPaint, shown, formPieces, formDraws]): Case => {
+              const pieces: ReadonlyArray<ReadonlyArray<Piece>> = [
+                // A clip opened in the off group and used in the kept one.
+                clipPieces({ clip: off, fill: kept, close: kept }, clipShape, clipPaint, [0, 0, SIZE, SIZE], '0.5 0.5 0.5'),
+                // The generated items inside one group, so that a cm they leave in force cannot move the probes below.
+                [{ scope: 'none', parts: ['q'] }],
+                ...generated,
+                [{ scope: 'none', parts: ['Q'] }],
+                formDraws,
+                // A hidden show and a kept one after it in one text object, away from the probes below.
+                textPieces(
+                  shown.font,
+                  shown.mode,
+                  [8, 14],
+                  [
+                    { scope: off, show: shown.hidden },
+                    { scope: kept, show: shown.kept },
+                  ],
+                  shown.rgb,
+                ),
+                // An unlayered paint, which 'drop' removes.
+                [{ scope: 'none', parts: ['0.3 g', `${unlayered.join(' ')} re`, { paint: 'f' }] }],
+                // The hidden paint and, last, the kept paint, each where nothing is painted over it.
+                [{ scope: off, parts: ['1 0 1 rg', '0 0 6 6 re', { paint: 'f' }] }],
+                [{ scope: kept, parts: ['0 1 1 rg', '26 26 6 6 re', { paint: 'f' }] }],
+              ];
+              return { states: forced, pieces: pieces.flat(), form: formPieces, separator, glued };
+            });
         }),
     );
 
-    const fixtureOf = ({ states }: Case): Fixture => {
-      const used = GROUPS.slice(0, states.length);
-      const off = used.filter((_, index) => states[index] === false);
-      return {
-        catalog: `/OCProperties<</OCGs[${references([...used, Z])}]/D<</OFF[${references([...off, Z])}]>>>>`,
-        resources: `/Properties<<${used.map((number, index) => `/G${String(index)} ${String(number)} 0 R`).join('')}/Z ${String(Z)} 0 R>>/XObject<</Im 20 0 R>>/Shading<</Sh 22 0 R>>/Font<</TT 24 0 R/T3 27 0 R>>`,
-        objects: [...[...used, Z].map(number => ({ number, body: `<</Type/OCG/Name(${String(number)})>>` })), IMAGE, SHADING, ...TRUE_TYPE, ...TYPE3],
-        size: SIZE,
-      };
-    };
-
     // The content, and for 'drop' with each unlayered paint inside the off group Z, so that the renderer, which reads no 'drop', hides it.
-    const contentOf = ({ pieces, separator, glued }: Case, hideUnlayered: boolean): string =>
+    const contentOf = ({ separator, glued }: Case, pieces: ReadonlyArray<Piece>, hideUnlayered: boolean): string =>
       pieces
         .map(({ scope, parts }) => {
           const body = parts
@@ -784,18 +1169,37 @@ describe('filterLayers', () => {
         })
         .join(separator);
 
+    // The fixture of a case, whose form, which reads the page's resources, the page draws as FmK in the kept and the off group and as FmU outside any optional content; for 'drop', FmU is a copy with each unlayered paint inside Z, since the form's own unlayered content is hidden only where it is drawn outside any optional content.
+    const fixtureOf = (generated: Case, hideUnlayered: boolean): Fixture => {
+      const used = GROUPS.slice(0, generated.states.length);
+      const off = used.filter((_, index) => generated.states[index] === false);
+      return {
+        catalog: `/OCProperties<</OCGs[${references([...used, Z])}]/D<</OFF[${references([...off, Z])}]>>>>`,
+        resources: `/Properties<<${used.map((number, index) => `/G${String(index)} ${String(number)} 0 R`).join('')}/Z ${String(Z)} 0 R>>/XObject<</Im 20 0 R/FmK 40 0 R/FmU ${hideUnlayered ? '41' : '40'} 0 R>>/Shading<</Sh 22 0 R>>/Font<</TT 24 0 R/T3 27 0 R>>`,
+        objects: [
+          ...[...used, Z].map(number => ({ number, body: `<</Type/OCG/Name(${String(number)})>>` })),
+          IMAGE,
+          SHADING,
+          ...TRUE_TYPE,
+          ...TYPE3,
+          { number: 40, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 ${String(SIZE)} ${String(SIZE)}]`, contentOf(generated, generated.form, false)) },
+          { number: 41, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 ${String(SIZE)} ${String(SIZE)}]`, contentOf(generated, generated.form, true)) },
+        ],
+        size: SIZE,
+      };
+    };
+
     // The colour of a device pixel, whose rows run down from the top of the page.
     const pixel = (rgba: Uint8Array | Uint8ClampedArray, x: number, y: number): ReadonlyArray<number> => [
       ...rgba.subarray((y * SIZE + x) * 4, (y * SIZE + x) * 4 + 3),
     ];
 
-    it('draws with optional content ignored what the original draws under the selection, pixel for pixel', () => {
+    it('draws with optional content ignored what the original draws under the selection, pixel for pixel, a form drawn in a kept group, in an off group and outside any optional content included', () => {
       fc.assert(
         fc.property(layered, fc.constantFrom<'keep' | 'drop'>('keep', 'drop'), (generated, unlayered) => {
-          const fixture = fixtureOf(generated);
-          const filtered = filter(contentOf(generated, false), unlayered, {}, fixture);
-          const reference = render(contentOf(generated, unlayered === 'drop'), 'default', fixture);
-          const result = render(filtered, 'ignore', fixture);
+          const hide = unlayered === 'drop';
+          const reference = render(contentOf(generated, generated.pieces, hide), 'default', fixtureOf(generated, hide));
+          const result = renderPlaced(filterPage(contentOf(generated, generated.pieces, false), unlayered, {}, fixtureOf(generated, false)), SIZE);
           // The selection hides the magenta paint at the bottom left, and the cyan paint at the top right survives filtering.
           expect(pixel(reference, 2, 29)).not.toStrictEqual([255, 0, 255]);
           expect(pixel(result, 29, 2)).toStrictEqual([0, 255, 255]);
