@@ -201,6 +201,14 @@ describe('filterLayers', () => {
     ]);
   });
 
+  it('keeps a group that a pending clip crosses, since Q does not restore it, and draws with optional content ignored what the original draws', () => {
+    const before = '0 0 1 rg W q /OC /A BDC 0 0 5 5 re f EMC Q 0 0 9 9 re f 0 1 0 rg 0 0 64 64 re f';
+    const inside = '0 0 1 rg q W Q 0 0 9 9 re f 0 1 0 rg 0 0 64 64 re f';
+    const filtered = [filter(before), filter(inside)];
+    expect(filtered).toStrictEqual(['0 0 1 rg W q 0 0 5 5 re n Q 0 0 9 9 re f 0 1 0 rg 0 0 64 64 re f', inside]);
+    expect(filtered.map(content => render(content, 'ignore'))).toStrictEqual([render(before, 'default'), render(inside, 'default')]);
+  });
+
   it('keeps a group inside a text object or one a text object crosses, an unbalanced Q, and a group still open at the end', () => {
     expect([
       filter('BT q /OC /A BDC 0 0 5 5 re f EMC Q ET'),

@@ -296,17 +296,18 @@ class Filter {
     if (this.groups.length >= MAX_STATE_DEPTH) {
       throw new ResourceLimitError('graphics-state-depth', `graphics states nest deeper than ${String(MAX_STATE_DEPTH)}`);
     }
-    const pinned = this.pinPath();
+    // 8.5.4: a pending W or W* is not part of the graphics state q saves, so the paint that uses it can fall on either side of the group, which therefore stays.
+    const pinned = this.pinPath() || this.clip;
     this.groups.push({ start, mark: this.edits.length, inText: this.inText, kept: pinned, survivors: [] });
   }
 
-  // 8.4.2: Q restores all of the graphics state q saved, so a group that keeps nothing is removed whole, except the operators that set state that is not graphics state (8.11.3.1, 14.6). A group opened or closed inside a text object stays, since the text matrices are not saved (8.4.2, 9.4.2), and so does one a path object crosses. An unbalanced Q, which renderers ignore, is copied.
+  // 8.4.2: Q restores all of the graphics state q saved, so a group that keeps nothing is removed whole, except the operators that set state that is not graphics state (8.11.3.1, 14.6). A group opened or closed inside a text object stays, since the text matrices are not saved (8.4.2, 9.4.2), and so does one a path object or a pending clip crosses. An unbalanced Q, which renderers ignore, is copied.
   private restore(end: number): void {
     const group = this.groups.pop();
     if (group === undefined) {
       return;
     }
-    if (this.pinPath()) {
+    if (this.pinPath() || this.clip) {
       group.kept = true;
     }
     const parent = this.groups.at(-1);
