@@ -514,6 +514,8 @@ export interface TextShowEvent {
   readonly sequence: number;
   /** Whether optional content hides the text (ISO 32000-1:2008, 8.11.3.1); the text position moves either way. */
   readonly hidden: boolean;
+  /** Whether the text is in the cell of a tiling pattern that a paint under a current transformation matrix that is not finite replicates (ISO 32000-1:2008, 8.7.3.1), so that the text's own finite matrices give it no position on the page. */
+  readonly unplaced: boolean;
 }
 
 /**
@@ -3495,6 +3497,7 @@ class Interpreter {
           markedContent: this.markedContent,
           sequence: this.sequence++,
           hidden: hidden !== false,
+          unplaced: this.unplacedCells > 0,
         }),
       );
     }

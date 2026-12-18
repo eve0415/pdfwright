@@ -1832,6 +1832,27 @@ describe('transformation matrices that are not finite', () => {
     ]);
   });
 
+  it('reports a glyph in a tiling cell painted under the largest finite matrix the fixture reaches, and leaves it out under an infinite one', () => {
+    // ISO 32000-1:2008, 8.7.3.1: the glyph runs at the pattern matrix, which is finite here, but is replicated over an area the paint's matrix gives no position.
+    const pattern: TestObject = {
+      number: 127,
+      body: streamBody(
+        `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<${FONT_RESOURCES}>>`,
+        'BT /F1 50 Tf 0 0 Td (A) Tj ET',
+      ),
+    };
+    const inCell = (count: number): ReadonlyArray<unknown> => {
+      const text = extract({ content: `q ${overflowing(count)}/Pattern cs /C scn 0 0 10 10 re f Q`, resources: `${FONT_RESOURCES}/Pattern<</C 127 0 R>>` }, [
+        pattern,
+      ]);
+      return [text.glyphs.map(glyph => [glyph.source.kind, glyph.origin]), text.complete, text.warnings.map(warning => warning.code)];
+    };
+    expect([inCell(33), inCell(34)]).toStrictEqual([
+      [[['pattern', [0, 0]]], true, []],
+      [[], false, ['bad-operands']],
+    ]);
+  });
+
   it('keeps the visibility each Type 3 glyph procedure gives to the glyph it draws when an earlier glyph of the string is left out', () => {
     // Glyph a's procedure paints opaquely and glyph b's paints at alpha 0, which only the procedure's run can show. At font size 1 under the largest finite matrix, a at x = 30 lies past the largest double, and the character spacing of −19 brings b, in the same string, back to x = 12.
     const font: TestObject = {

@@ -573,7 +573,7 @@ class TextCollector {
   // The latest text-show event's sequence, and for each of its glyphs in a Type 3 font the index of its PageGlyph and what decides its visibility, until its procedure has run.
   private type3: { sequence: number; glyphs: Array<{ index: number; state: GraphicsState; visibility: Visibility } | undefined> } | undefined;
   readonly spans: ActualTextSpans;
-  // False once a glyph is left out because its geometry is not finite, or reported without an alpha that is not.
+  // False once a glyph is left out because its geometry is not finite or the paint replicating its tiling cell is under a matrix that is not, or reported without an alpha that is not.
   complete = true;
   private readonly document: DocumentInternals;
   private readonly maxGlyphs: number;
@@ -661,9 +661,14 @@ class TextCollector {
       layers: Pick<PageGlyph, 'text' | 'reason' | 'toUnicode'>,
     ): void => {
       const geometry = glyphGeometry(font, glyph, { state, textMatrix: place.textMatrix, at: place.at });
-      // Products of finite operands can overflow (ISO 32000-1:2008, 8.3.4, 9.4.4); a glyph with no finite place is left out, so that no NaN or infinity reaches the caller.
-      if (!finiteGeometry(geometry)) {
-        this.warnings.add('bad-operands', "a glyph is not reported: its place in the page's default user space is not finite");
+      // Products of finite operands can overflow (ISO 32000-1:2008, 8.3.4, 9.4.4); a glyph with no finite place is left out, so that no NaN or infinity reaches the caller. A glyph in a tiling cell runs at the finite pattern matrix (8.7.3.1), but a cell replicated under a matrix that is not finite gives it no place either.
+      if (event.unplaced || !finiteGeometry(geometry)) {
+        this.warnings.add(
+          'bad-operands',
+          event.unplaced
+            ? 'a glyph is not reported: it is in the cell of a tiling pattern painted under a current transformation matrix that is not finite'
+            : "a glyph is not reported: its place in the page's default user space is not finite",
+        );
         this.complete = false;
         // The place it holds is counted as a pending glyph is, so that a string of such glyphs is bounded as one of drawn glyphs (CWE-770).
         if (glyph !== undefined && font.type3 !== undefined) {
@@ -865,7 +870,7 @@ const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: PageW
  * The glyphs a page shows, in content order, each with its code, font, text layers and advance box in the page's default user space.
  * Text that optional content hides under the document's default configuration is listed with `visible: false` and `invisibleBecause: 'optional-content'`, and a fill it hides covers nothing; `optionalContent: 'print'` also applies each listed group's own PrintState, and `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
  * Each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
- * Damaged content never throws: it becomes warnings and `complete: false`. A glyph whose origin, advance, quad or font size is not finite, as products of finite operands can make them, is left out with a `bad-operands` warning, and an alpha that is not finite is reported as undefined with one, so none of these fields holds NaN or infinity. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError, as do tests of glyphs and fills against the clipping path past the processed bytes of the call, which they charge by the paths and edges they visit, and a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
+ * Damaged content never throws: it becomes warnings and `complete: false`. A glyph whose origin, advance, quad or font size is not finite, as products of finite operands can make them, or that is in the cell of a tiling pattern painted under a current transformation matrix that is not finite, is left out with a `bad-operands` warning, and an alpha that is not finite is reported as undefined with one, so none of these fields holds NaN or infinity. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError, as do tests of glyphs and fills against the clipping path past the processed bytes of the call, which they charge by the paths and edges they visit, and a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
  */
 export const extractText = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions = {}): PageText =>
   extractTextHeld(document, pageIndex, options, undefined);
