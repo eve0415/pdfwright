@@ -76,6 +76,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `content-operation` — `writeContentOperations` was given an operation whose bytes would read back as different operations or past a limit of `readContentOperations` that no option raises: an operator that is not one keyword, `R` after two operands written as integers, an `invalid` operand that is not one invalid token, an inline image on an operator other than BI, an `ID` operation after a BI without one, a name longer than the reader's token cap, or too many operands or values.
  * - `inline-image-data` — `writeContentOperations` was given an inline image whose data `readContentOperations` would end elsewhere once written.
  * - `color-kind` — `fillColor` or `strokeColor` was given a colour whose `kind` is not DeviceGray, DeviceRGB, DeviceCMYK, Separation or ICCBased; `argument` is `color`.
+ * - `optional-content-group-options` — `optionalContentGroup` was given options that are not an object, or a `visible` or `locked` that is not a boolean, which `argument` names.
  */
 export type InvalidArgumentReason =
   | 'metadata-history'
@@ -150,7 +151,8 @@ export type InvalidArgumentReason =
   | 'page-box-name'
   | 'content-operation'
   | 'inline-image-data'
-  | 'color-kind';
+  | 'color-kind'
+  | 'optional-content-group-options';
 
 /** A caller supplied an argument or save mode this operation does not accept. */
 export class InvalidArgumentError extends PdfwrightError {

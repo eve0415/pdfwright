@@ -27,6 +27,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `text-object` — A text or graphics operation violates the current text or path scope.
  * - `foreign-form` — A placed form is drawn outside the document that owns it.
  * - `optional-content-name` — An optional content group name is empty or cannot be written as a PDF text string.
+ * - `optional-content-duplicate` — An optional content group is created with the name of an earlier group of the document, and either group is hidden or locked.
  * - `foreign-optional-content-group` — An optional content group is drawn outside the document that owns it.
  * - `color-components` — A colour has a component count its colour space does not take, or a component outside 0 to 1.
  * - `foreign-color-space` — A colour is drawn outside the document that created its colour space.
@@ -62,6 +63,7 @@ export type ValidationReason =
   | 'text-object'
   | 'foreign-form'
   | 'optional-content-name'
+  | 'optional-content-duplicate'
   | 'foreign-optional-content-group'
   | 'color-components'
   | 'foreign-color-space'

@@ -15,7 +15,7 @@ import type { DocumentPieceInfoInput, PieceInfoInput, PieceInfoRecord } from './
 import type { PdfRect } from './rect.ts';
 import type { GroupRecord, ImageObjectNumbers, ResourceNumbers, ResourceRecord } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
-import type { PdfOptionalContentGroup } from './writeOptionalContent.ts';
+import type { OptionalContentGroupOptions, OptionalContentGroupRecord, PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
 import { pdfDateObject } from '../date/pdfDate.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -42,7 +42,7 @@ import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOpera
 import { pieceInfoRecord } from './pieceInfo.ts';
 import { rect } from './rect.ts';
 import { createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
-import { optionalContentGroupObject, optionalContentProperties } from './writeOptionalContent.ts';
+import { optionalContentGroupObject, optionalContentGroupState, optionalContentProperties } from './writeOptionalContent.ts';
 
 /** Settings for a new PDF: five fractional digits by default, XMP with Info by default, and no ASCII-only colourant policy unless selected; XMP without modificationDate raises ValidationError reason `metadata-date-required` under ISO 32000-1:2008, 14.3–14.4. */
 export interface DocumentOptions {
@@ -97,8 +97,13 @@ export interface PdfDocument {
    */
   image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
-  /** Creates a group that is on by default and listed in creation order (ISO 32000-1:2008, 8.11.2 and 8.11.4). A name that is empty, contains an unpaired surrogate or contains U+001B throws ValidationError with reason `optional-content-name`. */
-  optionalContentGroup: (name: string) => PdfOptionalContentGroup;
+  /**
+   * Creates a group listed in creation order (ISO 32000-1:2008, 8.11.2 and 8.11.4): on in the default configuration unless `visible` is false, which lists it in OFF, and in its Locked array when `locked` is true (Table 101).
+   * A name that is empty, contains an unpaired surrogate or contains U+001B throws ValidationError with reason `optional-content-name`, and options that are not an object or a field that is not a boolean throw InvalidArgumentError with reason `optional-content-group-options`, its `argument` naming the option.
+   * A name equal to the name of a group created earlier throws ValidationError with reason `optional-content-duplicate` when either group is hidden or locked: ISO 32000 allows such groups, but some readers apply ON, OFF and Locked by comparing group dictionaries by value, so one group's state reaches the other's content; equal names that are both visible and unlocked are written as two groups.
+   * Nothing is created when the call throws.
+   */
+  optionalContentGroup: (name: string, options?: OptionalContentGroupOptions) => PdfOptionalContentGroup;
   /**
    * Adds an indirect object, keeping the value and snapshotting a stream's span list.
    * Stream arrays in shared or resizable memory are copied. The fixed arrays are borrowed and must stay unchanged.
@@ -299,7 +304,9 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
   }
   const pages: Array<PageRecord> = [];
   const callerObjects: Array<PdfObject> = [];
-  const optionalContentGroups: Array<PdfReference> = [];
+  const optionalContentGroups: Array<OptionalContentGroupRecord> = [];
+  // Whether a created group of each name is hidden or locked, for the refusal of equal names in different states.
+  const optionalContentNames = new Map<string, boolean>();
   // The compressed profile each ICCBased space retains in its stream object; Flate output is deterministic, so identical profiles compress to identical bytes.
   const iccSpaces: Array<{ readonly data: Uint8Array; readonly space: IccBased }> = [];
   let documentPieceInfo: PieceInfoRecord | undefined;
@@ -309,11 +316,22 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
   const { records, images, groups } = handles;
 
   const document: PdfDocument = {
-    optionalContentGroup: (name): PdfOptionalContentGroup => {
-      const reference = document.object(optionalContentGroupObject(name));
+    optionalContentGroup: (name, groupOptions): PdfOptionalContentGroup => {
+      const object = optionalContentGroupObject(name);
+      const { visible, locked } = optionalContentGroupState(groupOptions);
+      const altered = !visible || locked;
+      const earlier = optionalContentNames.get(name);
+      if (earlier !== undefined && (earlier || altered)) {
+        throw new ValidationError(
+          'an optional content group with the name of an earlier group must be visible and unlocked, as must the earlier group',
+          'optional-content-duplicate',
+        );
+      }
+      const reference = document.object(object);
       const handle: PdfOptionalContentGroup = Object.freeze({ kind: 'PdfOptionalContentGroup' });
       records.optionalContentGroups.set(handle, reference);
-      optionalContentGroups.push(reference);
+      optionalContentGroups.push({ reference, visible, locked });
+      optionalContentNames.set(name, altered);
       return handle;
     },
     iccBased: (iccOptions): IccBased => {
