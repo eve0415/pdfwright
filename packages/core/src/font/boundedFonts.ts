@@ -9,33 +9,13 @@ import type { FontSource } from './fontValues.ts';
 import type { CidMetrics, LoadContext, MetricsSlot, ReadRecorder, Residency, StoredTables } from './loadFont.ts';
 
 import { currentMeter } from '../document/operation.ts';
-import { HeldMirror } from '../error/heldCount.ts';
+import { HeldMirror, TakenCount } from '../error/heldCount.ts';
 
 import { DirectFontValues } from './directFontValues.ts';
 import { instanceKey } from './drawFont.ts';
 import { DroppedFontRecords } from './droppedFontRecords.ts';
 import { BYTES_OBJECT_BYTES, loadFont } from './loadFont.ts';
 import { ReadSet } from './readSet.ts';
-
-// The bytes one load takes through the cache's `held` for the W and W2 lookups it builds, or the cache takes through its `programsHeld` for the programs it keeps.
-class MetricsHeld implements HeldCount {
-  private readonly held: HeldCount;
-  bytes = 0;
-
-  constructor(held: HeldCount) {
-    this.held = held;
-  }
-
-  reserve(bytes: number): void {
-    this.held.reserve(bytes);
-    this.bytes += bytes;
-  }
-
-  release(bytes: number): void {
-    this.held.release(bytes);
-    this.bytes -= bytes;
-  }
-}
 
 /** The counted bytes of fonts a FontCache keeps (see `FontCache`). */
 export const MAX_FONT_CACHE_BYTES: number = 16 * 1024 * 1024;
@@ -102,7 +82,7 @@ export class BoundedFonts implements ReadRecorder {
   // What is taken through `keptHeld` for the kept models and the records of dropped fonts, moved to what they count as the cache grows and drops.
   private readonly heldKept: HeldMirror;
   // What is taken through `programsHeld` for the TrueType programs the store of embedded tables keeps for the call.
-  private readonly heldPrograms: MetricsHeld | undefined;
+  private readonly heldPrograms: TakenCount | undefined;
 
   constructor(
     source: FontSource & { readonly objects: EditedObjects },
@@ -115,7 +95,7 @@ export class BoundedFonts implements ReadRecorder {
     this.source = source;
     this.held = held;
     this.heldKept = new HeldMirror(keptHeld);
-    this.heldPrograms = programsHeld === undefined ? undefined : new MetricsHeld(programsHeld);
+    this.heldPrograms = programsHeld === undefined ? undefined : new TakenCount(programsHeld);
     this.cmaps = cmaps;
     this.includeToUnicodeWarnings = includeToUnicodeWarnings;
     this.compared = this.values.compared;
@@ -272,7 +252,7 @@ export class BoundedFonts implements ReadRecorder {
     if (!same && identitySerial === 0 && this.forgot) {
       reads.everything();
     }
-    const metricsHeld = this.held === undefined ? undefined : new MetricsHeld(this.held);
+    const metricsHeld = this.held === undefined ? undefined : new TakenCount(this.held);
     const context: LoadContext = {
       source: this.recordingSource,
       cmaps: this.cmaps,
