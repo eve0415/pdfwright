@@ -1246,6 +1246,23 @@ it("keeps a group the source order omits out of a loaded target's new order when
   });
 });
 
+// ISO 32000-1:2008, Table 101: a group the Order omits is not presented, so a carried Order that adds no group leaves the layer list as the other forms of the draw make it.
+it.each([
+  ["'merge' first", true, { OCGs: ['Target', 'A', 'B'], D: { ON: ['A', 'B'] } }],
+  ["'merge-all' first", false, { OCGs: ['Target', 'A', 'B'], D: { ON: ['A', 'B'], Order: ['Target', 'A'] } }],
+] as const)("writes the order a 'merge-all' form carries into a loaded target only when it adds a group, with %s in one draw", (_, mergeFirst, expected) => {
+  const source = pdf([basicPage], layers, config('/Order[20 0 R]'));
+  const target = pdf([{ content: '', resources: '' }], [group(20, 'Target')], config('', '20 0 R'));
+  const merged = placePage(target, source, 0);
+  const all = mergeAll(target, source);
+  target.page(0).appendContent(content => {
+    for (const form of mergeFirst ? [merged, all] : [all, merged]) {
+      content.form(form, [...matrix]);
+    }
+  });
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual(expected);
+});
+
 it('leaves out an order array reached again while it is read', () => {
   const source = pdf(
     [basicPage],
