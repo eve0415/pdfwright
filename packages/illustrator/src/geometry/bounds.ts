@@ -218,7 +218,8 @@ const strokedBounds = (geometry: PathGeometry, stroke: Stroke | undefined): Boun
   return stroked;
 };
 
-const itemBounds = (item: Item): Bounds | undefined => {
+/** The bounds of what an item draws, in model coordinates, or `undefined` for a group that draws nothing. */
+export const itemBounds = (item: Item): Bounds | undefined => {
   switch (item.kind) {
     case 'path': {
       return strokedBounds(item.geometry, item.stroke);

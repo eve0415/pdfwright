@@ -24,12 +24,18 @@ export const uuidV3 = (namespace: Uint8Array, name: Uint8Array): string => {
  * Derives an artboard or raster identifier from its role, content digest and item path: the UUIDv3, in the DNS namespace, of the role's UTF-8 bytes, a zero byte, the content's MD5 digest, a zero byte and the path's UTF-8 bytes.
  * This derivation does not change between releases, so the same role, content and path always give the same identifier, as RFC 9562, 6.5 requires of name-based UUIDs from the same name in the same namespace.
  */
-export const nameBasedUuid = (role: string, content: Uint8Array, path = ''): string => {
+export const nameBasedUuid = (role: string, content: Uint8Array, path = ''): string => nameBasedUuidOfDigest(role, md5(content), path);
+
+/** `nameBasedUuid` given the content's MD5 digest, so that identifiers of one content under several paths digest it once. */
+export const nameBasedUuidOfDigest = (role: string, digest: Uint8Array, path = ''): string => {
+  if (digest.length !== 16) {
+    throw new InvalidArgumentError('an MD5 digest has 16 bytes');
+  }
   const roleBytes = encoder.encode(role);
   const pathBytes = encoder.encode(path);
   const name = allocateBytes(roleBytes.length + 1 + 16 + 1 + pathBytes.length, 'a UUID name');
   name.set(roleBytes);
-  name.set(md5(content), roleBytes.length + 1);
+  name.set(digest, roleBytes.length + 1);
   name.set(pathBytes, roleBytes.length + 18);
   return uuidV3(NAMESPACE, name);
 };

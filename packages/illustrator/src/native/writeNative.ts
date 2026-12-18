@@ -3,11 +3,14 @@ import type { IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 
-import { coordinateNumber } from '../model/coordinateNumber.ts';
-import { writtenArtboard } from '../model/firstArtboard.ts';
-import { prepareDocument } from '../model/prepareDocument.ts';
+import { md5 } from '@pdfwright/core';
 
-import { nameBasedUuid } from './nameBasedUuid.ts';
+import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { firstArtboard } from '../model/firstArtboard.ts';
+import { prepareDocument } from '../model/prepareDocument.ts';
+import { refuseArtboards } from '../model/unwrittenFeatures.ts';
+
+import { nameBasedUuidOfDigest } from './nameBasedUuid.ts';
 import { layerXmlIdentifiers } from './nativeString.ts';
 import { createNativeWriter } from './nativeWriter.ts';
 import { writeDocumentData } from './writeDocumentData.ts';
@@ -29,22 +32,25 @@ export const writeNative = (
   options: WriteNativeOptions = {},
   prepared: PreparedDocument = prepareDocument(document),
 ): NativeData => {
+  refuseArtboards(document, prepared.admitted);
   const layerWriter = createNativeWriter();
-  const yOffset = options.nativeOrigin === 'artboard-top-left' ? -number(writtenArtboard(document).height) : 0;
+  const yOffset = options.nativeOrigin === 'artboard-top-left' ? -number(firstArtboard(document).height) : 0;
   const formatPoint = createPointFormatter();
   const xmlIdentifiers = layerXmlIdentifiers(document.layers.map(layer => layer.name));
   for (const [index, layer] of document.layers.entries()) {
     writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset, formatPoint });
   }
   const layers = layerWriter.finish();
-  const artboardUuid = nameBasedUuid('artboard', layers);
+  // The first artboard's identifier is derived with an empty path, as when the writer wrote one artboard, and each later one's with its index in the artboards.
+  const layersDigest = md5(layers);
+  const artboardUuids = document.artboards.map((_artboard, index) => nameBasedUuidOfDigest('artboard', layersDigest, index === 0 ? '' : String(index)));
   const writer = createNativeWriter();
   const metaDataLength = writeHeader(writer, document, { ...options, prepared, formatPoint });
   writer.line('%%BeginProlog');
   writer.line('%%EndProlog');
   writer.line('%%BeginSetup');
   writePalette(writer, document, prepared.colors.spots);
-  writeDocumentData(writer, document, options.nativeOrigin === undefined ? { artboardUuid } : { artboardUuid, nativeOrigin: options.nativeOrigin });
+  writeDocumentData(writer, document, options.nativeOrigin === undefined ? { artboardUuids } : { artboardUuids, nativeOrigin: options.nativeOrigin });
   writer.line('%%EndSetup');
   writer.raw(layers);
   writer.line('%%PageTrailer');
