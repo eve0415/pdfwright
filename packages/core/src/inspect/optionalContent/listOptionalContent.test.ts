@@ -535,6 +535,15 @@ describe('listOptionalContent pages', () => {
       ],
       unlayered: [1],
     });
+    // A selection out of order and with a repeat still gives each list ascending and distinct.
+    expect(pageFields(listOptionalContent(document, { pages: [2, 0, 1, 1] }))).toStrictEqual({
+      groups: [
+        ['A', [0], [0]],
+        ['B', [0, 2], [0, 2]],
+        ['C', [], []],
+      ],
+      unlayered: [1],
+    });
   });
 
   // ISO 32000-1:2008, 8.11.3.3: a form's or image's OC entry applies to what it draws.
