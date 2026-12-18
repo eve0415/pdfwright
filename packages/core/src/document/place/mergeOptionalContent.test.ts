@@ -1135,3 +1135,210 @@ it('refuses an alternate configuration list far past the caps unless the report 
   expect(place(10_000, skipped)).toStrictEqual(place(1, skipped));
   expect(place(1, skipped).optionalContent).toStrictEqual({ groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1 });
 });
+
+const mergeAll = (target: Parameters<typeof placePage>[0], source: LoadedDocument, page = 0): PdfForm =>
+  placePage(target, source, page, { optionalContent: 'merge-all' });
+
+const placedAll = (source: LoadedDocument, page = 0) => {
+  const target = createDocument();
+  const form = mergeAll(target, source, page);
+  target.addPage({ mediaBox: box }).draw(content => {
+    content.form(form, [...matrix]);
+  });
+  return { document: loadDocument(target.save().chunks), form };
+};
+
+// ISO 32000-1:2008, Table 101: a labelled collection and the children array after a group, an item that is no group, an empty collection and a group the Order omits.
+const treeGroups = [...layers, group(22, 'C'), group(23, 'D'), group(24, 'E'), { number: 26, body: 'null' }];
+const treeOrder = '/Order[[(Template) 20 0 R[21 0 R[<FEFF0049006E> 22 0 R]]] 24 0 R/NotAGroup[(Nothing)/X]]';
+const treeSource = (order = treeOrder): LoadedDocument =>
+  pdf([basicPage], treeGroups, config(`/OFF[22 0 R]${order}`, '20 0 R 21 0 R 22 0 R 23 0 R 24 0 R 26 0 R'));
+// The label of Inner is copied as its UTF-16BE bytes, not decoded.
+const projectedTree = [['Template', 'A', ['B', ['\u00FE\u00FF\u0000I\u0000n', 'C']]], 'E'];
+
+it('carries every listed group and the labelled, nested source order into a created target', () => {
+  const { document, form } = placedAll(treeSource());
+  expect([visible(document), properties(document), form.placement.optionalContent]).toStrictEqual([
+    'AB',
+    { OCGs: ['A', 'B', 'C', 'D', 'E'], D: { ON: ['A', 'B', 'D', 'E'], OFF: ['C'], Order: projectedTree } },
+    {
+      groups: [
+        carried(20, 'A', 'on', true),
+        carried(21, 'B', 'on', true),
+        carried(22, 'C', 'off', true),
+        carried(23, 'D', 'on', true),
+        carried(24, 'E', 'on', true),
+      ],
+      hidden: 1,
+      alternateConfigurations: 0,
+    },
+  ]);
+});
+
+it('carries the source order after the groups of a loaded target that has an order', () => {
+  const target = pdf(
+    [{ content: '', resources: '' }],
+    [group(20, 'Target')],
+    config('/Order[20 0 R]', '20 0 R', '/Configs[<</Order[20 0 R]>><</Name(No order)>>]'),
+  );
+  append(target, mergeAll(target, treeSource()));
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
+    OCGs: ['Target', 'A', 'B', 'C', 'D', 'E'],
+    D: { Order: ['Target', ...projectedTree], ON: ['A', 'B', 'D', 'E'], OFF: ['C'] },
+    Configs: [
+      { Order: ['Target', ...projectedTree], ON: ['A', 'B', 'D', 'E'], OFF: ['C'] },
+      { Name: 'No order', ON: ['A', 'B', 'D', 'E'], OFF: ['C'] },
+    ],
+  });
+});
+
+it('writes the groups of a loaded target without an order flat before the source order', () => {
+  const target = pdf([{ content: '', resources: '' }], [group(20, 'Target'), group(21, 'Other')], config('/OFF[21 0 R]', '20 0 R 21 0 R'));
+  append(target, mergeAll(target, treeSource()));
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
+    OCGs: ['Target', 'Other', 'A', 'B', 'C', 'D', 'E'],
+    D: { ON: ['A', 'B', 'D', 'E'], OFF: ['C', 'Other'], Order: ['Target', 'Other', ...projectedTree] },
+  });
+});
+
+it('lists the carried groups flat when the source has no order', () => {
+  const { document } = placedAll(treeSource(''));
+  expect(properties(document)).toStrictEqual({
+    OCGs: ['A', 'B', 'C', 'D', 'E'],
+    D: { ON: ['A', 'B', 'D', 'E'], OFF: ['C'], Order: ['A', 'B', 'C', 'D', 'E'] },
+  });
+});
+
+it('leaves out an order array reached again while it is read', () => {
+  const source = pdf(
+    [basicPage],
+    [...layers, { number: 30, body: '[20 0 R 31 0 R]' }, { number: 31, body: '[(Loop) 21 0 R 30 0 R]' }],
+    config('/OFF[21 0 R]/Order 30 0 R'),
+  );
+  expect(properties(placedAll(source).document)).toStrictEqual({ OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: ['A', ['Loop', 'B']] } });
+});
+
+// ISO 32000-1:2008, Table 101: an array written right after a group holds that group's children.
+it('writes the groups of an unlabelled collection in its place rather than as the children of the group before it', () => {
+  const source = pdf([basicPage], [...layers, group(22, 'C')], config('/Order[20 0 R/NotAGroup[21 0 R 22 0 R]]', '20 0 R 21 0 R 22 0 R'));
+  expect(properties(placedAll(source).document)).toStrictEqual({ OCGs: ['A', 'B', 'C'], D: { ON: ['A', 'B', 'C'], Order: ['A', 'B', 'C'] } });
+});
+
+it('places each group once from an order that shares arrays, at the depth limit', () => {
+  // Arrays 40 to 70 each list the next twice, so walking the tree as a tree would visit 2^30 arrays; 70 holds A, 32 arrays deep counting the Order.
+  const chain = Array.from({ length: 30 }, (_, index) => ({
+    number: 40 + index,
+    body: `[(L${String(index)}) ${String(41 + index)} 0 R ${String(41 + index)} 0 R]`,
+  }));
+  const source = pdf(
+    [basicPage],
+    [...layers, { number: 30, body: '[(Shared) 21 0 R 20 0 R]' }, ...chain, { number: 70, body: '[(Bottom) 20 0 R]' }],
+    config('/OFF[21 0 R]/Order[30 0 R 30 0 R 20 0 R 40 0 R]'),
+  );
+  // A is placed under Shared, so the chain is left with no group and dropped.
+  const { document } = placedAll(source);
+  expect(properties(document)).toStrictEqual({ OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: [['Shared', 'B', 'A']] } });
+  const deep = pdf([basicPage], [...layers, ...chain, { number: 70, body: '[(Bottom) 20 0 R 21 0 R]' }], config('/OFF[21 0 R]/Order[40 0 R]'));
+  const nested = Array.from({ length: 30 }, (_, index) => `L${String(29 - index)}`).reduce<Description>((inner, label) => [label, inner], ['Bottom', 'A', 'B']);
+  expect(properties(placedAll(deep).document)).toStrictEqual({ OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: [nested] } });
+}, 20_000);
+
+it('checks the source order entries against the optional content entry limit at the limit and one past it', () => {
+  const page = { content: marked('A', word('A', 15)), resources: font + '/Properties<</A 20 0 R>>' };
+  // The AS arrays account for 999,996 entries, OCGs for one and ON for the rest; the Order and its one array add three.
+  const source = (on: string): LoadedDocument =>
+    pdf(
+      [page],
+      [group(20, 'A'), { number: 25, body: printRepeatingGroup(498) }, { number: 26, body: printRepeatingGroup(997) }],
+      config(`/ON[${on}]/AS[${'25 0 R '.repeat(1000)}26 0 R]/Order[[(L) 20 0 R]]`, '20 0 R'),
+    );
+  const { document } = placedAll(source(''));
+  expect(properties(document)).toMatchObject({ D: { Order: [['L', 'A']] } });
+  const over = source('20 0 R');
+  expect(placePage(createDocument(), over, 0).placement.optionalContent.groups).toStrictEqual([carried(20, 'A', 'on', true)]);
+  const place = (): PdfForm => mergeAll(createDocument(), over);
+  expect(place).toThrow(ResourceLimitError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-entries' }));
+}, 20_000);
+
+it('changes nothing in a loaded target on a second merge-all placement from the same source', () => {
+  const source = treeSource();
+  const target = pdf([{ content: '', resources: '' }], [group(20, 'Target')], config('/Order[20 0 R]', '20 0 R'));
+  append(target, mergeAll(target, source));
+  const first = properties(loadDocument(target.save().chunks));
+  const second = mergeAll(target, source);
+  append(target, second);
+  expect([properties(loadDocument(target.save().chunks)), second.placement.optionalContent.groups.map(entry => entry.added)]).toStrictEqual([
+    first,
+    [false, false, false, false, false],
+  ]);
+  expect(first).toMatchObject({ D: { Order: ['Target', ...projectedTree] } });
+});
+
+const reachedA = { content: marked('A', word('A', 15)), resources: font + '/Properties<</A 20 0 R>>' };
+const templateSource = (): LoadedDocument =>
+  pdf([reachedA], [...layers, group(22, 'C')], config('/Order[[(Template) 20 0 R[21 0 R]] 22 0 R]', '20 0 R 21 0 R 22 0 R'));
+
+it("lists no group twice after 'merge' then 'merge-all' into a created target", () => {
+  const source = templateSource();
+  // Both forms register in the one merge the save makes.
+  const target = createDocument();
+  const merged = placePage(target, source, 0);
+  const all = mergeAll(target, source);
+  target.addPage({ mediaBox: box }).draw(content => {
+    content.form(merged, [...matrix]);
+    content.form(all, [...matrix]);
+  });
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
+    OCGs: ['A', 'B', 'C'],
+    D: { ON: ['A', 'B', 'C'], Order: ['A', ['Template', 'B'], 'C'] },
+  });
+});
+
+it("lists no group twice after 'merge' then 'merge-all' into a loaded target", () => {
+  const source = templateSource();
+  const target = pdf([{ content: '', resources: '' }], [group(20, 'Target')], config('/Order[20 0 R]', '20 0 R'));
+  append(target, placePage(target, source, 0));
+  append(target, mergeAll(target, source));
+  // A, listed flat by the first placement, leaves its place in the tree to its child B.
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
+    OCGs: ['Target', 'A', 'B', 'C'],
+    D: { Order: ['Target', 'A', ['Template', 'B'], 'C'], ON: ['B', 'C', 'A'] },
+  });
+});
+
+it.each(['merge', 'merge-all'] as const)('selects the version a page without layered content needs with %s in a PDF 1.4 target', optionalContent => {
+  const source = pdf([{ content: word('X', 15), resources: font }], layers, config('/OFF[21 0 R]'));
+  const target = loadDocument(
+    buildPdf(
+      [
+        {
+          xref: 'classic',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Count 1/Kids[3 0 R]>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>' },
+          ],
+        },
+      ],
+      { header: '%PDF-1.4' },
+    ).bytes,
+  );
+  append(target, placePage(target, source, 0, { optionalContent }));
+  const saved = target.save();
+  const reread = loadDocument(saved.chunks);
+  expect([reread.catalog().get(key('Version')), saved.warnings.map(warning => warning.code), properties(reread), visible(reread)]).toStrictEqual(
+    optionalContent === 'merge'
+      ? [undefined, [], undefined, 'X']
+      : [pdfName('1.5'), ['version-raised'], { OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'] } }, 'X'],
+  );
+});
+
+it("refuses an unreadable listed group under 'merge-all' that 'merge' leaves unread", () => {
+  const source = pdf([basicPage], [...layers, { number: 22, body: '<</Type/OCG' }], config('/OFF[21 0 R]', '20 0 R 21 0 R 22 0 R'));
+  expect(placePage(createDocument(), source, 0).placement.optionalContent.groups).toStrictEqual([carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)]);
+  const place = (): PdfForm => mergeAll(createDocument(), source);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content' }));
+});

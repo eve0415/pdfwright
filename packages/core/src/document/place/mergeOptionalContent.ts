@@ -1,4 +1,5 @@
 import type { OptionalContentConfiguration, OptionalContentObjects } from '../../content/optionalContent.ts';
+import type { OrderNode } from '../../content/optionalContentOrder.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { FormCatalogObjects, FormCatalogUpdate, FormObjects, PlacementReport } from '../formRecord.ts';
@@ -7,12 +8,13 @@ import type { PdfDocument } from '../pdfDocument.ts';
 import type { PageCopy } from './copyPage.ts';
 
 import { checkOptionalContentEntries, readOptionalContentConfiguration } from '../../content/optionalContent.ts';
+import { readOptionalContentOrder } from '../../content/optionalContentOrder.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { dictionaryOf, latin1, nameOf } from '../../font/fontValues.ts';
 import { decodeTextString, utf8Marked } from '../../metadata/documentInfo.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
-import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { pdfArray, pdfDictionary, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { currentMeter } from '../operation.ts';
@@ -70,6 +72,12 @@ interface Radio {
   readonly groups: ReadonlyArray<number>;
 }
 
+/** The source default configuration's Order tree, with the copy id of each carried group by object number and generation. */
+interface PlacedOrder {
+  readonly nodes: ReadonlyArray<OrderNode>;
+  readonly ids: ReadonlyMap<string, number>;
+}
+
 /** The layer data a form needs when it is written, by copy id. */
 export interface PlacedOptionalContent {
   readonly used: boolean;
@@ -82,6 +90,8 @@ export interface PlacedOptionalContent {
   readonly reported: ReadonlyArray<PlacementReport['optionalContent']['groups'][number] & { readonly id: number }>;
   /** Undefined when the caller does not ask for it. */
   readonly alternateConfigurations: number | undefined;
+  /** The Order tree a 'merge-all' placement carries; undefined for any other placement and for a source configuration without Order. */
+  readonly order: PlacedOrder | undefined;
 }
 
 const refuse = (): never => {
@@ -418,6 +428,8 @@ interface SourceIndex {
   checkedStates?: boolean;
   rules?: SourceRules;
   alternateCount?: number;
+  listed?: ReadonlyArray<PdfReference>;
+  tree?: { readonly nodes: ReadonlyArray<OrderNode> | undefined };
 }
 
 const sources = new WeakMap<OptionalContentObjects, SourceIndex>();
@@ -437,6 +449,50 @@ const sourceIndex = (objects: PageCopy['source']['objects'], catalog: PdfDiction
   const index = { revision: objects.objectRevision, catalog, config, order, read, properties, defaults: defaultEntries(read, properties) };
   sources.set(objects, index);
   return index;
+};
+
+/**
+ * The groups a 'merge-all' placement carries: each reference OCProperties OCGs lists to an optional content group dictionary, all the groups of the document (ISO 32000-1:2008, Table 100), once each in catalog order.
+ * A null, free or stale entry, and one to an object that is not a group, lists no group and is left out; an object that cannot be read refuses.
+ */
+export const listedGroups = (objects: PageCopy['source']['objects'], catalog: PdfDictionaryEntries | undefined): ReadonlyArray<PdfReference> => {
+  const source = sourceIndex(objects, catalog);
+  if (source.listed === undefined) {
+    const { read, config } = source;
+    const seen = new Set<string>();
+    source.listed = references(items(read, config === undefined ? undefined : source.properties?.get(GROUPS), refuse)).filter(reference => {
+      const label = referenceKey(reference);
+      if (seen.has(label)) {
+        return false;
+      }
+      seen.add(label);
+      const group = dictionaryOf(read(reference));
+      return group !== undefined && nameOf(read(group.get(TYPE))) === 'OCG';
+    });
+  }
+  return source.listed;
+};
+
+// ISO 32000-1:2008, 8.11.4.3, Table 101: the default configuration's Order tree, read once per source revision. Its entries count after the configuration's own against MAX_OPTIONAL_CONTENT_ENTRIES.
+const sourceOrder = (source: SourceIndex, decode: (bytes: Uint8Array) => ReturnType<typeof decodeTextString>): ReadonlyArray<OrderNode> | undefined => {
+  if (source.tree === undefined) {
+    const listed = new Set((source.listed ?? []).map(referenceKey));
+    let entries = source.config?.entryCount ?? 0;
+    source.tree = {
+      nodes: readOptionalContentOrder(source.defaults?.get(ORDER), {
+        read: source.read,
+        count: count => {
+          currentMeter().charge(count * VALUE_WEIGHT);
+          entries += count;
+          checkOptionalContentEntries(entries);
+        },
+        listed: reference => listed.has(referenceKey(reference)),
+        decode,
+        leftOut: () => undefined,
+      }),
+    };
+  }
+  return source.tree.nodes;
 };
 
 interface RuleMember<T> {
@@ -506,12 +562,16 @@ export const prepareOptionalContent = (
   target: PdfDocument | LoadedDocument,
   page: PageCopy,
   catalog: PdfDictionaryEntries | undefined,
-  policy: 'merge' | 'refuse',
+  policy: 'merge' | 'merge-all' | 'refuse',
   features: { readonly membership: boolean; readonly layers: ReadonlySet<number | undefined> },
   reads: SourceReads,
 ): PlacedOptionalContent => {
   const { objects } = page.source;
-  const used = features.layers.size > 0 || features.membership || page.page.has(OC);
+  const own = 'page' in target && internalsOf(target)?.objects === objects;
+  const merging = policy !== 'refuse';
+  // Under 'merge-all' every listed group is registered, so the configuration is used whether or not the page reaches a group.
+  const listed = policy === 'merge-all' && !own ? listedGroups(objects, catalog) : [];
+  const used = features.layers.size > 0 || features.membership || page.page.has(OC) || listed.length > 0;
   const source = sourceIndex(objects, catalog);
   const { config, read, properties, defaults } = source;
   if (used && config !== undefined && catalog !== undefined && repeatsKeys(catalog)) {
@@ -521,10 +581,10 @@ export const prepareOptionalContent = (
   if (page.page.has(OC) || (policy === 'refuse' && features.membership)) {
     return refuse();
   }
-  if (used && policy === 'merge' && config === undefined) {
+  if (used && merging && config === undefined) {
     conflict('the source has optional content without a configuration');
   }
-  if (used && policy === 'merge' && !source.checkedStates) {
+  if (used && merging && !source.checkedStates) {
     checkSourceStates(read, defaults, config);
     source.checkedStates = true;
   }
@@ -532,7 +592,6 @@ export const prepareOptionalContent = (
   const groups: Array<Group> = [];
   const copied = new Map<string, number>();
   let hidden = 0;
-  const own = 'page' in target && internalsOf(target)?.objects === objects;
   const reached = page.references.flatMap(({ reference, id }) => {
     const label = referenceKey(reference);
     const order = source.order.get(label);
@@ -568,7 +627,7 @@ export const prepareOptionalContent = (
     }
     groups.push({ id, name, state, intents, effective, locked: rules?.locked.has(label) ?? false });
   }
-  if (policy === 'merge') {
+  if (merging) {
     const registered = new Set(copied.values());
     for (const id of features.layers) {
       if (id === undefined || !registered.has(id)) {
@@ -582,7 +641,7 @@ export const prepareOptionalContent = (
       ? 0
       : (source.alternateCount ??= items(read, properties?.get(CONFIGS), refuse).length);
   if (groups.length === 0) {
-    return { used, hidden, groups, originals, applications: [], radios: [], reported, alternateConfigurations };
+    return { used, hidden, groups, originals, applications: [], radios: [], reported, alternateConfigurations, order: undefined };
   }
   if ('page' in target) {
     const parts = internalsOf(target);
@@ -610,7 +669,10 @@ export const prepareOptionalContent = (
     }
   }
   const usage = [...byRule.values()].map(app => ({ ...app, groups: [...app.groups] }));
-  return { used, hidden, groups, originals, applications: usage, radios: [...radios.values()], reported, alternateConfigurations };
+  const nodes =
+    policy === 'merge-all' ? sourceOrder(source, bytes => decodeTextString(bytes, utf8Marked(bytes) ? (version ??= sourceVersion()) : 0)) : undefined;
+  const order = nodes === undefined ? undefined : { nodes, ids: copied };
+  return { used, hidden, groups, originals, applications: usage, radios: [...radios.values()], reported, alternateConfigurations, order };
 };
 
 type ArrayObject = Extract<PdfDirectObject, { kind: 'array' }>;
@@ -721,6 +783,62 @@ const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog
   }
 };
 
+type OrderEntry =
+  | { readonly kind: 'group'; readonly reference: PdfReference; readonly children: ReadonlyArray<OrderEntry> }
+  | { readonly kind: 'collection'; readonly label: Uint8Array; readonly children: ReadonlyArray<OrderEntry> };
+
+/**
+ * Projects a source Order tree onto the groups this merge adds (ISO 32000-1:2008, 8.11.4.3, Table 101), keeping labels and the children that follow a group.
+ * A group appears once in an Order: a group placed before, in this tree or by an earlier merge, is left out and its children take its place. Other items are left out, and so is a collection left with no group.
+ * Table 101 gives an array that is neither labelled nor after a group no meaning of its own, and written after a group it would read as that group's children, so its items take its place.
+ * A node list reached again, as the reader shares one list for each indirect array, holds only groups placed by then and projects to nothing, so the work is linear in the tree as read.
+ */
+const projectOrder = (order: PlacedOrder, added: ReadonlyMap<number, PdfReference>, placed: Set<number>): Array<OrderEntry> => {
+  const visited = new Set<ReadonlyArray<OrderNode>>();
+  // The reader bounds the nesting at MAX_ORDER_DEPTH arrays, so this recursion does too.
+  const project = (nodes: ReadonlyArray<OrderNode>): Array<OrderEntry> => {
+    const result: Array<OrderEntry> = [];
+    if (visited.has(nodes)) {
+      return result;
+    }
+    visited.add(nodes);
+    for (const node of nodes) {
+      currentMeter().charge(VALUE_WEIGHT);
+      if (node.kind === 'group') {
+        const id = order.ids.get(referenceKey(node.reference));
+        const reference = id === undefined || placed.has(id) ? undefined : added.get(id);
+        if (id !== undefined && reference !== undefined) {
+          placed.add(id);
+        }
+        const children = project(node.children);
+        if (reference === undefined) {
+          result.push(...children);
+        } else {
+          result.push({ kind: 'group', reference, children });
+        }
+        continue;
+      }
+      const children = project(node.children);
+      if (node.label === undefined) {
+        result.push(...children);
+      } else if (children.length > 0) {
+        result.push({ kind: 'collection', label: node.label.bytes, children });
+      }
+    }
+    return result;
+  };
+  return project(order.nodes);
+};
+
+const orderObjects = (entries: ReadonlyArray<OrderEntry>): Array<PdfDirectObject> =>
+  entries.flatMap(entry =>
+    entry.kind === 'group'
+      ? entry.children.length === 0
+        ? [entry.reference]
+        : [entry.reference, pdfArray(orderObjects(entry.children))]
+      : [pdfArray([pdfString(entry.label), ...orderObjects(entry.children)])],
+  );
+
 const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog: PdfDictionaryEntries, target: TargetIndex): boolean => {
   const { read, properties, defaults, alternates, states, values, rules, applications: slots, radios } = target;
   const nextProperties = parsedDictionaryEntries([...(properties?.entries() ?? [])]);
@@ -733,6 +851,10 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
   const newApps: Array<PdfDirectObject> = [];
   const changed = new Map<number, PdfDirectObject>();
   const radioMembers = new Map<object, Array<PdfReference>>();
+  // The Order items of the groups this merge adds: a placement's groups flat, or the projection of the Order tree it carries.
+  const order: Array<PdfDirectObject> = [];
+  const placed = new Set<number>();
+  let projected = false;
   for (const { placement, reference } of batch) {
     const add = new Map<number, PdfReference>();
     const newRules = withUsage(placement.applications.map(app => ({ ...app, groups: app.groups.map(reference) })));
@@ -807,6 +929,13 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
         radioMembers.set(radio.identity, known);
       }
     }
+    if (placement.order === undefined) {
+      order.push(...add.values());
+    } else {
+      const items = orderObjects(projectOrder(placement.order, add, placed));
+      projected ||= items.length > 0;
+      order.push(...items);
+    }
   }
   if (all.length === 0) {
     return false;
@@ -818,9 +947,12 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
   append(read, nextProperties, GROUPS, all);
   writeStates(read, nextDefault, on, off);
   append(read, nextDefault, LOCKED, locked);
-  // ISO 32000-1:2008, Table 101: Order controls the layer list. An existing configuration keeps the viewer's fallback when it has no Order.
+  // ISO 32000-1:2008, Table 101: Order controls the layer list. An existing configuration keeps the viewer's fallback when it has no Order, unless a source Order tree is carried: an Order then lists the target's own groups first, since a group it omits is not presented.
   if (defaults === undefined || nextDefault.has(ORDER)) {
-    append(read, nextDefault, ORDER, all);
+    append(read, nextDefault, ORDER, order);
+  } else if (projected) {
+    const own = new Map(references(items(read, properties?.get(GROUPS), targetFailure)).map(group => [referenceKey(group), group]));
+    nextDefault.set(ORDER, layerArray(undefined, [...own.values(), ...order]));
   }
   if (newApps.length > 0 || changed.size > 0) {
     nextDefault.set(AS, layerArray(raw, newApps, false, changed));
@@ -847,7 +979,7 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
     const next = parsedDictionaryEntries([...entries.entries()]);
     writeStates(read, next, on, off);
     if (next.has(ORDER)) {
-      append(read, next, ORDER, all);
+      append(read, next, ORDER, order);
     }
     return next;
   });

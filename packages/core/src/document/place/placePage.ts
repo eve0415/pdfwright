@@ -35,11 +35,11 @@ import { pageGeometry } from '../pageGeometry.ts';
 import { versionNumber } from '../readStructure.ts';
 
 import { preparePageCopy } from './copyPage.ts';
-import { prepareOptionalContent, registerOptionalContent } from './mergeOptionalContent.ts';
+import { listedGroups, prepareOptionalContent, registerOptionalContent } from './mergeOptionalContent.ts';
 import { placementHostOf } from './placementHost.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
-const optionalContentPolicies: ReadonlySet<string> = new Set(['merge', 'refuse']);
+const optionalContentPolicies: ReadonlySet<string> = new Set(['merge', 'merge-all', 'refuse']);
 const groupPolicies: ReadonlySet<string> = new Set(['isolated', 'as-page', 'none']);
 const boxNames = new Set<BoxName>(['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox']);
 const TYPE = key('Type');
@@ -66,8 +66,12 @@ export interface PlacePageOptions extends CopyPageOptions {
    * With 'isolated' or 'as-page', a source page with an explicit blending colour space requires a target page with the same blending space to match its appearance.
    */
   readonly group?: 'isolated' | 'as-page' | 'none';
-  /** 'merge' (default) carries the source default layer states. 'refuse' rejects pages with optional content. */
-  readonly optionalContent?: 'merge' | 'refuse';
+  /**
+   * 'merge' (default) carries the source default layer states of the groups the page reaches, and lists them flat in the target's layer order.
+   * 'merge-all' carries every group the source configuration lists, reached or not, with the same states, locks, usage applications and radio groups, and the source default configuration's Order tree, with its labels and nesting, once for each group the target does not list yet. Reuse is per loaded source, so a caller that loads the source again for each placement gets every listed group and its tree once per load.
+   * 'refuse' rejects pages with optional content.
+   */
+  readonly optionalContent?: 'merge' | 'merge-all' | 'refuse';
   /**
    * The report fields to fill that read source objects only the report needs, each true by default.
    * A field set to false is absent from `placement`, and the call reads nothing for it. A key that names no field throws InvalidArgumentError.
@@ -538,7 +542,7 @@ const formRecord = (
  * The caller may place into a created or loaded document, including the source itself. The form's size includes source rotation and UserUnit.
  * Match the target page's blending colour space to the source page group's explicit blending space for the same appearance. 'isolated' separates the form from the target backdrop; 'as-page' keeps the original group's policy; 'none' writes no group.
  * With streamData: 'view', changing the source input bytes after placement can change what the target saves. From a document loaded from a RandomAccessSource, that data is read from the source when the target reads it, as `CopyPageOptions.streamData` describes, and with 'copy' during the call.
- * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target. Use optionalContent: 'refuse' to reject pages that use layers.
+ * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target. Use optionalContent: 'merge-all' to register every listed group and the source layer order as well, or 'refuse' to reject pages that use layers.
  * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap, maxStructureBytes or a decoding limit, or for a source loaded from a RandomAccessSource, a read past its maxSourceReadBytes or longer than its maxReadBytes; ValidationError for a box with no area; and ParseError for unreadable page data, including a malformed box the placement reads: the chosen box, the MediaBox, the CropBox the chosen box defaults to, Rotate or UserUnit. A malformed box it does not read is ignored.
  * Throws InvalidArgumentError for an invalid document handle, page index or option. Drawing the returned form in a different target throws ValidationError with reason 'foreign-form'.
  */
@@ -557,7 +561,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
     throw new InvalidArgumentError(`placePage: unsupported group policy ${shownValue(policy)}`);
   }
   if (!optionalContentPolicies.has(optionalContent)) {
-    throw new InvalidArgumentError('placePage: optionalContent must be merge or refuse');
+    throw new InvalidArgumentError('placePage: optionalContent must be merge, merge-all or refuse');
   }
   const fields = reportFields(options.report);
   const uncopied = structureBytesBudget(maxStructureBytes(options.maxStructureBytes, source));
@@ -629,6 +633,8 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
     prepare,
     uncopied,
     policy === 'none' ? 'omit' : 'copy',
+    // A document placing itself keeps its own groups, so it copies none.
+    optionalContent === 'merge-all' && target !== source ? listedGroups : undefined,
   );
   const known = placementHostOf(target)?.optionalGroups;
   for (const group of layers.reported) {

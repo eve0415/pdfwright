@@ -930,6 +930,7 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
  * Prepares a caller's placement from the staged copies before committing them to the target.
  * `readBoxes` reads the page's boxes, before any object is copied, so a caller reads only the boxes it uses and a malformed box it does not read cannot fail the call.
  * With `pageGroup` 'omit', the page's Group is not a root, so nothing only it reaches is read or copied and `group` is undefined.
+ * `extraRoots`, given the source objects and catalog, names more objects to copy as values after the page's own roots, read as the catalog is.
  * With `uncopied`, every source read the copy makes outside the objects it copies counts against that budget: the boxes, the page and the ancestors it inherits Resources from, an indirect Contents array, the trailer, the catalog, the page list, each object the walk reads and finds to be document structure, each read made to look through a reference, the bytes around the value of each object it copies, from its cross-reference offset to its end, the indirect Length of each stream the walk reads and the object stream holding each object it reads, and a listing of the target's fonts when the target is the source.
  */
 export const preparePageCopy = <Boxes, T>(
@@ -941,6 +942,7 @@ export const preparePageCopy = <Boxes, T>(
   prepare: (page: PageCopy<Boxes>) => T,
   uncopied?: WorkBudget,
   pageGroup: 'copy' | 'omit' = 'copy',
+  extraRoots?: (objects: EditedObjects, catalog: PdfDictionaryEntries | undefined) => ReadonlyArray<PdfReference>,
 ): T => {
   const internals = internalsOf(source);
   if (internals === undefined) {
@@ -968,7 +970,7 @@ export const preparePageCopy = <Boxes, T>(
   const outside = <R>(read: () => R): R => (uncopied === undefined ? read() : withinBudget(uncopied, read));
 
   const staged = withDocumentOperation(source, () => {
-    const { boxes, page, foundResources, catalog, structure } = outside(() => {
+    const { boxes, page, foundResources, catalog, structure, extra } = outside(() => {
       const boxes = readBoxes(edited, entry);
       const page = edited.resolve(entry.reference.objectNumber, entry.reference.generation);
       if (page.kind !== 'dictionary') {
@@ -977,7 +979,8 @@ export const preparePageCopy = <Boxes, T>(
       const foundResources = inherited(edited, entry, { key: RESOURCES });
       const trailer = edited.trailer(internals.structure.trailer);
       const catalog = copyCatalog(edited, trailer);
-      return { boxes, page, foundResources, catalog, structure: structureNumbers(catalog, internals.pages, trailer) };
+      const structure = structureNumbers(catalog, internals.pages, trailer);
+      return { boxes, page, foundResources, catalog, structure, extra: extraRoots?.(edited, catalog.entries) ?? [] };
     });
     const contents = contentStreams(edited, page.entries.get(CONTENTS), { uncopied, aside: uncopied === undefined ? undefined : outside });
     const resources = foundResources?.value;
@@ -986,7 +989,7 @@ export const preparePageCopy = <Boxes, T>(
     if (resources !== undefined) {
       roots.push({ value: resources, role: 'resources' });
     }
-    for (const value of [group, ...contents]) {
+    for (const value of [group, ...contents, ...extra]) {
       if (value !== undefined) {
         roots.push({ value, role: 'value' });
       }
