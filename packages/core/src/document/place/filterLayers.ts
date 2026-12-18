@@ -337,7 +337,8 @@ class Filter {
     }
     const open: Edit = { start, end: start, text: `${String(mode)} Tr `, through: false };
     const { budget } = this.context;
-    budget.contentBytes += open.text.length + restore.text.length;
+    // Each of the two may also take a space that keeps it apart from the byte before it.
+    budget.contentBytes += open.text.length + restore.text.length + 2;
     if (budget.contentBytes > budget.maxContentBytes) {
       throw tooManyBytes(budget.maxContentBytes);
     }
