@@ -1460,7 +1460,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 
 Why an argument was refused, for the refusals reported by `InvalidArgumentError.reason`.
 
-`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page`, `png-options`, `decoded-png`, `resample-rows` and `resample-options` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
+`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page`, `png-options`, `decoded-png`, `resample-rows`, `resample-options` and `color-kind` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
 
 - `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
 - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
@@ -1532,6 +1532,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `resample-rows` — `resampleRows` or `subsampleRows` was given rows that are not iterable, or a row that is not a `Uint8Array` of the row size its options give; `argument` is `rows`.
 - `resample-options` — `resampleRows` or `subsampleRows` was given options that are not an object, an option outside its domain, or a target larger than the source on either axis, which `argument` names.
 - `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.
+- `color-kind` — `fillColor` or `strokeColor` was given a colour whose `kind` is not DeviceGray, DeviceRGB, DeviceCMYK or Separation; `argument` is `color`.
 
 ### `InvalidProfileReason`
 
