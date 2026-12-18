@@ -103,17 +103,19 @@ const covers = textPdfBytes({
   objects: cidFont(),
 });
 
-// A page showing three glyphs of a Type 3 font in three shows of one glyph under a clip, inside a marked-content sequence with an MCID, whose procedure paints a filled square after a d1 (ISO 32000-1:2008, 9.6.5, Table 113), so that each show's pending glyph replaces the one before it.
-const type3 = textPdfBytes({
-  pages: [{ content: 'q 0 0 50 50 re W n BT /F3 10 Tf 1 1 Td /P <</MCID 3>> BDC (a) Tj (a) Tj (a) Tj EMC ET Q', resources: '/Font<</F3 110 0 R>>' }],
-  objects: [
-    {
-      number: 110,
-      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 111 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>',
-    },
-    { number: 111, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f') },
-  ],
-});
+// A page showing three glyphs of a Type 3 font in three shows of one glyph under a clip, inside a marked-content sequence with an MCID, whose procedure paints a filled square after a d1 (ISO 32000-1:2008, 9.6.5, Table 113), so that each show's pending glyph replaces the one before it; `prefix` comes before the content.
+const type3Page = (prefix: string): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content: `${prefix}q 0 0 50 50 re W n BT /F3 10 Tf 1 1 Td /P <</MCID 3>> BDC (a) Tj (a) Tj (a) Tj EMC ET Q`, resources: '/Font<</F3 110 0 R>>' }],
+    objects: [
+      {
+        number: 110,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 111 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>',
+      },
+      { number: 111, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f') },
+    ],
+  });
+const type3 = type3Page('');
 
 // `bytes` as a RandomAccessSource, which the document reads in pages on demand.
 const randomAccess = (bytes: Uint8Array): RandomAccessSource => ({
@@ -285,6 +287,16 @@ describe('extractText under a held-bytes ledger with a bound', () => {
         'The dropped fonts kept': [0, 0],
       },
     });
+  });
+
+  it('counts a Type 3 glyph left out because its place is not finite as one waiting for its procedure', () => {
+    // 34 `cm` operators of 2 × 10^9 overflow the CTM (ISO 32000-1:2008, 8.3.4), so no glyph is recorded.
+    const { holders: held } = holders(type3Page('2000000000 0 0 2000000000 0 0 cm '.repeat(34)));
+    expect([held['The glyph records'], held['The glyph boxes'], held['The pending Type 3 glyphs']]).toStrictEqual([
+      [0, 0],
+      [0, 0],
+      [272, 0],
+    ]);
   });
 
   it('counts no program an unfiltered stream gives as a view of a file held in memory, and counts one a source read on demand gives', () => {

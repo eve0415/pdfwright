@@ -81,9 +81,9 @@ export interface WalkPaintsOptions {
   readonly cmapProvider?: CMapProvider;
   /**
    * `every-draw`, the default, walks a form XObject's paints each time Do draws it. `once-per-state` walks them once for each distinct state that can change them and skips a later draw of the form in an equal state, so a page that places one form many times costs its distinct content: the limits count a skipped draw's Do operation and nothing of the form, neither its decode nor its content.
-   * A skipped draw reports no paints and no warnings: its transforms, sources and marked content are not reported, and `paints` and `operations` count only what was walked. `visit` is called only for the paints walked, so it is called fewer times than in `every-draw`, and a callback that acts on its nth call, or returns `'stop'` after a count, sees a different paint there. The set of paints, compared without `sequence`, `transform`, `sources` and `markedContent`, `complete` and every judgement made from that set are those of `every-draw`; counts, order and positions are not. The warning codes are the same when both walks keep all warnings.
+   * A skipped draw reports no paints and no warnings: its transforms, sources and marked content are not reported, and `paints` and `operations` count only what was walked. `visit` is called only for the paints walked, so it is called fewer times than in `every-draw`, and a callback that acts on its nth call, or returns `'stop'` after a count, sees a different paint there. The set of paints, compared without `sequence`, `transform`, `sources` and `markedContent`, `complete` and every judgement made from that set are those of `every-draw`; counts, order and positions are not. The warning codes are the same when both walks keep all warnings. The exception is a form drawn under a finite current transformation matrix whose own `cm` operators or Matrix make a paint's matrix not finite at some placements only: the state compared leaves out the matrix, so a draw where they overflow, after one in an equal state where they do not, is skipped, and its `geometry-not-finite` paints, their `bad-operands` warnings and `complete` can differ from `every-draw`.
    * The state compared is everything a form inherits that can change a paint: the fill and stroke colour spaces and colours, the font, the text state, the alpha constants, the blend mode, whether a soft mask and a transfer function are set, the enclosing transparency groups, whether optional content hides the draw, how many marked-content sequences are open and whether optional content hides one of them, in any reading and in one renderers agree on, the streams the draw is in and those being drawn, the resource dictionaries, and the document's revision. It is compared by value, except that a pattern, a colour of more than 32 components, a colour space or ColorSpace resource name that is not a name of at most 64 bytes, the streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters, and a colour or set of streams whose description passes 1,024 characters or the bound below are compared by identity, as the resource dictionaries are; the font is compared by the identity the page's font cache gives it, so a font the cache dropped and read again is the same font while the cache keeps its record and no edit was made since the font was last selected, nor, for a font written directly in a resource dictionary, in the call, until its next selection after an edit that changed an object a load of it read, which reads it again with a new identity; after an edit made during the call that changed an object a font's load read, or the font a resource dictionary holds directly as the selecting stream's resources give it, the font's next selection reads it again with a new identity in both modes; and a font a graphics state still selects after the cache dropped it is a new font each time the 16 MiB counted of dropped fonts that graphics states keep lets it go, even when it is read again with the same identity, so the next draw in such a state is walked rather than skipped.
-   * A form without an indirect reference, one an edit set or added, one whose run reads another stream an edit set or added, such as a nested form, a pattern cell, a glyph procedure, an Indexed lookup or the tint transform that a selected Separation or DeviceN colour space names directly, and one whose run shows Type 3 text whose glyph paints in the colour of the text or has no procedure to run are walked at every draw. A stream an edit set or added that the run reads only as a subfunction of a stitching tint transform, through the Separation or DeviceN base of an Indexed space, or through a Separation or DeviceN Default space does not make the form walked at every draw, so past the bound on kept tint transforms, where `every-draw` builds such a transform again, the two modes can give different paints after a change made to that stream in place during the call. While Type 3 text of a glyph without a procedure to run waits for the next paint or clipping path at its depth or shallower, a draw whose first walk made one is walked again rather than skipped. A walk in which `visit` throws a ParseError or UnsupportedFeatureError, or a font fails to load, is not kept. Up to 4,096 states and 1,048,576 characters (UTF-16 code units) of keys and of the descriptions they share are kept for a page; past them, further draws are walked as in `every-draw`, and the states kept still skip.
+   * A form without an indirect reference, one an edit set or added, one whose run reads another stream an edit set or added, such as a nested form, a pattern cell, a glyph procedure, an Indexed lookup or the tint transform that a selected Separation or DeviceN colour space names directly, one whose run shows Type 3 text whose glyph paints in the colour of the text or has no procedure to run, and any form drawn under a current transformation matrix that is not finite, or in the cell of a tiling pattern that a paint under one draws, are walked at every draw. A stream an edit set or added that the run reads only as a subfunction of a stitching tint transform, through the Separation or DeviceN base of an Indexed space, or through a Separation or DeviceN Default space does not make the form walked at every draw, so past the bound on kept tint transforms, where `every-draw` builds such a transform again, the two modes can give different paints after a change made to that stream in place during the call. While Type 3 text of a glyph without a procedure to run waits for the next paint or clipping path at its depth or shallower, a draw whose first walk made one is walked again rather than skipped. A walk in which `visit` throws a ParseError or UnsupportedFeatureError, a font fails to load, or a paint is made under a current transformation matrix that is not finite, is not kept. Up to 4,096 states and 1,048,576 characters (UTF-16 code units) of keys and of the descriptions they share are kept for a page; past them, further draws are walked as in `every-draw`, and the states kept still skip.
    * A draw that is walked, in a new state or for any reason above, may read the form's content decoded earlier on the page rather than decoding it again, and then charges `maxProcessedBytes` what that decode charged for the stream's data and each filter's output. Since a skipped draw decodes nothing, a walked draw can decode the form where the same draw in `every-draw` reads kept content, and with a parsed-object cache too small to keep the objects that the form's Filter and DecodeParms name, that decode parses and charges them again, so the draw can charge more than in `every-draw`. `PaintWalk.formReuse` counts the draws skipped and the draws walked because the bounds were reached.
    */
   readonly forms?: 'every-draw' | 'once-per-state';
@@ -231,6 +231,7 @@ export type NoMarkReason = 'optional-content' | 'alpha' | 'soft-mask-group' | 'e
  * - `optional-content` — A paint that some renderers hide and others draw because of a visibility expression VE, the AllOn policy, a policy other than the four of Table 99, an OCGs entry that is not an array of groups, or an annotation's OC entry (ISO 32000-1:2008, 8.11.2.2 and 8.11.3.3). Ghostscript 10.05.1 ignores VE and, when printing, an annotation's OC. MuPDF 1.25.1 ignores VE and reads the AllOn policy and null OCGs entries differently. Poppler 25.03 reads an unknown policy differently.
  * - `blend-mode` — A blend mode other than Normal, which composites the colour with what is below.
  * - `transfer-function` — A transfer function, which changes the colour a device receives (10.4).
+ * - `geometry-not-finite` — The current transformation matrix at the paint, or at the paint that draws the tiling pattern whose cell it is in, is not finite, as products of finite `cm` operands can make it (ISO 32000-1:2008, 8.3.4), so the paint has no position and `renderPage` does not draw it; it is given in place of any other reason the colour is unknown.
  */
 export type UnknownReason =
   | 'image-samples'
@@ -241,7 +242,8 @@ export type UnknownReason =
   | 'default-colour-space'
   | 'optional-content'
   | 'blend-mode'
-  | 'transfer-function';
+  | 'transfer-function'
+  | 'geometry-not-finite';
 
 /** What every paint carries. */
 export interface PaintCommon {
@@ -250,8 +252,8 @@ export interface PaintCommon {
   readonly operation: PaintOperation;
   /** Whether the paint is an inline image or image mask. */
   readonly inline: boolean;
-  /** The alpha constant the paint is painted at (ca for fills and images, CA for strokes), times that of the transparency groups it is in. */
-  readonly alpha: number;
+  /** The alpha constant the paint is painted at (ca for fills and images, CA for strokes), times that of the transparency groups it is in; undefined when that product is not finite, which a `bad-operands` warning reports. */
+  readonly alpha: number | undefined;
   /** The blend mode the paint is composited with: that of the groups it is in when not Normal, else its own. */
   readonly blendMode: string;
   /** Whether a soft mask applies to the paint or to a group it is in. */
@@ -260,8 +262,8 @@ export interface PaintCommon {
   readonly transfer: boolean;
   /** Whether optional content hides the paint. */
   readonly hidden: boolean;
-  /** The current transformation matrix at the paint, mapping user space to the page's default user space. */
-  readonly transform: readonly [number, number, number, number, number, number];
+  /** The current transformation matrix at the paint, mapping user space to the page's default user space; undefined when the matrix is not finite, which a `bad-operands` warning reports. */
+  readonly transform: readonly [number, number, number, number, number, number] | undefined;
   /** The content streams the paint is in, outermost first. */
   readonly sources: ReadonlyArray<PaintSource>;
   /** The marked-content sequences open at the paint, outermost first. */
@@ -311,7 +313,10 @@ const FORM_MODES: ReadonlySet<string> = new Set<NonNullable<WalkPaintsOptions['f
 
 const PAGE_SOURCES: ReadonlyArray<PaintSource> = Object.freeze([Object.freeze({ kind: 'page' })]);
 const NO_MARKED_CONTENT: ReadonlyArray<PaintMarkedContent> = Object.freeze([]);
-const IDENTITY: PaintCommon['transform'] = Object.freeze([1, 0, 0, 1, 0, 0] as const);
+const IDENTITY: NonNullable<PaintCommon['transform']> = Object.freeze([1, 0, 0, 1, 0, 0] as const);
+
+// Whether a paint is in the cell of a tiling pattern drawn by a paint with `depth` sources, or nested in one: the cell adds one source to those of the paint drawing it.
+const inUnplacedCell = (event: PaintEvent, depth: number): boolean => event.context.sources[depth]?.kind === 'tiling-pattern';
 
 // The paint kinds that paint in the current colour, which a d1 glyph procedure gives the fill colour of the text (Table 113).
 const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke', 'fill-stroke', 'text', 'image-mask', 'inline-image-mask']);
@@ -363,7 +368,7 @@ class PaintWalker {
   private readonly visit: (paint: PagePaint) => InterpretControl;
   private readonly sourceSnapshots = new WeakMap<ReadonlyArray<ContentSource>, ReadonlyArray<PaintSource>>();
   private readonly markedSnapshots = new WeakMap<ReadonlyArray<MarkedContent>, ReadonlyArray<PaintMarkedContent>>();
-  private readonly transforms = new WeakMap<PaintEvent['state']['ctm'], PaintCommon['transform']>();
+  private readonly transforms = new WeakMap<PaintEvent['state']['ctm'], NonNullable<PaintCommon['transform']>>();
   // Keyed weakly by the chain as well, so that a chain no stream or paint holds any longer is dropped with its resolutions.
   private readonly resolutions = new WeakMap<ColorSpaceUse, WeakMap<ResourceChain, Outcome | typeof CELLS>>();
   // Resolutions by the space, a family name by its spelling, then the resource chain, then the live reference and the components; see `resolveByValue`.
@@ -377,6 +382,8 @@ class PaintWalker {
   private readonly contested = new WeakMap<Outcome, Outcome>();
   // A Type 3 text paint in the fill colour, which a d1 glyph procedure's paints follow; when no procedure runs for it, it is reported once the walk is past it.
   private pending: PaintEvent | undefined = undefined;
+  // The number of sources of a paint that draws a tiling pattern under a current transformation matrix that is not finite, while its cell's paints, one source deeper, follow: the area the cell is replicated over has no position (ISO 32000-1:2008, 8.7.3.1), so they are reported without a transform.
+  private unplacedCells: number | undefined = undefined;
   readonly warnings = new PageWarnings('with-repeats');
   private irregularContent: string | undefined = undefined;
   complete = true;
@@ -450,9 +457,13 @@ class PaintWalker {
     return snapshot;
   }
 
+  // Undefined for a matrix that is not finite, so that no NaN or infinity reaches `visit`.
   private transform(ctm: PaintEvent['state']['ctm']): PaintCommon['transform'] {
     let snapshot = this.transforms.get(ctm);
     if (snapshot === undefined) {
+      if (!ctm.every(value => Number.isFinite(value))) {
+        return undefined;
+      }
       snapshot = Object.freeze([ctm[0], ctm[1], ctm[2], ctm[3], ctm[4], ctm[5]] as const);
       this.transforms.set(ctm, snapshot);
     }
@@ -651,14 +662,45 @@ class PaintWalker {
     const { state } = event;
     const sequence = this.count;
     const inline = event.kind === 'inline-image' || event.kind === 'inline-image-mask';
-    const alpha = paintAlpha(event, owner);
+    const product = paintAlpha(event, owner);
+    // Table 58 gives the alpha constants as numbers, and products of finite ones can overflow; the mark is judged from the product, as a renderer clamps it.
+    const alpha = Number.isFinite(product) ? product : undefined;
+    if (alpha === undefined) {
+      this.warnings.add('bad-operands', `paint ${String(sequence)} is reported without its alpha: the product of its alpha constants is not finite`);
+      this.complete = false;
+    }
     const blendMode = state.group.blendMode === 'Normal' ? state.blendMode : state.group.blendMode;
     const softMasked = state.softMask !== undefined || state.group.softMasked;
     const transfer = state.transfer !== undefined || state.group.transfer !== undefined;
     const { hidden } = event;
-    const transform = this.transform(state.ctm);
+    const unplaced = this.unplacedCells !== undefined && inUnplacedCell(event, this.unplacedCells);
+    const transform = unplaced ? undefined : this.transform(state.ctm);
     const sources = this.sources(event.context.sources);
     const markedContent = this.markedContent(event.markedContent);
+    if (transform === undefined) {
+      const matrix = unplaced ? 'that of the paint drawing its tiling pattern' : 'the current transformation matrix';
+      this.warnings.add('bad-operands', `paint ${String(sequence)} is reported without its transform: ${matrix} is not finite`);
+      this.complete = false;
+      if (outcome.mark !== 'none') {
+        const { colour } = outcome;
+        return {
+          sequence,
+          operation,
+          inline,
+          alpha,
+          blendMode,
+          softMasked,
+          transfer,
+          hidden,
+          transform,
+          sources,
+          markedContent,
+          mark: 'unknown',
+          unknownBecause: 'geometry-not-finite',
+          colour,
+        };
+      }
+    }
     if (outcome.mark === 'none') {
       const { mark, noMarkBecause } = outcome;
       return { sequence, operation, inline, alpha, blendMode, softMasked, transfer, hidden, transform, sources, markedContent, mark, noMarkBecause };
@@ -809,6 +851,9 @@ class PaintWalker {
     if (this.pending !== undefined && event.context.sources.length <= this.pending.context.sources.length && this.flush() === 'stop') {
       return 'stop';
     }
+    if (this.unplacedCells !== undefined && !inUnplacedCell(event, this.unplacedCells)) {
+      this.unplacedCells = undefined;
+    }
     if (event.kind === 'clip') {
       return undefined;
     }
@@ -834,6 +879,12 @@ class PaintWalker {
         if (stroked?.mark !== 'colour' || !sameColour(stroked.colour, outcome.colour)) {
           outcome = UNRESOLVED;
         }
+      }
+      // A tiling pattern's cell paints follow; under a matrix that is not finite, they are reported as `build` reports a paint there. A cell already reported so keeps the depth of the outermost.
+      if (outcome === undefined && this.unplacedCells === undefined && !event.state.ctm.every(value => Number.isFinite(value))) {
+        this.warnings.add('bad-operands', "a tiling pattern's cell is placed by a paint whose current transformation matrix is not finite");
+        this.complete = false;
+        this.unplacedCells = event.context.sources.length;
       }
       if (outcome !== undefined && this.deliver(this.build(event, operation, owner, this.hiddenByContested(event, outcome))) === 'stop') {
         return 'stop';
@@ -924,7 +975,7 @@ class PaintWalker {
  * A fill and stroke (`B`) and text that fills and strokes give two paints, fill first. A tiling pattern's paint and a Type 3 glyph's text are not paints of their own: their cell's or procedure's paints follow. Paths that only clip and text in render modes that paint nothing are not paints.
  * Each paint says what it marks (`mark`): `none` with the reason it leaves no mark, `colour` with the colour it deposits, or `unknown` with the reason the walk cannot say, which a caller deciding what the page shows treats as anything.
  * Each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
- * The objects given to `visit` are frozen or its own, and share no state with the document or with later calls. Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, a `visit` that is not a function, or an option outside its type throws InvalidArgumentError, and content past the limits, `maxProcessedBytes` among them, throws ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`. The end check for inline image data past maxDecodedBytes reports an inline-image-decode-limit warning and leaves the walk incomplete.
+ * The objects given to `visit` are frozen or its own, and share no state with the document or with later calls. Damaged content never throws: it becomes warnings and `complete: false`. No `transform` or `alpha` given to `visit` holds NaN or infinity: a paint whose current transformation matrix is not finite, or that is in the cell of a tiling pattern drawn under such a matrix, is given with `transform: undefined`, a `bad-operands` warning and, unless it leaves no mark, `unknownBecause: 'geometry-not-finite'`, and one whose alpha is not finite with `alpha: undefined` and a `bad-operands` warning. A page index that is not a page, a `visit` that is not a function, or an option outside its type throws InvalidArgumentError, and content past the limits, `maxProcessedBytes` among them, throws ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`. The end check for inline image data past maxDecodedBytes reports an inline-image-decode-limit warning and leaves the walk incomplete.
  */
 export const walkPaints = (
   document: LoadedDocument,

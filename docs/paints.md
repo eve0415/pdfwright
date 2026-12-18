@@ -54,6 +54,7 @@ Each paint says what it marks: `none`, `colour` or `unknown`.
 - a blend mode other than Normal
 - a transfer function (`TR`, `TR2`, or that of the paint that draws a tiling cell)
 - a device colour that a Default colour space replaces with a space other than ICCBased, which MuPDF does not apply, or where the streams drawing it give different Default spaces, since Ghostscript and Poppler read them from other streams than the current resource dictionary 8.6.5.6 names
+- a paint whose current transformation matrix is not finite, as products of finite `cm` operands can make it, or that is in the cell of a tiling pattern a paint under such a matrix draws, which `renderPage` does not draw; this reason replaces any other, and the paint keeps its colour where it is resolved
 
 ## Colorant names
 
@@ -67,6 +68,8 @@ Compare defined text with `===`, since `trim()` can remove a leading U+00A0 (`#C
 ## What a paint carries
 
 Each paint also carries its operation, alpha, blend mode, soft mask, transform, the content streams it is in and its open marked content.
+A paint whose current transformation matrix is not finite has `transform: undefined`, with a `bad-operands` warning and `complete: false`, so no `transform` holds NaN or infinity; it still says `none` where it leaves no mark. The paints of a tiling pattern's cell that a paint under such a matrix draws are reported the same way, since the area the cell fills has no position, though the pattern matrix that places the cell is finite.
+A paint whose alpha, the product of its alpha constants and those of its groups, is not finite has `alpha: undefined`, with a `bad-operands` warning and `complete: false`; what it marks is judged from that product as for any other paint.
 What it shares with other paints is frozen, so the walk allocates one object a paint.
 
 ## Optional content
@@ -105,6 +108,8 @@ What stays equal to `every-draw` is:
 
 The order, the counts and the positions do not.
 
+The one exception is a form drawn under a finite current transformation matrix whose own `cm` operators or `Matrix` make a paint's matrix not finite at some placements only. The state below leaves out the matrix, so a draw where they overflow, after one in an equal state where they do not, is skipped: it gives no `geometry-not-finite` paint and no `bad-operands` warning, and the walk can be `complete: true` where `every-draw` is not.
+
 ### The state
 
 The state holds everything a form inherits that can change a paint it reports:
@@ -134,7 +139,7 @@ A ColorSpace resource name of at most 64 bytes is compared by value. A longer on
 
 The font is compared by the identity its cache gives it. Once the fonts the page selects count past 16 MiB ([Memory](rendering.md#memory)), a dropped font read again keeps its identity while the cache keeps its record and no edit was made since the font was last selected, nor, for a font written directly in a resource dictionary, in the call, and keeps it until its next selection after an edit of an object a load of it read, which reads it again. The cache forgets the oldest records to keep the count within 4 MiB, about 6,850 fonts whose keys have 20 characters. A font loaded again after an edit or after its record was forgotten gets a new identity, so the next draw in its state is walked. A font selected after an edit made during the call, by `Tf` or by a `gs` whose `Font` entry names it, is read again in both modes when the edit changed an object its load read, or, for a font written directly in a resource dictionary, the dictionary the selecting stream's resources give, so the paints of a form that selects it agree between them; one a graphics state still holds and draws with, without being selected again, is drawn as it was read until it is selected again, unless the cache dropped it and the 16 MiB counted of dropped fonts that graphics states keep let it go ([Memory](rendering.md#memory)): such a font is read again at the next use of a state that selected it, as the document holds it then, and the draws in such a state are walked again from then on, since an edit can have changed what it gives. A Type 3 font let go while one of its own glyph procedures runs is read again for the next glyph of the string, whose glyphs stay those the font gave when the string was shown, so after an edit of the font in that procedure the rest of the string is drawn by the procedures of the edited font. A font written as an indirect object is read as the document holds it at the selection. A font written directly in a resource dictionary is read as the resources of the stream that selects it hold it: the page's `Resources` as resolved at the start of the call, a form's as resolved at its `Do`, and a Type 3 glyph procedure's from the Type 3 font drawing it, so an edit of a form's `Resources` reaches the fonts they hold directly at the form's next `Do`. The cache can also read a font again after an edit of an object it did not read, which gives it a new identity, never a stale font: a font whose objects lie in more than 16 ranges of object numbers is read again, charged its count, at each selection after an edit inside a gap its ranges joined ([Memory](rendering.md#memory)).
 
-The transformation matrix and the clip are left out because a paint reports them only as its position: a paint the clip hides is reported all the same, and a soft mask or a pattern positioned by the matrix paints the same colours wherever it lies.
+The transformation matrix and the clip are left out because a paint reports them only as its position: a paint the clip hides is reported all the same, and a soft mask or a pattern positioned by the matrix paints the same colours wherever it lies. A draw under a matrix that is not finite is walked at every draw instead ([What is walked at every draw](#what-is-walked-at-every-draw)).
 
 ### What is walked at every draw
 
@@ -144,6 +149,7 @@ These forms are walked at every draw:
 - a form an edit set or added, whose data the caller may change in place
 - a form whose walk reads another stream an edit set or added, such as a nested form, a pattern cell, a glyph procedure, an Indexed lookup or the tint transform that a selected Separation or DeviceN colour space names directly
 - a form whose walk shows Type 3 text in a glyph that paints in the colour of the text or has no procedure, whose paint the walk pairs with the paints after it
+- any form drawn under a current transformation matrix that is not finite, or in the cell of a tiling pattern that a paint under one draws, whose paints have no position
 
 So are tiling pattern cells, Type 3 glyph procedures, soft-mask groups and annotation appearances, though a form drawn inside one can be skipped.
 
@@ -152,7 +158,7 @@ A stream an edit set or added that a form's walk reads only as a subfunction of 
 Type 3 text of a glyph without a procedure to run waits for the next paint or clipping path at its depth or shallower.
 A draw whose first walk made one is walked again rather than skipped while the text waits, so that the text is reported, and `visit` called, where `every-draw` does so.
 
-A walk of a form in which `visit` throws a `ParseError` or `UnsupportedFeatureError`, or a font fails to load, which a `cmapProvider` that throws can cause, is not kept, so the next draw in that state is walked again.
+A walk of a form in which `visit` throws a `ParseError` or `UnsupportedFeatureError`, a font fails to load, which a `cmapProvider` that throws can cause, or a paint is made under a current transformation matrix that is not finite, is not kept, so the next draw in that state is walked again.
 
 ### Bounds
 
