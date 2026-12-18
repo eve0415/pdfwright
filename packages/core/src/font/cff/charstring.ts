@@ -1,6 +1,10 @@
 import type { Rectangle } from '../fontModel.ts';
 import type { CffIndex, CffLayout } from './cffTable.ts';
 
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+
 import { cffFontMatrixReader, shearsWithinTolerance } from './cffFontMatrix.ts';
 import { fdIndexOf, objectAt } from './cffTable.ts';
 
@@ -894,10 +898,29 @@ export interface CharstringRefusal {
   readonly offset: number;
 }
 
+/**
+ * The error that refuses a glyph walkGlyph refuses: ResourceLimitError reason `font-charstring-steps` for a walk past its step budget, UnsupportedFeatureError reason `font-cff-seac` for the seac form of endchar in a name-keyed font, and ParseError reason `font-invalid` for any other refusal.
+ * The seac form in a CID-keyed font is `font-invalid`, since it composes glyphs by StandardEncoding codes, which only a name-keyed font has (Adobe Technical Note #5177, Appendix C).
+ */
+export const charstringRefusalError = (refusal: CharstringRefusal, keying: CffLayout['keying']): ParseError | ResourceLimitError | UnsupportedFeatureError => {
+  if (refusal.kind === 'seac' && keying === 'name') {
+    return new UnsupportedFeatureError(
+      'a glyph of a name-keyed CFF font ends with the deprecated seac form of endchar, which composes glyphs by StandardEncoding codes',
+      'font-cff-seac',
+    );
+  }
+  if (refusal.kind === 'steps') {
+    return new ResourceLimitError('font-charstring-steps', refusal.message, refusal.offset);
+  }
+  return new ParseError(refusal.message, refusal.offset, 'font-invalid');
+};
+
 /** What the walks of a CFF font's glyphs give: each glyph's bounds, for a glyph walkGlyph does not walk to its end why, and for one it does the first call whose subroutine number the charstring computes. */
 export interface CffGlyphWalks {
   /** The glyph's bounds in ems, glyph-space units divided by unitsPerEm, from the curves and lines walkGlyph finds: `empty` for a glyph that draws nothing, and undefined for an index past the glyph count, a glyph walkGlyph refuses or whose walk uses random, and a box wider or taller than 16 ems or with an edge more than 16 ems from the origin. */
   readonly bounds: (glyph: number) => Rectangle | 'empty' | undefined;
+  /** The glyph's bounds in glyph-space units as walkGlyph reports them, with no limit on their size: `empty` for a glyph that draws nothing, `undetermined` for one whose walk uses random, and undefined for an index past the glyph count or a glyph walkGlyph refuses. */
+  readonly glyphSpaceBounds: (glyph: number) => Rectangle | 'empty' | 'undetermined' | undefined;
   /** The top of the box in font units after applying the FontMatrix, or zero for an empty outline. Requires positive axis scales, a shear within a thousandth of 1 / unitsPerEm, no translation, a scaled box no wider or taller than 16 ems, and a top no more than 16 ems from the baseline. */
   readonly yMax: (glyph: number) => number | undefined;
   /** Why walkGlyph refuses the glyph, or undefined when it walks the glyph to its end or the index is past the glyph count. */
@@ -915,7 +938,11 @@ export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: 
   const matrixFor = cffFontMatrixReader(layout);
   const walks = new Map<
     number,
-    { readonly box: Rectangle | 'empty' | undefined; readonly refusal: CharstringRefusal | undefined; readonly computedCall: number | undefined }
+    {
+      readonly box: Rectangle | 'empty' | 'undetermined' | undefined;
+      readonly refusal: CharstringRefusal | undefined;
+      readonly computedCall: number | undefined;
+    }
   >();
   const walkOf = (glyph: number) => {
     if (!Number.isInteger(glyph) || glyph < 0 || glyph >= layout.charStrings.count) {
@@ -932,8 +959,7 @@ export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: 
             }
           },
         });
-        const box = bounds === 'undetermined' ? undefined : bounds;
-        walk = { box, refusal: undefined, computedCall };
+        walk = { box: bounds, refusal: undefined, computedCall };
       } catch (error) {
         if (!(error instanceof CharstringRefusalError)) {
           throw error;
@@ -950,14 +976,18 @@ export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: 
       if (box === undefined || box === 'empty') {
         return box;
       }
+      if (box === 'undetermined') {
+        return undefined;
+      }
       const limit = MAX_GLYPH_EMS * unitsPerEm;
       return boxFits(box, limit, limit) && box.every(edge => Math.abs(edge) <= limit)
         ? [box[0] / unitsPerEm, box[1] / unitsPerEm, box[2] / unitsPerEm, box[3] / unitsPerEm]
         : undefined;
     },
+    glyphSpaceBounds: glyph => walkOf(glyph)?.box,
     yMax: glyph => {
       const box = walkOf(glyph)?.box;
-      if (box === undefined || box === 'empty') {
+      if (box === undefined || box === 'empty' || box === 'undetermined') {
         return box === 'empty' ? 0 : undefined;
       }
       const matrix = matrixFor(fdIndexOf(table, layout, glyph));

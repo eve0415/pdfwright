@@ -15,6 +15,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `font-cmap` — The font has no supported Unicode cmap subtable.
  * - `font-collection` — A WOFF 1.0 file's flavor is a font collection.
  * - `font-flavor` — A WOFF flavor is not a supported sfnt version.
+ * - `font-glyph-bounds` — A glyph's ink box cannot be computed: its CFF charstring uses the random operator, so its outline is not determined.
  * - `font-no-subsetting` — A font with CFF outlines whose fsType forbids subsetting cannot be embedded, since its program is always a subset.
  * - `font-no-vertical-metrics` — A font embedded for vertical writing has no `vhea` and `vmtx`.
  * - `font-woff2` — The font uses WOFF2 compression.
@@ -68,6 +69,7 @@ export type UnsupportedFeatureReason =
   | 'font-cmap'
   | 'font-collection'
   | 'font-flavor'
+  | 'font-glyph-bounds'
   | 'font-no-subsetting'
   | 'font-no-vertical-metrics'
   | 'font-woff2'
