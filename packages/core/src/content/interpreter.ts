@@ -754,8 +754,17 @@ export interface InterpretOptions extends InterpretHandlers {
   /**
    * The counts of what the interpretation keeps across operators, each taking what its holder counts and giving back what the holder drops once dropped and the rest when the interpretation ends. Absent, nothing is counted.
    * `clips` takes what `maxClipPathBytes` counts of the clipping paths kept, their paths, text clip glyphs and the fonts of those glyphs, before a node or a glyph is kept, and gives back what a Q or the end of a stream drops, while the records of the clipping paths kept, which only `maxClipPaths` bounds, are not taken; `content` takes the decoded content kept for later draws, and KEPT_CONTENT_RECORD_BYTES for each stream tracked for keeping, before the content is kept or the stream tracked; `fonts` takes what the selections' reserve of dropped fonts counts (MAX_HELD_FONT_BYTES), once a model enters it and the oldest past the bound are let go; `forms`, with `forms: 'once-per-state'`, takes what the memo of form draws keeps, as FormMemo counts it with a HeldCount.
+   * `clipCopies`, for a draw handler that keeps a copy of each clipping path from its clip event until the interpreter drops the node, makes `clips` also take `node` bytes for each node and `point` bytes for each of its points, counting each glyph of a text clip as three points for the six numbers of its matrix and a path given with no points as none, with the node and back when a Q or the end of a stream drops it; `maxClipPathBytes` does not count them. Absent, both are 0.
    */
-  readonly kept?: { readonly clips: HeldCount; readonly content: HeldCount; readonly fonts: HeldCount; readonly forms?: HeldCount } | undefined;
+  readonly kept?:
+    | {
+        readonly clips: HeldCount;
+        readonly content: HeldCount;
+        readonly fonts: HeldCount;
+        readonly forms?: HeldCount;
+        readonly clipCopies?: { readonly node: number; readonly point: number };
+      }
+    | undefined;
 }
 
 // 'view' is left out: inspection entries pass their own mode through, and it is accepted only with a draw handler.
@@ -1395,6 +1404,11 @@ class Interpreter {
   private readonly maxDrawnPathSegments: number | undefined;
   private clipPathBytes = 0;
   private clipByteMarks: Array<number> = [];
+  // The points of those nodes, glyphs counted as three each, and the points when each state was saved, beside clipMarks; and what kept.clips takes for a caller's copy of each node and of each point.
+  private clipPoints = 0;
+  private clipPointMarks: Array<number> = [];
+  private readonly clipCopyNodeBytes: number;
+  private readonly clipCopyPointBytes: number;
   // The glyphs text objects have added to clips and not yet made into a node, in the current stream and the streams drawing it, which maxClipPathBytes counts beside clipPathBytes.
   private pendingClipGlyphs = 0;
   // The DrawFont bytes counted for the fonts of the glyphs those text objects have added, which maxClipPathBytes counts beside them, and the fonts counted for the current text object with what they count, undefined while it has added no glyph to a clip.
@@ -1489,6 +1503,8 @@ class Interpreter {
     this.selections = new FontSelections(options.kept?.fonts);
     this.heldKept = new HeldMirror(options.kept?.content);
     this.heldClips = new HeldMirror(options.kept?.clips);
+    this.clipCopyNodeBytes = options.kept?.clipCopies?.node ?? 0;
+    this.clipCopyPointBytes = options.kept?.clipCopies?.point ?? 0;
     this.keptRevision = document.objects.objectRevision;
     this.keptStatesRevision = this.keptRevision;
     this.maxKeptStates = optionalLimit('maxKeptGraphicsStates', options.maxKeptGraphicsStates) ?? KEPT_GRAPHICS_STATES;
@@ -1537,15 +1553,24 @@ class Interpreter {
     ) {
       throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path`);
     }
-    this.holdClips(bytes);
+    const points = clip.kind === 'path' ? clip.path.points.length / 2 : clip.glyphs.length * 3;
+    this.holdClips(bytes + this.clipCopyNodeBytes + points * this.clipCopyPointBytes);
     currentMeter().charge(CLIP_PATH_BYTES);
     this.clipNodes++;
     this.clipPathBytes += bytes;
+    this.clipPoints += points;
   }
 
-  // Moves what is taken through `kept.clips` to what maxClipPathBytes counts of the clipping paths kept, with `more` bytes about to be kept.
+  // Moves what is taken through `kept.clips` to what maxClipPathBytes counts of the clipping paths kept and to the caller's copies of their nodes, with `more` bytes about to be kept.
   private holdClips(more = 0): void {
-    this.heldClips.to(this.clipPathBytes + this.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES + this.pendingClipFontBytes + more);
+    this.heldClips.to(
+      this.clipPathBytes +
+        this.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES +
+        this.pendingClipFontBytes +
+        this.clipNodes * this.clipCopyNodeBytes +
+        this.clipPoints * this.clipCopyPointBytes +
+        more,
+    );
   }
 
   // Moves what is taken through `kept.content` to what the content kept and the streams tracked count, with `more` bytes about to be kept.
@@ -2614,7 +2639,7 @@ class Interpreter {
       throw new ResourceLimitError(depthReason, `content streams nest deeper than ${String(limit)}`);
     }
     // The stream's BBox node, and every node the stream makes, are dropped when it ends.
-    const { clipNodes, clipMarks, clipPathBytes, clipByteMarks, pendingClipGlyphs, pendingClipFontBytes } = this;
+    const { clipNodes, clipMarks, clipPathBytes, clipByteMarks, clipPoints, clipPointMarks, pendingClipGlyphs, pendingClipFontBytes } = this;
     if (boxClip !== undefined) {
       this.keepClipNode(boxClip);
     }
@@ -2652,6 +2677,7 @@ class Interpreter {
     this.stack = [];
     this.clipMarks = [];
     this.clipByteMarks = [];
+    this.clipPointMarks = [];
     this.path = undefined;
     this.pendingClip = undefined;
     this.compatibility = 0;
@@ -2701,6 +2727,8 @@ class Interpreter {
       this.clipMarks = clipMarks;
       this.clipPathBytes = clipPathBytes;
       this.clipByteMarks = clipByteMarks;
+      this.clipPoints = clipPoints;
+      this.clipPointMarks = clipPointMarks;
       this.pendingClipGlyphs = pendingClipGlyphs;
       this.pendingClipFontBytes = pendingClipFontBytes;
       this.holdClips();
@@ -2814,6 +2842,7 @@ class Interpreter {
       if (this.draw !== undefined) {
         this.clipMarks.push(this.clipNodes);
         this.clipByteMarks.push(this.clipPathBytes);
+        this.clipPointMarks.push(this.clipPoints);
       }
     }
     // 8.4.4, Table 57: Q restores "the most recently saved state"; an unbalanced Q has none to restore and is ignored, as renderers ignore it in a form or an annotation appearance, where MuPDF 1.25.1 resets the state elsewhere.
@@ -2841,6 +2870,7 @@ class Interpreter {
       // A mark is pushed with each state q saves for a draw handler, so an unbalanced Q finds none and drops no node.
       this.clipNodes = this.clipMarks.pop() ?? this.clipNodes;
       this.clipPathBytes = this.clipByteMarks.pop() ?? this.clipPathBytes;
+      this.clipPoints = this.clipPointMarks.pop() ?? this.clipPoints;
       this.holdClips();
     } else if (operator === 'cm') {
       // 8.3.4: the operand matrix is premultiplied with the CTM.
