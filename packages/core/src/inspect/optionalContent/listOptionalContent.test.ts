@@ -805,6 +805,20 @@ describe('listOptionalContent pages', () => {
     ['pages', [1]],
     ['pages', [0.5]],
     ['annotations', 'printed'],
+  ])('refuses %s %s, naming the option', (option, value) => {
+    expect(() => listOptionalContent(pagesFile([{ content: FILL }]), { [option]: value })).toThrow(InvalidArgumentError);
+    expect(() => listOptionalContent(pagesFile([{ content: FILL }]), { [option]: value })).toThrow(expect.objectContaining({ argument: `options.${option}` }));
+  });
+
+  // No page is walked, so only the call's own check can refuse the value.
+  it('refuses an annotations outside its type with an empty pages', () => {
+    const option: string = 'annotations';
+    expect(() => listOptionalContent(pagesFile([{ content: FILL }]), { pages: [], [option]: 'printed' })).toThrow(
+      expect.objectContaining({ argument: 'options.annotations' }),
+    );
+  });
+
+  it.each([
     ['maxOperations', -1],
     ['maxContentBytes', 1.5],
   ])('refuses %s %s', (option, value) => {

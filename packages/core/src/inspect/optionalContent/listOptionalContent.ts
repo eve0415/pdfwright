@@ -166,12 +166,16 @@ const pagesOf = (parts: DocumentInternals, pages: unknown): ReadonlyArray<number
     return [...parts.pages.keys()];
   }
   if (!isList(pages)) {
-    throw new InvalidArgumentError(`listOptionalContent: pages ${shownValue(pages)} is not an array of page indexes`);
+    throw new InvalidArgumentError(`listOptionalContent: pages ${shownValue(pages)} is not an array of page indexes`, undefined, 'options.pages');
   }
   const indexes = new Set<number>();
   for (const index of pages) {
     if (typeof index !== 'number' || !Number.isInteger(index) || parts.pages[index] === undefined) {
-      throw new InvalidArgumentError(`page index ${shownValue(index)} is not a page of this document, which has ${String(parts.pages.length)}`);
+      throw new InvalidArgumentError(
+        `page index ${shownValue(index)} is not a page of this document, which has ${String(parts.pages.length)}`,
+        undefined,
+        'options.pages',
+      );
     }
     indexes.add(index);
   }
@@ -374,7 +378,11 @@ export const listOptionalContent = (document: LoadedDocument, options: ListOptio
     const pages = pagesOf(parts, options.pages);
     const annotations = options.annotations ?? 'printable';
     if (!ANNOTATION_MODES.has(annotations)) {
-      throw new InvalidArgumentError(`listOptionalContent: annotations ${shownValue(annotations)} is not one of printable, none, all`);
+      throw new InvalidArgumentError(
+        `listOptionalContent: annotations ${shownValue(annotations)} is not one of printable, none, all`,
+        undefined,
+        'options.annotations',
+      );
     }
     const limits = interpreterLimits('listOptionalContent', options);
     const maxHeldBytes = heldBytesCap('listOptionalContent', options, parts);
