@@ -1707,6 +1707,47 @@ describe('placePage with an optional content selection', () => {
     ]);
   });
 
+  // A page whose Resources, object 5, define GS0, a constant alpha of 0.5, and image Im, and whose `content` draws form Fm, whose Resources name object 5, form Fn, which has none, or form G, whose own Resources name only Fm; Fm and Fn each fill in A under GS0 and draw Im in A, and fill in B, for a placement that selects A.
+  const sharedResources = (content: string): LoadedDocument => {
+    const drawing = '/OC /A BDC /GS0 gs 1 0 0 rg 0 0 10 10 re f q 10 0 0 10 20 0 cm /Im Do Q EMC /OC /B BDC 0 0 1 rg 0 20 10 10 re f EMC';
+    return loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources 5 0 R',
+        [
+          { number: 4, body: streamBody('', content) },
+          { number: 5, body: '<</Properties<</A 20 0 R/B 21 0 R>>/ExtGState<</GS0<</ca 0.5>>>>/XObject<</Fm 30 0 R/Fn 31 0 R/G 32 0 R/Im 33 0 R>>>>' },
+          { number: 20, body: '<</Type/OCG/Name(A)>>' },
+          { number: 21, body: '<</Type/OCG/Name(B)>>' },
+          { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 140 100]/Resources 5 0 R', drawing) },
+          { number: 31, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 140 100]', drawing) },
+          { number: 32, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 140 100]/Resources<</XObject<</Fm 30 0 R>>>>', 'q 1 0 0 1 40 40 cm /Fm Do Q') },
+          {
+            number: 33,
+            body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode', '00ff00>'),
+          },
+        ],
+        '/OCProperties<</OCGs[20 0 R 21 0 R]>>',
+      ),
+    );
+  };
+
+  it("draws a form whose Resources are the page's, and one without Resources, with the page's resources wherever it is drawn", () => {
+    const selection = { on: [pdfReference(20, 0)] };
+    const compared = (content: string): [number, boolean] => {
+      const source = sharedResources(content);
+      const placed = placedPixels(source, { optionalContent: selection });
+      return [
+        differing(placed, renderPage(source, 0, { size: SIZE, optionalContent: selection }).rgba),
+        differing(placed, renderPage(source, 0, { size: SIZE, optionalContent: { on: [] } }).rgba) > 0,
+      ];
+    };
+    expect([compared('/Fm Do'), compared('/Fn Do'), compared('/G Do')]).toStrictEqual([
+      [0, true],
+      [0, true],
+      [0, true],
+    ]);
+  });
+
   it('refuses a page whose own dictionary has an OC entry', () => {
     const source = loadDocument(
       makePdf(

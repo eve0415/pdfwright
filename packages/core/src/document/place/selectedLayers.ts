@@ -201,14 +201,11 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
     }
     const dictionary = new PdfDictionaryEntries([...copy.dictionary.entries()].filter(([key]) => !DROPPED.has(latin1(key))));
     dictionary.set(FILTER, FLATE);
-    // 7.8.3: a form without Resources of its own reads those of the stream that draws it.
-    if (variant.resources === resources) {
-      dictionary.delete(RESOURCES);
-    } else {
-      const form = sourceDeref(variant.form);
-      const original = form?.kind === 'stream' ? form.dictionary.get(RESOURCES) : undefined;
-      dictionary.set(RESOURCES, { kind: 'dictionary', entries: resourcesFor(variant.resources, original, copy.dictionary.get(RESOURCES), true) });
-    }
+    // 7.8.3: the names of a form without Resources of its own resolve against the page's, as the filter read them, so the variant is given those explicitly.
+    const form = sourceDeref(variant.form);
+    const own = form?.kind === 'stream' ? form.dictionary.get(RESOURCES) : undefined;
+    const [original, copied] = sourceDeref(own)?.kind === 'dictionary' ? [own, copy.dictionary.get(RESOURCES)] : [page.resourceReference, page.copy.resources];
+    dictionary.set(RESOURCES, { kind: 'dictionary', entries: resourcesFor(variant.resources, original, copied, true) });
     overlay.set(id, { kind: 'stream', dictionary, data: encoded(variant.content.bytes), views: false });
   }
   // 8.11.3.3: an image drawn in kept content is drawn whatever its OC entry says.
