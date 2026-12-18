@@ -301,6 +301,14 @@ describe('writeContentOperations', () => {
       expect(read(text)).toEqual([image([], gray(4), 'a'), operation('EI')]);
     });
 
+    it('checks an image whose data holds EI by the integer its real width reads back as', () => {
+      // The data holds ` EI `, so the image reads back whole only when the check measures it by the width `/W 6` reads back as.
+      const text = 'BI /W 6 /H 1 /BPC 8 /CS /G ID a EI b\nEI\n';
+      expect(written([image([], [name('W'), real(6), ...gray(6).slice(2)], 'a EI b')], { fractionDigits: 0 })).toBe(text);
+      expect(written([image([], [name('W'), { kind: 'real', value: pt(6) }, ...gray(6).slice(2)], 'a EI b')])).toBe(text);
+      expect(read(text)).toEqual([image([], gray(6), 'a EI b')]);
+    });
+
     it('keeps the shorter comment when a moved measured position falls before EI followed by a regular character', () => {
       const operations = [image([], gray(46), 'a'), image([], gray(8), 'b'), operation('EIx', integer(1))];
       expect(roundTrip(operations)).toBe('BI /W 46 /H 1 /BPC 8 /CS /G ID a\nEI\nBI /W 8 /H 1 /BPC 8 /CS /G ID b\nEI\n%%%%\n1 EIx\n');
