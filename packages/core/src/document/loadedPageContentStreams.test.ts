@@ -47,7 +47,10 @@ const UNCACHED = { parsedObjectCacheBytes: 0 } as const satisfies LoadOptions;
 // An unfiltered stream of 3,000 bytes and a Flate stream that decodes to 1,000, so that the second decode holds more than the array it returns.
 const FIRST = 'a'.repeat(3000);
 const SECOND = 'b'.repeat(1000);
-const heldPdf = pdf('/Contents[9 0 R 10 0 R]', [stream(9, FIRST), { number: 10, body: streamBody('/Filter/FlateDecode', latin1Text(deflateZlib(latin1Bytes(SECOND)))) }]);
+const heldPdf = pdf('/Contents[9 0 R 10 0 R]', [
+  stream(9, FIRST),
+  { number: 10, body: streamBody('/Filter/FlateDecode', latin1Text(deflateZlib(latin1Bytes(SECOND)))) },
+]);
 // The peak, while the second stream decodes: the cross-reference index of 11 object numbers at 16 bytes each (176), the first array (3,000) and the 2,024 bytes the Flate decode holds at its peak, which decodeStream of that stream alone bounds at 2,200; with the first array or the decode not counted, the peak would be lower.
 const HELD = 5200;
 
@@ -99,6 +102,17 @@ describe('a page’s decoded content streams', () => {
         { code: 'content-unreadable', detail: 'content stream 1 cannot be read' },
         { code: 'content-unreadable', detail: 'content stream 2 cannot be read', reason: 'stream-filter' },
       ],
+    ]);
+  });
+
+  it('keeps 1,024 warnings and counts the rest in one warnings-truncated warning', () => {
+    const kept = Array.from({ length: 1024 }, (_, index) => ({
+      code: 'content-unreadable',
+      detail: `content stream ${String(index)} cannot be read: content stream ${String(index)} is not a stream`,
+    }));
+    expect([streamsOf(`/Contents[${'1 '.repeat(1024)}]`), streamsOf(`/Contents[${'1 '.repeat(1025)}]`)]).toStrictEqual([
+      { streams: [], warnings: kept },
+      { streams: [], warnings: [...kept, { code: 'warnings-truncated', detail: '1 further warnings were not kept past the first 1024' }] },
     ]);
   });
 
