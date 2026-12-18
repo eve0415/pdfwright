@@ -145,7 +145,7 @@ export const readPageContentStreams = (document: DocumentInternals, page: PageEn
   }
 };
 
-/** What each stream the call returns is counted at beside its array's bytes, for its entry, its reference and the array's own objects: 320, above the 305.3 bytes an entry, at most, that 10,000 to 99,000 entries for empty streams held on Node 26, measured as heap used plus ArrayBuffers after a forced collection. */
+/** What each stream the call returns is counted at beside its array's bytes, for its entry, its reference and the array's own objects: 320, above the at most 310 bytes an entry that 10,000 to 99,000 entries for empty streams held on Node 26, measured as heap used plus ArrayBuffers after a forced collection. */
 const CONTENT_STREAM_ENTRY_HELD_BYTES = 320;
 
 // Decodes each stream of the page's Contents under the total `maxDecodedBytes`, keeping each entry it returns counted in `kept` while the call runs, when it is given.
