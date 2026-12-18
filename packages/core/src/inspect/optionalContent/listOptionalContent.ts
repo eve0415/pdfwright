@@ -2,11 +2,13 @@ import type { InspectWarning, InspectWarningReason } from '../../content/inspect
 import type { OrderNode } from '../../content/optionalContentOrder.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
+import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { TextString } from '../../metadata/documentInfo.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfReference } from '../../object/pdfObject.ts';
 
-import { inspectWarning } from '../../content/inspectWarning.ts';
+import { inspectWarning, MAX_INSPECT_WARNINGS } from '../../content/inspectWarning.ts';
+import { interpreterLimits } from '../../content/interpreter.ts';
 import { Reads, readConfiguration } from '../../content/optionalContent.ts';
 import { readOptionalContentOrder } from '../../content/optionalContentOrder.ts';
 import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
@@ -15,9 +17,12 @@ import { documentVersion } from '../../document/documentVersion.ts';
 import { HeldBytes } from '../../document/heldBytes.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { shownValue } from '../../error/shownValue.ts';
 import { nameOf } from '../../font/fontValues.ts';
 import { decodeTextString, utf8Marked } from '../../metadata/documentInfo.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+
+import { walkPages } from './optionalContentPages.ts';
 
 const ROOT = pdfName('Root').bytes;
 const OC_PROPERTIES = pdfName('OCProperties').bytes;
@@ -56,6 +61,10 @@ export interface OptionalContentGroupEntry {
   readonly printState: 'on' | 'off' | undefined;
   /** The ViewState of the group's Usage View entry, undefined when there is none or it is neither ON nor OFF (Table 102). */
   readonly viewState: 'on' | 'off' | undefined;
+  /** 0-based indexes, ascending, of the walked pages whose executed content reaches an optional content value naming the group: a BDC with the tag OC and a named property list, or the OC entry of a form or image drawn or of an annotation whose appearance is walked (ISO 32000-1:2008, 8.11.3.2 and 8.11.3.3), where a value names the group when it is the group, or a membership dictionary whose valid visibility expression VE names it, or, without one, whose OCGs lists it (8.11.2.2, Table 99), whatever the group's state does to the content. Empty when `pages` is empty. */
+  readonly namedOn: ReadonlyArray<number>;
+  /** The pages of `namedOn` on which a paint under such a value leaves a mark, judged with optional content not applied, so that a group off by default still reads as painted. Under a membership dictionary with policy AnyOff or AllOff, or a visibility expression with Not, the paint shows when the group is off, so a page here means that the group takes part in the paint's visibility, not that turning it on keeps the paint. */
+  readonly paintedOn: ReadonlyArray<number>;
 }
 
 /**
@@ -72,21 +81,33 @@ export interface OptionalContentInventory {
   readonly groups: ReadonlyArray<OptionalContentGroupEntry>;
   /** The default configuration's Order: undefined when it has none, in which case a viewer chooses how to present the groups, and empty when it is empty, in which case none is presented (Table 101). */
   readonly order: ReadonlyArray<OptionalContentOrderNode> | undefined;
-  /** False when an object the reading needed could not be read, when OCProperties is not a dictionary, has no default configuration dictionary D or has an OCGs entry that is not an array, or when D's ON, OFF or AS entry is not an array, so that which groups there are or which are off is not known. */
+  /** 0-based indexes, ascending, of the walked pages with a paint that leaves a mark under no optional content value naming a group of `groups`: outside any, or under a group OCGs does not list, an inline property list, or a group with no effect, all of which draw as content outside optional content does. */
+  readonly unlayeredPaintOn: ReadonlyArray<number>;
+  /** False when an object the reading needed could not be read, when OCProperties is not a dictionary, has no default configuration dictionary D or has an OCGs entry that is not an array, or when D's ON, OFF or AS entry is not an array, so that which groups there are or which are off is not known, and when some content of a walked page could not be read or interpreted, so that the page fields may miss a page. */
   readonly complete: boolean;
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-/** Bounds the whole call with `maxProcessedBytes` and `maxHeldBytes`; a limit that is not a non-negative safe integer throws InvalidArgumentError. */
+/** Selects the pages walked for the page fields and the annotations walked on them, bounds the content read of each page with `maxOperations` and `maxContentBytes`, and the whole call with `maxProcessedBytes` and `maxHeldBytes`; a value outside its type, or a limit that is not a non-negative safe integer, throws InvalidArgumentError. No option sets the glyphs a page may show: they count, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000 per page. */
 export interface ListOptionalContentOptions {
+  /** 0-based indexes of the pages whose content is walked to fill `namedOn`, `paintedOn` and `unlayeredPaintOn`, every page when absent; an empty array reads the catalog alone and no page. */
+  readonly pages?: ReadonlyArray<number>;
+  /** Whose normal appearances are walked after each page's content: those that print (ISO 32000-1:2008, 12.5.3, Table 165), the default, as `listFonts` and `listColorants` read them, all, or none. */
+  readonly annotations?: 'printable' | 'none' | 'all';
+  /** The content operations a walked page may execute, counting a form's operations each time it is drawn, as for every tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; past it ResourceLimitError is thrown. Default 10,000,000, also when `null`. */
+  readonly maxOperations?: number;
+  /** The decoded content bytes a walked page may lex, counting a form's stream each time it is drawn; past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
+  readonly maxContentBytes?: number;
+  /** Supplies predefined CMaps other than Identity-H and Identity-V for splitting text into glyphs. */
+  readonly cmapProvider?: CMapProvider;
   /**
-   * The bytes the whole call may process, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
+   * The bytes the whole call may process, the catalog read and every page walk together, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
    * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Default: no cap, also when `null`.
    */
   readonly maxProcessedBytes?: number;
   /**
    * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does (CWE-770).
-   * It counts what the reader of optional content keeps, as `listColorants` counts it, the groups it has met and the groups Locked lists, and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The inventory returned is not counted. A reservation that does not fit once the document's caches have dropped what they keep ends the call with ResourceLimitError `max-held-bytes`.
+   * It counts what the readers of optional content keep, as `listColorants` counts it, the groups the catalog read has met, the groups Locked lists and the groups each value the pages reach names; the fonts the call keeps for every page it walks, at 1.15 times what each counts (see `FontCache`), with the W and W2 lookups each built; the operands, shown strings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The inventory returned is not counted. A reservation that does not fit once the document's caches have dropped what they keep ends the call with ResourceLimitError `max-held-bytes`.
    */
   readonly maxHeldBytes?: number;
 }
@@ -123,7 +144,39 @@ class Failures {
 // What the configuration reading read and reported already is read again without reporting it twice.
 const reported = (): void => undefined;
 
-const EMPTY: OptionalContentInventory = { groups: [], order: undefined, complete: true, warnings: [] };
+// The catalog part of the inventory, before the pages are walked.
+interface Catalog {
+  readonly groups: ReadonlyArray<Omit<OptionalContentGroupEntry, 'namedOn' | 'paintedOn'>>;
+  readonly order: ReadonlyArray<OptionalContentOrderNode> | undefined;
+  readonly complete: boolean;
+  readonly warnings: ReadonlyArray<InspectWarning>;
+}
+
+const EMPTY: Catalog = { groups: [], order: undefined, complete: true, warnings: [] };
+
+const NO_PAGES: ReadonlyArray<number> = Object.freeze([]);
+
+const ANNOTATION_MODES: ReadonlySet<unknown> = new Set(['printable', 'none', 'all']);
+
+const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
+
+// The pages to walk, ascending and distinct, all when absent; a value outside the type, as a caller without type checking can pass, is refused rather than iterated.
+const pagesOf = (parts: DocumentInternals, pages: unknown): ReadonlyArray<number> => {
+  if (pages === undefined) {
+    return [...parts.pages.keys()];
+  }
+  if (!isList(pages)) {
+    throw new InvalidArgumentError(`listOptionalContent: pages ${shownValue(pages)} is not an array of page indexes`);
+  }
+  const indexes = new Set<number>();
+  for (const index of pages) {
+    if (typeof index !== 'number' || !Number.isInteger(index) || parts.pages[index] === undefined) {
+      throw new InvalidArgumentError(`page index ${shownValue(index)} is not a page of this document, which has ${String(parts.pages.length)}`);
+    }
+    indexes.add(index);
+  }
+  return [...indexes].toSorted((left, right) => left - right);
+};
 
 // The public tree of an Order tree, each list projected once so that a list shared in one is shared in the other.
 const projected = (
@@ -145,7 +198,7 @@ const projected = (
   return list;
 };
 
-const readInventory = (parts: DocumentInternals, reads: Reads): OptionalContentInventory => {
+const readInventory = (parts: DocumentInternals, reads: Reads): Catalog => {
   const failures = new Failures();
   const failed = failures.add;
   const catalog = reads.read(parts.structure.trailer.get(ROOT), failed);
@@ -190,7 +243,7 @@ const readInventory = (parts: DocumentInternals, reads: Reads): OptionalContentI
   const { intents: used, states } = configuration;
   // Each group met, by reference, true for one listed as a group.
   const met = new Map<string, boolean>();
-  const groups: Array<OptionalContentGroupEntry> = [];
+  const groups: Array<Catalog['groups'][number]> = [];
   let notGroups = 0;
   for (const item of listed) {
     if (item.kind !== 'reference') {
@@ -281,7 +334,7 @@ const groupEntry = (
   },
   defaultState: 'on' | 'off',
   used: ReadonlySet<string> | 'all',
-): OptionalContentGroupEntry => {
+): Catalog['groups'][number] => {
   const nameValue = reads.read(entries.get(NAME), failed);
   const nameBytes = nameValue?.kind === 'string' ? copiedBytes(nameValue.bytes, 'an optional content group name') : undefined;
   // ISO 32000-1:2008, Table 98: Intent defaults to View.
@@ -309,7 +362,8 @@ const groupEntry = (
  * Lists the optional content groups that a document's OCProperties OCGs lists, with each group's name, default state, lock, intents and print and view states, and the Order tree of its default configuration (ISO 32000-1:2008, 8.11.2.1, 8.11.4.2 and 8.11.4.3, Tables 98, 100, 101 and 102).
  * A document without OCProperties has no groups and no order. An OCGs entry that is not a reference, or that names an object other than a dictionary of Type OCG, is left out with an `optional-content` warning, and a free or stale reference is left out; an object that cannot be read is left out with a `content-unreadable` warning and makes `complete` false. The default configuration's own problems, such as a BaseState of OFF, are warned as `renderPage` and the inspections warn them.
  * In the Order tree, an array without a label right after a listed group is that group's children, any other array is a collection, and a reference to a group OCGs does not list is left out, so an array after it is a collection; an array reached again while it is being read is left out with an `optional-content` warning. Since each list is shared, a list read where it leads back to an array being read keeps that cut wherever else the file reaches it.
- * A value that loadDocument did not return, or a `maxProcessedBytes` or `maxHeldBytes` that is not a non-negative safe integer, throws InvalidArgumentError. More than 1,000,000 array entries read throws ResourceLimitError `optional-content-entries`, an Order that nests more than 32 arrays throws ResourceLimitError `optional-content-order-depth`, and a read past `maxProcessedBytes` or a reservation past `maxHeldBytes` throws ResourceLimitError `max-processed-bytes` or `max-held-bytes`.
+ * Unless `pages` is empty, it then walks the content of each page `pages` selects, every page by default, with the appearances of its printable annotations by default, to fill each group's `namedOn` and `paintedOn` and the inventory's `unlayeredPaintOn` (ISO 32000-1:2008, 8.11.3.2 and 8.11.3.3). Optional content is not applied, so a group off by default still reads as painted, and every draw of a form is walked and counted against the limits. A paint leaves a mark as `walkPaints` judges it before resolving a colour, with optional content not applied: a path fill or stroke, a shading, an image or image mask, and text in render modes 0 to 2 and 4 to 6 paint, and so does Type 3 text in mode 7, since only mode 3 affects text in a Type 3 font (9.3.6); a path that only clips, text in mode 3 and other text in mode 7, a paint at alpha 0 (11.3.3), a paint in a soft mask's group and a paint with no pattern chosen in a Pattern space leave none, but an image or image mask leaves one at any alpha of its own, unless a transparency group it is in has alpha 0, and a paint in a Type 3 glyph procedure leaves none only when both alpha constants are 0. An annotation without an appearance to walk paints nothing. Damaged content of a page becomes warnings, whose detail starts with the page index, and makes `complete` false.
+ * A value that loadDocument did not return, a `pages` that is not an array of page indexes, an `annotations` outside its type, or a `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` that is not a non-negative safe integer, throws InvalidArgumentError. Content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits throws ResourceLimitError. More than 1,000,000 array entries read by the catalog read, or by the page walks, throws ResourceLimitError `optional-content-entries`, an Order that nests more than 32 arrays throws ResourceLimitError `optional-content-order-depth`, and a read past `maxProcessedBytes` or a reservation past `maxHeldBytes` throws ResourceLimitError `max-processed-bytes` or `max-held-bytes`.
  */
 export const listOptionalContent = (document: LoadedDocument, options: ListOptionalContentOptions = {}): OptionalContentInventory =>
   withCappedDocumentOperation(document, processedBytesCap('listOptionalContent', options), () => {
@@ -317,6 +371,12 @@ export const listOptionalContent = (document: LoadedDocument, options: ListOptio
     if (parts === undefined) {
       throw new InvalidArgumentError('listOptionalContent needs a document from loadDocument', undefined, 'document');
     }
+    const pages = pagesOf(parts, options.pages);
+    const annotations = options.annotations ?? 'printable';
+    if (!ANNOTATION_MODES.has(annotations)) {
+      throw new InvalidArgumentError(`listOptionalContent: annotations ${shownValue(annotations)} is not one of printable, none, all`);
+    }
+    const limits = interpreterLimits('listOptionalContent', options);
     const maxHeldBytes = heldBytesCap('listOptionalContent', options, parts);
     const held = new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'listOptionalContent' });
     const unnest = nestHeld(parts, held);
@@ -326,7 +386,33 @@ export const listOptionalContent = (document: LoadedDocument, options: ListOptio
       const release = holding === undefined ? undefined : holdDocument(parts, holding);
       const reads = new Reads(parts.objects, holding?.account('The optional content'));
       try {
-        return readInventory(parts, reads);
+        const catalog = readInventory(parts, reads);
+        reads.releaseHeld();
+        if (pages.length === 0) {
+          return {
+            ...catalog,
+            groups: catalog.groups.map(group => ({ ...group, namedOn: NO_PAGES, paintedOn: NO_PAGES })),
+            unlayeredPaintOn: NO_PAGES,
+          };
+        }
+        const use = walkPages(
+          parts,
+          pages,
+          { annotations, limits, cmapProvider: options.cmapProvider },
+          holding,
+          MAX_INSPECT_WARNINGS - catalog.warnings.length,
+        );
+        const { groups, order } = catalog;
+        return {
+          groups: groups.map(group => {
+            const key = keyOf(group.reference);
+            return { ...group, namedOn: use.named.get(key) ?? NO_PAGES, paintedOn: use.painted.get(key) ?? NO_PAGES };
+          }),
+          order,
+          unlayeredPaintOn: use.unlayered,
+          complete: catalog.complete && use.complete,
+          warnings: [...catalog.warnings, ...use.warnings],
+        };
       } finally {
         reads.releaseHeld();
         release?.();
