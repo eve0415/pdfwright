@@ -1102,6 +1102,24 @@ describe('the groups a value names', () => {
     ]);
   });
 
+  it('reports a value written in place whose reading meets an object that cannot be read each time it is given', () => {
+    const content = reader(CATALOG, [...OTHERS, { number: 30, body: `[${A}` }]);
+    const value = pdfDictionary(
+      parsedDictionaryEntries([
+        [pdfName('Type').bytes, pdfName('OCMD')],
+        [pdfName('OCGs').bytes, pdfReference(30, 0)],
+      ]),
+    );
+    const labels: Array<string> = [];
+    const named = [value, value].map(given =>
+      content.groupsOf(given, label => {
+        labels.push(label);
+      }),
+    );
+    expect(named).toStrictEqual([[], []]);
+    expect(labels).toStrictEqual(['an optional content value written in place', 'an optional content value written in place']);
+  });
+
   it('names no group where no configuration is read', () => {
     expect([groupsOf([], [10], ''), groupsOf([], [10], '/OCProperties 5')]).toStrictEqual([[[]], [[]]]);
   });

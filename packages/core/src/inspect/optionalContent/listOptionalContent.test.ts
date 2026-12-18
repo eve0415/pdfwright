@@ -837,6 +837,14 @@ describe('listOptionalContent pages', () => {
       ],
     ],
     [
+      "a form's OC entry written in place",
+      { content: '/F Do', resources: '/XObject<</F 30 0 R>>' },
+      [
+        { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC <</Type/OCMD/OCGs 20 0 R>>/Resources<<>>', FILL) },
+        { number: 20, body: '[10 0 R' },
+      ],
+    ],
+    [
       "a membership dictionary's visibility expression",
       { content: `/OC /M BDC ${FILL} EMC` },
       [
