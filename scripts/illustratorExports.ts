@@ -22,6 +22,7 @@ export interface IllustratorExportManifest {
   readonly ladderSample: number;
   readonly acceptance: ReadonlyArray<IllustratorAcceptanceExport>;
   readonly lockSample?: string;
+  readonly strokeSample?: string;
 }
 
 const fileInside = (directory: string, relative: string, extensions: ReadonlyArray<string>): string => {
@@ -77,6 +78,17 @@ const acceptanceFrom = (value: unknown, directory: string): IllustratorAcceptanc
   return { label: value.label, file: fileInside(directory, value.file, ['.pdf', '.ai']) };
 };
 
+// A PDF inside the export directory named by an optional manifest field, or undefined when the manifest names none.
+const optionalSample = (value: unknown, kind: string, directory: string): string | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`invalid Illustrator ${kind} sample`);
+  }
+  return fileInside(directory, value, ['.pdf']);
+};
+
 /** Reads local sample selection and measurements from the selected export directory. */
 export const readIllustratorExportManifest = async (directory: string): Promise<IllustratorExportManifest> => {
   const input: unknown = JSON.parse(await readFile(path.join(directory, 'illustrator-samples.json'), 'utf8'));
@@ -108,11 +120,13 @@ export const readIllustratorExportManifest = async (directory: string): Promise<
   ) {
     throw new Error('invalid Illustrator export ladder sample');
   }
-  const lockSample = 'lockSample' in input ? input.lockSample : undefined;
-  if (lockSample !== undefined && typeof lockSample !== 'string') {
-    throw new Error('invalid Illustrator lock sample');
-  }
-  return lockSample === undefined
-    ? { samples, ladderSample: input.ladderSample, acceptance }
-    : { samples, ladderSample: input.ladderSample, acceptance, lockSample: fileInside(directory, lockSample, ['.pdf']) };
+  const lockSample = optionalSample('lockSample' in input ? input.lockSample : undefined, 'lock', directory);
+  const strokeSample = optionalSample('strokeSample' in input ? input.strokeSample : undefined, 'stroke', directory);
+  return {
+    samples,
+    ladderSample: input.ladderSample,
+    acceptance,
+    ...(lockSample === undefined ? null : { lockSample }),
+    ...(strokeSample === undefined ? null : { strokeSample }),
+  };
 };

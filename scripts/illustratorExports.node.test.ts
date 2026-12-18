@@ -64,6 +64,7 @@ describe('local Illustrator export manifest', () => {
           { label: 'saved', file: 'saved.pdf' },
         ],
         lockSample: 'lock.pdf',
+        strokeSample: 'strokes.pdf',
       }),
     ).resolves.toStrictEqual({
       samples: [sample, second],
@@ -73,12 +74,22 @@ describe('local Illustrator export manifest', () => {
         { label: 'saved', file: 'saved.pdf' },
       ],
       lockSample: 'lock.pdf',
+      strokeSample: 'strokes.pdf',
     });
   });
 
-  it('omits the lock sample when the manifest names none', async () => {
+  it('omits the lock and stroke samples when the manifest names neither', async () => {
     const manifest = await readManifest({ samples: [sample], ladderSample: 0, acceptance: [] });
-    expect('lockSample' in manifest).toBe(false);
+    expect(['lockSample' in manifest, 'strokeSample' in manifest]).toStrictEqual([false, false]);
+  });
+
+  it('reads a stroke sample without a lock sample', async () => {
+    await expect(readManifest({ samples: [sample], ladderSample: 0, acceptance: [], strokeSample: 'sub/strokes.pdf' })).resolves.toStrictEqual({
+      samples: [sample],
+      ladderSample: 0,
+      acceptance: [],
+      strokeSample: path.join('sub', 'strokes.pdf'),
+    });
   });
 
   it.each([
@@ -188,6 +199,15 @@ describe('local Illustrator export manifest', () => {
     { case: 'an Illustrator file', lockSample: 'lock.ai', message: /inside the selected directory/u },
   ])('refuses a lock sample that is $case', async ({ lockSample, message }) => {
     await expect(readManifest({ samples: [sample], ladderSample: 0, acceptance: [], lockSample })).rejects.toThrow(message);
+  });
+
+  it.each([
+    { case: 'a number', strokeSample: 5, message: /invalid Illustrator stroke sample/u },
+    { case: 'null', strokeSample: null, message: /invalid Illustrator stroke sample/u },
+    { case: 'outside the directory', strokeSample: '../x.pdf', message: /inside the selected directory/u },
+    { case: 'an Illustrator file', strokeSample: 'strokes.ai', message: /inside the selected directory/u },
+  ])('refuses a stroke sample that is $case', async ({ strokeSample, message }) => {
+    await expect(readManifest({ samples: [sample], ladderSample: 0, acceptance: [], strokeSample })).rejects.toThrow(message);
   });
 
   it.each([

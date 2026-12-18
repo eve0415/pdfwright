@@ -1,4 +1,4 @@
-import type { Artboard, Fill, IllustratorDocument, Item, Layer, PathItem, RasterItem, SpotColor, Subpath } from './illustratorDocument.ts';
+import type { Artboard, Coordinate, Fill, IllustratorDocument, Item, Layer, PathItem, RasterItem, SpotColor, Subpath } from './illustratorDocument.ts';
 
 import { UnsupportedFeatureError, ValidationError, mm, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
@@ -649,6 +649,81 @@ describe('illustrator document validation', () => {
         expect(validate).toThrow(ValidationError);
         expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
       }
+    });
+
+    // ISO 32000-1:2008, 8.4.3.5: the page writes the miter limit with `fractionDigits` fractional digits, so a limit that rounding would move, up or down, could miter a join that the native copy and the bounds bevel, or bevel one they miter.
+    it.each([
+      { case: '2.6 at 0 digits', miterLimit: 2.6, fractionDigits: 0, outcome: 'model' },
+      { case: '3 at 0 digits', miterLimit: 3, fractionDigits: 0, outcome: 'accepted' },
+      { case: '2.62 at 1 digit', miterLimit: 2.62, fractionDigits: 1, outcome: 'model' },
+      { case: '2.6 at 1 digit', miterLimit: 2.6, fractionDigits: 1, outcome: 'accepted' },
+      { case: '1.00001 at 5 digits', miterLimit: 1.00001, fractionDigits: undefined, outcome: 'accepted' },
+      { case: '1.000011 at 5 digits', miterLimit: 1.000011, fractionDigits: undefined, outcome: 'model' },
+    ] as const)('gives a miter limit of $case the outcome $outcome', ({ miterLimit, fractionDigits, outcome }) => {
+      const validate = (): string => {
+        try {
+          validateDocument(withMiterLimit(miterLimit), fractionDigits);
+          return 'accepted';
+        } catch (error) {
+          return error instanceof ValidationError && error.reason === 'illustrator-model' ? 'model' : 'other';
+        }
+      };
+      expect(validate()).toBe(outcome);
+    });
+
+    // ISO 32000-1:2008, 8.4.3.6: the phase is a distance into the pattern, and the page writer refuses one below 0, so the model refuses it rather than reduce it modulo the pattern, which would change its value.
+    it.each([
+      { case: 'the smallest negative phase', phase: -Number.MIN_VALUE, outcome: 'model' },
+      { case: 'a rational phase just below 0', phase: { numerator: -1n, denominator: 10n ** 30n }, outcome: 'model' },
+      { case: 'a phase of 0', phase: 0, outcome: 'accepted' },
+      { case: 'a phase of 1.5', phase: 1.5, outcome: 'accepted' },
+    ] as const)('gives a dash with $case the outcome $outcome', ({ phase, outcome }) => {
+      expect(outcomeOf(withItems([{ ...path, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 2, dash: { array: [3, 2], phase } } }]))).toBe(
+        outcome,
+      );
+    });
+
+    // The page writes dash lengths with `fractionDigits` fractional digits, rounding ties to even, and refuses a pattern whose lengths all round to 0 and a positive length that rounds to 0, which the page would draw as an empty dash; a length one unit of that precision long survives, and so does a length of exactly 0.
+    const dashed = (array: ReadonlyArray<Coordinate>): IllustratorDocument =>
+      withItems([{ ...path, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 2, dash: { array, phase: 0 } } }]);
+    it.each([
+      { case: 'one length of half a unit at 5 digits', array: [0.000005], fractionDigits: undefined },
+      { case: 'two lengths below half a unit at 5 digits', array: [0.000004, 0.000004], fractionDigits: undefined },
+      { case: 'one length of half a unit at 2 digits', array: [0.005], fractionDigits: 2 },
+      { case: 'a rational length of half a unit at 0 digits', array: [{ numerator: 1n, denominator: 2n }], fractionDigits: 0 },
+      { case: 'two lengths of 0', array: [0, 0], fractionDigits: undefined },
+      { case: 'a length of half a unit beside one of 1 at 2 digits', array: [0.005, 1], fractionDigits: 2 },
+      { case: 'a rational length of half a unit beside one of 1 at 0 digits', array: [{ numerator: 1n, denominator: 2n }, 1], fractionDigits: 0 },
+    ] as const)('refuses a dash of $case', ({ array, fractionDigits }) => {
+      const validate = (): void => {
+        validateDocument(dashed(array), fractionDigits);
+      };
+      expect(validate).toThrow(ValidationError);
+      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    });
+    it.each([
+      { case: 'one length of one unit at 5 digits', array: [0.00001], fractionDigits: undefined },
+      { case: 'a zero length and one of one unit at 5 digits', array: [0, 0.00001], fractionDigits: undefined },
+      { case: 'one length of one unit at 2 digits', array: [0.01], fractionDigits: 2 },
+      { case: 'a rational length of one unit at 0 digits', array: [{ numerator: 1n, denominator: 1n }], fractionDigits: 0 },
+      { case: 'a length of one unit beside one of 1 at 2 digits', array: [0.01, 1], fractionDigits: 2 },
+      { case: 'a rational length of 0 beside one of 1 at 0 digits', array: [{ numerator: 0n, denominator: 1n }, 1], fractionDigits: 0 },
+    ] as const)('accepts a dash of $case', ({ array, fractionDigits }) => {
+      expect(() => {
+        validateDocument(dashed(array), fractionDigits);
+      }).not.toThrow();
+    });
+
+    // The native copy writes a number with at most 15 significant digits, so a style value whose whole part needs 16 is refused before anything is written.
+    it.each([
+      { case: 'a miter limit of 999999999999999', style: { miterLimit: 999_999_999_999_999 }, outcome: 'accepted' },
+      { case: 'a miter limit of 1e15', style: { miterLimit: 1e15 }, outcome: 'model' },
+      { case: 'a dash length of 999999999999999', style: { dash: { array: [999_999_999_999_999], phase: 0 } }, outcome: 'accepted' },
+      { case: 'a dash length of 1e15', style: { dash: { array: [1, 1e15], phase: 0 } }, outcome: 'model' },
+      { case: 'a dash phase of 999999999999999', style: { dash: { array: [1], phase: 999_999_999_999_999 } }, outcome: 'accepted' },
+      { case: 'a dash phase of 1e15', style: { dash: { array: [1], phase: 1e15 } }, outcome: 'model' },
+    ] as const)('gives $case the outcome $outcome', ({ style, outcome }) => {
+      expect(outcomeOf(withItems([{ ...path, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 2, ...style } }]))).toBe(outcome);
     });
 
     const stroked = (width: number): PathItem => ({ ...path, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width } });
