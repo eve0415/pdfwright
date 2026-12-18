@@ -617,7 +617,7 @@ describe('loading documents', () => {
     expect(() => loadDocument(pdf.bytes)).toThrow(ParseError);
   });
 
-  // ISO 32000-1:2008, 7.5.6: "the most recent copy of each object shall be the one accessed from the file", so the index an update replaces is never used; Table 18 bounds no index, and an index no member has fails only the read of its object.
+  // ISO 32000-1:2008, 7.5.6: "the most recent copy of each object shall be the one accessed from the file", so the index an update replaces is never used; an index no member has fails only the read of its object, and one above 2^32 - 1 is held as 2^32 - 1, which no member has, rather than as its low 32 bits, which here would name member 0, object 3 itself.
   it('reads an update that replaces an object stream member indexed at 2^32, and refuses only that member where the index is used', () => {
     const replaced = loadDocument(compressedMemberFile(2 ** 32, 'replace'));
     const used = loadDocument(compressedMemberFile(2 ** 32, 'none'));
@@ -636,7 +636,7 @@ describe('loading documents', () => {
       [['intact', []], { kind: 'string', bytes: latin1Bytes('old'), encoding: 'literal' }],
     ]);
     expect(annotation.kind).toBe('dictionary');
-    expect([refusedIndex(used), refusedIndex(freed)]).toStrictEqual([{ index: '4294967296' }, { index: '4294967296' }]);
+    expect([refusedIndex(used), refusedIndex(freed)]).toStrictEqual([{ index: '4294967295' }, { index: '4294967295' }]);
   });
 
   it('frees in-use entries at offset 0 and reports mixed chains', () => {
@@ -2262,8 +2262,12 @@ describe('object locations', () => {
     ]);
   });
 
-  it.each([4_294_967_295, 4_294_967_296])('reports member index %i without reading an invalid member', index => {
-    const document = loadDocument(compressedMemberFile(index, 'none'));
+  it.each([
+    [4_294_967_294, 4_294_967_294],
+    [4_294_967_295, 4_294_967_295],
+    [4_294_967_296, 4_294_967_295],
+  ])('reports member index %i as %i without reading an invalid member', (written, index) => {
+    const document = loadDocument(compressedMemberFile(written, 'none'));
     expect(document.objectLocation(pdfReference(3, 0))).toStrictEqual({ kind: 'object-stream', stream: 4, index });
   });
 });

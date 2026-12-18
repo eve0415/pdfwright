@@ -226,18 +226,18 @@ describe('object index', () => {
     expect([sparse.dense, views(sparse), sparse.get(5000)]).toStrictEqual([false, expected, { type: IN_FILE, location: 44, generation: 0 }]);
   });
 
-  // ISO 32000-1:2008, 7.5.6: only the most recent copy is accessed; Table 18 bounds no index within an object stream, so the winning entry keeps its index exactly, beyond the 2^32 - 1 a generation slot holds, and reading the member decides whether it exists.
+  // ISO 32000-1:2008, 7.5.6: only the most recent copy is accessed. No object stream holds a member at index 2^32 - 1 or above, so an index beyond 2^32 - 1 is held as 2^32 - 1, which reading the member still refuses, and the index of a replaced entry is never used.
   it.each([
     ['dense', 10],
     ['sparse', 50_000],
-  ])('keeps object-stream indexes of 2^32 - 1 and 2^32 exactly and ignores one on a replaced entry, %s', (_, high) => {
+  ])('holds object-stream indexes of 2^32 - 1 and 2^32 as 2^32 - 1 and ignores one on a replaced entry, %s', (_, high) => {
     const others = section([entry(high, 'file', [60, 0])]);
     const highest = ObjectIndex.fromSections([section([entry(2, 'compressed', [9, 4_294_967_295]), entry(3, 'compressed', [9, 4_294_967_296])]), others]);
     const replaced = ObjectIndex.fromSections([section([entry(2, 'file', [30, 0])]), section([entry(2, 'compressed', [9, 4_294_967_296])]), others]);
     expect([highest.dense, highest.get(2), highest.get(3), highest.get(high), replaced.get(2)]).toStrictEqual([
       high === 10,
       { type: COMPRESSED, location: 9, generation: 4_294_967_295 },
-      { type: COMPRESSED, location: 9, generation: 4_294_967_296 },
+      { type: COMPRESSED, location: 9, generation: 4_294_967_295 },
       { type: IN_FILE, location: 60, generation: 0 },
       { type: IN_FILE, location: 30, generation: 0 },
     ]);
@@ -447,7 +447,7 @@ describe('properties', () => {
     location: fc.integer({ min: 0, max: 9_999_999_999 }),
     generation: fc.integer({ min: 0, max: 65_535 }),
   });
-  // A compressed entry's index may pass 2^32 - 1, which Table 18 does not bound.
+  // A free generation may pass 65,535 and a compressed entry's index 2^32 - 1, the bounds the index holds them within.
   const streamEntry = fc.oneof(
     fc.record({ type: fc.constantFrom<0 | 1>(0, 1), location: fc.integer({ min: 0, max: 2 ** 40 }), generation: fc.integer({ min: 0, max: 4_294_967_295 }) }),
     fc.record({ type: fc.constant<2>(2), location: fc.integer({ min: 0, max: 20_000 }), generation: fc.integer({ min: 0, max: 2 ** 33 }) }),
@@ -501,7 +501,8 @@ describe('properties', () => {
             for (const [position, { type, location, generation }] of entries.entries()) {
               if (!model.has(first + position)) {
                 const code = type === 0 ? FREE : type === 1 ? IN_FILE : COMPRESSED;
-                model.set(first + position, { type: code, location: code === IN_FILE ? location + shift : location, generation });
+                const held = code === FREE ? Math.min(generation, 65_535) : code === COMPRESSED ? Math.min(generation, 4_294_967_295) : generation;
+                model.set(first + position, { type: code, location: code === IN_FILE ? location + shift : location, generation: held });
               }
             }
           }

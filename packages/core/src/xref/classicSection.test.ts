@@ -67,6 +67,7 @@ const entries = (section: ClassicSection): Array<Array<number | string>> =>
   entryList(section.entries).map(entry => [entry.objectNumber, entry.type, entry.location, entry.generation]);
 
 const generationSection = (generation: number): string => `xref\n7 1\n17 ${String(generation)} f\ntrailer<<>>`;
+const inUseGenerationSection = (generation: number): string => `xref\n7 1\n17 ${String(generation)} n\ntrailer<<>>`;
 
 const size = (section: ClassicSection): number | undefined => {
   const value = section.trailer.get(pdfName('Size').bytes);
@@ -82,10 +83,17 @@ describe('classic cross-reference sections', () => {
   });
 
   it('accepts generations at both ends of the index slot and refuses their neighbours', () => {
-    // The index retains an unsigned 32-bit generation, including values read from nonconforming files.
-    for (const generation of [0, 4_294_967_295]) {
-      expect(entries(read(generationSection(generation)))).toStrictEqual([[7, 'free', 17, generation]]);
-    }
+    // The index retains an unsigned 32-bit in-use generation, including values read from nonconforming files; ISO 32000-1:2008, 7.5.4 gives 65,535 as the maximum generation, at which a free entry is never reused, so a free entry's generation is held as at most 65,535.
+    expect([0, 65_535, 65_536, 4_294_967_295].map(generation => entries(read(generationSection(generation))))).toStrictEqual([
+      [[7, 'free', 17, 0]],
+      [[7, 'free', 17, 65_535]],
+      [[7, 'free', 17, 65_535]],
+      [[7, 'free', 17, 65_535]],
+    ]);
+    expect([65_536, 4_294_967_295].map(generation => entries(read(inUseGenerationSection(generation))))).toStrictEqual([
+      [[7, 'file', 17, 65_536]],
+      [[7, 'file', 17, 4_294_967_295]],
+    ]);
     for (const generation of [-1, 4_294_967_296]) {
       const run = (): ClassicSection => read(generationSection(generation));
       expect(run).toThrow(ParseError);
