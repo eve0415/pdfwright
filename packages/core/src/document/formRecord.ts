@@ -6,6 +6,8 @@ import type { EditedObjects } from './editedObjects.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { BoxName } from './loadedPage.ts';
 import type { PdfDocument } from './pdfDocument.ts';
+import type { DocumentRecords } from './resourceRecord.ts';
+import type { PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
 import { ValidationError } from '../error/validationError.ts';
 
@@ -36,10 +38,17 @@ export interface PlacementReport {
     /**
      * Every group the form carries, in the order the source's OCProperties OCGs array lists them, including groups an earlier placement already prepared; under `optionalContent: 'merge-all'` that is every group the array lists, reached or not, except for a document placing itself, which keeps its own groups, copies none and reports the groups the page reaches.
      * `source` is the group in the source document; references compare by object number and generation, and no key helper is exported. `name` is the group's Name decoded as a text string, and `state` its state under the source's default configuration.
-     * `added` is true when this call first prepared the group's copy for this target. Copies are saved only if a form using them is drawn.
-     * Reuse is scoped to one LoadedDocument: two loadDocument calls on identical bytes each report `added: true` and save two target groups, the second separated by a Usage dictionary. A document placing itself reports the groups the page reaches with `added: false`.
+     * `added` is true when this call first prepared the group's copy for this target. Copies are saved only if a form using them is drawn or content is drawn under one of their `target` handles.
+     * `target` is the group in the target, for `ContentBuilder.optionalContent` in content drawn into the target: one frozen handle for each target group, which every placement that carries the group reports, and which only this target accepts. The handle resolves to the object the group is written as, which the target chooses when it writes the form, on each save of a created target and on the first draw into a loaded one. Drawing content under it registers the optional content of the placement that first prepared the group, its groups, usage applications and radio button groups, as drawing that placement's form does, whether or not a form is drawn. For a document placing itself, it is the source's own group.
+     * Reuse is scoped to one LoadedDocument: two loadDocument calls on identical bytes each report `added: true` and save two target groups, the second separated by a Usage dictionary, with a `target` handle for each. A document placing itself reports the groups the page reaches with `added: false`.
      */
-    readonly groups: ReadonlyArray<{ readonly source: PdfReference; readonly name: string; readonly state: 'on' | 'off'; readonly added: boolean }>;
+    readonly groups: ReadonlyArray<{
+      readonly source: PdfReference;
+      readonly name: string;
+      readonly state: 'on' | 'off';
+      readonly added: boolean;
+      readonly target: PdfOptionalContentGroup;
+    }>;
     /** Carried groups that are off under the source's default configuration, counting reused groups and excluding usage overrides. */
     readonly hidden: number;
     /** Under an `optionalContent` selection, the groups the source's OCProperties OCGs array lists, in its order, that the page's content names, in a property list of marked content or a form or image OC entry, directly or through a membership dictionary, and that the selection turns on; references compare by object number and generation. Empty for every other `optionalContent`, and `groups` is empty and `hidden` 0 under a selection, since nothing is carried. */
@@ -96,14 +105,26 @@ export interface FormRecord {
   readonly build: (objects: FormObjects) => number;
 }
 
-type FormRecords = WeakMap<PdfForm, FormRecord>;
-const documents = new WeakMap<PdfDocument | LoadedDocument, FormRecords>();
+/** A target group a placement carries, as the `target` handle of its report entry stands for it, resolved through the placement that first prepared the group. */
+export interface PlacedGroupRecord {
+  readonly kind: 'placed';
+  /** What that placement's form needs, which drawing the group needs too. */
+  readonly optionalContentVersion: OptionalContentVersion;
+  /** Writes the copies of the groups that placement carries and registers its optional content, as building its form does. */
+  readonly register: (objects: FormObjects) => void;
+  /** The group's object among the copies written, by copy, or undefined before `register` has written it. */
+  readonly reference: (copies: ReadonlyMap<object, number>) => PdfReference | undefined;
+}
 
-export const registerFormRecords = (document: PdfDocument | LoadedDocument, records: FormRecords): void => {
+type FormRecords = WeakMap<PdfForm, FormRecord>;
+type PlacementRecords = Pick<DocumentRecords, 'forms' | 'placedOptionalContentGroups'>;
+const documents = new WeakMap<PdfDocument | LoadedDocument, PlacementRecords>();
+
+export const registerFormRecords = (document: PdfDocument | LoadedDocument, records: PlacementRecords): void => {
   documents.set(document, records);
 };
 
-export const formRecordsOf = (document: PdfDocument | LoadedDocument): FormRecords | undefined => documents.get(document);
+export const formRecordsOf = (document: PdfDocument | LoadedDocument): PlacementRecords | undefined => documents.get(document);
 
 /** Returns the form's record if this document owns it. */
 export const formRecord = (records: FormRecords, form: PdfForm): FormRecord => {

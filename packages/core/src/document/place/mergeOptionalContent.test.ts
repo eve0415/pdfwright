@@ -1,4 +1,4 @@
-import type { LoadedDocument, PdfForm, PdfObject, PlacePageOptions } from '../../index.ts';
+import type { ContentBuilder, LoadedDocument, PdfForm, PdfObject, PdfOptionalContentGroup, PlacePageOptions } from '../../index.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 
 import { expect, it } from 'vitest';
@@ -8,6 +8,7 @@ import {
   PdfDictionaryEntries,
   ResourceLimitError,
   UnsupportedFeatureError,
+  ValidationError,
   createDocument,
   extractText,
   listColorants,
@@ -110,11 +111,13 @@ const visible = (document: LoadedDocument, page = 0): string =>
     .map(glyph => glyph.text)
     .join('');
 const basicPage = { content: `${marked('A', word('A', 15))} ${marked('B', word('B', 40))}`, resources: font + props };
+// The target handles' identity is checked by the tests of the handles.
 const carried = (number: number, name: string, state: 'on' | 'off', added: boolean, generation = 0) => ({
   source: pdfReference(number, generation),
   name,
   state,
   added,
+  target: { kind: 'PdfOptionalContentGroup' },
 });
 
 it('refuses an optional content usage application with an unknown event', () => {
@@ -1480,4 +1483,266 @@ it("charges a label shared by several collections once for each collection under
     [2000, 3000, 4000],
     [2000, 4000, 6000],
   ]);
+});
+
+const square = (content: ContentBuilder): void => {
+  content.path(path => path.rect(1, 2, 3, 4));
+  content.fill('nonzero');
+};
+const targets = (form: PdfForm): ReadonlyArray<PdfOptionalContentGroup> => form.placement.optionalContent.groups.map(entry => entry.target);
+const hiddenPaints = (document: LoadedDocument, index: number): Array<boolean> => {
+  const hidden: Array<boolean> = [];
+  walkPaints(document, index, paint => {
+    hidden.push(paint.hidden);
+    return undefined;
+  });
+  return hidden;
+};
+// The object number each name of a page's Properties resources names.
+const propertyNumbers = (document: LoadedDocument, index: number): Record<string, number | undefined> =>
+  Object.fromEntries(
+    [...(dictionaryOf(document.page(index).resources().get(key('Properties')))?.entries() ?? [])].map(([name, value]) => [
+      latin1Text(name),
+      value.kind === 'reference' ? value.objectNumber : undefined,
+    ]),
+  );
+// The object numbers of the groups OCProperties lists, in its order.
+const listedNumbers = (document: LoadedDocument): Array<number | undefined> => {
+  const groups = dictionaryOf(document.catalog().get(key('OCProperties')))?.get(key('OCGs'));
+  return groups?.kind === 'array' ? groups.items.map(item => (item.kind === 'reference' ? item.objectNumber : undefined)) : [];
+};
+
+it('gives one target handle to each target group, the same from every placement that carries it', () => {
+  const shared = { content: marked('B', word('B', 40)), resources: font + '/Properties<</B 21 0 R>>' };
+  const source = pdf([basicPage, shared], layers, config('/OFF[21 0 R]'));
+  const target = createDocument();
+  const [a, b] = targets(placePage(target, source, 0));
+  const again = targets(placePage(target, source, 0));
+  const [onlyB] = targets(placePage(target, source, 1));
+  // Two loads of the same bytes save two target groups each, and another target has groups of its own.
+  const reloaded = targets(placePage(target, pdf([basicPage, shared], layers, config('/OFF[21 0 R]')), 0));
+  const elsewhere = targets(placePage(createDocument(), source, 0));
+  const own = [targets(placePage(source, source, 0)), targets(placePage(source, source, 0))];
+  expect([a, b]).toStrictEqual([{ kind: 'PdfOptionalContentGroup' }, { kind: 'PdfOptionalContentGroup' }]);
+  expect([Object.isFrozen(a), Object.isFrozen(b)]).toStrictEqual([true, true]);
+  expect([
+    again[0] === a,
+    again[1] === b,
+    onlyB === b,
+    a === b,
+    reloaded[0] === a,
+    reloaded[1] === b,
+    elsewhere[0] === a,
+    own[0]?.[0] === own[1]?.[0],
+    own[0]?.[1] === own[1]?.[1],
+    own[0]?.[0] === own[0]?.[1],
+  ]).toStrictEqual([true, true, true, false, false, false, false, true, true, false]);
+});
+
+// What the two pages of a created target with groups A and B show: the objects their Properties resources name, those they should name, and which paints optional content hides.
+const read = (document: LoadedDocument) => {
+  const [groupA, groupB] = listedNumbers(document);
+  return {
+    configuration: properties(document),
+    named: [propertyNumbers(document, 0), propertyNumbers(document, 1)],
+    expected: [{ MC0: groupB, MC1: groupA }, { MC0: groupB }],
+    hidden: [hiddenPaints(document, 0), hiddenPaints(document, 1)],
+    groupA,
+  };
+};
+
+// ISO 32000-1:2008, 8.11.3.2 and 14.6.2: a BDC with the OC tag names its group through the Properties resources.
+it('marks content with a placed group in a created target, before and after its form is drawn, at the object each save writes the group as', () => {
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const target = createDocument();
+  const form = placePage(target, source, 0);
+  const [a, b] = targets(form);
+  if (a === undefined || b === undefined) {
+    throw new Error('the placement reports no target groups');
+  }
+  target.addPage({ mediaBox: box }).draw(content => {
+    content.optionalContent(b, square);
+    content.optionalContent(a, square);
+  });
+  target.addPage({ mediaBox: box }).draw(content => {
+    content.form(form, [...matrix]);
+    content.optionalContent(b, square);
+  });
+  const first = read(loadDocument(target.save().chunks));
+  // An object added before the pages moves every page, content and form object, the groups included.
+  target.object(pdfDictionary());
+  const second = read(loadDocument(target.save().chunks));
+  for (const saved of [first, second]) {
+    expect(saved.named).toStrictEqual(saved.expected);
+    expect([saved.configuration, saved.hidden]).toStrictEqual([
+      { OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'] } },
+      [
+        [true, false],
+        [false, true, true],
+      ],
+    ]);
+  }
+  expect(second.groupA).not.toBe(first.groupA);
+});
+
+// Draws content under the first group of the placement of page 0 of `source`, and not its form, into a new target of the kind given, saved and loaded again; a loaded target draws it twice, and the second draw registers the placement again.
+const drawnWithoutForm = (kind: 'created' | 'loaded', source: LoadedDocument): LoadedDocument => {
+  if (kind === 'created') {
+    const target = createDocument();
+    const [a] = targets(placePage(target, source, 0));
+    target.addPage({ mediaBox: box }).draw(content => {
+      if (a !== undefined) {
+        content.optionalContent(a, square);
+        content.optionalContent(a, square);
+      }
+    });
+    return loadDocument(target.save().chunks);
+  }
+  const target = pdf([{ content: '', resources: '' }], [], '');
+  const [a] = targets(placePage(target, source, 0));
+  for (let draw = 0; draw < 2; draw++) {
+    target.page(0).appendContent(content => {
+      if (a !== undefined) {
+        content.optionalContent(a, square);
+      }
+    });
+  }
+  return loadDocument(target.save().chunks);
+};
+
+// ISO 32000-1:2008, 8.11.4.3 and 8.11.4.4, Tables 101 and 103: a group drawn without its form keeps the radio button groups and usage applications that placement carries.
+it.each(['created', 'loaded'] as const)(
+  'registers every group, usage application and radio button group of the placement when its group is drawn in a %s target without the form',
+  kind => {
+    const source = pdf([basicPage], layers, config('/OFF[21 0 R]/RBGroups[[20 0 R 21 0 R]]/AS[<</Event/Print/Category[/Print]/OCGs[21 0 R]>>]'));
+    const saved = drawnWithoutForm(kind, source);
+    expect([properties(saved), hiddenPaints(saved, 0)]).toStrictEqual([
+      {
+        OCGs: ['A', 'B'],
+        D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'], RBGroups: [['A', 'B']], AS: [{ Event: 'Print', Category: ['Print'], OCGs: ['B'] }] },
+      },
+      [false, false],
+    ]);
+  },
+);
+
+// A one-page loaded target with no optional content, in a file with the header version given.
+const blankTarget = (version: string): LoadedDocument =>
+  loadDocument(
+    buildPdf(
+      [
+        {
+          xref: 'classic',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Count 1/Kids[3 0 R]>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>' },
+          ],
+        },
+      ],
+      { header: `%PDF-${version}` },
+    ).bytes,
+  );
+
+// ISO 32000-1:2008, Tables 98 and 101: optional content needs PDF 1.5, and a Locked array PDF 1.6, whether the form or only content under one of its groups is drawn.
+it.each([
+  ['', '1.5'],
+  ['/Locked[21 0 R]', '1.6'],
+] as const)('raises a PDF 1.4 loaded target to the version the placement needs when only content under its group is drawn (%s)', (locked, expected) => {
+  const source = pdf([basicPage], layers, config(`/OFF[21 0 R]${locked}`));
+  const target = blankTarget('1.4');
+  const [a] = targets(placePage(target, source, 0));
+  target.page(0).appendContent(content => {
+    if (a !== undefined) {
+      content.optionalContent(a, square);
+    }
+  });
+  const saved = target.save();
+  const reread = loadDocument(saved.chunks);
+  expect([reread.catalog().get(key('Version')), saved.warnings.map(warning => warning.code), hiddenPaints(reread, 0)]).toStrictEqual([
+    pdfName(expected),
+    ['version-raised'],
+    [false],
+  ]);
+});
+
+it('marks content with its own group in a document placing itself', () => {
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const [, b] = targets(placePage(source, source, 0));
+  source.page(0).appendContent(content => {
+    if (b !== undefined) {
+      content.optionalContent(b, square);
+    }
+  });
+  const saved = loadDocument(source.save().chunks);
+  expect([propertyNumbers(saved, 0), properties(saved), hiddenPaints(saved, 0)]).toStrictEqual([
+    { A: 20, B: 21, MC0: 21 },
+    { OCGs: ['A', 'B'], D: { OFF: ['B'] } },
+    [false, true, true],
+  ]);
+});
+
+it('marks content with a placed group in a loaded target, before and after its form is drawn, beside the property names the page has', () => {
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const target = pdf([{ content: marked('MC0', word('T', 60)), resources: font + '/Properties<</MC0 30 0 R>>' }], [group(30, 'T')], config('', '30 0 R'));
+  const form = placePage(target, source, 0);
+  const [a, b] = targets(form);
+  if (a === undefined || b === undefined) {
+    throw new Error('the placement reports no target groups');
+  }
+  target.page(0).appendContent(content => {
+    content.optionalContent(b, square);
+  });
+  target.page(0).appendContent(content => {
+    content.form(form, [...matrix]);
+    content.optionalContent(a, square);
+  });
+  const saved = loadDocument(target.save().chunks);
+  const [, groupA, groupB] = listedNumbers(saved);
+  expect([propertyNumbers(saved, 0), properties(saved), hiddenPaints(saved, 0)]).toStrictEqual([
+    { MC0: 30, MC1: groupB, MC2: groupA },
+    { OCGs: ['T', 'A', 'B'], D: { ON: ['A'], OFF: ['B'] } },
+    [false, true, false, true, false],
+  ]);
+});
+
+it('refuses a placed group handle in a target other than the one it was placed into', () => {
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const [foreign] = targets(placePage(createDocument(), source, 0));
+  const created = createDocument();
+  const [own] = targets(placePage(created, source, 0));
+  const loaded = pdf([{ content: '', resources: '' }], [], '');
+  const [loadedOwn] = targets(placePage(loaded, source, 0));
+  if (foreign === undefined || own === undefined || loadedOwn === undefined) {
+    throw new Error('the placement reports no target groups');
+  }
+  const page = created.addPage({ mediaBox: box });
+  page.draw(content => {
+    content.optionalContent(own, square);
+  });
+  loaded.page(0).appendContent(content => {
+    content.optionalContent(loadedOwn, square);
+  });
+  const draws = [
+    () => {
+      page.draw(content => {
+        content.optionalContent(foreign, square);
+      });
+    },
+    () => {
+      loaded.page(0).appendContent(content => {
+        content.optionalContent(foreign, square);
+      });
+    },
+    () => {
+      page.draw(content => {
+        content.optionalContent(loadedOwn, square);
+      });
+    },
+  ];
+  for (const draw of draws) {
+    expect(draw).toThrow(ValidationError);
+    expect(draw).toThrow(expect.objectContaining({ reason: 'foreign-optional-content-group' }));
+  }
 });

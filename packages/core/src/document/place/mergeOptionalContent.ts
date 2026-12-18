@@ -86,8 +86,8 @@ export interface PlacedOptionalContent {
   readonly applications: ReadonlyArray<Application<number>>;
   readonly radios: ReadonlyArray<Radio>;
   readonly originals: ReadonlyMap<number, PdfReference>;
-  /** Every reached group in source catalog order, as the placement reports it, with the copy id that keys its reuse. */
-  readonly reported: ReadonlyArray<PlacementReport['optionalContent']['groups'][number] & { readonly id: number }>;
+  /** Every reached group in source catalog order, as the placement reports it but for its target handle, with the copy id that keys its reuse and its handle. */
+  readonly reported: ReadonlyArray<Omit<PlacementReport['optionalContent']['groups'][number], 'target'> & { readonly id: number }>;
   /** Undefined when the caller does not ask for it. */
   readonly alternateConfigurations: number | undefined;
   /** The Order tree a 'merge-all' placement carries; undefined for any other placement and for a source configuration without Order. */
@@ -722,20 +722,25 @@ interface Registration {
   readonly reference: (id: number) => PdfReference;
 }
 
-const registrations = new WeakMap<FormObjects, Array<Registration>>();
+// The placements registered for the objects of one draw or save, in the order they were registered, and the same as a set.
+const registrations = new WeakMap<FormObjects, { readonly batch: Array<Registration>; readonly placements: Set<PlacedOptionalContent> }>();
 
+/** Registers a placement's optional content once for the objects of one draw or save, whether its form or content under one of its groups registers it first. */
 export const registerOptionalContent = (placement: PlacedOptionalContent, objects: FormObjects, reference: Registration['reference']): void => {
   if (placement.groups.length === 0) {
     return;
   }
-  let batch = registrations.get(objects);
-  if (batch === undefined) {
-    const pending: Array<Registration> = [];
-    batch = pending;
-    registrations.set(objects, pending);
-    objects.catalogEdits.add((catalog, resolver) => merge(pending, objects, catalog, resolver));
+  let known = registrations.get(objects);
+  if (known === undefined) {
+    const batch: Array<Registration> = [];
+    known = { batch, placements: new Set() };
+    registrations.set(objects, known);
+    objects.catalogEdits.add((catalog, resolver) => merge(batch, objects, catalog, resolver));
   }
-  batch.push({ placement, reference });
+  if (!known.placements.has(placement)) {
+    known.placements.add(placement);
+    known.batch.push({ placement, reference });
+  }
 };
 
 // Some readers compare the group dictionaries by value. Table 98 permits an indirect Usage dictionary, and every entry in Table 102 is optional.

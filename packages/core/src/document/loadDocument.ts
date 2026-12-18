@@ -560,7 +560,7 @@ class LoadedPdf implements LoadedDocument {
       };
     });
     registerFontHost(this, this.handles.fontHost);
-    registerFormRecords(this, this.handles.records.forms);
+    registerFormRecords(this, this.handles.records);
     this.internals = {
       objects: this.objects,
       pages: this.pages,

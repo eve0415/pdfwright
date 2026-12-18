@@ -1,7 +1,7 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentHooks, ContentSummary, GraphicsStateOptions } from './contentBuilder.ts';
 import type { FontFace, FontNumbers, FontRecord, PdfFont } from './fontRecord.ts';
-import type { FormRecord, PdfForm } from './formRecord.ts';
+import type { FormRecord, PdfForm, PlacedGroupRecord } from './formRecord.ts';
 import type { GroupAttributes, PdfGroup } from './group.ts';
 import type { IccBased, IccSpaceRecord } from './iccBased.ts';
 import type { ImageRecord, PdfImage } from './image.ts';
@@ -36,7 +36,8 @@ export interface ResourceRecord {
   images: Map<ImageRecord, string>;
   groups: Map<GroupRecord, string>;
   forms: Map<FormRecord, ResourceUse>;
-  optionalContentGroups: Map<PdfReference, ResourceUse>;
+  /** Keyed by the reference of a created group and by the record of a placed one. */
+  optionalContentGroups: Map<PdfReference | PlacedGroupRecord, ResourceUse>;
   pageInitialState?: string;
   /** Keyed by the face of each handle, so that a font drawn with both writing modes has a name for each of its Type 0 fonts. */
   fonts: Map<FontFace, string>;
@@ -59,6 +60,8 @@ export interface DocumentRecords {
   groups: WeakMap<PdfGroup, GroupRecord>;
   forms: WeakMap<PdfForm, FormRecord>;
   optionalContentGroups: WeakMap<PdfOptionalContentGroup, PdfReference>;
+  /** The target groups the placements into the document carry, by the handle their reports give. */
+  placedOptionalContentGroups: WeakMap<PdfOptionalContentGroup, PlacedGroupRecord>;
   fonts: WeakMap<PdfFont, FontFace>;
   /** The FontHost's commit counts, which showing text updates. */
   fontCommits: { uses: number; draws: number; appends: number };
@@ -147,7 +150,7 @@ export const fontRecord = (records: DocumentRecords, font: PdfFont): FontFace =>
   return record;
 };
 
-export type ResourcePrefix = 'GS' | 'CS' | 'Im' | 'Fm' | 'F';
+export type ResourcePrefix = 'GS' | 'CS' | 'Im' | 'Fm' | 'F' | 'MC';
 
 /** A separation, image, group or font being registered, for finding a name that already stands for it. */
 export type RegisteredResource =
@@ -250,14 +253,14 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
       return { name: use.name, reset: resources.pageInitialState };
     },
     registerOptionalContentGroup: group => {
-      const reference = records.optionalContentGroups.get(group);
-      if (reference === undefined) {
-        throw new ValidationError('the optional content group was not created by this document', 'foreign-optional-content-group');
+      const target = records.optionalContentGroups.get(group) ?? records.placedOptionalContentGroups.get(group);
+      if (target === undefined) {
+        throw new ValidationError('the optional content group was not created by or placed into this document', 'foreign-optional-content-group');
       }
-      let use = resources.optionalContentGroups.get(reference);
+      let use = resources.optionalContentGroups.get(target);
       if (use === undefined) {
-        use = { name: `MC${String(resources.optionalContentGroups.size)}`, drawn: options.useResource === undefined };
-        resources.optionalContentGroups.set(reference, use);
+        use = { name: name('MC', resources.optionalContentGroups.size), drawn: options.useResource === undefined };
+        resources.optionalContentGroups.set(target, use);
       }
       options.useResource?.(use);
       return use.name;
@@ -326,8 +329,12 @@ const pageInitialState = (): PdfDirectObject => {
 export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumbers): PdfDirectObject | undefined => {
   const forms = [...record.forms].filter(([, use]) => use.drawn);
   const properties = new PdfDictionaryEntries();
-  for (const [reference, use] of record.optionalContentGroups) {
+  for (const [target, use] of record.optionalContentGroups) {
     if (use.drawn) {
+      const reference = target.kind === 'placed' ? target.reference(numbers.copiedNumbers) : target;
+      if (reference === undefined) {
+        throw new ValidationError('optional content group reference is missing');
+      }
       properties.set(pdfName(use.name).bytes, reference);
     }
   }

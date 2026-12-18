@@ -57,7 +57,14 @@ export interface AppendRequest {
 const CONTENTS = pdfName('Contents').bytes;
 const GROUP = pdfName('Group').bytes;
 const CS = pdfName('CS').bytes;
-const CATEGORY: Readonly<Record<ResourcePrefix, ResourceCategory>> = { GS: 'ExtGState', CS: 'ColorSpace', Im: 'XObject', Fm: 'XObject', F: 'Font' };
+const CATEGORY: Readonly<Record<ResourcePrefix, ResourceCategory>> = {
+  GS: 'ExtGState',
+  CS: 'ColorSpace',
+  Im: 'XObject',
+  Fm: 'XObject',
+  F: 'Font',
+  MC: 'Properties',
+};
 const PAINT = new Set(['f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'sh', 'BI', 'Tj', 'TJ', "'", '"']);
 
 // Raw content has no builder state. A resource graphics state or an inherited state can make a white paint invisible, so those paths need the builder instead.
@@ -117,7 +124,7 @@ const blendingSpace = (context: ContentContext, page: PageEntry): BlendingSpace 
   return name === 'DeviceRGB' || name === 'DeviceGray' ? name : 'DeviceCMYK';
 };
 
-// Writes the image and group objects a record uses, nested groups first, once per document, and reserves the objects of each font it uses, which materializeFonts fills.
+// Writes the image and group objects a record uses, nested groups first, once per document, the forms and placed optional content groups it uses, and reserves the objects of each font it uses, which materializeFonts fills.
 // A font's block is reserved once, its first object for the Type 0 font of its horizontal handle when the record draws that, else of its vertical one; a Type 0 font of the other writing mode drawn then or later is one object reserved after the blocks. A font's CIDFont and program are never reserved twice.
 const place = (context: ContentContext, record: ResourceRecord, forms: FormObjects): void => {
   const { objects, placed } = context;
@@ -165,6 +172,15 @@ const place = (context: ContentContext, record: ResourceRecord, forms: FormObjec
     if (!placed.formNumbers.has(form)) {
       const number = form.build(forms);
       placed.formNumbers.set(form, number);
+    }
+  }
+  // A placed group's copy is written, and its placement's optional content registered, by the first draw of its form or of content under it; registering again changes nothing.
+  for (const target of record.optionalContentGroups.keys()) {
+    if (target.kind === 'placed') {
+      if (target.optionalContentVersion > context.features.optionalContentVersion) {
+        context.features.optionalContentVersion = target.optionalContentVersion;
+      }
+      target.register(forms);
     }
   }
   for (const group of record.groups.keys()) {
@@ -227,7 +243,7 @@ const additions = (resources: PdfDirectObject | undefined): Array<ResourceAdditi
       continue;
     }
     const name = latin1(category);
-    if (name !== 'ExtGState' && name !== 'ColorSpace' && name !== 'XObject' && name !== 'Font') {
+    if (name !== 'ExtGState' && name !== 'ColorSpace' && name !== 'XObject' && name !== 'Font' && name !== 'Properties') {
       throw new ValidationError(`unexpected resource category ${name}`);
     }
     for (const [key, value] of entries.entries.entries()) {

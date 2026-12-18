@@ -508,6 +508,11 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
               resourceNumbers.formNumbers.set(form, form.build(formWriter));
             }
           }
+          for (const [target, use] of record.optionalContentGroups) {
+            if (use.drawn && target.kind === 'placed') {
+              target.register(formWriter);
+            }
+          }
         }
         for (const update of formWriter.catalogEdits) {
           update(catalog, {
@@ -581,6 +586,6 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
     },
   };
   registerFontHost(document, handles.fontHost);
-  registerFormRecords(document, records.forms);
+  registerFormRecords(document, records);
   return document;
 };

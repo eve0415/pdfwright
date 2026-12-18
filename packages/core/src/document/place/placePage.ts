@@ -2,10 +2,11 @@ import type { OptionalContentSelection, SelectedGroups } from '../../content/opt
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { SourceData } from '../../save/emitter.ts';
-import type { FormObjects, FormRecord, PdfForm, PlacementReport } from '../formRecord.ts';
+import type { FormObjects, FormRecord, PdfForm, PlacedGroupRecord, PlacementReport } from '../formRecord.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
 import type { BoxName, ObjectResolver, PlacementBoxes } from '../loadedPage.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
+import type { PdfOptionalContentGroup } from '../writeOptionalContent.ts';
 import type { CopyPageOptions, PageCopy } from './copyPage.ts';
 import type { PlacedOptionalContent } from './mergeOptionalContent.ts';
 import type { CopiedObject } from './placementHost.ts';
@@ -41,7 +42,7 @@ import { versionNumber } from '../readStructure.ts';
 import { preparePageCopy } from './copyPage.ts';
 import { layerFilterBudget } from './filterLayers.ts';
 import { listedGroups, prepareOptionalContent, registerOptionalContent } from './mergeOptionalContent.ts';
-import { placementHostOf } from './placementHost.ts';
+import { placementHostFor, placementHostOf } from './placementHost.ts';
 import { placeSelection } from './selectedLayers.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
@@ -631,12 +632,32 @@ const formRecord = (
   build: objects => materialize(at, entries, chunks, layers, objects),
 });
 
+// A target group as the handle a placement reports stands for it: the source's own group for a document placing itself, else the group's copy, written and registered with the rest of the placement's optional content.
+const placedGroupRecord = (at: PageCopy['at'], layers: PlacedOptionalContent, form: FormRecord, id: number): PlacedGroupRecord => {
+  const original = layers.originals.get(id);
+  const copy = at(id);
+  return {
+    kind: 'placed',
+    optionalContentVersion: form.optionalContentVersion,
+    register: objects => {
+      registerGroups(copier(at, layers, objects), layers, objects);
+    },
+    reference: copies => {
+      if (original !== undefined) {
+        return original;
+      }
+      const number = copy === undefined ? undefined : copies.get(copy);
+      return number === undefined ? undefined : pdfReference(number, 0);
+    },
+  };
+};
+
 /**
  * Places a zero-based page of a loaded PDF as a Form XObject for use with `content.form` in the target.
  * The caller may place into a created or loaded document, including the source itself. The form's size includes source rotation and UserUnit.
  * Match the target page's blending colour space to the source page group's explicit blending space for the same appearance. 'isolated' separates the form from the target backdrop; 'as-page' keeps the original group's policy; 'none' writes no group.
  * With streamData: 'view', changing the source input bytes after placement can change what the target saves. From a document loaded from a RandomAccessSource, that data is read from the source when the target reads it, as `CopyPageOptions.streamData` describes, and with 'copy' during the call.
- * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target. Use optionalContent: 'merge-all' to register every listed group and the source layer order as well, 'refuse' to reject pages that use layers, or an `OptionalContentSelection` to draw only the chosen groups as artwork with no optional content, the page and the forms it draws rewritten to keep what the selection draws (ISO 32000-1:2008, 8.11.3.1): hidden text stays as invisible text that text extraction finds, and the copy caps count the page's whole copy, since the filter runs after the copy.
+ * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target, of the form or of content under the `target` handle the report gives for one of them. Use optionalContent: 'merge-all' to register every listed group and the source layer order as well, 'refuse' to reject pages that use layers, or an `OptionalContentSelection` to draw only the chosen groups as artwork with no optional content, the page and the forms it draws rewritten to keep what the selection draws (ISO 32000-1:2008, 8.11.3.1): hidden text stays as invisible text that text extraction finds, and the copy caps count the page's whole copy, since the filter runs after the copy.
  * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap, maxStructureBytes, a decoding limit or, under a selection, maxOperations, maxContentBytes or a nesting limit, or for a source loaded from a RandomAccessSource, a read past its maxSourceReadBytes or longer than its maxReadBytes; ValidationError for a box with no area; and ParseError for unreadable page data, including a malformed box the placement reads: the chosen box, the MediaBox, the CropBox the chosen box defaults to, Rotate or UserUnit. A malformed box it does not read is ignored.
  * Throws InvalidArgumentError for an invalid document handle, page index or option. Drawing the returned form in a different target throws ValidationError with reason 'foreign-form'.
  */
@@ -692,6 +713,14 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
     if (resources !== undefined && resources.kind !== 'null' && resources.kind !== 'dictionary') {
       throw new ParseError('the effective page Resources is not a dictionary', 0);
     }
+    // One handle for each target group: the one an earlier placement made for the group, or a new one that the target keeps once this call succeeds.
+    const known = placementHostOf(target)?.optionalGroups;
+    const handles = new Map<number, PdfOptionalContentGroup>();
+    const groups = layers.reported.map(({ id, source, name, state, added }) => {
+      const handle: PdfOptionalContentGroup = known?.get(id) ?? Object.freeze({ kind: 'PdfOptionalContentGroup' });
+      handles.set(id, handle);
+      return { source, name, state, added, target: handle };
+    });
     const reported = outside(() => ({
       resources: fields.resources ? resourceOrigin(page) : undefined,
       outputIntents: fields.outputIntents ? outputIntents(page, catalog) : undefined,
@@ -729,7 +758,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       overprint,
       ...present('outputIntents', reported.outputIntents),
       optionalContent: {
-        groups: layers.reported.map(({ source, name, state, added }) => ({ source, name, state, added })),
+        groups,
         hidden: layers.hidden,
         kept: placed?.kept ?? [],
         ...present('alternateConfigurations', layers.alternateConfigurations),
@@ -742,9 +771,9 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       },
     };
     const handle: PdfForm = Object.freeze({ kind: 'PdfForm', width, height, placement: report });
-    return { handle, record: formRecord(copies.at, entries, contents.chunks, layers, features.expression), layers };
+    return { handle, record: formRecord(copies.at, entries, contents.chunks, layers, features.expression), layers, handles, at: copies.at };
   };
-  const { handle, record, layers } = preparePageCopy(
+  const { handle, record, layers, handles, at } = preparePageCopy(
     target,
     source,
     pageIndex,
@@ -756,12 +785,13 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
     // A document placing itself keeps its own groups, so it copies none.
     optionalContent === 'merge-all' && target !== source ? listedGroups : undefined,
   );
-  const known = placementHostOf(target)?.optionalGroups;
-  for (const group of layers.reported) {
-    if (group.added) {
-      known?.add(group.id);
+  const known = placementHostFor(target).optionalGroups;
+  for (const [id, group] of handles) {
+    if (!known.has(id)) {
+      known.set(id, group);
+      records.placedOptionalContentGroups.set(group, placedGroupRecord(at, layers, record, id));
     }
   }
-  records.set(handle, record);
+  records.forms.set(handle, record);
   return handle;
 };
