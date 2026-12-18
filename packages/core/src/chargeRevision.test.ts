@@ -4471,6 +4471,7 @@ const chargeMeasurements = () => {
         () => charged(inputs.filtersSource, document => document.decodeStream(pdfReference(number, 0))),
       ]),
     ),
+    'contentStreams.unfiltered': () => charged(inputs.filtersSource, document => document.page(0).contentStreams()),
     'decodeStream.wrongLength': () => charged(inputs.wrongLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.blankRun': () => charged(inputs.blankRunSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.afterLastEndstream': () => charged(inputs.afterLastEndstreamSource, document => document.decodeStream(pdfReference(4, 0))),
