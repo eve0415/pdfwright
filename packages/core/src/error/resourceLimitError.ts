@@ -89,7 +89,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `native-artboard-count` — Artboards in Illustrator native data.
  * - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
  * - `object-values` — Values in one content operand, including its root value.
- * - `optional-content-entries` — Array entries read from optional content structures in one inspection, such as one `extractText` call: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, the categories of a Print usage application once more for each group it names, membership dictionary OCGs and visibility expression elements.
+ * - `optional-content-entries` — Array entries read from optional content structures in one inspection, such as one `extractText` call: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, the categories of a Print usage application once more for each group it names, membership dictionary OCGs, visibility expression elements, and, in `listOptionalContent`, the default configuration's Locked array, each group's Intent array and each array of the Order tree read.
  * - `optional-content-order-depth` — Nested arrays of an optional content Order tree, at most 32.
  * - `path-points` — Points one path keeps for drawing, at most 1,048,576.
  * - `predictor-row-bytes` — A FlateDecode or LZWDecode predictor row longer than the row of the image it decodes, which `imageRows` and `renderPage` refuse unless their `predictorRows` option is `any`; `renderPage` decodes a predictor before DCTDecode either way.

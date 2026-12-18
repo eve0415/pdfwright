@@ -41,6 +41,7 @@ import {
   listColorants,
   listFontFaces,
   listFonts,
+  listOptionalContent,
   loadDocument,
   mustPropagate,
   ownedCopy,
@@ -171,6 +172,7 @@ describe('public API', () => {
         'listColorants',
         'listFontFaces',
         'listFonts',
+        'listOptionalContent',
         'loadDocument',
         'matchText',
         'md5',
@@ -845,6 +847,18 @@ describe('@pdfwright/core', () => {
       expected,
       { kind: 'text', ...expected },
     ]);
+  });
+
+  it('lists the optional content groups a created document writes, in creation order', () => {
+    const created = createDocument();
+    created.optionalContentGroup('Zinc');
+    created.optionalContentGroup('白版');
+    const { groups, order } = listOptionalContent(loadDocument(created.save().toBytes()));
+    expect(groups.map(({ name, defaultState, locked }) => [name?.text, defaultState, locked])).toStrictEqual([
+      ['Zinc', 'on', false],
+      ['白版', 'on', false],
+    ]);
+    expect(order).toStrictEqual(groups.map(({ reference }) => ({ kind: 'group', reference, children: [] })));
   });
 
   it('refuses bytes that are not a PDF with the exported error classes', () => {
