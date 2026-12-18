@@ -596,7 +596,7 @@ describe('every public entry point that takes a document', () => {
       {
         xref: 'classic',
         objects: [
-          { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Metadata 8 0 R/OutputIntents[9 0 R]/Version 21 0 R>>' },
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Metadata 8 0 R/OutputIntents[9 0 R]/Version 21 0 R/OCProperties 22 0 R>>' },
           { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox 12 0 R>>' },
           { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox 11 0 R/Resources 4 0 R/Contents 5 0 R/LastModified 13 0 R/PieceInfo 14 0 R>>' },
           { number: 4, body: '<</Font 15 0 R/ColorSpace 16 0 R>>' },
@@ -623,6 +623,8 @@ describe('every public entry point that takes a document', () => {
           { number: 20, body: '<</Unread true>>' },
           // The catalog Version, which decoding a text string marked as UTF-8 reads for the document's version.
           { number: 21, body: `${padding}/1.7` },
+          // The optional content properties, which listing the optional content groups reads.
+          { number: 22, body: `<<${padding}/OCGs[]/D<<>>>>` },
         ],
         trailer: '/Root 1 0 R/Info 7 0 R/ID[<00112233445566778899AABBCCDDEEFF><00112233445566778899AABBCCDDEEFF>]',
       },
@@ -659,7 +661,10 @@ describe('every public entry point that takes a document', () => {
     save: { exhausts: document => document.save() },
     catalog: {
       exempt: 'reads only the catalog, which loading read',
-      rereads: { read: document => document.catalog(), gives: '<</Type/Catalog/Pages 2 0 R/Metadata 8 0 R/OutputIntents[9 0 R]/Version 21 0 R>>' },
+      rereads: {
+        read: document => document.catalog(),
+        gives: '<</Type/Catalog/Pages 2 0 R/Metadata 8 0 R/OutputIntents[9 0 R]/Version 21 0 R/OCProperties 22 0 R>>',
+      },
     },
   } as const satisfies Record<keyof LoadedDocument, Row<LoadedDocument>>;
 
@@ -727,6 +732,7 @@ describe('every public entry point that takes a document', () => {
     // The first embedding in a loaded document lists the file's fonts.
     embedFont: document => core.embedFont(document, font),
     listColorants: document => core.listColorants(document),
+    listOptionalContent: document => core.listOptionalContent(document),
     placePage: document => core.placePage(core.createDocument(), document, 0),
     extractText: document => core.extractText(document, 0),
     walkPaints: document => core.walkPaints(document, 0, () => undefined),

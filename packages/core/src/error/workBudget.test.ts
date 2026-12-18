@@ -366,6 +366,7 @@ const propagatedLimits = {
   'native-group-depth': false,
   'object-values': false,
   'optional-content-entries': false,
+  'optional-content-order-depth': false,
   'path-points': false,
   'predictor-row-bytes': false,
   'read-refused': true,
@@ -464,6 +465,7 @@ const propagatedArguments = {
   'content-operation': false,
   'inline-image-data': false,
   'color-kind': false,
+  'optional-content-group-options': false,
 } as const satisfies Record<InvalidArgumentReason, boolean>;
 
 const isLimitReason = (key: string): key is ResourceLimitReason => Object.hasOwn(propagatedLimits, key);

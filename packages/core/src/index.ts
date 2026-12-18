@@ -97,7 +97,7 @@ export type {
 } from './object/pdfObject.ts';
 export { serializeObject } from './serialize/serializeObject.ts';
 export { createDocument } from './document/pdfDocument.ts';
-export type { PdfOptionalContentGroup } from './document/writeOptionalContent.ts';
+export type { OptionalContentGroupOptions, PdfOptionalContentGroup } from './document/writeOptionalContent.ts';
 export { placePage } from './document/place/placePage.ts';
 export type { PlacePageOptions } from './document/place/placePage.ts';
 export type { PdfForm, PlacementReport } from './document/formRecord.ts';
@@ -142,6 +142,13 @@ export type {
 } from './inspect/fonts/listFonts.ts';
 export type { Type3Glyphs, Type3Summary } from './inspect/fonts/type3Glyphs.ts';
 export { listColorants } from './inspect/colorants/listColorants.ts';
+export { listOptionalContent } from './inspect/optionalContent/listOptionalContent.ts';
+export type {
+  ListOptionalContentOptions,
+  OptionalContentGroupEntry,
+  OptionalContentInventory,
+  OptionalContentOrderNode,
+} from './inspect/optionalContent/listOptionalContent.ts';
 export type { ColorantUse, DeclaredOnlyReason, ListColorantsOptions, PageColorants, PaintedBy, SelectedBy } from './inspect/colorants/listColorants.ts';
 export type { AlternateSummary, ColorantKind } from './inspect/colorants/colorSpaceColorants.ts';
 export { readColorantName } from './inspect/colorantName.ts';

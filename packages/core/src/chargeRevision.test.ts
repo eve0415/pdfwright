@@ -16,6 +16,7 @@ import {
   extractText,
   listColorants,
   listFonts,
+  listOptionalContent,
   loadDocument,
   pdfArray,
   pdfDictionary,
@@ -306,6 +307,7 @@ const expectedInputs = {
   pagedLongParseSource: 'c8c1b4884aa09bb95f9ee7925877134a70b7cbec55f1a94cc43176a899754a5c',
   pagedContentStringSource: 'c4b2c351913f24e553d828c7640dff9bb71ec73c513fd95f80d07e02d7cfcd6c',
   indirectVersionSource: '7a93c375af435263d6d49ed043d76b5fd7dbbbb39473b6170ce90584b5632f49',
+  optionalContentSource: 'ce3c414518cf95f668c9d4648c2ab7f61ec77be8e6b8d71a15be983eccbeb5f7',
   pageProfileSource: 'c028ebac8bbb4ee67800dae2f7cd3df60d06c2e8f62fc24559a8c3d3a6a2c69a',
   selfPlacementVersionSource: '1ff5a168df2035ba3e9e506ef7db2d6dcfa1b14e07b783d4ef5949905d354e52',
   selfPlacementPdfDocSource: '49a3b86d4598e5bd98d6815cec741e56a98f9c2f94b4b2091774781ff782deb1',
@@ -1247,6 +1249,29 @@ const pageProfileSource = (): Uint8Array<ArrayBuffer> =>
     { number: 11, body: flate('/N 4', fograBytes) },
     { number: 12, body: flate('/N 4', outputProfileBytes) },
   ]);
+
+// A file whose three optional content groups are indirect objects, one named through an indirect string, behind a default configuration with OFF, Locked and an Order whose children array follows a group and whose labelled array is reached twice.
+const optionalContentSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        {
+          number: 1,
+          body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[11 0 R 10 0 R 12 0 R]/D<</OFF[12 0 R]/Locked[10 0 R]/Order[10 0 R 20 0 R 21 0 R 21 0 R]>>>>>>',
+        },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>>>' },
+        { number: 10, body: '<</Type/OCG/Name<FEFF767D>/Intent[/View/Design]>>' },
+        { number: 11, body: '<</Type/OCG/Name(Cut)/Usage<</Print<</PrintState/OFF>>/View<</ViewState/ON>>>>>>' },
+        { number: 12, body: '<</Type/OCG/Name 13 0 R>>' },
+        { number: 13, body: '(Varnish)' },
+        { number: 20, body: '[11 0 R]' },
+        { number: 21, body: '[(Finishing)12 0 R]' },
+      ],
+    },
+  ]).bytes;
 
 // A PDF 1.7 file whose catalog Version 2.0 is the indirect object 9, which a load leaves unread.
 const indirectVersionSource = (): Uint8Array<ArrayBuffer> =>
@@ -3753,6 +3778,7 @@ const inputs = {
   pagedLongParseSource: pagedLongParseSource(),
   pagedContentStringSource: pagedContentStringSource(),
   indirectVersionSource: indirectVersionSource(),
+  optionalContentSource: optionalContentSource(),
   pageProfileSource: pageProfileSource(),
   selfPlacementVersionSource: selfPlacementVersionSource(),
   selfPlacementPdfDocSource: selfPlacementVersionSource('(A)'),
@@ -5055,6 +5081,14 @@ const chargeMeasurements = () => {
     'readTextString.indirectVersion': () =>
       charged(inputs.indirectVersionSource, document => {
         expect(readTextString(document, Uint8Array.of(0xef, 0xbb, 0xbf, 0x41)).encoding, 'The catalog Version 2.0 must be read.').toBe('utf8');
+      }),
+    // The groups, their names and usage and the Order arrays are read once each, the labelled array reached twice included.
+    'listOptionalContent.groupsAndOrder': () =>
+      charged(inputs.optionalContentSource, document => {
+        expect(
+          listOptionalContent(document).groups.map(({ name }) => name?.text),
+          'The three groups must be read.',
+        ).toStrictEqual(['Cut', '白', 'Varnish']);
       }),
     // The output intent shares object 12, after decoding object 11, whose N is 4 too, once for its two names, and not object 10, whose N is 3.
     'writeGtsPdfxOutputIntent.pageProfile': () =>
