@@ -248,7 +248,7 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
     return group;
   };
   const several = model.artboards.length > 1;
-  const pages = model.artboards.map((artboard): PdfPage => {
+  const pages = model.artboards.map((artboard, artboardIndex): PdfPage => {
     const x = length(artboard.x ?? 0);
     const y = length(artboard.y ?? 0);
     const width = length(artboard.width);
@@ -305,7 +305,12 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
     const bbox = rect(subtract(x, length(left)), subtract(y, length(bottom)), add(add(x, width), length(right)), add(add(y, height), length(top)));
     const resources: PageResources = { document, separation, images, bbox };
     page.draw(content => {
-      content.transform(1, 0, 0, 1, subtract(length(left), x), subtract(length(bottom), y));
+      // The first artboard lies at 0 0, so its page is moved by the bleed alone, written as given.
+      if (artboardIndex === 0) {
+        content.transform(1, 0, 0, 1, left, bottom);
+      } else {
+        content.transform(1, 0, 0, 1, subtract(length(left), x), subtract(length(bottom), y));
+      }
       for (const [index, layer] of model.layers.entries()) {
         if (layer.visible === false) {
           continue;
