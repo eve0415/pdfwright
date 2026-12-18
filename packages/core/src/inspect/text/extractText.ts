@@ -314,13 +314,13 @@ interface Visibility {
   readonly empty: boolean;
 }
 
-// ISO 32000-1:2008, 8.11.3.1: hidden optional content "shall not be drawn". 9.3.6, Table 106 and 8.4.5, Table 58: what a glyph's render mode paints with, and whether any of it is seen; a transparency group's alpha applies to everything in it (11.6.4.4).
 const finiteNumbers = (values: ReadonlyArray<number>): boolean => values.every(value => Number.isFinite(value));
 
 // Whether every number of a glyph's geometry that its record reports is finite, so that it has a place to report; the core boxes, which are not reported, are only tested against fills and the clip.
 const finiteGeometry = ({ origin, advance, quad, fontSize }: GlyphGeometry): boolean =>
   Number.isFinite(fontSize) && finiteNumbers(origin) && finiteNumbers(advance) && finiteNumbers(quad);
 
+// ISO 32000-1:2008, 8.11.3.1: hidden optional content "shall not be drawn". 9.3.6, Table 106 and 8.4.5, Table 58: what a glyph's render mode paints with, and whether any of it is seen; a transparency group's alpha applies to everything in it (11.6.4.4).
 const invisibility = (state: GraphicsState, { hidden, type3, seen, sources, degenerate, empty }: Visibility): InvisibleBecause | undefined => {
   if (hidden) {
     return 'optional-content';
