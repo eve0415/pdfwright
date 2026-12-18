@@ -185,6 +185,7 @@ export type { CreatedSaveOptions, DocumentOptions, PageOptions, PdfDocument, Pdf
 export type { ObjectStreamMode } from './save/objectStreamWriter.ts';
 export type { DocumentInfo, InfoValue, TextString } from './metadata/documentInfo.ts';
 export { readMetadata } from './metadata/readMetadata.ts';
+export { readTextString } from './metadata/readTextString.ts';
 export type { ComponentPacket, DocumentMetadata, MetadataPackets, MetadataScope, ReadMetadataOptions } from './metadata/readMetadata.ts';
 export { setMetadata } from './metadata/setMetadata.ts';
 export type { MetadataChange, SetMetadataOptions } from './metadata/setMetadata.ts';
