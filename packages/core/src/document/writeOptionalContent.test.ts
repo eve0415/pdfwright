@@ -636,6 +636,8 @@ const refusals: ReadonlyArray<{
   },
   { name: 'an order that is not an array', tree: ({ art }) => ({ group: art, children: [] }), error: ValidationError, reason: 'optional-content-order' },
   { name: 'children that are not an array', tree: ({ art, cut }) => [{ group: art, children: cut }], error: ValidationError, reason: 'optional-content-order' },
+  { name: 'a group node without children', tree: ({ art }) => [{ group: art }], error: ValidationError, reason: 'optional-content-order' },
+  { name: 'a label node without children', tree: () => [{ label: 'L' }], error: ValidationError, reason: 'optional-content-order' },
   {
     name: 'a node with children and neither group nor label',
     tree: ({ art }) => [{ children: [art] }],

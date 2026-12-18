@@ -124,7 +124,7 @@ export const optionalContentOrderRecord = (order: OptionalContentOrder, groups: 
     }
     const node: unknown = frame.nodes[frame.index];
     frame.index += 1;
-    if (typeof node !== 'object' || node === null || !('children' in node)) {
+    if (typeof node !== 'object' || node === null || !('children' in node || 'group' in node || 'label' in node)) {
       frame.items.push(reference(node));
       continue;
     }
@@ -132,7 +132,7 @@ export const optionalContentOrderRecord = (order: OptionalContentOrder, groups: 
       throw orderError('an optional content order reaches one node twice');
     }
     visited.add(node);
-    const { children } = node;
+    const children = 'children' in node ? node.children : undefined;
     if (!Array.isArray(children)) {
       throw orderError('the children of an optional content order node must be an array');
     }
