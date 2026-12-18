@@ -1304,7 +1304,12 @@ describe('glyph ink boxes', () => {
       ['ResourceLimitError', 'font-charstring-steps'],
       ['UnsupportedFeatureError', 'font-glyph-bounds'],
     ]);
-    expect(refusal(cidKeyed, 2)).toStrictEqual(['ParseError', 'font-invalid']);
+    expect([1, 2, 3, 4].map(glyph => refusal(cidKeyed, glyph))).toStrictEqual([
+      ['ParseError', 'font-invalid'],
+      ['ParseError', 'font-invalid'],
+      ['ResourceLimitError', 'font-charstring-steps'],
+      ['UnsupportedFeatureError', 'font-glyph-bounds'],
+    ]);
     expect([nameKeyed.glyphBounds(0), cidKeyed.glyphBounds(0)]).toStrictEqual([
       [0, 0, 100, 100],
       [0, 0, 100, 100],
