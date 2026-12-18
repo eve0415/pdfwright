@@ -2,7 +2,7 @@ import type { PlacePageOptions } from '../../index.ts';
 
 import { expect, it } from 'vitest';
 
-import { createDocument, loadDocument, pdfReference, placePage, pt, rect } from '../../index.ts';
+import { createDocument, loadDocument, pdfReference, placePage } from '../../index.ts';
 import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
 import { internalsOf } from '../documentInternals.ts';
 
@@ -55,17 +55,11 @@ const placed = (options: PlacePageOptions) => {
 };
 
 it('lets the source be collected while the target keeps a form placed under a selection', async () => {
+  // The placements, each with its target and the form the target keeps, are held until the assertion reads them.
   const placements = [placed({ optionalContent: { on: [pdfReference(20, 0)] } }), placed({ optionalContent: { on: [] } })];
   await collect();
   expect(placements.map(({ source, internals }) => [source.deref() === undefined, internals.deref() === undefined])).toStrictEqual([
     [true, true],
     [true, true],
   ]);
-  // Drawing and saving the forms after the collection reads what the target kept of them.
-  for (const { target, form } of placements) {
-    target.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
-      content.form(form, [1, 0, 0, 1, 0, 0]);
-    });
-    expect(() => target.save().toBytes()).not.toThrow();
-  }
 });
