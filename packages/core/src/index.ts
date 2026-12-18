@@ -178,13 +178,17 @@ export type { DuplicateRuns, FoldApplied, MatchTextOptions, TextDifference, Text
 export type { TextFold } from './inspect/text/folds.ts';
 export type { EmbeddedCmap } from './inspect/text/glyphEvidence.ts';
 export type { InspectWarning, InspectWarningCode } from './content/inspectWarning.ts';
+export type { PageContentStreams } from './content/pageContent.ts';
 export { readContentOperations } from './content/contentOperations.ts';
 export type { ContentOperand, ContentOperation, InlineImage, ReadContentOptions } from './content/contentOperations.ts';
+export { writeContentOperations } from './content/writeContentOperations.ts';
+export type { WriteContentOptions } from './content/writeContentOperations.ts';
 export type { FontWarningCode } from './font/fontModel.ts';
 export type { CreatedSaveOptions, DocumentOptions, PageOptions, PdfDocument, PdfPage } from './document/pdfDocument.ts';
 export type { ObjectStreamMode } from './save/objectStreamWriter.ts';
 export type { DocumentInfo, InfoValue, TextString } from './metadata/documentInfo.ts';
 export { readMetadata } from './metadata/readMetadata.ts';
+export { readTextString } from './metadata/readTextString.ts';
 export type { ComponentPacket, DocumentMetadata, MetadataPackets, MetadataScope, ReadMetadataOptions } from './metadata/readMetadata.ts';
 export { setMetadata } from './metadata/setMetadata.ts';
 export type { MetadataChange, SetMetadataOptions } from './metadata/setMetadata.ts';

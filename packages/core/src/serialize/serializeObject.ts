@@ -39,12 +39,23 @@ const writeEscape = (writer: ByteWriter, letter: number): void => {
   writer.writeByte(letter);
 };
 
+// ISO 32000-1:2008, 7.3.5 requires hexadecimal escapes for nonregular name bytes and for NUMBER SIGN.
+const escapedInName = (byte: number): boolean => byte < 0x21 || byte > 0x7e || DELIMITERS.includes(String.fromCodePoint(byte));
+
+/** The bytes the as-read mode writes for a name, its slash included. */
+export const nameSpellingLength = (bytes: Uint8Array): number => {
+  let length = 1;
+  for (const byte of bytes) {
+    length += escapedInName(byte) ? 3 : 1;
+  }
+  return length;
+};
+
 // ISO 32000-1:2008, 7.3.5 defines a name as any bytes except null, and ISO 32000-2:2020, Annex C, Table C.1 calls 127 bytes a recommendation of previous versions; the lexer keeps longer names and a null byte, which this writes as #00, as read.
 const writeNameBytes = (writer: ByteWriter, bytes: Uint8Array): void => {
-  // ISO 32000-1:2008, 7.3.5 requires hexadecimal escapes for nonregular name bytes and for NUMBER SIGN.
   writer.writeByte(0x2f);
   for (const byte of bytes) {
-    if (byte < 0x21 || byte > 0x7e || DELIMITERS.includes(String.fromCodePoint(byte))) {
+    if (escapedInName(byte)) {
       writer.writeByte(0x23);
       writeHexByte(writer, byte);
     } else {
@@ -74,7 +85,7 @@ const safeInteger = (value: number): string => {
   return Object.is(value, -0) ? '0' : String(value);
 };
 
-const realToken = (object: Extract<PdfDirectObject, { kind: 'real' }>, mode: WriteMode): string => {
+export const realToken = (object: Extract<PdfDirectObject, { kind: 'real' }>, mode: WriteMode): string => {
   const locked = object[lockedRealPrecision];
   let precision: number;
   if (locked !== undefined) {
