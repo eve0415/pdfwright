@@ -1,0 +1,12 @@
+import type { PdfDocument, PdfForm } from '@pdfwright/core';
+
+import { listOptionalContent, loadDocument, placePage } from '@pdfwright/core';
+
+// Places the first page of `input` into `target` with only the layers named `name` drawn, as artwork with no layers of its own, leaving out the content outside any layer.
+export const placeLayer = (target: PdfDocument, input: Uint8Array, name: string): PdfForm => {
+  const source = loadDocument(input);
+  const on = listOptionalContent(source)
+    .groups.filter(group => group.name?.text === name)
+    .map(group => group.reference);
+  return placePage(target, source, 0, { optionalContent: { on }, unlayered: 'drop' });
+};
