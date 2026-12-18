@@ -10,7 +10,7 @@ import { HeldBytes } from '../../document/heldBytes.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
@@ -22,9 +22,19 @@ const LARGE = { maxBytes: 2 ** 40, reason: 'max-processed-bytes', call: 'extract
 const UNCACHED = { parsedObjectCacheBytes: 0 } as const satisfies LoadOptions;
 
 const program = syntheticTrueType({ name: 'Mono', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] });
+// The same program with an fpgm table of 30,000 bytes, which no read here parses, so that its decode is most of what the call holds.
+const largeProgram = syntheticTrueType({
+  name: 'Mono',
+  glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }],
+  characters: [[0x41, 1]],
+  extraTables: [['fpgm', Array.from({ length: 30_000 }, () => 0)]],
+});
+
+// The bytes as ASCIIHexDecode data, without its end-of-data marker.
+const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
 // A Type 0 font over a CIDFontType2 font with an Identity CIDToGIDMap, so that each glyph's index is known and its ink box is read from the embedded program (ISO 32000-1:2008, 9.7.4.2 and Table 117), which the FontFile2 stream holds hex-encoded unless `raw`, so that decoding it makes a buffer of its own.
-const cidFont = (raw = false): ReadonlyArray<TestObject> => [
+const cidFont = (raw = false, font: Uint8Array = program): ReadonlyArray<TestObject> => [
   { number: 100, body: '<</Type/Font/Subtype/Type0/BaseFont/Mono/Encoding/Identity-H/DescendantFonts[101 0 R]>>' },
   {
     number: 101,
@@ -33,15 +43,28 @@ const cidFont = (raw = false): ReadonlyArray<TestObject> => [
   { number: 102, body: '<</Type/FontDescriptor/FontName/Mono/Flags 32/Ascent 800/Descent -200/FontFile2 103 0 R>>' },
   {
     number: 103,
-    body: raw
-      ? streamBody('', latin1Text(program))
-      : streamBody('/Filter/ASCIIHexDecode', `${[...program].map(byte => byte.toString(16).padStart(2, '0')).join('')}>`),
+    body: raw ? streamBody('', latin1Text(font)) : streamBody('/Filter/ASCIIHexDecode', `${hex(font)}>`),
   },
 ];
 
 // A page showing `count` glyphs of CID 1 in one string.
 const glyphs = (count: number, raw = false): Uint8Array =>
   textPdfBytes({ pages: [{ content: `BT /T 10 Tf 1 1 Td <${'0001'.repeat(count)}> Tj ET`, resources: '/Font<</T 100 0 R>>' }], objects: cidFont(raw) });
+
+// A page showing three glyphs of CID 1 in the font whose program is `largeProgram`.
+const largeGlyphs = textPdfBytes({
+  pages: [{ content: `BT /T 10 Tf 1 1 Td <${'0001'.repeat(3)}> Tj ET`, resources: '/Font<</T 100 0 R>>' }],
+  objects: cidFont(false, largeProgram),
+});
+
+// A page showing three glyphs of CID 1 in the font whose FontFile2 stream holds the program hex-encoded twice, the inner encoding ending in a character that is not a hexadecimal digit, so that the second ASCIIHexDecode filter fails once the first has written all of its output.
+const failingChain = textPdfBytes({
+  pages: [{ content: `BT /T 10 Tf 1 1 Td <${'0001'.repeat(3)}> Tj ET`, resources: '/Font<</T 100 0 R>>' }],
+  objects: [
+    ...cidFont().slice(0, 3),
+    { number: 103, body: streamBody('/Filter[/ASCIIHexDecode/ASCIIHexDecode]', `${hex(latin1Bytes(`${hex(program)}zz>`))}>`) },
+  ],
+});
 
 // A page showing one glyph and then 200 opaque rectangle fills of different widths, the first 12 of which reach its box, so that the fills kept to test it against are most of what the call holds, and a repeat of the first, which the fills kept count again and the index, having seen its rectangle under its clip, does not.
 const covers = textPdfBytes({
@@ -115,10 +138,12 @@ const documentHolders = (objectNumbers: number): Record<string, readonly [number
   'The endstream index': [0, 0],
 });
 
-// The class, reason and holder of what extracting the first page of `bytes`, loaded under `load`, under `options` throws, the holder being what its detail names before "would hold"; undefined when it returns.
-const refusal = (bytes: Uint8Array, options: ExtractTextOptions, load: LoadOptions = UNCACHED): readonly [boolean, string, string | undefined] | undefined => {
+type Refusal = readonly [boolean, string, string | undefined] | undefined;
+
+// The class, reason and holder of what `run` throws, the holder being what its detail names before "would hold"; undefined when it returns.
+const thrownBy = (run: () => void): Refusal => {
   try {
-    extractText(loadDocument(bytes, load), 0, options);
+    run();
   } catch (error: unknown) {
     if (!(error instanceof Error)) {
       throw error;
@@ -128,7 +153,19 @@ const refusal = (bytes: Uint8Array, options: ExtractTextOptions, load: LoadOptio
   return undefined;
 };
 
+// What extracting the first page of `bytes`, loaded under `load`, under `options` throws, as `thrownBy` gives it.
+const refusal = (bytes: Uint8Array, options: ExtractTextOptions, load: LoadOptions = UNCACHED): Refusal =>
+  thrownBy(() => extractText(loadDocument(bytes, load), 0, options));
+
 const heldBy = (holder: string): readonly [boolean, string, string] => [true, 'max-held-bytes', holder];
+
+// What extracting the first page of `bytes`, loaded with no parsed object kept, under `maxHeldBytes` throws, as `thrownBy` gives it, with the processed bytes the call charged.
+const chargedRefusal = (bytes: Uint8Array, maxHeldBytes: number): { readonly refusal: Refusal; readonly processed: number } => {
+  const document = loadDocument(bytes, UNCACHED);
+  const budget = createBudget([document]);
+  const refused = thrownBy(() => budget.run(() => extractText(document, 0, { maxHeldBytes })));
+  return { refusal: refused, processed: budget.processedBytes.spent };
+};
 
 describe('extractText under a held-bytes ledger with a bound', () => {
   it('counts each glyph record with its code, so that three and seven glyphs differ by four records and their boxes', () => {
@@ -139,8 +176,8 @@ describe('extractText under a held-bytes ledger with a bound', () => {
           ...documentHolders(104),
           'The font metrics lookups': [2048, 0],
           'The font cache': [8355, 0],
-          // The 796 bytes of the program, decoded from its hex form, which its ink boxes are read from.
-          'The font programs': [796, 0],
+          // The program, decoded from its hex form, which its ink boxes are read from, at its peak as its decoder copies it out: 1,820 bytes, the decoder's buffer of 1,024 bytes, grown from 256 through 512, beside the 796 bytes of the program, which stay taken.
+          'The font programs': [1820, 0],
           'The optional content': [0, 0],
           // 610 bytes a glyph: 608 and its two bytes of code, with no text, since nothing maps CID 1 to any.
           'The glyph records': [1830, 0],
@@ -160,7 +197,7 @@ describe('extractText under a held-bytes ledger with a bound', () => {
           ...documentHolders(104),
           'The font metrics lookups': [2048, 0],
           'The font cache': [8355, 0],
-          'The font programs': [796, 0],
+          'The font programs': [1820, 0],
           'The optional content': [0, 0],
           'The glyph records': [4270, 0],
           'The glyph boxes': [2352, 0],
@@ -183,7 +220,7 @@ describe('extractText under a held-bytes ledger with a bound', () => {
         ...documentHolders(104),
         'The font metrics lookups': [2048, 0],
         'The font cache': [8355, 0],
-        'The font programs': [796, 0],
+        'The font programs': [1820, 0],
         'The optional content': [0, 0],
         'The glyph records': [610, 0],
         'The glyph boxes': [336, 0],
@@ -271,8 +308,50 @@ describe('extractText maxHeldBytes', () => {
   });
 
   it('ends the call when the decoded program is refused, rather than reading the program as damaged', () => {
-    // 14,162 bytes leave room for everything taken before the program is decoded and not for its 796 bytes.
+    // 14,162 bytes leave room for everything taken before the program is decoded and not for the first 256 bytes its decoder takes.
     expect(refusal(glyphs(3), { maxHeldBytes: 14_162 })).toStrictEqual(heldBy('The font programs'));
+  });
+
+  it('takes the program as its decoder writes it, extracting at the peak the decode sets and refusing the program one byte below it', () => {
+    // The 14,162 bytes taken before the program, and its 63,580 bytes at their peak as its decoder copies it out: the decoder's buffer of 32,768 bytes, grown from 256 by doubling, beside the 30,812 bytes of the program, which stay taken.
+    const counted = holders(largeGlyphs);
+    expect([largeProgram.length, counted.peak, counted.holders['The font programs']]).toStrictEqual([30_812, 77_742, [63_580, 0]]);
+    expect(extracted(largeGlyphs, { maxHeldBytes: 77_742 })).toStrictEqual(extracted(largeGlyphs));
+    expect(refusal(largeGlyphs, { maxHeldBytes: 77_741 })).toStrictEqual(heldBy('The font programs'));
+  });
+
+  it('refuses the program before its decoder has written all of it', () => {
+    // At 38,738 bytes, 24,576 past the 14,162 taken before the program, the decoder's buffer grows to 16,384 bytes beside the 8,192 it replaces and is refused growing to 32,768, so the 14,428 bytes of the program past the 16,384 it wrote are neither written nor charged; at 77,741 the program is refused only as it is copied out of a buffer holding all of it.
+    const early = chargedRefusal(largeGlyphs, 38_738);
+    const late = chargedRefusal(largeGlyphs, 77_741);
+    expect([early.refusal, late.refusal, late.processed - early.processed]).toStrictEqual([heldBy('The font programs'), heldBy('The font programs'), 14_428]);
+  });
+
+  it('refuses an unfiltered program a source read on demand gives before the source is asked for its bytes', () => {
+    // The 796 bytes of the program read from the source, past the 14,162 bytes taken before it, fit 14,958 bytes, and the call goes on to refuse the glyph records; at 14,957 the program is refused before they are read.
+    const bytes = glyphs(3, true);
+    const read = (maxHeldBytes: number): readonly [Refusal, number] => {
+      let total = 0;
+      const source: RandomAccessSource = {
+        byteLength: bytes.length,
+        read(offset, target) {
+          total += target.length;
+          target.set(bytes.subarray(offset, offset + target.length));
+          return target.length;
+        },
+      };
+      const refused = thrownBy(() => extractText(loadDocument(source, UNCACHED), 0, { maxHeldBytes }));
+      return [refused, total];
+    };
+    const [refused, readRefused] = read(14_957);
+    const [fitted, readFitted] = read(14_958);
+    expect([refused, fitted, readFitted - readRefused]).toStrictEqual([heldBy('The font programs'), heldBy('The glyph records'), 796]);
+  });
+
+  it('keeps nothing taken for a program whose second filter fails, once the first has written its output', () => {
+    // The first filter's 1,595 bytes of output at its peak, beside the 2,048 bytes of the buffer they are copied out of; none of them stays taken once the second filter fails, so the rest of the call holds no more for the program.
+    const counted = holders(failingChain);
+    expect([counted.peak, counted.holders['The font programs']]).toStrictEqual([17_805, [3643, 0]]);
   });
 
   it('takes the smaller of its own bound and the document cap LoadOptions.maxHeldBytes sets', () => {

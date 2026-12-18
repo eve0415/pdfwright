@@ -1,5 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { EditedObjects } from '../document/editedObjects.ts';
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { DecodeContext } from '../filter/decodeStream.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -75,6 +76,7 @@ const decode = <Data extends StreamBytes>(
   stream: PdfStream,
   decoder: (value: PdfStream, context: DecodeContext) => Data,
   meter: WorkMeter = currentMeter(),
+  held?: HeldCount,
 ): Data | ParseError | UnsupportedFeatureError => {
   try {
     return decoder(stream, {
@@ -85,6 +87,7 @@ const decode = <Data extends StreamBytes>(
         // Flate trailer warnings leave the decoded data usable; the reader of the data reports what it lacks.
       },
       deref: value => source.objects.deref(value),
+      held,
     });
   } catch (error) {
     if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
@@ -97,8 +100,12 @@ const decode = <Data extends StreamBytes>(
 const messageOf = <Data extends StreamBytes>(data: Data | ParseError | UnsupportedFeatureError): Data | string =>
   data instanceof ParseError || data instanceof UnsupportedFeatureError ? data.message : data;
 
-/** A stream's decoded data, or the reason it cannot be decoded; decoded data past `maxDecodedBytes` throws ResourceLimitError. */
-export const decodedData = (source: FontSource, stream: PdfStream): Uint8Array | string => messageOf(decode(source, stream, decodeStream));
+/**
+ * A stream's decoded data, or the reason it cannot be decoded; decoded data past `maxDecodedBytes` throws ResourceLimitError.
+ * Given `held`, the decode takes through it what DecodeContext `held` takes, each buffer before it is allocated, and leaves the decoded data taken; what a decode that throws or cannot be read took stays taken too, for the caller to give back.
+ */
+export const decodedData = (source: FontSource, stream: PdfStream, held?: HeldCount): Uint8Array | string =>
+  messageOf(decode(source, stream, decodeStream, undefined, held));
 
 /** A stream's decoded data as decodedData decodes it, or the error that stopped the decoding, for a reader that reports the error's reason; decoded data past `maxDecodedBytes` throws ResourceLimitError. */
 export const decodedDataOrError = (source: FontSource, stream: PdfStream): Uint8Array | ParseError | UnsupportedFeatureError =>
