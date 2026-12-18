@@ -8,12 +8,24 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { formatLength, mm, pt } from '../length/length.ts';
-import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfNameFromBytes, pdfReal, pdfReference, pdfString } from '../object/pdfObject.ts';
-import { ValueWalk } from '../object/valueWalk.ts';
+import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import {
+  PdfDictionaryEntries,
+  lockedRealPrecision,
+  pdfArray,
+  pdfDictionary,
+  pdfInteger,
+  pdfName,
+  pdfNameFromBytes,
+  pdfReal,
+  pdfReference,
+  pdfString,
+} from '../object/pdfObject.ts';
+import { DEFAULT_WALK_LIMITS, ValueWalk } from '../object/valueWalk.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { parseObject } from '../parse/parseObject.ts';
 
-import { serializeObject, writeDirectWith } from './serializeObject.ts';
+import { AS_READ, serializeObject, writeDirectWith } from './serializeObject.ts';
 
 const ascii = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 const nested = (value: PdfDirectObject, depth: number): PdfDirectObject => {
@@ -451,6 +463,118 @@ describe('object serialization', () => {
       const value = (state / 4_294_967_296) * 10 ** ((index % 20) - 8);
       expect(write(pdfReal(value))).not.toMatch(/[eE]/u);
     }
+  });
+});
+
+const writeAsRead = (value: PdfDirectObject, fractionDigits?: number, limits: WalkLimits = DEFAULT_WALK_LIMITS): string => {
+  const writer = new ByteWriter();
+  writeDirectWith(writer, value, { [AS_READ]: true, fractionDigits }, new ValueWalk('the value', limits));
+  return ascii(writer.toUint8Array());
+};
+const writeAtTen = (value: PdfDirectObject): string => ascii(serializeObject(value, { fractionDigits: 10 }));
+// The object the parser reads from `text`, and the codes of the warnings the lexer gives on the way.
+const readBack = (text: string): { readonly object: unknown; readonly warnings: ReadonlyArray<string> } => {
+  const warnings: Array<string> = [];
+  const lexer = new Lexer({ bytes: new TextEncoder().encode(text), base: 0, final: true }, 0, {
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    maxObjectBytes: Number.POSITIVE_INFINITY,
+    names: new Map(),
+    warn: warning => warnings.push(warning.code),
+  });
+  return { object: parseObject(lexer, 256), warnings };
+};
+const letters = (length: number, nullAt?: number): Uint8Array => {
+  const bytes = new Uint8Array(length).fill(0x41);
+  if (nullAt !== undefined) {
+    bytes[nullAt] = 0;
+  }
+  return bytes;
+};
+const name = (bytes: Uint8Array): PdfDirectObject => ({ kind: 'name', bytes });
+const keyed = (key: Uint8Array): PdfDirectObject => pdfDictionary(parsedDictionaryEntries([[key, pdfInteger(1)]]));
+
+// serializeObject's outputs and refusals for these inputs were recorded before the as-read mode was added.
+describe('as-read mode', () => {
+  it.each([
+    [1, '1.0', '1'],
+    [0.12345678901, '0.12345678901', '0.123456789'],
+    [0.1 + 0.2, '0.30000000000000004', '0.3'],
+    [1.234e-7, '0.0000001234', '0.0000001234'],
+    [1e21, '1000000000000000000000.0', '1000000000000000000000.0'],
+    [5e-324, `0.${'0'.repeat(323)}5`, '0'],
+    [-0, '0.0', '0'],
+  ])('writes the real %s as %s, where serializeObject at 10 digits writes %s', (value, asRead, atTen) => {
+    expect(writeAsRead(pdfReal(value))).toBe(asRead);
+    expect(writeAtTen(pdfReal(value))).toBe(atTen);
+    expect(readBack(asRead)).toStrictEqual({ object: pdfReal(Object.is(value, -0) ? 0 : value), warnings: [] });
+  });
+
+  it('writes a real above 3.403 × 10^38, which serializeObject refuses', () => {
+    expect(writeAsRead(pdfReal(3.5e38))).toBe(`35${'0'.repeat(37)}.0`);
+    expect(() => writeAtTen(pdfReal(3.5e38))).toThrow(InvalidArgumentError);
+  });
+
+  it('rounds reals as serializeObject does when given fractional digits, and still writes names as read', () => {
+    const value = pdfArray([pdfReal(0.12345678901), pdfReal(1), name(letters(128))]);
+    expect(writeAsRead(value, 5)).toBe(`[0.12346 1 /${'A'.repeat(128)}]`);
+  });
+
+  it('writes a length at its locked precision or at 10 digits, and a locked real at its precision', () => {
+    expect(writeAsRead(pdfReal(mm(1)))).toBe('2.8346456693');
+    expect(writeAsRead({ ...pdfReal(mm(1)), [lockedRealPrecision]: 2 })).toBe('2.83');
+    expect(writeAsRead({ ...pdfReal(1.23456), [lockedRealPrecision]: 2 })).toBe('1.23');
+  });
+
+  it.each([
+    ['127 bytes', letters(127), `/${'A'.repeat(127)}`, []],
+    ['128 bytes', letters(128), `/${'A'.repeat(128)}`, ['name-too-long']],
+    ['127 bytes with a null byte', letters(127, 1), `/A#00${'A'.repeat(125)}`, ['name-contains-null']],
+    ['128 bytes with a null byte', letters(128, 1), `/A#00${'A'.repeat(126)}`, ['name-contains-null', 'name-too-long']],
+  ])('writes a name of %s as a value and as a key', (_, bytes, written, warnings) => {
+    expect(writeAsRead(name(bytes))).toBe(written);
+    expect(readBack(written)).toStrictEqual({ object: name(bytes), warnings });
+    expect(writeAsRead(keyed(bytes))).toBe(`<<${written} 1>>`);
+    expect(readBack(`<<${written} 1>>`)).toStrictEqual({ object: keyed(bytes), warnings });
+  });
+
+  it('writes the names serializeObject accepts as it writes them, and refuses the others there', () => {
+    expect(writeAtTen(name(letters(127)))).toBe(`/${'A'.repeat(127)}`);
+    expect(writeAtTen(keyed(letters(127)))).toBe(`<</${'A'.repeat(127)} 1>>`);
+    for (const bytes of [letters(128), letters(127, 1), letters(128, 1)]) {
+      expect(() => writeAtTen(name(bytes))).toThrow(InvalidArgumentError);
+      expect(() => writeAtTen(keyed(bytes))).toThrow(InvalidArgumentError);
+    }
+  });
+
+  it.each([
+    [9_999_999_999, 0, '9999999999 0 R'],
+    [-1, 0, '-1 0 R'],
+    [1, -1, '1 -1 R'],
+  ])('writes the reference %s %s R', (objectNumber, generation, written) => {
+    const reference: PdfDirectObject = { kind: 'reference', objectNumber, generation };
+    expect(writeAsRead(reference)).toBe(written);
+    expect(readBack(written)).toStrictEqual({ object: reference, warnings: [] });
+  });
+
+  it('writes the references serializeObject accepts as it writes them, and refuses an object number past 2,147,483,647 there', () => {
+    expect(writeAtTen({ kind: 'reference', objectNumber: -1, generation: 0 })).toBe('-1 0 R');
+    expect(writeAtTen({ kind: 'reference', objectNumber: 1, generation: -1 })).toBe('1 -1 R');
+    expect(() => writeAtTen({ kind: 'reference', objectNumber: 9_999_999_999, generation: 0 })).toThrow(InvalidArgumentError);
+  });
+
+  it.each([
+    [2 ** 53, 0],
+    [1, 2 ** 53],
+    [1.5, 0],
+  ])('refuses the reference %s %s R, whose numbers are not safe integers', (objectNumber, generation) => {
+    expect(() => writeAsRead({ kind: 'reference', objectNumber, generation })).toThrow(InvalidArgumentError);
+  });
+
+  it('writes as read below the depth where containers go on a stack of their own', () => {
+    const value = pdfArray([
+      pdfArray([keyed(letters(128)), pdfReal(1), name(letters(3, 1)), { kind: 'reference', objectNumber: 9_999_999_999, generation: 0 }]),
+    ]);
+    expect(writeAsRead(value, undefined, { ...DEFAULT_WALK_LIMITS, recursionDepth: 1 })).toBe(`[[<</${'A'.repeat(128)} 1>> 1.0 /A#00A 9999999999 0 R]]`);
   });
 });
 
