@@ -1,4 +1,4 @@
-import type { FillRule, Paint, PathGeometry, PathItem, Point, Subpath } from '../model/illustratorDocument.ts';
+import type { FillRule, LineCap, LineJoin, Paint, PathGeometry, PathItem, Point, Stroke, Subpath } from '../model/illustratorDocument.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
@@ -126,6 +126,29 @@ const writePaint = (writer: NativeWriter, paint: Paint, channel: 'fill' | 'strok
   }
 };
 
+// ISO 32000-1:2008, 8.4.3.3, Table 54 and 8.4.3.4, Table 55: line cap and line join styles 0, 1 and 2.
+const CAP_CODES = { butt: '0', round: '1', projecting: '2' } as const satisfies Record<LineCap, string>;
+const JOIN_CODES = { miter: '0', round: '1', bevel: '2' } as const satisfies Record<LineJoin, string>;
+
+/**
+ * The stroke style line, which sets the line cap, line join, line width, miter limit and dash in the order of Illustrator 30.8.2 saves, `0 J 0 j 1 w 10 M []0 d` for a path that is not stroked.
+ * The dash is spelled `[3 2 ]0 d`, with a space after each length, as in files saved by Illustrator 28 to 31, and an empty array, a solid line whatever its phase (ISO 32000-1:2008, 8.4.3.6), is written with phase 0.
+ */
+export const strokeStyleLine = (stroke: Stroke | undefined): string => {
+  if (stroke === undefined) {
+    return '0 J 0 j 1 w 10 M []0 d';
+  }
+  const lengths = stroke.dash?.array ?? [];
+  const phase = lengths.length === 0 || stroke.dash === undefined ? '0' : formatNativeNumber(stroke.dash.phase);
+  return [
+    `${CAP_CODES[stroke.cap ?? 'butt']} J`,
+    `${JOIN_CODES[stroke.join ?? 'miter']} j`,
+    `${formatNativeNumber(stroke.width)} w`,
+    `${formatNativeNumber(stroke.miterLimit ?? 10)} M`,
+    `[${lengths.map(length => `${formatNativeNumber(length)} `).join('')}]${phase} d`,
+  ].join(' ');
+};
+
 /** Writes one native filled, stroked or fill-and-stroke path object, or a compound path of one such object per subpath. */
 export const writePath = (writer: NativeWriter, item: PathItem, options: NativePathOptions = {}): void => {
   const rule = item.geometry.fillRule ?? 'nonzero';
@@ -145,7 +168,7 @@ export const writePath = (writer: NativeWriter, item: PathItem, options: NativeP
       writePaint(writer, item.stroke.paint, 'stroke');
     }
     writer.line('0 1 0 0 0 Xy');
-    writer.line(`0 J 0 j ${item.stroke === undefined ? '1' : formatNativeNumber(item.stroke.width)} w 10 M []0 d`);
+    writer.line(strokeStyleLine(item.stroke));
     writer.line(fillRuleLine(rule));
   };
   writeNativeGeometry(writer, item.geometry, {
