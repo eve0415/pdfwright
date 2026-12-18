@@ -41,8 +41,8 @@ export const colorantKey = (name: Uint8Array): string => [...name].map(byte => b
 
 export const createSeparationRecord = (options: SeparationOptions, asciiOnly: boolean): SeparationRecord => {
   // ISO 32000-1:2008, 7.3.5 treats name bytes as UTF-8 text; callers can pass encoded bytes for a different naming convention.
-  const name = typeof options.name === 'string' ? new TextEncoder().encode(options.name) : Uint8Array.from(options.name);
-  pdfNameFromBytes(name);
+  // pdfNameFromBytes checks the 127-byte limit before it copies, so a caller's bytes are copied only within it.
+  const { bytes: name } = pdfNameFromBytes(typeof options.name === 'string' ? new TextEncoder().encode(options.name) : options.name);
   if (asciiOnly && [...name].some(byte => byte < 0x21 || byte > 0x7e)) {
     throw new ValidationError('colorant policy requires printable ASCII name bytes', 'colorant-ascii-only');
   }

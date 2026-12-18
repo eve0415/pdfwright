@@ -1,5 +1,7 @@
 import type { PdfDirectObject, ReadonlyPdfDictionary } from './pdfObject.ts';
 
+import { copiedBytes } from '../error/allocation.ts';
+
 import { assertNameBytes } from './nameBytes.ts';
 
 const byteKey = (bytes: Uint8Array): string => {
@@ -125,11 +127,11 @@ export class PdfDictionaryEntries {
     return this.get(nameBytes) !== undefined;
   }
 
-  /** Iterates the entries with a fresh copy of each name. */
+  /** Iterates the entries with a fresh copy of each name; a parsed name is bounded only by the load's `maxTokenBytes`, so a copy that the engine refuses to allocate throws ResourceLimitError `allocation-failed`. */
   *entries(): IterableIterator<[Uint8Array<ArrayBuffer>, PdfDirectObject]> {
     for (const { key, value } of this.values.values()) {
       if (value.kind !== 'null') {
-        yield [Uint8Array.from(key), value];
+        yield [copiedBytes(key, 'the bytes of a name'), value];
       }
     }
   }
