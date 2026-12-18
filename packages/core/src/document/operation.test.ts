@@ -805,6 +805,7 @@ describe('every public entry point that takes a document', () => {
     'prepareImage',
     'prepareJpegImage',
     'pt',
+    'readColorantName',
     'readContentOperations',
     'readXmp',
     'rect',

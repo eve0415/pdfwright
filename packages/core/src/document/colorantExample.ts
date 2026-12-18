@@ -1,11 +1,12 @@
-import type { PageColorants, SavedPdf } from '@pdfwright/core';
+import type { ColorantNameText, PageColorants, SavedPdf } from '@pdfwright/core';
 
-import { ValidationError, cmyk, createDocument, listColorants, loadDocument, pt, rect } from '@pdfwright/core';
+import { ValidationError, cmyk, createDocument, listColorants, loadDocument, pt, readColorantName, rect } from '@pdfwright/core';
 
 export interface ColorantExample {
   readonly saved: SavedPdf;
   readonly colorants: PageColorants['colorants'];
   readonly whiteOverprintReason: string | undefined;
+  readonly rawNameText: ColorantNameText | undefined;
 }
 
 export const writeColorants = (): ColorantExample => {
@@ -44,5 +45,5 @@ export const writeColorants = (): ColorantExample => {
   }
   const saved = document.save();
   const colorants = listColorants(loadDocument(saved.toBytes()))[0]?.colorants ?? [];
-  return { saved, colorants, whiteOverprintReason };
+  return { saved, colorants, whiteOverprintReason, rawNameText: readColorantName(rawName) };
 };
