@@ -625,3 +625,40 @@ it('renders the same layer states after a loaded target is rewritten with object
   expect(await renderLayerPage(dir.path, 'packed', bytes)).toStrictEqual(expected);
   await runQpdf(['--check', path.join(dir.path, 'packed.pdf')]);
 });
+
+it('renders a page placed with chosen groups as the source with the other groups off in its default configuration', async () => {
+  // A clip set in A and used in B, squares in A, B and C, a form whose own OC entry names C, and a form with its own Resources that fills in B and in A.
+  const artwork = [
+    `${marks(8, 'A')} ${marks(32, 'B')} ${marks(56, 'C')}`,
+    '/OC /A BDC q 40 40 20 20 re W n EMC /OC /B BDC 1 0 0 rg 30 30 40 40 re f Q EMC',
+    'q 1 0 0 1 0 70 cm /Fm Do Q q 1 0 0 1 40 70 cm /Fn Do Q',
+  ].join('\n');
+  const objects = [
+    layer(20, 'A'),
+    layer(21, 'B'),
+    layer(22, 'C'),
+    { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 20 20]/OC 22 0 R', '0 1 0 rg 0 0 12 12 re f') },
+    {
+      number: 31,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[0 0 30 20]/Resources<</Properties<</A 20 0 R/B 21 0 R>>>>',
+        '/OC /B BDC 0 0 1 rg 0 0 12 12 re f EMC /OC /A BDC 0 1 0 rg 14 0 12 12 re f EMC',
+      ),
+    },
+  ];
+  const resources = '/Properties<</A 20 0 R/B 21 0 R/C 22 0 R>>/XObject<</Fm 30 0 R/Fn 31 0 R>>';
+  const original = layeredPage(artwork, resources, layerCatalog('20 0 R 21 0 R 22 0 R', '/OFF[21 0 R]'), objects);
+  const selected = layeredPage(artwork, resources, layerCatalog('20 0 R 21 0 R 22 0 R', '/OFF[20 0 R 22 0 R]'), objects);
+  const target = createDocument();
+  const form = placePage(target, loadDocument(original), 0, { optionalContent: { on: [pdfReference(21, 0)] } });
+  target.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+    content.form(form, [1, 0, 0, 1, 0, 0]);
+  });
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-selection-'));
+  const placed = path.join(dir.path, 'placed.pdf');
+  await writeFile(placed, target.save().toBytes());
+  await runQpdf(['--check', placed]);
+  const expected = await renderLayerPage(dir.path, 'selected', selected);
+  expect(await renderLayerPage(dir.path, 'placed', await readFile(placed))).toStrictEqual(expected);
+  expect(await renderLayerPage(dir.path, 'original', original)).not.toStrictEqual(expected);
+});
