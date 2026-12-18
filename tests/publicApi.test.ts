@@ -52,6 +52,7 @@ import {
   pdfReference,
   pngToRgba8,
   pt,
+  readColorantName,
   readContentOperations,
   readMetadata,
   readTextString,
@@ -203,6 +204,7 @@ describe('public API', () => {
         'prepareJpegImage',
         'preparePdfX4Pages',
         'pt',
+        'readColorantName',
         'readContentOperations',
         'readMetadata',
         'readTextString',
@@ -668,6 +670,18 @@ describe('@pdfwright/core', () => {
       { name: 'Cut', kind: 'spot', painted: ['stroke'] },
       { name: 'White', kind: 'spot', painted: ['fill'] },
     ]);
+  });
+
+  it('reads the Shift_JIS name of a colorant it saved', () => {
+    const document = createDocument();
+    const spot = document.separation({ name: Uint8Array.of(0x93, 0xc1, 0x90, 0x46), alternate: cmyk(0, 1, 0, 0) });
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+      content.fillColor(spot, 1);
+      content.path(path => path.rect(10, 10, 20, 20));
+      content.fill('nonzero');
+    });
+    const names = listColorants(loadDocument(document.save().toBytes())).flatMap(({ colorants }) => colorants.map(({ name }) => readColorantName(name)));
+    expect(names).toStrictEqual([{ text: '特色', encoding: 'shift_jis' }]);
   });
 
   it('walks the paints of a page it saved, in their colours', () => {

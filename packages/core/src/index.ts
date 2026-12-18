@@ -144,6 +144,8 @@ export type { Type3Glyphs, Type3Summary } from './inspect/fonts/type3Glyphs.ts';
 export { listColorants } from './inspect/colorants/listColorants.ts';
 export type { ColorantUse, DeclaredOnlyReason, ListColorantsOptions, PageColorants, PaintedBy, SelectedBy } from './inspect/colorants/listColorants.ts';
 export type { AlternateSummary, ColorantKind } from './inspect/colorants/colorSpaceColorants.ts';
+export { readColorantName } from './inspect/colorantName.ts';
+export type { ColorantNameText } from './inspect/colorantName.ts';
 export { walkPaints } from './inspect/paints/walkPaints.ts';
 export type {
   FormReuse,
