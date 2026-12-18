@@ -1660,6 +1660,33 @@ describe('placePage with an optional content selection', () => {
     ]).toStrictEqual([0, 0, true, [pdfReference(41, 0)]]);
   });
 
+  it('keeps the selected groups named through a membership dictionary or an XObject OC entry, in the order OCGs lists them', () => {
+    // Selected groups A, B, C and D, and E, F and G, which the selection leaves off: membership dictionary M1 lists A and E in OCGs, M2 names B and F only in its visibility expression, form Fm has the OC entry C and image Im the OC entry G, and no content names D.
+    const source = loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources<</Properties<</M1<</Type/OCMD/OCGs[20 0 R 24 0 R]>>/M2 40 0 R>>/XObject<</Fm 50 0 R/Im 51 0 R>>>>',
+        [
+          { number: 4, body: streamBody('', '/OC /M1 BDC 0 0 10 10 re f EMC /OC /M2 BDC 20 0 10 10 re f EMC /Fm Do q 10 0 0 10 60 0 cm /Im Do Q') },
+          ...['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((name, index) => ({ number: 20 + index, body: `<</Type/OCG/Name(${name})>>` })),
+          { number: 40, body: '<</Type/OCMD/VE 41 0 R>>' },
+          { number: 41, body: '[/Or 21 0 R [/Not 25 0 R]]' },
+          { number: 50, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 140 100]/OC 22 0 R', '40 0 10 10 re f') },
+          {
+            number: 51,
+            body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/OC 26 0 R/Filter/ASCIIHexDecode', '00>'),
+          },
+        ],
+        '/OCProperties<</OCGs[26 0 R 25 0 R 24 0 R 23 0 R 22 0 R 21 0 R 20 0 R]>>',
+      ),
+    );
+    const selection = { on: [20, 21, 22, 23].map(number => pdfReference(number, 0)) };
+    expect(placePage(createDocument(), source, 0, { optionalContent: selection }).placement.optionalContent.kept).toStrictEqual([
+      pdfReference(22, 0),
+      pdfReference(21, 0),
+      pdfReference(20, 0),
+    ]);
+  });
+
   // A page that fills in membership dictionary 40, which lists A in OCGs and has the visibility expression 41, which is the first of `expressions`, objects 41 onwards.
   const sharedExpressions = (expressions: ReadonlyArray<string>): LoadedDocument =>
     loadDocument(
