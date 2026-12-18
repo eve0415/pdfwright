@@ -1736,4 +1736,33 @@ describe('placePage with an optional content selection', () => {
       saved({}).includes('OCG'),
     ]).toStrictEqual([0, false, true]);
   });
+
+  it('counts the operations and content bytes of a form at every draw, placing at each limit and refusing one past it', () => {
+    // Three draws of a form whose four operations and 27 bytes are read at every draw, beside the page's three operations and 20 bytes and the 13 bytes each renamed Do writes: 15 operations and 140 bytes.
+    const source = loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources<</XObject<</Fm 50 0 R>>>>',
+        [
+          { number: 4, body: streamBody('', '/Fm Do /Fm Do /Fm Do') },
+          { number: 20, body: '<</Type/OCG/Name(A)>>' },
+          { number: 50, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</Properties<</A 20 0 R>>>>', '/OC /A BDC 0 0 1 1 re f EMC') },
+        ],
+        '/OCProperties<</OCGs[20 0 R]/D<</OFF[20 0 R]>>>>',
+      ),
+    );
+    const outcome = (limits: Pick<PlacePageOptions, 'maxOperations' | 'maxContentBytes'>): string => {
+      try {
+        placePage(createDocument(), source, 0, { optionalContent: { on: [pdfReference(20, 0)] }, ...limits });
+        return 'placed';
+      } catch (error: unknown) {
+        return error instanceof ResourceLimitError ? error.reason : String(error);
+      }
+    };
+    expect([
+      outcome({ maxOperations: 15 }),
+      outcome({ maxOperations: 14 }),
+      outcome({ maxContentBytes: 140 }),
+      outcome({ maxContentBytes: 139 }),
+    ]).toStrictEqual(['placed', 'max-operations', 'placed', 'max-content-bytes']);
+  });
 });
