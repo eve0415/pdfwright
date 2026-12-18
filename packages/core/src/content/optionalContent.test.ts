@@ -2,7 +2,7 @@ import type { ResourceLimitReason } from '../error/resourceLimitError.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { InspectWarning } from './inspectWarning.ts';
-import type { Membership } from './optionalContent.ts';
+import type { Membership, OptionalContentReading } from './optionalContent.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -38,7 +38,7 @@ const C = '12 0 R';
 const properties = (configuration: string, groups = `${A} ${B} ${C}`): string => `/OCProperties<</OCGs[${groups}]/D<<${configuration}>>>>`;
 
 // A reader over a one-page document with the catalog entries and objects given.
-const reader = (catalog: string, objects: ReadonlyArray<TestObject> = [], mode: 'default' | 'print' = 'default'): OptionalContent =>
+const reader = (catalog: string, objects: ReadonlyArray<TestObject> = [], mode: OptionalContentReading = 'default'): OptionalContent =>
   new OptionalContent(textPdf({ pages: [{}], objects: [...GROUPS, ...objects], catalog }), mode);
 
 const summary = ({ visibility, warnings, complete }: Membership): string =>
@@ -49,7 +49,7 @@ const memberships = (
   catalog: string,
   objects: ReadonlyArray<TestObject>,
   numbers: ReadonlyArray<number>,
-  mode: 'default' | 'print' = 'default',
+  mode: OptionalContentReading = 'default',
 ): Array<string> => {
   const content = reader(catalog, objects, mode);
   return numbers.map(number => summary(content.membership(pdfReference(number, 0))));
@@ -352,6 +352,107 @@ describe('optional content in print mode', () => {
     expect(both(properties(`/OFF[${B}]`, `${A} ${B} 13 0 R`), objects, [20, 21, 22])).toStrictEqual([
       ['visible optional-content', 'hidden optional-content', 'visible optional-content'],
       ['hidden', 'visible', 'hidden'],
+    ]);
+  });
+});
+
+// A selection of the groups with the given object numbers and generation 0, as selectedGroups copies it.
+const selecting = (...keys: ReadonlyArray<string>): OptionalContentReading => ({ kind: 'selection', on: new Set(keys) });
+
+// Whether the membership of group A is contested under a selection of A and under the default mode.
+const contested = (catalog: string): ReadonlyArray<boolean> =>
+  [selecting('10 0'), 'default' as const].map(mode => reader(catalog, [], mode).membership(pdfReference(10, 0)).contested);
+
+describe('optional content under a selection', () => {
+  it('turns on exactly the listed groups the selection holds, whatever the default configuration says', () => {
+    // ISO 32000-1:2008, 8.11.4.3: B is off in D and selected, A and C are on in D and only C is selected.
+    expect(memberships(properties(`/OFF[${B}]`), [], [10, 11, 12], selecting('11 0', '12 0'))).toStrictEqual(['hidden', 'visible', 'visible']);
+  });
+
+  it('matches a selected group by object number and generation', () => {
+    const objects = [{ number: 13, body: '<</Type/OCG/Name(D)>>' }];
+    expect(memberships(properties('', `${A} 13 0 R`), objects, [10, 13], selecting('10 1', '13 0'))).toStrictEqual(['hidden', 'visible']);
+  });
+
+  it('applies every visibility policy and expression of a membership dictionary to the selected states', () => {
+    const objects = numbered([
+      `<</Type/OCMD/OCGs[${A} ${B}]/P/AllOn>>`,
+      `<</Type/OCMD/OCGs[${A} ${B}]/P/AnyOn>>`,
+      `<</Type/OCMD/OCGs[${A} ${B}]/P/AnyOff>>`,
+      `<</Type/OCMD/OCGs[${A} ${B}]/P/AllOff>>`,
+      `<</Type/OCMD/VE[/Not ${A}]>>`,
+    ]);
+    expect(memberships(properties(`/OFF[${A}]`), objects, each(objects), selecting('10 0'))).toStrictEqual([
+      'hidden',
+      'visible',
+      'visible',
+      'hidden',
+      'hidden',
+    ]);
+  });
+
+  it('gives a selected group that OCProperties OCGs does not list no effect', () => {
+    // Group 13 is not listed; turning it on would hide what the AllOff dictionary shows while A is off.
+    const objects = [{ number: 13, body: '<</Type/OCG/Name(D)>>' }, ...numbered([`<</Type/OCMD/OCGs[${A} 13 0 R]/P/AllOff>>`])];
+    expect(memberships(properties('', A), objects, [20, 13], selecting('13 0'))).toStrictEqual(['visible optional-content', 'none optional-content']);
+  });
+
+  it('gives a group whose intents the configuration does not use no effect, selected or not', () => {
+    // 8.11.2.3: "the group shall have no effect on visibility".
+    const objects = [{ number: 13, body: '<</Type/OCG/Name(D)/Intent/Design>>' }];
+    const catalog = properties('', `${A} 13 0 R`);
+    expect([memberships(catalog, objects, [13, 10], selecting('10 0')), memberships(catalog, objects, [13], selecting('13 0'))]).toStrictEqual([
+      ['none', 'visible'],
+      ['none'],
+    ]);
+  });
+
+  it('reads no usage dictionary of a group and raises no printing note', () => {
+    // 8.11.4.5 applies usage only through AS; group 13's PrintState and the Print application would change its printed state, and group 14's Usage cannot be read.
+    const objects = [
+      { number: 13, body: '<</Type/OCG/Usage<</Print<</PrintState/OFF>>>>>>' },
+      { number: 14, body: '<</Type/OCG/Usage 30 0 R>>' },
+      { number: 30, body: '<</Damaged' },
+    ];
+    const catalog = properties(`/AS[<</Event/Print/Category[/Print]/OCGs[13 0 R]>>]`, '13 0 R 14 0 R');
+    expect([memberships(catalog, objects, [13, 14]), memberships(catalog, objects, [13, 14], selecting('13 0', '14 0'))]).toStrictEqual([
+      ['visible optional-content', 'visible content-unreadable incomplete'],
+      ['visible', 'visible'],
+    ]);
+  });
+
+  it.each([
+    ['sets BaseState OFF', properties(`/BaseState/OFF`)],
+    ['has a BaseState other than ON or OFF', properties(`/BaseState/Sideways`)],
+    ['has no default configuration', `/OCProperties<</OCGs[${A} ${B} ${C}]>>`],
+    ['has an ON that is not an array', properties(`/ON 5`)],
+    ['has an OFF that is not an array', properties(`/OFF/Bad`)],
+    ['has an AS that is not an array', properties(`/AS<<>>`)],
+    ['has an OFF that cannot be read', properties(`/OFF 30 0 R`)],
+  ])('reads a selection completely and without a warning when the configuration %s', (_name, catalog) => {
+    const objects = [{ number: 30, body: '<</Damaged' }];
+    expect([memberships(catalog, objects, [10, 11]).every(summary => summary.endsWith(' incomplete') || summary.includes('optional-content'))]).toStrictEqual([
+      true,
+    ]);
+    expect(memberships(catalog, objects, [10, 11], selecting('11 0'))).toStrictEqual(['hidden', 'visible']);
+  });
+
+  it('warns and marks a selection incomplete when OCProperties OCGs is not an array', () => {
+    // The configuration's warning, then the group's own: no group is listed.
+    expect(memberships(`/OCProperties<</OCGs ${A}/D<<>>>>`, [], [10], selecting('10 0'))).toStrictEqual(['none optional-content optional-content incomplete']);
+  });
+
+  it('marks memberships contested when OCProperties repeats a key, or D repeats one and holds the Intent a selection reads, and only then', () => {
+    expect([
+      contested(`/OCProperties<</OCGs[${A}]/D<<>>/D<</OFF[${A}]>>>>`),
+      contested(`/OCProperties<</OCGs[${A}]/D<</OFF[]/OFF[${A}]>>>>`),
+      contested(`/OCProperties<</OCGs[${A}]/D<</Intent/View/OFF[]/OFF[${A}]>>>>`),
+      contested(`/OCProperties<</OCGs[${A}]/D<</OFF[${A}]>>>>`),
+    ]).toStrictEqual([
+      [true, true],
+      [false, true],
+      [true, true],
+      [false, false],
     ]);
   });
 });

@@ -1,7 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { HeldCount } from '../error/heldCount.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { InspectWarning, InspectWarningReason } from './inspectWarning.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -87,6 +87,24 @@ export interface OptionalContentConfiguration {
   /** Whether the catalog, OCProperties or D repeats a key, of which Ghostscript 10.05.1 reads the first and MuPDF 1.25.1, Poppler 25.03 and this the last, so that renderers may read every group's state otherwise. */
   readonly repeated: boolean;
 }
+
+/**
+ * The optional content groups to draw, for the `optionalContent` option of `renderPage`, `walkPaints`, `extractText` and `listColorants`: each group OCProperties OCGs lists is on when `on` holds a reference with its object number and generation, and off otherwise, as a configuration's ON and OFF arrays name groups by reference (ISO 32000-1:2008, 8.11.4.3, Table 101).
+ * Everything else is read as in mode `default`: membership dictionaries with their visibility policies and expressions, form, image and annotation OC entries, and the default configuration's Intent, so a group whose intents it does not use has no effect even when `on` holds it (8.11.2.3). A reference that OCGs does not list changes nothing.
+ * The array is read and copied once, before the call starts; it holds at most `MAX_OPTIONAL_CONTENT_ENTRIES` references.
+ */
+export interface OptionalContentSelection {
+  readonly on: ReadonlyArray<PdfReference>;
+}
+
+/** A selection as `selectedGroups` copies it: the groups it turns on, keyed by object number and generation. */
+export interface SelectedGroups {
+  readonly kind: 'selection';
+  readonly on: ReadonlySet<string>;
+}
+
+/** How a reader reads the state of each group: under the default configuration, with each group's own PrintState applied over it, or as a selection sets it. */
+export type OptionalContentReading = 'default' | 'print' | SelectedGroups;
 
 /** What the reader resolves objects through: free and stale references are told apart before resolving. */
 export type OptionalContentObjects = Pick<DocumentInternals['objects'], 'generationOf' | 'resolve'>;
@@ -406,7 +424,8 @@ export const readOptionalContentConfiguration = (
   value: PdfDirectObject | undefined,
 ): OptionalContentConfiguration | undefined => readConfiguration(new Reads(objects), value);
 
-const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): OptionalContentConfiguration | undefined => {
+// Under a selection, which gives every listed group its state, BaseState, ON, OFF and AS are not read, so neither what they say nor how they are written is reported.
+const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined, selection?: SelectedGroups): OptionalContentConfiguration | undefined => {
   let failures = 0;
   let firstFailure: Failure | undefined;
   const failed = (failure: Failure): void => {
@@ -435,23 +454,24 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
     return unreadableConfiguration([recovery('OCProperties is not a dictionary, so no group state is known and optional content is drawn')]);
   }
   const states = new Map<string, 'on' | 'off'>();
-  // Table 100 and Table 101 make OCGs, ON, OFF and AS arrays; one of another type leaves which groups are off unknown.
-  const shape = { malformed: false };
+  // Table 100 and Table 101 make OCGs, ON, OFF and AS arrays; one of another type leaves which groups are off unknown, and an OCGs of another type which groups are listed.
+  const shape = { malformed: false, groupsMalformed: false };
   const arrayItems = (value: PdfDirectObject | undefined): ReadonlyArray<PdfDirectObject> => {
     const read = reads.read(value, failed);
     shape.malformed ||= read !== undefined && read.kind !== 'array';
     return reads.items(read, failed);
   };
   const groups = arrayItems(properties.entries.get(OCGS));
+  shape.groupsMalformed = shape.malformed;
   const before = failures;
   const configuration = reads.read(properties.entries.get(DEFAULT), failed);
   const entries = configuration?.kind === 'dictionary' ? configuration.entries : undefined;
-  // Table 100 requires D; one that cannot be read has been reported already.
-  if (entries === undefined && failures === before) {
+  // Table 100 requires D; one that cannot be read has been reported already. A selection needs D only for its Intent, which defaults to View.
+  if (entries === undefined && failures === before && selection === undefined) {
     warnings.push(recovery('OCProperties has no default configuration dictionary D, so every group is on'));
   }
   // Table 101: "If BaseState is present in the document's default configuration dictionary, its value shall be ON"; the 8.11.4.4 EXAMPLE sets OFF in D, and renderers apply it.
-  const baseState = reads.read(entries?.get(BASE_STATE), failed);
+  const baseState = selection === undefined ? reads.read(entries?.get(BASE_STATE), failed) : undefined;
   const base = nameOf(baseState);
   if (baseState !== undefined && base !== 'ON') {
     warnings.push(
@@ -462,12 +482,12 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
       ),
     );
   }
-  // A group is listed by reference; a free or stale one lists nothing, since a membership naming it reads null.
+  // A group is listed by reference; a free or stale one lists nothing, since a membership naming it reads null. A selection turns on the listed groups it holds and turns off the others, as Table 101 has ON and OFF name groups by object number and generation.
   for (const group of groups) {
     if (group.kind === 'reference') {
       const key = keyOf(group.objectNumber, group.generation);
       reads.takeEntry(states, key);
-      states.set(key, base === 'OFF' ? 'off' : 'on');
+      states.set(key, selection === undefined ? (base === 'OFF' ? 'off' : 'on') : selection.on.has(key) ? 'on' : 'off');
     }
   }
   // 8.11.4.5: BaseState applies to all the groups, then the ON and OFF arrays adjust them; OFF is applied last, so a group both arrays list is off.
@@ -475,6 +495,9 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
     [ON, 'on'],
     [OFF, 'off'],
   ] as const) {
+    if (selection !== undefined) {
+      break;
+    }
     for (const group of arrayItems(entries?.get(array))) {
       const key = group.kind === 'reference' ? keyOf(group.objectNumber, group.generation) : undefined;
       if (key !== undefined && states.has(key)) {
@@ -491,11 +514,28 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
       recovery(`the default configuration's Intent is not View; groups of the intents ${intents.length === 0 ? 'none' : intents.join(', ')} are used`),
     );
   }
-  if (entries !== undefined) {
+  if (entries !== undefined && selection === undefined) {
     const autoState = reads.read(entries.get(AUTO_STATE), failed);
     shape.malformed ||= autoState !== undefined && autoState.kind !== 'array';
   }
-  const printCategoriesOf = entries === undefined ? new Map<string, number>() : printCategories(reads, entries, states, failed);
+  const printCategoriesOf = entries === undefined || selection !== undefined ? new Map<string, number>() : printCategories(reads, entries, states, failed);
+  if (selection !== undefined) {
+    // The parser keeps no record of which key a dictionary repeats, so a D that repeats one is counted only when it holds the Intent a selection still reads.
+    return {
+      readable: true,
+      entryCount: reads.entryCount,
+      states,
+      intents: intents.includes('All') ? 'all' : new Set(intents),
+      printCategories: printCategoriesOf,
+      warnings: [
+        ...warnings,
+        ...(shape.groupsMalformed ? [recovery('OCProperties OCGs is not an array, so which groups are listed is not known')] : []),
+        ...unreadableWarnings(),
+      ],
+      complete: failures === 0 && !shape.groupsMalformed,
+      repeated: repeatsKeys(properties.entries) || (entries !== undefined && repeatsKeys(entries) && entries.has(INTENT)),
+    };
+  }
   return {
     readable: true,
     entryCount: reads.entryCount,
@@ -519,17 +559,60 @@ const expressionLimit = (): ResourceLimitError =>
 
 const MALFORMED: ExpressionRead = { value: 'malformed', height: 0, notes: 0, reached: Infinity };
 
-/** An inspection entry's `optionalContent` option, `default` when absent or null; any other mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the three. */
-export const optionalContentMode = (caller: string, value: unknown): 'default' | 'ignore' | 'print' => {
+/** Builds the error for a part of a selection, named by its path below the options, that is not what `expected` says. */
+export type SelectionRefusal = (path: string, value: unknown, expected: string) => InvalidArgumentError;
+
+/**
+ * Checks and copies an `OptionalContentSelection` given as the `optionalContent` option, before the call reads anything, so that a change the caller makes to it during the call, from a `visit` callback for one, changes nothing: `on` is read once, its length once and checked against `MAX_OPTIONAL_CONTENT_ENTRIES` before any item is read, and each item and its fields once.
+ * Each item must be a reference, as a configuration's ON array holds (ISO 32000-1:2008, 8.11.4.3, Table 101), with a positive safe-integer object number and a generation from 0 to 65535 (7.3.10); anything else throws what `refuse` builds.
+ */
+export const selectedGroups = (value: unknown, refuse: SelectionRefusal): SelectedGroups => {
+  if (typeof value !== 'object' || value === null) {
+    throw refuse('optionalContent', value, 'one of default, ignore, print or an object with an array of references on');
+  }
+  const on = 'on' in value ? value.on : undefined;
+  if (!Array.isArray(on)) {
+    throw refuse('optionalContent.on', on, 'an array of references');
+  }
+  const { length } = on;
+  if (length > MAX_OPTIONAL_CONTENT_ENTRIES) {
+    throw refuse('optionalContent.on', on, `an array of at most ${String(MAX_OPTIONAL_CONTENT_ENTRIES)} references`);
+  }
+  const keys = new Set<string>();
+  for (let index = 0; index < length; index++) {
+    const item: unknown = on[index];
+    const path = `optionalContent.on[${String(index)}]`;
+    if (typeof item !== 'object' || item === null) {
+      throw refuse(path, item, 'a reference');
+    }
+    const kind = 'kind' in item ? item.kind : undefined;
+    const objectNumber = 'objectNumber' in item ? item.objectNumber : undefined;
+    const generation = 'generation' in item ? item.generation : undefined;
+    if (kind !== 'reference') {
+      throw refuse(path, item, 'a reference');
+    }
+    if (typeof objectNumber !== 'number' || !Number.isSafeInteger(objectNumber) || objectNumber < 1) {
+      throw refuse(`${path}.objectNumber`, objectNumber, 'a positive safe integer');
+    }
+    if (typeof generation !== 'number' || !Number.isInteger(generation) || generation < 0 || generation > 65_535) {
+      throw refuse(`${path}.generation`, generation, 'an integer from 0 to 65535');
+    }
+    keys.add(keyOf(objectNumber, generation));
+  }
+  return { kind: 'selection', on: keys };
+};
+
+/** An inspection entry's `optionalContent` option, `default` when absent or null, with a selection checked and copied by `selectedGroups`; any other mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the others. */
+export const optionalContentMode = (caller: string, value: unknown): 'ignore' | OptionalContentReading => {
   const mode = value ?? 'default';
   if (mode === 'default' || mode === 'ignore' || mode === 'print') {
     return mode;
   }
-  throw new InvalidArgumentError(`${caller}: optionalContent ${shownValue(mode)} is not one of default, ignore, print`);
+  return selectedGroups(mode, (path, shown, expected) => new InvalidArgumentError(`${caller}: ${path} ${shownValue(shown)} is not ${expected}`));
 };
 
 /**
- * Reads the visibility that optional content groups and membership dictionaries give content (ISO 32000-1:2008, 8.11), under the document's default configuration as a printing application uses it (8.11.4.5) in mode `default`, and in mode `print` with each group's own PrintState applied over it, as some renderers do when they print.
+ * Reads the visibility that optional content groups and membership dictionaries give content (ISO 32000-1:2008, 8.11), under the document's default configuration as a printing application uses it (8.11.4.5) in mode `default`, in mode `print` with each group's own PrintState applied over it, as some renderers do when they print, and under a selection with each listed group on or off as the selection says and the configuration's Intent applied (8.11.4.3, Table 101, and 8.11.2.3).
  * One reader serves one inspection call: its reads are memoised and charged to one budget of `MAX_OPTIONAL_CONTENT_ENTRIES` array entries.
  */
 export class OptionalContent {
@@ -546,12 +629,12 @@ export class OptionalContent {
   private readonly expressions = new Map<string, number>();
   // The expressions being read, by reference, with the depth each was entered at.
   private readonly active = new Map<string, number>();
-  private readonly mode: 'default' | 'print';
+  private readonly mode: OptionalContentReading;
 
   /**
    * `held`, where given, takes the bytes of what the reader keeps for its call before it keeps them, and releaseHeld gives them back: OC_ENTRY_BYTES for each entry of the maps it keeps, the state of each group its configuration lists and the print categories of each group a usage application dictionary with Event Print names (ISO 32000-1:2008, 8.11.4.3 and 8.11.4.4), and each group (8.11.2.1), visibility expression (8.11.2.2) and membership by reference or by dictionary it reads; OC_FAILURE_BYTES more and two bytes for each UTF-16 code unit of the message for each object it cannot read; OC_MEMBERSHIP_BYTES for its configuration, with OC_ENTRY_BYTES and two bytes for each UTF-16 code unit of each intent it uses (8.11.2.3) and the bytes of its warnings, as OC_WARNING_BYTES gives them; and for each membership it makes, OC_MEMBERSHIP_BYTES, with, for one that keeps warnings of its own, OC_WARNING_SLOT_BYTES for each warning of the configuration it copies and the bytes of each of its own. Each figure is at least what it counts holds in V8, and identical input is counted identically by a freshly made reader.
    */
-  constructor(document: Pick<DocumentInternals, 'objects' | 'structure'>, mode: 'default' | 'print' = 'default', held?: HeldCount) {
+  constructor(document: Pick<DocumentInternals, 'objects' | 'structure'>, mode: OptionalContentReading = 'default', held?: HeldCount) {
     this.document = document;
     this.reads = new Reads(document.objects, held);
     this.mode = mode;
@@ -597,7 +680,8 @@ export class OptionalContent {
       if (warnings.length > 0) {
         configuration = unreadableConfiguration(warnings);
       } else {
-        const read = catalog?.kind === 'dictionary' ? readConfiguration(this.reads, catalog.entries.get(OC_PROPERTIES)) : undefined;
+        const selection = typeof this.mode === 'object' ? this.mode : undefined;
+        const read = catalog?.kind === 'dictionary' ? readConfiguration(this.reads, catalog.entries.get(OC_PROPERTIES), selection) : undefined;
         configuration = read !== undefined && catalog?.kind === 'dictionary' && repeatsKeys(catalog.entries) ? { ...read, repeated: true } : read;
       }
       // Taken before the configuration is kept, so that a refused take leaves it unkept and the next membership reads and takes it again.
@@ -696,6 +780,9 @@ export class OptionalContent {
       const used = configuration.intents;
       if (used === 'all' || intents.some(intent => used.has(intent))) {
         state = listed;
+      }
+      // 8.11.4.5 applies usage only through AS, for viewer and printing applications; a selection sets every listed group's state itself, so no usage is read for it and no note says printing could change it.
+      if (state !== 'none' && typeof this.mode !== 'object') {
         const failed = (): void => {
           own.add('unreadable');
         };
