@@ -301,6 +301,11 @@ describe('writeContentOperations', () => {
       expect(read(text)).toEqual([image([], gray(4), 'a'), operation('EI')]);
     });
 
+    it('keeps the shorter comment when a moved measured position falls before EI followed by a regular character', () => {
+      const operations = [image([], gray(46), 'a'), image([], gray(8), 'b'), operation('EIx', integer(1))];
+      expect(roundTrip(operations)).toBe('BI /W 46 /H 1 /BPC 8 /CS /G ID a\nEI\nBI /W 8 /H 1 /BPC 8 /CS /G ID b\nEI\n%%%%\n1 EIx\n');
+    });
+
     it('lengthens the comment when the operation it moves would put another measured position where data would end', () => {
       const operations = read('BI /W 45 /H 1 /BPC 8 /CS /G ID a EI BI /W 12 /H 1 /BPC 8 /CS /G ID b EI 1 EI');
       expect(operations).toEqual([image([], gray(45), 'a'), image([], gray(12), 'b'), operation('EI', integer(1))]);
