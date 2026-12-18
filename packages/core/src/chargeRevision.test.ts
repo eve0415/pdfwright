@@ -4828,6 +4828,9 @@ const chargeMeasurements = () => {
     'listColorants.paints': () => charged(paints, document => listColorants(document)),
     'listColorants.keptFonts': () => charged(inputs.reloadedFontSource, document => listColorants(document)),
     'listColorants.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listColorants(document)),
+    // The page of heldCidToGidSource under a maxHeldBytes of 113,706, one short of the 657 bytes listColorants holds before the map with no parsed object kept and the 113,050 its decoder's buffer of 65,536 bytes beside the 32,768 it replaces counts at 1.15 times: refused growing that buffer, charged the 32,768 bytes it wrote.
+    'listColorants.heldCidToGidRefusal': () =>
+      heldRefusalCharge(inputs.heldCidToGidSource, document => listColorants(document, { maxHeldBytes: 113_706 }), 'The map must pass maxHeldBytes.'),
     'listFonts.text': () => charged(text, document => listFonts(document)),
     'listFonts.keptFonts': () => charged(inputs.reloadedFontSource, document => listFonts(document)),
     'listFonts.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listFonts(document)),
