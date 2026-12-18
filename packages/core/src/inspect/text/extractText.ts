@@ -1,6 +1,7 @@
 import type { ClipClass, Quad } from '../../content/clip.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type { ContentSource, CoverEvent, GlyphDrawnEvent, GraphicsState, MarkedContent, TextShowEvent } from '../../content/interpreter.ts';
+import type { OptionalContentSelection } from '../../content/optionalContent.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { ObjectEditHistory } from '../../document/editedObjects.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
@@ -107,7 +108,7 @@ export interface PageGlyph {
   /** Tr, 0 to 7 (ISO 32000-1:2008, 9.3.6, Table 106). */
   readonly renderMode: number;
   /**
-   * False for text that optional content hides under the document's default configuration (ISO 32000-1:2008, 8.11), with each listed group's own PrintState applied in `print` mode, and for a Type 3 glyph whose procedure paints only where optional content hides it; for render modes 3 and 7 (for a Type 3 font only 3), text whose render mode paints only at alpha 0 (for a d1 Type 3 glyph the fill alpha, for any other every paint its description makes), text inside a soft mask's transparency group, a degenerate rendering matrix, and an empty Type 3 glyph.
+   * False for text that optional content hides under the document's default configuration (ISO 32000-1:2008, 8.11), with each listed group's own PrintState applied in `print` mode or with the groups an `OptionalContentSelection` names on and every other off, and for a Type 3 glyph whose procedure paints only where optional content hides it; for render modes 3 and 7 (for a Type 3 font only 3), text whose render mode paints only at alpha 0 (for a d1 Type 3 glyph the fill alpha, for any other every paint its description makes), text inside a soft mask's transparency group, a degenerate rendering matrix, and an empty Type 3 glyph.
    * Text painted under a soft mask stays visible, with `softMasked` set.
    */
   readonly visible: boolean;
@@ -198,9 +199,10 @@ export interface ExtractTextOptions {
   readonly maxHeldBytes?: number;
   /**
    * `default` hides the optional content that the document's default configuration turns off, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `print` does so too, except that a group OCProperties OCGs lists whose usage dictionary has a Print entry with a PrintState takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints and `renderPage`'s `print` mode draws, where Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF; `ignore` reads every glyph as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
+   * An `OptionalContentSelection` turns on the listed groups whose references `on` holds and turns off every other, reading membership dictionaries, OC entries and the configuration's Intent as `default` does (8.11.4.3, Table 101); `ignore` is not every group on, since a membership dictionary with policy AllOff or a visibility expression `[/Not …]` hides its content when every group is on.
    * Default `default`, also when `null`.
    */
-  readonly optionalContent?: 'default' | 'ignore' | 'print';
+  readonly optionalContent?: 'default' | 'ignore' | 'print' | OptionalContentSelection;
 }
 
 /** The default for `ExtractTextOptions.maxGlyphs`. */

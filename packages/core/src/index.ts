@@ -178,6 +178,7 @@ export type { DuplicateRuns, FoldApplied, MatchTextOptions, TextDifference, Text
 export type { TextFold } from './inspect/text/folds.ts';
 export type { EmbeddedCmap } from './inspect/text/glyphEvidence.ts';
 export type { InspectWarning, InspectWarningCode } from './content/inspectWarning.ts';
+export type { OptionalContentSelection } from './content/optionalContent.ts';
 export type { PageContentStreams } from './content/pageContent.ts';
 export { readContentOperations } from './content/contentOperations.ts';
 export type { ContentOperand, ContentOperation, InlineImage, ReadContentOptions } from './content/contentOperations.ts';

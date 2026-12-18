@@ -5219,6 +5219,7 @@ const chargeMeasurements = () => {
     'renderPage.maskedGroup': () => drawn(inputs.maskedGroupSource),
     'renderPage.alphaMask': () => drawn(inputs.alphaMaskSource),
     'renderPage.printUsageApplication': () => drawn(inputs.printUsageApplicationSource, { optionalContent: 'print' }),
+    'renderPage.optionalContentSelection': () => drawn(inputs.printUsageApplicationSource, { optionalContent: { on: [pdfReference(13, 0)] } }),
     'renderPage.maskedKnockout': () => drawn(inputs.maskedKnockoutSource),
     'renderPage.emptyMask': () => drawn(inputs.emptyMaskSource),
     'renderPage.luminosityMask': () => drawn(inputs.luminosityMaskSource),

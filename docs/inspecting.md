@@ -152,6 +152,8 @@ Ghostscript 10.05.1 differs in three cases:
 
 `optionalContent: 'print'` reads optional content as `renderPage` draws it in the same mode, which [Rendering pages](rendering.md#what-is-ignored) describes: a group OCGs lists whose usage dictionary has a Print entry with a `PrintState` takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints, and every other group keeps its default state. Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF, so a group the default configuration turns off and whose `PrintState` is ON stays off there: they leave hidden what such a group shows in this mode, and draw what a membership dictionary hides through it, under `AllOff` for one. `walkPaints` reports a paint hidden that way as `unknown`. This mode warns `optional-content` for such a group, and for a group whose state a usage application dictionary with Event Print in the default configuration's `AS` would change, which 8.11.4.5 has a printing application apply and this mode does not.
 `optionalContent: 'ignore'` reads every paint as a reader without optional content support draws it, as a RIP that ignores optional content prints it.
+An `OptionalContentSelection`, `{ on: [...] }`, reads optional content as `renderPage` draws it under the same selection, which [Rendering pages](rendering.md#what-is-ignored) describes: each group OCGs lists is on when `on` holds its reference and off otherwise, and everything else is read as by default, so `ignore` is not the same as selecting every group.
+An `on` that is not an array of at most 1,000,000 references throws `InvalidArgumentError`; it is copied when the call starts.
 
 ### What counts as painted
 
@@ -215,6 +217,7 @@ A Type 3 glyph whose procedure paints only in such content has it too, and a fil
 
 `optionalContent: 'print'` also applies each group's own `PrintState`, as [Optional content](#optional-content) under Spot colorants describes.
 `optionalContent: 'ignore'` reads every glyph as a reader without optional content support draws it.
+An `OptionalContentSelection` turns on the groups it names and turns off every other, as under Spot colorants.
 
 Renderers and RIPs do not all draw what the specification hides:
 
@@ -224,6 +227,7 @@ Renderers and RIPs do not all draw what the specification hides:
 
 `optionalContent: 'print'` applies a group's own `PrintState` in both directions, as MuPDF 1.25.1 prints, where Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF; the differences listed above remain in this mode.
 `optionalContent: 'ignore'` matches a device that draws all optional content.
+An `OptionalContentSelection` matches a viewer with the selected groups on, and the differences listed above remain under it.
 No mode matches one that hides some of it and draws the rest, as Ghostscript does with annotations, so a caller printing through such a device checks what it draws there itself.
 
 ### Annotations
