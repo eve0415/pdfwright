@@ -1,5 +1,5 @@
 import type { LoadedDocument, LoadOptions } from '../document/loadDocument.ts';
-import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { OutputIntentOptions } from './writeOutputIntent.ts';
 
@@ -8,8 +8,12 @@ import { describe, expect, it, vi } from 'vitest';
 import profile from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgb from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import other from '../../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
+import { pdfDate } from '../date/pdfDate.ts';
 import { internalsOf } from '../document/documentInternals.ts';
+import { pageResource } from '../document/inspectSaved.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { createDocument } from '../document/pdfDocument.ts';
+import { rect } from '../document/rect.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
@@ -18,6 +22,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
+import { pt } from '../length/length.ts';
 import { pdfTextString, decodeTextString } from '../metadata/documentInfo.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
@@ -27,8 +32,10 @@ import { iccProfileBytes } from '../testing/iccProfileBytes.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { checkPdfX4 } from './checkPdfX4.ts';
+import { preparePdfX4Pages } from './preparePages.ts';
 import { registeredPrintingConditions } from './printingConditions.ts';
 import { setCatalogEntry, setPageEntry } from './testing/pdfxDocument.ts';
+import { writePdfX4Metadata } from './writeMetadata.ts';
 import { writeGtsPdfxOutputIntent } from './writeOutputIntent.ts';
 
 const base = (header = '1.7') =>
@@ -855,6 +862,196 @@ describe('gts pdfx output intent', () => {
   );
 });
 
+// Every stream of the file whose dictionary has an N entry, which only the profile streams here carry.
+const profileStreams = (document: LoadedDocument): Array<PdfReference> => {
+  const size = document.structure.trailer.get(pdfName('Size').bytes);
+  if (size?.kind !== 'integer') {
+    throw new Error('the trailer has no Size');
+  }
+  const references: Array<PdfReference> = [];
+  for (let number = 1; number < size.value; number++) {
+    const value = document.read(pdfReference(number, 0), { streamData: 'omit' });
+    if (value.kind === 'stream' && value.dictionary.get(pdfName('N').bytes) !== undefined) {
+      references.push(pdfReference(number, 0));
+    }
+  }
+  return references;
+};
+
+// A one-page document created with an ICCBased space for `pageProfile` that one fill draws in, saved and read back.
+const createdWithSpace = (pageProfile: Uint8Array): LoadedDocument => {
+  const document = createDocument();
+  const space = document.iccBased({ profile: pageProfile });
+  const mediaBox = rect(pt(0), pt(0), pt(100), pt(100));
+  document.addPage({ mediaBox, trimBox: mediaBox }).draw(content => {
+    content.fillColor(space.color(0.1, 0.2, 0.3, 0.4));
+    content.path(path => path.rect(10, 10, 50, 50));
+    content.fill('nonzero');
+  });
+  return loadDocument(document.save().toBytes());
+};
+
+const spaceStream = (document: LoadedDocument): PdfReference | undefined => {
+  const space = pageResource(document, 0, 'ColorSpace', 'CS1');
+  const stream = space.kind === 'array' ? space.items[1] : undefined;
+  return stream?.kind === 'reference' ? stream : undefined;
+};
+
+describe('the profile stream of a page ICCBased space', () => {
+  it('shares the stream of a created document whose space holds the same profile, in a file that passes the PDF/X-4 checks', () => {
+    const loaded = createdWithSpace(profile);
+    const result = writeGtsPdfxOutputIntent(loaded, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });
+    writePdfX4Metadata(loaded, { metadataDate: pdfDate({ year: 2026, month: 12, day: 18, hour: 0, minute: 0, second: 0, offset: 'Z' }), trapped: 'False' });
+    preparePdfX4Pages(loaded);
+    const saved = loadDocument(loaded.save().toBytes());
+    const streams = profileStreams(saved);
+    const report = checkPdfX4(saved);
+    expect([
+      result.profile,
+      streams,
+      intentOf(saved).get(pdfName('DestOutputProfile').bytes),
+      report.summary,
+      report.findings.filter(finding => finding.status === 'violation'),
+    ]).toStrictEqual([spaceStream(loaded), [spaceStream(saved)], spaceStream(saved), 'no-violation-found-by-these-rules', []]);
+  });
+
+  it('embeds its own stream for a profile that differs from the space’s only in the rendering intent byte', () => {
+    // ICC.1:2022, 7.2.18: the profile ID leaves the rendering intent out, so only a comparison of the bytes tells these profiles apart.
+    const pageProfile = profile.slice();
+    pageProfile[67] = 0;
+    const loaded = createdWithSpace(pageProfile);
+    const result = writeGtsPdfxOutputIntent(loaded, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });
+    const saved = loadDocument(loaded.save().toBytes());
+    const [pageStream, intentStream] = profileStreams(saved);
+    expect([
+      result.profile.objectNumber === spaceStream(loaded)?.objectNumber,
+      spaceStream(saved),
+      intentOf(saved).get(pdfName('DestOutputProfile').bytes),
+    ]).toStrictEqual([false, pageStream, intentStream]);
+    expect(
+      [pageStream, intentStream].map(reference => (reference === undefined ? undefined : comparison(saved.decodeStream(reference).data, profile))),
+    ).toStrictEqual([
+      [profile.byteLength, 67],
+      [profile.byteLength, -1],
+    ]);
+  });
+
+  // ISO 32000-1:2008, 8.6.5.5, Table 66: N, Alternate, Range and Metadata are the entries of an ICC profile stream beside the stream entries of 7.3.8.2, Table 5.
+  it.each<[string, boolean, string, Uint8Array]>([
+    ['a Flate stream with N 4', true, '/N 4/Filter/FlateDecode', deflateZlib(profile)],
+    ['an unfiltered stream with N 4 and an Alternate', true, '/N 4/Alternate/DeviceCMYK', profile],
+    ['a stream holding the profile under N 3', false, '/N 3/Filter/FlateDecode', deflateZlib(profile)],
+    ['a stream with a Range entry', false, '/N 4/Range[0 1 0 1 0 1 0 1]/Filter/FlateDecode', deflateZlib(profile)],
+    ['a stream with a Metadata entry', false, '/N 4/Metadata 5 0 R/Filter/FlateDecode', deflateZlib(profile)],
+    ['a stream whose data does not inflate', false, '/N 4/Filter/FlateDecode', profile],
+  ])('shares %s: %s', (_, reused, dictionary, data) => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CS0[/ICCBased 4 0 R]>>>>>>' },
+            { number: 4, body: streamBody(dictionary, latin1Text(data)) },
+            { number: 5, body: streamBody('/Type/Metadata/Subtype/XML', '<x:xmpmeta xmlns:x="adobe:ns:meta/"/>') },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    const result = writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });
+    expect([result.profile.objectNumber === 4, comparison(document.decodeStream(result.profile).data, profile)]).toStrictEqual([
+      reused,
+      [profile.byteLength, -1],
+    ]);
+  });
+
+  it('searches past a page whose Resources does not parse', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources 9 0 R>>' },
+            { number: 4, body: streamBody('/N 4/Filter/FlateDecode', latin1Text(deflateZlib(profile))) },
+            { number: 6, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CS0[/ICCBased 4 0 R]>>>>>>' },
+            { number: 9, body: '<</Broken (unterminated' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    expect(writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' }).profile).toStrictEqual(pdfReference(4, 0));
+  });
+
+  it('searches past a page colour space that does not parse', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CS0 9 0 R/CS1[/ICCBased 4 0 R]>>>>>>' },
+            { number: 4, body: streamBody('/N 4/Filter/FlateDecode', latin1Text(deflateZlib(profile))) },
+            { number: 9, body: '[/ICCBased (unterminated' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    expect(writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' }).profile).toStrictEqual(pdfReference(4, 0));
+  });
+
+  it('shares the first matching stream in page order', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CS0[/ICCBased 4 0 R]>>>>>>' },
+            { number: 4, body: streamBody('/N 4', latin1Text(profile)) },
+            { number: 6, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CS0[/ICCBased 7 0 R]>>>>>>' },
+            { number: 7, body: streamBody('/N 4/Filter/FlateDecode', latin1Text(deflateZlib(profile))) },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    expect(writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' }).profile).toStrictEqual(pdfReference(4, 0));
+  });
+
+  it('writes the same bytes as before for a page whose colour spaces hold no ICCBased space', async () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            {
+              number: 3,
+              body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CS0/DeviceCMYK/CS1[/Separation/Gold/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.2 0.9 0.1]/N 1>>]>>>>>>',
+            },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });
+    const saved = document.save().toBytes();
+    expect([saved.byteLength, new Uint8Array(await crypto.subtle.digest('SHA-256', saved)).toHex()]).toStrictEqual([
+      181_893,
+      'eabbfaa9643fb5a79485bd194be705da4ce8dfa055f3c013a95ca94cf56d3977',
+    ]);
+  });
+});
+
 const MEBIBYTE = 1024 * 1024;
 const commented = (value: string): string => `%${'x'.repeat(MEBIBYTE)}\n${value}`;
 
@@ -887,6 +1084,30 @@ describe('the processed-bytes budget of replacing an output intent', () => {
     const catalog = document.get(pdfReference(1, 0));
     const before = document.save().toBytes();
     expect(() => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'Custom', info: 'x', existing: 'replace' })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
+    );
+    expect([document.get(pdfReference(1, 0)), comparison(document.save().toBytes(), before)]).toStrictEqual([catalog, [before.byteLength, -1]]);
+  });
+
+  it('refuses the call when decoding a page ICCBased stream exhausts the budget and leaves the document unchanged', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CS0[/ICCBased 4 0 R]>>>>>>' },
+            { number: 4, body: streamBody('/N 4/Filter/FlateDecode', latin1Text(deflateZlib(new Uint8Array(MEBIBYTE)))) },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+      { maxProcessedBytes: 256 * 1024 },
+    );
+    const catalog = document.get(pdfReference(1, 0));
+    const before = document.save().toBytes();
+    expect(() => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' })).toThrow(
       expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
     );
     expect([document.get(pdfReference(1, 0)), comparison(document.save().toBytes(), before)]).toStrictEqual([catalog, [before.byteLength, -1]]);

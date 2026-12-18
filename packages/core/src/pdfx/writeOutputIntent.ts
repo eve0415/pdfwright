@@ -7,6 +7,7 @@ import type { PrintingCondition } from './printingConditions.ts';
 
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
+import { createInheritedCache, effectiveResources } from '../document/loadedPage.ts';
 import { mustPropagate } from '../document/operation.ts';
 import { versionNumber } from '../document/readStructure.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -24,7 +25,7 @@ import { registeredPrintingConditions } from './printingConditions.ts';
 
 /** Embeds a CMYK output profile and printing-condition identifier; conflicting intents are refused and PDF/X version handling defaults on, with ValidationError reasons `output-intent-conflict`, `color-space`, or, when lowering the version for PDF/X, `pdf-extensions` under ISO 32000-1:2008, 14.11.5, Table 365. */
 export interface OutputIntentOptions {
-  /** Output-class CMYK ICC profile embedded in the intent. */
+  /** Output-class CMYK ICC profile of the intent, embedded unless an existing stream holding exactly these bytes is shared. */
   readonly outputProfile: Uint8Array;
   /** Identifier of the intended printing condition. */
   readonly outputConditionIdentifier: string;
@@ -40,10 +41,11 @@ export interface OutputIntentOptions {
   readonly pdfx?: boolean;
 }
 
-/** Reports whether an output intent was added, updated, or replaced, the removed subtypes, and the embedded profile reference under ISO 32000-1:2008, 14.11.5, Table 365. */
+/** Reports whether an output intent was added, updated, or replaced, the removed subtypes, and the profile reference under ISO 32000-1:2008, 14.11.5, Table 365. */
 export interface OutputIntentChange {
   readonly action: 'added' | 'updated' | 'replaced';
   readonly removedSubtypes: ReadonlyArray<string>;
+  /** The DestOutputProfile stream: a kept intent's, a page ICCBased space's that it shares, or a new one. */
   readonly profile: PdfReference;
 }
 
@@ -57,7 +59,8 @@ interface ExistingIntent {
 }
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
-const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? new TextDecoder('latin1').decode(value.bytes) : undefined);
+const latin1 = new TextDecoder('latin1');
+const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? latin1.decode(value.bytes) : undefined);
 const sameIdentity = (a: IccProfile, b: IccProfile): boolean => a.identity.every((byte, index) => byte === b.identity[index]);
 
 interface ReadExistingInput {
@@ -312,7 +315,7 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
   return catalogLowered;
 };
 
-/** Writes a GTS_PDFX output intent (ISO 32000-1:2008, 14.11.5, Table 365) whose DestOutputProfile is the caller's output-class CMYK profile; an existing intent with a different profile throws ValidationError `output-intent-conflict`, and one whose profile cannot be read throws, unless `existing` is `replace`, which removes both, keeping a profile object that other content uses or that is an object stream holding objects in use, and also removes each object that the removed intents reach, that cannot be parsed within the limits and that nothing else references, so that the document can still be saved. */
+/** Writes a GTS_PDFX output intent (ISO 32000-1:2008, 14.11.5, Table 365) whose DestOutputProfile is the caller's output-class CMYK profile: a kept intent's profile stream, else the first stream of a page ICCBased colour space (8.6.5.5) in page order whose N is 4, whose entries are only Length, Filter, DecodeParms, DL, N and Alternate, and whose data decodes to exactly the profile's bytes, decoded and charged within the call, else a new stream; an existing intent with a different profile throws ValidationError `output-intent-conflict`, and one whose profile cannot be read throws, unless `existing` is `replace`, which removes both, keeping a profile object that other content uses or that is an object stream holding objects in use, and also removes each object that the removed intents reach, that cannot be parsed within the limits and that nothing else references, so that the document can still be saved. */
 export const writeGtsPdfxOutputIntent = (document: LoadedDocument, options: OutputIntentOptions): OutputIntentChange =>
   withDocumentOperation(document, () => {
     const internals = internalsOf(document);
@@ -331,15 +334,75 @@ export const writeGtsPdfxOutputIntent = (document: LoadedDocument, options: Outp
     }
   });
 
+// ISO 32000-1:2008, 7.3.8.2, Table 5 and 8.6.5.5, Table 66: the entries of a stream that holds its profile in its own data, whose N an output intent reads too; Alternate applies only where the stream is a colour space. A stream with any other entry, such as Range, Metadata or F, is not shared.
+const sharedProfileKeys = new Set(['Length', 'Filter', 'DecodeParms', 'DL', 'N', 'Alternate']);
+
+const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
+
+// A page or colour space that cannot be read, or a stream that cannot be decoded within the limits, gives no stream to share and leaves the call to embed the profile, as it did before it searched pages; an exhausted budget still ends the call.
+const tolerated = <T>(read: () => T): T | undefined => {
+  try {
+    return read();
+  } catch (error: unknown) {
+    if (error instanceof PdfwrightError && !mustPropagate(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+};
+
+// ISO 32000-1:2008, 14.11.5, Table 365: DestOutputProfile is an ICC profile stream, which an ICCBased colour space (8.6.5.5) also names, so a page space whose stream holds exactly the profile, with N 4, is shared rather than embedded again. Only the ColorSpace resources of pages are searched, and a stream is decoded only when its N is 4, once however many pages name it.
+const pageProfileStream = (internals: DocumentInternals, profile: Uint8Array): PdfReference | undefined => {
+  const { objects } = internals;
+  const cache = createInheritedCache();
+  const seen = new Set<string>();
+  for (const entry of internals.pages) {
+    const spaces = tolerated(() => objects.deref(effectiveResources(objects, entry, cache)?.get(key('ColorSpace'))));
+    if (spaces?.kind !== 'dictionary') {
+      continue;
+    }
+    for (const [, value] of spaces.entries.entries()) {
+      const found = tolerated(() => {
+        const space = objects.deref(value);
+        const stream = space?.kind === 'array' ? space.items[1] : undefined;
+        if (space?.kind !== 'array' || nameOf(objects.deref(space.items[0])) !== 'ICCBased' || stream?.kind !== 'reference') {
+          return undefined;
+        }
+        const text = `${String(stream.objectNumber)} ${String(stream.generation)}`;
+        if (seen.has(text)) {
+          return undefined;
+        }
+        seen.add(text);
+        const object = objects.deref(stream);
+        if (object?.kind !== 'stream' || [...object.dictionary.entries()].some(([name]) => !sharedProfileKeys.has(latin1.decode(name)))) {
+          return undefined;
+        }
+        const components = objects.deref(object.dictionary.get(key('N')));
+        if (components?.kind !== 'integer' || components.value !== 4) {
+          return undefined;
+        }
+        const bytes = decodedData(internals, object);
+        return typeof bytes !== 'string' && sameBytes(bytes, profile) ? { ...stream } : undefined;
+      });
+      if (found !== undefined) {
+        return found;
+      }
+    }
+  }
+  return undefined;
+};
+
 const writeIntent = (document: LoadedDocument, options: OutputIntentOptions): OutputIntentChange => {
   const prepared = prepare(document, options);
   const { existing, internals } = prepared;
   const retained = existing.filter(intent => intent.matches);
   const sameGts = retained.find(intent => intent.subtype === 'GTS_PDFX');
   const reused = retained.find(intent => intent.profile !== undefined)?.profile;
-  const compressed = reused === undefined ? deflateZlib(options.outputProfile) : undefined;
+  const shared = reused === undefined ? pageProfileStream(internals, options.outputProfile) : undefined;
+  const compressed = reused === undefined && shared === undefined ? deflateZlib(options.outputProfile) : undefined;
   const profile =
     reused ??
+    shared ??
     document.object({
       kind: 'stream',
       dictionary: new Entries([

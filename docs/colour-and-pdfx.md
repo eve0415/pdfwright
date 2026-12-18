@@ -250,6 +250,7 @@ For an existing output intent and catalog:
 
 - An existing output intent whose embedded profile differs or is absent is refused with the same reason, `output-intent-conflict`, unless `existing: 'replace'` is selected.
 - An identical indirect profile object is reused.
+- Otherwise, a page `ICCBased` colour space whose profile stream has N 4 and decodes to exactly the bytes of `outputProfile` shares that stream, so the file carries the profile once. Only the `ColorSpace` resources of pages are searched, not those of forms or annotations, so a space created with `iccBased` is found once a page draws with it. A stream is decoded only when its N is 4, once however many pages name it, and a stream with any entry other than `Length`, `Filter`, `DecodeParms`, `DL`, `N` and `Alternate`, such as `Range` or `Metadata`, is not shared (ISO 32000-1:2008, 8.6.5.5, Table 66).
 - With `pdfx`, a catalog with `Extensions` is refused with `pdf-extensions`.
 
 This follows the output-intent entry types in [ISO 32000-1:2008, 14.11.5, Table 365](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf).
