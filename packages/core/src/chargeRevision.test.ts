@@ -4268,6 +4268,26 @@ const placedStructureBytes = (input: Input): number => {
   return structureBytes;
 };
 
+// The processed bytes `call` charges for `input`, loaded with no parsed object kept, before ResourceLimitError `max-held-bytes` ends it; read without a processed-bytes bound, since under one of exactly the charge a decoder's output can reach that bound at the byte whose growth the held bound refuses, and the processed bytes refuse it first.
+const heldRefusalCharge = (input: Input, call: (document: LoadedDocument) => void, message: string): number => {
+  const document = loadDocument(input, { parsedObjectCacheBytes: 0 });
+  const budget = createBudget([document]);
+  let refusal: unknown;
+  try {
+    budget.run(() => {
+      call(document);
+    });
+  } catch (error: unknown) {
+    refusal = error;
+  }
+  assert.deepEqual(
+    [refusal instanceof ResourceLimitError, refusal instanceof ResourceLimitError ? refusal.reason : undefined],
+    [true, 'max-held-bytes'],
+    message,
+  );
+  return budget.processedBytes.spent;
+};
+
 // The measurement of each pinned charge by its name, each made in a test of its own.
 const chargeMeasurements = () => {
   const charges = {
@@ -4726,24 +4746,10 @@ const chargeMeasurements = () => {
     'extractText.clips': () => charged(text, document => extractText(document, 0)),
     'extractText.reloadedFont': () => charged(inputs.reloadedFontSource, document => extractText(document, 0)),
     'extractText.reloadedProgram': () => charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
-    // Read without a processed-bytes bound: under one of exactly the charge, the decoder's output reaches the bound at the byte whose growth the held bound refuses, and the processed bytes refuse it first.
-    'extractText.heldProgramRefusal': () => {
-      const document = loadDocument(inputs.heldProgramSource, { parsedObjectCacheBytes: 0 });
-      const budget = createBudget([document]);
-      expect(() => budget.run(() => extractText(document, 0, { maxHeldBytes: 36_907 })), 'The program must pass maxHeldBytes.').toThrow(
-        expect.objectContaining({ reason: 'max-held-bytes' }),
-      );
-      return budget.processedBytes.spent;
-    },
-    // Read without a processed-bytes bound, as the program's above is.
-    'extractText.heldCidToGidRefusal': () => {
-      const document = loadDocument(inputs.heldCidToGidSource, { parsedObjectCacheBytes: 0 });
-      const budget = createBudget([document]);
-      expect(() => budget.run(() => extractText(document, 0, { maxHeldBytes: 49_809 })), 'The map must pass maxHeldBytes.').toThrow(
-        expect.objectContaining({ reason: 'max-held-bytes' }),
-      );
-      return budget.processedBytes.spent;
-    },
+    'extractText.heldProgramRefusal': () =>
+      heldRefusalCharge(inputs.heldProgramSource, document => extractText(document, 0, { maxHeldBytes: 36_907 }), 'The program must pass maxHeldBytes.'),
+    'extractText.heldCidToGidRefusal': () =>
+      heldRefusalCharge(inputs.heldCidToGidSource, document => extractText(document, 0, { maxHeldBytes: 49_809 }), 'The map must pass maxHeldBytes.'),
     'extractText.droppedFontText': () => charged(inputs.droppedTextSource, document => extractText(document, 0)),
     'extractText.restoredFonts': () => charged(inputs.restoredFontsSource, document => extractText(document, 0)),
     'extractText.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => extractText(document, 0)),
