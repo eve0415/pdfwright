@@ -5006,7 +5006,7 @@ const chargeMeasurements = () => {
     // The unreached group B is copied and the source Order read, then projected into the target's Order on the draw.
     'placePage.mergeAllLoadedTarget': () => drawnPlacement(inputs.mergeAllSource, inputs.targetSource, { optionalContent: 'merge-all' }),
     'placePage.mergeAllStructureBytes': () => placedStructureBytes(inputs.mergeAllSource, { optionalContent: 'merge-all' }),
-    // The page filtered to group A: one stream, three streams joined, and a form drawn three times, filtered once and counted at every draw.
+    // The page filtered to group A: one stream, three streams joined, and a form drawn outside any group, in B and under a transformation, filtered once and counted at both kept draws.
     'placePage.selectionSingle': () =>
       charged(inputs.selectionSingleSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [pdfReference(20, 0)] } })),
     'placePage.selectionStreams': () =>
