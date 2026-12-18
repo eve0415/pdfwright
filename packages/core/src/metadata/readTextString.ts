@@ -19,11 +19,11 @@ const PDF_1_7 = 17;
  */
 export const readTextString = (document: LoadedDocument, bytes: Uint8Array): TextString => {
   if (!isUint8Array(bytes)) {
-    throw new InvalidArgumentError('readTextString needs the bytes of a string as a Uint8Array', 'invalid-stream-data');
+    throw new InvalidArgumentError('readTextString needs the bytes of a string as a Uint8Array', 'invalid-stream-data', 'bytes');
   }
   const internals = internalsOf(document);
   if (internals === undefined) {
-    throw new InvalidArgumentError('readTextString needs a document from loadDocument');
+    throw new InvalidArgumentError('readTextString needs a document from loadDocument', undefined, 'document');
   }
   if (!utf8Marked(bytes)) {
     return decodeTextString(bytes, PDF_1_7);

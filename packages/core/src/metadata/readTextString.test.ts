@@ -102,7 +102,7 @@ describe('readTextString', () => {
     // @ts-expect-error A caller without type checking can pass any value.
     const read = () => readTextString(document, bytes);
     expect(read).toThrow(InvalidArgumentError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
+    expect(read).toThrow(expect.objectContaining({ reason: 'invalid-stream-data', argument: 'bytes' }));
   });
 
   it.each([
@@ -113,6 +113,7 @@ describe('readTextString', () => {
     // @ts-expect-error A caller without type checking can pass any value.
     const read = () => readTextString(document, Uint8Array.of(0x41));
     expect(read).toThrow(InvalidArgumentError);
+    expect(read).toThrow(expect.objectContaining({ argument: 'document' }));
   });
 
   // Only a string marked as UTF-8 reads differently by version, so only such a string reads the catalog Version, and a second read finds the parsed object kept.
