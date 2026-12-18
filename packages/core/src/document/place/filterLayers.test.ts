@@ -1,4 +1,5 @@
 import type { StreamBytes } from '../../object/streamBytes.ts';
+import type { LayerFilterBudget } from './filterLayers.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -14,6 +15,7 @@ import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { internalsOf } from '../documentInternals.ts';
 import { loadDocument } from '../loadDocument.ts';
+import { stopCheck, withOperation } from '../operation.ts';
 
 import { filterLayers, layerFilterBudget } from './filterLayers.ts';
 
@@ -67,17 +69,21 @@ const references = (numbers: ReadonlyArray<number>): string => numbers.map(numbe
 
 type Limits = Parameters<typeof layerFilterBudget>[1];
 
-// Filters content against the resources and optional content of a document made from `fixture`, read once for every call.
+// Filters content against the resources and optional content of a document made from `fixture`, read once for every call, counting against `budget`, inside the operation `within` opens.
 const filterIn = (fixture: Fixture) => {
   const document = documentWith('', fixture);
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new Error('the document has no internals');
   }
-  return (content: StreamBytes, unlayered: 'keep' | 'drop' = 'keep', limits: Limits = {}): string => {
-    const budget = layerFilterBudget('filterLayers', limits);
-    return latin1Text(
-      inOperation(() =>
+  return (
+    content: StreamBytes,
+    unlayered: 'keep' | 'drop' = 'keep',
+    budget: LayerFilterBudget = layerFilterBudget('filterLayers', {}),
+    within: (run: () => Uint8Array<ArrayBuffer>) => Uint8Array<ArrayBuffer> = inOperation,
+  ): string =>
+    latin1Text(
+      within(() =>
         filterLayers(content, document.page(0).resources(), {
           document: internals,
           optionalContent: new OptionalContent(internals, 'default'),
@@ -86,11 +92,10 @@ const filterIn = (fixture: Fixture) => {
         }),
       ),
     );
-  };
 };
 
 const filter = (content: string, unlayered: 'keep' | 'drop' = 'keep', limits: Limits = {}, fixture: Fixture = LAYERS): string =>
-  filterIn(fixture)(latin1Bytes(content), unlayered, limits);
+  filterIn(fixture)(latin1Bytes(content), unlayered, layerFilterBudget('filterLayers', limits));
 
 const render = (content: string, optionalContent: 'default' | 'ignore', fixture: Fixture = LAYERS) =>
   renderPage(documentWith(content, fixture), 0, { optionalContent, size: { kind: 'fit', width: fixture.size, height: fixture.size } }).rgba;
@@ -186,6 +191,23 @@ describe('filterLayers', () => {
     expect(split).toStrictEqual(split.map(() => contiguous));
   });
 
+  it('hides what optional content nested in hidden optional content holds, and keeps what unlayered optional content nested in a visible layer holds', () => {
+    expect([
+      filter('/OC /A BDC /OC /B BDC 0 0 9 9 re f EMC EMC'),
+      filter('/OC /B BDC /OC /A BDC 0 0 9 9 re f EMC EMC'),
+      filter('/OC /B BDC /OC /U BDC 0 0 9 9 re f EMC EMC', 'drop'),
+      filter('/OC /U BDC 0 0 9 9 re f EMC', 'drop'),
+    ]).toStrictEqual(['', '', '0 0 9 9 re f ', '']);
+  });
+
+  it('gives marked content that is not optional content the visibility of the optional content around it', () => {
+    expect([
+      filter('/OC /A BDC /Span BMC 0 0 9 9 re f EMC EMC'),
+      filter('/OC /B BDC /Span BMC 0 0 9 9 re f EMC EMC', 'drop'),
+      filter('/Span BMC 0 0 9 9 re f EMC', 'drop'),
+    ]).toStrictEqual(['/Span BMC EMC ', '/Span BMC 0 0 9 9 re f EMC ', '/Span BMC EMC']);
+  });
+
   it('decides a path at its painting operator, keeping the operators malformed content puts inside the path object', () => {
     expect([
       filter('/OC /B BDC 0 0 m 10 10 l EMC /OC /A BDC S EMC'),
@@ -195,9 +217,10 @@ describe('filterLayers', () => {
   });
 
   it('ends a hidden path that q or Q falls inside with n, and keeps the group it crosses', () => {
-    expect([filter('/OC /A BDC 0 0 m q 5 5 l Q f EMC'), filter('/OC /A BDC q 0 0 m Q 5 5 l f EMC')]).toStrictEqual([
+    expect([filter('/OC /A BDC 0 0 m q 5 5 l Q f EMC'), filter('/OC /A BDC q 0 0 m Q 5 5 l f EMC'), filter('/OC /A BDC 0 0 m q 5 5 l f Q EMC')]).toStrictEqual([
       '0 0 m q 5 5 l Q n ',
       'q 0 0 m Q 5 5 l n ',
+      '0 0 m q 5 5 l n Q ',
     ]);
   });
 
@@ -209,13 +232,18 @@ describe('filterLayers', () => {
     expect(filtered.map(content => render(content, 'ignore'))).toStrictEqual([render(before, 'default'), render(inside, 'default')]);
   });
 
+  it('removes a group whose only paint is a visible n, which paints nothing', () => {
+    expect(filter('q 0 0 5 5 re W n Q')).toBe('');
+  });
+
   it('keeps a group inside a text object or one a text object crosses, an unbalanced Q, and a group still open at the end', () => {
     expect([
       filter('BT q /OC /A BDC 0 0 5 5 re f EMC Q ET'),
       filter('q BT /OC /A BDC 0 0 5 5 re f EMC Q ET'),
+      filter('BT q /OC /A BDC 0 0 5 5 re f EMC ET Q'),
       filter('Q /OC /A BDC 0 0 5 5 re f EMC'),
       filter('q /OC /A BDC 0 0 5 5 re f EMC'),
-    ]).toStrictEqual(['BT q Q ET', 'q BT Q ET', 'Q ', 'q ']);
+    ]).toStrictEqual(['BT q Q ET', 'q BT Q ET', 'BT q ET Q', 'Q ', 'q ']);
   });
 
   it('removes an EMC with no sequence open in the stream, and keeps balanced marked content that is not optional content', () => {
@@ -261,6 +289,56 @@ describe('filterLayers', () => {
       expect(() => filter(content, 'keep', { maxContentBytes: content.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
     });
 
+    it('counts the operations and bytes of every stream filtered against one budget', () => {
+      // Filters the content twice against one budget with `limits`.
+      const twice = (limits: Limits): ReadonlyArray<string> => {
+        const run = filterIn(LAYERS);
+        const budget = layerFilterBudget('filterLayers', limits);
+        return [run(latin1Bytes(content), 'keep', budget), run(latin1Bytes(content), 'keep', budget)];
+      };
+      expect([twice({ maxOperations: 8 }), twice({ maxContentBytes: 2 * content.length })]).toStrictEqual([
+        [content, content],
+        [content, content],
+      ]);
+      expect(() => twice({ maxOperations: 7 })).toThrow(ResourceLimitError);
+      expect(() => twice({ maxOperations: 7 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+      expect(() => twice({ maxContentBytes: 2 * content.length - 1 })).toThrow(ResourceLimitError);
+      expect(() => twice({ maxContentBytes: 2 * content.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+    });
+
+    it("asks the operation's stop check after 256 operations, and not after 255", () => {
+      const run = filterIn(LAYERS);
+      // How many times a stop check that always stops is asked while `count` operations are filtered, and what the filter returns or throws.
+      const stopped = (count: number): { readonly asks: number; readonly result: unknown } => {
+        let armed = false;
+        let asks = 0;
+        const shouldStop = (): boolean => {
+          if (armed) {
+            asks++;
+          }
+          return armed;
+        };
+        let result: unknown;
+        try {
+          result = run(latin1Bytes('n '.repeat(count)), 'keep', layerFilterBudget('filterLayers', {}), filtering =>
+            withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER, stops: [stopCheck(shouldStop)] }, () => {
+              // The ask an operation makes when it starts is not the filter's.
+              armed = true;
+              return filtering();
+            }),
+          );
+        } catch (error: unknown) {
+          result = error;
+        }
+        return { asks, result };
+      };
+      const [under, at] = [stopped(255), stopped(256)];
+      expect(under).toStrictEqual({ asks: 0, result: 'n '.repeat(255) });
+      expect(at.asks).toBe(1);
+      expect(at.result).toBeInstanceOf(ResourceLimitError);
+      expect(at.result).toStrictEqual(expect.objectContaining({ reason: 'stopped' }));
+    });
+
     it('refuses a limit that is not a non-negative safe integer', () => {
       expect(() => layerFilterBudget('filterLayers', { maxOperations: -1 })).toThrow(InvalidArgumentError);
       expect(() => layerFilterBudget('filterLayers', { maxContentBytes: 0.5 })).toThrow(InvalidArgumentError);
@@ -271,6 +349,7 @@ describe('filterLayers', () => {
       expect(() => filter('q '.repeat(65))).toThrow(ResourceLimitError);
       expect(() => filter('q '.repeat(65))).toThrow(expect.objectContaining({ reason: 'graphics-state-depth' }));
       expect(filter(`${'/S BMC '.repeat(64)}${'EMC '.repeat(64)}`)).toBe(`${'/S BMC '.repeat(64)}${'EMC '.repeat(64)}`);
+      expect(() => filter('/S BMC '.repeat(65))).toThrow(ResourceLimitError);
       expect(() => filter('/S BMC '.repeat(65))).toThrow(expect.objectContaining({ reason: 'marked-content-depth' }));
     });
   });
