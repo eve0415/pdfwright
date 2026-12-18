@@ -939,15 +939,17 @@ describe('filterLayers', () => {
         expect(() => run(content)).toThrow(ResourceLimitError);
         expect(() => run(content)).toThrow(expect.objectContaining({ reason: 'marked-content-depth' }));
       }
-      // Fm60 opens no sequence of its own and draws a form that opens 60, so a later draw under 10 open sequences goes past 64.
+      // Fm60 opens no sequence of its own and draws a form that opens 60, so a later draw under 4 open sequences reaches 64 and one under 5 goes past it.
       const outer: Fixture = {
         ...FORMS,
         resources: '/XObject<</Fm60 72 0 R>>',
         objects: [form(71, '', `${'/S BMC '.repeat(60)}0 0 1 1 re f${' EMC'.repeat(60)}`), form(72, '/Resources<</XObject<</G 71 0 R>>>>', '/G Do')],
       };
-      const redrawn = `/Fm60 Do ${'/S BMC '.repeat(10)}/Fm60 Do${' EMC'.repeat(10)}`;
-      expect(() => filterPage(redrawn, 'keep', {}, outer)).toThrow(ResourceLimitError);
-      expect(() => filterPage(redrawn, 'keep', {}, outer)).toThrow(expect.objectContaining({ reason: 'marked-content-depth' }));
+      const redrawn = (open: number): number =>
+        filterPage(`/Fm60 Do ${'/S BMC '.repeat(open)}/Fm60 Do${' EMC'.repeat(open)}`, 'keep', {}, outer).plan.variants.length;
+      expect(redrawn(4)).toBe(2);
+      expect(() => redrawn(5)).toThrow(ResourceLimitError);
+      expect(() => redrawn(5)).toThrow(expect.objectContaining({ reason: 'marked-content-depth' }));
     });
 
     it('counts the marked content open in every form a form is drawn inside', () => {
