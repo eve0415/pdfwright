@@ -461,6 +461,7 @@ const propagatedArguments = {
   'resample-rows': false,
   'resample-options': false,
   'page-box-name': false,
+  'color-kind': false,
 } as const satisfies Record<InvalidArgumentReason, boolean>;
 
 const isLimitReason = (key: string): key is ResourceLimitReason => Object.hasOwn(propagatedLimits, key);
