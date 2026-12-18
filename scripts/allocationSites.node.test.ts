@@ -7,6 +7,7 @@ import { parseAst } from 'rolldown/parseAst';
 import { describe, expect, it } from 'vitest';
 
 const SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'core', 'src');
+const ILLUSTRATOR_SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'illustrator', 'src');
 
 // Every module under packages/core/src routes each typed array or ArrayBuffer whose length the input, a limit the caller can raise or a render reservation sets through `allocate`, `allocateBytes` or `copiedBytes` (packages/core/src/error/allocation.ts), as #409, #410, #411, #412, #414 and #449 converted them, so that the engine's refusal is a ResourceLimitError with reason `allocation-failed` (CWE-755) rather than a bare RangeError.
 // The scan reads every non-test `.ts` file Git lists there, tracked or untracked and not ignored, so a new module is scanned before it is added, except the paths below, each with its reason and each required to name a file Git lists.
@@ -396,6 +397,35 @@ const ALLOWED = {
   },
 } as const satisfies Record<string, { readonly sites: number; readonly why: string }>;
 
+// packages/illustrator/src is scanned the same way, its sites routed through its own `allocateBytes` (packages/illustrator/src/allocateBytes.ts), which throws core's ResourceLimitError with reason `allocation-failed`, since core's helpers are internal.
+const ILLUSTRATOR_EXCLUDED = {
+  'allocateBytes.ts': 'the helper that makes the allocation and reports its refusal',
+  'testing/': 'test fixtures no shipped module imports, outside the exports map',
+} as const satisfies Record<string, string>;
+
+const ILLUSTRATOR_ALLOWED = {
+  'native/nativeString.ts: Uint8Array.from(escaped)': {
+    sites: 1,
+    why: 'D: a copy of a JS array already held, the escaped bytes of one string the model holds',
+  },
+  'read/nativeTokenizer.ts: Uint8Array.from(bytes)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
+  'read/nativeTokenizer.ts: Uint8Array.from(kept)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
+  'read/nativeTokenizer.ts: Uint8Array.from(run)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
+  'read/readNative.ts: new Uint8Array(width * height)': {
+    sites: 1,
+    why: 'D: one alpha byte for each pixel of a raster whose colour plane, at least one byte for each pixel, is already held',
+  },
+  'zstd/fseEncoder.ts: new Int16Array(size)': { sites: 1, why: 'A: at most 2^20 cells, Accuracy_Log being at most 20, checked just before (RFC 8878, 4.1.1)' },
+  'zstd/fseEncoder.ts: new Uint32Array(distribution.length)': {
+    sites: 1,
+    why: 'A: one entry for each of at most 256 symbols, checked just before (RFC 8878, 4.1.1)',
+  },
+  'zstd/matchFinder.ts: new Int32Array(Math.min(input.length, RING_MASK + 1))': {
+    sites: 1,
+    why: 'A: at most RING_MASK + 1 (2,097,152) links, one for each position of the 2 MiB window',
+  },
+} as const satisfies Record<string, { readonly sites: number; readonly why: string }>;
+
 interface Node {
   readonly type: string;
   readonly start: number;
@@ -551,10 +581,31 @@ const rawAllocations = (source: string): ReadonlyArray<string> => {
   return found;
 };
 
-// Every non-test `.ts` file under packages/core/src that Git lists, tracked or untracked and not ignored, relative to that directory.
-const sourceModules = async (): Promise<ReadonlyArray<string>> => {
-  const { stdout } = await promisify(execFile)('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], { cwd: SOURCE });
+// Every non-test `.ts` file under `source` that Git lists, tracked or untracked and not ignored, relative to that directory.
+const sourceModules = async (source: string): Promise<ReadonlyArray<string>> => {
+  const { stdout } = await promisify(execFile)('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], { cwd: source });
   return stdout.split('\0').filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts'));
+};
+
+// Each allocation `rawAllocations` finds in the modules under `source` outside the `excluded` paths, as `module: expression`, after checking that each excluded path names a module, and the sites `allowed` lists, each repeated its count of times.
+const scan = async (
+  source: string,
+  excluded: Readonly<Record<string, string>>,
+  allowed: Readonly<Record<string, { readonly sites: number }>>,
+): Promise<{ readonly stale: ReadonlyArray<string>; readonly found: ReadonlyArray<string>; readonly allowed: ReadonlyArray<string> }> => {
+  const modules = await sourceModules(source);
+  const prefixes = Object.keys(excluded);
+  const found: Array<string> = [];
+  for (const file of modules.filter(module => !prefixes.some(prefix => module.startsWith(prefix)))) {
+    found.push(...rawAllocations(await readFile(path.join(source, file), 'utf8')).map(site => `${file}: ${site}`));
+  }
+  return {
+    stale: prefixes.filter(prefix => !modules.some(file => file.startsWith(prefix))),
+    found: found.toSorted(),
+    allowed: Object.entries(allowed)
+      .flatMap(([site, { sites }]) => Array.from({ length: sites }, () => site))
+      .toSorted(),
+  };
 };
 
 describe('allocation sites', () => {
@@ -599,14 +650,14 @@ describe('allocation sites', () => {
   });
 
   it('allocates a computed length or a static copy only through the allocation helpers in every module outside the excluded paths, beside the listed sites of a bounded size', async () => {
-    const modules = await sourceModules();
-    const excluded = Object.keys(EXCLUDED);
-    expect(excluded.filter(prefix => !modules.some(file => file.startsWith(prefix)))).toStrictEqual([]);
-    const found: Array<string> = [];
-    for (const file of modules.filter(module => !excluded.some(prefix => module.startsWith(prefix)))) {
-      found.push(...rawAllocations(await readFile(path.join(SOURCE, file), 'utf8')).map(site => `${file}: ${site}`));
-    }
-    const allowed = Object.entries(ALLOWED).flatMap(([site, { sites }]) => Array.from({ length: sites }, () => site));
-    expect(found.toSorted()).toStrictEqual(allowed.toSorted());
+    const { stale, found, allowed } = await scan(SOURCE, EXCLUDED, ALLOWED);
+    expect(stale).toStrictEqual([]);
+    expect(found).toStrictEqual(allowed);
+  });
+
+  it('allocates a computed length or a static copy only through the allocation helper in every Illustrator module outside the excluded paths, beside the listed sites of a bounded size', async () => {
+    const { stale, found, allowed } = await scan(ILLUSTRATOR_SOURCE, ILLUSTRATOR_EXCLUDED, ILLUSTRATOR_ALLOWED);
+    expect(stale).toStrictEqual([]);
+    expect(found).toStrictEqual(allowed);
   });
 });
