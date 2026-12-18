@@ -237,9 +237,9 @@ describe('content builder', () => {
 
   // A kind inherited from Object.prototype, such as toString, is not one the builder writes either.
   it.each([
-    ['ICCBased', 'fillColor', undefined],
-    ['ICCBased', 'strokeColor', undefined],
-    ['ICCBased', 'fillColor', 1],
+    ['Lab', 'fillColor', undefined],
+    ['Lab', 'strokeColor', undefined],
+    ['Lab', 'fillColor', 1],
     ['toString', 'fillColor', undefined],
     ['constructor', 'strokeColor', undefined],
   ] as const)('refuses colour kind %s in %s with tint %s and keeps the content written so far', (kind, operation, tint) => {
@@ -276,7 +276,7 @@ describe('content builder', () => {
     content.graphicsState(overprint);
     expect(() => {
       // @ts-expect-error -- a caller without type checking can pass a colour of any kind.
-      content[operation]({ kind: 'ICCBased', components: [0.1, 0.2, 0.3, 0.4] });
+      content[operation]({ kind: 'Lab', components: [0.1, 0.2, 0.3, 0.4] });
     }).toThrow(expect.objectContaining({ constructor: InvalidArgumentError, reason: 'color-kind' }));
     content.path(path => path.rect(0, 0, 5, 5));
     expect(() => {

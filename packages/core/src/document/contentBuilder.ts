@@ -6,6 +6,7 @@ import type { DeviceColor } from './color.ts';
 import type { PdfFont } from './fontRecord.ts';
 import type { PdfForm } from './formRecord.ts';
 import type { PdfGroup } from './group.ts';
+import type { IccBased, IccColor } from './iccBased.ts';
 import type { PdfImage } from './image.ts';
 import type { PathCommand } from './pathShape.ts';
 import type { Separation } from './separation.ts';
@@ -47,8 +48,8 @@ export interface GraphicsStateOptions {
 
 // A form starts from the graphics state of the content that invokes it (ISO 32000-1:2008, 8.10.1), so until it sets a parameter itself the value is 'inherited'; the text state parameters are part of the graphics state (9.3.1).
 export interface CurrentGraphicsState extends TextStateKnowledge {
-  fillColor: DeviceColor | Separation | 'inherited';
-  strokeColor: DeviceColor | Separation | 'inherited';
+  fillColor: DeviceColor | Separation | IccColor | 'inherited';
+  strokeColor: DeviceColor | Separation | IccColor | 'inherited';
   overprintFill: boolean | 'inherited';
   overprintStroke: boolean | 'inherited';
   overprintMode: 0 | 1 | 'inherited';
@@ -84,6 +85,7 @@ export interface ContentSummary {
 export interface ContentHooks {
   registerGraphicsState?: (options: GraphicsStateOptions) => string;
   registerSeparation?: (separation: Separation) => string;
+  registerIccSpace?: (space: IccBased) => string;
   registerImage?: (image: PdfImage) => string;
   imageMask?: (image: PdfImage) => boolean;
   groupSummary?: (group: PdfGroup) => ContentSummary;
@@ -141,10 +143,14 @@ export interface ContentBuilder {
   lineCap: (cap: 'butt' | 'round' | 'square') => void;
   miterLimit: (limit: ContentNumber) => void;
   dash: (array: Array<ContentNumber>, phase: ContentNumber) => void;
-  /** Sets the nonstroking colour (ISO 32000-1:2008, 8.6.8); a Separation takes a tint in 0–1 and a device colour none. A colour of any other kind throws InvalidArgumentError with reason `color-kind` before anything is written or the current colour changes. */
-  fillColor: (color: DeviceColor | Separation, tint?: number) => void;
+  /**
+   * Sets the nonstroking colour (ISO 32000-1:2008, 8.6.8); a Separation takes a tint in 0–1, and a device or ICCBased colour none, which throws ValidationError.
+   * An ICCBased colour whose space another document created throws ValidationError with reason `foreign-color-space`, and one whose component count differs from its space's throws reason `color-components`.
+   * A colour of any other kind throws InvalidArgumentError with reason `color-kind`. Nothing is written and the current colour stays when any of these is thrown.
+   */
+  fillColor: (color: DeviceColor | Separation | IccColor, tint?: number) => void;
   /** Sets the stroking colour as `fillColor` sets the nonstroking one, with the same refusals. */
-  strokeColor: (color: DeviceColor | Separation, tint?: number) => void;
+  strokeColor: (color: DeviceColor | Separation | IccColor, tint?: number) => void;
   graphicsState: (options: GraphicsStateOptions) => void;
   /** Paints an image XObject into the unit square under `matrix`; a stencil paints with the current nonstroking colour (ISO 32000-1:2008, 8.9.5.1, Table 89), so it takes `PaintOptions` as a fill does, and an image with its own colour space ignores them. */
   image: (image: PdfImage, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber], options?: PaintOptions) => void;
@@ -346,6 +352,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   const stack: Array<CurrentGraphicsState> = [];
   const localStates = new Map<string, string>();
   const localSeparations = new Map<Separation, string>();
+  const localIccSpaces = new Map<IccBased, string>();
   const localImages = new Map<PdfImage, string>();
   const localGroups = new Map<PdfGroup, string>();
   const localFonts = new Map<PdfFont, string>();
@@ -381,11 +388,44 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     }
     return name;
   };
-  const paintColor = (color: DeviceColor | Separation, tint: number | undefined, stroking: boolean): void => {
+  const iccSpaceName = (space: IccBased): string => {
+    let name = localIccSpaces.get(space);
+    if (name === undefined) {
+      if (hooks.registerIccSpace === undefined) {
+        throw new ValidationError('an ICCBased colour needs content of the document that created its space', 'foreign-color-space');
+      }
+      name = hooks.registerIccSpace(space);
+      localIccSpaces.set(space, name);
+    }
+    return name;
+  };
+  const paintColor = (color: DeviceColor | Separation | IccColor, tint: number | undefined, stroking: boolean): void => {
     // A caller without type checking can pass any kind, and indexing the operator table with one it lacks would write `undefined` as the operator.
     const kind: string = color.kind;
-    if (kind !== 'Separation' && !Object.hasOwn(DEVICE_OPERATORS, kind)) {
-      throw new InvalidArgumentError('colour kind is not DeviceGray, DeviceRGB, DeviceCMYK or Separation', 'color-kind', 'color');
+    if (kind !== 'Separation' && kind !== 'ICCBased' && !Object.hasOwn(DEVICE_OPERATORS, kind)) {
+      throw new InvalidArgumentError('colour kind is not DeviceGray, DeviceRGB, DeviceCMYK, Separation or ICCBased', 'color-kind', 'color');
+    }
+    if (color.kind === 'ICCBased') {
+      if (tint !== undefined) {
+        throw new ValidationError('an ICCBased colour does not accept a tint');
+      }
+      // A colour built by hand rather than by its space's `color`, or the space passed in place of a colour, can carry any number of components, and ISO 32000-1:2008, 8.6.8, Table 74 gives scn one operand per component of the current space.
+      const given: { readonly space: unknown; readonly components: unknown } = color;
+      const { space } = given;
+      if (
+        !Array.isArray(given.components) ||
+        typeof space !== 'object' ||
+        space === null ||
+        !('components' in space) ||
+        given.components.length !== space.components
+      ) {
+        throw new ValidationError('an ICCBased colour needs as many components as its space', 'color-components');
+      }
+      const operands = line(stroking ? 'SCN' : 'scn', color.components);
+      const name = iccSpaceName(color.space);
+      push(`/${name} ${stroking ? 'CS' : 'cs'}\n`);
+      push(operands);
+      return;
     }
     if (color.kind === 'Separation') {
       if (tint === undefined || !Number.isFinite(tint) || tint < 0 || tint > 1) {

@@ -1562,7 +1562,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.
 - `content-operation` — `writeContentOperations` was given an operation whose bytes would read back as different operations or past a limit of `readContentOperations` that no option raises: an operator that is not one keyword, `R` after two operands written as integers, an `invalid` operand that is not one invalid token, an inline image on an operator other than BI, an `ID` operation after a BI without one, a name longer than the reader's token cap, or too many operands or values.
 - `inline-image-data` — `writeContentOperations` was given an inline image whose data `readContentOperations` would end elsewhere once written.
-- `color-kind` — `fillColor` or `strokeColor` was given a colour whose `kind` is not DeviceGray, DeviceRGB, DeviceCMYK or Separation; `argument` is `color`.
+- `color-kind` — `fillColor` or `strokeColor` was given a colour whose `kind` is not DeviceGray, DeviceRGB, DeviceCMYK, Separation or ICCBased; `argument` is `color`.
 
 ### `InvalidProfileReason`
 
@@ -1704,6 +1704,8 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `foreign-form` — A placed form is drawn outside the document that owns it.
 - `optional-content-name` — An optional content group name is empty or cannot be written as a PDF text string.
 - `foreign-optional-content-group` — An optional content group is drawn outside the document that owns it.
+- `color-components` — A colour has a component count its colour space does not take, or a component outside 0 to 1.
+- `foreign-color-space` — A colour is drawn outside the document that created its colour space.
 - `optional-content-scope` — A path or graphics state save crosses an optional content boundary, or a callback left the marked-content sequence open.
 - `page-box-empty` — A page box selected for placement has no area inside the MediaBox.
 - `illustrator-spot-identity` — Illustrator spot colorants with the same name bytes have conflicting definitions.
