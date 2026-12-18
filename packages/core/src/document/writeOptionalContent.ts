@@ -66,6 +66,7 @@ export const optionalContentGroupObject = (name: string): PdfDirectObject => {
 
 export const optionalContentProperties = (groups: ReadonlyArray<OptionalContentGroupRecord>): PdfDirectObject => {
   // ISO 32000-1:2008, 8.11.4.2–8.11.4.3, Tables 100 and 101: ON and OFF give each group its initial state and Locked the groups a viewer does not let the user change; OFF and Locked are written only when they list a group.
+  // Table 101 makes Name optional; ISO 19005-2:2011, 6.9 requires it in every configuration dictionary.
   const on: Array<PdfReference> = [];
   const off: Array<PdfReference> = [];
   const locked: Array<PdfReference> = [];
@@ -76,7 +77,10 @@ export const optionalContentProperties = (groups: ReadonlyArray<OptionalContentG
     }
   }
   const references = pdfArray(groups.map(group => group.reference));
-  const defaults = new PdfDictionaryEntries([[pdfName('ON').bytes, pdfArray(on)]]);
+  const defaults = new PdfDictionaryEntries([
+    [pdfName('Name').bytes, pdfTextString('Default', 'pdfdoc')],
+    [pdfName('ON').bytes, pdfArray(on)],
+  ]);
   if (off.length > 0) {
     defaults.set(pdfName('OFF').bytes, pdfArray(off));
   }
