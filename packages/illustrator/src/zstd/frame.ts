@@ -1,5 +1,7 @@
 import { InvalidArgumentError, UnsupportedFeatureError } from '@pdfwright/core';
 
+import { allocateBytes } from '../allocateBytes.ts';
+
 import { encodeCompressedBlock } from './compressBlock.ts';
 import { MAX_BLOCK_SIZE, contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from './frameLayout.ts';
 import { createMatchFinder } from './matchFinder.ts';
@@ -75,7 +77,7 @@ export const normalizeZstandardFrame = (frame: Uint8Array): Uint8Array => {
   if (position !== frame.length) {
     throw new InvalidArgumentError('Zstandard frame has trailing or missing bytes');
   }
-  const output = new Uint8Array(6 + blockEnd - blockStart);
+  const output = allocateBytes(6 + blockEnd - blockStart, 'a normalized Zstandard frame');
   output.set([0x28, 0xb5, 0x2f, 0xfd, 0, descriptor]);
   output.set(frame.subarray(blockStart, blockEnd), 6);
   return output;
@@ -84,7 +86,7 @@ export const normalizeZstandardFrame = (frame: Uint8Array): Uint8Array => {
 /** Encodes one RFC 8878 frame using raw blocks and the 2 MiB window used by Illustrator 30.8.2. */
 export const encodeRawFrame = (input: Uint8Array): Uint8Array => {
   const blocks = Math.max(1, Math.ceil(input.length / MAX_BLOCK_SIZE));
-  const output = new Uint8Array(6 + input.length + 3 * blocks);
+  const output = allocateBytes(6 + input.length + 3 * blocks, 'a raw-block Zstandard frame');
   // RFC 8878, 3.1.1 and 3.1.1.1.1.1: magic number, no content size, and an explicit window descriptor.
   output.set([0x28, 0xb5, 0x2f, 0xfd, 0, 0x58]);
   let position = 6;
@@ -119,7 +121,10 @@ export const encodeZstandardFrame = (input: Uint8Array): Uint8Array => {
     const header = (body.length << 3) | (useCompressed ? 4 : 0) | (index === blocks - 1 ? 1 : 0);
     parts.push(Uint8Array.of(header & 255, (header >>> 8) & 255, (header >>> 16) & 255), body);
   }
-  const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  const output = allocateBytes(
+    parts.reduce((sum, part) => sum + part.length, 0),
+    'a Zstandard frame',
+  );
   let offset = 0;
   for (const part of parts) {
     output.set(part, offset);

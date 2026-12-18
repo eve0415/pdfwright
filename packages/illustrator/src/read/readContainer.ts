@@ -17,6 +17,7 @@ import {
   subtract,
 } from '@pdfwright/core';
 
+import { allocateBytes } from '../allocateBytes.ts';
 import { isUint8Array } from '../isUint8Array.ts';
 import { spotNameKey } from '../model/spotName.ts';
 import { contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from '../zstd/frameLayout.ts';
@@ -161,7 +162,7 @@ const objectNumberOf = (value: PdfObject | undefined, holder: number): number =>
 
 const join = (chunks: ReadonlyArray<StreamBytes>): Uint8Array<ArrayBuffer> => {
   const size = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
-  const output = new Uint8Array(size);
+  const output = allocateBytes(size, 'the joined Illustrator private-data blocks');
   let offset = 0;
   for (const chunk of chunks) {
     for (const span of isUint8Array(chunk) ? [chunk] : chunk.spans) {

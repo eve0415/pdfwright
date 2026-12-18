@@ -1,6 +1,7 @@
 import type { RasterItem, SpotColor } from '../model/illustratorDocument.ts';
 import type { NativeRasterOptions } from './writeRaster.ts';
 
+import { ResourceLimitError } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { nameBasedUuid } from './nameBasedUuid.ts';
@@ -131,5 +132,20 @@ describe('native rasters', () => {
     expect(newAlpha.alpha).not.toBe(first.alpha);
     expect(newColor.color).not.toBe(first.color);
     expect(newColor.alpha).toBe(first.alpha);
+  });
+
+  // 2^53 − 1 pixels, a count model validation accepts, is past what any runtime can allocate, so the opaque samples of a spot raster without samples are refused.
+  it('reports default spot samples the engine cannot allocate as a resource limit', () => {
+    const raster: RasterItem = {
+      kind: 'raster',
+      width: Number.MAX_SAFE_INTEGER,
+      height: 1,
+      bounds: { x: 0, y: 0, width: 100, height: 1 },
+      color: { space: 'spot', spot: white },
+      alpha: new Uint8Array(0),
+    };
+    const refused = () => render(raster, { itemPath: 'layer/0' });
+    expect(refused).toThrow(ResourceLimitError);
+    expect(refused).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 53 - 1 }));
   });
 });

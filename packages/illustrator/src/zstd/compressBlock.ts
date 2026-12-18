@@ -2,6 +2,8 @@ import type { MatchParse } from './matchFinder.ts';
 
 import { InvalidArgumentError } from '@pdfwright/core';
 
+import { allocateBytes } from '../allocateBytes.ts';
+
 import { createBackwardBitWriter } from './backwardBitWriter.ts';
 import { buildFseTable } from './fseEncoder.ts';
 import { LITERAL_BASE, LITERAL_BITS, LITERAL_DISTRIBUTION, MATCH_BASE, MATCH_BITS, MATCH_DISTRIBUTION, OFFSET_DISTRIBUTION } from './predefinedTables.ts';
@@ -127,7 +129,7 @@ export const encodeCompressedBlock = (parse: MatchParse): Uint8Array => {
   const literals = literalHeader(parse.literals.length);
   const count = sequenceCount(codes.length);
   const size = literals.length + parse.literals.length + count.length + (codes.length === 0 ? 0 : 1 + bits.length);
-  const output = new Uint8Array(size);
+  const output = allocateBytes(size, 'a compressed Zstandard block');
   let offset = 0;
   for (const chunk of [literals, parse.literals, count]) {
     output.set(chunk, offset);

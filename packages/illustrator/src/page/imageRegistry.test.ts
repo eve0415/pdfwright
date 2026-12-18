@@ -1,6 +1,10 @@
+import { ResourceLimitError } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { createImageRegistry } from './imageRegistry.ts';
+
+// 2^53 − 1 pixels, a count model validation accepts, is past what any runtime can allocate.
+const refused = () => createImageRegistry().fullTint(Number.MAX_SAFE_INTEGER, 1);
 
 describe('image registry', () => {
   it('gives each pixel full tint', () => {
@@ -22,5 +26,10 @@ describe('image registry', () => {
       new Uint8Array(6).fill(255),
       new Uint8Array(8).fill(255),
     ]);
+  });
+
+  it('reports samples the engine cannot allocate as a resource limit', () => {
+    expect(refused).toThrow(ResourceLimitError);
+    expect(refused).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 53 - 1 }));
   });
 });
