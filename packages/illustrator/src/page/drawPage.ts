@@ -1,4 +1,4 @@
-import type { Coordinate, IllustratorDocument, Item, Paint, PathGeometry, PathItem, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
+import type { Coordinate, IllustratorDocument, Item, Paint, PathGeometry, PathItem, RasterItem, SpotColor, Stroke } from '../model/illustratorDocument.ts';
 import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { ImageRegistry } from './imageRegistry.ts';
 import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfPage, PdfRect, Separation } from '@pdfwright/core';
@@ -46,6 +46,24 @@ const drawGeometry = (content: ContentBuilder, geometry: PathGeometry): void => 
   });
 };
 
+// ISO 32000-1:2008, 8.4.3.3 to 8.4.3.6: the line cap, line join, miter limit and dash, each set only where it differs from its initial value in 8.4.1, Table 52, so a stroke at those values writes no operator for them; a projecting cap is line cap style 2, which core names square.
+const drawStrokeStyle = (content: ContentBuilder, { cap, join, miterLimit, dash }: Stroke): void => {
+  if (cap === 'round') {
+    content.lineCap('round');
+  } else if (cap === 'projecting') {
+    content.lineCap('square');
+  }
+  if (join !== undefined && join !== 'miter') {
+    content.lineJoin(join);
+  }
+  if (miterLimit !== undefined && miterLimit !== 10) {
+    content.miterLimit(miterLimit);
+  }
+  if (dash !== undefined && dash.array.length > 0) {
+    content.dash([...dash.array], dash.phase);
+  }
+};
+
 const drawPath = (content: ContentBuilder, item: PathItem, separation: (spot: SpotColor) => Separation): void => {
   const setPaint = (paint: Paint, channel: 'fill' | 'stroke'): void => {
     const color = paint.kind === 'process' ? cmyk(...paint.cmyk) : separation(paint.spot);
@@ -70,6 +88,7 @@ const drawPath = (content: ContentBuilder, item: PathItem, separation: (spot: Sp
   if (item.stroke !== undefined) {
     setPaint(item.stroke.paint, 'stroke');
     content.lineWidth(item.stroke.width);
+    drawStrokeStyle(content, item.stroke);
   }
   drawGeometry(content, item.geometry);
   // ISO 32000-1:2008, 8.5.3.1, Table 60 and 8.5.3.3: f and B fill by the nonzero winding number rule, f* and B* by the even-odd rule; S strokes every subpath alike.

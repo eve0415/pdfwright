@@ -1,4 +1,4 @@
-import type { Coordinate, PathItem, Point, SpotColor } from '../model/illustratorDocument.ts';
+import type { Coordinate, PathItem, Point, SpotColor, Stroke } from '../model/illustratorDocument.ts';
 import type { FillRuleState, NativePathOptions } from './writePath.ts';
 import type { Length } from '@pdfwright/core';
 
@@ -199,6 +199,65 @@ describe('native paths', () => {
     const compound: PathItem = { ...rectangle, geometry: { subpaths: [...rectangle.geometry.subpaths, ...rectangle.geometry.subpaths], fillRule: 'evenodd' } };
     expect(render(compound, { fillRuleState: state })).toContain('\r1 XR\r10 10 m\r');
     expect(state.value).toBe('evenodd');
+  });
+});
+
+const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+const styled = (style: Partial<Stroke>): PathItem => ({ kind: 'path', geometry: rectangle.geometry, stroke: { paint: black, width: 2, ...style } });
+// The line after the anchor count, the paint and overprint lines and the transparency line of a path with one paint.
+const styleLine = (item: PathItem): string | undefined => render(item).split('\r')[4];
+
+describe('native stroke style line', () => {
+  // ISO 32000-1:2008, 8.4.3.3 and 8.4.3.4, Tables 54 and 55: the codes of styles 1 and 2 differ, so a table off by one fails; the dash is spelled with a space after each length, as in files saved by Illustrator 28 to 31.
+  it.each([
+    { case: 'the defaults left out', style: {}, line: '0 J 0 j 2 w 10 M []0 d' },
+    { case: 'the defaults given', style: { cap: 'butt', join: 'miter', miterLimit: 10, dash: { array: [], phase: 0 } }, line: '0 J 0 j 2 w 10 M []0 d' },
+    { case: 'round caps', style: { cap: 'round' }, line: '1 J 0 j 2 w 10 M []0 d' },
+    { case: 'projecting caps', style: { cap: 'projecting' }, line: '2 J 0 j 2 w 10 M []0 d' },
+    { case: 'round joins', style: { join: 'round' }, line: '0 J 1 j 2 w 10 M []0 d' },
+    { case: 'bevel joins', style: { join: 'bevel' }, line: '0 J 2 j 2 w 10 M []0 d' },
+    { case: 'a miter limit of 1', style: { miterLimit: 1 }, line: '0 J 0 j 2 w 1 M []0 d' },
+    { case: 'a miter limit of 1.0000000001', style: { miterLimit: 1 + 1e-10 }, line: '0 J 0 j 2 w 1.0000000001 M []0 d' },
+    { case: 'a miter limit of 2', style: { miterLimit: 2 }, line: '0 J 0 j 2 w 2 M []0 d' },
+    { case: 'a dash with a phase', style: { dash: { array: [3, 2, 1], phase: 1.5 } }, line: '0 J 0 j 2 w 10 M [3 2 1 ]1.5 d' },
+    {
+      case: 'a dash of exact lengths',
+      style: { dash: { array: [{ numerator: 1n, denominator: 3n }], phase: { numerator: 1n, denominator: 8n } } },
+      line: '0 J 0 j 2 w 10 M [0.3333333333 ]0.125 d',
+    },
+    { case: 'an empty dash with a phase', style: { dash: { array: [], phase: 3 } }, line: '0 J 0 j 2 w 10 M []0 d' },
+    {
+      case: 'every style',
+      style: { cap: 'projecting', join: 'round', miterLimit: 4, dash: { array: [3, 2], phase: 0 } },
+      line: '2 J 1 j 2 w 4 M [3 2 ]0 d',
+    },
+  ] as const satisfies Array<{ case: string; style: Partial<Stroke>; line: string }>)('writes $case as $line', ({ style, line }) => {
+    expect(styleLine(styled(style))).toBe(line);
+  });
+
+  it('writes the style of a path that is only filled as the defaults with width 1', () => {
+    expect(styleLine({ kind: 'path', geometry: rectangle.geometry, fill: { paint: black } })).toBe('0 J 0 j 1 w 10 M []0 d');
+  });
+
+  it('writes the style of a compound path once, on its first member', () => {
+    const compound: PathItem = {
+      ...styled({ cap: 'round', join: 'bevel', miterLimit: 3, dash: { array: [5, 1], phase: 2 } }),
+      geometry: {
+        subpaths: [
+          ...rectangle.geometry.subpaths,
+          {
+            start: [12, 12],
+            segments: [
+              { kind: 'line', to: [14, 12] },
+              { kind: 'line', to: [14, 14] },
+            ],
+          },
+        ],
+      },
+    };
+    const lines = render(compound).split('\r');
+    expect(lines.filter(line => line.endsWith(' d'))).toStrictEqual(['1 J 2 j 2 w 3 M [5 1 ]2 d']);
+    expect(lines.indexOf('1 J 2 j 2 w 3 M [5 1 ]2 d')).toBeLessThan(lines.indexOf('s'));
   });
 });
 

@@ -61,6 +61,25 @@ const roundDecimalText = (text: string, fractionDigits: number): string => {
   return `${text.slice(0, index)}${String.fromCharCode(text.charCodeAt(index) + 1)}${zeros}`;
 };
 
+// ISO 32000-2:2020, 7.3.3 prohibits exponential syntax, and Annex C, Table C.1 bounds a real only by the IEEE 754 format that holds it.
+/** Formats a finite number as the shortest decimal that reads back as the same double, written without an exponent and with `.0` after a whole value so that it reads back as a real; negative zero is written `0.0`. A value that is not finite throws InvalidArgumentError. Internal: not exported from the package. */
+export const formatShortestReal = (value: number): string => {
+  if (!Number.isFinite(value)) {
+    throw new InvalidArgumentError('number must be finite');
+  }
+  // ECMA-262, Number::toString gives the shortest digits that read back as the value, with an exponent only below 1e-6 or from 1e21 in magnitude, and then one digit before the point.
+  const text = String(value);
+  const exponentAt = text.indexOf('e');
+  if (exponentAt === -1) {
+    return text.includes('.') ? text : `${text}.0`;
+  }
+  const sign = text.startsWith('-') ? '-' : '';
+  const digits = text.slice(sign.length, exponentAt).replace('.', '');
+  const exponent = Number(text.slice(exponentAt + 1));
+  // An exponent of 21 or more leaves at most 17 digits, all before the point; a negative one puts every digit after it.
+  return exponent > 0 ? `${sign}${digits.padEnd(exponent + 1, '0')}.0` : `${sign}0.${'0'.repeat(-exponent - 1)}${digits}`;
+};
+
 /** Formats a PDF integer from −2,147,483,647 through 2,147,483,647; values outside that symmetric range throw InvalidArgumentError. */
 export const formatInteger = (value: number): string => {
   if (!Number.isSafeInteger(value) || Math.abs(value) > MAX_INTEGER) {

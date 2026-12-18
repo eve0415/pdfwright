@@ -109,7 +109,7 @@ export type LineCap = 'butt' | 'round' | 'projecting';
 /** The shape at corners: ISO 32000-1:2008, 8.4.3.4, line join styles 0, 1 and 2. */
 export type LineJoin = 'miter' | 'round' | 'bevel';
 
-/** A dash pattern of ISO 32000-1:2008, 8.4.3.6: alternating dash and gap lengths, and the distance into the pattern at which the stroke starts. An empty array is a solid line, written with phase 0. */
+/** A dash pattern of ISO 32000-1:2008, 8.4.3.6: alternating dash and gap lengths, not all 0 as the page writes them, and the distance into the pattern at which the stroke starts, not negative. An empty array is a solid line, written with phase 0. */
 export interface DashPattern {
   readonly array: ReadonlyArray<Coordinate>;
   readonly phase: Coordinate;

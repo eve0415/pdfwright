@@ -1022,6 +1022,7 @@ const lineHeight = ((font.ascent - font.descent + font.lineGap) * 9) / font.unit
 | `glyphId(codePoint)`                   | The glyph the Unicode `cmap` subtable (format 12 before format 4) maps a code point to, 0 when it maps nothing or a glyph past `glyphCount`.                                                                                                                                                                                                                                           |
 | `hasGlyph(codePoint)`                  | Whether `glyphId(codePoint)` is nonzero, as a boolean.                                                                                                                                                                                                                                                                                                                                 |
 | `advanceWidth(glyphId)`                | The `hmtx` advance width; glyphs at or past numberOfHMetrics take the last one listed.                                                                                                                                                                                                                                                                                                 |
+| `glyphBounds(glyphId)`                 | The glyph's ink box `[xMin, yMin, xMax, yMax]` in font units, or `undefined` for a glyph with no outline. For TrueType it is the box the `glyf` header stores, composite glyphs included, which covers off-curve points too; for CFF it is the box of the charstring's lines and its curves' extrema, never `FontBBox`.                                                                |
 | `verticalMetrics(glyphId)`             | `{ advanceHeight, topSideBearing, originY }` from the vertical tables, or `undefined` when both `vhea` and `vmtx` are absent.                                                                                                                                                                                                                                                          |
 | `verticalAlternate(glyphId, options?)` | The glyph the `GSUB` `vert` feature substitutes for the glyph under `options.script` and `options.language`, or the glyph itself; see [vertical alternates](#vertical-alternates).                                                                                                                                                                                                     |
 | `textWidth(text, fontSize, options?)`  | The sum of the advance widths of the string's glyphs, divided by `unitsPerEm` and multiplied by `fontSize`.                                                                                                                                                                                                                                                                            |
@@ -1376,7 +1377,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
 - `flatten-depth` — Bisections along a branch of a cubic while flattening a path, at most 16.
 - `font-character-codes` — Distinct glyph and source-text pairs an embedded font shows, at most 65,535 for TrueType outlines, the two-byte codes after CID 0, and 65,534 for CFF outlines, whose program holds a glyph for each code and .notdef in an INDEX of at most 65,535.
-- `font-charstring-steps` — Steps walking a name-keyed CFF glyph's charstring and the subroutines it calls, at most 4,096 plus 64 for each byte of the glyph's charstring.
+- `font-charstring-steps` — Steps walking the charstring of a name-keyed CFF glyph shown or embedded, or of a CFF glyph of either keying whose box `glyphBounds` reads, and the subroutines it calls, at most 4,096 plus 64 for each byte of the glyph's charstring.
 - `font-program-bytes` — The charstrings an embedded CFF font's program holds, one for each code that shows a glyph and one for .notdef, would take more than the font's `CFF ` table.
 - `font-unicode-bytes` — An embedded font retains more than 1 MiB of UTF-16 mapping bytes.
 - `glyph-run-glyphs` — A glyph run contains more than 65,535 glyphs.
@@ -1472,7 +1473,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 
 Why an argument was refused, for the refusals reported by `InvalidArgumentError.reason`.
 
-`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page`, `png-options`, `decoded-png`, `resample-rows` and `resample-options` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
+`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page`, `png-options`, `decoded-png`, `resample-rows`, `resample-options` and `color-kind` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
 
 - `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
 - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
@@ -1544,6 +1545,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `resample-rows` — `resampleRows` or `subsampleRows` was given rows that are not iterable, or a row that is not a `Uint8Array` of the row size its options give; `argument` is `rows`.
 - `resample-options` — `resampleRows` or `subsampleRows` was given options that are not an object, an option outside its domain, or a target larger than the source on either axis, which `argument` names.
 - `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.
+- `color-kind` — `fillColor` or `strokeColor` was given a colour whose `kind` is not DeviceGray, DeviceRGB, DeviceCMYK or Separation; `argument` is `color`.
 
 ### `InvalidProfileReason`
 
@@ -1615,6 +1617,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `font-cmap` — The font has no supported Unicode cmap subtable.
 - `font-collection` — A WOFF 1.0 file's flavor is a font collection.
 - `font-flavor` — A WOFF flavor is not a supported sfnt version.
+- `font-glyph-bounds` — A glyph's ink box cannot be computed: its CFF charstring uses the random operator, so its outline is not determined.
 - `font-no-subsetting` — A font with CFF outlines whose fsType forbids subsetting cannot be embedded, since its program is always a subset.
 - `font-no-vertical-metrics` — A font embedded for vertical writing has no `vhea` and `vmtx`.
 - `font-woff2` — The font uses WOFF2 compression.

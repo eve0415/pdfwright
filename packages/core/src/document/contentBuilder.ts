@@ -141,7 +141,9 @@ export interface ContentBuilder {
   lineCap: (cap: 'butt' | 'round' | 'square') => void;
   miterLimit: (limit: ContentNumber) => void;
   dash: (array: Array<ContentNumber>, phase: ContentNumber) => void;
+  /** Sets the nonstroking colour (ISO 32000-1:2008, 8.6.8); a Separation takes a tint in 0–1 and a device colour none. A colour of any other kind throws InvalidArgumentError with reason `color-kind` before anything is written or the current colour changes. */
   fillColor: (color: DeviceColor | Separation, tint?: number) => void;
+  /** Sets the stroking colour as `fillColor` sets the nonstroking one, with the same refusals. */
   strokeColor: (color: DeviceColor | Separation, tint?: number) => void;
   graphicsState: (options: GraphicsStateOptions) => void;
   /** Paints an image XObject into the unit square under `matrix`; a stencil paints with the current nonstroking colour (ISO 32000-1:2008, 8.9.5.1, Table 89), so it takes `PaintOptions` as a fill does, and an image with its own colour space ignores them. */
@@ -275,6 +277,13 @@ export const isolateContent = (data: Uint8Array): Uint8Array => {
   return isolated;
 };
 
+// ISO 32000-1:2008, 8.6.8, Table 74: the nonstroking and stroking operators that set each device colour.
+const DEVICE_OPERATORS = {
+  DeviceCMYK: ['k', 'K'],
+  DeviceRGB: ['rg', 'RG'],
+  DeviceGray: ['g', 'G'],
+} as const satisfies Record<DeviceColor['kind'], readonly [string, string]>;
+
 export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks = {}): ContentSession => {
   const commands: Array<string> = [];
   let finished = false;
@@ -373,6 +382,11 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     return name;
   };
   const paintColor = (color: DeviceColor | Separation, tint: number | undefined, stroking: boolean): void => {
+    // A caller without type checking can pass any kind, and indexing the operator table with one it lacks would write `undefined` as the operator.
+    const kind: string = color.kind;
+    if (kind !== 'Separation' && !Object.hasOwn(DEVICE_OPERATORS, kind)) {
+      throw new InvalidArgumentError('colour kind is not DeviceGray, DeviceRGB, DeviceCMYK or Separation', 'color-kind', 'color');
+    }
     if (color.kind === 'Separation') {
       if (tint === undefined || !Number.isFinite(tint) || tint < 0 || tint > 1) {
         throw new ValidationError('separation tint must be in [0, 1]');
@@ -384,10 +398,8 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     if (tint !== undefined) {
       throw new ValidationError('device colour does not accept a tint');
     }
-    const operator = stroking
-      ? { DeviceCMYK: 'K', DeviceRGB: 'RG', DeviceGray: 'G' }[color.kind]
-      : { DeviceCMYK: 'k', DeviceRGB: 'rg', DeviceGray: 'g' }[color.kind];
-    emit(operator, [...color.components]);
+    const [nonstroking, stroke] = DEVICE_OPERATORS[color.kind];
+    emit(stroking ? stroke : nonstroking, [...color.components]);
   };
   const currentConditions = (stroking: boolean): WhiteRequirement => {
     const color = stroking ? state.strokeColor : state.fillColor;
@@ -589,13 +601,13 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
     fillColor: (color, tint): void => {
       ensureOpen();
-      state.fillColor = color;
       paintColor(color, tint, false);
+      state.fillColor = color;
     },
     strokeColor: (color, tint): void => {
       ensureOpen();
-      state.strokeColor = color;
       paintColor(color, tint, true);
+      state.strokeColor = color;
     },
     graphicsState: (options): void => {
       ensureOpen();
