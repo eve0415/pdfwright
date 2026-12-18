@@ -277,11 +277,11 @@ describe('content builder', () => {
     expect(() => {
       // @ts-expect-error -- a caller without type checking can pass a colour of any kind.
       content[operation]({ kind: 'ICCBased', components: [0.1, 0.2, 0.3, 0.4] });
-    }).toThrow(expect.objectContaining({ reason: 'color-kind' }));
+    }).toThrow(expect.objectContaining({ constructor: InvalidArgumentError, reason: 'color-kind' }));
     content.path(path => path.rect(0, 0, 5, 5));
     expect(() => {
       paint(content);
-    }).toThrow(expect.objectContaining({ reason: 'invisible-overprint' }));
+    }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
   });
 
   // ISO 32000-1:2008, 8.4.3.2 allows width 0; the check runs on the value as written, so a width that rounds to zero is accepted.
