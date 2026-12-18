@@ -434,6 +434,8 @@ export interface MarkedContent {
   readonly properties: PdfDictionaryEntries | undefined;
   /** For BDC with the tag OC and a named property list, the visibility its optional content group or membership dictionary gives the sequence (ISO 32000-1:2008, 8.11.3.2); undefined for other sequences, for a list that has no effect, and when optional content is ignored. */
   readonly optionalContent: 'visible' | 'hidden' | undefined;
+  /** Under `optionalContentRecording: 'record'`, for BDC with the tag OC and a named property list, the entry of the Properties resource the name selects, as written, a reference to the group or membership dictionary where it is indirect, whatever optional content the interpretation reads (ISO 32000-1:2008, 8.11.3.2); absent for other sequences, for an inline property list, which 8.11.3.2 does not make optional content, and when nothing is recorded. */
+  readonly optionalContentValue?: PdfDirectObject;
   /** The position, among the open sequences, of the innermost one that optional content hides, this one included; undefined when none is hidden. */
   readonly hiddenFrom: number | undefined;
   /** The same for a sequence that optional content hides in a reading renderers agree on (see `PaintEvent.contested`). */
@@ -470,6 +472,8 @@ export interface PaintEvent {
   readonly hidden: boolean;
   /** Whether only optional content that renderers read differently hides the paint, so that some of them draw it: a membership dictionary they read otherwise (see `Membership.contested`), or an annotation's OC entry, which Ghostscript 10.05.1 ignores when printing. */
   readonly contested: boolean;
+  /** Under `optionalContentRecording: 'record'`, the OC entries, as written, of the annotation, the forms and the image drawing the paint, outermost first, each of which 8.11.3.3 applies to everything it draws; the OC values of the open marked-content sequences are on `markedContent`. Absent when nothing is recorded. */
+  readonly optionalContentValues?: ReadonlyArray<PdfDirectObject>;
 }
 
 /** A colour space selected as the current fill or stroke space: CS, cs, or one of the operators that also set a device space (8.6.8, Table 74). Where the context's `colour` is not `used` the selection is ignored and the state keeps its colour, and a pattern that SCN or scn chooses there is reported as a selection of its own. */
@@ -664,6 +668,14 @@ export interface InterpretHandlers {
   readonly draw?: (event: DrawEvent) => InterpretControl;
   /** Receives every warning in report order with its full detail, so the interpretation keeps no warning list and determines `complete` the same way. */
   readonly warning?: (warning: InspectWarning) => void;
+  /** Called under `optionalContentRecording: 'record'` with each optional content value the content reaches where it reaches it, whether or not anything is painted under it: the value of each BDC with the tag OC and a named property list, and the OC entry of each form and image drawn and of each annotation whose appearance is drawn (ISO 32000-1:2008, 8.11.3.2 and 8.11.3.3). */
+  readonly optionalContentNamed?: (event: OptionalContentNamedEvent) => void;
+}
+
+/** An optional content value the content reaches; see InterpretHandlers `optionalContentNamed`. */
+export interface OptionalContentNamedEvent {
+  /** The entry as written, a reference to the group or membership dictionary where it is indirect. */
+  readonly value: PdfDirectObject;
 }
 
 export interface InterpretOptions extends InterpretHandlers {
@@ -709,8 +721,12 @@ export interface InterpretOptions extends InterpretHandlers {
   /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
   readonly optionalContent?: OptionalContent | 'ignore';
   /**
+   * `record` keeps which optional content each paint is under, whatever `optionalContent` says: the value the named property list of each BDC with the tag OC selects, on its `MarkedContent`, and the OC entries of the annotation, forms and image drawing each paint, on the paint event's `optionalContentValues`, which OptionalContent `groupsOf` turns into groups; and it calls `optionalContentNamed` with each of those values where the content reaches it. It reads nothing more than the entries it keeps, and charges nothing. `off`, the default, keeps none of them and calls no `optionalContentNamed`. A draw `once-per-state` skips makes no events, so nothing is recorded for it, and `optionalContentNamed` is refused with `once-per-state`.
+   */
+  readonly optionalContentRecording?: 'off' | 'record';
+  /**
    * `every-draw`, the default, runs a form XObject each time Do draws it. `once-per-state` runs it once for each distinct state that can change what it paints, as `FormMemo` keys a draw, and skips a later draw in an equal state: the skipped draw makes no events and counts nothing past its own Do operation: no decode, no content bytes, operations or glyphs of the form. A draw whose first run made a paint event that `endsWait` says would end a wait is run instead.
-   * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, one drawn under a current transformation matrix that is not finite or in a tiling cell that a paint under one draws, and one whose run made a paint event under such a matrix are run each time, and a run in which the paint handler or a font load fails with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
+   * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, one drawn under a current transformation matrix that is not finite or in a tiling cell that a paint under one draws, and one whose run made a paint event under such a matrix are run each time, and a run in which the paint handler or a font load fails with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey`, `glyph` or `optionalContentNamed` handler, whose events depend on more than the key holds.
    */
   readonly forms?: 'every-draw' | 'once-per-state';
   /**
@@ -1181,6 +1197,8 @@ interface Scope {
   readonly hidden: Hiding;
   /** Whether a reader may skip the stream whole; see ColorSelectEvent. */
   readonly skippable: boolean;
+  /** Under `optionalContentRecording: 'record'`, the OC entries of the annotation and forms drawing the stream, outermost first; empty otherwise. */
+  readonly optionalContentValues: ReadonlyArray<PdfDirectObject>;
 }
 
 /** The fill and stroke spaces selected where colour operators are ignored. */
@@ -1218,6 +1236,8 @@ interface FormDrawing {
   readonly markedContent: 'inherit' | 'fresh';
   readonly hidden: Hiding;
   readonly skippable: boolean;
+  /** The OC entry of the form or annotation drawn, recorded under `optionalContentRecording: 'record'`. */
+  readonly optionalContentValue?: PdfDirectObject | undefined;
   /** For a soft mask's group: the mask, and the clip in force where gs set it. */
   readonly mask?: { readonly mask: SoftMask; readonly clip: DrawClip | undefined };
 }
@@ -1396,6 +1416,7 @@ class Interpreter {
   // The transfer function the ExtGState of a shading pattern the paint being made uses sets, the first when several do; patterns are read before the paint's event and run no content until after it.
   private shadingTransfer: PdfDirectObject | undefined = undefined;
   private readonly optionalContent: OptionalContent | undefined;
+  private readonly recording: boolean;
   // A membership's warnings are reported once a page, and a warning several memberships share, such as one about the configuration, once.
   private readonly reportedWarnings = new WeakSet<InspectWarning>();
   private readonly refusedParameters = new WeakMap<PdfDictionaryEntries, boolean>();
@@ -1461,6 +1482,7 @@ class Interpreter {
     this.keptStatesRevision = this.keptRevision;
     this.maxKeptStates = optionalLimit('maxKeptGraphicsStates', options.maxKeptGraphicsStates) ?? KEPT_GRAPHICS_STATES;
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
+    this.recording = options.optionalContentRecording === 'record';
     this.memo = options.forms === 'once-per-state' ? new FormMemo(FORM_MEMO_LIMITS, options.kept?.forms) : undefined;
     this.resourceChains = options.resourceChains ?? 'bounded';
     const limits = interpreterLimits('interpretPage', options);
@@ -1734,6 +1756,15 @@ class Interpreter {
     }
     this.complete &&= membership.complete;
     return membership.visibility === 'hidden' && membership.contested ? 'contested' : membership.visibility;
+  }
+
+  // Records an optional content value the content reaches, and returns it, under recording; returns undefined otherwise.
+  private reached(value: PdfDirectObject | undefined): PdfDirectObject | undefined {
+    if (!this.recording || value === undefined) {
+      return undefined;
+    }
+    this.handlers.optionalContentNamed?.({ value });
+    return value;
   }
 
   // Whether optional content hides what is painted now: the whole stream, or a sequence opened in it. A sequence open where the stream was drawn is not counted again, so a soft mask's group, which starts visible, is hidden only by its own sequences.
@@ -2169,6 +2200,7 @@ class Interpreter {
       sequence: this.sequence++,
       hidden: hidden !== false,
       contested: hidden === 'contested',
+      ...(this.recording ? { optionalContentValues: scope.optionalContentValues } : null),
     };
     let control: InterpretControl;
     try {
@@ -2500,6 +2532,7 @@ class Interpreter {
       holder,
       hidden,
       skippable,
+      optionalContentValue,
     }: {
       stream: PdfStream;
       reference: PdfReference | undefined;
@@ -2511,6 +2544,8 @@ class Interpreter {
       holder?: string;
       hidden: Hiding;
       skippable: boolean;
+      /** The OC entry of the form or annotation drawn, which the stream's paints are under besides those of its parent. */
+      optionalContentValue?: PdfDirectObject | undefined;
     },
   ): Scope {
     const resolved = this.deref(resources);
@@ -2537,6 +2572,7 @@ class Interpreter {
       pageText: parent.pageText && source.kind !== 'type3-glyph',
       hidden,
       skippable,
+      optionalContentValues: optionalContentValue === undefined ? parent.optionalContentValues : [...parent.optionalContentValues, optionalContentValue],
     };
   }
 
@@ -2682,7 +2718,16 @@ class Interpreter {
     }
     const reference = value?.kind === 'reference' ? value : undefined;
     const parent: Scope = { ...parentScope, context: { sources: drawing.parent, colour: drawing.colour } };
-    const scope = this.childScope(parent, { stream, reference, source, colour: drawing.colour, state, hidden: drawing.hidden, skippable: drawing.skippable });
+    const scope = this.childScope(parent, {
+      stream,
+      reference,
+      source,
+      colour: drawing.colour,
+      state,
+      hidden: drawing.hidden,
+      skippable: drawing.skippable,
+      optionalContentValue: drawing.optionalContentValue,
+    });
     const data = decoded ?? this.decoded(stream, where, reference);
     const run = (): void => {
       if (data !== undefined) {
@@ -3818,7 +3863,8 @@ class Interpreter {
       const listed = list?.kind === 'name' ? this.deref(named) : list;
       const properties = dictionaryOf(listed);
       // 8.11.3.2: the sequence is optional content "only if the tag is OC and the dictionary operand is a valid optional content group or optional content membership dictionary", which "shall be a named resource listed in the Properties subdictionary".
-      const optional = operator === 'BDC' && named !== undefined && this.optionalContent !== undefined && latin1(nameBytes(tag)) === 'OC';
+      const marksOptional = operator === 'BDC' && named !== undefined && latin1(nameBytes(tag)) === 'OC';
+      const optional = marksOptional && this.optionalContent !== undefined;
       const visibility = optional ? this.visibility(named) : 'none';
       const hides = visibility === 'hidden' || visibility === 'contested';
       const position = this.markedContent.length;
@@ -3833,6 +3879,7 @@ class Interpreter {
           tag: nameBytes(tag),
           properties,
           optionalContent: shown,
+          ...(marksOptional && this.reached(named) !== undefined ? { optionalContentValue: named } : null),
           hiddenFrom: hides ? position : this.markedContent.at(-1)?.hiddenFrom,
           agreedFrom: visibility === 'hidden' ? position : this.markedContent.at(-1)?.agreedFrom,
           textObject: this.textObject,
@@ -4047,6 +4094,8 @@ class Interpreter {
         markedContent: 'fresh',
         hidden,
         skippable: hidden !== false,
+        // 8.11.3.3: the annotation's OC entry applies to its whole appearance.
+        optionalContentValue: this.reached(annotation.get(OPTIONAL_CONTENT)),
       };
       // With a draw handler, an error read as unreadable content, from the draw handler or another, ends the appearance as it ends a content stream, and the next annotation is drawn; without one, such an error leaves as it did before draw events existed.
       try {
@@ -4181,6 +4230,7 @@ class Interpreter {
     const visibility = this.optionalContent === undefined ? 'none' : this.visibility(object.dictionary.get(OPTIONAL_CONTENT));
     const own: Hiding = visibility === 'hidden' || (visibility === 'contested' && 'contested');
     const hidden = hiding(own, this.hiddenIn(scope));
+    const optionalContentValue = this.reached(object.dictionary.get(OPTIONAL_CONTENT));
     if (kind === 'Form') {
       const reference = value?.kind === 'reference' ? value : undefined;
       const { sources, colour } = scope.context;
@@ -4192,6 +4242,7 @@ class Interpreter {
         markedContent: 'inherit',
         hidden,
         skippable: scope.skippable || own !== false,
+        optionalContentValue,
       };
       const key = this.memo === undefined || reference === undefined ? undefined : this.formKey(step, reference, hidden, revision);
       if (key === undefined) {
@@ -4203,6 +4254,12 @@ class Interpreter {
       }
       return;
     }
+    // 8.11.3.3: the image's OC entry applies to the image, and to the cells of a tiling pattern an image mask paints with.
+    let imageStep = step;
+    if (optionalContentValue !== undefined) {
+      imageStep = new Step({ ...scope, optionalContentValues: [...scope.optionalContentValues, optionalContentValue] }, step.firstRead);
+      imageStep.operation = step.operation;
+    }
     // 8.9.5, Table 89, ImageMask: "unmasked areas shall be painted using the current nonstroking colour".
     const mask = this.deref(object.dictionary.get(IMAGE_MASK));
     if (mask?.kind === 'boolean' && mask.value) {
@@ -4211,9 +4268,9 @@ class Interpreter {
       if (object.dictionary.get(IMAGE_MASK)?.kind === 'reference' || object.dictionary.get(COLOR_SPACE) !== undefined) {
         this.ambiguity(`${where}: an image mask with a ColorSpace or an indirect ImageMask`);
       }
-      this.paintWith('image-mask', this.state.fill, undefined, step, hidden, this.imageShape(object, value));
+      this.paintWith('image-mask', this.state.fill, undefined, imageStep, hidden, this.imageShape(object, value));
     } else {
-      this.emitPaint('image', [this.imageUse(object.dictionary.get(COLOR_SPACE))], scope, hidden, this.imageShape(object, value));
+      this.emitPaint('image', [this.imageUse(object.dictionary.get(COLOR_SPACE))], imageStep.scope, hidden, this.imageShape(object, value));
     }
   }
 
@@ -4492,9 +4549,11 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   // A skipped draw makes none of these events, and the key leaves out what they report beyond paints, such as whether a selection is skippable.
   if (
     forms === 'once-per-state' &&
-    [options.select, options.text, options.cover, options.fontKey, options.glyph, options.draw].some(handler => handler !== undefined)
+    [options.select, options.text, options.cover, options.fontKey, options.glyph, options.draw, options.optionalContentNamed].some(
+      handler => handler !== undefined,
+    )
   ) {
-    throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey, glyph or draw handler');
+    throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey, glyph, optionalContentNamed or draw handler');
   }
   // A cache made here is the call's own, so it takes through `held` as the interpretation does and gives back when it ends.
   const fonts = options.fonts ?? new FontCache(document, undefined, 'least-recently-used', 'all', options.held);
@@ -4536,6 +4595,7 @@ const interpretWith = (
     pageText: true,
     hidden: false,
     skippable: false,
+    optionalContentValues: [],
   };
   try {
     // The page, the page tree nodes it inherits from and the catalog, which renderers read differently where one repeats a key.
