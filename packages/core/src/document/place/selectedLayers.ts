@@ -51,6 +51,12 @@ class NamingOptionalContent extends OptionalContent {
   }
 }
 
+// Defined outside placeSelection, so that the form record it reaches keeps the overlay and the copies but not the source document, which closures made there share a scope with.
+const overlayLookup =
+  (overlay: ReadonlyMap<number, CopiedObject>, at: PageCopy['at']): PageCopy['at'] =>
+  id =>
+    overlay.get(id) ?? at(id);
+
 /** What a placement under a selection reads: the page copy, its content decoded and joined, the selection, what happens to content outside any optional content, the budget the filter counts against, and how the placement reads objects it does not copy. */
 export interface SelectionInput {
   readonly page: PageCopy;
@@ -287,7 +293,7 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
   return {
     resources: resourcesFor(resources, page.resourceReference, page.copy.resources, true),
     content: encoded(filtered.bytes),
-    at: id => overlay.get(id) ?? page.at(id),
+    at: overlayLookup(overlay, page.at),
     kept,
   };
 };
