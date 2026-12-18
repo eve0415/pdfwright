@@ -57,12 +57,14 @@ const TYPE3 = [
   },
   { number: 28, body: streamBody('', '1000 0 d0 0 0 600 800 re f') },
 ];
+// A form that shows text in the TrueType font, in the render mode it inherits.
+const TEXT_FORM = { number: 29, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 64 64]/Resources<</Font<</TT 24 0 R>>>>', '/TT 8 Tf (AAA) Tj') };
 
 // A is off and B on in the default configuration, so the kept layer is the second one listed. U is a group OCProperties does not list, C a membership dictionary whose visibility expression hides its content while renderers that ignore VE draw it, Gone names an object that does not exist, and Bad one that cannot be parsed.
 const LAYERS: Fixture = {
   catalog: '/OCProperties<</OCGs[10 0 R 11 0 R]/D<</OFF[10 0 R]>>>>',
   resources:
-    '/Properties<</A 10 0 R/B 11 0 R/U 12 0 R/C 13 0 R/Gone 99 0 R/Bad 14 0 R>>/XObject<</Im 20 0 R/Fm 21 0 R/Bad 14 0 R>>/Shading<</Sh 22 0 R>>/Font<</F 23 0 R/TT 24 0 R/T3 27 0 R/Bad 14 0 R>>' +
+    '/Properties<</A 10 0 R/B 11 0 R/U 12 0 R/C 13 0 R/Gone 99 0 R/Bad 14 0 R>>/XObject<</Im 20 0 R/Fm 21 0 R/FmT 29 0 R/Bad 14 0 R>>/Shading<</Sh 22 0 R>>/Font<</F 23 0 R/TT 24 0 R/T3 27 0 R/Bad 14 0 R>>' +
     '/ExtGState<</S3<</Font[27 0 R 9]>>/STT<</Font[24 0 R 9]>>/Sized<</Font[27 0 R]>>>>',
   objects: [
     { number: 10, body: '<</Type/OCG/Name(A)>>' },
@@ -76,6 +78,7 @@ const LAYERS: Fixture = {
     FONT,
     ...TRUE_TYPE,
     ...TYPE3,
+    TEXT_FORM,
   ],
   size: 64,
 };
@@ -350,6 +353,51 @@ describe('filterLayers', () => {
       ]).toStrictEqual(["BT /TT 8 Tf 3 Tr (A) Tj 0 -9 Td (AA) Tj (A) ' 0 Tr ET", 'BT /TT 8 Tf 3 Tr (A) Tj 0 Tr (A) Tj 3 Tr (AA) Tj 0 Tr ET']);
     });
 
+    it('ends a run of hidden shows at an operator that sets or saves the render mode or draws a form, and draws with optional content ignored what the original draws under the selection', () => {
+      const cases = [
+        // Tr inside the run.
+        ['BT /TT 8 Tf 2 50 Td /OC /A BDC (A) Tj 2 Tr (A) Tj EMC ET', 'BT /TT 8 Tf 2 50 Td 3 Tr (A) Tj 0 Tr 2 Tr 3 Tr (A) Tj 2 Tr ET'],
+        // q and Q between hidden shows, and a kept show after Q, which has mode 0 restored.
+        ['BT /TT 8 Tf 2 50 Td q /OC /A BDC (A) Tj EMC Q /OC /A BDC (A) Tj EMC ET', 'BT /TT 8 Tf 2 50 Td q 3 Tr (A) Tj 0 Tr Q 3 Tr (A) Tj 0 Tr ET'],
+        [
+          'BT /TT 8 Tf 2 50 Td /OC /A BDC (A) Tj q (A) Tj Q EMC /OC /B BDC (A) Tj EMC ET',
+          'BT /TT 8 Tf 2 50 Td 3 Tr (A) Tj 0 Tr q 3 Tr (A) Tj 0 Tr Q (A) Tj ET',
+        ],
+        // A form between hidden shows draws in the render mode in force.
+        ['BT /TT 8 Tf 2 50 Td /OC /A BDC (A) Tj EMC /FmT Do /OC /A BDC (A) Tj EMC ET', 'BT /TT 8 Tf 2 50 Td 3 Tr (A) Tj 0 Tr /FmT Do 3 Tr (A) Tj 0 Tr ET'],
+      ] as const;
+      expect(cases.map(([content]) => filter(content))).toStrictEqual(cases.map(([, filtered]) => filtered));
+      expect(cases.map(([content]) => render(filter(content), 'ignore'))).toStrictEqual(cases.map(([content]) => render(content, 'default')));
+      expect(filter('BT /TT 8 Tf /OC /A BDC (A) Tj /Fm Do (A) Tj EMC ET')).toBe('BT /TT 8 Tf 3 Tr (A) Tj 0 Tr /Fm Do 3 Tr (A) Tj 0 Tr ET');
+    });
+
+    it('takes the render mode and font that Q restores, and draws with optional content ignored what the original draws under the selection', () => {
+      const content = '/TT 8 Tf 4 Tr q /T3 8 Tf 0 Tr Q BT 2 50 Td /OC /A BDC (A) Tj EMC /OC /B BDC (A) Tj EMC ET 0 0 1 rg 0 0 64 64 re f';
+      const filtered = filter(content);
+      expect([
+        filter('/TT 8 Tf 4 Tr q /T3 8 Tf 0 Tr Q BT /OC /A BDC (A) Tj EMC ET'),
+        filter('q 7 Tr Q BT /TT 8 Tf /OC /A BDC (A) Tj EMC ET'),
+        filtered,
+      ]).toStrictEqual([
+        '/TT 8 Tf 4 Tr BT 7 Tr (A) Tj 4 Tr ET',
+        'BT /TT 8 Tf 3 Tr (A) Tj 0 Tr ET',
+        '/TT 8 Tf 4 Tr BT 2 50 Td 7 Tr (A) Tj 4 Tr (A) Tj ET 0 0 1 rg 0 0 64 64 re f',
+      ]);
+      expect(render(filtered, 'ignore')).toStrictEqual(render(content, 'default'));
+      const unclipped = 'q 7 Tr Q BT /TT 8 Tf 2 50 Td /OC /A BDC (A) Tj EMC ET';
+      expect(render(filter(unclipped), 'ignore')).toStrictEqual(render(unclipped, 'default'));
+    });
+
+    it('leaves unwrapped a hidden show in a render mode past either end of Table 106, except in a Type 3 font, and draws with optional content ignored what the original draws', () => {
+      expect([
+        filter('BT /TT 8 Tf 8 Tr /OC /A BDC (A) Tj EMC ET'),
+        filter('BT /TT 8 Tf -1 Tr /OC /A BDC (A) Tj EMC ET'),
+        filter('BT /T3 8 Tf 8 Tr /OC /A BDC (A) Tj EMC ET'),
+      ]).toStrictEqual(['BT /TT 8 Tf 8 Tr (A) Tj ET', 'BT /TT 8 Tf -1 Tr (A) Tj ET', 'BT /T3 8 Tf 8 Tr 3 Tr (A) Tj 8 Tr ET']);
+      const content = 'q BT /TT 8 Tf 8 Tr 2 50 Td /OC /A BDC (AA) Tj EMC ET 0 0 1 rg 0 0 64 64 re f Q';
+      expect(render(filter(content), 'ignore')).toStrictEqual(render(content, 'default'));
+    });
+
     it('restores the render mode in force with its Tr operand as written', () => {
       expect(filter('BT /TT 8 Tf 2.0 Tr /OC /A BDC (A) Tj EMC ET')).toBe('BT /TT 8 Tf 2.0 Tr 3 Tr (A) Tj 2.0 Tr ET');
     });
@@ -396,6 +444,7 @@ describe('filterLayers', () => {
         filter('BT /TT 8 Tf q /OC /A BDC (A) Tj EMC Q ET'),
       ]).toStrictEqual(['', '', 'BT /TT 8 Tf q 3 Tr (A) Tj 0 Tr Q ET']);
     });
+
     it('keeps a q…Q group holding a hidden show outside a text object, whose advance Q does not undo, so that a later show is extracted where the original shows it', () => {
       const content = 'BT /F 10 Tf 50 50 Td ET q /OC /A BDC (xyxy) Tj EMC Q /OC /B BDC (B) Tj EMC';
       const filtered = filter(content);
@@ -604,21 +653,26 @@ describe('filterLayers', () => {
     // A text-showing operator of each kind, whose strings show the drawn glyph A.
     const SHOWS = ['(AA) Tj', '[(A) -400 (A)] TJ', "(A) '", '1 0.5 (A) "'];
 
-    // A text object in the TrueType or the Type 3 font in one render mode, its shows each in its own scope, and after it, in the same group, a fill that text in a clipping mode clips.
-    const textPieces = (
-      font: 'TT' | 'T3',
-      mode: number,
-      origin: readonly [number, number],
-      shows: ReadonlyArray<{ readonly scope: Scope; readonly show: string }>,
-      rgb: string,
-    ): ReadonlyArray<Piece> => [
+    interface Show {
+      readonly scope: Scope;
+      readonly show: string;
+      // A render mode set, outside any optional content, before the show.
+      readonly mode?: number | undefined;
+    }
+
+    // A text object in the TrueType or the Type 3 font in one render mode, its shows each in its own scope, some after a change of render mode, and after it, in the same group, a fill that text in a clipping mode clips.
+    const textPieces = (font: 'TT' | 'T3', mode: number, origin: readonly [number, number], shows: ReadonlyArray<Show>, rgb: string): ReadonlyArray<Piece> => [
       { scope: 'none', parts: ['q', 'BT', `/${font} 6 Tf`, `${String(mode)} Tr`, '5 TL', `${String(origin[0])} ${String(origin[1])} Td`] },
-      ...shows.map(({ scope, show }) => ({ scope, parts: [{ paint: show }] })),
+      ...shows.flatMap(({ scope, show, mode: before }): ReadonlyArray<Piece> => [
+        ...(before === undefined ? [] : [{ scope: 'none' as const, parts: [`${String(before)} Tr`] }]),
+        { scope, parts: [{ paint: show }] },
+      ]),
       { scope: 'none', parts: ['ET', `${rgb} rg`, `${String(origin[0])} ${String(origin[1] - 16)} 16 24 re`, { paint: 'f' }, 'Q'] },
     ];
 
     const font = fc.constantFrom<'TT' | 'T3'>('TT', 'T3');
-    const mode = fc.integer({ min: 0, max: 7 });
+    // Every mode of Table 106 and one past either end.
+    const mode = fc.integer({ min: -1, max: 8 });
 
     const text = (scopes: fc.Arbitrary<Scope>): fc.Arbitrary<ReadonlyArray<Piece>> =>
       fc
@@ -626,7 +680,10 @@ describe('filterLayers', () => {
           font,
           mode,
           origin: fc.tuple(fc.integer({ min: 0, max: 24 }), fc.integer({ min: 4, max: 26 })),
-          shows: fc.array(fc.record({ scope: scopes, show: fc.constantFrom(...SHOWS) }), { minLength: 1, maxLength: 4 }),
+          shows: fc.array(fc.record({ scope: scopes, show: fc.constantFrom(...SHOWS), mode: fc.option(mode, { nil: undefined }) }), {
+            minLength: 1,
+            maxLength: 4,
+          }),
           rgb: colour,
         })
         .map(({ font: name, mode: value, origin, shows, rgb }) => textPieces(name, value, origin, shows, rgb));
