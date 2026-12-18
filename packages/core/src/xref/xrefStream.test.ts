@@ -197,18 +197,29 @@ describe('cross-reference streams', () => {
     expect(parseErrorOffset(() => read(dictionary, data, 'junk '))).toStrictEqual({ offset: 5 });
   });
 
-  // Table 18 bounds no index within an object stream, so the section keeps one of 2^32 as written; reading the member decides whether the index names one.
-  it('reads fields at the widest width, the exact range, the highest generation and an object-stream index of 2^32', () => {
+  it('reads fields at the widest width, the exact range and the highest in-use generation', () => {
     const wide = read('/Type/XRef/Size 1/W[1 8 1]', Uint8Array.of(1, 0, 0x1f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0)).section;
     const generation = read('/Type/XRef/Size 1/W[1 1 5]', Uint8Array.of(1, 9, 0, 0xff, 0xff, 0xff, 0xff)).section;
-    const memberIndex = read('/Type/XRef/Size 1/W[1 1 5]', Uint8Array.of(2, 9, 1, 0, 0, 0, 0)).section;
     const last = read('/Type/XRef/Size 1/W[1 1 1]/Index[2147483647 1]', Uint8Array.of(1, 9, 0)).section;
-    expect([entries(wide), entries(generation), entries(memberIndex), entries(last)]).toStrictEqual([
+    expect([entries(wide), entries(generation), entries(last)]).toStrictEqual([
       [[0, 'file', 9_007_199_254_740_991, 0]],
       [[0, 'file', 9, 4_294_967_295]],
-      [[0, 'compressed', 9, 4_294_967_296]],
       [[2_147_483_647, 'file', 9, 0]],
     ]);
+  });
+
+  // ISO 32000-1:2008, 7.5.4: the maximum generation is 65,535, at which an entry is never reused, so a free entry's third field holds at most 65,535. Table 18 does not bound an index within an object stream by it, and one above 2^32 - 1, which no object stream holds, is held as 2^32 - 1 so that reading the member still refuses it.
+  it.each([
+    ['a free generation of 65,535', 0, [0, 0, 0xff, 0xff], 65_535],
+    ['a free generation of 65,536', 0, [0, 1, 0, 0], 65_535],
+    ['a free generation of 2^32', 0, [1, 0, 0, 0, 0], 65_535],
+    ['an object-stream index of 65,536', 2, [0, 1, 0, 0], 65_536],
+    ['an object-stream index of 2^32 - 1', 2, [0, 0xff, 0xff, 0xff, 0xff], 4_294_967_295],
+    ['an object-stream index of 2^32', 2, [1, 0, 0, 0, 0], 4_294_967_295],
+    ['an object-stream index of 2^40', 2, [1, 0, 0, 0, 0, 0], 4_294_967_295],
+  ])('holds %s within the bound of its entry type', (_, type, third, held) => {
+    const { section, warnings } = read(`/Type/XRef/Size 1/W[1 1 ${String(third.length)}]`, Uint8Array.of(type, 9, ...third));
+    expect([entries(section), warnings]).toStrictEqual([[[0, type === 0 ? 'free' : 'compressed', 9, held]], []]);
   });
 
   it('reads an empty Index without entries, even with no width', () => {
