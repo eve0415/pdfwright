@@ -577,7 +577,7 @@ describe('pages of several artboards', () => {
     }
   });
 
-  // A form's BBox is in the coordinates its content is drawn in, the model's, so on the third page both the layer's opacity form and the group's form are bounded by its MediaBox moved by the artboard's corner, (−120 − 3, 90 − 3) to (−120 + 80 + 3, 90 + 30 + 3).
+  // ISO 32000-1:2008, 8.10.2, Table 95: a form's BBox is in form space, the user space its content is drawn in, which is the model's, so on the third page both the layer's opacity form and the group's form are bounded by its MediaBox moved by the artboard's corner, (−120 − 3, 90 − 3) to (−120 + 80 + 3, 90 + 30 + 3).
   it('bounds the forms of a page by its MediaBox in model coordinates', () => {
     const loaded = renderBoards(boards);
     const xObjects = (resources: PdfDictionaryEntries | undefined): Array<PdfDictionaryEntries | undefined> =>
