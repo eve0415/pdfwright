@@ -606,7 +606,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       overprint,
       ...present('outputIntents', reported.outputIntents),
       optionalContent: {
-        addedGroups: layers.addedGroups.map(group => group.name),
+        groups: layers.reported.map(({ source, name, state, added }) => ({ source, name, state, added })),
         hidden: layers.hidden,
         ...present('alternateConfigurations', layers.alternateConfigurations),
       },
@@ -631,8 +631,10 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
     policy === 'none' ? 'omit' : 'copy',
   );
   const known = placementHostOf(target)?.optionalGroups;
-  for (const group of layers.addedGroups) {
-    known?.add(group.id);
+  for (const group of layers.reported) {
+    if (group.added) {
+      known?.add(group.id);
+    }
   }
   records.set(handle, record);
   return handle;
