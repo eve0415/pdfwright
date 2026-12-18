@@ -1919,6 +1919,30 @@ it('leaves a placed group whose placement is not drawn out of the layer order', 
   });
 });
 
+// One handle stands for a group in every placement that carries it, and resolves through the placement that first prepared the group, whichever placement the save registers.
+it.each(['form', 'content'] as const)(
+  'names a placed group first prepared by a placement that is not drawn, when the %s of a later placement is drawn',
+  drawn => {
+    const source = pdf([basicPage, reachedA], layers, config('/OFF[21 0 R]'));
+    const target = createDocument();
+    target.optionalContentGroup('Art');
+    placePage(target, source, 1);
+    const form = placePage(target, source, 0);
+    target.optionalContentOrder([handleNamed(form, 'A')]);
+    if (drawn === 'form') {
+      drawForm(target, form);
+    } else {
+      target.addPage({ mediaBox: box }).draw(content => {
+        content.optionalContent(handleNamed(form, 'B'), square);
+      });
+    }
+    expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
+      OCGs: ['Art', 'A', 'B'],
+      D: { Name: 'Default', ON: ['A', 'Art'], Order: ['A', 'Art', 'B'], RBGroups: [], OFF: ['B'] },
+    });
+  },
+);
+
 it.each([
   ['twice at one level', (a: PdfOptionalContentGroup) => [a, { label: 'L', children: [a] }], 'optional-content-order'],
   ['as a parent and as its own child', (a: PdfOptionalContentGroup) => [{ group: a, children: [a] }], 'optional-content-order'],
