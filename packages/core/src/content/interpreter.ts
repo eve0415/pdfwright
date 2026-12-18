@@ -407,10 +407,11 @@ export const drawGlyphAt = ({ font, shown, textScale, ctm, writingMode }: DrawGl
 
 /**
  * One clipping path the current clip is the intersection of, linked to the clip it intersects (ISO 32000-1:2008, 8.5.4): a path W or W* made, a form's BBox under the form's matrix (8.10.1), or the glyphs a text object showed in render modes 4 to 7, whose outlines are combined into one path at ET (9.3.6).
+ * A path node's `origin` is `content` for a path W or W* made and `bbox` for the BBox of a form, transparency group, soft mask group or annotation appearance (8.10.1, Table 95; 11.6.5.2; 12.5.5) or of a tiling cell (8.7.3.1, Table 75); a renderer clips by both alike.
  * Nodes are shared, so a consumer can key what it computes for a clip by the node.
  */
 export type DrawClip =
-  | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule; readonly parent: DrawClip | undefined }
+  | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule; readonly origin: 'content' | 'bbox'; readonly parent: DrawClip | undefined }
   | { readonly kind: 'glyphs'; readonly glyphs: ReadonlyArray<DrawGlyph>; readonly parent: DrawClip | undefined };
 
 /** The compositing of enclosing transparency group XObjects (ISO 32000-1:2008, 11.6.6), which Table 52 says reset the blend mode, soft mask and alpha constants inside them. */
@@ -590,7 +591,16 @@ export type DrawShape =
  */
 export type DrawEvent =
   | { readonly kind: 'paint'; readonly event: PaintEvent; readonly shape: DrawShape; readonly sequence: number }
-  | { readonly kind: 'clip'; readonly clip: DrawClip; readonly context: PaintContext; readonly sequence: number }
+  | {
+      readonly kind: 'clip';
+      readonly clip: DrawClip;
+      readonly context: PaintContext;
+      /** The open marked-content sequences, outermost first, as a paint event there would carry them. */
+      readonly markedContent: ReadonlyArray<MarkedContent>;
+      /** Whether optional content hides the content the clip is made in, as a paint event there would say; the clip applies either way (ISO 32000-1:2008, 8.11.3.1), and a renderer reads neither this nor `markedContent`. */
+      readonly hidden: boolean;
+      readonly sequence: number;
+    }
   | {
       readonly kind: 'begin-group';
       readonly form: PdfStream;
@@ -643,8 +653,9 @@ export interface InterpretHandlers {
   /**
    * Called with each paint, and for a text paint with the font it shows, as the interpreter read it for the paint, which the state's selection no longer gives once the reserve released its model; undefined for a paint of any other kind.
    * The font is passed beside the event rather than in it, so that a handler that keeps an event, such as one waiting for a Type 3 glyph's procedure to run, keeps no model while the procedure runs.
+   * With a draw handler, `shape` is the shape of the `paint` draw event made right after this call with the same event, the same object, so that a handler can read a paint and its shape together; undefined for a paint that has no draw event, and without a draw handler.
    */
-  readonly paint?: (event: PaintEvent, font: FontModel | undefined) => InterpretControl;
+  readonly paint?: (event: PaintEvent, font: FontModel | undefined, shape: DrawShape | undefined) => InterpretControl;
   /** Called after the procedure of each glyph of page text in a Type 3 font runs. */
   readonly glyph?: (event: GlyphDrawnEvent) => InterpretControl;
   /** Called after each tiling pattern cell and Type 3 glyph procedure runs. */
@@ -743,8 +754,17 @@ export interface InterpretOptions extends InterpretHandlers {
   /**
    * The counts of what the interpretation keeps across operators, each taking what its holder counts and giving back what the holder drops once dropped and the rest when the interpretation ends. Absent, nothing is counted.
    * `clips` takes what `maxClipPathBytes` counts of the clipping paths kept, their paths, text clip glyphs and the fonts of those glyphs, before a node or a glyph is kept, and gives back what a Q or the end of a stream drops, while the records of the clipping paths kept, which only `maxClipPaths` bounds, are not taken; `content` takes the decoded content kept for later draws, and KEPT_CONTENT_RECORD_BYTES for each stream tracked for keeping, before the content is kept or the stream tracked; `fonts` takes what the selections' reserve of dropped fonts counts (MAX_HELD_FONT_BYTES), once a model enters it and the oldest past the bound are let go; `forms`, with `forms: 'once-per-state'`, takes what the memo of form draws keeps, as FormMemo counts it with a HeldCount.
+   * `clipCopies`, for a draw handler that keeps a copy of each clipping path from its clip event until the interpreter drops the node, makes `clips` also take `node` bytes for each node and `point` bytes for each of its points, counting each glyph of a text clip as three points for the six numbers of its matrix and a path given with no points as none, with the node and back when a Q or the end of a stream drops it; `maxClipPathBytes` does not count them. Absent, both are 0.
    */
-  readonly kept?: { readonly clips: HeldCount; readonly content: HeldCount; readonly fonts: HeldCount; readonly forms?: HeldCount } | undefined;
+  readonly kept?:
+    | {
+        readonly clips: HeldCount;
+        readonly content: HeldCount;
+        readonly fonts: HeldCount;
+        readonly forms?: HeldCount;
+        readonly clipCopies?: { readonly node: number; readonly point: number };
+      }
+    | undefined;
 }
 
 // 'view' is left out: inspection entries pass their own mode through, and it is accepted only with a draw handler.
@@ -1384,6 +1404,11 @@ class Interpreter {
   private readonly maxDrawnPathSegments: number | undefined;
   private clipPathBytes = 0;
   private clipByteMarks: Array<number> = [];
+  // The points of those nodes, glyphs counted as three each, and the points when each state was saved, beside clipMarks; and what kept.clips takes for a caller's copy of each node and of each point.
+  private clipPoints = 0;
+  private clipPointMarks: Array<number> = [];
+  private readonly clipCopyNodeBytes: number;
+  private readonly clipCopyPointBytes: number;
   // The glyphs text objects have added to clips and not yet made into a node, in the current stream and the streams drawing it, which maxClipPathBytes counts beside clipPathBytes.
   private pendingClipGlyphs = 0;
   // The DrawFont bytes counted for the fonts of the glyphs those text objects have added, which maxClipPathBytes counts beside them, and the fonts counted for the current text object with what they count, undefined while it has added no glyph to a clip.
@@ -1478,6 +1503,8 @@ class Interpreter {
     this.selections = new FontSelections(options.kept?.fonts);
     this.heldKept = new HeldMirror(options.kept?.content);
     this.heldClips = new HeldMirror(options.kept?.clips);
+    this.clipCopyNodeBytes = options.kept?.clipCopies?.node ?? 0;
+    this.clipCopyPointBytes = options.kept?.clipCopies?.point ?? 0;
     this.keptRevision = document.objects.objectRevision;
     this.keptStatesRevision = this.keptRevision;
     this.maxKeptStates = optionalLimit('maxKeptGraphicsStates', options.maxKeptGraphicsStates) ?? KEPT_GRAPHICS_STATES;
@@ -1526,15 +1553,24 @@ class Interpreter {
     ) {
       throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path`);
     }
-    this.holdClips(bytes);
+    const points = clip.kind === 'path' ? clip.path.points.length / 2 : clip.glyphs.length * 3;
+    this.holdClips(bytes + this.clipCopyNodeBytes + points * this.clipCopyPointBytes);
     currentMeter().charge(CLIP_PATH_BYTES);
     this.clipNodes++;
     this.clipPathBytes += bytes;
+    this.clipPoints += points;
   }
 
-  // Moves what is taken through `kept.clips` to what maxClipPathBytes counts of the clipping paths kept, with `more` bytes about to be kept.
+  // Moves what is taken through `kept.clips` to what maxClipPathBytes counts of the clipping paths kept and to the caller's copies of their nodes, with `more` bytes about to be kept.
   private holdClips(more = 0): void {
-    this.heldClips.to(this.clipPathBytes + this.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES + this.pendingClipFontBytes + more);
+    this.heldClips.to(
+      this.clipPathBytes +
+        this.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES +
+        this.pendingClipFontBytes +
+        this.clipNodes * this.clipCopyNodeBytes +
+        this.clipPoints * this.clipCopyPointBytes +
+        more,
+    );
   }
 
   // Moves what is taken through `kept.content` to what the content kept and the streams tracked count, with `more` bytes about to be kept.
@@ -1546,7 +1582,7 @@ class Interpreter {
   private boxClip([left, bottom, right, top]: readonly [number, number, number, number], ctm: Matrix, parent: DrawClip | undefined): DrawClip {
     const recorder = new PathRecorder(ctm, this.maxPathPoints);
     recorder.rectangle([left, bottom, right - left, top - bottom]);
-    return { kind: 'path', path: recorder.path(), rule: 'nonzero', parent };
+    return { kind: 'path', path: recorder.path(), rule: 'nonzero', origin: 'bbox', parent };
   }
 
   // Runs `run` between a begin event a draw handler is given and its end event; without a handler, `begin` is not called.
@@ -1689,10 +1725,24 @@ class Interpreter {
   }
 
   // Adds a clipping path to the state's drawClip and reports it.
-  private addDrawClip(clip: DrawClip, context: PaintContext, fontBytes = 0): void {
+  private addDrawClip(clip: DrawClip, scope: Scope, fontBytes = 0): void {
     this.keepClipNode(clip, fontBytes);
     this.state = { ...this.state, drawClip: clip };
-    stopAt(this.draw?.({ kind: 'clip', clip, context, sequence: this.drawSequence++ }));
+    this.reportClip(clip, scope);
+  }
+
+  // Gives a draw handler the clip event of a node, with the marked content and hiding a paint event there would have.
+  private reportClip(clip: DrawClip, scope: Scope): void {
+    stopAt(
+      this.draw?.({
+        kind: 'clip',
+        clip,
+        context: scope.context,
+        markedContent: this.markedContent,
+        hidden: this.hiddenIn(scope) !== false,
+        sequence: this.drawSequence++,
+      }),
+    );
   }
 
   setPage(page: Pick<Scope, 'resources' | 'owner'>): void {
@@ -1859,7 +1909,7 @@ class Interpreter {
           };
     try {
       if (boxClip !== undefined) {
-        stopAt(this.draw?.({ kind: 'clip', clip: boxClip, context: scope.context, sequence: this.drawSequence++ }));
+        this.reportClip(boxClip, scope);
       }
       const step = new Step(scope, firstRead);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
@@ -2204,7 +2254,7 @@ class Interpreter {
     };
     let control: InterpretControl;
     try {
-      control = this.handlers.paint?.(event, font);
+      control = this.handlers.paint?.(event, font, shape);
     } catch (error: unknown) {
       if (unreadable(error)) {
         this.failedCallouts++;
@@ -2589,7 +2639,7 @@ class Interpreter {
       throw new ResourceLimitError(depthReason, `content streams nest deeper than ${String(limit)}`);
     }
     // The stream's BBox node, and every node the stream makes, are dropped when it ends.
-    const { clipNodes, clipMarks, clipPathBytes, clipByteMarks, pendingClipGlyphs, pendingClipFontBytes } = this;
+    const { clipNodes, clipMarks, clipPathBytes, clipByteMarks, clipPoints, clipPointMarks, pendingClipGlyphs, pendingClipFontBytes } = this;
     if (boxClip !== undefined) {
       this.keepClipNode(boxClip);
     }
@@ -2627,6 +2677,7 @@ class Interpreter {
     this.stack = [];
     this.clipMarks = [];
     this.clipByteMarks = [];
+    this.clipPointMarks = [];
     this.path = undefined;
     this.pendingClip = undefined;
     this.compatibility = 0;
@@ -2676,6 +2727,8 @@ class Interpreter {
       this.clipMarks = clipMarks;
       this.clipPathBytes = clipPathBytes;
       this.clipByteMarks = clipByteMarks;
+      this.clipPoints = clipPoints;
+      this.clipPointMarks = clipPointMarks;
       this.pendingClipGlyphs = pendingClipGlyphs;
       this.pendingClipFontBytes = pendingClipFontBytes;
       this.holdClips();
@@ -2789,6 +2842,7 @@ class Interpreter {
       if (this.draw !== undefined) {
         this.clipMarks.push(this.clipNodes);
         this.clipByteMarks.push(this.clipPathBytes);
+        this.clipPointMarks.push(this.clipPoints);
       }
     }
     // 8.4.4, Table 57: Q restores "the most recently saved state"; an unbalanced Q has none to restore and is ignored, as renderers ignore it in a form or an annotation appearance, where MuPDF 1.25.1 resets the state elsewhere.
@@ -2816,6 +2870,7 @@ class Interpreter {
       // A mark is pushed with each state q saves for a draw handler, so an unbalanced Q finds none and drops no node.
       this.clipNodes = this.clipMarks.pop() ?? this.clipNodes;
       this.clipPathBytes = this.clipByteMarks.pop() ?? this.clipPathBytes;
+      this.clipPoints = this.clipPointMarks.pop() ?? this.clipPoints;
       this.holdClips();
     } else if (operator === 'cm') {
       // 8.3.4: the operand matrix is premultiplied with the CTM.
@@ -3013,7 +3068,7 @@ class Interpreter {
       const fontBytes = this.clipFonts?.bytes ?? 0;
       this.pendingClipGlyphs -= this.clipGlyphs.length;
       this.pendingClipFontBytes -= fontBytes;
-      this.addDrawClip({ kind: 'glyphs', glyphs: this.clipGlyphs, parent: this.state.drawClip }, scope.context, fontBytes);
+      this.addDrawClip({ kind: 'glyphs', glyphs: this.clipGlyphs, parent: this.state.drawClip }, scope, fontBytes);
       this.clipGlyphs = undefined;
       this.clipFonts = undefined;
     }
@@ -3995,8 +4050,14 @@ class Interpreter {
       this.state = { ...this.state, clip: this.state.clip.intersect(this.path, this.pendingClip) };
       if (this.rawPath !== undefined) {
         this.addDrawClip(
-          { kind: 'path', path: this.drawnPath(this.rawPath, this.maxDrawnClipSegments), rule: this.pendingClip, parent: this.state.drawClip },
-          scope.context,
+          {
+            kind: 'path',
+            path: this.drawnPath(this.rawPath, this.maxDrawnClipSegments),
+            rule: this.pendingClip,
+            origin: 'content',
+            parent: this.state.drawClip,
+          },
+          scope,
         );
       }
     }

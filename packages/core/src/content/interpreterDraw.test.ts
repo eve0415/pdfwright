@@ -508,6 +508,14 @@ describe('stroke state', () => {
   });
 });
 
+// The sources of each clip event and its path node's origin, or `glyphs`.
+const origins = (events: ReadonlyArray<DrawEvent>): Array<string> =>
+  events.flatMap(event =>
+    event.kind === 'clip'
+      ? [`${event.context.sources.map(source => source.kind).join('/')} ${event.clip.kind === 'path' ? event.clip.origin : event.clip.kind}`]
+      : [],
+  );
+
 describe('clips', () => {
   // 8.5.4: the clip changes after the paint, and Q restores it.
   it('adds W and W* paths to the clip after the paint, and Q restores the clip', () => {
@@ -565,6 +573,147 @@ describe('clips', () => {
     ]);
     // The Type 3 glyph is drawn by its procedure, which "Only a value of 3 for text rendering mode" stops.
     expect(events.map(event => eventText(event))).toStrictEqual(['0 paint fill nonzero 0 0 m 500 0 l 500 700 l 0 700 l h @ 0.01 0 0 0.01 0 0']);
+  });
+
+  // 8.10.1 and Table 95: a form's BBox clips it, a transparency group (11.6.6) and a soft mask's group (11.6.5.2) among forms, and an annotation's appearance stream is a form (12.5.5); 8.7.3.1, Table 75: a tiling cell is clipped by its BBox.
+  it('tells the BBox of a form, group, soft mask group, tiling cell and annotation appearance from a clip the content makes', () => {
+    expect(
+      origins(
+        drawRun(
+          RICH_PAGE,
+          RICH_OBJECTS.filter(object => object !== SIMPLE_FONT),
+          { annotations: 'printable' },
+        ).events,
+      ),
+    ).toStrictEqual([
+      'page content',
+      'page/form bbox',
+      'page/form/form bbox',
+      'page/form/form content',
+      'page/soft-mask bbox',
+      'page/tiling-pattern bbox',
+      'page content',
+      'page glyphs',
+      'annotation bbox',
+    ]);
+    // 8.5.4: a W ended by a paint adds a clip the content makes, as one ended by n does.
+    expect(origins(drawRun({ content: '0 0 5 5 re W f 0 0 5 5 re W* S' }).events)).toStrictEqual(['page content', 'page content']);
+  });
+});
+
+// The shape each paint handler call is given, and each draw paint event's, by the paint's sequence.
+const shapesOf = (
+  draw: boolean,
+): {
+  readonly given: ReadonlyMap<number, DrawShape | undefined>;
+  readonly kinds: ReadonlyMap<number, string>;
+  readonly drawn: ReadonlyMap<number, DrawShape>;
+} => {
+  const document = textPdf({ pages: [RICH_PAGE], objects: RICH_OBJECTS });
+  const given = new Map<number, DrawShape | undefined>();
+  const kinds = new Map<number, string>();
+  const drawn = new Map<number, DrawShape>();
+  inOperation(() =>
+    interpretPage(document, 0, {
+      annotations: 'printable',
+      paint: (event, _font, shape) => {
+        given.set(event.sequence, shape);
+        kinds.set(event.sequence, event.kind);
+      },
+      ...(draw
+        ? {
+            draw: (event: DrawEvent) => {
+              if (event.kind === 'paint') {
+                drawn.set(event.event.sequence, event.shape);
+              }
+            },
+          }
+        : null),
+    }),
+  );
+  return { given, kinds, drawn };
+};
+
+describe('paint shapes', () => {
+  it('gives the paint handler the shape of the draw event made with the same paint event, and none to a paint without one', () => {
+    const { given, drawn, kinds } = shapesOf(true);
+    // The clips that n ends and the Type 3 text, whose glyph procedure paints for it, draw nothing.
+    expect([...given].flatMap(([sequence, shape]) => (shape === undefined ? [`${String(sequence)} ${kinds.get(sequence) ?? ''}`] : []))).toStrictEqual([
+      '2 clip',
+      '4 clip',
+      '12 clip',
+      '15 text',
+    ]);
+    expect([...given].flatMap(([sequence, shape]) => (shape === undefined ? [] : [sequence]))).toStrictEqual([...drawn.keys()]);
+    expect([...drawn].every(([sequence, shape]) => given.get(sequence) === shape)).toBe(true);
+  });
+
+  it('gives the paint handler no shape without a draw handler', () => {
+    // Each paint site builds its shape only when there is a draw handler, and the paint handler receives that shape as built.
+    const { given } = shapesOf(false);
+    expect([given.size, [...given.values()].every(shape => shape === undefined)]).toStrictEqual([18, true]);
+  });
+});
+
+// Group 10 is on and group 11 off; form 140 paints inside its BBox.
+const OC_OBJECTS: ReadonlyArray<TestObject> = [
+  { number: 10, body: '<</Type/OCG/Name(On)>>' },
+  { number: 11, body: '<</Type/OCG/Name(Off)>>' },
+  form(140, '/BBox[0 0 10 10]', '0 0 1 1 re f'),
+];
+const OC_CATALOG = '/OCProperties<</OCGs[10 0 R 11 0 R]/D<</OFF[11 0 R]>>>>';
+const layer = (name: string): string => `/OC /${name} BDC /Fm Do BT /F1 12 Tf 7 Tr (A) Tj ET 0 0 5 5 re W n EMC`;
+
+describe('clip event context', () => {
+  // 8.11.3.1: content optional content hides "shall not be drawn", while a clip it makes still applies; the clip events say which, with the sequences open around them.
+  it('gives each clip event the open marked-content sequences and whether optional content hides the content around it', () => {
+    const { events } = drawRun(
+      { content: `/Tx BMC ${layer('Off')} ${layer('On')} EMC`, resources: '/Properties<</On 10 0 R/Off 11 0 R>>/XObject<</Fm 140 0 R>>/Font<</F1 101 0 R>>' },
+      OC_OBJECTS,
+      {},
+      OC_CATALOG,
+    );
+    expect(
+      events.flatMap(event =>
+        event.kind === 'clip'
+          ? [
+              `${event.clip.kind === 'path' ? event.clip.origin : event.clip.kind} hidden ${String(event.hidden)} in ${event.markedContent.map(marked => `${latin1Text(marked.tag)}:${String(marked.optionalContent)}`).join(',')}`,
+            ]
+          : [],
+      ),
+    ).toStrictEqual([
+      'bbox hidden true in Tx:undefined,OC:hidden',
+      'glyphs hidden true in Tx:undefined,OC:hidden',
+      'content hidden true in Tx:undefined,OC:hidden',
+      'bbox hidden false in Tx:undefined,OC:visible',
+      'glyphs hidden false in Tx:undefined,OC:visible',
+      'content hidden false in Tx:undefined,OC:visible',
+    ]);
+  });
+
+  it('gives a clip event that follows the paint event of its n the same marked content and hiding as that paint event', () => {
+    const seen: Array<string> = [];
+    const document = textPdf({
+      pages: [{ content: `${layer('Off')} ${layer('On')}`, resources: '/Properties<</On 10 0 R/Off 11 0 R>>/XObject<</Fm 140 0 R>>/Font<</F1 101 0 R>>' }],
+      objects: [SIMPLE_FONT, ...OC_OBJECTS],
+      catalog: OC_CATALOG,
+    });
+    inOperation(() =>
+      interpretPage(document, 0, {
+        optionalContent: new OptionalContent(document),
+        paint: event => {
+          if (event.kind === 'clip') {
+            seen.push(`paint ${String(event.hidden)} ${String(event.markedContent.length)}`);
+          }
+        },
+        draw: event => {
+          if (event.kind === 'clip' && event.clip.kind === 'path' && event.clip.origin === 'content') {
+            seen.push(`clip ${String(event.hidden)} ${String(event.markedContent.length)}`);
+          }
+        },
+      }),
+    );
+    expect(seen).toStrictEqual(['paint true 1', 'clip true 1', 'paint false 1', 'clip false 1']);
   });
 });
 
