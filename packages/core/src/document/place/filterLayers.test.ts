@@ -8,10 +8,12 @@ import { OptionalContent } from '../../content/optionalContent.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { extractText } from '../../inspect/text/extractText.ts';
 import { streamBytesFromSpans } from '../../object/streamBytes.ts';
 import { renderPage } from '../../render/renderPage.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { internalsOf } from '../documentInternals.ts';
 import { loadDocument } from '../loadDocument.ts';
@@ -36,12 +38,32 @@ const SHADING = {
   body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 64 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>/Extend[true true]>>',
 };
 const FONT = { number: 23, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' };
+// An embedded TrueType font whose A is a 500 by 700 box, and a Type 3 font whose A procedure fills a 600 by 800 box in the fill colour, so that text in either is drawn.
+const TRUE_TYPE = [
+  { number: 24, body: '<</Type/Font/Subtype/TrueType/BaseFont/Mono/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 25 0 R>>' },
+  { number: 25, body: '<</Type/FontDescriptor/FontName/Mono/Flags 32/Ascent 800/Descent -200/FontFile2 26 0 R>>' },
+  {
+    number: 26,
+    body: streamBody(
+      '',
+      latin1Text(syntheticTrueType({ name: 'Mono', glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] })),
+    ),
+  },
+];
+const TYPE3 = [
+  {
+    number: 27,
+    body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</A 28 0 R>>/Encoding<</Type/Encoding/Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1000]/Resources<<>>>>',
+  },
+  { number: 28, body: streamBody('', '1000 0 d0 0 0 600 800 re f') },
+];
 
 // A is off and B on in the default configuration, so the kept layer is the second one listed. U is a group OCProperties does not list, C a membership dictionary whose visibility expression hides its content while renderers that ignore VE draw it, Gone names an object that does not exist, and Bad one that cannot be parsed.
 const LAYERS: Fixture = {
   catalog: '/OCProperties<</OCGs[10 0 R 11 0 R]/D<</OFF[10 0 R]>>>>',
   resources:
-    '/Properties<</A 10 0 R/B 11 0 R/U 12 0 R/C 13 0 R/Gone 99 0 R/Bad 14 0 R>>/XObject<</Im 20 0 R/Fm 21 0 R/Bad 14 0 R>>/Shading<</Sh 22 0 R>>/Font<</F 23 0 R>>',
+    '/Properties<</A 10 0 R/B 11 0 R/U 12 0 R/C 13 0 R/Gone 99 0 R/Bad 14 0 R>>/XObject<</Im 20 0 R/Fm 21 0 R/Bad 14 0 R>>/Shading<</Sh 22 0 R>>/Font<</F 23 0 R/TT 24 0 R/T3 27 0 R/Bad 14 0 R>>' +
+    '/ExtGState<</S3<</Font[27 0 R 9]>>/STT<</Font[24 0 R 9]>>/Sized<</Font[27 0 R]>>>>',
   objects: [
     { number: 10, body: '<</Type/OCG/Name(A)>>' },
     { number: 11, body: '<</Type/OCG/Name(B)>>' },
@@ -52,6 +74,8 @@ const LAYERS: Fixture = {
     FORM,
     SHADING,
     FONT,
+    ...TRUE_TYPE,
+    ...TYPE3,
   ],
   size: 64,
 };
@@ -99,6 +123,12 @@ const filter = (content: string, unlayered: 'keep' | 'drop' = 'keep', limits: Li
 
 const render = (content: string, optionalContent: 'default' | 'ignore', fixture: Fixture = LAYERS) =>
   renderPage(documentWith(content, fixture), 0, { optionalContent, size: { kind: 'fit', width: fixture.size, height: fixture.size } }).rgba;
+
+// The text and origin of each glyph extractText gives for a page with `content`, other than x and y.
+const keptGlyphs = (content: string, optionalContent: 'default' | 'ignore') =>
+  extractText(documentWith(content, { ...LAYERS, size: 200 }), 0, { optionalContent })
+    .glyphs.filter(glyph => glyph.text !== 'x' && glyph.text !== 'y')
+    .map(glyph => [glyph.text, ...glyph.origin]);
 
 const PAGE = [
   // A hidden fill and a kept fill: the colour set in the hidden layer stays.
@@ -180,14 +210,14 @@ describe('filterLayers', () => {
 
   it('writes the same bytes for content split into spans at any position as for the content in one array', () => {
     const content =
-      '/OC /A BDC 0 0 m 10 10 l S EMC  q /OC /A BDC 0 0 5 5 re f EMC Q\n/OC /B BDC 1 1 m 5 5 l S EMC q BX /OC /A BDC 1 1 3 3 re W f EMC EX Q q /OC /A BDC 1 1 3 3 re W f EMC /OC /B BDC 0 0 9 9 re f EMC Q';
+      '/OC /A BDC 0 0 m 10 10 l S EMC  q /OC /A BDC 0 0 5 5 re f EMC Q\n/OC /B BDC 1 1 m 5 5 l S EMC q BX /OC /A BDC 1 1 3 3 re W f EMC EX Q q /OC /A BDC 1 1 3 3 re W f EMC /OC /B BDC 0 0 9 9 re f EMC Q BT /T3 8 Tf 12.50 Tr /OC /A BDC (A) Tj EMC ET';
     const contiguous = filter(content);
     const run = filterIn(LAYERS);
     const bytes = latin1Bytes(content);
     const split = Array.from({ length: bytes.length - 1 }, (_, index) =>
       run(streamBytesFromSpans([bytes.subarray(0, index + 1), bytes.subarray(index + 1)], bytes.length)),
     );
-    expect(contiguous).toBe('1 1 m 5 5 l S BX EX q 1 1 3 3 re W n 0 0 9 9 re f Q');
+    expect(contiguous).toBe('1 1 m 5 5 l S BX EX q 1 1 3 3 re W n 0 0 9 9 re f Q BT /T3 8 Tf 12.50 Tr 3 Tr (A) Tj 12.50 Tr ET');
     expect(split).toStrictEqual(split.map(() => contiguous));
   });
 
@@ -274,8 +304,98 @@ describe('filterLayers', () => {
     expect(filter('/OC BDC 0 0 5 5 re f EMC')).toBe('/OC BDC 0 0 5 5 re f ');
   });
 
-  it('keeps apart two regular tokens that a removal brings together', () => {
-    expect([filter('q BX/OC/A BDC 0 0 1 1 re f EMC EX Q'), filter('0 0 1 1 re W/OC/A BDC f EMC')]).toStrictEqual(['BX EX', '0 0 1 1 re W n ']);
+  it('keeps apart two regular tokens that a removal or a render-mode wrapper brings together', () => {
+    expect([
+      filter('q BX/OC/A BDC 0 0 1 1 re f EMC EX Q'),
+      filter('0 0 1 1 re W/OC/A BDC f EMC'),
+      filter('BT/TT 8 Tf/OC/A BDC 0 0(A)"/OC/A BDC(A)Tj EMC EMC/OC/B BDC(A)Tj EMC ET'),
+    ]).toStrictEqual(['BX EX', '0 0 1 1 re W n ', 'BT/TT 8 Tf 3 Tr 0 0(A)"(A)Tj 0 Tr (A)Tj ET']);
+  });
+
+  describe('hidden text', () => {
+    // One text object in the embedded TrueType font mixing hidden and kept Tj, TJ, ' and " in modes 0, 2, 4 and 7, the kept layer second, with a fill after it that the text in modes 4 and 7 clips.
+    const MIXED = [
+      'q BT /TT 8 Tf 9 TL 2 50 Td',
+      '/OC /A BDC (AA) Tj EMC /OC /B BDC (A) Tj EMC',
+      '2 Tr /OC /A BDC [(A) -500 (A)] TJ EMC /OC /B BDC [(AAA)] TJ EMC',
+      "4 Tr /OC /A BDC (AAAA) ' EMC /OC /B BDC (A) ' EMC",
+      '7 Tr /OC /A BDC 2 1 (AA) " EMC /OC /B BDC 0 0 (AAA) " EMC',
+      'ET 0 0 1 rg 0 0 64 64 re f Q',
+    ].join('\n');
+
+    it('writes hidden shows in a mode that paints nothing and keeps the clip of those in clipping modes, restoring the mode in force after them', () => {
+      expect(filter(MIXED)).toBe(
+        [
+          'q BT /TT 8 Tf 9 TL 2 50 Td',
+          '3 Tr (AA) Tj 0 Tr (A) Tj 2 Tr 3 Tr [(A) -500 (A)] TJ 2 Tr [(AAA)] TJ 4 Tr 7 Tr (AAAA) \' 4 Tr (A) \' 7 Tr 2 1 (AA) " 0 0 (AAA) " ET 0 0 1 rg 0 0 64 64 re f Q',
+        ].join('\n'),
+      );
+    });
+
+    it('draws with optional content ignored what text in each mode draws and clips under the selection', () => {
+      expect(render(filter(MIXED), 'ignore')).toStrictEqual(render(MIXED, 'default'));
+    });
+
+    it('writes a hidden show of a Type 3 font in mode 3 in every mode, and draws what the original draws under the selection', () => {
+      const content = 'q BT /T3 8 Tf 4 Tr 2 2 Td /OC /A BDC (A) Tj EMC /OC /B BDC (A) Tj EMC 7 Tr 20 20 Td /OC /A BDC (A) Tj EMC ET 1 0 0 rg 40 0 24 64 re f Q';
+      const filtered = filter(content);
+      expect(filtered).toBe('q BT /T3 8 Tf 4 Tr 2 2 Td 3 Tr (A) Tj 4 Tr (A) Tj 7 Tr 20 20 Td 3 Tr (A) Tj 7 Tr ET 1 0 0 rg 40 0 24 64 re f Q');
+      expect(render(filtered, 'ignore')).toStrictEqual(render(content, 'default'));
+    });
+
+    it('wraps consecutive hidden shows in one wrapper, and those a kept show separates in one each', () => {
+      expect([
+        filter("BT /TT 8 Tf /OC /A BDC (A) Tj 0 -9 Td (AA) Tj EMC /OC /A BDC (A) ' EMC ET"),
+        filter('BT /TT 8 Tf /OC /A BDC (A) Tj EMC /OC /B BDC (A) Tj EMC /OC /A BDC (AA) Tj EMC ET'),
+      ]).toStrictEqual(["BT /TT 8 Tf 3 Tr (A) Tj 0 -9 Td (AA) Tj (A) ' 0 Tr ET", 'BT /TT 8 Tf 3 Tr (A) Tj 0 Tr (A) Tj 3 Tr (AA) Tj 0 Tr ET']);
+    });
+
+    it('restores the render mode in force with its Tr operand as written', () => {
+      expect(filter('BT /TT 8 Tf 2.0 Tr /OC /A BDC (A) Tj EMC ET')).toBe('BT /TT 8 Tf 2.0 Tr 3 Tr (A) Tj 2.0 Tr ET');
+    });
+
+    it('takes the font from a graphics state Font entry of the form [font size], and keeps the font in force for one of another form', () => {
+      expect([
+        filter('BT /TT 8 Tf 7 Tr /S3 gs /OC /A BDC (A) Tj EMC ET'),
+        filter('BT /T3 8 Tf 7 Tr /STT gs /OC /A BDC (A) Tj EMC ET'),
+        filter('BT /TT 8 Tf 7 Tr /Sized gs /OC /A BDC (A) Tj EMC ET'),
+      ]).toStrictEqual(['BT /TT 8 Tf 7 Tr /S3 gs 3 Tr (A) Tj 7 Tr ET', 'BT /T3 8 Tf 7 Tr /STT gs (A) Tj ET', 'BT /TT 8 Tf 7 Tr /Sized gs (A) Tj ET']);
+    });
+
+    it('writes a hidden show in a font that cannot be resolved, or before any font is selected, in mode 3', () => {
+      expect([
+        filter('BT /Missing 8 Tf 7 Tr /OC /A BDC (A) Tj EMC ET'),
+        filter('BT /Bad 8 Tf 7 Tr /OC /A BDC (A) Tj EMC ET'),
+        filter('BT 5 Tr /OC /A BDC (A) Tj EMC ET'),
+        filter('BT /TT 8 Tf 7 Tr /OC /A BDC (A) Tj EMC 3 Tr /OC /A BDC (A) Tj EMC ET'),
+      ]).toStrictEqual([
+        'BT /Missing 8 Tf 7 Tr 3 Tr (A) Tj 7 Tr ET',
+        'BT /Bad 8 Tf 7 Tr 3 Tr (A) Tj 7 Tr ET',
+        'BT 5 Tr 3 Tr (A) Tj 5 Tr ET',
+        'BT /TT 8 Tf 7 Tr (A) Tj 3 Tr (A) Tj ET',
+      ]);
+    });
+
+    it('keeps a hidden " so that the kept text after it is extracted where the original shows it', () => {
+      const content = 'BT /F 10 Tf 14 TL 50 50 Td /OC /A BDC 3 1 (xy) " EMC /OC /B BDC (B C) Tj EMC ET';
+      const filtered = filter(content);
+      expect(filtered).toBe('BT /F 10 Tf 14 TL 50 50 Td 3 Tr 3 1 (xy) " 0 Tr (B C) Tj ET');
+      expect(keptGlyphs(filtered, 'ignore')).toStrictEqual(keptGlyphs(content, 'default'));
+      // After xy, each Helvetica glyph 5 wide plus 1 of character spacing, one line of 14 down; the space takes 3 of word spacing besides.
+      expect(keptGlyphs(content, 'default')).toStrictEqual([
+        ['B', 62, 36],
+        [' ', 69.67, 36],
+        ['C', 76.45, 36],
+      ]);
+    });
+
+    it('removes a q…Q group outside a text object whose only shows are hidden, and keeps one inside a text object', () => {
+      expect([
+        filter('q BT /TT 8 Tf /OC /A BDC (A) Tj EMC ET Q'),
+        filter('q BT /TT 8 Tf 7 Tr /OC /A BDC (A) Tj EMC ET Q'),
+        filter('BT /TT 8 Tf q /OC /A BDC (A) Tj EMC Q ET'),
+      ]).toStrictEqual(['', '', 'BT /TT 8 Tf q 3 Tr (A) Tj 0 Tr Q ET']);
+    });
   });
 
   describe('limits', () => {
@@ -463,6 +583,36 @@ describe('filterLayers', () => {
         },
       ]);
 
+    // A text-showing operator of each kind, whose strings show the drawn glyph A.
+    const SHOWS = ['(AA) Tj', '[(A) -400 (A)] TJ', "(A) '", '1 0.5 (A) "'];
+
+    // A text object in the TrueType or the Type 3 font in one render mode, its shows each in its own scope, and after it, in the same group, a fill that text in a clipping mode clips.
+    const textPieces = (
+      font: 'TT' | 'T3',
+      mode: number,
+      origin: readonly [number, number],
+      shows: ReadonlyArray<{ readonly scope: Scope; readonly show: string }>,
+      rgb: string,
+    ): ReadonlyArray<Piece> => [
+      { scope: 'none', parts: ['q', 'BT', `/${font} 6 Tf`, `${String(mode)} Tr`, '5 TL', `${String(origin[0])} ${String(origin[1])} Td`] },
+      ...shows.map(({ scope, show }) => ({ scope, parts: [{ paint: show }] })),
+      { scope: 'none', parts: ['ET', `${rgb} rg`, `${String(origin[0])} ${String(origin[1] - 16)} 16 24 re`, { paint: 'f' }, 'Q'] },
+    ];
+
+    const font = fc.constantFrom<'TT' | 'T3'>('TT', 'T3');
+    const mode = fc.integer({ min: 0, max: 7 });
+
+    const text = (scopes: fc.Arbitrary<Scope>): fc.Arbitrary<ReadonlyArray<Piece>> =>
+      fc
+        .record({
+          font,
+          mode,
+          origin: fc.tuple(fc.integer({ min: 0, max: 24 }), fc.integer({ min: 4, max: 26 })),
+          shows: fc.array(fc.record({ scope: scopes, show: fc.constantFrom(...SHOWS) }), { minLength: 1, maxLength: 4 }),
+          rgb: colour,
+        })
+        .map(({ font: name, mode: value, origin, shows, rgb }) => textPieces(name, value, origin, shows, rgb));
+
     const shading = (scopes: fc.Arbitrary<Scope>): fc.Arbitrary<ReadonlyArray<Piece>> =>
       fc.record({ scope: scopes, shape: rect }).map(({ scope, shape }) => [
         { scope: 'none', parts: ['q', `${shape.join(' ')} re`, 'W', 'n'] },
@@ -484,8 +634,9 @@ describe('filterLayers', () => {
           const kept = on >= off ? on + 1 : on;
           const forced = states.map((state, index) => (index === off ? false : index === kept ? true : state));
           const scopes: fc.Arbitrary<Scope> = fc.oneof(fc.integer({ min: 0, max: count - 1 }), fc.constant<Scope>('none'));
-          const items = fc.array(fc.oneof(fill(scopes), clip(scopes), image(scopes), shading(scopes)), { maxLength: 8 });
-          return fc.tuple(items, rect, rect, fc.constantFrom(...PAINTS)).map(([generated, unlayered, clipShape, clipPaint]): Case => {
+          const items = fc.array(fc.oneof(fill(scopes), clip(scopes), image(scopes), shading(scopes), text(scopes)), { maxLength: 8 });
+          const shownText = fc.record({ font, mode, hidden: fc.constantFrom(...SHOWS), kept: fc.constantFrom(...SHOWS), rgb: colour });
+          return fc.tuple(items, rect, rect, fc.constantFrom(...PAINTS), shownText).map(([generated, unlayered, clipShape, clipPaint, shown]): Case => {
             const pieces: ReadonlyArray<ReadonlyArray<Piece>> = [
               // A clip opened in the off group and used in the kept one.
               clipPieces({ clip: off, fill: kept, close: kept }, clipShape, clipPaint, [0, 0, SIZE, SIZE], '0.5 0.5 0.5'),
@@ -493,6 +644,17 @@ describe('filterLayers', () => {
               [{ scope: 'none', parts: ['q'] }],
               ...generated,
               [{ scope: 'none', parts: ['Q'] }],
+              // A hidden show and a kept one after it in one text object, away from the probes below.
+              textPieces(
+                shown.font,
+                shown.mode,
+                [8, 14],
+                [
+                  { scope: off, show: shown.hidden },
+                  { scope: kept, show: shown.kept },
+                ],
+                shown.rgb,
+              ),
               // An unlayered paint, which 'drop' removes.
               [{ scope: 'none', parts: ['0.3 g', `${unlayered.join(' ')} re`, { paint: 'f' }] }],
               // The hidden paint and, last, the kept paint, each where nothing is painted over it.
@@ -509,8 +671,8 @@ describe('filterLayers', () => {
       const off = used.filter((_, index) => states[index] === false);
       return {
         catalog: `/OCProperties<</OCGs[${references([...used, Z])}]/D<</OFF[${references([...off, Z])}]>>>>`,
-        resources: `/Properties<<${used.map((number, index) => `/G${String(index)} ${String(number)} 0 R`).join('')}/Z ${String(Z)} 0 R>>/XObject<</Im 20 0 R>>/Shading<</Sh 22 0 R>>`,
-        objects: [...[...used, Z].map(number => ({ number, body: `<</Type/OCG/Name(${String(number)})>>` })), IMAGE, SHADING],
+        resources: `/Properties<<${used.map((number, index) => `/G${String(index)} ${String(number)} 0 R`).join('')}/Z ${String(Z)} 0 R>>/XObject<</Im 20 0 R>>/Shading<</Sh 22 0 R>>/Font<</TT 24 0 R/T3 27 0 R>>`,
+        objects: [...[...used, Z].map(number => ({ number, body: `<</Type/OCG/Name(${String(number)})>>` })), IMAGE, SHADING, ...TRUE_TYPE, ...TYPE3],
         size: SIZE,
       };
     };
