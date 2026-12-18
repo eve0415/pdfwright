@@ -4,7 +4,6 @@ import type { InterpretOptions, InterpreterLimits } from '../../content/interpre
 import type { OperandStorage } from '../../content/operands.ts';
 import type { OptionalContent } from '../../content/optionalContent.ts';
 import type { PdfStream } from '../../font/fontValues.ts';
-import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../../object/streamBytes.ts';
 import type { LexContext } from '../../parse/lexer.ts';
@@ -22,7 +21,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { decodedBytesOrError, latin1, numberOf } from '../../font/fontValues.ts';
 import { nameIs } from '../../object/nameBytes.ts';
-import { entryNamed } from '../../object/pdfDictionaryEntries.ts';
+import { entryNamed, PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { isRegular, isWhitespace } from '../../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../../parse/lexer.ts';
@@ -986,7 +985,7 @@ export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntri
 export interface LayerResources {
   /** Each resource dictionary read, by identity, with the copy that takes its place: the page's, a form's own and that of a stream copied unfiltered alike. */
   readonly dictionaries: ReadonlyMap<PdfDictionaryEntries, PdfDictionaryEntries>;
-  /** The soft-mask groups, tiling patterns and forms copied unfiltered, and the Type 3 fonts whose glyph procedures are, whose own Resources are a dictionary whose copy differs from it, each with that dictionary, in the order they were reached. */
+  /** The soft-mask groups, tiling patterns and forms copied unfiltered, and the Type 3 fonts held by reference whose glyph procedures are, whose own Resources are a dictionary whose copy differs from it, each with that dictionary, in the order they were reached. A Type 3 font written directly is no holder: the copy of the dictionary it is written in holds a copy of it with the copy of its Resources. */
   readonly holders: ReadonlyArray<{ readonly reference: PdfReference; readonly resources: PdfDictionaryEntries }>;
 }
 
@@ -1000,6 +999,22 @@ interface Reach {
 
 const PRUNING_ORDER: ReadonlyArray<Pruning> = ['names', 'properties'];
 
+// Where a font is reached from a resource dictionary: the entry of a category, and the keys and indices that lead from its value to the font, empty for a font that is the value.
+interface FontPlace {
+  readonly resources: PdfDictionaryEntries;
+  readonly category: ResourceCategory;
+  readonly name: string;
+  readonly path: ReadonlyArray<Uint8Array | number>;
+}
+
+// A Type 3 font written directly where `path` leads from the entry `name` of `category`, and its own Resources.
+interface DirectFont {
+  readonly category: ResourceCategory;
+  readonly name: string;
+  readonly path: ReadonlyArray<Uint8Array | number>;
+  readonly resources: PdfDictionaryEntries;
+}
+
 const usesOptionalContent = (): UnsupportedFeatureError =>
   new UnsupportedFeatureError(
     'a soft-mask group, tiling pattern, Type 3 glyph procedure or form they draw, which are copied unfiltered, uses optional content',
@@ -1010,6 +1025,7 @@ const usesOptionalContent = (): UnsupportedFeatureError =>
  * Prunes the resource dictionaries that every stream filtered with `filter.plan` reads, `page` being the page's, to the names their kept operations look up, and checks the streams the content uses that are copied unfiltered. Call it once, after the last stream of the page is filtered.
  * A dictionary that a filtered stream reads keeps, of XObject, Font, ExtGState, ColorSpace, Pattern, Shading and Properties, only the entries the operations kept name (7.8.3, Table 33), the names of an inline image's ColorSpace entry included (8.9.7, Table 93), and the default colour spaces DefaultGray, DefaultRGB and DefaultCMYK, which apply without being named (8.6.5.6); a category left empty is left out, and every other key, ProcSet among them, is copied as it is. A renamed Do names a variant, not its source form, so the form's own entry goes unless a kept operation still names it. The names a form without Resources, and a stream copied unfiltered without them, look up count against the page's dictionary, where 7.8.3 and the content interpreter look them up. The Resources of a form whose kept operations name a resource absent from them keep every category whole but Properties, as qpdf's QPDFPageObjectHelper::removeUnreferencedResourcesHelper leaves such a dictionary unpruned, and Properties keeps only the entries the kept operations name, since a property list is reached only by a name that BDC or DP gives (14.6).
  * The streams copied unfiltered are those the kept names reach: the group of a graphics state's soft mask (11.6.5.2, Table 144), a tiling pattern's cell (8.7.3.1, Table 75), the ExtGState of a shading pattern (Table 76), the glyph procedures of a Type 3 font named by Tf or by a graphics state's Font entry (9.6.5, Table 112), and the forms those streams draw. Each is read once with the content reader. One that names a property list of its Properties resources in BDC with the tag OC (8.11.3.2), or draws an XObject that has an OC entry (8.11.3.3), throws UnsupportedFeatureError `optional-content`, since copying it would draw what the selection hides. Otherwise its bytes stay as they are and its own Resources keep every category whole but Properties, which keeps only the entries it names, so that a producer that copied a whole resource dictionary is not refused, whether or not it names a resource absent from them; a dictionary read both as such and by a filtered stream keeps the more of the two.
+ * A Type 3 font written directly, in a Font category or in the Font array of a graphics state that the dictionary holds, as itself or as a shading pattern's ExtGState, is written in the copy of that dictionary as a copy of it whose Resources are their copy, the dictionaries and arrays on the way written directly too (7.3.8.1: only streams must be indirect); one whose Resources lead back to the dictionary it is written in, when that copy differs, throws UnsupportedFeatureError `optional-content`, since its copy would have to hold itself. A glyph procedure is read once for each Resources it is read with, since fonts that share it can name different property lists by one name.
  * The operations and decoded bytes of the streams copied unfiltered count against `filter.budget` as the filtered ones do, and a stream that cannot be decoded throws the ParseError or UnsupportedFeatureError of its decoding.
  */
 export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries | undefined): LayerResources => {
@@ -1119,6 +1135,9 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
       holders.set(referenceKey(holder), { reference: holder, resources });
     }
   };
+  // The Type 3 fonts written directly whose Resources are their own, by the resource dictionary whose entry holds them and the category and name of that entry.
+  const directFonts = new Map<PdfDictionaryEntries, Map<string, DirectFont>>();
+  const procedures = new Map<string, Set<PdfDictionaryEntries | undefined>>();
   // A form, soft-mask group or tiling pattern copied unfiltered, read with its own Resources or, without them, the page's.
   const scanStream = (value: PdfDirectObject | undefined): void => {
     const object = deref(value);
@@ -1130,37 +1149,55 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     const own = ownResources(plan, resources, deref(resources));
     scan(object, own ?? page, own !== undefined, value);
   };
-  // 9.6.5, Table 112: a Type 3 font's glyph procedures read its Resources or, without them, the page's.
-  const scanFont = (value: PdfDirectObject | undefined): void => {
+  // 9.6.5, Table 112: a Type 3 font's glyph procedures read its Resources or, without them, the page's. A font written directly at `place` is recorded there, since its copy is written in the copy of the dictionary that holds it; a procedure is read once for each resource dictionary it reads, since fonts that share it can hold different Resources.
+  const scanFont = (value: PdfDirectObject | undefined, place: FontPlace): void => {
     const font = deref(value);
-    if (font?.kind !== 'dictionary' || scanned.has(value?.kind === 'reference' ? referenceKey(value) : font.entries)) {
+    if (font?.kind !== 'dictionary') {
       return;
     }
-    scanned.add(value?.kind === 'reference' ? referenceKey(value) : font.entries);
     const subtype = deref(font.entries.get(SUBTYPE));
-    const procedures = dictionaryOf(font.entries.get(CHAR_PROCS));
-    if (subtype?.kind !== 'name' || !nameIs(subtype.bytes, 'Type3') || procedures === undefined) {
+    const charProcs = dictionaryOf(font.entries.get(CHAR_PROCS));
+    if (subtype?.kind !== 'name' || !nameIs(subtype.bytes, 'Type3') || charProcs === undefined) {
       return;
     }
     const resources = font.entries.get(RESOURCES);
     const own = ownResources(plan, resources, deref(resources));
+    if (value?.kind === 'dictionary' && own !== undefined) {
+      const key = `${place.category} ${place.name}`;
+      const held = directFonts.get(place.resources) ?? new Map<string, DirectFont>();
+      directFonts.set(place.resources, held);
+      if (!held.has(key)) {
+        held.set(key, { category: place.category, name: place.name, path: place.path, resources: own });
+      }
+    }
+    const fontKey = value?.kind === 'reference' ? referenceKey(value) : font.entries;
+    if (scanned.has(fontKey)) {
+      return;
+    }
+    scanned.add(fontKey);
     const holder = value?.kind === 'reference' ? value : undefined;
-    for (const [, procedure] of procedures.entries()) {
+    const read = own ?? page;
+    for (const [, procedure] of charProcs.entries()) {
       const stream = deref(procedure);
-      if (procedure.kind === 'reference' && stream?.kind === 'stream' && !scanned.has(referenceKey(procedure))) {
-        scanned.add(referenceKey(procedure));
-        scan(stream, own ?? page, own !== undefined, holder);
+      if (procedure.kind !== 'reference' || stream?.kind !== 'stream') {
+        continue;
+      }
+      const reads = procedures.get(referenceKey(procedure)) ?? new Set<PdfDictionaryEntries | undefined>();
+      procedures.set(referenceKey(procedure), reads);
+      if (!reads.has(read)) {
+        reads.add(read);
+        scan(stream, read, own !== undefined, holder);
       }
     }
   };
   // 8.4.5, Table 58: a graphics state's soft mask draws its group, and its Font entry selects a font.
-  const scanState = (value: PdfDirectObject | undefined): void => {
+  const scanState = (value: PdfDirectObject | undefined, place: FontPlace): void => {
     const state = dictionaryOf(value);
     const mask = dictionaryOf(state?.get(SOFT_MASK));
     scanStream(mask?.get(GROUP));
     const font = deref(state?.get(FONT));
     if (font?.kind === 'array') {
-      scanFont(font.items[0]);
+      scanFont(font.items[0], { ...place, path: [...place.path, FONT, 0] });
     }
   };
   const seen = new Map<PdfDictionaryEntries, Set<string>>();
@@ -1177,10 +1214,11 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     }
     done.add(key);
     const value = lookup(resources, category, name);
+    const place: FontPlace = { resources, category, name, path: [] };
     if (category === 'ExtGState') {
-      scanState(value);
+      scanState(value, place);
     } else if (category === 'Font') {
-      scanFont(value);
+      scanFont(value, place);
     } else if (category === 'Pattern') {
       // 8.7.3.1 and 8.7.4.1: a tiling pattern, PatternType 1, is a content stream; a shading pattern, 2, can carry a graphics state.
       const pattern = deref(value);
@@ -1189,7 +1227,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
       if (type === 1) {
         scanStream(value);
       } else if (type === 2) {
-        scanState(entries?.get(EXT_G_STATE));
+        scanState(entries?.get(EXT_G_STATE), { ...place, path: [EXT_G_STATE] });
       }
     } else if (category === 'XObject') {
       const object = deref(value);
@@ -1206,9 +1244,85 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
       }
     }
   }
-  const dictionaries = new Map<PdfDictionaryEntries, PdfDictionaryEntries>();
+  // A dictionary whose copy differs from it: one its pruning changes, or one holding a font written directly whose Resources are such a dictionary.
+  const changes = new Set<PdfDictionaryEntries>();
   for (const [resources, level] of pruning) {
-    dictionaries.set(resources, prunedResources(resources, used.get(resources), level, deref));
+    if (prunedResources(resources, used.get(resources), level, deref) !== resources) {
+      changes.add(resources);
+    }
+  }
+  for (let grown = true; grown;) {
+    grown = false;
+    for (const [resources, fonts] of directFonts) {
+      if (!changes.has(resources) && [...fonts.values()].some(font => changes.has(font.resources))) {
+        changes.add(resources);
+        grown = true;
+      }
+    }
+  }
+  const dictionaries = new Map<PdfDictionaryEntries, PdfDictionaryEntries>();
+  const building = new Set<PdfDictionaryEntries>();
+  // The copy of a dictionary, each font written directly in it whose Resources change written as a copy holding their copy. A font whose Resources lead back to the dictionary holding it would hold its own copy, which no direct object can, so it is refused.
+  const copyOf = (resources: PdfDictionaryEntries, level: Pruning): PdfDictionaryEntries => {
+    const known = dictionaries.get(resources);
+    if (known !== undefined) {
+      return known;
+    }
+    if (building.has(resources)) {
+      throw new UnsupportedFeatureError(
+        'a Type 3 font written directly holds, through its Resources, the resource dictionary it is written in',
+        'optional-content',
+      );
+    }
+    building.add(resources);
+    const replaced = new Map<ResourceCategory, Map<string, PdfDirectObject>>();
+    for (const font of directFonts.get(resources)?.values() ?? []) {
+      const inner = pruning.get(font.resources);
+      if (inner === undefined || !changes.has(font.resources)) {
+        continue;
+      }
+      const copy = copyOf(font.resources, inner);
+      const value = replacedAt(lookup(resources, font.category, font.name), font.path, entries => {
+        const written = new PdfDictionaryEntries(entries.entries());
+        written.set(RESOURCES, { kind: 'dictionary', entries: copy });
+        return { kind: 'dictionary', entries: written };
+      });
+      if (value !== undefined) {
+        const names = replaced.get(font.category) ?? new Map<string, PdfDirectObject>();
+        replaced.set(font.category, names);
+        names.set(font.name, value);
+      }
+    }
+    building.delete(resources);
+    const copy = prunedResources(resources, used.get(resources), level, deref, replaced);
+    dictionaries.set(resources, copy);
+    return copy;
+  };
+  // `value` with the font dictionary that `path` leads to replaced by what `font` makes of it, every dictionary and array on the way a new direct one, or undefined when the path leads to no dictionary.
+  const replacedAt = (
+    value: PdfDirectObject | undefined,
+    path: ReadonlyArray<Uint8Array | number>,
+    font: (entries: PdfDictionaryEntries) => PdfDirectObject,
+  ): PdfDirectObject | undefined => {
+    const object = deref(value);
+    const [step, ...rest] = path;
+    if (step === undefined) {
+      return object?.kind === 'dictionary' ? font(object.entries) : undefined;
+    }
+    if (typeof step === 'number') {
+      const item = object?.kind === 'array' ? replacedAt(object.items[step], rest, font) : undefined;
+      return object?.kind !== 'array' || item === undefined ? undefined : { kind: 'array', items: object.items.with(step, item) };
+    }
+    const entry = object?.kind === 'dictionary' ? replacedAt(object.entries.get(step), rest, font) : undefined;
+    if (object?.kind !== 'dictionary' || entry === undefined) {
+      return undefined;
+    }
+    const entries = new PdfDictionaryEntries(object.entries.entries());
+    entries.set(step, entry);
+    return { kind: 'dictionary', entries };
+  };
+  for (const [resources, level] of pruning) {
+    copyOf(resources, level);
   }
   return { dictionaries, holders: [...holders.values()].filter(({ resources }) => dictionaries.get(resources) !== resources) };
 };

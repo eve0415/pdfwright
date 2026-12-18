@@ -90,39 +90,49 @@ export const addName = (names: UsedNames, category: ResourceCategory, name: stri
   }
 };
 
-/** The copy of a resource dictionary that `pruning` keeps of it, given the names used, with `deref` resolving its values: `resources` itself when the copy would drop nothing, and otherwise a new dictionary whose pruned categories are new direct dictionaries in the source's order, a category left empty or that is no dictionary being left out, since no name resolves in it. */
+/** Values to write in place of entries of a resource dictionary's categories, by category and name as Latin-1 text. */
+export type ReplacedEntries = ReadonlyMap<ResourceCategory, ReadonlyMap<string, PdfDirectObject>>;
+
+/** The copy of a resource dictionary that `pruning` keeps of it, given the names used, with `deref` resolving its values and each entry `replaced` names written as the value given there: `resources` itself when the copy would drop and replace nothing, and otherwise a new dictionary whose pruned categories, and those holding a replaced entry, are new direct dictionaries in the source's order, a pruned category left empty or that is no dictionary being left out, since no name resolves in it. */
 export const prunedResources = (
   resources: PdfDictionaryEntries,
   used: UsedNames | undefined,
   pruning: Pruning,
   deref: (value: PdfDirectObject) => PdfObject | undefined,
+  replaced?: ReplacedEntries,
 ): PdfDictionaryEntries => {
   const copy = new PdfDictionaryEntries();
-  let dropped = false;
+  let changed = false;
   for (const [key, value] of resources.entries()) {
     const category = CATEGORIES.get(latin1(key));
-    if (category === undefined || (pruning === 'properties' && category !== 'Properties')) {
-      copy.set(key, value);
-      continue;
-    }
-    const object = deref(value);
-    if (object?.kind !== 'dictionary') {
-      dropped = true;
+    const pruned = pruning === 'names' || category === 'Properties';
+    const swaps = category === undefined ? undefined : replaced?.get(category);
+    const object = category === undefined || (!pruned && swaps === undefined) ? undefined : deref(value);
+    if (category === undefined || object?.kind !== 'dictionary') {
+      if (category !== undefined && pruned) {
+        changed = true;
+      } else {
+        copy.set(key, value);
+      }
       continue;
     }
     const names = used?.get(category);
     const kept = new PdfDictionaryEntries();
     for (const [name, entry] of object.entries.entries()) {
       const text = latin1(name);
-      if (names?.has(text) === true || (category === 'ColorSpace' && DEFAULT_SPACES.has(text))) {
+      const swap = swaps?.get(text);
+      if (pruned && names?.has(text) !== true && !(category === 'ColorSpace' && DEFAULT_SPACES.has(text))) {
+        changed = true;
+      } else if (swap === undefined) {
         kept.set(name, entry);
       } else {
-        dropped = true;
+        kept.set(name, swap);
+        changed = true;
       }
     }
-    if (kept.size > 0) {
+    if (kept.size > 0 || !pruned) {
       copy.set(key, { kind: 'dictionary', entries: kept });
     }
   }
-  return dropped ? copy : resources;
+  return changed ? copy : resources;
 };

@@ -441,6 +441,37 @@ const prunedPage = ({ pruned, resources }: FilteredPage) => shape(pruned.diction
 const variantResources = ({ plan }: FilteredPage, number: number): PdfDictionaryEntries | undefined =>
   plan.variants.find(variant => variant.form.objectNumber === number)?.resources;
 
+// The dictionary written at the end of `path` from the Resources of the page of `document`, every reference on the way read in it.
+const writtenAt = (document: LoadedDocument, path: ReadonlyArray<string | number>): PdfDictionaryEntries | undefined => {
+  const page = document.get(document.page(0).reference);
+  let value = page.kind === 'dictionary' ? page.entries.get(latin1Bytes('Resources')) : undefined;
+  for (const step of path) {
+    const object = value?.kind === 'reference' ? document.get(value) : value;
+    value =
+      typeof step === 'number'
+        ? object?.kind === 'array'
+          ? object.items[step]
+          : undefined
+        : object?.kind === 'dictionary'
+          ? object.entries.get(latin1Bytes(step))
+          : undefined;
+  }
+  const object = value?.kind === 'reference' ? document.get(value) : value;
+  return object?.kind === 'dictionary' ? object.entries : undefined;
+};
+
+// A Type 3 font written directly whose A procedure is the object numbered `procedure` and whose Resources entry is `resources`.
+const type3Font = (procedure: number, resources: string): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</A ${String(procedure)} 0 R>>/Encoding<</Type/Encoding/Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1000]/Resources ${resources}>>`;
+
+// A page drawing form 345, which shows text in a Type 3 font written directly in its Resources, object 346, whose Resources are object 346 again, with `properties` besides.
+const cyclicFont = (properties: string): Fixture =>
+  withResources('/XObject<</F 345 0 R>>', [
+    form(345, '/Resources 346 0 R', 'BT /T3 8 Tf 0 0 1 rg 10 10 Td (A) Tj ET'),
+    { number: 346, body: `<</Font<</T3 ${type3Font(342, '346 0 R')}>>${properties}>>` },
+    { number: 342, body: streamBody('', '1000 0 d0 0 0 600 800 re f') },
+  ]);
+
 const softMask = (group: number): string => `<</SMask<</S/Luminosity/G ${String(group)} 0 R>>>>`;
 
 // How many times a stop check that always stops is asked while the page's one operation and a soft-mask group's `count` are read, and what the pruned page is or what is thrown.
@@ -1491,6 +1522,101 @@ describe('filterLayers', () => {
         expect(at.asks).toBe(1);
         expect(at.result).toBeInstanceOf(ResourceLimitError);
         expect(at.result).toStrictEqual(expect.objectContaining({ reason: 'stopped' }));
+      });
+
+      const DIRECT = type3Font(342, '<</Properties<</A 10 0 R/Tag<</MCID 1>>>>/ExtGState<</Unused<</CA 1>>>>>>');
+      const TAGGED_GLYPH = { number: 342, body: streamBody('', '1000 0 d0 /Span /Tag BDC 0 0 600 800 re f EMC') };
+      const DIRECT_USES: ReadonlyArray<readonly [string, string, string, Fixture['objects'], ReadonlyArray<string | number>]> = [
+        ['a direct Font category, selected by Tf', `/Font<</T3 ${DIRECT}>>`, 'BT /T3 8 Tf 0 0 1 rg 10 10 Td (A) Tj ET', [], ['Font', 'T3']],
+        [
+          'a Font category of its own, selected by Tf',
+          '/Font 343 0 R',
+          'BT /T3 8 Tf 0 0 1 rg 10 10 Td (A) Tj ET',
+          [{ number: 343, body: `<</T3 ${DIRECT}>>` }],
+          ['Font', 'T3'],
+        ],
+        [
+          "a direct graphics state's Font array",
+          `/ExtGState<</S3<</Font[${DIRECT} 8]>>>>`,
+          '/S3 gs BT 0 0 1 rg 10 10 Td (A) Tj ET',
+          [],
+          ['ExtGState', 'S3', 'Font', 0],
+        ],
+        [
+          'the Font array of a graphics state of its own',
+          '/ExtGState<</S3 344 0 R>>',
+          '/S3 gs BT 0 0 1 rg 10 10 Td (A) Tj ET',
+          [{ number: 344, body: `<</Font[${DIRECT} 8]>>` }],
+          ['ExtGState', 'S3', 'Font', 0],
+        ],
+        [
+          "a shading pattern's graphics state",
+          `/Pattern<</SP<</PatternType 2/Shading 22 0 R/ExtGState<</Font[${DIRECT} 8]>>>>>>`,
+          '/Pattern cs /SP scn 0 0 4 4 re f',
+          [],
+          ['Pattern', 'SP', 'ExtGState', 'Font', 0],
+        ],
+      ];
+
+      it.each(DIRECT_USES)(
+        'writes a Type 3 font written directly in %s with its Resources dropping the property lists its procedures do not name',
+        (_, resources, content, objects, path) => {
+          const fixture = withResources(resources, [TAGGED_GLYPH, ...objects]);
+          const filtered = filterPage(content, 'keep', {}, fixture);
+          const applied = applyPlan(filtered);
+          expect([shape(writtenAt(applied, [...path, 'Resources'])), filtered.pruned.holders]).toStrictEqual([
+            [
+              ['Properties', ['Tag']],
+              ['ExtGState', ['Unused']],
+            ],
+            [],
+          ]);
+          expect(renderPage(applied, 0, { optionalContent: 'ignore', size: { kind: 'fit', width: 64, height: 64 } }).rgba).toStrictEqual(
+            render(content, 'default', fixture),
+          );
+        },
+      );
+
+      it('writes a Type 3 font written directly in the Resources of one written directly with the Resources of both copied', () => {
+        const outer = type3Font(350, `<</Font<</Inner ${DIRECT}>>>>`);
+        const fixture = withResources(`/Font<</Outer ${outer}>>`, [
+          TAGGED_GLYPH,
+          { number: 350, body: streamBody('', '1000 0 d0 BT /Inner 1000 Tf (A) Tj ET') },
+        ]);
+        const content = 'BT /Outer 8 Tf 0 0 1 rg 10 10 Td (A) Tj ET';
+        const filtered = filterPage(content, 'keep', {}, fixture);
+        const applied = applyPlan(filtered);
+        expect([shape(writtenAt(applied, ['Font', 'Outer', 'Resources', 'Font', 'Inner', 'Resources'])), filtered.pruned.holders]).toStrictEqual([
+          [
+            ['Properties', ['Tag']],
+            ['ExtGState', ['Unused']],
+          ],
+          [],
+        ]);
+        expect(renderPage(applied, 0, { optionalContent: 'ignore', size: { kind: 'fit', width: 64, height: 64 } }).rgba).toStrictEqual(
+          render(content, 'default', fixture),
+        );
+      });
+
+      it('refuses a glyph procedure that names an optional content property list of one of two fonts sharing it, whichever font is read first', () => {
+        const fixture = withResources('/Font<</Plain 347 0 R/Layered 348 0 R>>', [
+          { number: 347, body: type3Font(349, '<<>>') },
+          { number: 348, body: type3Font(349, '<</Properties<</A 10 0 R>>>>') },
+          { number: 349, body: streamBody('', '1000 0 d0 /OC /A BDC 0 0 600 800 re f EMC') },
+        ]);
+        for (const content of ['BT /Plain 8 Tf (A) Tj /Layered 8 Tf (A) Tj ET', 'BT /Layered 8 Tf (A) Tj /Plain 8 Tf (A) Tj ET']) {
+          expect(() => filterPage(content, 'keep', {}, fixture)).toThrow(UnsupportedFeatureError);
+          expect(() => filterPage(content, 'keep', {}, fixture)).toThrow(expect.objectContaining({ reason: 'optional-content' }));
+        }
+      });
+
+      it('refuses a Type 3 font written directly whose Resources are the dictionary it is written in when they change, and accepts it when they do not', () => {
+        expect(() => filterPage('/F Do', 'keep', {}, cyclicFont('/Properties<</A 10 0 R>>'))).toThrow(UnsupportedFeatureError);
+        expect(() => filterPage('/F Do', 'keep', {}, cyclicFont('/Properties<</A 10 0 R>>'))).toThrow(expect.objectContaining({ reason: 'optional-content' }));
+        const filtered = filterPage('/F Do', 'keep', {}, cyclicFont(''));
+        const own = variantResources(filtered, 345);
+        expect([own === undefined ? undefined : filtered.pruned.dictionaries.get(own) === own, filtered.pruned.holders]).toStrictEqual([true, []]);
+        expect(renderPlaced(filtered)).toStrictEqual(render('/F Do', 'default', cyclicFont('')));
       });
 
       it('counts the operations and content bytes of a stream copied unfiltered against the budget', () => {
