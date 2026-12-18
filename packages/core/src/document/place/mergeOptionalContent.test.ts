@@ -15,6 +15,7 @@ import {
   pdfArray,
   pdfDictionary,
   pdfName,
+  pdfReference,
   placePage,
   pt,
   rect,
@@ -109,6 +110,12 @@ const visible = (document: LoadedDocument, page = 0): string =>
     .map(glyph => glyph.text)
     .join('');
 const basicPage = { content: `${marked('A', word('A', 15))} ${marked('B', word('B', 40))}`, resources: font + props };
+const carried = (number: number, name: string, state: 'on' | 'off', added: boolean, generation = 0) => ({
+  source: pdfReference(number, generation),
+  name,
+  state,
+  added,
+});
 
 it('refuses an optional content usage application with an unknown event', () => {
   const source = pdf([basicPage], layers, config('/AS[<</Event/Unknown/Category[/Print]/OCGs[20 0 R]>>]'));
@@ -132,7 +139,12 @@ it.each([
   const { document, form } = placement(source);
   expect([visible(source), visible(document)]).toStrictEqual([shown, shown]);
   expect(properties(document)).toStrictEqual({ OCGs: ['A', 'B'], D: { ON: on, OFF: off, Order: ['A', 'B'] } });
-  expect(form.placement).toMatchObject({ optionalContent: { addedGroups: ['A', 'B'], alternateConfigurations: 0 } });
+  expect(form.placement).toMatchObject({
+    optionalContent: {
+      groups: [carried(20, 'A', on[0] === 'A' ? 'on' : 'off', true), carried(21, 'B', on[0] === 'B' ? 'on' : 'off', true)],
+      alternateConfigurations: 0,
+    },
+  });
 });
 
 it.each([
@@ -211,7 +223,9 @@ it('keeps view, print and export usage rules with their reached groups', () => {
       AS: ['Print', 'View', 'Export'].map(Event => ({ Event, Category: [Event], OCGs: [Event === 'Export' ? 'B' : 'A'] })),
     },
   });
-  expect(form.placement).toMatchObject({ optionalContent: { addedGroups: ['A', 'B'], alternateConfigurations: 1 } });
+  expect(form.placement).toMatchObject({
+    optionalContent: { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], alternateConfigurations: 1 },
+  });
 });
 
 const visibility = (input: LoadedDocument) => {
@@ -318,8 +332,8 @@ it('adds each referenced group once over several draws without resetting the tar
   append(target, first);
   expect([visible(target), first.placement, second.placement]).toMatchObject([
     'AA',
-    { optionalContent: { addedGroups: ['A', 'B'] } },
-    { optionalContent: { addedGroups: [] } },
+    { optionalContent: { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)] } },
+    { optionalContent: { groups: [carried(20, 'A', 'on', false), carried(21, 'B', 'off', false)] } },
   ]);
   const saved = loadDocument(target.save().chunks);
   expect(properties(saved)).toStrictEqual({
@@ -359,13 +373,17 @@ it('uses the original layers when a document places itself', () => {
   const form = placePage(document, document, 0);
   append(document, form, 1);
   expect([visible(document), visible(document, 1), document.catalog().get(key('OCProperties'))]).toStrictEqual(['A', 'A', original]);
-  expect(form.placement).toMatchObject({ optionalContent: { addedGroups: [] } });
+  expect(form.placement.optionalContent).toStrictEqual({
+    groups: [carried(20, 'A', 'on', false), carried(21, 'B', 'off', false)],
+    hidden: 1,
+    alternateConfigurations: 0,
+  });
 });
 
 it('leaves layers from an undrawn form outside the saved catalog', () => {
   const target = createDocument();
   const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
-  expect(placePage(target, source, 0).placement).toMatchObject({ optionalContent: { addedGroups: ['A', 'B'] } });
+  expect(placePage(target, source, 0).placement).toMatchObject({ optionalContent: { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)] } });
   expect(properties(loadDocument(target.save().chunks))).toBeUndefined();
 });
 
@@ -744,21 +762,88 @@ it('sets both placed states in a target with BaseState Unchanged', () => {
   ]);
 });
 
-it('reports hidden groups on each placement and lists group names on first preparation', () => {
-  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+it('reports every carried group in catalog order and marks the groups each placement first prepares', () => {
+  // The copy of the first page reaches B before A, and the second page reaches only B.
+  const reversed = { content: `${marked('B', word('B', 40))} ${marked('A', word('A', 15))}`, resources: font + props };
+  const shared = { content: marked('B', word('B', 40)), resources: font + '/Properties<</B 21 0 R>>' };
+  const source = pdf([reversed, shared], layers, config('/OFF[21 0 R]'));
   const target = createDocument();
   const first = placePage(target, source, 0);
   const second = placePage(target, source, 0);
+  const third = placePage(target, source, 1);
   const own = placePage(source, source, 0);
   target.addPage({ mediaBox: box }).draw(content => {
+    content.form(first, [...matrix]);
+    content.form(second, [...matrix]);
+    content.form(third, [...matrix]);
+  });
+  expect([first, second, third, own].map(form => form.placement.optionalContent)).toStrictEqual([
+    { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1, alternateConfigurations: 0 },
+    { groups: [carried(20, 'A', 'on', false), carried(21, 'B', 'off', false)], hidden: 1, alternateConfigurations: 0 },
+    { groups: [carried(21, 'B', 'off', false)], hidden: 1, alternateConfigurations: 0 },
+    { groups: [carried(20, 'A', 'on', false), carried(21, 'B', 'off', false)], hidden: 1, alternateConfigurations: 0 },
+  ]);
+  const saved = loadDocument(target.save().chunks);
+  expect([visible(saved), properties(saved, separated)]).toStrictEqual(['AA', { OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'] } }]);
+});
+
+it('reports equal-named groups by their source references', () => {
+  const pages = [
+    { content: marked('L', word('L', 15)), resources: font + '/Properties<</L 20 0 R>>' },
+    { content: marked('L', word('M', 40)), resources: font + '/Properties<</L 21 1 R>>' },
+  ];
+  // The second group is written at generation 1, so a report keyed by name or by object number alone differs from the one by reference.
+  const source = pdf(pages, [group(20, 'Layer'), { ...group(21, 'Layer'), generation: 1 }], config('/OFF[20 0 R]', '20 0 R 21 1 R'));
+  const target = createDocument();
+  const first = placePage(target, source, 0);
+  const second = placePage(target, source, 1);
+  target.addPage({ mediaBox: box }).draw(content => {
+    content.form(first, [...matrix]);
     content.form(second, [...matrix]);
   });
-  expect([first.placement.optionalContent, second.placement.optionalContent, own.placement.optionalContent]).toStrictEqual([
-    { addedGroups: ['A', 'B'], hidden: 1, alternateConfigurations: 0 },
-    { addedGroups: [], hidden: 1, alternateConfigurations: 0 },
-    { addedGroups: [], hidden: 1, alternateConfigurations: 0 },
+  expect([first.placement.optionalContent.groups, second.placement.optionalContent.groups]).toStrictEqual([
+    [carried(20, 'Layer', 'off', true)],
+    [carried(21, 'Layer', 'on', true, 1)],
   ]);
-  expect(visible(loadDocument(target.save().chunks))).toBe('A');
+  const saved = loadDocument(target.save().chunks);
+  expect([visible(saved), properties(saved, separated)]).toStrictEqual([
+    'M',
+    { OCGs: ['Layer', 'Layer+Usage'], D: { ON: ['Layer+Usage'], OFF: ['Layer'], Order: ['Layer', 'Layer+Usage'] } },
+  ]);
+});
+
+// ISO 32000-2:2020, 7.9.2.2: a text string marked as UTF-8 is UTF-8 only from PDF 2.0, which the catalog Version can declare.
+it.each([
+  ['/Version/2.0', 'A'],
+  ['', '\u00ef\u00bb\u00bfA'],
+])('decodes a group name marked as UTF-8 under catalog Version %j', (version, name) => {
+  const page = { content: marked('L', word('L', 15)), resources: font + '/Properties<</L 20 0 R>>' };
+  const source = pdf([page], [{ number: 20, body: '<</Type/OCG/Name<EFBBBF41>>>' }], version + config('', '20 0 R'));
+  expect([placePage(createDocument(), source, 0), placePage(source, source, 0)].map(form => form.placement.optionalContent.groups)).toStrictEqual([
+    [carried(20, name, 'on', true)],
+    [carried(20, name, 'on', false)],
+  ]);
+});
+
+const oneGroupSource = (): LoadedDocument =>
+  pdf([{ content: marked('A', word('A', 15)), resources: font + '/Properties<</A 20 0 R>>' }], [group(20, 'A')], config('', '20 0 R'));
+
+it('reuses target groups only within one loaded source document', () => {
+  const target = createDocument();
+  const first = placePage(target, oneGroupSource(), 0);
+  const second = placePage(target, oneGroupSource(), 0);
+  target.addPage({ mediaBox: box }).draw(content => {
+    content.form(first, [...matrix]);
+    content.form(second, [...matrix]);
+  });
+  expect([first.placement.optionalContent.groups, second.placement.optionalContent.groups]).toStrictEqual([
+    [carried(20, 'A', 'on', true)],
+    [carried(20, 'A', 'on', true)],
+  ]);
+  expect(properties(loadDocument(target.save().chunks), separated)).toStrictEqual({
+    OCGs: ['A', 'A+Usage'],
+    D: { ON: ['A', 'A+Usage'], Order: ['A', 'A+Usage'] },
+  });
 });
 
 it.each([
@@ -963,7 +1048,11 @@ it('places equal source groups with opposite states as two groups', () => {
     'B',
     { OCGs: ['Layer', 'Layer+Usage'], D: { ON: ['Layer+Usage'], OFF: ['Layer'], Order: ['Layer', 'Layer+Usage'] } },
   ]);
-  expect(form.placement).toMatchObject({ optionalContent: { addedGroups: ['Layer', 'Layer'], hidden: 1 } });
+  expect(form.placement.optionalContent).toStrictEqual({
+    groups: [carried(20, 'Layer', 'off', true), carried(21, 'Layer', 'on', true)],
+    hidden: 1,
+    alternateConfigurations: 0,
+  });
 });
 
 it('places the one reached group of equal source groups with opposite states', () => {
@@ -1036,13 +1125,13 @@ it('refuses an alternate configuration list far past the caps unless the report 
   const caps = { maxCopiedObjects: copied.objects, maxCopiedBytes: copied.bytes, maxStructureBytes: 64 * 1024 };
   const place = (count: number, options: PlacePageOptions): PdfForm['placement'] => placePage(createDocument(), withConfigs(count), 0, options).placement;
   expect([place(1, caps).optionalContent, placePage(createDocument(), withConfigs(10_000), 0).placement.optionalContent]).toStrictEqual([
-    { addedGroups: ['A', 'B'], hidden: 1, alternateConfigurations: 1 },
-    { addedGroups: ['A', 'B'], hidden: 1, alternateConfigurations: 10_000 },
+    { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1, alternateConfigurations: 1 },
+    { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1, alternateConfigurations: 10_000 },
   ]);
   const refuse = () => place(10_000, caps);
   expect(refuse).toThrow(ResourceLimitError);
   expect(refuse).toThrow(expect.objectContaining({ reason: 'max-structure-bytes' }));
   const skipped = { ...caps, report: { alternateConfigurations: false } };
   expect(place(10_000, skipped)).toStrictEqual(place(1, skipped));
-  expect(place(1, skipped).optionalContent).toStrictEqual({ addedGroups: ['A', 'B'], hidden: 1 });
+  expect(place(1, skipped).optionalContent).toStrictEqual({ groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1 });
 });

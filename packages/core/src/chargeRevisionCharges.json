@@ -1,5 +1,5 @@
 {
-  "revision": 78,
+  "revision": 80,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -152,6 +152,8 @@
     "placePage.pagedView": 11646,
     "placePage.pagedCopy": 21301,
     "placePage.pagedViewRenderRefused": 27536,
+    "placePage.selfUtf8GroupName": 4514,
+    "placePage.selfPdfDocGroupName": 4360,
     "convertToCmyk.paints": 455076,
     "convertToCmyk.secondCall": 1012625,
     "convertToCmyk.imageBytes": 6,
@@ -173,6 +175,7 @@
     "checkPdfX4.lzwFilterFoundWithoutCache": 75807,
     "compareDocuments.pages": 11484,
     "readTextString.indirectVersion": 147,
+    "writeGtsPdfxOutputIntent.pageProfile": 818781,
     "page.geometry": 9545,
     "page.resourcesEntry": 4964,
     "prepareFlateImage.png": 50,
