@@ -44,12 +44,12 @@ const entry = (index: number, objectNumber: number, data: string): PageContentSt
 // With no parsed object kept between reads, the document's caches count nothing, so that the held figures below are the cross-reference index and the arrays alone.
 const UNCACHED = { parsedObjectCacheBytes: 0 } as const satisfies LoadOptions;
 
-// Two unfiltered streams of 3,000 and 1,000 bytes, whose decodes each hold a copy of the data.
+// An unfiltered stream of 3,000 bytes and a Flate stream that decodes to 1,000, so that the second decode holds more than the array it returns.
 const FIRST = 'a'.repeat(3000);
 const SECOND = 'b'.repeat(1000);
-const heldPdf = pdf('/Contents[9 0 R 10 0 R]', [stream(9, FIRST), stream(10, SECOND)]);
-// The cross-reference index of 11 object numbers at 16 bytes each, and both arrays at once while the second stream decodes; with the first array no longer counted, the peak would be 3,176.
-const HELD = 16 * 11 + FIRST.length + SECOND.length;
+const heldPdf = pdf('/Contents[9 0 R 10 0 R]', [stream(9, FIRST), { number: 10, body: streamBody('/Filter/FlateDecode', latin1Text(deflateZlib(latin1Bytes(SECOND)))) }]);
+// The peak, while the second stream decodes: the cross-reference index of 11 object numbers at 16 bytes each (176), the first array (3,000) and the 2,024 bytes the Flate decode holds at its peak, which decodeStream of that stream alone bounds at 2,200; with the first array or the decode not counted, the peak would be lower.
+const HELD = 5200;
 
 // Two streams of 300 and 200 bytes, each within a limit of 499 bytes and together past it.
 const decodedPdf = pdf('/Contents[9 0 R 10 0 R]', [stream(9, 'c'.repeat(300)), stream(10, 'd'.repeat(200))]);
