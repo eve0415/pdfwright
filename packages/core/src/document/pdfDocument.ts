@@ -98,7 +98,7 @@ export interface PdfDocument {
   image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
   /**
-   * Creates a group listed in creation order (ISO 32000-1:2008, 8.11.2 and 8.11.4): on in the default configuration unless `visible` is false, which lists it in OFF, and in its Locked array when `locked` is true (Table 101).
+   * Creates a group listed in creation order (ISO 32000-1:2008, 8.11.2 and 8.11.4): on in the default configuration unless `visible` is false, which lists it in OFF, and in its Locked array when `locked` is true (Table 101). The default configuration is named `Default`.
    * A name that is empty, contains an unpaired surrogate or contains U+001B throws ValidationError with reason `optional-content-name`, and options that are not an object or a field that is not a boolean throw InvalidArgumentError with reason `optional-content-group-options`, its `argument` naming the option.
    * A name equal to the name of a group created earlier throws ValidationError with reason `optional-content-duplicate` when either group is hidden or locked: ISO 32000 allows such groups, but some readers apply ON, OFF and Locked by comparing group dictionaries by value, so one group's state reaches the other's content; equal names that are both visible and unlocked are written as two groups.
    * Nothing is created when the call throws.

@@ -343,9 +343,9 @@ const withGroups = (groups: ReadonlyArray<Created>): ReturnType<typeof createDoc
   return document;
 };
 
-// Recorded from the writer before groups took options: three groups, all on, in creation order.
-const ALL_ON_THREE = '<</OCGs[3 0 R 4 0 R 5 0 R]/D<</ON[3 0 R 4 0 R 5 0 R]/Order[3 0 R 4 0 R 5 0 R]/RBGroups[]>>>>';
-const ALL_ON_TWO = '<</OCGs[3 0 R 4 0 R]/D<</ON[3 0 R 4 0 R]/Order[3 0 R 4 0 R]/RBGroups[]>>>>';
+// Three and two groups, all on, in creation order, in the default configuration named Default.
+const ALL_ON_THREE = '<</OCGs[3 0 R 4 0 R 5 0 R]/D<</Name(Default)/ON[3 0 R 4 0 R 5 0 R]/Order[3 0 R 4 0 R 5 0 R]/RBGroups[]>>>>';
+const ALL_ON_TWO = '<</OCGs[3 0 R 4 0 R]/D<</Name(Default)/ON[3 0 R 4 0 R]/Order[3 0 R 4 0 R]/RBGroups[]>>>>';
 
 const left = (content: ContentBuilder): void => {
   content.path(path => path.rect(2, 2, 10, 10));
@@ -362,18 +362,18 @@ describe('initial state and lock', () => {
   it.each<{ groups: ReadonlyArray<Created>; written: string }>([
     {
       groups: [['Art'], ['Cut', { visible: false }], ['White', { locked: true }]],
-      written: '<</OCGs[3 0 R 4 0 R 5 0 R]/D<</ON[3 0 R 5 0 R]/OFF[4 0 R]/Order[3 0 R 4 0 R 5 0 R]/RBGroups[]/Locked[5 0 R]>>>>',
+      written: '<</OCGs[3 0 R 4 0 R 5 0 R]/D<</Name(Default)/ON[3 0 R 5 0 R]/OFF[4 0 R]/Order[3 0 R 4 0 R 5 0 R]/RBGroups[]/Locked[5 0 R]>>>>',
     },
     {
       groups: [['Art', { visible: false, locked: true }], ['Cut', { locked: true }], ['White']],
-      written: '<</OCGs[3 0 R 4 0 R 5 0 R]/D<</ON[4 0 R 5 0 R]/OFF[3 0 R]/Order[3 0 R 4 0 R 5 0 R]/RBGroups[]/Locked[3 0 R 4 0 R]>>>>',
+      written: '<</OCGs[3 0 R 4 0 R 5 0 R]/D<</Name(Default)/ON[4 0 R 5 0 R]/OFF[3 0 R]/Order[3 0 R 4 0 R 5 0 R]/RBGroups[]/Locked[3 0 R 4 0 R]>>>>',
     },
     {
       groups: [
         ['Art', { visible: false }],
         ['Cut', { visible: false }],
       ],
-      written: '<</OCGs[3 0 R 4 0 R]/D<</ON[]/OFF[3 0 R 4 0 R]/Order[3 0 R 4 0 R]/RBGroups[]>>>>',
+      written: '<</OCGs[3 0 R 4 0 R]/D<</Name(Default)/ON[]/OFF[3 0 R 4 0 R]/Order[3 0 R 4 0 R]/RBGroups[]>>>>',
     },
   ])('writes ON, OFF and Locked in creation order for $groups', ({ groups, written }) => {
     expect(ocProperties(withGroups(groups).save().toBytes())).toBe(written);
@@ -386,7 +386,7 @@ describe('initial state and lock', () => {
       ['Cut', { visible: true }],
       ['White', { locked: false, visible: undefined }],
     ],
-  ])('writes default groups as before groups took options: %j', (...groups) => {
+  ])('writes groups whose options are all defaults as groups created with no options: %j', (...groups) => {
     expect(ocProperties(withGroups(groups).save().toBytes())).toBe(ALL_ON_THREE);
   });
 
@@ -465,7 +465,7 @@ describe('initial state and lock', () => {
           .save()
           .toBytes(),
       ),
-    ).toBe('<</OCGs[3 0 R 4 0 R]/D<</ON[4 0 R]/OFF[3 0 R]/Order[3 0 R 4 0 R]/RBGroups[]/Locked[4 0 R]>>>>');
+    ).toBe('<</OCGs[3 0 R 4 0 R]/D<</Name(Default)/ON[4 0 R]/OFF[3 0 R]/Order[3 0 R 4 0 R]/RBGroups[]/Locked[4 0 R]>>>>');
   });
 
   it('records no name for a refused call', () => {
@@ -476,7 +476,7 @@ describe('initial state and lock', () => {
     const other = createDocument();
     expect(() => create(other, ['Design', { visible: 'no' }])).toThrow(InvalidArgumentError);
     create(other, ['Design', { visible: false }]);
-    expect(ocProperties(other.save().toBytes())).toBe('<</OCGs[3 0 R]/D<</ON[]/OFF[3 0 R]/Order[3 0 R]/RBGroups[]>>>>');
+    expect(ocProperties(other.save().toBytes())).toBe('<</OCGs[3 0 R]/D<</Name(Default)/ON[]/OFF[3 0 R]/Order[3 0 R]/RBGroups[]>>>>');
   });
 
   it.each<{ options: unknown; argument: string }>([
@@ -518,8 +518,22 @@ describe('initial state and lock', () => {
     const refs = groupRefs(loaded);
     expect(refs.map(group => groupName(loaded, group))).toStrictEqual(['Art', 'Cut', 'White', 'Imported']);
     expect(ocProperties(saved)).toBe(
-      '<</OCGs[3 0 R 4 0 R 5 0 R 9 0 R]/D<</ON[9 0 R 3 0 R 5 0 R]/OFF[4 0 R]/Order[3 0 R 4 0 R 5 0 R 9 0 R]/RBGroups[]/Locked[5 0 R]>>>>',
+      '<</OCGs[3 0 R 4 0 R 5 0 R 9 0 R]/D<</Name(Default)/ON[9 0 R 3 0 R 5 0 R]/OFF[4 0 R]/Order[3 0 R 4 0 R 5 0 R 9 0 R]/RBGroups[]/Locked[5 0 R]>>>>',
     );
+  });
+
+  it('writes no configuration name in a created document whose only groups are placed', () => {
+    const source = createDocument();
+    const imported = source.optionalContentGroup('Imported');
+    source.addPage({ mediaBox }).draw(content => {
+      content.optionalContent(imported, paint);
+    });
+    const target = createDocument();
+    const form = placePage(target, loadDocument(source.save().toBytes()), 0);
+    target.addPage({ mediaBox }).draw(content => {
+      content.form(form, [1, 0, 0, 1, 0, 0]);
+    });
+    expect(ocProperties(target.save().toBytes())).toBe('<</OCGs[6 0 R]/D<</ON[6 0 R]/Order[6 0 R]>>>>');
   });
 });
 
