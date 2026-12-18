@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { env, stdout } from 'node:process';
 
-import { mm, pdfDate } from '@pdfwright/core';
+import { loadDocument, mm, pdfDate, pdfName } from '@pdfwright/core';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
@@ -16,7 +16,7 @@ import { tokenizeNative } from '../read/nativeTokenizer.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { endCommentsLength } from './endComments.ts';
-import { openPathManualCheckModel, strokeManualCheckModel } from './manualCheckModel.ts';
+import { artboardManualCheckModel, openPathManualCheckModel, strokeManualCheckModel } from './manualCheckModel.ts';
 import { normalizeModel } from './normalizeModel.ts';
 import { readIllustratorContainer, readIllustratorPdf } from './readIllustratorPdf.ts';
 import { writeUnchecked } from './writeUnchecked.ts';
@@ -31,6 +31,7 @@ const samples = manifest?.samples ?? [];
 const lockSample = manifest?.lockSample ?? '';
 const strokeSample = manifest?.strokeSample ?? '';
 const openPathSample = manifest?.openPathSample ?? '';
+const artboardSample = manifest?.artboardSample ?? '';
 
 const localSource = async (file: string): Promise<Uint8Array> => {
   if (exportsDirectory === undefined) {
@@ -102,6 +103,31 @@ const pathEndings = (lines: ReadonlyArray<string>): Array<string> => {
   return lines.slice(setupEnd).filter(line => PATH_ENDING_LINES.has(line) || ANCHOR_COUNT_LINE.test(line));
 };
 
+// The artboard array with each identifier's value left out, the header comments and the CropAreaActive line that name an artboard, and the keys of each page's PieceInfo dictionary.
+const ARTBOARD_HEADER_KEYS = ['%AI3_Cropmarks:', '%%PageOrigin:', '%AI3_TemplateBox:', '%AI3_TileBox:'];
+const latin1 = new TextDecoder('latin1');
+const artboardStructure = (pdf: Uint8Array) => {
+  const lines = textLines(tokenizeNative(readIllustratorContainer(pdf).native));
+  const end = lines.indexOf('%_; (ArtboardArray) ,');
+  const start = lines.lastIndexOf('%_/Array :', end);
+  if (start === -1 || end === -1) {
+    throw new Error('native data has no artboard array');
+  }
+  const loaded = loadDocument(pdf);
+  const pieceInfo = Array.from({ length: loaded.pageCount }, (_, index) => {
+    const page = loaded.get(loaded.page(index).reference);
+    const entry = page.kind === 'dictionary' ? page.entries.get(pdfName('PieceInfo').bytes) : undefined;
+    const value = entry?.kind === 'reference' ? loaded.get(entry) : entry;
+    return value?.kind === 'dictionary' ? [...value.entries.entries()].map(([key]) => latin1.decode(key)) : [];
+  });
+  return {
+    array: lines.slice(start, end + 1).map(line => line.replace(/^%_\([^)]*\) \/String \(ArtboardUUID\) ,$/u, '%_() /String (ArtboardUUID) ,')),
+    header: lines.filter(line => ARTBOARD_HEADER_KEYS.some(key => line.startsWith(key))),
+    cropArea: lines.filter(line => line.endsWith('/Int (CropAreaActive) ,')),
+    pieceInfo,
+  };
+};
+
 const rectangle: PathItem = {
   kind: 'path',
   geometry: {
@@ -162,6 +188,17 @@ describe('local Illustrator structure comparison', () => {
     expect(written).toStrictEqual(['2 As', 'S', '2 As', 'S', '2 As', 'S', '2 As', 'F', '2 As', 'B', '4 As', 'f', '3 As', 'H', 'W', 'N']);
     expect(observed).toStrictEqual(written);
   });
+
+  // The save is the artboard manual-check file opened and saved again by Illustrator 30.8.2 with editing capabilities, so its artboards are the ones the model writes, in the same order; the identifiers Illustrator assigns are not compared.
+  it.skipIf(artboardSample === '')(
+    'matches the Illustrator artboard array, the header comments that name an artboard and the PieceInfo keys of each page',
+    async () => {
+      const observed = artboardStructure(await localSource(artboardSample));
+      const written = artboardStructure(writeUnchecked(artboardManualCheckModel()));
+      expect(written.pieceInfo).toStrictEqual([['Illustrator'], [], []]);
+      expect(observed).toStrictEqual(written);
+    },
+  );
 
   it.skipIf(exportsDirectory === undefined)('selects local structure samples', () => {
     expect(samples.length).toBeGreaterThan(0);
