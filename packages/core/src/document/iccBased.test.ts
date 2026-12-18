@@ -229,6 +229,17 @@ describe('iccBased', () => {
 
 const space = (): IccBased => createDocument().iccBased({ profile: cmykProfile() });
 
+const paintWhite = (profile: Uint8Array, components: ReadonlyArray<number>, acknowledge?: boolean): void => {
+  const document = createDocument();
+  const iccSpace = document.iccBased({ profile });
+  document.addPage(PAGE).draw(content => {
+    content.fillColor(iccSpace.color(...components));
+    content.graphicsState({ overprintFill: true, overprintMode: 1 });
+    content.path(path => path.rect(0, 0, 10, 10));
+    content.fill('nonzero', acknowledge === undefined ? undefined : { acknowledgeInvisibleOverprint: acknowledge });
+  });
+};
+
 describe('ICCBased colours', () => {
   it.each([[[0.1, 0.2, 0.3, 0.4]], [[0, 1, 0, 1]]])('takes components %j', components => {
     expect(space().color(...components).components).toStrictEqual(components);
@@ -359,6 +370,40 @@ describe('ICCBased colours', () => {
       content,
       ...order.map(kind => written[kind].slice(0, 30)),
     ]);
+  });
+
+  describe('white overprint', () => {
+    it('refuses an all-zero colour in a four-component space under overprint mode 1', () => {
+      expect(() => {
+        paintWhite(cmykProfile(), [0, 0, 0, 0]);
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+    });
+
+    it.each([
+      ['acknowledged', cmykProfile(), [0, 0, 0, 0], true],
+      ['with one nonzero component', cmykProfile(), [0, 0, 0, 0.1], undefined],
+      ['in a three-component space', rgbProfile(), [0, 0, 0], undefined],
+    ] as const)('accepts an all-zero colour %s', (_, profile, components, acknowledge) => {
+      expect(() => {
+        paintWhite(profile, components, acknowledge);
+      }).not.toThrow();
+    });
+
+    it('settles a group requirement against an ICCBased colour where the group is drawn', () => {
+      const document = createDocument();
+      const iccSpace = document.iccBased({ profile: cmykProfile() });
+      const group = document.group({ bbox: rect(pt(0), pt(0), pt(10), pt(10)) }, content => {
+        content.path(path => path.rect(0, 0, 10, 10));
+        content.fill('nonzero');
+      });
+      document.addPage(PAGE).draw(content => {
+        content.fillColor(iccSpace.color(0, 0, 0, 0));
+        content.graphicsState({ overprintFill: true, overprintMode: 1 });
+        expect(() => {
+          content.group(group, [1, 0, 0, 1, 0, 0]);
+        }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+      });
+    });
   });
 });
 

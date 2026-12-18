@@ -69,7 +69,10 @@ export interface WhiteRequirement {
   readonly space: WhiteCondition;
 }
 
-/** Acknowledgment for paint that may disappear under white overprint; omission is false, and unacknowledged cases raise ValidationError with reason `invisible-overprint` under ISO 32000-1:2008, 8.6.7. */
+/**
+ * Acknowledgment for paint that may disappear under white overprint; omission is false, and unacknowledged cases raise ValidationError with reason `invisible-overprint` under ISO 32000-1:2008, 8.6.7.
+ * All-zero DeviceCMYK counts as white, and so does an all-zero colour in a four-component ICCBased space, on the assumption of a reader that converts that space to its CMYK device, where 8.6.5.7 and 8.6.7 apply overprint mode 1 to it; a reader that does not lets the zero paint knock out (11.7.4.3, Table 148).
+ */
 export interface PaintOptions {
   /** Allows painting that overprint settings may make invisible. */
   acknowledgeInvisibleOverprint?: boolean;
@@ -445,14 +448,19 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     const color = stroking ? state.strokeColor : state.fillColor;
     return {
       stroking,
-      color: color === 'inherited' ? 'inherited' : color.kind === 'DeviceCMYK' && color.components.every(component => component === 0),
+      color:
+        color === 'inherited'
+          ? 'inherited'
+          : (color.kind === 'DeviceCMYK' || (color.kind === 'ICCBased' && color.space.components === 4)) &&
+            color.components.every(component => component === 0),
       overprint: stroking ? state.overprintStroke : state.overprintFill,
       mode: state.overprintMode === 'inherited' ? 'inherited' : state.overprintMode === 1,
       space: blendingSpace === 'inherited' ? 'inherited' : blendingSpace === 'DeviceCMYK',
     };
   };
   // ISO 32000-1:2008, 8.6.7: "When the overprint mode is 1 (also called nonzero overprint mode), a tint value of 0.0 for a source colour component shall leave the corresponding component of the previously painted colour unchanged."
-  // 11.7.4.3 applies that only when "the current colour space and group colour space are both DeviceCMYK", so an all-zero DeviceCMYK paint with overprint on prints on no plate.
+  // 8.6.7 applies that when the current colour space is DeviceCMYK "(or is implicitly converted to DeviceCMYK)", and 8.6.5.7 says that under that implicit conversion of a CIE-based space the nonzero overprint mode "shall determine the interpretation of colour component values in the space", and 11.7.4.3 applies it only where the group colour space is DeviceCMYK too, so there an all-zero paint in DeviceCMYK or in a four-component ICCBased space, with overprint on, prints on no plate.
+  // A writer cannot know whether a reader converts implicitly (8.6.5.7, NOTE 3), and one that does not lets the zero ICCBased paint knock out (11.7.4.3, Table 148); the ICCBased case is refused on the assumption of a reader that matches the profile to its CMYK device.
   // A condition a form inherits is kept as a requirement and settled where the form is placed.
   // Throws for a paint that is invisible white, and returns what records a requirement that depends on inherited state, so that a caller can record it only once the paint is written.
   const assess = (...[requirement, options, message]: [WhiteRequirement, PaintOptions | undefined, string]): (() => void) => {
@@ -471,7 +479,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     assess(...settling)();
   };
   const WHITE_MESSAGE =
-    'Writer policy: DeviceCMYK white with overprint mode 1 leaves underlying colorants unchanged and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge';
+    'Writer policy: all-zero DeviceCMYK or four-component ICCBased colour with overprint mode 1 leaves underlying colorants unchanged and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge';
   const checkWhiteOverprint = (stroking: boolean, options?: PaintOptions): void => {
     settle(currentConditions(stroking), options, WHITE_MESSAGE);
   };
@@ -488,7 +496,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
           space: resolve(requirement.space, current.space),
         },
         options,
-        'Writer policy: DeviceCMYK white inside this group gets overprint mode 1 from the graphics state here and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge',
+        'Writer policy: all-zero DeviceCMYK or four-component ICCBased colour inside this group gets overprint mode 1 from the graphics state here and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge',
       );
     }
   };
