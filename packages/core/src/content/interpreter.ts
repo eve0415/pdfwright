@@ -644,8 +644,9 @@ export interface InterpretHandlers {
   /**
    * Called with each paint, and for a text paint with the font it shows, as the interpreter read it for the paint, which the state's selection no longer gives once the reserve released its model; undefined for a paint of any other kind.
    * The font is passed beside the event rather than in it, so that a handler that keeps an event, such as one waiting for a Type 3 glyph's procedure to run, keeps no model while the procedure runs.
+   * With a draw handler, `shape` is the shape of the `paint` draw event made right after this call with the same event, the same object, so that a handler can read a paint and its shape together; undefined for a paint that has no draw event, and without a draw handler.
    */
-  readonly paint?: (event: PaintEvent, font: FontModel | undefined) => InterpretControl;
+  readonly paint?: (event: PaintEvent, font: FontModel | undefined, shape: DrawShape | undefined) => InterpretControl;
   /** Called after the procedure of each glyph of page text in a Type 3 font runs. */
   readonly glyph?: (event: GlyphDrawnEvent) => InterpretControl;
   /** Called after each tiling pattern cell and Type 3 glyph procedure runs. */
@@ -2205,7 +2206,7 @@ class Interpreter {
     };
     let control: InterpretControl;
     try {
-      control = this.handlers.paint?.(event, font);
+      control = this.handlers.paint?.(event, font, this.draw === undefined ? undefined : shape);
     } catch (error: unknown) {
       if (unreadable(error)) {
         this.failedCallouts++;

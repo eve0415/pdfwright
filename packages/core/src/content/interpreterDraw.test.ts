@@ -601,6 +601,59 @@ describe('clips', () => {
   });
 });
 
+// The shape each paint handler call is given, and each draw paint event's, by the paint's sequence.
+const shapesOf = (
+  draw: boolean,
+): {
+  readonly given: ReadonlyMap<number, DrawShape | undefined>;
+  readonly kinds: ReadonlyMap<number, string>;
+  readonly drawn: ReadonlyMap<number, DrawShape>;
+} => {
+  const document = textPdf({ pages: [RICH_PAGE], objects: RICH_OBJECTS });
+  const given = new Map<number, DrawShape | undefined>();
+  const kinds = new Map<number, string>();
+  const drawn = new Map<number, DrawShape>();
+  inOperation(() =>
+    interpretPage(document, 0, {
+      annotations: 'printable',
+      paint: (event, _font, shape) => {
+        given.set(event.sequence, shape);
+        kinds.set(event.sequence, event.kind);
+      },
+      ...(draw
+        ? {
+            draw: (event: DrawEvent) => {
+              if (event.kind === 'paint') {
+                drawn.set(event.event.sequence, event.shape);
+              }
+            },
+          }
+        : null),
+    }),
+  );
+  return { given, kinds, drawn };
+};
+
+describe('paint shapes', () => {
+  it('gives the paint handler the shape of the draw event made with the same paint event, and none to a paint without one', () => {
+    const { given, drawn, kinds } = shapesOf(true);
+    // The clips that n ends and the Type 3 text, whose glyph procedure paints for it, draw nothing.
+    expect([...given].flatMap(([sequence, shape]) => (shape === undefined ? [`${String(sequence)} ${kinds.get(sequence) ?? ''}`] : []))).toStrictEqual([
+      '2 clip',
+      '4 clip',
+      '12 clip',
+      '15 text',
+    ]);
+    expect([...given].flatMap(([sequence, shape]) => (shape === undefined ? [] : [sequence]))).toStrictEqual([...drawn.keys()]);
+    expect([...drawn].every(([sequence, shape]) => given.get(sequence) === shape)).toBe(true);
+  });
+
+  it('gives the paint handler no shape without a draw handler', () => {
+    const { given } = shapesOf(false);
+    expect([given.size, [...given.values()].every(shape => shape === undefined)]).toStrictEqual([18, true]);
+  });
+});
+
 describe('groups', () => {
   // 11.6.6 and 11.6.4.4: each group is composited with its own alpha constant, which inspection folds into the paints inside it.
   it('encloses nested groups in begin and end events with their own alpha, and a clip in a form in them ends with the form', () => {
