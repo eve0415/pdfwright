@@ -1831,16 +1831,109 @@ it.each(['created', 'loaded'] as const)(
   },
 );
 
-it('refuses a placed group handle in the layer order', () => {
+// The target handle of the placed group of each name.
+const handleNamed = (form: PdfForm, name: string): PdfOptionalContentGroup => {
+  const entry = form.placement.optionalContent.groups.find(group => group.name === name);
+  if (entry === undefined) {
+    throw new Error(`the placement reports no group named ${name}`);
+  }
+  return entry.target;
+};
+const drawForm = (target: ReturnType<typeof createDocument>, form: PdfForm): void => {
+  target.addPage({ mediaBox: box }).draw(content => {
+    content.form(form, [...matrix]);
+  });
+};
+
+// ISO 32000-1:2008, 8.11.4.3, Table 101: one Order tree lists created and placed groups, and the groups it does not name follow it, created before placed.
+it('writes a layer order that names created and placed groups under a label, then the created and the placed groups it does not name', () => {
+  const target = createDocument();
+  const art = target.optionalContentGroup('Art');
+  target.optionalContentGroup('Cut');
+  const form = placePage(target, pdf([basicPage], layers, config('/OFF[21 0 R]')), 0);
+  target.optionalContentOrder([{ label: 'Print', children: [handleNamed(form, 'B'), art] }]);
+  drawForm(target, form);
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
+    OCGs: ['Art', 'Cut', 'A', 'B'],
+    D: { Name: 'Default', ON: ['A', 'Art', 'Cut'], Order: [['Print', 'B', 'Art'], 'Cut', 'A'], RBGroups: [], OFF: ['B'] },
+  });
+});
+
+it('puts the created groups the layer order does not name before the placed groups it does not name', () => {
+  const target = createDocument();
+  target.optionalContentGroup('Art');
+  target.optionalContentGroup('Cut');
+  const form = placePage(target, pdf([basicPage], layers, config('/OFF[21 0 R]')), 0);
+  target.optionalContentOrder([handleNamed(form, 'B')]);
+  drawForm(target, form);
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
+    OCGs: ['Art', 'Cut', 'A', 'B'],
+    D: { Name: 'Default', ON: ['A', 'Art', 'Cut'], Order: ['B', 'Art', 'Cut', 'A'], RBGroups: [], OFF: ['B'] },
+  });
+});
+
+it('writes a layer order naming placed groups in a created target whose only groups are placed', () => {
+  const target = createDocument();
+  const form = placePage(target, pdf([basicPage], layers, config('/OFF[21 0 R]')), 0);
+  target.optionalContentOrder([{ label: 'Placed', children: [handleNamed(form, 'B')] }]);
+  drawForm(target, form);
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
+    OCGs: ['A', 'B'],
+    D: { ON: ['A'], OFF: ['B'], Order: [['Placed', 'B'], 'A'] },
+  });
+});
+
+// ISO 32000-1:2008, Table 101: the merge's projection of a carried Order tree keeps its labels and nesting, a group appears once, a collection left with no group is dropped, and the children of a group left out take its place.
+it.each([
+  ['a group whose children take its place', 'A', ['A', 'Art', ['Template', 'B', ['\u00FE\u00FF\u0000I\u0000n', 'C']], 'E']],
+  ['the only group of a collection, which is dropped', 'C', ['C', 'Art', ['Template', 'A', ['B']], 'E']],
+  ['a group at the top level', 'E', ['E', 'Art', ['Template', 'A', ['B', ['\u00FE\u00FF\u0000I\u0000n', 'C']]]]],
+] as const)('keeps the rest of a merge-all projected order verbatim when the layer order names %s', (_, named, order) => {
+  const target = createDocument();
+  target.optionalContentGroup('Art');
+  const form = mergeAll(target, treeSource());
+  target.optionalContentOrder([handleNamed(form, named)]);
+  drawForm(target, form);
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
+    OCGs: ['Art', 'A', 'B', 'C', 'D', 'E'],
+    D: { Name: 'Default', ON: ['A', 'B', 'D', 'E', 'Art'], Order: order, RBGroups: [], OFF: ['C'] },
+  });
+});
+
+// A placed group is written only when its form or content under one of its placement's groups is drawn, so the layer order leaves out a group that is not, the children it names take its place, a group left with no children is written alone and a label is kept.
+it('leaves a placed group whose placement is not drawn out of the layer order', () => {
+  const target = createDocument();
+  target.optionalContentGroup('Art');
+  const cut = target.optionalContentGroup('Cut');
+  const white = target.optionalContentGroup('White');
+  const form = mergeAll(target, treeSource());
+  target.optionalContentOrder([
+    { group: handleNamed(form, 'B'), children: [cut] },
+    { label: 'Proof', children: [handleNamed(form, 'A')] },
+    { group: white, children: [handleNamed(form, 'C')] },
+  ]);
+  target.addPage({ mediaBox: box }).draw(square);
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
+    OCGs: ['Art', 'Cut', 'White'],
+    D: { Name: 'Default', ON: ['Art', 'Cut', 'White'], Order: ['Cut', ['Proof'], 'White', 'Art'], RBGroups: [] },
+  });
+});
+
+it.each([
+  ['twice at one level', (a: PdfOptionalContentGroup) => [a, { label: 'L', children: [a] }], 'optional-content-order'],
+  ['as a parent and as its own child', (a: PdfOptionalContentGroup) => [{ group: a, children: [a] }], 'optional-content-order'],
+  ['from another target', (_: PdfOptionalContentGroup, other: PdfOptionalContentGroup) => [other], 'foreign-optional-content-group'],
+] as const)('refuses a placed group named %s in the layer order and keeps the earlier order', (_, tree, reason) => {
   const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
   const target = createDocument();
-  const [a] = targets(placePage(target, source, 0));
-  if (a === undefined) {
-    throw new Error('the placement reports no target groups');
-  }
+  const form = placePage(target, source, 0);
+  const other = handleNamed(placePage(createDocument(), source, 0), 'A');
+  target.optionalContentOrder([handleNamed(form, 'B')]);
   const order = (): void => {
-    target.optionalContentOrder([a]);
+    target.optionalContentOrder(tree(handleNamed(form, 'A'), other));
   };
   expect(order).toThrow(ValidationError);
-  expect(order).toThrow(expect.objectContaining({ reason: 'foreign-optional-content-group' }));
+  expect(order).toThrow(expect.objectContaining({ reason }));
+  drawForm(target, form);
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual({ OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: ['B', 'A'] } });
 });
