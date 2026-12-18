@@ -59,8 +59,8 @@ export interface ContainerFacts {
   readonly pageCount: number;
   /** The exact width and height of the page's TrimBox, reduced to its MediaBox and scaled by its UserUnit; the page is read only when this is called, and only for those boxes and the CropBox the TrimBox defaults to. */
   readonly pageTrimSize: (index: number) => readonly [width: Length, height: Length];
-  /** The distinct spot colorant names, as bytes, that the pages paint or declare, or none when some page could not be read completely; the page content is read only when this is called. */
-  readonly pageSpotColorants: () => ReadonlyArray<Uint8Array>;
+  /** The distinct spot colorant names, as bytes, that the given zero-based pages paint or declare, or none when one of them could not be read completely; the page content is read only when this is called. */
+  readonly pageSpotColorants: (pages: ReadonlyArray<number>) => ReadonlyArray<Uint8Array>;
 }
 
 /** The limits of core's `LoadOptions` that the read forwards to its load, and through it to every operation on the loaded document. */
@@ -412,9 +412,9 @@ export const readIllustratorContainer = (
         side(bottom ?? pt(0), top ?? pt(0), mediaBottom ?? pt(0), mediaTop ?? pt(0)),
       ] as const;
     },
-    pageSpotColorants: () => {
+    pageSpotColorants: indexes => {
       const names = new Map<string, Uint8Array>();
-      const pages = listColorants(loaded);
+      const pages = listColorants(loaded, { pages: indexes });
       // A colorant missing from a page read in part could be the one that spells a name, so no colorant is offered then.
       if (pages.some(page => !page.complete)) {
         return [];

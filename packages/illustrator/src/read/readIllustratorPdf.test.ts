@@ -598,6 +598,26 @@ const artwork = (item: PathItem): IllustratorDocument => ({
   lastModified: date,
 });
 
+// Two pages, the first holding the Illustrator page-piece data, with the Shift_JIS colorant painted on one of them only.
+const twoPages = (nativeData: Uint8Array, colorantPage: 1 | 2, secondBox: string): Uint8Array => {
+  const separation =
+    '/Resources<</ColorSpace<</CS0[/Separation/#82a#82#8C#82#95#82#85/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.9 0.7 0 0]/N 1>>]>>>>/Contents 40 0 R';
+  const pageObject = (box: string, colorant: boolean, pieceInfo: string): string =>
+    `<</Type/Page/Parent 2 0 R${box}${colorant ? separation : '/Resources<<>>/Contents 41 0 R'}${pieceInfo}/LastModified(${pdfDateString(date)})>>`;
+  const painted = '/CS0 cs 1 scn 10 10 20 20 re f';
+  return illustratorShapedPdf({
+    streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(nativeData) }],
+    pageDate: pdfDateString(date),
+    pageBoxes: ['/MediaBox[0 0 200 200]', secondBox],
+    update: [
+      { number: 3, body: pageObject('/MediaBox[0 0 200 200]', colorantPage === 1, '/PieceInfo<< /Illustrator 5 0 R >>') },
+      { number: 1000, body: pageObject(secondBox, colorantPage === 2, '') },
+      { number: 40, body: `<</Length ${String(painted.length)}>>\nstream\n${painted}\nendstream` },
+      { number: 41, body: '<</Length 0>>\nstream\n\nendstream' },
+    ],
+  });
+};
+
 describe('page colorant names', () => {
   // As Illustrator saves it on a Japanese system: the native copy names the swatch Ｂｌｕｅ in UTF-8, and the page names its colorant in Shift_JIS.
   const blue = { name: 'Ｂｌｕｅ', alternate: { space: 'cmyk', components: [0.9, 0.7, 0, 0] } } as const;
@@ -625,6 +645,33 @@ describe('page colorant names', () => {
   it('pairs no page colorant when a page could not be read completely', () => {
     const read = readIllustratorPdf(pdfWith('/CS0 cs 1 scn 10 10 20 20 re f /Missing Do'), options);
     expect(read.document).toStrictEqual(normalizeModel(artwork(square)));
+  });
+
+  const paired = { ...square, fill: { paint: { kind: 'spot', spot: { ...blue, nameBytes: blueShiftJis } } } } as const;
+
+  // One artboard is page 1, so a colorant on another page names no swatch, while the same colorant on page 1 does.
+  it('reads the colorants of the one artboard page only', () => {
+    expect(readIllustratorPdf(twoPages(native, 1, '/MediaBox[0 0 200 200]'), options).document).toStrictEqual(normalizeModel(artwork(paired)));
+    expect(readIllustratorPdf(twoPages(native, 2, '/MediaBox[0 0 200 200]'), options).document).toStrictEqual(normalizeModel(artwork(square)));
+  });
+
+  // Artboard 2 is page 2, so its colorants are read as well as those of page 1.
+  it('reads the colorants of every artboard page', () => {
+    const artboards = withArtboards(
+      native,
+      [artboardEntry({ left: 0, bottom: 0, right: 200, top: 200 }), artboardEntry({ left: 300, bottom: 0, right: 400, top: 100, name: 'Back' })],
+      [0, 0, 200, 200],
+    );
+    const read = readIllustratorPdf(twoPages(artboards, 2, '/MediaBox[0 0 100 100]'), options);
+    expect(read.document).toStrictEqual(
+      normalizeModel({
+        ...artwork(paired),
+        artboards: [
+          { width: 200, height: 200 },
+          { x: 300, y: 0, width: 100, height: 100, name: 'Back' },
+        ],
+      }),
+    );
   });
 });
 
