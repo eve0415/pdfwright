@@ -827,6 +827,40 @@ describe('listOptionalContent pages', () => {
     expect(() => listOptionalContent(twoGroupPages(), { pages: [], maxHeldBytes: 3466 })).not.toThrow();
   });
 
+  it.each([
+    [
+      "a form's OC entry",
+      { content: '/F Do', resources: '/XObject<</F 30 0 R>>' },
+      [
+        { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 20 0 R/Resources<<>>', FILL) },
+        { number: 20, body: '<</Type/OCMD/OCGs[10 0 R' },
+      ],
+    ],
+    [
+      "a membership dictionary's visibility expression",
+      { content: `/OC /M BDC ${FILL} EMC` },
+      [
+        { number: 20, body: '<</Type/OCMD/VE[/And 10 0 R 21 0 R]>>' },
+        { number: 21, body: '[/Or 11 0 R' },
+      ],
+    ],
+  ])('reports each page incomplete where %s reads an object that cannot be read', (_name, page, objects) => {
+    const inventory = listOptionalContent(pagesFile([page, page], { objects }));
+    expect(pageFields(inventory)).toStrictEqual({
+      groups: [
+        ['A', [], []],
+        ['B', [], []],
+        ['C', [], []],
+      ],
+      unlayered: [0, 1],
+    });
+    expect(inventory.complete).toBe(false);
+    expect(inventory.warnings.map(({ code, detail }) => [code, detail.slice(0, detail.indexOf(':'))])).toStrictEqual([
+      ['content-unreadable', 'page 0'],
+      ['content-unreadable', 'page 1'],
+    ]);
+  });
+
   // The catalog read's warning takes one of the 1,024 places, so the page walks keep 1,023 and end with a warnings-truncated entry past them.
   it('shares the 1,024 warning places between the catalog read and the page walks', () => {
     const missingResources = Array.from({ length: 1023 }, () => 'resource-missing');

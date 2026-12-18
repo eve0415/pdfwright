@@ -59,9 +59,15 @@ class PageUse {
 
   private readonly reader: OptionalContent;
   private readonly read: ObjectReader;
+  // A value whose groups the reader could not read whole, so that a group it names may be missing from the page fields.
+  private readonly unreadable: (label: string) => void;
 
   constructor(parts: DocumentInternals, reader: OptionalContent, warn: (detail: string, reason: InspectWarning['reason']) => void) {
     this.reader = reader;
+    this.unreadable = label => {
+      warn(`${label} reads an object that cannot be read, so a group it names may be missed`, undefined);
+      this.complete = false;
+    };
     this.read = value => {
       try {
         return value?.kind === 'stream' ? value : parts.objects.deref(value);
@@ -77,7 +83,7 @@ class PageUse {
   }
 
   name(value: PdfDirectObject): void {
-    for (const key of this.reader.groupsOf(value)) {
+    for (const key of this.reader.groupsOf(value, this.unreadable)) {
       this.named.add(key);
     }
   }
@@ -163,7 +169,7 @@ class PageUse {
       layered = true;
     }
     for (const value of chain) {
-      for (const key of this.reader.groupsOf(value)) {
+      for (const key of this.reader.groupsOf(value, this.unreadable)) {
         this.painted.add(key);
         layered = true;
       }
@@ -176,7 +182,7 @@ class PageUse {
     if (groups === undefined) {
       const found = new Set<string>();
       for (const { optionalContentValue } of sequences) {
-        for (const key of this.reader.groupsOf(optionalContentValue)) {
+        for (const key of this.reader.groupsOf(optionalContentValue, this.unreadable)) {
           found.add(key);
         }
       }

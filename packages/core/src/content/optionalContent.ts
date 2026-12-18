@@ -191,6 +191,10 @@ const NO_GROUPS: ReadonlyArray<string> = [];
 // A read whose failure the visibility of the same value reports.
 const ignoreFailure = (): void => undefined;
 
+// The label groupsOf reports a value by, given its key when it is a reference.
+const valueLabel = (key: string | undefined): string =>
+  key === undefined ? 'an optional content value written in place' : `the optional content value ${key} R`;
+
 const POLICIES = new Set(['AllOn', 'AnyOn', 'AnyOff', 'AllOff']);
 
 // The categories of Table 102 a usage application dictionary can name.
@@ -643,10 +647,13 @@ export class OptionalContent {
   private readonly groupsByReference = new Map<string, ReadonlyArray<string>>();
   private readonly groupsByIdentity = new WeakMap<PdfDictionaryEntries, ReadonlyArray<string>>();
   private readonly expressionGroups = new Map<string, ReadonlyArray<string>>();
+  // The values given to groupsOf whose reading met an object that cannot be read, by reference or by dictionary.
+  private readonly unreadableByReference = new Map<string, true>();
+  private readonly unreadableByIdentity = new WeakSet<PdfDictionaryEntries>();
   private readonly mode: OptionalContentReading;
 
   /**
-   * `held`, where given, takes the bytes of what the reader keeps for its call before it keeps them, and releaseHeld gives them back: OC_ENTRY_BYTES for each entry of the maps it keeps, the state of each group its configuration lists and the print categories of each group a usage application dictionary with Event Print names (ISO 32000-1:2008, 8.11.4.3 and 8.11.4.4), and each group (8.11.2.1), visibility expression (8.11.2.2) and membership by reference or by dictionary it reads; OC_FAILURE_BYTES more and two bytes for each UTF-16 code unit of the message for each object it cannot read; OC_MEMBERSHIP_BYTES for its configuration, with OC_ENTRY_BYTES and two bytes for each UTF-16 code unit of each intent it uses (8.11.2.3) and the bytes of its warnings, as OC_WARNING_BYTES gives them; for each membership it makes, OC_MEMBERSHIP_BYTES, with, for one that keeps warnings of its own, OC_WARNING_SLOT_BYTES for each warning of the configuration it copies and the bytes of each of its own; and for each value `groupsOf` reads and each expression reached through a reference whose groups it collects, OC_ENTRY_BYTES, with OC_GROUPS_BYTES for a list that names a group and OC_GROUP_KEY_BYTES for each group it names. Each figure is at least what it counts holds in V8, and identical input is counted identically by a freshly made reader.
+   * `held`, where given, takes the bytes of what the reader keeps for its call before it keeps them, and releaseHeld gives them back: OC_ENTRY_BYTES for each entry of the maps it keeps, the state of each group its configuration lists and the print categories of each group a usage application dictionary with Event Print names (ISO 32000-1:2008, 8.11.4.3 and 8.11.4.4), and each group (8.11.2.1), visibility expression (8.11.2.2) and membership by reference or by dictionary it reads; OC_FAILURE_BYTES more and two bytes for each UTF-16 code unit of the message for each object it cannot read; OC_MEMBERSHIP_BYTES for its configuration, with OC_ENTRY_BYTES and two bytes for each UTF-16 code unit of each intent it uses (8.11.2.3) and the bytes of its warnings, as OC_WARNING_BYTES gives them; for each membership it makes, OC_MEMBERSHIP_BYTES, with, for one that keeps warnings of its own, OC_WARNING_SLOT_BYTES for each warning of the configuration it copies and the bytes of each of its own; and for each value `groupsOf` reads and each expression reached through a reference whose groups it collects, OC_ENTRY_BYTES, with OC_GROUPS_BYTES for a list that names a group and OC_GROUP_KEY_BYTES for each group it names, and OC_ENTRY_BYTES more for a value whose reading met an object that cannot be read. Each figure is at least what it counts holds in V8, and identical input is counted identically by a freshly made reader.
    */
   constructor(document: Pick<DocumentInternals, 'objects' | 'structure'>, mode: OptionalContentReading = 'default', held?: HeldCount) {
     this.document = document;
@@ -688,8 +695,9 @@ export class OptionalContent {
    * The groups whose states decide the visibility a property list, or a form, image or annotation OC entry, gives its content, as keys of object number and generation in the order first named: a group gives itself, and a membership dictionary with a valid visibility expression VE the groups the expression names, at any depth, and otherwise the groups its OCGs names (ISO 32000-1:2008, 8.11.2.2, Table 99, NOTE 2: a valid VE is used in preference to OCGs and P).
    * Whether a group's state makes the content visible or hidden does not matter, so a group under the AllOff policy or a Not operator counts. Only a group that OCProperties OCGs lists and whose intents the configuration uses counts, since any other "shall have no effect on visibility" (8.11.2.3); a value that has no effect, a membership dictionary whose expression has no effect among them, names none.
    * It reads only what `membership` reads for the value, with the same limits, memoises its answer for each value, and charges the arrays it reads again to the same entries; a visibility expression nested past MAX_EXPRESSION_DEPTH throws ResourceLimitError `visibility-expression-depth`, as `membership` does.
+   * When reading the value met an object that cannot be read, so that a group it names may be missing from the answer, it calls `unreadable` with a label of the value, each time it is given the value.
    */
-  groupsOf(value: PdfDirectObject | undefined): ReadonlyArray<string> {
+  groupsOf(value: PdfDirectObject | undefined, unreadable: (label: string) => void = ignoreFailure): ReadonlyArray<string> {
     const configuration = this.defaultConfiguration();
     if (configuration?.readable !== true || value === undefined) {
       return NO_GROUPS;
@@ -697,9 +705,23 @@ export class OptionalContent {
     const key = value.kind === 'reference' ? keyOf(value.objectNumber, value.generation) : undefined;
     const known = key === undefined ? (value.kind === 'dictionary' ? this.groupsByIdentity.get(value.entries) : undefined) : this.groupsByReference.get(key);
     if (known !== undefined) {
+      if (key === undefined ? value.kind === 'dictionary' && this.unreadableByIdentity.has(value.entries) : this.unreadableByReference.has(key)) {
+        unreadable(valueLabel(key));
+      }
       return known;
     }
-    const groups = this.namedGroups(configuration, value, key);
+    const trace = new Trace();
+    const groups = this.namedGroups(configuration, value, key, trace);
+    if (hasNote(trace.bits, 'unreadable')) {
+      if (key !== undefined) {
+        this.reads.takeEntry(this.unreadableByReference, key);
+        this.unreadableByReference.set(key, true);
+      } else if (value.kind === 'dictionary') {
+        this.reads.take(OC_ENTRY_BYTES);
+        this.unreadableByIdentity.add(value.entries);
+      }
+      unreadable(valueLabel(key));
+    }
     if (key !== undefined) {
       this.keepGroups(this.groupsByReference, key, groups);
     } else if (value.kind === 'dictionary') {
@@ -719,28 +741,36 @@ export class OptionalContent {
     map.set(key, groups);
   }
 
-  // The groups a value names, read as `read` reads its visibility: a free or stale reference and anything but a dictionary typed OCG or OCMD name none.
-  private namedGroups(configuration: OptionalContentConfiguration, value: PdfDirectObject, key: string | undefined): ReadonlyArray<string> {
-    const object = this.reads.read(value, ignoreFailure);
-    const type = object?.kind === 'dictionary' ? nameOf(this.reads.read(object.entries.get(TYPE), ignoreFailure)) : undefined;
+  // The groups a value names, read as `read` reads its visibility, with what the reading met in `trace`: a free or stale reference and anything but a dictionary typed OCG or OCMD name none.
+  private namedGroups(configuration: OptionalContentConfiguration, value: PdfDirectObject, key: string | undefined, trace: Trace): ReadonlyArray<string> {
+    const failed = (): void => {
+      trace.add('unreadable');
+    };
+    const object = this.reads.read(value, failed);
+    const type = object?.kind === 'dictionary' ? nameOf(this.reads.read(object.entries.get(TYPE), failed)) : undefined;
     if (object?.kind !== 'dictionary') {
       return NO_GROUPS;
     }
     if (type === 'OCG') {
-      return key !== undefined && this.group(configuration, key, object.entries, new Trace()) !== 'none' ? [key] : NO_GROUPS;
+      return key !== undefined && this.group(configuration, key, object.entries, trace) !== 'none' ? [key] : NO_GROUPS;
     }
-    return type === 'OCMD' ? this.membershipGroups(configuration, object.entries) : NO_GROUPS;
+    return type === 'OCMD' ? this.membershipGroups(configuration, object.entries, trace) : NO_GROUPS;
   }
 
-  // The groups a membership dictionary names, by the rule `membershipDictionary` decides its state with: the expression's when it is valid, otherwise those of OCGs.
-  private membershipGroups(configuration: OptionalContentConfiguration, entries: PdfDictionaryEntries): ReadonlyArray<string> {
+  // The groups a membership dictionary names, by the rule `membershipDictionary` decides its state with: the expression's when it is valid, otherwise those of OCGs. A valid expression read every object it names, so only reading it can meet one that cannot be read.
+  private membershipGroups(configuration: OptionalContentConfiguration, entries: PdfDictionaryEntries, trace: Trace): ReadonlyArray<string> {
+    const failed = (): void => {
+      trace.add('unreadable');
+    };
     const expression = entries.get(EXPRESSION);
-    if (this.reads.read(expression, ignoreFailure) !== undefined && expression !== undefined) {
-      if (this.expression(configuration, expression, 1).value !== 'malformed') {
+    if (this.reads.read(expression, failed) !== undefined && expression !== undefined) {
+      const read = this.expression(configuration, expression, 1);
+      trace.merge(read.notes);
+      if (read.value !== 'malformed') {
         return this.expressionGroupsOf(configuration, expression);
       }
     }
-    const groups = this.reads.read(entries.get(OCGS), ignoreFailure);
+    const groups = this.reads.read(entries.get(OCGS), failed);
     let members: ReadonlyArray<PdfDirectObject> = [];
     if (groups?.kind === 'array') {
       this.reads.charge(groups.items.length);
@@ -751,14 +781,14 @@ export class OptionalContent {
     }
     const found = new Set<string>();
     for (const member of members) {
-      this.addOperand(configuration, member, found);
+      this.addOperand(configuration, member, found, trace);
     }
     return found.size === 0 ? NO_GROUPS : [...found];
   }
 
-  // Adds an operand of OCGs or of an expression to `found` when it is a group with an effect.
-  private addOperand(configuration: OptionalContentConfiguration, operand: PdfDirectObject, found: Set<string>): void {
-    const state = this.operand(configuration, operand, new Trace());
+  // Adds an operand of OCGs or of an expression to `found` when it is a group with an effect, with what reading it met in `trace`.
+  private addOperand(configuration: OptionalContentConfiguration, operand: PdfDirectObject, found: Set<string>, trace: Trace): void {
+    const state = this.operand(configuration, operand, trace);
     if ((state === 'on' || state === 'off') && operand.kind === 'reference') {
       found.add(keyOf(operand.objectNumber, operand.generation));
     }
@@ -794,7 +824,7 @@ export class OptionalContent {
           found.add(group);
         }
       } else {
-        this.addOperand(configuration, operand, found);
+        this.addOperand(configuration, operand, found, new Trace());
       }
     }
     return found.size === 0 ? NO_GROUPS : [...found];
