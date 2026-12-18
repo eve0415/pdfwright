@@ -4,6 +4,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { PdfDictionaryEntries, entryNamed, forEachEntry, nullEntriesOf, parsedDictionaryEntries } from './pdfDictionaryEntries.ts';
 import { pdfInteger } from './pdfObject.ts';
@@ -26,6 +27,23 @@ describe('dictionary entries', () => {
       key[0] = 0x42;
     }
     expect(keysOf(entries)).toStrictEqual([[0x41]]);
+  });
+
+  it('throws ResourceLimitError allocation-failed with the bytes asked for when a parsed key it yields reports more than can be allocated', () => {
+    // The key iterates as one byte, so only a copy sized by its length is refused.
+    const target = Uint8Array.of(0x41);
+    const reported = new Proxy(target, {
+      get: (_target, key) => {
+        if (key === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        return key === Symbol.iterator ? () => target[Symbol.iterator]() : undefined;
+      },
+    });
+    const entries = parsedDictionaryEntries([[reported, pdfInteger(1)]]);
+    const copy = () => [...entries.entries()];
+    expect(copy).toThrow(ResourceLimitError);
+    expect(copy).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: Number.MAX_SAFE_INTEGER }));
   });
 
   it('reports whether delete removed a key', () => {
