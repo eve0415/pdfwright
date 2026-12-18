@@ -231,6 +231,13 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       throw new ValidationError('native coordinate lies outside the Illustrator canvas', 'illustrator-model');
     }
   };
+  // Every artboard's corners are native coordinates, measured from the first artboard as the items are, so each artboard lies on the canvas the first one places.
+  for (const artboard of document.artboards) {
+    const x = artboard.x ?? 0;
+    const y = artboard.y ?? 0;
+    point([x, y]);
+    point([coordinate(x) + coordinate(artboard.width), coordinate(y) + coordinate(artboard.height)]);
+  }
   const positive = (value: Coordinate, name: string): number => {
     const number = coordinate(value);
     if (number < 0) {
