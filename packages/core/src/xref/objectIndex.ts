@@ -21,7 +21,7 @@ export interface IndexEntry {
   readonly type: IndexType;
   /** File offset for IN_FILE, object stream number for COMPRESSED. */
   readonly location: number;
-  /** Generation for IN_FILE and FREE, index within the object stream for COMPRESSED. */
+  /** Generation for IN_FILE and FREE, index within the object stream for COMPRESSED; a FREE generation is at most 65,535 and a COMPRESSED index at most MAX_GENERATION. */
   readonly generation: number;
 }
 
@@ -36,6 +36,13 @@ const INDEX = 'the slots of the cross-reference index';
 // The bytes of the four columns XrefEntries keeps for each entry it has room for.
 const ENTRY_COLUMN_BYTES = 17;
 
+// ISO 32000-1:2008, 7.5.4: "The maximum generation number is 65,535", at which an entry "shall never be reused".
+const MAX_FREE_GENERATION = 65_535;
+
+// The third field `XrefEntries` holds for an entry: a free entry's generation is held as at most 65,535, and an index within an object stream above MAX_GENERATION as MAX_GENERATION, at which no object stream holds a member (an object stream's header integers are held in one array, so it has fewer than 2^31 members), so that reading the member still refuses it.
+const heldThirdField = (type: EntryType, generation: number): number =>
+  type === FREE ? Math.min(generation, MAX_FREE_GENERATION) : type === COMPRESSED ? Math.min(generation, MAX_GENERATION) : generation;
+
 /** Copies `column` into the start of `empty`, a longer column of the same kind, and returns it. */
 export const grown = <T extends Uint8Array | Uint32Array | Int32Array | Float64Array>(column: T, empty: T): T => {
   empty.set(column);
@@ -45,6 +52,7 @@ export const grown = <T extends Uint8Array | Uint32Array | Int32Array | Float64A
 /**
  * Cross-reference entries in the order a section lists them, packed in columns of 17 bytes an entry rather than held as one object each: the object number, the type, the location and the generation.
  * For an in-file entry the location is the byte offset (ISO 32000-1:2008, 7.5.4); for an entry in an object stream it is the stream's number and the generation is the index within that stream (7.5.8.3).
+ * The columns are all an entry holds: a free entry's generation is held as at most 65,535 and an object-stream index as at most MAX_GENERATION, and the caller refuses an in-file generation above MAX_GENERATION.
  */
 export class XrefEntries {
   /** How many entries were added. */
@@ -55,8 +63,6 @@ export class XrefEntries {
   private types: Uint8Array;
   private locations: Float64Array;
   private generations: Uint32Array;
-  /** Generations above MAX_GENERATION by row, which `generations` cannot hold; created only when one occurs. */
-  private largeGenerations: Map<number, number> | undefined;
 
   /** Columns for `capacity` entries, which grow when more are added. */
   constructor(capacity: number) {
@@ -76,12 +82,7 @@ export class XrefEntries {
     this.numbers[row] = objectNumber;
     this.types[row] = type;
     this.locations[row] = location;
-    if (generation > MAX_GENERATION) {
-      this.largeGenerations ??= new Map();
-      this.largeGenerations.set(row, generation);
-    } else {
-      this.generations[row] = generation;
-    }
+    this.generations[row] = heldThirdField(type, generation);
     this.highest = Math.max(this.highest, objectNumber);
   }
 
@@ -112,7 +113,7 @@ export class XrefEntries {
   }
 
   generation(row: number): number {
-    return this.largeGenerations?.get(row) ?? this.generations[row] ?? 0;
+    return this.generations[row] ?? 0;
   }
 }
 
@@ -130,8 +131,6 @@ export class ObjectIndex {
   private readonly types: Uint8Array;
   private readonly locations: Float64Array;
   private readonly generations: Uint32Array;
-  /** Object-stream indexes above MAX_GENERATION by slot, which `generations` cannot hold; created only when one occurs. */
-  private largeIndexes: Map<number, number> | undefined;
   /** 1 for each slot whose in-file entry has been checked against its object's header, once checks are deferred; undefined while every entry is taken as checked. */
   private checkedHeaders: Uint8Array | undefined;
   /** The slots `append` has filled. */
@@ -207,7 +206,7 @@ export class ObjectIndex {
       : new ObjectIndex(size, allocate(Uint32Array, count, 'the object numbers of the cross-reference index'), count);
   }
 
-  /** Adds the entry of `objectNumber`, which is above that of every entry appended before it, to an index made by `ascending`. */
+  /** Adds the entry of `objectNumber`, which is above that of every entry appended before it, to an index made by `ascending`; `generation` is at most MAX_GENERATION. */
   append(objectNumber: number, type: EntryType, location: number, generation: number): void {
     const { numbers } = this;
     const slot = numbers === undefined ? objectNumber : this.appended++;
@@ -227,13 +226,8 @@ export class ObjectIndex {
     }
     this.types[slot] = type;
     this.locations[slot] = type === IN_FILE ? location + shift : location;
-    // ISO 32000-1:2008, 7.5.6: "the most recent copy of each object shall be the one accessed", so only the entry that wins is held; Table 18 bounds no index within an object stream, so one above MAX_GENERATION is kept exactly and reading the member refuses an index no member has.
-    if (type === COMPRESSED && generation > MAX_GENERATION) {
-      this.largeIndexes ??= new Map();
-      this.largeIndexes.set(slot, generation);
-    } else {
-      this.generations[slot] = generation;
-    }
+    // ISO 32000-1:2008, 7.5.6: "the most recent copy of each object shall be the one accessed", so only the entry that wins is held.
+    this.generations[slot] = generation;
   }
 
   private slot(objectNumber: number): number {
@@ -270,15 +264,16 @@ export class ObjectIndex {
     return {
       type: type === FREE || type === IN_FILE || type === COMPRESSED ? type : ABSENT,
       location: this.locations[slot] ?? 0,
-      generation: this.largeIndexes?.get(slot) ?? this.generations[slot] ?? 0,
+      generation: this.generations[slot] ?? 0,
     };
   }
 
-  /** Marks an in-use entry as free, as for an in-file entry whose offset is 0; a number without an entry stays absent. */
+  /** Marks an in-use entry as free, as for an in-file entry whose offset is 0, its generation held as a free entry's is; a number without an entry stays absent. */
   free(objectNumber: number): void {
     const slot = this.slot(objectNumber);
     if (slot >= 0 && this.types[slot] !== ABSENT) {
       this.types[slot] = FREE;
+      this.generations[slot] = heldThirdField(FREE, this.generations[slot] ?? 0);
     }
   }
 

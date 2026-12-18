@@ -258,6 +258,7 @@ const readSaveMode = (options: unknown): NonNullable<SaveOptions['mode']> => {
 /** An object's location in the loaded cross-reference index, including any recovery, without accounting for later edits or cache contents. */
 export type ObjectLocation =
   | { readonly kind: 'file'; readonly offset: number }
+  /** The object is member `index` of object stream `stream`; an index the cross-reference entry gives above 4,294,967,295 is given as 4,294,967,295, at which no object stream holds a member, so reading the reference throws a ParseError. */
   | { readonly kind: 'object-stream'; readonly stream: number; readonly index: number }
   /** The object number is in use with the generation `generation`, which differs from the reference's; reading the reference throws a ParseError under the default `generationMismatch` policy and reads as null under 'null'. Object-stream members have generation 0. */
   | { readonly kind: 'other-generation'; readonly generation: number }

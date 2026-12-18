@@ -710,6 +710,24 @@ describe('full rewrite', () => {
     expect(text(document.save({ mode: 'full' }).toBytes())).toMatch(table);
   });
 
+  // ISO 32000-1:2008, 7.5.4: "The maximum generation number is 65,535", so a free entry read with a higher generation, or an in-use entry at offset 0 freed as it is read, is written with 65,535, at which it is never reused, and its classic entry stays 20 bytes long.
+  it.each([
+    [65_535, 'f'],
+    [65_536, 'f'],
+    [4_294_967_295, 'f'],
+    [4_294_967_295, 'n'],
+  ])('writes an entry read with generation %i and type %s at generation 65,535', (generation, type) => {
+    const source = buildPdf([{ xref: 'classic', objects: [catalog, pages, page, content, { number: 5, body: 'null' }], trailer: '/Root 1 0 R' }], {
+      header: '%PDF-1.4',
+    });
+    const row = `${String(source.offsets.get(5) ?? 0).padStart(10, '0')} 00000 n \n`;
+    expect(source.text).toContain(row);
+    const document = loadDocument(latin1Bytes(source.text.replace(row, `0000000000 ${String(generation).padStart(5, '0')} ${type} \n`)));
+    expect(text(document.save({ mode: 'full' }).toBytes())).toMatch(
+      /\nxref\n0 6\n0000000005 65535 f \n(?:\d{10} 00000 n \n){4}0000000000 65535 f \ntrailer\n/u,
+    );
+  });
+
   it('writes a PDF 1.7 header for a source whose header names no version', () => {
     const saved = loadDocument(
       buildPdf([{ xref: 'classic', objects: [catalog, pages, page, content], trailer: '/Root 1 0 R' }], { header: '%PDF-' }).bytes,
