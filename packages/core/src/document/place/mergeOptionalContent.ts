@@ -790,7 +790,7 @@ type OrderEntry =
 /**
  * Projects a source Order tree onto the groups this merge adds (ISO 32000-1:2008, 8.11.4.3, Table 101), keeping labels and the children that follow a group.
  * A group appears once in an Order: a group placed before, in this tree or by an earlier merge, is left out and its children take its place. Other items are left out, and so is a collection left with no group.
- * Table 101 gives an array that is neither labelled nor after a group no meaning of its own, and written after a group it would read as that group's children, so its items take its place.
+ * An array without a label nests groups under the group before it (Table 101 and 8.11.4.3, EXAMPLE 2). One that follows no group in the source would read as the children of whatever group precedes it once appended to the target's Order, so its items take its place.
  * A node list reached again, as the reader shares one list for each indirect array, holds only groups placed by then and projects to nothing, so the work is linear in the tree as read.
  */
 const projectOrder = (order: PlacedOrder, added: ReadonlyMap<number, PdfReference>, placed: Set<number>): Array<OrderEntry> => {
@@ -812,7 +812,9 @@ const projectOrder = (order: PlacedOrder, added: ReadonlyMap<number, PdfReferenc
         }
         const children = project(node.children);
         if (reference === undefined) {
-          result.push(...children);
+          for (const child of children) {
+            result.push(child);
+          }
         } else {
           result.push({ kind: 'group', reference, children });
         }
@@ -820,7 +822,9 @@ const projectOrder = (order: PlacedOrder, added: ReadonlyMap<number, PdfReferenc
       }
       const children = project(node.children);
       if (node.label === undefined) {
-        result.push(...children);
+        for (const child of children) {
+          result.push(child);
+        }
       } else if (children.length > 0) {
         result.push({ kind: 'collection', label: node.label.bytes, children });
       }
@@ -929,12 +933,11 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
         radioMembers.set(radio.identity, known);
       }
     }
-    if (placement.order === undefined) {
-      order.push(...add.values());
-    } else {
-      const items = orderObjects(projectOrder(placement.order, add, placed));
-      projected ||= items.length > 0;
-      order.push(...items);
+    // Pushed one by one, since a spread call is bounded by the engine's argument limit.
+    const items = placement.order === undefined ? add.values() : orderObjects(projectOrder(placement.order, add, placed));
+    for (const item of items) {
+      projected ||= placement.order !== undefined;
+      order.push(item);
     }
   }
   if (all.length === 0) {
