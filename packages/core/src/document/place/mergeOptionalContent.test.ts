@@ -387,19 +387,25 @@ it('leaves layers from an undrawn form outside the saved catalog', () => {
   expect(properties(loadDocument(target.save().chunks))).toBeUndefined();
 });
 
-it.each([
-  ['direct marking', '', '/A 20 0 R', 'A', config('', '21 0 R')],
-  ['membership', '/OCGs[20 0 R]', '/M 22 0 R', 'M', config('', '21 0 R')],
-  ['visibility expression', '/OCGs[21 0 R]/VE[/Not 20 0 R]', '/M 22 0 R', 'M', config('', '21 0 R')],
-  ['group without a configuration', '', '/A 20 0 R', 'A', ''],
-  ['membership without a configuration', '/OCGs[]', '/M 22 0 R', 'M', ''],
-] as const)('refuses unregistered optional content through %s', (_, members, resources, property, catalog) => {
+const mergingPolicies = ['merge', 'merge-all'] as const;
+
+it.each(
+  (
+    [
+      ['direct marking', '', '/A 20 0 R', 'A', config('', '21 0 R')],
+      ['membership', '/OCGs[20 0 R]', '/M 22 0 R', 'M', config('', '21 0 R')],
+      ['visibility expression', '/OCGs[21 0 R]/VE[/Not 20 0 R]', '/M 22 0 R', 'M', config('', '21 0 R')],
+      ['group without a configuration', '', '/A 20 0 R', 'A', ''],
+      ['membership without a configuration', '/OCGs[]', '/M 22 0 R', 'M', ''],
+    ] as const
+  ).flatMap(([label, ...row]) => mergingPolicies.map(optionalContent => [label, optionalContent, ...row] as const)),
+)('refuses unregistered optional content through %s with %s', (_, optionalContent, members, resources, property, catalog) => {
   const source = pdf(
     [{ content: marked(property, '10 10 12 12 re f'), resources: `/Properties<<${resources}>>` }],
     [...layers, { number: 22, body: `<</Type/OCMD${members}>>` }],
     catalog,
   );
-  const place = (): PdfForm => placePage(createDocument(), source, 0);
+  const place = (): PdfForm => placePage(createDocument(), source, 0, { optionalContent });
   expect(place).toThrow(UnsupportedFeatureError);
   expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
 });
@@ -648,12 +654,15 @@ it('writes placed states before the target’s existing state entries', () => {
   });
 });
 
-it.each(['/Unknown', '21 1 R'])('refuses source state entries with %s before a listed group', unknown => {
-  const source = pdf([basicPage], layers, config(`/OFF[${unknown} 20 0 R]`, '20 0 R 21 0 R 21 1 R'));
-  const place = (): PdfForm => placePage(createDocument(), source, 0);
-  expect(place).toThrow(UnsupportedFeatureError);
-  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
-});
+it.each(['/Unknown', '21 1 R'].flatMap(unknown => mergingPolicies.map(optionalContent => [unknown, optionalContent] as const)))(
+  'refuses source state entries with %s before a listed group with %s',
+  (unknown, optionalContent) => {
+    const source = pdf([basicPage], layers, config(`/OFF[${unknown} 20 0 R]`, '20 0 R 21 0 R 21 1 R'));
+    const place = (): PdfForm => placePage(createDocument(), source, 0, { optionalContent });
+    expect(place).toThrow(UnsupportedFeatureError);
+    expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+  },
+);
 
 it.each(['loaded target', 'two sources'])('keeps equal groups distinct when placing into %s', scenario => {
   const first = pdf([basicPage], layers, config('/OFF[21 0 R]'));
