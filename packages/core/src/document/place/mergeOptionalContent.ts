@@ -936,9 +936,10 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
     // Pushed one by one, since a spread call is bounded by the engine's argument limit.
     const items = placement.order === undefined ? add.values() : orderObjects(projectOrder(placement.order, add, placed));
     for (const item of items) {
-      projected ||= placement.order !== undefined;
       order.push(item);
     }
+    // A carried Order tree decides the layer list even when none of its items is left, since the groups it omits are not presented.
+    projected ||= placement.order !== undefined && add.size > 0;
   }
   if (all.length === 0) {
     return false;
@@ -951,7 +952,9 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
   writeStates(read, nextDefault, on, off);
   append(read, nextDefault, LOCKED, locked);
   // ISO 32000-1:2008, Table 101: Order controls the layer list. An existing configuration keeps the viewer's fallback when it has no Order, unless a source Order tree is carried: an Order then lists the target's own groups first, since a group it omits is not presented.
-  if (defaults === undefined || nextDefault.has(ORDER)) {
+  if (defaults === undefined && projected) {
+    nextDefault.set(ORDER, layerArray(undefined, order));
+  } else if (defaults === undefined || nextDefault.has(ORDER)) {
     append(read, nextDefault, ORDER, order);
   } else if (projected) {
     const own = new Map(references(items(read, properties?.get(GROUPS), targetFailure)).map(group => [referenceKey(group), group]));

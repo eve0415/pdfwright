@@ -1136,6 +1136,8 @@ it('refuses an alternate configuration list far past the caps unless the report 
   expect(place(1, skipped).optionalContent).toStrictEqual({ groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1 });
 });
 
+const reachedA = { content: marked('A', word('A', 15)), resources: font + '/Properties<</A 20 0 R>>' };
+
 const mergeAll = (target: Parameters<typeof placePage>[0], source: LoadedDocument, page = 0): PdfForm =>
   placePage(target, source, page, { optionalContent: 'merge-all' });
 
@@ -1209,6 +1211,32 @@ it('lists the carried groups flat when the source has no order', () => {
   });
 });
 
+// ISO 32000-1:2008, Table 101: a group the Order omits is not presented, so an Order left with no carried group still hides every carried group.
+it.each(['/Order[]', '/Order[(Nothing)]'])('writes an empty order into a created target from a source with %s', order => {
+  const { document } = placedAll(treeSource(order));
+  expect(properties(document)).toStrictEqual({ OCGs: ['A', 'B', 'C', 'D', 'E'], D: { ON: ['A', 'B', 'D', 'E'], OFF: ['C'], Order: [] } });
+});
+
+it('lists only its own groups in the order of a loaded target without one when the source order lists no carried group', () => {
+  const target = pdf([{ content: '', resources: '' }], [group(20, 'Target')], config('', '20 0 R'));
+  append(target, mergeAll(target, treeSource('/Order[(Nothing)]')));
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
+    OCGs: ['Target', 'A', 'B', 'C', 'D', 'E'],
+    D: { ON: ['A', 'B', 'D', 'E'], OFF: ['C'], Order: ['Target'] },
+  });
+});
+
+it("keeps a group the source order omits out of a loaded target's new order when 'merge' placed every group the order lists", () => {
+  const source = pdf([reachedA], layers, config('/Order[20 0 R]'));
+  const target = pdf([{ content: '', resources: '' }], [group(20, 'Target')], config('', '20 0 R'));
+  append(target, placePage(target, source, 0));
+  append(target, mergeAll(target, source));
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
+    OCGs: ['Target', 'A', 'B'],
+    D: { ON: ['B', 'A'], Order: ['Target', 'A'] },
+  });
+});
+
 it('leaves out an order array reached again while it is read', () => {
   const source = pdf(
     [basicPage],
@@ -1275,7 +1303,6 @@ it('changes nothing in a loaded target on a second merge-all placement from the 
   expect(first).toMatchObject({ D: { Order: ['Target', ...projectedTree] } });
 });
 
-const reachedA = { content: marked('A', word('A', 15)), resources: font + '/Properties<</A 20 0 R>>' };
 const templateSource = (): LoadedDocument =>
   pdf([reachedA], [...layers, group(22, 'C')], config('/Order[[(Template) 20 0 R[21 0 R]] 22 0 R]', '20 0 R 21 0 R 22 0 R'));
 
