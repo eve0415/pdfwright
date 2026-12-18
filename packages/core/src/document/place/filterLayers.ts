@@ -23,7 +23,7 @@ import { isRegular, isWhitespace } from '../../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../../parse/lexer.ts';
 import { pollStop } from '../operation.ts';
 
-/** The operations and decoded content bytes a layer filter may read, as `renderPage`'s `maxOperations` and `maxContentBytes` bound what it interprets, with what the filter has read so far; one budget is shared by every stream a placement filters. */
+/** The operations and decoded content bytes a layer filter may read, with the bytes its render-mode wrappers add, as `renderPage`'s `maxOperations` and `maxContentBytes` bound what it interprets, with what the filter has read so far; one budget is shared by every stream a placement filters. */
 export interface LayerFilterBudget extends InterpreterLimits {
   operations: number;
   contentBytes: number;
@@ -314,7 +314,7 @@ class Filter {
     }
   }
 
-  // 9.4.3, Table 109: a hidden show stays, since it still moves the text position and, for ", sets the word and character spacing, but is written in a render mode that paints nothing (8.11.3.1). Consecutive hidden shows share one wrapper, which restores the Tr operand in force as it was written.
+  // 9.4.3, Table 109: a hidden show stays, since it still moves the text position and, for ", sets the word and character spacing, but is written in a render mode that paints nothing (8.11.3.1). Consecutive hidden shows share one wrapper, which restores the Tr operand in force as it was written; the bytes a wrapper adds count against maxContentBytes, since a Tr operand can be long.
   private show(start: number, end: number): void {
     if (!this.hidden()) {
       this.run = undefined;
@@ -332,7 +332,13 @@ class Filter {
       this.edits[this.run.restore] = restore;
       return;
     }
-    this.edits.push({ start, end: start, text: `${String(mode)} Tr `, through: false });
+    const open: Edit = { start, end: start, text: `${String(mode)} Tr `, through: false };
+    const { budget } = this.context;
+    budget.contentBytes += open.text.length + restore.text.length;
+    if (budget.contentBytes > budget.maxContentBytes) {
+      throw tooManyBytes(budget.maxContentBytes);
+    }
+    this.edits.push(open);
     this.run = { mode, restore: this.edits.length };
     this.edits.push(restore);
   }
@@ -571,7 +577,7 @@ const writeEdited = (bytes: ReturnType<typeof byteView>, length: number, edits: 
  * A hidden text show stays, so that it still moves the text position and `"` still sets the spacing (9.4.3, Table 109), and is wrapped as `<k> Tr <show> <restore> Tr`, `<restore>` being the Tr operand in force as written and consecutive hidden shows sharing one wrapper: `k` is 3 in modes 0 to 2 and 7 in modes 4 to 6, so that hidden clipping text still clips, and 3 in every mode for a Type 3 font or a font that cannot be resolved; a show in mode 3, or in mode 7 in another font, is not wrapped (9.3.6, Table 106). The stream starts in mode 0 with no font, and Tf or a graphics state's Font entry selects one (8.4.5, Table 58). A kept show, in any mode, is kept content of its group, and a hidden one is not.
  * Form XObjects are copied as they are, whatever their visibility, and count as kept content of their group.
  * Content that cannot be read, such as an unterminated string, throws the ParseError of the content reader rather than being cut short (ISO 32000-1:2008, 7.8.2).
- * The operations and decoded bytes read count against `filter.budget`: past its maxOperations throws ResourceLimitError `max-operations`, past its maxContentBytes `max-content-bytes`, and graphics states or marked content nested deeper than 64 `graphics-state-depth` or `marked-content-depth`.
+ * The operations and decoded bytes read, and the bytes the render-mode wrappers add, count against `filter.budget`: past its maxOperations throws ResourceLimitError `max-operations`, past its maxContentBytes `max-content-bytes`, and graphics states or marked content nested deeper than 64 `graphics-state-depth` or `marked-content-depth`.
  */
 export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntries | undefined, filter: LayerFilter): Uint8Array<ArrayBuffer> => {
   const { budget } = filter;

@@ -459,6 +459,16 @@ describe('filterLayers', () => {
       expect(at.result).toStrictEqual(expect.objectContaining({ reason: 'stopped' }));
     });
 
+    it('counts the bytes render-mode wrappers add against maxContentBytes, so that a long Tr operand cannot grow the output past it', () => {
+      const spelling = `${'0'.repeat(1000)}2`;
+      const hidden = `BT /F 8 Tf ${spelling} Tr /OC /A BDC (A) Tj EMC ET`;
+      // 3 Tr and a space before the show, and the Tr operand as written with Tr after it.
+      const needed = hidden.length + '3 Tr '.length + spelling.length + ' Tr'.length;
+      expect(filter(hidden, 'keep', { maxContentBytes: needed })).toBe(`BT /F 8 Tf ${spelling} Tr 3 Tr (A) Tj ${spelling} Tr ET`);
+      expect(() => filter(hidden, 'keep', { maxContentBytes: needed - 1 })).toThrow(ResourceLimitError);
+      expect(() => filter(hidden, 'keep', { maxContentBytes: needed - 1 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+    });
+
     it('refuses a limit that is not a non-negative safe integer', () => {
       expect(() => layerFilterBudget('filterLayers', { maxOperations: -1 })).toThrow(InvalidArgumentError);
       expect(() => layerFilterBudget('filterLayers', { maxContentBytes: 0.5 })).toThrow(InvalidArgumentError);
