@@ -20,9 +20,6 @@ export interface WriteContentOptions {
   readonly fractionDigits?: number;
 }
 
-/** An operation to write: `stream` and `offset` mean nothing in the one stream written, so a `ContentOperation` passes as it is and a built one needs neither. */
-export type WrittenContentOperation = Pick<ContentOperation, 'operator' | 'operands' | 'inlineImage'>;
-
 const quiet: LexContext = {
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
   maxObjectBytes: Number.POSITIVE_INFINITY,
@@ -317,7 +314,10 @@ const checkFractionDigits = (options: unknown): number | undefined => {
  * Throws InvalidArgumentError with `argument` `options` or `options.fractionDigits` for options that are not an object or a `fractionDigits` that is not undefined, null or an integer from 0 to 10, and as `serializeObject` throws for a value it cannot write, such as an integer that is not safe, a real that is not finite or an array with a hole (`sparse-array`); a value that contains itself passes the 16,384 values first.
  * No document is read, so nothing counts toward a document's operation limits.
  */
-export const writeContentOperations = (operations: Iterable<WrittenContentOperation>, options: WriteContentOptions = {}): Uint8Array<ArrayBuffer> => {
+export const writeContentOperations = (
+  operations: Iterable<Pick<ContentOperation, 'operator' | 'operands' | 'inlineImage'>>,
+  options: WriteContentOptions = {},
+): Uint8Array<ArrayBuffer> => {
   const mode: WriteMode = { kind: 'as-read', options: { fractionDigits: checkFractionDigits(options) } };
   const output = new ByteWriter();
   const head = new ByteWriter();

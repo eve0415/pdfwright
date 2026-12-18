@@ -1,7 +1,7 @@
 import type { InvalidArgumentReason } from '../error/invalidArgumentError.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ContentOperand, ContentOperation } from './contentOperations.ts';
-import type { WriteContentOptions, WrittenContentOperation } from './writeContentOperations.ts';
+import type { WriteContentOptions } from './writeContentOperations.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -12,6 +12,9 @@ import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
 import { readContentOperations } from './contentOperations.ts';
 import { writeContentOperations } from './writeContentOperations.ts';
+
+// An operation as the writer takes it: `stream` and `offset` mean nothing in the one stream written.
+type WrittenContentOperation = Pick<ContentOperation, 'operator' | 'operands' | 'inlineImage'>;
 
 const written = (operations: Iterable<WrittenContentOperation>, options?: WriteContentOptions): string =>
   latin1Text(writeContentOperations(operations, options));
