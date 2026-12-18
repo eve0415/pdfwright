@@ -221,6 +221,7 @@ export { cmyk, gray, rgb } from './document/color.ts';
 export type { DeviceColor } from './document/color.ts';
 export type { GraphicsStateOptions, PaintOptions } from './document/contentBuilder.ts';
 export type { Separation, SeparationOptions } from './document/separation.ts';
+export type { IccBased, IccBasedOptions, IccColor } from './document/iccBased.ts';
 export type { ImageInput, ImageDecodeParms, PrepareFlateImageOptions, PrepareImageLimits, PrepareJpegImageOptions } from './document/encodedImage.ts';
 export { prepareFlateImage, prepareJpegImage } from './document/encodedImage.ts';
 export { prepareImage } from './document/image.ts';

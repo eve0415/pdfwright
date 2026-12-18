@@ -9,6 +9,7 @@ import type { ContentBuilder } from './contentBuilder.ts';
 import type { FontNumbers, FontRecord, WritingMode } from './fontRecord.ts';
 import type { FormCatalogEdit, FormObjects } from './formRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
+import type { IccBased, IccBasedOptions } from './iccBased.ts';
 import type { ImageOptions, ImageRecord, ImageSourceOptions, PdfImage } from './image.ts';
 import type { DocumentPieceInfoInput, PieceInfoInput, PieceInfoRecord } from './pieceInfo.ts';
 import type { PdfRect } from './rect.ts';
@@ -35,6 +36,7 @@ import { createDocumentHandles } from './documentHandles.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
 import { groupObject } from './group.ts';
+import { createIccBased, iccSpaceStream } from './iccBased.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from './operation.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
@@ -82,6 +84,13 @@ export interface PageOptions {
 export interface PdfDocument {
   addPage: (options: PageOptions) => PdfPage;
   separation: (options: SeparationOptions) => Separation;
+  /**
+   * Writes an ICCBased colour space (ISO 32000-1:2008, 8.6.5.5) as a stream holding the Flate-compressed profile, with N from the profile's data colour space and the device space of that N as Alternate, even if nothing draws with it.
+   * A profile with bytes identical to an earlier call's returns that call's space, so the document holds one stream for it.
+   * The profile must be an input, display, output or colour space profile with Gray, RGB or CMYK data and the device-to-PCS transform ICC.1 requires for that data: AToB0, or for RGB the colorant and TRC tags, or for Gray the grayTRC tag; any other throws ValidationError with reason `color-space`.
+   * A malformed profile throws InvalidProfileError, one over 24 MiB ResourceLimitError, and one with multi-process element tags UnsupportedFeatureError with reason `icc-mpet`.
+   */
+  iccBased: (options: IccBasedOptions) => IccBased;
   /**
    * Flate-compresses raw samples and any soft mask at registration, even if the image is never drawn or the document is never saved.
    * Attaching a prepared source shares its encoding and reuses the document's handle for that source and colour space.
@@ -291,6 +300,8 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
   const pages: Array<PageRecord> = [];
   const callerObjects: Array<PdfObject> = [];
   const optionalContentGroups: Array<PdfReference> = [];
+  // The compressed profile each ICCBased space retains in its stream object; Flate output is deterministic, so identical profiles compress to identical bytes.
+  const iccSpaces: Array<{ readonly data: Uint8Array; readonly space: IccBased }> = [];
   let documentPieceInfo: PieceInfoRecord | undefined;
   const limits = { maxProcessedBytes: defaultMaxProcessedBytes(0), maxImageBytes: defaultMaxImageBytes(0) };
   const fractionDigits = options.fractionDigits ?? DEFAULT_FRACTION_DIGITS;
@@ -304,6 +315,18 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       records.optionalContentGroups.set(handle, reference);
       optionalContentGroups.push(reference);
       return handle;
+    },
+    iccBased: (iccOptions): IccBased => {
+      const { components, data, object } = iccSpaceStream(iccOptions);
+      const existing = iccSpaces.find(entry => entry.data.length === data.length && entry.data.every((byte, index) => byte === data[index]));
+      if (existing !== undefined) {
+        return existing.space;
+      }
+      const reference = document.object(object);
+      const space = createIccBased(components);
+      records.iccSpaces.set(space, { reference });
+      iccSpaces.push({ data, space });
+      return space;
     },
     object: (value): PdfReference => {
       return withOperation([document], limits, () => {

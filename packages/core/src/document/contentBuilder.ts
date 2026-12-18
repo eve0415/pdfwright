@@ -7,6 +7,7 @@ import type { DeviceColor } from './color.ts';
 import type { PdfFont } from './fontRecord.ts';
 import type { PdfForm } from './formRecord.ts';
 import type { PdfGroup } from './group.ts';
+import type { IccBased, IccColor } from './iccBased.ts';
 import type { PdfImage } from './image.ts';
 import type { PathCommand } from './pathShape.ts';
 import type { Separation } from './separation.ts';
@@ -48,8 +49,8 @@ export interface GraphicsStateOptions {
 
 // A form starts from the graphics state of the content that invokes it (ISO 32000-1:2008, 8.10.1), so until it sets a parameter itself the value is 'inherited'; the text state parameters are part of the graphics state (9.3.1).
 export interface CurrentGraphicsState extends TextStateKnowledge {
-  fillColor: DeviceColor | Separation | 'inherited';
-  strokeColor: DeviceColor | Separation | 'inherited';
+  fillColor: DeviceColor | Separation | IccColor | 'inherited';
+  strokeColor: DeviceColor | Separation | IccColor | 'inherited';
   overprintFill: boolean | 'inherited';
   overprintStroke: boolean | 'inherited';
   overprintMode: 0 | 1 | 'inherited';
@@ -69,7 +70,10 @@ export interface WhiteRequirement {
   readonly space: WhiteCondition;
 }
 
-/** Acknowledgment for paint that may disappear under white overprint; omission is false, and unacknowledged cases raise ValidationError with reason `invisible-overprint` under ISO 32000-1:2008, 8.6.7. */
+/**
+ * Acknowledgment for paint that may disappear under white overprint; omission is false, and unacknowledged cases raise ValidationError with reason `invisible-overprint` under ISO 32000-1:2008, 8.6.7.
+ * All-zero DeviceCMYK counts as white, and so does an all-zero colour in a four-component ICCBased space, on the assumption of a reader that converts that space to its CMYK device, where 8.6.5.7 and 8.6.7 apply overprint mode 1 to it; a reader that does not lets the zero paint knock out (11.7.4.3, Table 148).
+ */
 export interface PaintOptions {
   /** Allows painting that overprint settings may make invisible. */
   acknowledgeInvisibleOverprint?: boolean;
@@ -85,6 +89,7 @@ export interface ContentSummary {
 export interface ContentHooks {
   registerGraphicsState?: (options: GraphicsStateOptions) => string;
   registerSeparation?: (separation: Separation) => string;
+  registerIccSpace?: (space: IccBased) => string;
   registerImage?: (image: PdfImage) => string;
   imageMask?: (image: PdfImage) => boolean;
   groupSummary?: (group: PdfGroup) => ContentSummary;
@@ -142,10 +147,14 @@ export interface ContentBuilder {
   lineCap: (cap: 'butt' | 'round' | 'square') => void;
   miterLimit: (limit: ContentNumber) => void;
   dash: (array: Array<ContentNumber>, phase: ContentNumber) => void;
-  /** Sets the nonstroking colour (ISO 32000-1:2008, 8.6.8); a Separation takes a tint in 0–1 and a device colour none. A colour of any other kind throws InvalidArgumentError with reason `color-kind` before anything is written or the current colour changes. */
-  fillColor: (color: DeviceColor | Separation, tint?: number) => void;
+  /**
+   * Sets the nonstroking colour (ISO 32000-1:2008, 8.6.8); a Separation takes a tint in 0–1, and a device or ICCBased colour none, which throws ValidationError.
+   * An ICCBased colour whose space another document created throws ValidationError with reason `foreign-color-space`, and one whose component count differs from its space's throws reason `color-components`.
+   * A colour of any other kind throws InvalidArgumentError with reason `color-kind`. Nothing is written and the current colour stays when any of these is thrown.
+   */
+  fillColor: (color: DeviceColor | Separation | IccColor, tint?: number) => void;
   /** Sets the stroking colour as `fillColor` sets the nonstroking one, with the same refusals. */
-  strokeColor: (color: DeviceColor | Separation, tint?: number) => void;
+  strokeColor: (color: DeviceColor | Separation | IccColor, tint?: number) => void;
   graphicsState: (options: GraphicsStateOptions) => void;
   /** Paints an image XObject into the unit square under `matrix`; a stencil paints with the current nonstroking colour (ISO 32000-1:2008, 8.9.5.1, Table 89), so it takes `PaintOptions` as a fill does, and an image with its own colour space ignores them. */
   image: (image: PdfImage, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber], options?: PaintOptions) => void;
@@ -347,6 +356,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   const stack: Array<CurrentGraphicsState> = [];
   const localStates = new Map<string, string>();
   const localSeparations = new Map<Separation, string>();
+  const localIccSpaces = new Map<IccBased, string>();
   const localImages = new Map<PdfImage, string>();
   const localGroups = new Map<PdfGroup, string>();
   const localFonts = new Map<PdfFont, string>();
@@ -382,11 +392,44 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     }
     return name;
   };
-  const paintColor = (color: DeviceColor | Separation, tint: number | undefined, stroking: boolean): void => {
+  const iccSpaceName = (space: IccBased): string => {
+    let name = localIccSpaces.get(space);
+    if (name === undefined) {
+      if (hooks.registerIccSpace === undefined) {
+        throw new ValidationError('an ICCBased colour needs content of the document that created its space', 'foreign-color-space');
+      }
+      name = hooks.registerIccSpace(space);
+      localIccSpaces.set(space, name);
+    }
+    return name;
+  };
+  const paintColor = (color: DeviceColor | Separation | IccColor, tint: number | undefined, stroking: boolean): void => {
     // A caller without type checking can pass any kind, and indexing the operator table with one it lacks would write `undefined` as the operator.
     const kind: string = color.kind;
-    if (kind !== 'Separation' && !Object.hasOwn(DEVICE_OPERATORS, kind)) {
-      throw new InvalidArgumentError('colour kind is not DeviceGray, DeviceRGB, DeviceCMYK or Separation', 'color-kind', 'color');
+    if (kind !== 'Separation' && kind !== 'ICCBased' && !Object.hasOwn(DEVICE_OPERATORS, kind)) {
+      throw new InvalidArgumentError('colour kind is not DeviceGray, DeviceRGB, DeviceCMYK, Separation or ICCBased', 'color-kind', 'color');
+    }
+    if (color.kind === 'ICCBased') {
+      if (tint !== undefined) {
+        throw new ValidationError('an ICCBased colour does not accept a tint');
+      }
+      // A colour built by hand rather than by its space's `color`, or the space passed in place of a colour, can carry any number of components, and ISO 32000-1:2008, 8.6.8, Table 74 gives scn one operand per component of the current space.
+      const given: { readonly space: unknown; readonly components: unknown } = color;
+      const { space } = given;
+      if (
+        !Array.isArray(given.components) ||
+        typeof space !== 'object' ||
+        space === null ||
+        !('components' in space) ||
+        given.components.length !== space.components
+      ) {
+        throw new ValidationError('an ICCBased colour needs as many components as its space', 'color-components');
+      }
+      const operands = line(stroking ? 'SCN' : 'scn', color.components);
+      const name = iccSpaceName(color.space);
+      push(`/${name} ${stroking ? 'CS' : 'cs'}\n`);
+      push(operands);
+      return;
     }
     if (color.kind === 'Separation') {
       if (tint === undefined || !Number.isFinite(tint) || tint < 0 || tint > 1) {
@@ -406,14 +449,19 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     const color = stroking ? state.strokeColor : state.fillColor;
     return {
       stroking,
-      color: color === 'inherited' ? 'inherited' : color.kind === 'DeviceCMYK' && color.components.every(component => component === 0),
+      color:
+        color === 'inherited'
+          ? 'inherited'
+          : (color.kind === 'DeviceCMYK' || (color.kind === 'ICCBased' && color.space.components === 4)) &&
+            color.components.every(component => component === 0),
       overprint: stroking ? state.overprintStroke : state.overprintFill,
       mode: state.overprintMode === 'inherited' ? 'inherited' : state.overprintMode === 1,
       space: blendingSpace === 'inherited' ? 'inherited' : blendingSpace === 'DeviceCMYK',
     };
   };
   // ISO 32000-1:2008, 8.6.7: "When the overprint mode is 1 (also called nonzero overprint mode), a tint value of 0.0 for a source colour component shall leave the corresponding component of the previously painted colour unchanged."
-  // 11.7.4.3 applies that only when "the current colour space and group colour space are both DeviceCMYK", so an all-zero DeviceCMYK paint with overprint on prints on no plate.
+  // 8.6.7 applies that when the current colour space is DeviceCMYK "(or is implicitly converted to DeviceCMYK)", and 8.6.5.7 says that under that implicit conversion of a CIE-based space the nonzero overprint mode "shall determine the interpretation of colour component values in the space", and 11.7.4.3 applies it only where the group colour space is DeviceCMYK too, so there an all-zero paint in DeviceCMYK or in a four-component ICCBased space, with overprint on, prints on no plate.
+  // A writer cannot know whether a reader converts implicitly (8.6.5.7, NOTE 3), and one that does not lets the zero ICCBased paint knock out (11.7.4.3, Table 148); the ICCBased case is refused on the assumption of a reader that matches the profile to its CMYK device.
   // A condition a form inherits is kept as a requirement and settled where the form is placed.
   // Throws for a paint that is invisible white, and returns what records a requirement that depends on inherited state, so that a caller can record it only once the paint is written.
   const assess = (...[requirement, options, message]: [WhiteRequirement, PaintOptions | undefined, string]): (() => void) => {
@@ -432,7 +480,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     assess(...settling)();
   };
   const WHITE_MESSAGE =
-    'Writer policy: DeviceCMYK white with overprint mode 1 leaves underlying colorants unchanged and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge';
+    'Writer policy: all-zero DeviceCMYK or four-component ICCBased colour with overprint mode 1 leaves underlying colorants unchanged and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge';
   const checkWhiteOverprint = (stroking: boolean, options?: PaintOptions): void => {
     settle(currentConditions(stroking), options, WHITE_MESSAGE);
   };
@@ -449,7 +497,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
           space: resolve(requirement.space, current.space),
         },
         options,
-        'Writer policy: DeviceCMYK white inside this group gets overprint mode 1 from the graphics state here and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge',
+        'Writer policy: all-zero DeviceCMYK or four-component ICCBased colour inside this group gets overprint mode 1 from the graphics state here and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge',
       );
     }
   };

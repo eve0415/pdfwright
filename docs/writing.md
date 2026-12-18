@@ -52,6 +52,16 @@ The prepared source keeps only encoded bytes after the call returns. The returne
 
 See [writing images](../packages/core/README.md#writing-images) for component layouts, validation and buffer ownership.
 
+## ICC-based colours
+
+Call `document.iccBased({ profile })` with the bytes of an ICC profile to draw in the colour space that profile describes, then pass `space.color(...components)` to `fillColor` or `strokeColor`. The call writes the profile once, Flate-compressed, with N taken from the profile's data colour space and the device space with that N as its Alternate, even when nothing draws with it. A second call with identical bytes returns the same space, so a document holds one stream per distinct profile however many pages, groups and forms draw with it, while a profile whose bytes differ in any way, even only in its header, becomes a second stream.
+
+The profile must be an input, display, output or colour space profile with Gray, RGB or CMYK data, and it must hold the transform from device colours to the profile connection space that ICC.1 requires for that data: AToB0, or for RGB the colorant and TRC tags, or for Gray the grayTRC tag. Readers use only that direction (ISO 32000-1:2008, 8.6.5.5), and one that found it missing would draw the Alternate without saying so. `iccBased` refuses such a profile, any other class or data colour space, and Lab profiles with `ValidationError` reason `color-space`.
+
+`color` takes exactly as many components as the space has, 1, 3 or 4, each from 0 to 1, and refuses anything else with reason `color-components`; `fillColor` and `strokeColor` refuse a colour whose component count differs from its space's in the same way. An ICC-based colour takes no tint. A space belongs to the document that created it, so drawing its colours in another document or on a loaded page throws reason `foreign-color-space`.
+
+An all-zero colour in a four-component space counts as white for the `invisible-overprint` check, as all-zero DeviceCMYK does. That assumes a reader that converts the space to its CMYK device, where overprint mode 1 leaves the plates of zero components untouched (8.6.5.7 and 8.6.7); a reader that does not lets the paint knock out. Pass `acknowledgeInvisibleOverprint: true` to draw it anyway.
+
 ## Embedding CFF fonts
 
 `embedFont` writes a font with CFF outlines as a CID-keyed CFF program that keeps only the subroutines its shown glyphs reach, which it finds by walking each glyph's charstring. A walk can stop before a glyph's end, at a charstring Adobe Technical Note #5177 does not allow, at calls nested more than 10 deep or past its step budget, and the two kinds of font then part:

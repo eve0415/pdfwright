@@ -42,6 +42,7 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
   const fontHost = createFontHost();
   const records: DocumentRecords = {
     separations: new WeakMap(),
+    iccSpaces: new WeakMap(),
     images: new WeakMap(),
     groups: new WeakMap(),
     optionalContentGroups: new WeakMap(),
