@@ -282,9 +282,8 @@ const tooManySequences = (): ResourceLimitError =>
 
 const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)} R`;
 
-// A resource name an operation looks up, with the offset the operation starts at and whether the name is absent from the resources the stream reads.
+// A resource name operations of a stream look up, and whether it is absent from the resources the stream reads, which is the same at every use.
 interface NameUse {
-  readonly start: number;
   readonly category: ResourceCategory;
   readonly name: string;
   readonly absent: boolean;
@@ -364,8 +363,12 @@ class Filter {
   // The bytes the render-mode wrappers among the edits add, charged to the budget.
   private charged = 0;
   private readonly categories = new Map<ResourceCategory, PdfDictionaryEntries | undefined>();
-  // Every resource name an operation looks up, in the order of the operations, with the offset the operation starts at.
-  private readonly uses: Array<NameUse> = [];
+  // Every resource name an operation looks up, in the order of the operations: the offset the operation starts at and the index of the name in `nameUses`, each name listed once by its category and name, so that a use costs two numbers.
+  private readonly nameIds = new Map<string, number>();
+  private readonly nameUses: Array<NameUse> = [];
+  private useStarts = new Float64Array(16);
+  private useIds = new Uint32Array(16);
+  private useCount = 0;
   private readonly storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
   private readonly bytes: ByteView;
 
@@ -529,16 +532,41 @@ class Filter {
     let absent = false;
     let index = 0;
     let reach = 0;
-    for (const use of this.uses) {
-      for (let edit = covering[index]; edit !== undefined && edit.start <= use.start; edit = covering[++index]) {
+    for (let at = 0; at < this.useCount; at++) {
+      const start = this.useStarts[at] ?? 0;
+      for (let edit = covering[index]; edit !== undefined && edit.start <= start; edit = covering[++index]) {
         reach = Math.max(reach, edit.end);
       }
-      if (reach <= use.start) {
+      const use = this.nameUses[this.useIds[at] ?? 0];
+      if (reach <= start && use !== undefined) {
         addName(names, use.category, use.name);
         absent ||= use.absent;
       }
     }
     return { names, absent };
+  }
+
+  // Records that the operation starting at `start` looks up `name` of `category`.
+  private use(start: number, category: ResourceCategory, name: Uint8Array): void {
+    const text = latin1(name);
+    const key = `${category} ${text}`;
+    let id = this.nameIds.get(key);
+    if (id === undefined) {
+      id = this.nameUses.length;
+      this.nameIds.set(key, id);
+      this.nameUses.push({ category, name: text, absent: this.resource(this.named(category), name) === undefined });
+    }
+    if (this.useCount === this.useStarts.length) {
+      const starts = new Float64Array(this.useCount * 2);
+      starts.set(this.useStarts);
+      this.useStarts = starts;
+      const ids = new Uint32Array(this.useCount * 2);
+      ids.set(this.useIds);
+      this.useIds = ids;
+    }
+    this.useStarts[this.useCount] = start;
+    this.useIds[this.useCount] = id;
+    this.useCount++;
   }
 
   step(operation: SpannedContentOperation<MemoryStreamBytes>): void {
@@ -550,7 +578,7 @@ class Filter {
     }
     const { values } = checked;
     forEachNameUse(operator, values, operation.inlineImage, (category, name) => {
-      this.uses.push({ start, category, name: latin1(name), absent: this.resource(this.named(category), name) === undefined });
+      this.use(start, category, name);
     });
     if (ENDS_HIDDEN_RUN.has(operator)) {
       this.run = undefined;
@@ -1079,6 +1107,8 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     }
   }
   const holders = new Map<string, { readonly reference: PdfReference; readonly resources: PdfDictionaryEntries }>();
+  // The names streams copied unfiltered use, by the dictionary they are looked up in, each followed once.
+  const reached = new Map<PdfDictionaryEntries, UsedNames>();
   const scanned = new Set<PdfDictionaryEntries | string>();
   // Reads a stream copied unfiltered, whose names `resources` resolves: its own or those of `holder` when `own` is set, and the page's otherwise.
   const scan = (stream: PdfStream, resources: PdfDictionaryEntries | undefined, own: boolean, holder: PdfReference | undefined): void => {
@@ -1091,7 +1121,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
       throw tooManyBytes(budget.maxContentBytes);
     }
     const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
-    const names: Array<readonly [ResourceCategory, string]> = [];
+    const names: UsedNames = new Map();
     for (const operation of readContentByteSpans(decoded, document.maxNesting)) {
       if (++budget.operations > budget.maxOperations) {
         throw tooManyOperations(budget.maxOperations);
@@ -1115,16 +1145,22 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
         throw usesOptionalContent();
       }
       forEachNameUse(operator, checked.values, operation.inlineImage, (category, name) => {
-        names.push([category, latin1(name)]);
+        addName(names, category, latin1(name));
       });
     }
     if (resources === undefined) {
       return;
     }
     const kept = namesOf(resources);
-    for (const [category, name] of names) {
-      addName(kept, category, name);
-      pending.push({ resources, category, name, unfiltered: true });
+    const followed = reached.get(resources) ?? new Map<ResourceCategory, Set<string>>();
+    reached.set(resources, followed);
+    for (const [category, set] of names) {
+      for (const name of set) {
+        addName(kept, category, name);
+        if (addName(followed, category, name)) {
+          pending.push({ resources, category, name, unfiltered: true });
+        }
+      }
     }
     if (!own) {
       raise(resources, 'names');

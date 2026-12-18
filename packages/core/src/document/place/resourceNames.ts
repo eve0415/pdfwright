@@ -80,14 +80,18 @@ export const forEachNameUse = (
   }
 };
 
-/** Adds `name` to the names of `category` in `names`. */
-export const addName = (names: UsedNames, category: ResourceCategory, name: string): void => {
+/** Adds `name` to the names of `category` in `names`, and tells whether it was not there before. */
+export const addName = (names: UsedNames, category: ResourceCategory, name: string): boolean => {
   const set = names.get(category);
   if (set === undefined) {
     names.set(category, new Set([name]));
-  } else {
-    set.add(name);
+    return true;
   }
+  if (set.has(name)) {
+    return false;
+  }
+  set.add(name);
+  return true;
 };
 
 /** Values to write in place of entries of a resource dictionary's categories, by category and name as Latin-1 text. */
