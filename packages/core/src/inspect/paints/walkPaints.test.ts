@@ -523,6 +523,288 @@ describe('paints whose colour is unknown', () => {
   });
 });
 
+// `cm` operands below 2^31 whose product passes the largest double: 2 × 10^9 to the 33rd power is about 8.6 × 10^306, to the 34th it is infinite, and later products make NaN from 0 × infinity.
+const overflowing = (count: number): string => '2000000000 0 0 2000000000 0 0 cm '.repeat(count);
+const overflowingFill = (count: number): Walked => walk({ content: `${overflowing(count)}1 0 0 rg ${FILL}` });
+// ISO 32000-1:2008, 8.3.4: `cm` premultiplies the CTM by its operand.
+const concatenated = (chain: ReadonlyArray<readonly [number, number, number, number, number, number]>): ReadonlyArray<number> =>
+  chain.reduce<ReadonlyArray<number>>(
+    ([a2 = 0, b2 = 0, c2 = 0, d2 = 0, e2 = 0, f2 = 0], [a, b, c, d, e, f]) => [
+      a * a2 + b * c2,
+      a * b2 + b * d2,
+      c * a2 + d * c2,
+      c * b2 + d * d2,
+      e * a2 + f * c2 + e2,
+      e * b2 + f * d2 + f2,
+    ],
+    [1, 0, 0, 1, 0, 0],
+  );
+
+describe('transformation matrices that are not finite', () => {
+  const RED: PaintColour = { space: { family: 'DeviceRGB' }, components: [1, 0, 0], substituted: false, alternate: undefined };
+  const COMMON = { inline: false, alpha: 1, blendMode: 'Normal', softMasked: false, transfer: false, sources: [{ kind: 'page' }] } as const;
+
+  it('reports a paint under a NaN matrix without its transform, as unknown, and one optional content hides as leaving no mark', () => {
+    const { paints, walk: result } = walk({ content: `${overflowing(40)}1 0 0 rg ${FILL} /OC /Off BDC ${FILL} EMC`, resources: PROPERTIES });
+    expect([paints, result.complete, result.warnings.map(warning => warning.code)]).toStrictEqual([
+      [
+        {
+          ...COMMON,
+          sequence: 0,
+          operation: 'fill',
+          hidden: false,
+          transform: undefined,
+          markedContent: [],
+          mark: 'unknown',
+          unknownBecause: 'geometry-not-finite',
+          colour: RED,
+        },
+        {
+          ...COMMON,
+          sequence: 1,
+          operation: 'fill',
+          hidden: true,
+          transform: undefined,
+          markedContent: [{ tag: 'OC', mcid: undefined, optionalContent: 'hidden' }],
+          mark: 'none',
+          noMarkBecause: 'optional-content',
+        },
+      ],
+      false,
+      ['bad-operands', 'bad-operands'],
+    ]);
+  });
+
+  it('reports the largest finite matrix the fixture reaches, and refuses an infinite one', () => {
+    const finite = overflowingFill(33);
+    const infinite = overflowingFill(34);
+    expect([
+      [finite.paints, finite.walk.complete, finite.walk.warnings],
+      [infinite.paints, infinite.walk.complete, infinite.walk.warnings.map(warning => warning.code)],
+    ]).toStrictEqual([
+      [
+        [
+          {
+            ...COMMON,
+            sequence: 0,
+            operation: 'fill',
+            hidden: false,
+            transform: [8.589934592000001e306, 0, 0, 8.589934592000001e306, 0, 0],
+            markedContent: [],
+            mark: 'colour',
+            colour: RED,
+          },
+        ],
+        true,
+        [],
+      ],
+      [
+        [
+          {
+            ...COMMON,
+            sequence: 0,
+            operation: 'fill',
+            hidden: false,
+            transform: undefined,
+            markedContent: [],
+            mark: 'unknown',
+            unknownBecause: 'geometry-not-finite',
+            colour: RED,
+          },
+        ],
+        false,
+        ['bad-operands'],
+      ],
+    ]);
+  });
+
+  it('reports the cell of a tiling pattern drawn under a matrix that is not finite without its transform, and the next cell drawn where it is finite with it', () => {
+    // ISO 32000-1:2008, 8.7.3.1: the cell is placed by the pattern matrix, which is finite here, but replicated over an area the paint's matrix gives no position.
+    const objects = [
+      { number: 100, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', `1 0 0 rg ${FILL}`) },
+    ];
+    const cells = (count: number): ReadonlyArray<unknown> => {
+      const { paints, walk: result } = walk(
+        { content: `q ${overflowing(count)}/Pattern cs /C scn ${FILL} Q /Pattern cs /C scn ${FILL}`, resources: '/Pattern<</C 100 0 R>>' },
+        objects,
+      );
+      return [paints, result.complete, result.warnings.map(warning => warning.code)];
+    };
+    const cell = {
+      ...COMMON,
+      operation: 'fill',
+      hidden: false,
+      sources: [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 100, coloured: true }],
+      markedContent: [],
+    } as const;
+    const placed = { ...cell, transform: [1, 0, 0, 1, 0, 0], mark: 'colour', colour: RED } as const;
+    expect([cells(33), cells(34)]).toStrictEqual([
+      [
+        [
+          { ...placed, sequence: 0 },
+          { ...placed, sequence: 1 },
+        ],
+        true,
+        [],
+      ],
+      [
+        [
+          { ...cell, sequence: 0, transform: undefined, mark: 'unknown', unknownBecause: 'geometry-not-finite', colour: RED },
+          { ...placed, sequence: 1 },
+        ],
+        false,
+        ['bad-operands', 'bad-operands'],
+      ],
+    ]);
+  });
+
+  it('reports a form drawn in the cell of a tiling pattern under a matrix that is not finite as every-draw does in once-per-state, in either order', () => {
+    const red = 'fill DeviceRGB 1 0 0';
+    const overflowed = 'fill unknown geometry-not-finite [DeviceRGB 1 0 0]';
+    // `walk` expects once-per-state to give every-draw's judgement. Both cells run at the finite pattern matrix (ISO 32000-1:2008, 8.7.3.1), so only the matrix of the paint drawing the cell tells them apart.
+    const objects = [
+      {
+        number: 100,
+        body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<</XObject<</A 101 0 R>>>>', '/A Do'),
+      },
+      form(101, `1 0 0 rg ${FILL}`),
+    ];
+    const drawn = (content: string): ReadonlyArray<unknown> => {
+      const { paints, walk: result } = walk({ content, resources: '/Pattern<</C 100 0 R>>' }, objects);
+      return [paints.map(paint => [describePaint(paint), paint.transform]), result.complete, result.warnings.map(warning => warning.code)];
+    };
+    const unplaced = `q ${overflowing(34)}/Pattern cs /C scn ${FILL} Q`;
+    const placed = `/Pattern cs /C scn ${FILL}`;
+    expect([drawn(`${unplaced} ${placed}`), drawn(`${placed} ${unplaced}`)]).toStrictEqual([
+      [
+        [
+          [overflowed, undefined],
+          [red, [1, 0, 0, 1, 0, 0]],
+        ],
+        false,
+        ['bad-operands', 'bad-operands'],
+      ],
+      [
+        [
+          [red, [1, 0, 0, 1, 0, 0]],
+          [overflowed, undefined],
+        ],
+        false,
+        ['bad-operands', 'bad-operands'],
+      ],
+    ]);
+  });
+
+  it('reports a form drawn under a matrix that is not finite as every-draw does in once-per-state, before or after a draw under a finite one', () => {
+    const red = 'fill DeviceRGB 1 0 0';
+    const overflowed = 'fill unknown geometry-not-finite [DeviceRGB 1 0 0]';
+    // `walk` expects once-per-state to give every-draw's judgement: here every draw is walked, since the draws under a matrix that is not finite, and the run of form B that made a paint under one, are not kept.
+    const drawn = (content: string): ReadonlyArray<unknown> => {
+      const { paints, walk: result } = walk({ content, resources: '/XObject<</A 100 0 R/B 101 0 R>>' }, [
+        form(100, `1 0 0 rg ${FILL}`),
+        form(101, `${overflowing(17)}1 0 0 rg ${FILL}`),
+      ]);
+      return [paints.map(paint => [describePaint(paint), paint.transform]), result.complete, result.warnings.map(warning => warning.code)];
+    };
+    // Form B's own 17 `cm` operators overflow under 17 more and stay finite alone.
+    const inner = concatenated(Array.from({ length: 17 }, () => [2_000_000_000, 0, 0, 2_000_000_000, 0, 0] as const));
+    expect([drawn(`/A Do q ${overflowing(34)}/A Do Q`), drawn(`q ${overflowing(34)}/A Do Q /A Do`), drawn(`q ${overflowing(17)}/B Do Q /B Do`)]).toStrictEqual([
+      [
+        [
+          [red, [1, 0, 0, 1, 0, 0]],
+          [overflowed, undefined],
+        ],
+        false,
+        ['bad-operands'],
+      ],
+      [
+        [
+          [overflowed, undefined],
+          [red, [1, 0, 0, 1, 0, 0]],
+        ],
+        false,
+        ['bad-operands'],
+      ],
+      [
+        [
+          [overflowed, undefined],
+          [red, inner],
+        ],
+        false,
+        ['bad-operands'],
+      ],
+    ]);
+  });
+
+  describe('properties', () => {
+    // Operands up to the largest magnitude the interpreter accepts, and ones that keep a product small, in chains long enough to overflow.
+    const operand = fc.oneof(fc.integer({ min: -2_147_483_647, max: 2_147_483_647 }), fc.constantFrom(0, 1, -1, 2_147_483_647, -2_147_483_647));
+    const matrix = fc.tuple(operand, operand, operand, operand, operand, operand);
+    const numbersIn = (value: unknown): Array<number> =>
+      typeof value === 'number' ? [value] : typeof value === 'object' && value !== null ? Object.values(value).flatMap(numbersIn) : [];
+
+    it('reports the concatenated matrix where it is finite, and no number that is not finite', () => {
+      fc.assert(
+        fc.property(fc.array(matrix, { maxLength: 48, size: 'max' }), chain => {
+          const content = `${chain.map(operands => `${operands.join(' ')} cm`).join(' ')} 1 0 0 rg ${FILL}`;
+          const { paints, walk: result } = walkOnce(textPdfBytes({ pages: [{ content }] }), {});
+          const ctm = concatenated(chain);
+          const finite = ctm.every(value => Number.isFinite(value));
+          expect([paints.map(paint => paint.transform), result.complete, numbersIn(paints).every(value => Number.isFinite(value))]).toStrictEqual([
+            [finite ? ctm : undefined],
+            finite,
+            true,
+          ]);
+        }),
+      );
+    });
+  });
+});
+
+// A page that sets ca to 10^`exponent`, written in full, and draws form 100, a transparency group, which sets it again and fills in red: the paint's alpha is the group's ca times its own (ISO 32000-1:2008, 11.6.4.4), 10^(2 × `exponent`). Ghostscript refuses a ca above 1 and the number passes 32 characters, which each give a renderers-differ warning, so the walk is never complete.
+const alphaGroupPage = (exponent: number): TestPage & { readonly objects: ReadonlyArray<TestObject> } => {
+  const resources = '/ExtGState<</G 101 0 R>>';
+  return {
+    content: '/G gs /A Do',
+    resources: `${resources}/XObject<</A 100 0 R>>`,
+    objects: [
+      {
+        number: 100,
+        body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency>>/Resources<<${resources}>>`, `/G gs 1 0 0 rg ${FILL}`),
+      },
+      { number: 101, body: `<</Type/ExtGState/ca 1${'0'.repeat(exponent)}.0>>` },
+    ],
+  };
+};
+
+describe('alpha constants whose product is not finite', () => {
+  it('reports the alpha below the largest double, and a paint whose alpha passes it without its alpha', () => {
+    const walked = [154, 155].map(exponent => {
+      const { objects, ...page } = alphaGroupPage(exponent);
+      const { paints, walk: result } = walk(page, objects);
+      return [paints, result.complete, result.warnings.map(warning => warning.code)];
+    });
+    const paint = {
+      sequence: 0,
+      operation: 'fill',
+      inline: false,
+      blendMode: 'Normal',
+      softMasked: false,
+      transfer: false,
+      hidden: false,
+      transform: [1, 0, 0, 1, 0, 0],
+      sources: [{ kind: 'page' }, { kind: 'form', objectNumber: 100 }],
+      markedContent: [],
+      mark: 'colour',
+      colour: { space: { family: 'DeviceRGB' }, components: [1, 0, 0], substituted: false, alternate: undefined },
+    } as const;
+    expect(walked).toStrictEqual([
+      [[{ ...paint, alpha: 1e308 }], false, ['renderers-differ', 'renderers-differ', 'renderers-differ']],
+      [[{ ...paint, alpha: undefined }], false, ['bad-operands', 'renderers-differ', 'renderers-differ', 'renderers-differ']],
+    ]);
+  });
+});
+
 describe('patterns and Type 3 glyphs', () => {
   it('reports whether each tiling pattern in the paint sources is coloured', () => {
     // ISO 32000-1:2008, 8.7.3.3: PaintType 1 sets colours in its cell, while PaintType 2 takes the colour of the paint that draws it.
@@ -3268,7 +3550,7 @@ const segmentsOf = (bytes: Uint8Array, forms: Forms, edit: (document: LoadedDocu
         }
       } else {
         const procedures = paint.sources.flatMap(source => (source.kind === 'type3-glyph' ? [String(source.objectNumber)] : []));
-        segments.at(-1)?.push(`${described} ${procedures.join('>')} @${String(Math.round(paint.transform[4]))}`);
+        segments.at(-1)?.push(`${described} ${procedures.join('>')} @${String(Math.round(paint.transform?.[4] ?? Number.NaN))}`);
       }
       return undefined;
     },
@@ -3550,7 +3832,7 @@ describe('fonts edited while a page is walked', () => {
               apply(document, edit);
             }
           } else {
-            units.at(-1)?.push(JSON.stringify([described, paint.sources, paint.transform.map(round)]));
+            units.at(-1)?.push(JSON.stringify([described, paint.sources, paint.transform?.map(round)]));
           }
           return undefined;
         },
@@ -3741,7 +4023,7 @@ describe('direct fonts whose dictionaries an edit changes while a page is walked
           const described = describePaint(paint);
           const index = markers.get(described);
           if (index === undefined) {
-            units.at(-1)?.push(JSON.stringify([described, paint.sources, paint.transform.map(round)]));
+            units.at(-1)?.push(JSON.stringify([described, paint.sources, paint.transform?.map(round)]));
           } else {
             units.push([]);
             for (const edit of during.filter(({ at }) => at === index)) {

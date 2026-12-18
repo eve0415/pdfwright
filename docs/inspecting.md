@@ -242,6 +242,8 @@ The `to-unicode-range-overflow` warning and the warning for an unpaired surrogat
 ActualText is a text string, decoded as the Info values `readMetadata` reports are, and a span's `language` is its first language escape, else its `Lang` entry.
 
 Positions are in the page's default user space, before `/Rotate` and `UserUnit`, and boxes are advance boxes, not ink bounds.
+A glyph whose origin, advance, box or size there is not finite, as products of finite `cm`, `Tm` and `Tf` operands can make them, or that is in the cell of a tiling pattern painted under a current transformation matrix that is not finite, is left out with a `bad-operands` warning and `complete: false`.
+A `fillAlpha` or `strokeAlpha` that is not finite, as products of the alpha constants of nested transparency groups can make it, is `undefined`, with the same warning and `complete: false`, so none of these fields carries NaN or infinity.
 Writing mode 1 follows `W2` and `DW2`.
 
 ### Visibility flags
