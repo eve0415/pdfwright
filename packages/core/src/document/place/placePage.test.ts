@@ -1482,6 +1482,23 @@ const differing = (left: Uint8ClampedArray, right: Uint8ClampedArray): number =>
 const glyphs = (document: LoadedDocument, options: Parameters<typeof extractText>[2] = {}) =>
   extractText(document, 0, options).glyphs.map(glyph => [glyph.text, ...glyph.origin, glyph.visible]);
 
+// A page whose `content` can select a White separation, in groups A and B, for a placement that selects B.
+const spotSource = (content: string): LoadedDocument =>
+  loadDocument(
+    makePdf(
+      '/Contents 4 0 R/Resources<</Properties<</A 20 0 R/B 21 0 R>>/ColorSpace<</SW 30 0 R>>>>',
+      [
+        { number: 4, body: streamBody('', content) },
+        { number: 20, body: '<</Type/OCG/Name(A)>>' },
+        { number: 21, body: '<</Type/OCG/Name(B)>>' },
+        { number: 30, body: '[/Separation/White/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 0.1]/N 1>>]' },
+      ],
+      '/OCProperties<</OCGs[20 0 R 21 0 R]>>',
+    ),
+  );
+const colorants = (content: string): Array<string> =>
+  placePage(createDocument(), spotSource(content), 0, { optionalContent: { on: [pdfReference(21, 0)] } }).placement.colorants.map(name => latin1Text(name));
+
 describe('placePage with an optional content selection', () => {
   // Groups A, B, C and D, the default configuration turning B off. The page fills red, draws an image in a White separation and shows text in A, fills blue and a Gold separation and draws an image whose own OC entry names B in B, fills green and shows text in C, and fills grey outside any optional content; D is listed in Properties but no content names it.
   const LAYERED = makePdf(
@@ -1547,6 +1564,13 @@ describe('placePage with an optional content selection', () => {
       ...['K', 'e', 'p', 't'].map(text => [text, true]),
     ]);
     expect(glyphs(placed)).toStrictEqual(glyphs(source, { optionalContent: SELECTION }));
+  });
+
+  it('reports a spot colour set in hidden content, which still applies to what follows, and leaves out one in a hidden group that keeps nothing', () => {
+    expect([
+      colorants('/OC /A BDC /SW cs 1 scn 0 0 5 5 re f EMC /OC /B BDC 10 0 5 5 re f EMC'),
+      colorants('/OC /A BDC q /SW cs 1 scn 0 0 5 5 re f Q EMC /OC /B BDC 10 0 5 5 re f EMC'),
+    ]).toStrictEqual([['White'], []]);
   });
 
   it('leaves the source unchanged and the copies a later merge placement reuses', () => {
