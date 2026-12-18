@@ -64,6 +64,8 @@ interface Edit {
   readonly start: number;
   readonly end: number;
   readonly text: string;
+  // Whether the white space after `end` goes too, so that a removed operation leaves no gap behind.
+  readonly through: boolean;
 }
 
 // A marked-content sequence that is not optional content, whose operators are never removed (14.6).
@@ -116,8 +118,6 @@ const tooManyBytes = (limit: number): ResourceLimitError =>
 class Filter {
   private readonly context: LayerFilter;
   private readonly resources: PdfDictionaryEntries | undefined;
-  private readonly bytes: ReturnType<typeof byteView>;
-  private readonly length: number;
   readonly edits: Array<Edit> = [];
   private readonly groups: Array<Group> = [];
   private readonly marked: Array<Marked> = [];
@@ -128,24 +128,13 @@ class Filter {
   private xObjects: PdfDictionaryEntries | undefined | null = null;
   private readonly storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
 
-  constructor(context: LayerFilter, resources: PdfDictionaryEntries | undefined, bytes: ReturnType<typeof byteView>, length: number) {
+  constructor(context: LayerFilter, resources: PdfDictionaryEntries | undefined) {
     this.context = context;
     this.resources = resources;
-    this.bytes = bytes;
-    this.length = length;
-  }
-
-  // The end of an operation with the white space after it, so that removing it leaves no gap behind.
-  private through(end: number): number {
-    let position = end;
-    while (position < this.length && isWhitespace(byteAt(this.bytes, position) ?? 0)) {
-      position++;
-    }
-    return position;
   }
 
   private remove(start: number, end: number): void {
-    this.edits.push({ start, end: this.through(end), text: '' });
+    this.edits.push({ start, end, text: '', through: true });
   }
 
   // Whether optional content hides what is drawn now: an enclosing sequence's group hides it, or, with `drop`, no enclosing sequence names optional content that has an effect.
@@ -284,7 +273,7 @@ class Filter {
     }
     if (clip || path?.pinned === true) {
       if (operator !== 'n') {
-        this.edits.push({ start, end, text: 'n' });
+        this.edits.push({ start, end, text: 'n', through: false });
       }
       return;
     }
@@ -338,7 +327,7 @@ class Filter {
         (survivor.kind === 'close' && (survivor.sequence?.start ?? 0) < group.start);
       if (stays) {
         if (survivor.start > cursor) {
-          this.edits.push({ start: cursor, end: survivor.start, text: '' });
+          this.edits.push({ start: cursor, end: survivor.start, text: '', through: false });
         }
         cursor = survivor.end;
         survivors.push(survivor);
@@ -392,7 +381,7 @@ class Filter {
 const writeEdited = (bytes: ReturnType<typeof byteView>, length: number, edits: ReadonlyArray<Edit>): Uint8Array<ArrayBuffer> => {
   const writer = new ByteWriter();
   let cursor = 0;
-  // A space keeps two regular characters that a removal brings together from joining into one token (7.2.2).
+  // The bytes are read forward only. A space keeps two regular characters that a removal brings together from joining into one token (7.2.2).
   const write = (from: number, to: number): void => {
     if (from >= to) {
       return;
@@ -413,6 +402,9 @@ const writeEdited = (bytes: ReturnType<typeof byteView>, length: number, edits: 
       writer.writeAscii(edit.text);
     }
     cursor = Math.max(cursor, edit.end);
+    while (edit.through && cursor < length && isWhitespace(byteAt(bytes, cursor) ?? 0)) {
+      cursor++;
+    }
   }
   write(cursor, length);
   const result = writer.toUint8Array();
@@ -424,6 +416,7 @@ const writeEdited = (bytes: ReturnType<typeof byteView>, length: number, edits: 
  * Writes what one decoded content stream draws under the visibility `filter.optionalContent` gives and nothing else, copying every kept operation byte for byte (ISO 32000-1:2008, 8.11.3.1).
  * Graphics state operators stay wherever they are. A hidden path object loses its construction and painting operators, or, with a pending clip, its painting operator becomes n (8.5.4). Hidden shadings, inline images and image XObjects are removed. Marked content with the tag OC is removed with its EMC, other marked content stays (14.6), and an EMC with no sequence open in the stream is removed. A q…Q group that keeps nothing is removed whole (8.4.2).
  * Text and form XObjects are copied as they are, whatever their visibility, and count as kept content of their group.
+ * Content that cannot be read, such as an unterminated string, throws the ParseError of the content reader rather than being cut short (ISO 32000-1:2008, 7.8.2).
  * The operations and decoded bytes read count against `filter.budget`: past its maxOperations throws ResourceLimitError `max-operations`, past its maxContentBytes `max-content-bytes`, and graphics states or marked content nested deeper than 64 `graphics-state-depth` or `marked-content-depth`.
  */
 export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntries | undefined, filter: LayerFilter): Uint8Array<ArrayBuffer> => {
@@ -432,8 +425,7 @@ export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntri
   if (budget.contentBytes > budget.maxContentBytes) {
     throw tooManyBytes(budget.maxContentBytes);
   }
-  const bytes = byteView(content);
-  const filtering = new Filter(filter, resources, bytes, content.byteLength);
+  const filtering = new Filter(filter, resources);
   for (const operation of readContentByteSpans(content, filter.document.maxNesting)) {
     if (++budget.operations > budget.maxOperations) {
       throw tooManyOperations(budget.maxOperations);
@@ -443,5 +435,5 @@ export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntri
     }
     filtering.run(operation);
   }
-  return writeEdited(bytes, content.byteLength, filtering.edits);
+  return writeEdited(byteView(content), content.byteLength, filtering.edits);
 };
