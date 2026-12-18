@@ -37,7 +37,7 @@ export interface PlacementReport {
      * Every group the form carries, in the order the source's OCProperties OCGs array lists them, including groups an earlier placement already prepared; under `optionalContent: 'merge-all'` that is every group the array lists, reached or not, except for a document placing itself, which keeps its own groups, copies none and reports the groups the page reaches.
      * `source` is the group in the source document; references compare by object number and generation, and no key helper is exported. `name` is the group's Name decoded as a text string, and `state` its state under the source's default configuration.
      * `added` is true when this call first prepared the group's copy for this target. Copies are saved only if a form using them is drawn.
-     * Reuse is scoped to one LoadedDocument: two loadDocument calls on identical bytes each report `added: true` and save two target groups, the second separated by a Usage dictionary. A document placing itself reports its own groups with `added: false`.
+     * Reuse is scoped to one LoadedDocument: two loadDocument calls on identical bytes each report `added: true` and save two target groups, the second separated by a Usage dictionary. A document placing itself reports the groups the page reaches with `added: false`.
      */
     readonly groups: ReadonlyArray<{ readonly source: PdfReference; readonly name: string; readonly state: 'on' | 'off'; readonly added: boolean }>;
     /** Carried groups that are off under the source's default configuration, counting reused groups and excluding usage overrides. */
