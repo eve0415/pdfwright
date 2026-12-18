@@ -1,7 +1,8 @@
+import type { OptionalContentOrderNode } from '../inspect/optionalContent/listOptionalContent.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { LoadedDocument } from './loadDocument.ts';
-import type { OptionalContentGroupOptions, PdfOptionalContentGroup } from './writeOptionalContent.ts';
+import type { OptionalContentGroupOptions, OptionalContentOrder, PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
 import fc from 'fast-check';
 import { assert, describe, expect, it } from 'vitest';
@@ -535,6 +536,301 @@ describe('initial state and lock', () => {
     });
     expect(ocProperties(target.save().toBytes())).toBe('<</OCGs[6 0 R]/D<</ON[6 0 R]/Order[6 0 R]>>>>');
   });
+});
+
+// A caller without type checking can pass any order, so the tests do.
+const order = (document: ReturnType<typeof createDocument>, tree: unknown): void => {
+  // @ts-expect-error -- a caller without type checking can pass any value.
+  document.optionalContentOrder(tree);
+};
+
+// Groups 3 0 R to 8 0 R, created in this order.
+const sixGroups = (document: ReturnType<typeof createDocument>) => ({
+  art: document.optionalContentGroup('Art'),
+  cut: document.optionalContentGroup('Cut'),
+  white: document.optionalContentGroup('White'),
+  notes: document.optionalContentGroup('Notes'),
+  varnish: document.optionalContentGroup('Varnish'),
+  dims: document.optionalContentGroup('Dims'),
+});
+const SIX = '3 0 R 4 0 R 5 0 R 6 0 R 7 0 R 8 0 R';
+const withOrder = (written: string): string => `<</OCGs[${SIX}]/D<</Name(Default)/ON[${SIX}]/Order[${written}]/RBGroups[]>>>>`;
+
+type Read =
+  | { kind: 'group'; reference: PdfReference; children: ReadonlyArray<Read> }
+  | { kind: 'collection'; label: string | undefined; children: ReadonlyArray<Read> };
+const groupNode = (reference: PdfReference, children: ReadonlyArray<Read> = []): Read => ({ kind: 'group', reference, children });
+const collection = (label: string, children: ReadonlyArray<Read>): Read => ({ kind: 'collection', label, children });
+// The Order tree listOptionalContent reads, with each label as its text, refusing a label that needed replacement characters.
+const readOrder = (bytes: Uint8Array): ReadonlyArray<Read> | undefined => {
+  const project = (nodes: ReadonlyArray<OptionalContentOrderNode>): ReadonlyArray<Read> =>
+    nodes.map(node => {
+      if (node.kind === 'group') {
+        return groupNode(node.reference, project(node.children));
+      }
+      expect(node.label?.replaced).toBe(0);
+      return { kind: 'collection', label: node.label?.text, children: project(node.children) };
+    });
+  const { order } = listOptionalContent(loadDocument(bytes));
+  return order === undefined ? undefined : project(order);
+};
+
+const refusals: ReadonlyArray<{
+  name: string;
+  tree: (groups: ReturnType<typeof sixGroups>, other: PdfOptionalContentGroup) => object;
+  error: typeof ValidationError;
+  reason: string;
+}> = [
+  { name: 'a group named twice at one level', tree: ({ art, cut }) => [art, cut, art], error: ValidationError, reason: 'optional-content-order' },
+  {
+    name: 'a group named as a parent and as its own child',
+    tree: ({ art }) => [{ group: art, children: [art] }],
+    error: ValidationError,
+    reason: 'optional-content-order',
+  },
+  {
+    name: 'a group named under a label and at the top level',
+    tree: ({ art, cut }) => [cut, { label: 'L', children: [{ group: art, children: [] }] }, art],
+    error: ValidationError,
+    reason: 'optional-content-order',
+  },
+  {
+    name: 'a label that holds itself',
+    tree: () => {
+      const children: Array<unknown> = [];
+      const node = { label: 'Loop', children };
+      children.push(node);
+      return [node];
+    },
+    error: ValidationError,
+    reason: 'optional-content-order',
+  },
+  {
+    name: 'a children array that holds a node holding the same array',
+    tree: ({ art }) => {
+      const children: Array<unknown> = [art];
+      children.push({ label: 'Again', children });
+      return [{ label: 'Outer', children }];
+    },
+    error: ValidationError,
+    reason: 'optional-content-order',
+  },
+  {
+    name: 'a children array that is the tree itself',
+    tree: ({ art }) => {
+      const tree: Array<unknown> = [art];
+      tree.push({ label: 'Top', children: tree });
+      return tree;
+    },
+    error: ValidationError,
+    reason: 'optional-content-order',
+  },
+  {
+    name: 'one label node reached twice',
+    tree: ({ art }) => {
+      const node = { label: 'Twice', children: [] };
+      return [node, art, node];
+    },
+    error: ValidationError,
+    reason: 'optional-content-order',
+  },
+  { name: 'an order that is not an array', tree: ({ art }) => ({ group: art, children: [] }), error: ValidationError, reason: 'optional-content-order' },
+  { name: 'children that are not an array', tree: ({ art, cut }) => [{ group: art, children: cut }], error: ValidationError, reason: 'optional-content-order' },
+  {
+    name: 'a node with children and neither group nor label',
+    tree: ({ art }) => [{ children: [art] }],
+    error: ValidationError,
+    reason: 'optional-content-order',
+  },
+  {
+    name: 'a node with both a group and a label',
+    tree: ({ art, cut }) => [{ group: art, label: 'Both', children: [cut] }],
+    error: ValidationError,
+    reason: 'optional-content-order',
+  },
+  { name: 'a group from another document', tree: (_, other) => [other], error: ValidationError, reason: 'foreign-optional-content-group' },
+  {
+    name: 'a parent group from another document',
+    tree: ({ art }, other) => [{ group: other, children: [art] }],
+    error: ValidationError,
+    reason: 'foreign-optional-content-group',
+  },
+  {
+    name: 'a fabricated handle under a label',
+    tree: () => [{ label: 'L', children: [{ kind: 'PdfOptionalContentGroup' }] }],
+    error: ValidationError,
+    reason: 'foreign-optional-content-group',
+  },
+  { name: 'a node that is not an object', tree: ({ art }) => [art, 'Cut'], error: ValidationError, reason: 'foreign-optional-content-group' },
+  { name: 'an empty label', tree: ({ art }) => [{ label: '', children: [art] }], error: ValidationError, reason: 'optional-content-name' },
+  { name: 'a label with U+001B', tree: ({ art }) => [{ label: 'L\u001B', children: [art] }], error: ValidationError, reason: 'optional-content-name' },
+  {
+    name: 'a label with an unpaired surrogate',
+    tree: ({ art }) => [{ label: 'L\ud800', children: [art] }],
+    error: ValidationError,
+    reason: 'optional-content-name',
+  },
+  { name: 'a label that is not a string', tree: ({ art }) => [{ label: 7, children: [art] }], error: ValidationError, reason: 'optional-content-name' },
+];
+
+describe('layer order', () => {
+  it('writes the tree out of creation order, with a parent group and a label, and appends the groups it does not name in creation order', () => {
+    const document = createDocument();
+    const { art, cut, white, varnish } = sixGroups(document);
+    document.optionalContentOrder([
+      { group: white, children: [cut] },
+      { label: 'Proof', children: [varnish, art] },
+    ]);
+    expect(ocProperties(document.save().toBytes())).toBe(withOrder('5 0 R [4 0 R] [(Proof) 7 0 R 3 0 R] 6 0 R 8 0 R'));
+  });
+
+  it('nests groups and labels two levels deep, as listOptionalContent reads them back', () => {
+    const document = createDocument();
+    const { art, cut, white, notes, varnish, dims } = sixGroups(document);
+    document.optionalContentOrder([
+      dims,
+      {
+        label: 'Plates',
+        children: [
+          { group: white, children: [{ group: art, children: [varnish] }, cut] },
+          { label: '版 😀', children: [notes] },
+        ],
+      },
+    ]);
+    const saved = document.save().toBytes();
+    expect(ocProperties(saved)).toBe(withOrder('8 0 R [(Plates) 5 0 R [3 0 R [7 0 R] 4 0 R] [<FEFF72480020D83DDE00> 6 0 R]]'));
+    expect(readOrder(saved)).toStrictEqual([
+      groupNode(pdfReference(8, 0)),
+      collection('Plates', [
+        groupNode(pdfReference(5, 0), [groupNode(pdfReference(3, 0), [groupNode(pdfReference(7, 0))]), groupNode(pdfReference(4, 0))]),
+        collection('版 😀', [groupNode(pdfReference(6, 0))]),
+      ]),
+    ]);
+  });
+
+  it('writes a group whose children are empty as the group alone and a label with no children as a one-element array', () => {
+    const document = createDocument();
+    const { art, cut, white, notes, varnish, dims } = sixGroups(document);
+    const none: ReadonlyArray<PdfOptionalContentGroup> = [];
+    document.optionalContentOrder([
+      { group: dims, children: none },
+      { label: 'Empty', children: [] },
+      { group: white, children: none },
+      varnish,
+      notes,
+      cut,
+      art,
+    ]);
+    const saved = document.save().toBytes();
+    expect(ocProperties(saved)).toBe(withOrder('8 0 R [(Empty)] 5 0 R 7 0 R 6 0 R 4 0 R 3 0 R'));
+    expect(readOrder(saved)).toStrictEqual([
+      groupNode(pdfReference(8, 0)),
+      collection('Empty', []),
+      ...[5, 7, 6, 4, 3].map(number => groupNode(pdfReference(number, 0))),
+    ]);
+  });
+
+  it('replaces an earlier order and keeps none of the caller arrays it was given', () => {
+    const document = createDocument();
+    const { art, cut, white } = sixGroups(document);
+    const children: Array<PdfOptionalContentGroup> = [art];
+    const tree: Array<PdfOptionalContentGroup | { group: PdfOptionalContentGroup; children: Array<PdfOptionalContentGroup> }> = [{ group: cut, children }];
+    document.optionalContentOrder([white, art]);
+    document.optionalContentOrder(tree);
+    children.push(white);
+    tree.push(cut);
+    expect(ocProperties(document.save().toBytes())).toBe(withOrder('4 0 R [3 0 R] 5 0 R 6 0 R 7 0 R 8 0 R'));
+  });
+
+  it('writes creation order for an empty tree', () => {
+    const document = createDocument();
+    sixGroups(document);
+    document.optionalContentOrder([]);
+    expect(ocProperties(document.save().toBytes())).toBe(withOrder(SIX));
+  });
+
+  it('appends groups created after the call', () => {
+    const document = createDocument();
+    const art = document.optionalContentGroup('Art');
+    const cut = document.optionalContentGroup('Cut');
+    document.optionalContentOrder([cut]);
+    document.optionalContentGroup('White');
+    expect(ocProperties(document.save().toBytes())).toBe(
+      '<</OCGs[3 0 R 4 0 R 5 0 R]/D<</Name(Default)/ON[3 0 R 4 0 R 5 0 R]/Order[4 0 R 3 0 R 5 0 R]/RBGroups[]>>>>',
+    );
+    expect(art).toBeDefined();
+  });
+
+  it('converts a tree nested deeper than the call stack reaches', () => {
+    const depth = 100_000;
+    const document = createDocument();
+    const art = document.optionalContentGroup('Art');
+    let tree: OptionalContentOrder = [art];
+    for (let level = 0; level < depth; level += 1) {
+      tree = [{ label: 'L', children: tree }];
+    }
+    document.optionalContentOrder(tree);
+    const written = latin1Text(document.save().toBytes());
+    const start = written.indexOf('/Order[');
+    expect(written.slice(start, start + 7 + 5 * depth + 5 + depth + 1)).toBe(`/Order[${'[(L) '.repeat(depth)}3 0 R${']'.repeat(depth)}]`);
+  });
+
+  it('accepts one empty children array shared by two nodes', () => {
+    const document = createDocument();
+    const { art, cut } = sixGroups(document);
+    const none: Array<PdfOptionalContentGroup> = [];
+    document.optionalContentOrder([
+      { group: cut, children: none },
+      { label: 'Notes', children: none },
+      { group: art, children: none },
+    ]);
+    expect(ocProperties(document.save().toBytes())).toBe(withOrder('4 0 R [(Notes)] 3 0 R 5 0 R 6 0 R 7 0 R 8 0 R'));
+  });
+
+  it.each(refusals.map(refusal => [refusal.name, refusal] as const))('refuses %s and keeps the earlier order', (_, { tree, error, reason }) => {
+    const document = createDocument();
+    const groups = sixGroups(document);
+    const other = createDocument().optionalContentGroup('Art');
+    document.optionalContentOrder([groups.cut, groups.art]);
+    const call = (): void => {
+      order(document, tree(groups, other));
+    };
+    expect(call).toThrow(error);
+    expect(call).toThrow(expect.objectContaining({ reason }));
+    expect(ocProperties(document.save().toBytes())).toBe(withOrder('4 0 R 3 0 R 5 0 R 6 0 R 7 0 R 8 0 R'));
+  });
+
+  it.each(['before', 'after'] as const)(
+    'appends placed groups after the tree and the created groups it does not name, when the order is set %s placing',
+    when => {
+      const source = createDocument();
+      const imported = source.optionalContentGroup('Imported');
+      source.addPage({ mediaBox }).draw(content => {
+        content.optionalContent(imported, paint);
+      });
+      const target = createDocument();
+      const art = target.optionalContentGroup('Art');
+      target.optionalContentGroup('Cut');
+      const white = target.optionalContentGroup('White');
+      const tree = [{ label: 'Print', children: [white, art] }];
+      if (when === 'before') {
+        target.optionalContentOrder(tree);
+      }
+      const form = placePage(target, loadDocument(source.save().toBytes()), 0);
+      if (when === 'after') {
+        target.optionalContentOrder(tree);
+      }
+      target.addPage({ mediaBox }).draw(content => {
+        content.form(form, [1, 0, 0, 1, 0, 0]);
+      });
+      const saved = target.save().toBytes();
+      expect(ocProperties(saved)).toBe(
+        '<</OCGs[3 0 R 4 0 R 5 0 R 9 0 R]/D<</Name(Default)/ON[9 0 R 3 0 R 4 0 R 5 0 R]/Order[[(Print) 5 0 R 3 0 R] 4 0 R 9 0 R]/RBGroups[]>>>>',
+      );
+      const loaded = loadDocument(saved);
+      expect(groupName(loaded, pdfReference(9, 0))).toBe('Imported');
+    },
+  );
 });
 
 describe('properties', () => {

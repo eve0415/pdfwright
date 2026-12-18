@@ -1714,6 +1714,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `foreign-form` — A placed form is drawn outside the document that owns it.
 - `optional-content-name` — An optional content group name is empty or cannot be written as a PDF text string.
 - `optional-content-duplicate` — An optional content group is created with the name of an earlier group of the document, and either group is hidden or locked.
+- `optional-content-order` — An optional content order names a group twice, reaches one of its nodes twice, or is not a tree of groups and labels.
 - `foreign-optional-content-group` — An optional content group is drawn outside the document that owns it.
 - `color-components` — A colour has a component count its colour space does not take, or a component outside 0 to 1.
 - `foreign-color-space` — A colour is drawn outside the document that created its colour space.
