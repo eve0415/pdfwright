@@ -174,6 +174,8 @@ describe('native art bounds', () => {
     { case: 'round joins', style: { join: 'round' }, expected: within },
     { case: 'bevel joins', style: { join: 'bevel' }, expected: within },
     { case: 'a miter limit of 2, which bevels the base and miters the apex', style: { miterLimit: 2 }, expected: [5, 5, 115, 60 + 5 * root2] },
+    // ISO 32000-1:2008, 8.4.3.5 bevels a join only when its ratio exceeds the limit, so a limit equal to the apex ratio 1 / sin 45° still miters it.
+    { case: 'a miter limit equal to the apex ratio', style: { miterLimit: 1 / Math.SQRT1_2 }, expected: [5, 5, 115, 60 + 5 * root2] },
     { case: 'a miter limit just above the apex ratio √2', style: { miterLimit: Math.SQRT2 + 1e-9 }, expected: [5, 5, 115, 60 + 5 * root2] },
     { case: 'a miter limit just below the apex ratio √2', style: { miterLimit: Math.SQRT2 - 1e-9 }, expected: within },
     { case: 'a miter limit of 1', style: { miterLimit: 1 }, expected: within },
