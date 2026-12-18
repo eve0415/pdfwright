@@ -630,17 +630,31 @@ describe('listOptionalContent pages', () => {
     });
   });
 
-  // 9.6.5, Table 113: a Type 3 glyph is painted by its procedure; a glyph without one is reported as walkPaints reports it, a paint whose colour is not known.
+  // 9.6.5, Table 113: a Type 3 glyph is painted by its procedure, and 8.5.4: a path that only clips paints nothing; a glyph without a procedure, and a paint in a procedure that begins with neither d0 nor d1, are reported as walkPaints reports them, paints whose colour is not known.
   it('reads Type 3 text by what its glyph procedure paints, and a glyph without a procedure as painted', () => {
     const font =
-      '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 90 0 R/b 93 0 R>>/Encoding<</Differences[97/a/b/c]>>/FirstChar 97/LastChar 99/Widths[1000 1000 1000]/Resources<<>>>>';
-    const objects = [GLYPH, { number: 92, body: font }, { number: 93, body: streamBody('', '1000 0 0 0 1000 1000 d1') }];
-    const content = `${show('A', 'E', 0, 'b')} ${show('B', 'E', 0, 'c')} ${show('C', 'E', 0)}`;
-    expect(pageFields(listOptionalContent(pagesFile([{ content, resources: '/Font<</E 92 0 R>>' }], { objects })))).toStrictEqual({
+      '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 90 0 R/b 93 0 R/d 94 0 R/e 95 0 R>>/Encoding<</Differences[97/a/b/c/d/e]>>/FirstChar 97/LastChar 101/Widths[1000 1000 1000 1000 1000]/Resources<<>>>>';
+    const objects = [
+      GLYPH,
+      { number: 92, body: font },
+      { number: 93, body: streamBody('', '1000 0 0 0 1000 1000 d1') },
+      { number: 94, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 1000 1000 re W n') },
+      { number: 95, body: streamBody('', '0 0 1000 1000 re f') },
+    ];
+    const read = (content: string) => pageFields(listOptionalContent(pagesFile([{ content, resources: '/Font<</E 92 0 R>>' }], { objects })));
+    expect(read(`${show('A', 'E', 0, 'b')} ${show('B', 'E', 0, 'c')} ${show('C', 'E', 0)}`)).toStrictEqual({
       groups: [
         ['A', [0], []],
         ['B', [0], [0]],
         ['C', [0], [0]],
+      ],
+      unlayered: [],
+    });
+    expect(read(`${show('A', 'E', 0, 'd')} ${show('B', 'E', 0, 'e')}`)).toStrictEqual({
+      groups: [
+        ['A', [0], []],
+        ['B', [0], [0]],
+        ['C', [], []],
       ],
       unlayered: [],
     });
