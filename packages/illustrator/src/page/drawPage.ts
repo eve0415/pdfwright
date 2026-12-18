@@ -301,7 +301,7 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
       options.artBox = rect(pt(x0), pt(y0), pt(x1), pt(y1));
     }
     const page = document.addPage(options);
-    // A form's BBox is in the coordinates its content is drawn in, the model's, so it is the MediaBox moved by the artboard's corner.
+    // ISO 32000-1:2008, 8.10.2, Table 95: a form's BBox is in form space, the user space its content is drawn in, which is the model's, so it is the MediaBox moved by the artboard's corner.
     const bbox = rect(subtract(x, length(left)), subtract(y, length(bottom)), add(add(x, width), length(right)), add(add(y, height), length(top)));
     const resources: PageResources = { document, separation, images, bbox };
     page.draw(content => {
