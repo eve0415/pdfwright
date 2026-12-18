@@ -987,6 +987,45 @@ describe('the profile stream of a page ICCBased space', () => {
     expect(writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' }).profile).toStrictEqual(pdfReference(4, 0));
   });
 
+  it('searches past a page colour space that does not parse', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CS0 9 0 R/CS1[/ICCBased 4 0 R]>>>>>>' },
+            { number: 4, body: streamBody('/N 4/Filter/FlateDecode', latin1Text(deflateZlib(profile))) },
+            { number: 9, body: '[/ICCBased (unterminated' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    expect(writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' }).profile).toStrictEqual(pdfReference(4, 0));
+  });
+
+  it('shares the first matching stream in page order', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CS0[/ICCBased 4 0 R]>>>>>>' },
+            { number: 4, body: streamBody('/N 4', latin1Text(profile)) },
+            { number: 6, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CS0[/ICCBased 7 0 R]>>>>>>' },
+            { number: 7, body: streamBody('/N 4/Filter/FlateDecode', latin1Text(deflateZlib(profile))) },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    expect(writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' }).profile).toStrictEqual(pdfReference(4, 0));
+  });
+
   it('writes the same bytes as before for a page whose colour spaces hold no ICCBased space', async () => {
     const document = loadDocument(
       buildPdf([
@@ -1045,6 +1084,30 @@ describe('the processed-bytes budget of replacing an output intent', () => {
     const catalog = document.get(pdfReference(1, 0));
     const before = document.save().toBytes();
     expect(() => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'Custom', info: 'x', existing: 'replace' })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
+    );
+    expect([document.get(pdfReference(1, 0)), comparison(document.save().toBytes(), before)]).toStrictEqual([catalog, [before.byteLength, -1]]);
+  });
+
+  it('refuses the call when decoding a page ICCBased stream exhausts the budget and leaves the document unchanged', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CS0[/ICCBased 4 0 R]>>>>>>' },
+            { number: 4, body: streamBody('/N 4/Filter/FlateDecode', latin1Text(deflateZlib(new Uint8Array(MEBIBYTE)))) },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+      { maxProcessedBytes: 256 * 1024 },
+    );
+    const catalog = document.get(pdfReference(1, 0));
+    const before = document.save().toBytes();
+    expect(() => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' })).toThrow(
       expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
     );
     expect([document.get(pdfReference(1, 0)), comparison(document.save().toBytes(), before)]).toStrictEqual([catalog, [before.byteLength, -1]]);
