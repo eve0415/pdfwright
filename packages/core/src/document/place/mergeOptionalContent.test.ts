@@ -1420,3 +1420,44 @@ it("raises no version when a PDF 1.4 document places its own page without layere
   append(document, mergeAll(document, document), 1);
   expect(document.save().warnings.map(warning => warning.code)).toStrictEqual([]);
 });
+
+// N collections of the source Order, each labelled by the one indirect string 50 of `length` bytes and holding a group of its own.
+const sharedLabelSource = (collections: number, length: number): LoadedDocument => {
+  const numbers = Array.from({ length: collections }, (_, index) => 20 + index);
+  const order = numbers.map(number => `[50 0 R ${String(number)} 0 R]`).join('');
+  return pdf(
+    [{ content: word('X', 15), resources: font }],
+    [...numbers.map(number => group(number, `G${String(number)}`)), { number: 50, body: `(${'L'.repeat(length)})` }],
+    config(`/Order[${order}]`, numbers.map(number => `${String(number)} 0 R`).join(' ')),
+  );
+};
+
+const sharedLabelStructureBytes = (collections: number, length: number): number =>
+  mergeAll(createDocument(), sharedLabelSource(collections, length)).placement.structureBytes;
+
+// The processed bytes of drawing the placement into a loaded target whose default configuration and one of its two alternates have an Order.
+const sharedLabelDrawn = (collections: number, length: number): number => {
+  const source = sharedLabelSource(collections, length);
+  const target = pdf(
+    [{ content: '', resources: '' }],
+    [group(20, 'Target')],
+    config('/Order[20 0 R]', '20 0 R', '/Configs[<</Order[20 0 R]>><</Name(No order)>>]'),
+  );
+  const form = mergeAll(target, source);
+  return withDocumentOperation(target, () => {
+    const first = currentMeter().used;
+    append(target, form);
+    return currentMeter().used - first;
+  });
+};
+
+const labelGrowth = (measure: (collections: number, length: number) => number): Array<number> =>
+  [1, 2, 3].map(collections => measure(collections, 1100) - measure(collections, 100));
+
+it("charges a label shared by several collections once for each collection under 'merge-all'", () => {
+  // Adding 1,000 bytes to the label adds them once for the parse of string 50 and once for each collection that reads it, then on the draw once for each collection written into the default configuration and into the alternate that has an Order.
+  expect([labelGrowth(sharedLabelStructureBytes), labelGrowth(sharedLabelDrawn)]).toStrictEqual([
+    [2000, 3000, 4000],
+    [2000, 4000, 6000],
+  ]);
+});

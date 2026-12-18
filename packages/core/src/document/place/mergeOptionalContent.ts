@@ -473,8 +473,11 @@ export const listedGroups = (objects: PageCopy['source']['objects'], catalog: Pd
   return source.listed;
 };
 
-// ISO 32000-1:2008, 8.11.4.3, Table 101: the default configuration's Order tree, read once per source revision. Its entries count after the configuration's own against MAX_OPTIONAL_CONTENT_ENTRIES.
-const sourceOrder = (source: SourceIndex, decode: (bytes: Uint8Array) => ReturnType<typeof decodeTextString>): ReadonlyArray<OrderNode> | undefined => {
+// The merge copies label bytes and never reads their text, so the Order reader is given this in place of each label's decoded text.
+const UNREAD_LABEL = decodeTextString(new Uint8Array(0), 0);
+
+// ISO 32000-1:2008, 8.11.4.3, Table 101: the default configuration's Order tree, read once per source revision. Its entries count after the configuration's own against MAX_OPTIONAL_CONTENT_ENTRIES, and each label read counts its bytes, so a label shared by many collections counts once for each.
+const sourceOrder = (source: SourceIndex): ReadonlyArray<OrderNode> | undefined => {
   if (source.tree === undefined) {
     const listed = new Set((source.listed ?? []).map(referenceKey));
     let entries = source.config?.entryCount ?? 0;
@@ -487,7 +490,10 @@ const sourceOrder = (source: SourceIndex, decode: (bytes: Uint8Array) => ReturnT
           checkOptionalContentEntries(entries);
         },
         listed: reference => listed.has(referenceKey(reference)),
-        decode,
+        decode: bytes => {
+          currentMeter().charge(bytes.length);
+          return UNREAD_LABEL;
+        },
         leftOut: () => undefined,
       }),
     };
@@ -669,8 +675,7 @@ export const prepareOptionalContent = (
     }
   }
   const usage = [...byRule.values()].map(app => ({ ...app, groups: [...app.groups] }));
-  const nodes =
-    policy === 'merge-all' ? sourceOrder(source, bytes => decodeTextString(bytes, utf8Marked(bytes) ? (version ??= sourceVersion()) : 0)) : undefined;
+  const nodes = policy === 'merge-all' ? sourceOrder(source) : undefined;
   const order = nodes === undefined ? undefined : { nodes, ids: copied };
   return { used, hidden, groups, originals, applications: usage, radios: [...radios.values()], reported, alternateConfigurations, order };
 };
@@ -792,8 +797,9 @@ type OrderEntry =
  * A group appears once in an Order: a group placed before, in this tree or by an earlier merge, is left out and its children take its place. Other items are left out, and so is a collection left with no group.
  * An array without a label nests groups under the group before it (Table 101 and 8.11.4.3, EXAMPLE 2). One that follows no group in the source would read as the children of whatever group precedes it once appended to the target's Order, so its items take its place.
  * A node list reached again, as the reader shares one list for each indirect array, holds only groups placed by then and projects to nothing, so the work is linear in the tree as read.
+ * Each collection kept charges its label's bytes once for each of the `receivers` configurations its copy is written to, since collections sharing one indirect label each write their own copy.
  */
-const projectOrder = (order: PlacedOrder, added: ReadonlyMap<number, PdfReference>, placed: Set<number>): Array<OrderEntry> => {
+const projectOrder = (order: PlacedOrder, added: ReadonlyMap<number, PdfReference>, placed: Set<number>, receivers: number): Array<OrderEntry> => {
   const visited = new Set<ReadonlyArray<OrderNode>>();
   // The reader bounds the nesting at MAX_ORDER_DEPTH arrays, so this recursion does too.
   const project = (nodes: ReadonlyArray<OrderNode>): Array<OrderEntry> => {
@@ -826,6 +832,7 @@ const projectOrder = (order: PlacedOrder, added: ReadonlyMap<number, PdfReferenc
           result.push(child);
         }
       } else if (children.length > 0) {
+        currentMeter().charge(node.label.bytes.length * receivers);
         result.push({ kind: 'collection', label: node.label.bytes, children });
       }
     }
@@ -859,6 +866,8 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
   const order: Array<PdfDirectObject> = [];
   const placed = new Set<number>();
   let projected = false;
+  // A kept collection is written into the default configuration and into each alternate configuration that has an Order.
+  const receivers = 1 + alternates.filter(entries => entries.has(ORDER)).length;
   for (const { placement, reference } of batch) {
     const add = new Map<number, PdfReference>();
     const newRules = withUsage(placement.applications.map(app => ({ ...app, groups: app.groups.map(reference) })));
@@ -934,7 +943,7 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
       }
     }
     // Pushed one by one, since a spread call is bounded by the engine's argument limit.
-    const items = placement.order === undefined ? add.values() : orderObjects(projectOrder(placement.order, add, placed));
+    const items = placement.order === undefined ? add.values() : orderObjects(projectOrder(placement.order, add, placed, receivers));
     for (const item of items) {
       order.push(item);
     }
