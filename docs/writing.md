@@ -33,9 +33,11 @@ Each package raises its revision whenever identical input and options produce di
 
 ## PDF layers
 
-Call `document.optionalContentGroup(name)` for each layer, then call `content.optionalContent(group, draw)` to draw part of a page or transparency group in that layer. The same handle can be used in several drawing callbacks in its document. The Layers panel order follows group creation order, and every group starts on, including groups created before any content is assigned to them. Names use PDFDocEncoding where possible and UTF-16BE with a byte-order mark otherwise.
+Call `document.optionalContentGroup(name)` for each layer, then call `content.optionalContent(group, draw)` to draw part of a page or transparency group in that layer. The same handle can be used in several drawing callbacks in its document. The Layers panel order follows group creation order, including groups created before any content is assigned to them. Every group starts on unless it is created with `{ visible: false }`, which lists it in the default configuration's OFF array, and `{ locked: true }` lists it in the Locked array, so that a viewer does not let the user change its state; `listOptionalContent` reads these back as `defaultState: 'off'` and `locked: true`. Names use PDFDocEncoding where possible and UTF-16BE with a byte-order mark otherwise.
 
 Optional content can nest. Each callback uses the current graphics state. Begin between paths and text objects, and finish every path and balance every graphics state save within the callback. To restore state changed by a layer, use `save` and `restore` inside its callback.
+
+Two groups may share a name, but only while both are visible and unlocked: creating a group with the name of an earlier group throws `ValidationError` with reason `optional-content-duplicate` when either is hidden or locked. Some readers, MuPDF among them, apply the default configuration by comparing group dictionaries by value, so the state of one group would reach the content of the other.
 
 ## Object streams
 
