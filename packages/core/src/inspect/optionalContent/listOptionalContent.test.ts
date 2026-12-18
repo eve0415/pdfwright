@@ -491,8 +491,8 @@ const pageFields = (inventory: ReturnType<typeof listOptionalContent>) => ({
   unlayered: inventory.unlayeredPaintOn,
 });
 
-// Shows glyph a in `font` and render mode `mode` inside a sequence that optional content group `group` marks.
-const show = (group: string, font: string, mode: number) => `/OC /${group} BDC BT /${font} 12 Tf ${String(mode)} Tr (a) Tj ET EMC`;
+// Shows `glyph`, a by default, in `font` and render mode `mode` inside a sequence that optional content group `group` marks.
+const show = (group: string, font: string, mode: number, glyph = 'a') => `/OC /${group} BDC BT /${font} 12 Tf ${String(mode)} Tr (${glyph}) Tj ET EMC`;
 
 // The page fields of the annotation file, with groups B and C named and painted on the pages given.
 const used = (b: ReadonlyArray<number>, c: ReadonlyArray<number>) => ({
@@ -607,6 +607,22 @@ describe('listOptionalContent pages', () => {
         ['A', [0], [0]],
         ['B', [0], []],
         ['C', [], []],
+      ],
+      unlayered: [],
+    });
+  });
+
+  // 9.6.5, Table 113: a Type 3 glyph is painted by its procedure; a glyph without one is reported as walkPaints reports it, a paint whose colour is not known.
+  it('reads Type 3 text by what its glyph procedure paints, and a glyph without a procedure as painted', () => {
+    const font =
+      '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 90 0 R/b 93 0 R>>/Encoding<</Differences[97/a/b/c]>>/FirstChar 97/LastChar 99/Widths[1000 1000 1000]/Resources<<>>>>';
+    const objects = [GLYPH, { number: 92, body: font }, { number: 93, body: streamBody('', '1000 0 0 0 1000 1000 d1') }];
+    const content = `${show('A', 'E', 0, 'b')} ${show('B', 'E', 0, 'c')} ${show('C', 'E', 0)}`;
+    expect(pageFields(listOptionalContent(pagesFile([{ content, resources: '/Font<</E 92 0 R>>' }], { objects })))).toStrictEqual({
+      groups: [
+        ['A', [0], []],
+        ['B', [0], [0]],
+        ['C', [0], [0]],
       ],
       unlayered: [],
     });
