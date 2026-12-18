@@ -18,17 +18,13 @@ export interface SerializeOptions {
   fractionDigits: number;
 }
 
-/** Marks the options of the as-read mode, so that no options a caller of `serializeObject` passes can select it. Internal: not exported from the package. */
-export const AS_READ: unique symbol = Symbol('as read');
-
 /** Options of the mode in which `writeDirectWith` writes what the content reader yields as read: reals at `fractionDigits` as `serializeObject` writes them or, when it is undefined, as the shortest decimal that reads back as the same number; names of any length, with a null byte as `#00`; and references whose numbers are any safe integers. Internal: not exported from the package. */
 export interface AsReadOptions {
-  readonly [AS_READ]: true;
   readonly fractionDigits: number | undefined;
 }
 
-/** How `writeDirectWith` writes: with `serializeObject`'s options and checks, or in the as-read mode. */
-export type WriteOptions = SerializeOptions | AsReadOptions;
+/** How `writeDirectWith` writes: with `serializeObject`'s options and checks, or in the as-read mode. The kind chooses the mode, so `serializeObject` reads the options it is given only to write a real. */
+export type WriteMode = { readonly kind: 'checked'; readonly options: SerializeOptions } | { readonly kind: 'as-read'; readonly options: AsReadOptions };
 
 const HEX = '0123456789ABCDEF';
 const DELIMITERS = '#()<>[]{}/%';
@@ -62,8 +58,8 @@ export const writeName = (writer: ByteWriter, bytes: Uint8Array): void => {
   writeNameBytes(writer, bytes);
 };
 
-const writeNameWith = (writer: ByteWriter, bytes: Uint8Array, options: WriteOptions): void => {
-  if (AS_READ in options) {
+const writeNameWith = (writer: ByteWriter, bytes: Uint8Array, mode: WriteMode): void => {
+  if (mode.kind === 'as-read') {
     writeNameBytes(writer, bytes);
   } else {
     writeName(writer, bytes);
@@ -78,15 +74,15 @@ const safeInteger = (value: number): string => {
   return Object.is(value, -0) ? '0' : String(value);
 };
 
-const realToken = (object: Extract<PdfDirectObject, { kind: 'real' }>, options: WriteOptions): string => {
+const realToken = (object: Extract<PdfDirectObject, { kind: 'real' }>, mode: WriteMode): string => {
   const locked = object[lockedRealPrecision];
   let precision: number;
   if (locked !== undefined) {
     precision = locked;
-  } else if (!(AS_READ in options)) {
-    precision = options.fractionDigits;
-  } else if (options.fractionDigits !== undefined) {
-    precision = options.fractionDigits;
+  } else if (mode.kind === 'checked') {
+    precision = mode.options.fractionDigits;
+  } else if (mode.options.fractionDigits !== undefined) {
+    precision = mode.options.fractionDigits;
   } else if (typeof object.value === 'number') {
     return formatShortestReal(object.value);
   } else {
@@ -152,7 +148,7 @@ const writeInvalid = (writer: ByteWriter, bytes: Uint8Array): void => {
   writer.writeBytes(bytes);
 };
 
-const writeScalar = (writer: ByteWriter, object: Exclude<PdfDirectObject, { kind: 'array' | 'dictionary' }>, options: WriteOptions): void => {
+const writeScalar = (writer: ByteWriter, object: Exclude<PdfDirectObject, { kind: 'array' | 'dictionary' }>, mode: WriteMode): void => {
   switch (object.kind) {
     case 'null': {
       writer.writeAscii('null');
@@ -167,11 +163,11 @@ const writeScalar = (writer: ByteWriter, object: Exclude<PdfDirectObject, { kind
       break;
     }
     case 'real': {
-      writer.writeAscii(realToken(object, options));
+      writer.writeAscii(realToken(object, mode));
       break;
     }
     case 'name': {
-      writeNameWith(writer, object.bytes, options);
+      writeNameWith(writer, object.bytes, mode);
       break;
     }
     case 'string': {
@@ -180,7 +176,7 @@ const writeScalar = (writer: ByteWriter, object: Exclude<PdfDirectObject, { kind
     }
     case 'reference': {
       // ISO 32000-1:2008, 7.3.10; the parser reads any two integers before R as a reference, so the as-read mode writes any safe integers, as integers are written.
-      const format = AS_READ in options ? safeInteger : formatInteger;
+      const format = mode.kind === 'as-read' ? safeInteger : formatInteger;
       writer.writeAscii(`${format(object.objectNumber)} ${format(object.generation)} R`);
       break;
     }
@@ -200,13 +196,13 @@ type PdfDictionary = Extract<PdfDirectObject, { kind: 'dictionary' }>;
 type Open = { readonly container: PdfArray; index: number } | { readonly container: PdfDictionary; readonly entries: Iterator<[Uint8Array, PdfDirectObject]> };
 
 // Below the walk's recursion depth; deeper containers are written on a stack of the walk's own, so nesting of any depth is written.
-const writeValue = (writer: ByteWriter, object: PdfDirectObject, options: WriteOptions, walk: ValueWalk, depth: number): void => {
+const writeValue = (writer: ByteWriter, object: PdfDirectObject, mode: WriteMode, walk: ValueWalk, depth: number): void => {
   if (object.kind !== 'array' && object.kind !== 'dictionary') {
-    writeScalar(writer, object, options);
+    writeScalar(writer, object, mode);
     return;
   }
   if (depth >= walk.limits.recursionDepth) {
-    writeDeep(writer, object, options, walk);
+    writeDeep(writer, object, mode, walk);
     return;
   }
   if (object.kind === 'array') {
@@ -224,9 +220,9 @@ const writeValue = (writer: ByteWriter, object: PdfDirectObject, options: WriteO
       }
       const item = items[index] ?? walk.sparse(index);
       if (item.kind === 'array' || item.kind === 'dictionary') {
-        writeValue(writer, item, options, walk, depth + 1);
+        writeValue(writer, item, mode, walk, depth + 1);
       } else {
-        writeScalar(writer, item, options);
+        writeScalar(writer, item, mode);
       }
     }
     writer.writeByte(0x5d);
@@ -243,14 +239,14 @@ const writeValue = (writer: ByteWriter, object: PdfDirectObject, options: WriteO
   // ISO 32000-1:2008, 7.3.7 defines dictionaries as name-value pairs between double angle brackets.
   writer.writeAscii('<<');
   for (const [key, value] of object.entries.entries()) {
-    writeNameWith(writer, key, options);
+    writeNameWith(writer, key, mode);
     if (needsSpace(value)) {
       writer.writeByte(0x20);
     }
     if (value.kind === 'array' || value.kind === 'dictionary') {
-      writeValue(writer, value, options, walk, depth + 1);
+      writeValue(writer, value, mode, walk, depth + 1);
     } else {
-      writeScalar(writer, value, options);
+      writeScalar(writer, value, mode);
     }
   }
   writer.writeAscii('>>');
@@ -259,7 +255,7 @@ const writeValue = (writer: ByteWriter, object: PdfDirectObject, options: WriteO
   }
 };
 
-const writeDeep = (writer: ByteWriter, object: PdfArray | PdfDictionary, options: WriteOptions, walk: ValueWalk): void => {
+const writeDeep = (writer: ByteWriter, object: PdfArray | PdfDictionary, mode: WriteMode, walk: ValueWalk): void => {
   walk.track();
   const open: Array<Open> = [];
   let next: PdfDirectObject | undefined = object;
@@ -275,7 +271,7 @@ const writeDeep = (writer: ByteWriter, object: PdfArray | PdfDictionary, options
       writer.writeAscii('<<');
       open.push({ container: next, entries: next.entries.entries() });
     } else if (next !== undefined) {
-      writeScalar(writer, next, options);
+      writeScalar(writer, next, mode);
     }
     const top = open.at(-1);
     if (top === undefined) {
@@ -295,7 +291,7 @@ const writeDeep = (writer: ByteWriter, object: PdfArray | PdfDictionary, options
       const entry = top.entries.next();
       if (entry.done !== true) {
         const [key, value] = entry.value;
-        writeNameWith(writer, key, options);
+        writeNameWith(writer, key, mode);
         if (needsSpace(value)) {
           writer.writeByte(0x20);
         }
@@ -311,12 +307,12 @@ const writeDeep = (writer: ByteWriter, object: PdfArray | PdfDictionary, options
 };
 
 /** Writes a direct object under the given walk and its limits, with `serializeObject`'s options or in the as-read mode. */
-export const writeDirectWith = (writer: ByteWriter, object: PdfDirectObject, options: WriteOptions, walk: ValueWalk): void => {
-  writeValue(writer, object, options, walk, 0);
+export const writeDirectWith = (writer: ByteWriter, object: PdfDirectObject, mode: WriteMode, walk: ValueWalk): void => {
+  writeValue(writer, object, mode, walk, 0);
 };
 
 const writeDirectObject = (writer: ByteWriter, object: PdfDirectObject, options: SerializeOptions, subject: string): void => {
-  writeDirectWith(writer, object, options, new ValueWalk(subject, DEFAULT_WALK_LIMITS));
+  writeDirectWith(writer, object, { kind: 'checked', options }, new ValueWalk(subject, DEFAULT_WALK_LIMITS));
 };
 
 /** Writes a stream's dictionary, with Length set to the length of its data, and the keyword stream with its end-of-line marker; the data and `STREAM_END` follow. */

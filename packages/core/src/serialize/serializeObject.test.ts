@@ -25,7 +25,7 @@ import { DEFAULT_WALK_LIMITS, ValueWalk } from '../object/valueWalk.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { parseObject } from '../parse/parseObject.ts';
 
-import { AS_READ, serializeObject, writeDirectWith } from './serializeObject.ts';
+import { serializeObject, writeDirectWith } from './serializeObject.ts';
 
 const ascii = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 const nested = (value: PdfDirectObject, depth: number): PdfDirectObject => {
@@ -68,7 +68,7 @@ const xor = (left: number, right: number): number => {
 
 const writeWith = (value: PdfDirectObject, limits: WalkLimits): string => {
   const writer = new ByteWriter();
-  writeDirectWith(writer, value, { fractionDigits: 5 }, new ValueWalk('the value', limits));
+  writeDirectWith(writer, value, { kind: 'checked', options: { fractionDigits: 5 } }, new ValueWalk('the value', limits));
   return ascii(writer.toUint8Array());
 };
 
@@ -468,7 +468,7 @@ describe('object serialization', () => {
 
 const writeAsRead = (value: PdfDirectObject, fractionDigits?: number, limits: WalkLimits = DEFAULT_WALK_LIMITS): string => {
   const writer = new ByteWriter();
-  writeDirectWith(writer, value, { [AS_READ]: true, fractionDigits }, new ValueWalk('the value', limits));
+  writeDirectWith(writer, value, { kind: 'as-read', options: { fractionDigits } }, new ValueWalk('the value', limits));
   return ascii(writer.toUint8Array());
 };
 const writeAtTen = (value: PdfDirectObject): string => ascii(serializeObject(value, { fractionDigits: 10 }));
@@ -568,6 +568,13 @@ describe('as-read mode', () => {
     [1.5, 0],
   ])('refuses the reference %s %s R, whose numbers are not safe integers', (objectNumber, generation) => {
     expect(() => writeAsRead({ kind: 'reference', objectNumber, generation })).toThrow(InvalidArgumentError);
+  });
+
+  it.each([undefined, null, 5])('writes a name, a reference and a dictionary key without reading options of %s', options => {
+    const value = pdfArray([pdfName('A'), pdfReference(1, 0), keyed(letters(1))]);
+    // Callers outside TypeScript can pass options that are not an object; a value with no real never reads them.
+    // @ts-expect-error -- options of the wrong type, as such a caller passes them
+    expect(ascii(serializeObject(value, options))).toBe('[/A 1 0 R <</A 1>>]');
   });
 
   it('writes as read below the depth where containers go on a stack of their own', () => {
