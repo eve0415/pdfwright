@@ -94,6 +94,8 @@ export interface FormObjects {
   readonly reserve: () => number;
   readonly write: (number: number, value: PdfObject) => void;
   readonly copies: Map<object, number>;
+  /** The placements whose optional content is registered: in a loaded target for as long as the target lives, in a created one for one save. */
+  readonly registered: Set<object>;
   readonly catalogEdits: Set<FormCatalogEdit>;
 }
 

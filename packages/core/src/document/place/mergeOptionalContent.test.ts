@@ -1746,3 +1746,87 @@ it('refuses a placed group handle in a target other than the one it was placed i
     expect(draw).toThrow(expect.objectContaining({ reason: 'foreign-optional-content-group' }));
   }
 });
+
+// ISO 32000-1:2008, 8.11.4.3: the default configuration's ON and OFF arrays are the target's to change, so a later draw of the form or of content under one of its groups must not register the placement again over the change.
+it.each(['form', 'handle'] as const)(
+  'keeps the states a loaded target sets after the placement registers when the %s is drawn first and the other next',
+  first => {
+    const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+    const target = pdf([{ content: '', resources: '' }], [], '');
+    const form = placePage(target, source, 0);
+    const [, b] = targets(form);
+    if (b === undefined) {
+      throw new Error('the placement reports no target groups');
+    }
+    const draws = {
+      form: (): void => {
+        append(target, form);
+      },
+      handle: (): void => {
+        target.page(0).appendContent(content => {
+          content.optionalContent(b, square);
+        });
+      },
+    };
+    draws[first]();
+    const groups = dictionaryOf(target.catalog().get(key('OCProperties')))?.get(key('OCGs'));
+    if (groups?.kind !== 'array') {
+      throw new Error('the first draw registers no groups');
+    }
+    const catalog = new PdfDictionaryEntries([...target.catalog().entries()]);
+    catalog.set(
+      key('OCProperties'),
+      pdfDictionary(
+        new PdfDictionaryEntries([
+          [key('OCGs'), groups],
+          [key('D'), pdfDictionary(new PdfDictionaryEntries([[key('ON'), groups]]))],
+        ]),
+      ),
+    );
+    target.set(pdfReference(1, 0), pdfDictionary(catalog));
+    draws[first === 'form' ? 'handle' : 'form']();
+    const saved = loadDocument(target.save().chunks);
+    expect([properties(saved), hiddenPaints(saved, 0)]).toStrictEqual([{ OCGs: ['A', 'B'], D: { ON: ['A', 'B'] } }, [false, false, false]]);
+  },
+);
+
+const squareUnder = (content: ContentBuilder, group: PdfOptionalContentGroup | undefined): void => {
+  if (group === undefined) {
+    throw new Error('the placement reports no target group');
+  }
+  content.optionalContent(group, square);
+};
+
+// ISO 32000-1:2008, 8.11.4.3 and 8.11.4.4, Tables 101 and 103: content under a group that a later placement also carries registers the placement that first prepared it, with the groups, radio button groups and usage applications only that one carries.
+it.each(['created', 'loaded'] as const)(
+  'registers the optional content of the placement that first prepared a group when content is drawn in a %s target under the handle a later placement reports',
+  kind => {
+    const onlyB = { content: marked('B', word('B', 40)), resources: font + '/Properties<</B 21 0 R>>' };
+    const source = pdf([basicPage, onlyB], layers, config('/OFF[21 0 R]/RBGroups[[20 0 R 21 0 R]]/AS[<</Event/Print/Category[/Print]/OCGs[21 0 R]>>]'));
+    let saved: LoadedDocument;
+    if (kind === 'created') {
+      const target = createDocument();
+      placePage(target, source, 0);
+      const [b] = targets(placePage(target, source, 1));
+      target.addPage({ mediaBox: box }).draw(content => {
+        squareUnder(content, b);
+      });
+      saved = loadDocument(target.save().chunks);
+    } else {
+      const target = pdf([{ content: '', resources: '' }], [], '');
+      placePage(target, source, 0);
+      const [b] = targets(placePage(target, source, 1));
+      target.page(0).appendContent(content => {
+        squareUnder(content, b);
+      });
+      saved = loadDocument(target.save().chunks);
+    }
+    expect([properties(saved), hiddenPaints(saved, 0)]).toStrictEqual([
+      {
+        OCGs: ['A', 'B'],
+        D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'], RBGroups: [['A', 'B']], AS: [{ Event: 'Print', Category: ['Print'], OCGs: ['B'] }] },
+      },
+      [true],
+    ]);
+  },
+);

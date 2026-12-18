@@ -77,6 +77,8 @@ export interface ResourceNumbers {
   groupNumbers: Map<GroupRecord, number>;
   formNumbers: Map<FormRecord, number>;
   copiedNumbers: Map<object, number>;
+  /** The placements whose optional content is registered in the target. */
+  registeredOptionalContent: Set<object>;
   /** The object numbers of each written font: its block and the Type 0 font of each writing mode it writes. */
   fontNumbers: Map<FontRecord, FontNumbers>;
 }

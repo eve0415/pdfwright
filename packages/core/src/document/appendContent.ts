@@ -174,7 +174,7 @@ const place = (context: ContentContext, record: ResourceRecord, forms: FormObjec
       placed.formNumbers.set(form, number);
     }
   }
-  // A placed group's copy is written, and its placement's optional content registered, by the first draw of its form or of content under it; registering again changes nothing.
+  // A placed group's copy is written, and its placement's optional content registered, by the first draw of its form or of content under it; a later draw of either registers nothing, so the target's own changes since stand.
   for (const target of record.optionalContentGroups.keys()) {
     if (target.kind === 'placed') {
       if (target.optionalContentVersion > context.features.optionalContentVersion) {
@@ -371,6 +371,7 @@ const built = (
   }
   place(context, record, {
     copies: context.placed.copiedNumbers,
+    registered: context.placed.registeredOptionalContent,
     catalogEdits,
     firstNewObject: context.objects.size,
     sourceData: 'part',
