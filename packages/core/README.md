@@ -1495,7 +1495,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 
 Why an argument was refused, for the refusals reported by `InvalidArgumentError.reason`.
 
-`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page`, `png-options`, `decoded-png`, `resample-rows`, `resample-options` and `color-kind` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
+`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page`, `png-options`, `decoded-png`, `resample-rows`, `resample-options`, `color-kind` and `optional-content-group-options` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
 
 - `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
 - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
@@ -1570,6 +1570,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `content-operation` — `writeContentOperations` was given an operation whose bytes would read back as different operations or past a limit of `readContentOperations` that no option raises: an operator that is not one keyword, `R` after two operands written as integers, an `invalid` operand that is not one invalid token, an inline image on an operator other than BI, an `ID` operation after a BI without one, a name longer than the reader's token cap, or too many operands or values.
 - `inline-image-data` — `writeContentOperations` was given an inline image whose data `readContentOperations` would end elsewhere once written.
 - `color-kind` — `fillColor` or `strokeColor` was given a colour whose `kind` is not DeviceGray, DeviceRGB, DeviceCMYK, Separation or ICCBased; `argument` is `color`.
+- `optional-content-group-options` — `optionalContentGroup` was given options that are not an object, or a `visible` or `locked` that is not a boolean, which `argument` names.
 
 ### `InvalidProfileReason`
 
@@ -1711,6 +1712,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `text-object` — A text or graphics operation violates the current text or path scope.
 - `foreign-form` — A placed form is drawn outside the document that owns it.
 - `optional-content-name` — An optional content group name is empty or cannot be written as a PDF text string.
+- `optional-content-duplicate` — An optional content group is created with the name of an earlier group of the document, and either group is hidden or locked.
 - `foreign-optional-content-group` — An optional content group is drawn outside the document that owns it.
 - `color-components` — A colour has a component count its colour space does not take, or a component outside 0 to 1.
 - `foreign-color-space` — A colour is drawn outside the document that created its colour space.

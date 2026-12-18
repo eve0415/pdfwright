@@ -44,9 +44,9 @@ export interface OptionalContentGroupEntry {
   readonly name: TextString | undefined;
   /** A copy of the bytes of the Name string, in an array of its own that the caller may change; undefined when `name` is. */
   readonly nameBytes: Uint8Array<ArrayBuffer> | undefined;
-  /** The group's state under the default configuration, the state `renderPage` and the inspections apply by default: its BaseState, then its ON array, then its OFF array, so a group both arrays list is off (8.11.4.5). A BaseState of OFF is applied, as renderers do, with a warning. */
+  /** The group's state under the default configuration, the state `renderPage` and the inspections apply by default: its BaseState, then its ON array, then its OFF array, so a group both arrays list is off (8.11.4.5). A BaseState of OFF is applied, as renderers do, with a warning. A group `PdfDocument.optionalContentGroup` creates with `visible: false` reads `'off'`. */
   readonly defaultState: 'on' | 'off';
-  /** Whether the default configuration's Locked array lists the group (Table 101). */
+  /** Whether the default configuration's Locked array lists the group (Table 101), as it lists a group `PdfDocument.optionalContentGroup` creates with `locked: true`. */
   readonly locked: boolean;
   /** The group's Intent, a name or an array of names, `['View']` when absent (Table 98). */
   readonly intents: ReadonlyArray<string>;
