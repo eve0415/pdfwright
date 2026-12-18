@@ -74,7 +74,7 @@ export class WholeCallFonts {
   }
 
   /**
-   * Takes what each font loaded from now on counts through `count`, until the function returned is called, which gives it back: at its load, a CIDToGIDMap stream as the load decodes it, each buffer before it is allocated, until the model's count, which includes the map, is taken in its place, and as the model grows, reserving it, which makes the ledger's other elastic holders drop what they keep for it, after dropping the models read least recently, other than the one growing, that it does not fit beside once they have; the count refuses a model that does not fit alone. `dropHeld` drops models another holder needs room for.
+   * Takes what each font loaded from now on counts through `count`, until the function returned is called, which gives it back: at its load, the W and W2 lookups as the load builds them and a CIDToGIDMap stream as the load decodes it, each buffer before it is allocated, until the model's count, which includes them, is taken in their place, and as the model grows, reserving it, which makes the ledger's other elastic holders drop what they keep for it, after dropping the models read least recently, other than the one growing, that it does not fit beside once they have; the count refuses a model that does not fit alone. `dropHeld` drops models another holder needs room for.
    */
   holdIn(count: WholeCallCount): () => void {
     this.holding = count;
@@ -162,18 +162,9 @@ export class WholeCallFonts {
       }
       counted.bytes += bytes;
     };
-    // The W and W2 lookups a load builds are held by its model alone, so they are counted with it.
-    const metricsHeld: HeldCount = {
-      reserve: bytes => {
-        counted.bytes += bytes;
-      },
-      release: bytes => {
-        counted.bytes -= bytes;
-      },
-    };
     const counts = this.holding !== undefined;
-    // A CIDToGIDMap stream the load decodes is taken as its decoder writes it, each buffer before it is allocated, as `take` takes the model's bytes, and the decoded map stays taken until it is given back below, right before the model's count, which includes the map, is taken in its place.
-    const mapHeld = counts
+    // What the load takes before its model is counted: the W and W2 lookups as it builds them and a CIDToGIDMap stream as its decoder writes it, each buffer before it is allocated, taken as `take` takes the model's bytes, and given back below, right before the model's count, which includes them, is taken in their place.
+    const loadHeld = counts
       ? new TakenCount({
           reserve: bytes => {
             this.take(key, bytes);
@@ -183,6 +174,17 @@ export class WholeCallFonts {
           },
         })
       : undefined;
+    // The W and W2 lookups a load builds are held by its model alone, so they are counted with it.
+    const metricsHeld: HeldCount = {
+      reserve: bytes => {
+        loadHeld?.reserve(bytes);
+        counted.bytes += bytes;
+      },
+      release: bytes => {
+        loadHeld?.release(bytes);
+        counted.bytes -= bytes;
+      },
+    };
     const identity = {};
     let model: FontModel;
     try {
@@ -205,7 +207,7 @@ export class WholeCallFonts {
           origins: this.origins,
           metrics: { kept: undefined, built: undefined },
           metricsHeld: counts ? metricsHeld : undefined,
-          mapHeld,
+          mapHeld: loadHeld,
           programsHeld: undefined,
           recording: undefined,
         },
@@ -213,8 +215,8 @@ export class WholeCallFonts {
         { key, identity, identitySerial: 0, reads: undefined, loadRevision: this.source.objects.objectRevision },
       );
     } finally {
-      // A load that fails keeps nothing of the map.
-      mapHeld?.release(mapHeld.bytes);
+      // A load that fails keeps nothing it took.
+      loadHeld?.release(loadHeld.bytes);
     }
     const entry: KeptModel = { model, counted, residency };
     this.fonts.set(key, entry);

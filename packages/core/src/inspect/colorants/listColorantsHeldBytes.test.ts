@@ -310,13 +310,42 @@ const mapped = (length: number): Uint8Array =>
   });
 const map = mapped(40_000);
 
-// What listing the colorants of `map` under `maxHeldBytes` throws, as refusalOf gives it, with the processed bytes the call charged.
-const chargedRefusal = (maxHeldBytes: number): { readonly refusal: ReturnType<typeof refusalOf>; readonly processed: number } => {
-  const document = loadDocument(map, UNCACHED);
+// A page that shows a glyph of a CIDFontType2 font whose W array gives each of CIDs 0 to 499 a width in a group of its own (ISO 32000-1:2008, 9.7.4.3), so that its lookup is built and charged one entry at a time.
+const widths = textPdfBytes({
+  pages: [{ content: 'BT /A 10 Tf 10 10 Td <0001> Tj ET', resources: '/Font<</A 100 0 R>>' }],
+  objects: [
+    { number: 100, body: '<</Type/Font/Subtype/Type0/BaseFont/Boxes/Encoding/Identity-H/DescendantFonts[101 0 R]>>' },
+    {
+      number: 101,
+      body: `<</Type/Font/Subtype/CIDFontType2/BaseFont/Boxes/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/W[${Array.from({ length: 500 }, (_, cid) => `${String(cid)}[500]`).join(' ')}]/FontDescriptor 102 0 R>>`,
+    },
+    { number: 102, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 4/Ascent 800/Descent -200>>' },
+  ],
+});
+
+// What listing the colorants of `bytes` under `maxHeldBytes` throws, as refusalOf gives it, with the processed bytes the call charged.
+const chargedRefusal = (bytes: Uint8Array, maxHeldBytes: number): { readonly refusal: ReturnType<typeof refusalOf>; readonly processed: number } => {
+  const document = loadDocument(bytes, UNCACHED);
   const budget = createBudget([document]);
   const refused = refusalOf(() => budget.run(() => listColorants(document, { maxHeldBytes })));
   return { refusal: refused, processed: budget.processedBytes.spent };
 };
+
+describe('listColorants maxHeldBytes over a W lookup', () => {
+  it('takes the lookup as it is built, refusing it entry by entry before the font is counted', () => {
+    // Each entry is charged and taken at 144 bytes before it is built, which the font cache counts at 1.15 times, 165 or 166 bytes; a bound 166 bytes above another lets exactly one more entry be built and charged before the refusal, where one that took the lookups only with the font's count would refuse both at that count, charged alike. At 96,335 every entry is built, and the font is refused as its count is taken.
+    const early = chargedRefusal(widths, 54_335);
+    const next = chargedRefusal(widths, 54_501);
+    const late = chargedRefusal(widths, 96_335);
+    expect([early.refusal, next.refusal, late.refusal, next.processed - early.processed, late.processed]).toStrictEqual([
+      heldBy('The font cache'),
+      heldBy('The font cache'),
+      heldBy('The font cache'),
+      144,
+      281_938,
+    ]);
+  });
+});
 
 describe('listColorants maxHeldBytes over a CIDToGIDMap stream', () => {
   it('takes the map as its decoder writes it, listing at the peak the decode sets and refusing the map one byte below it', () => {
@@ -329,8 +358,8 @@ describe('listColorants maxHeldBytes over a CIDToGIDMap stream', () => {
 
   it('refuses the map before its decoder has written all of it', () => {
     // At 115,146 bytes, one short of the 2,097 the call holds and the 113,050 its decoder's 98,304 bytes count at 1.15 as its buffer grows to 65,536 bytes beside the 32,768 it replaces, the 7,232 bytes of the map past the 32,768 it wrote are neither written nor charged; at 123,463 the map is refused only as it is copied out of a buffer holding all of it.
-    const early = chargedRefusal(115_146);
-    const late = chargedRefusal(123_463);
+    const early = chargedRefusal(map, 115_146);
+    const late = chargedRefusal(map, 123_463);
     expect([early.refusal, late.refusal, late.processed - early.processed]).toStrictEqual([heldBy('The font cache'), heldBy('The font cache'), 7232]);
   });
 
