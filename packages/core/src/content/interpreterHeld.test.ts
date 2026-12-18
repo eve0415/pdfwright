@@ -403,6 +403,8 @@ describe('the copies a caller keeps of the clipping paths, through kept.clips', 
     // 8.10.1: Do clips the form by its BBox, a rectangle of 4 points under the form's matrix, and restores the state after it.
     const objects = [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 2 2]', '0 0 1 1 re f') }];
     expect(clipsAtPaints('/Fm Do 0 0 1 1 re f', '/XObject<</Fm 100 0 R>>', objects, copies)).toStrictEqual([69 + 1000 + 40, 0, 0]);
+    // 8.4.2: a Q after the form restores the clip its q saved, so the page's clip node goes back too, after the form's own node has gone.
+    expect(clipsAtPaints('q 0 0 1 1 re W n /Fm Do Q 0 0 1 1 re f', '/XObject<</Fm 100 0 R>>', objects, copies)).toStrictEqual([0, 2 * (69 + 1000 + 40), 0, 0]);
   });
 
   it('counts each glyph of a text clip as three points, for the six numbers of its matrix, from the ET that makes the node', () => {
