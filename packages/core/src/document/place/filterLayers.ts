@@ -1236,6 +1236,10 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
         reads.add(read);
         scan(stream, read, own !== undefined, holder);
       }
+      // A font whose procedure another font already read with these Resources holds them all the same.
+      if (holder !== undefined && own !== undefined) {
+        holders.set(referenceKey(holder), { reference: holder, resources: own });
+      }
     }
   };
   // 8.4.5, Table 58: a graphics state's soft mask draws its group, and its Font entry selects a font.

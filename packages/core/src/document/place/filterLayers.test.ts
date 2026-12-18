@@ -1617,6 +1617,27 @@ describe('filterLayers', () => {
         }
       });
 
+      it('writes the pruned Resources into each of two fonts held by reference that share a glyph procedure and their Resources, whichever font is read first', () => {
+        const fixture = withResources('/Font<</P1 347 0 R/P2 348 0 R>>', [
+          { number: 347, body: type3Font(349, '362 0 R') },
+          { number: 348, body: type3Font(349, '362 0 R') },
+          { number: 362, body: '<</Properties<</A 10 0 R/Tag<</MCID 1>>>>>>' },
+          { number: 349, body: streamBody('', '1000 0 d0 /Span /Tag BDC 0 0 600 800 re f EMC') },
+        ]);
+        for (const content of ['BT /P1 8 Tf 0 0 1 rg 10 10 Td (A) Tj /P2 8 Tf (A) Tj ET', 'BT /P2 8 Tf 0 0 1 rg 10 10 Td (A) Tj /P1 8 Tf (A) Tj ET']) {
+          const filtered = filterPage(content, 'keep', {}, fixture);
+          const applied = applyPlan(filtered);
+          expect([
+            filtered.pruned.holders.map(({ reference }) => reference.objectNumber).toSorted((left, right) => left - right),
+            shape(writtenAt(applied, ['Font', 'P1', 'Resources'])),
+            shape(writtenAt(applied, ['Font', 'P2', 'Resources'])),
+          ]).toStrictEqual([[347, 348], [['Properties', ['Tag']]], [['Properties', ['Tag']]]]);
+          expect(renderPage(applied, 0, { optionalContent: 'ignore', size: { kind: 'fit', width: 64, height: 64 } }).rgba).toStrictEqual(
+            render(content, 'default', fixture),
+          );
+        }
+      });
+
       it('reads a glyph procedure of a font written directly in a Font category of its own that its Resources name once, however often the source reads the category, and refuses the font when its Resources change', () => {
         const content = 'BT /T3 8 Tf 0 0 1 rg 10 10 Td (A) Tj ET';
         // The page's 7 operations and the procedure's 6, read once.
