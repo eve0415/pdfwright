@@ -367,6 +367,24 @@ describe('listOptionalContent order', () => {
     ]);
   });
 
+  it('keeps the cut of a list that leads back to an array being read wherever else the file reaches it', () => {
+    // Object 21 is first read inside object 20, where its reference back to 20 is left out; the Order reaching 21 again gets that same list.
+    const inventory = listOptionalContent(
+      file(properties('10 0 R', '/Order[20 0 R 21 0 R]'), [
+        ...groupObjects(),
+        { number: 20, body: '[(LA) 21 0 R]' },
+        { number: 21, body: '[(LB) 20 0 R 10 0 R]' },
+      ]),
+    );
+    expect(inventory.order).toStrictEqual([collection('LA', [collection('LB', [group(10)])]), collection('LB', [group(10)])]);
+    const [outer, second] = inventory.order ?? [];
+    const [inner] = outer?.children ?? [];
+    expect(second?.children).toBe(inner?.children);
+    expect(inventory.warnings).toStrictEqual([
+      { code: 'optional-content', detail: "the default configuration's Order reaches 1 array again while reading it, which it leaves out" },
+    ]);
+  });
+
   it('charges the entries of a shared array once', () => {
     // 20 levels charge 2 entries for each array, once, where reading each array again at each reach would charge more than the 1,000,000 entries allowed.
     expect(listOptionalContent(file(properties('10 0 R 11 0 R', '/Order[50 0 R]'), [...groupObjects(), ...doubling(20)])).complete).toBe(true);
