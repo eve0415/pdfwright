@@ -401,17 +401,6 @@ Each decoded filter's output and the final result must fit `maxDecodedBytes`, ev
 
 `readContentOperations(content, options)` reads the operations of decoded content ([ISO 32000-1:2008, 7.8.2](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)) with their parsed operands, one operation each time its generator is asked for one, through the same reader that the content interpreter and `appendContent` use. It accepts one stream's decoded `StreamBytes`, or an iterable of those values for a page's Contents array. It throws `InvalidArgumentError` at the call if the argument or any item in an array is invalid. From any other iterable, such as a generator that decodes each stream when asked, it pulls a stream only once the one before it is read, throws `InvalidArgumentError` for an invalid item when that item is pulled, and closes the iterator when the caller stops early or reading throws, so stopping early decodes no further stream. Tokens can cross spans within a stream. Each distinct stream has its own lexical boundary and byte offsets, and the streams share an operand stack as Table 30 requires.
 
-A loaded page's `contentStreams(options)` gives its content streams decoded, in order, each as `data`, a `Uint8Array` of the caller's own, with its `index` in the Contents array and its `reference` ([ISO 32000-1:2008, 7.7.3.3, Table 30](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and `warnings`, a `content-unreadable` warning for each item that cannot be read, is not a stream or cannot be decoded, carrying the error's `reason` where it has one; a null item, or a reference to a missing object, is skipped without one (7.3.10). It decodes and charges each stream as `decodeStream` does, bounds the streams together by the smaller of its `maxDecodedBytes` option and the document's, past which it throws `ResourceLimitError` `max-decoded-bytes`, and takes `maxHeldBytes` as `decodeStream` does, with every array already decoded counted until it returns. It decodes every stream before it returns, so stopping early saves no decode; to decode a stream only when the reader reaches it, pass a generator that calls `decodeStream` for each reference of the page's Contents.
-
-```ts
-import { loadDocument, readContentOperations } from '@pdfwright/core';
-
-declare const bytes: Uint8Array;
-
-const { streams } = loadDocument(bytes).page(0).contentStreams();
-const operations = readContentOperations(streams.map(stream => stream.data));
-```
-
 ```ts
 import { readContentOperations } from '@pdfwright/core';
 
@@ -433,6 +422,17 @@ Operators are yielded as written, BX, EX and unknown operators included. An inli
 Fixed caps also apply: 16,384 operands before one operator (`content-operands`), 16,384 values in one operand (`object-values`) and 65,536 bytes in one name, number or operator (`max-token-bytes`). Content that cannot be read, such as an unterminated string, throws `ParseError` with the offset of what cannot be read; malformed numbers and closing delimiters with nothing open are kept as operands. Options are checked when the function is called: undefined or null takes the default, as in `LoadOptions`, and any other value that is not a non-negative integer throws `InvalidArgumentError`.
 
 The reader borrows the input and keeps an index of its spans, and stopping early reads nothing further. A name, number or operator that crosses a span can use up to 65,536 bytes of scratch for its spelling. Inline image end tables, when needed, take up to a quarter of the stream's length. The public result borrows inline image data held in one span and copies an inline image that crosses spans into a single array. Keep input arrays intact until iteration ends and while a borrowed view is in use. Segmented input borrows shared and resizable buffers; a read that reaches a detached or shortened span throws `InvalidArgumentError` with reason `detached-input`. A stream supplied as a single array in shared or resizable memory is copied when the reader is called. The interpreter reads inline images and unfiltered page, form and glyph content directly over their spans.
+
+A loaded page's `contentStreams(options)` gives its content streams decoded, in order, each as `data`, a `Uint8Array` of the caller's own, with its `index` in the Contents array and its `reference` ([ISO 32000-1:2008, 7.7.3.3, Table 30](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and `warnings`, a `content-unreadable` warning for each item that cannot be read, is not a stream or cannot be decoded, carrying the error's `reason` where it has one; a null item, or a reference to a missing object, is skipped without one (7.3.10). It decodes and charges each stream as `decodeStream` does, bounds the streams together by the smaller of its `maxDecodedBytes` option and the document's, past which it throws `ResourceLimitError` `max-decoded-bytes`, and takes `maxHeldBytes` as `decodeStream` does, with every array already decoded counted until it returns. It decodes every stream before it returns, so stopping early saves no decode; to decode a stream only when the reader reaches it, pass a generator that calls `decodeStream` for each reference of the page's Contents.
+
+```ts
+import { loadDocument, readContentOperations } from '@pdfwright/core';
+
+declare const bytes: Uint8Array;
+
+const { streams } = loadDocument(bytes).page(0).contentStreams();
+const operations = readContentOperations(streams.map(stream => stream.data));
+```
 
 ## Rendering pages
 
