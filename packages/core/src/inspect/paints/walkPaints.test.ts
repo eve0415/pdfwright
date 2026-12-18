@@ -628,6 +628,46 @@ describe('transformation matrices that are not finite', () => {
     ]);
   });
 
+  it('reports the cell of a tiling pattern drawn under a matrix that is not finite without its transform, and the next cell drawn where it is finite with it', () => {
+    // ISO 32000-1:2008, 8.7.3.1: the cell is placed by the pattern matrix, which is finite here, but replicated over an area the paint's matrix gives no position.
+    const objects = [
+      { number: 100, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', `1 0 0 rg ${FILL}`) },
+    ];
+    const cells = (count: number): ReadonlyArray<unknown> => {
+      const { paints, walk: result } = walk(
+        { content: `q ${overflowing(count)}/Pattern cs /C scn ${FILL} Q /Pattern cs /C scn ${FILL}`, resources: '/Pattern<</C 100 0 R>>' },
+        objects,
+      );
+      return [paints, result.complete, result.warnings.map(warning => warning.code)];
+    };
+    const cell = {
+      ...COMMON,
+      operation: 'fill',
+      hidden: false,
+      sources: [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 100, coloured: true }],
+      markedContent: [],
+    } as const;
+    const placed = { ...cell, transform: [1, 0, 0, 1, 0, 0], mark: 'colour', colour: RED } as const;
+    expect([cells(33), cells(34)]).toStrictEqual([
+      [
+        [
+          { ...placed, sequence: 0 },
+          { ...placed, sequence: 1 },
+        ],
+        true,
+        [],
+      ],
+      [
+        [
+          { ...cell, sequence: 0, transform: undefined, mark: 'unknown', unknownBecause: 'geometry-not-finite', colour: RED },
+          { ...placed, sequence: 1 },
+        ],
+        false,
+        ['bad-operands', 'bad-operands'],
+      ],
+    ]);
+  });
+
   it('judges a form draw skipped in once-per-state by the walked draw it repeats, whose matrix may be finite where its own is not', () => {
     const red = 'fill DeviceRGB 1 0 0';
     const overflowed = 'fill unknown geometry-not-finite [DeviceRGB 1 0 0]';

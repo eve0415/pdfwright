@@ -231,7 +231,7 @@ export type NoMarkReason = 'optional-content' | 'alpha' | 'soft-mask-group' | 'e
  * - `optional-content` — A paint that some renderers hide and others draw because of a visibility expression VE, the AllOn policy, a policy other than the four of Table 99, an OCGs entry that is not an array of groups, or an annotation's OC entry (ISO 32000-1:2008, 8.11.2.2 and 8.11.3.3). Ghostscript 10.05.1 ignores VE and, when printing, an annotation's OC. MuPDF 1.25.1 ignores VE and reads the AllOn policy and null OCGs entries differently. Poppler 25.03 reads an unknown policy differently.
  * - `blend-mode` — A blend mode other than Normal, which composites the colour with what is below.
  * - `transfer-function` — A transfer function, which changes the colour a device receives (10.4).
- * - `geometry-not-finite` — The current transformation matrix at the paint is not finite, as products of finite `cm` operands can make it (ISO 32000-1:2008, 8.3.4), so the paint has no position and `renderPage` does not draw it; it is given in place of any other reason the colour is unknown.
+ * - `geometry-not-finite` — The current transformation matrix at the paint, or at the paint that draws the tiling pattern whose cell it is in, is not finite, as products of finite `cm` operands can make it (ISO 32000-1:2008, 8.3.4), so the paint has no position and `renderPage` does not draw it; it is given in place of any other reason the colour is unknown.
  */
 export type UnknownReason =
   | 'image-samples'
@@ -315,6 +315,9 @@ const PAGE_SOURCES: ReadonlyArray<PaintSource> = Object.freeze([Object.freeze({ 
 const NO_MARKED_CONTENT: ReadonlyArray<PaintMarkedContent> = Object.freeze([]);
 const IDENTITY: NonNullable<PaintCommon['transform']> = Object.freeze([1, 0, 0, 1, 0, 0] as const);
 
+// Whether a paint is in the cell of a tiling pattern drawn by a paint with `depth` sources, or nested in one: the cell adds one source to those of the paint drawing it.
+const inUnplacedCell = (event: PaintEvent, depth: number): boolean => event.context.sources[depth]?.kind === 'tiling-pattern';
+
 // The paint kinds that paint in the current colour, which a d1 glyph procedure gives the fill colour of the text (Table 113).
 const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke', 'fill-stroke', 'text', 'image-mask', 'inline-image-mask']);
 
@@ -379,6 +382,8 @@ class PaintWalker {
   private readonly contested = new WeakMap<Outcome, Outcome>();
   // A Type 3 text paint in the fill colour, which a d1 glyph procedure's paints follow; when no procedure runs for it, it is reported once the walk is past it.
   private pending: PaintEvent | undefined = undefined;
+  // The number of sources of a paint that draws a tiling pattern under a current transformation matrix that is not finite, while its cell's paints, one source deeper, follow: the area the cell is replicated over has no position (ISO 32000-1:2008, 8.7.3.1), so they are reported without a transform.
+  private unplacedCells: number | undefined = undefined;
   readonly warnings = new PageWarnings('with-repeats');
   private irregularContent: string | undefined = undefined;
   complete = true;
@@ -668,11 +673,13 @@ class PaintWalker {
     const softMasked = state.softMask !== undefined || state.group.softMasked;
     const transfer = state.transfer !== undefined || state.group.transfer !== undefined;
     const { hidden } = event;
-    const transform = this.transform(state.ctm);
+    const unplaced = this.unplacedCells !== undefined && inUnplacedCell(event, this.unplacedCells);
+    const transform = unplaced ? undefined : this.transform(state.ctm);
     const sources = this.sources(event.context.sources);
     const markedContent = this.markedContent(event.markedContent);
     if (transform === undefined) {
-      this.warnings.add('bad-operands', `paint ${String(sequence)} is reported without its transform: the current transformation matrix is not finite`);
+      const matrix = unplaced ? 'that of the paint drawing its tiling pattern' : 'the current transformation matrix';
+      this.warnings.add('bad-operands', `paint ${String(sequence)} is reported without its transform: ${matrix} is not finite`);
       this.complete = false;
       if (outcome.mark !== 'none') {
         const { colour } = outcome;
@@ -844,6 +851,9 @@ class PaintWalker {
     if (this.pending !== undefined && event.context.sources.length <= this.pending.context.sources.length && this.flush() === 'stop') {
       return 'stop';
     }
+    if (this.unplacedCells !== undefined && !inUnplacedCell(event, this.unplacedCells)) {
+      this.unplacedCells = undefined;
+    }
     if (event.kind === 'clip') {
       return undefined;
     }
@@ -869,6 +879,12 @@ class PaintWalker {
         if (stroked?.mark !== 'colour' || !sameColour(stroked.colour, outcome.colour)) {
           outcome = UNRESOLVED;
         }
+      }
+      // A tiling pattern's cell paints follow; under a matrix that is not finite, they are reported as `build` reports a paint there. A cell already reported so keeps the depth of the outermost.
+      if (outcome === undefined && this.unplacedCells === undefined && !event.state.ctm.every(value => Number.isFinite(value))) {
+        this.warnings.add('bad-operands', "a tiling pattern's cell is placed by a paint whose current transformation matrix is not finite");
+        this.complete = false;
+        this.unplacedCells = event.context.sources.length;
       }
       if (outcome !== undefined && this.deliver(this.build(event, operation, owner, this.hiddenByContested(event, outcome))) === 'stop') {
         return 'stop';
@@ -959,7 +975,7 @@ class PaintWalker {
  * A fill and stroke (`B`) and text that fills and strokes give two paints, fill first. A tiling pattern's paint and a Type 3 glyph's text are not paints of their own: their cell's or procedure's paints follow. Paths that only clip and text in render modes that paint nothing are not paints.
  * Each paint says what it marks (`mark`): `none` with the reason it leaves no mark, `colour` with the colour it deposits, or `unknown` with the reason the walk cannot say, which a caller deciding what the page shows treats as anything.
  * Each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
- * The objects given to `visit` are frozen or its own, and share no state with the document or with later calls. Damaged content never throws: it becomes warnings and `complete: false`. No `transform` or `alpha` given to `visit` holds NaN or infinity: a paint whose current transformation matrix is not finite is given with `transform: undefined`, a `bad-operands` warning and, unless it leaves no mark, `unknownBecause: 'geometry-not-finite'`, and one whose alpha is not finite with `alpha: undefined` and a `bad-operands` warning. A page index that is not a page, a `visit` that is not a function, or an option outside its type throws InvalidArgumentError, and content past the limits, `maxProcessedBytes` among them, throws ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`. The end check for inline image data past maxDecodedBytes reports an inline-image-decode-limit warning and leaves the walk incomplete.
+ * The objects given to `visit` are frozen or its own, and share no state with the document or with later calls. Damaged content never throws: it becomes warnings and `complete: false`. No `transform` or `alpha` given to `visit` holds NaN or infinity: a paint whose current transformation matrix is not finite, or that is in the cell of a tiling pattern drawn under such a matrix, is given with `transform: undefined`, a `bad-operands` warning and, unless it leaves no mark, `unknownBecause: 'geometry-not-finite'`, and one whose alpha is not finite with `alpha: undefined` and a `bad-operands` warning. A page index that is not a page, a `visit` that is not a function, or an option outside its type throws InvalidArgumentError, and content past the limits, `maxProcessedBytes` among them, throws ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`. The end check for inline image data past maxDecodedBytes reports an inline-image-decode-limit warning and leaves the walk incomplete.
  */
 export const walkPaints = (
   document: LoadedDocument,

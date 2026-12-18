@@ -54,7 +54,7 @@ Each paint says what it marks: `none`, `colour` or `unknown`.
 - a blend mode other than Normal
 - a transfer function (`TR`, `TR2`, or that of the paint that draws a tiling cell)
 - a device colour that a Default colour space replaces with a space other than ICCBased, which MuPDF does not apply, or where the streams drawing it give different Default spaces, since Ghostscript and Poppler read them from other streams than the current resource dictionary 8.6.5.6 names
-- a paint whose current transformation matrix is not finite, as products of finite `cm` operands can make it, which `renderPage` does not draw; this reason replaces any other, and the paint keeps its colour where it is resolved
+- a paint whose current transformation matrix is not finite, as products of finite `cm` operands can make it, or that is in the cell of a tiling pattern a paint under such a matrix draws, which `renderPage` does not draw; this reason replaces any other, and the paint keeps its colour where it is resolved
 
 ## Colorant names
 
@@ -68,7 +68,7 @@ Compare defined text with `===`, since `trim()` can remove a leading U+00A0 (`#C
 ## What a paint carries
 
 Each paint also carries its operation, alpha, blend mode, soft mask, transform, the content streams it is in and its open marked content.
-A paint whose current transformation matrix is not finite has `transform: undefined`, with a `bad-operands` warning and `complete: false`, so no `transform` holds NaN or infinity; it still says `none` where it leaves no mark.
+A paint whose current transformation matrix is not finite has `transform: undefined`, with a `bad-operands` warning and `complete: false`, so no `transform` holds NaN or infinity; it still says `none` where it leaves no mark. The paints of a tiling pattern's cell that a paint under such a matrix draws are reported the same way, since the area the cell fills has no position, though the pattern matrix that places the cell is finite.
 A paint whose alpha, the product of its alpha constants and those of its groups, is not finite has `alpha: undefined`, with a `bad-operands` warning and `complete: false`; what it marks is judged from that product as for any other paint.
 What it shares with other paints is frozen, so the walk allocates one object a paint.
 

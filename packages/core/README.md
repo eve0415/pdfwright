@@ -1764,7 +1764,7 @@ Why the colour a paint deposits is not known.
 - `optional-content` — A paint that some renderers hide and others draw because of a visibility expression VE, the AllOn policy, a policy other than the four of Table 99, an OCGs entry that is not an array of groups, or an annotation's OC entry (ISO 32000-1:2008, 8.11.2.2 and 8.11.3.3). Ghostscript 10.05.1 ignores VE and, when printing, an annotation's OC. MuPDF 1.25.1 ignores VE and reads the AllOn policy and null OCGs entries differently. Poppler 25.03 reads an unknown policy differently.
 - `blend-mode` — A blend mode other than Normal, which composites the colour with what is below.
 - `transfer-function` — A transfer function, which changes the colour a device receives (10.4).
-- `geometry-not-finite` — The current transformation matrix at the paint is not finite, as products of finite `cm` operands can make it (ISO 32000-1:2008, 8.3.4), so the paint has no position and `renderPage` does not draw it; it is given in place of any other reason the colour is unknown.
+- `geometry-not-finite` — The current transformation matrix at the paint, or at the paint that draws the tiling pattern whose cell it is in, is not finite, as products of finite `cm` operands can make it (ISO 32000-1:2008, 8.3.4), so the paint has no position and `renderPage` does not draw it; it is given in place of any other reason the colour is unknown.
 
 ### `GlyphTextReason`
 
