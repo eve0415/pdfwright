@@ -251,13 +251,8 @@ A paint leaves a mark as `walkPaints` judges it before resolving a colour, so no
 Under a membership dictionary with policy `AnyOff` or `AllOff`, or a visibility expression with `Not`, the paint shows when the group is off, so a page in `paintedOn` means that the group takes part in the paint's visibility, not that turning the group on keeps the paint.
 For what a page shows under a choice of groups, walk it with `walkPaints` or render it with `renderPage` and an `OptionalContentSelection`.
 
-A preview with every layer on is a selection of every group, read from the catalog alone:
-
-```ts
-const optionalContent = { on: listOptionalContent(document, { pages: [] }).groups.map(group => group.reference) };
-```
-
-It differs from `optionalContent: 'ignore'` where a membership dictionary has policy `AllOff` or a `Not` expression, whose content the selection hides and `ignore` draws.
+A preview with every layer on is the selection `{ on: listOptionalContent(document, { pages: [] }).groups.map((group) => group.reference) }`, read from the catalog alone.
+It differs from `optionalContent: 'ignore'` where a membership dictionary has policy `AnyOff` or `AllOff`, or a visibility expression with `Not`, whose content the selection hides and `ignore` draws.
 
 Damaged content of a walked page becomes a warning whose detail starts with `page` and the page index, and makes `complete` false, since a page field may then miss a page.
 
