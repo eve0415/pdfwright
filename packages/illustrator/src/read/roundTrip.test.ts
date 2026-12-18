@@ -24,6 +24,7 @@ import { writeNative } from '../native/writeNative.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 import { readIllustratorPdf } from '../testing/readIllustratorPdf.ts';
+import { writeUnchecked } from '../testing/writeUnchecked.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { readNative } from './readNative.ts';
@@ -872,6 +873,17 @@ describe('properties', () => {
         expect(write).toThrow(UnsupportedFeatureError);
         expect(write).toThrow(expect.objectContaining({ reason }));
         expect(() => writeNative(document)).toThrow(expect.objectContaining({ reason }));
+      }),
+    );
+  });
+
+  // The internal path writes what the public one refuses, so a subpath left open in a path, a compound path's member or a clip at any depth reads back open.
+  it('reads an open subpath anywhere in the artwork back through the internal path', () => {
+    fc.assert(
+      fc.property(modelsFrom(nativeNumbers), fc.nat(), (generated, slot) => {
+        const { document, applied } = withNonDefault(generated, { kind: 'open' }, slot % 8);
+        fc.pre(applied);
+        expect(readIllustratorPdf(writeUnchecked(document)).document).toStrictEqual(normalizeModel(document));
       }),
     );
   });

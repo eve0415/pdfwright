@@ -31,7 +31,7 @@ const bleedSides = (document: IllustratorDocument) => {
   return typeof bleed === 'number' || 'numerator' in bleed ? { top: bleed, right: bleed, bottom: bleed, left: bleed } : bleed;
 };
 
-// ISO 32000-1:2008, 8.5.2.1: each m begins a new subpath of the one current path, and h closes the subpath it ends.
+// ISO 32000-1:2008, 8.5.2.1: each m begins a new subpath of the one current path, and h closes the subpath it ends, so an open subpath is left without it: a fill closes it implicitly (8.5.3.1), W encloses the area a fill would (8.5.4), and S treats its unconnected ends by the line cap (8.5.3.2).
 const drawGeometry = (content: ContentBuilder, geometry: PathGeometry): void => {
   content.path((builder: PathBuilder) => {
     let path = builder;
@@ -40,7 +40,9 @@ const drawGeometry = (content: ContentBuilder, geometry: PathGeometry): void => 
       for (const segment of cubicSegments(subpath)) {
         path = segment.kind === 'line' ? path.lineTo(...segment.to) : path.curveTo(...segment.control1, ...segment.control2, ...segment.to);
       }
-      path = path.close();
+      if (subpath.closed !== false) {
+        path = path.close();
+      }
     }
     return path;
   });

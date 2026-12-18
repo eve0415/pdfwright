@@ -24,8 +24,8 @@ interface NativeGeometryOptions {
   readonly yOffset: number;
   /** Writes the state lines that follow the first path object's anchor count. */
   readonly writeState: () => void;
-  /** The lines that end every path object. */
-  readonly ending: ReadonlyArray<string>;
+  /** The lines that end a path object, given whether its subpath is closed. */
+  readonly ending: (closed: boolean) => ReadonlyArray<string>;
   readonly formatPoint: NativePointFormatter;
 }
 
@@ -59,7 +59,7 @@ export const createPointFormatter = (): NativePointFormatter => {
 
 const needsClosingLine = (subpath: Subpath, yOffset: number, formatPoint: NativePointFormatter): boolean => {
   const last = subpath.segments.at(-1)?.to;
-  if (last === undefined) {
+  if (last === undefined || subpath.closed === false) {
     return false;
   }
   const [startX, startY] = formatPoint(subpath.start, yOffset);
@@ -70,7 +70,7 @@ const needsClosingLine = (subpath: Subpath, yOffset: number, formatPoint: Native
 const anchorCount = (subpath: Subpath, yOffset: number, formatPoint: NativePointFormatter): number =>
   subpath.segments.length + (needsClosingLine(subpath, yOffset, formatPoint) ? 1 : 0);
 
-/** Writes a subpath's operators and repeats the first point when its segments do not close it. */
+/** Writes a subpath's operators and, for a closed subpath, repeats the first point when its segments do not end there. */
 const writeSubpath = (writer: NativeWriter, subpath: Subpath, yOffset: number, formatPoint: NativePointFormatter): void => {
   const [startX, startY] = formatPoint(subpath.start, yOffset);
   writer.line(`${startX} ${startY} m`);
@@ -109,7 +109,7 @@ export const writeNativeGeometry = (writer: NativeWriter, geometry: PathGeometry
       options.writeState();
     }
     writeSubpath(writer, subpath, options.yOffset, options.formatPoint);
-    for (const line of options.ending) {
+    for (const line of options.ending(subpath.closed ?? true)) {
       writer.line(line);
     }
   }
@@ -149,14 +149,17 @@ export const strokeStyleLine = (stroke: Stroke | undefined): string => {
   ].join(' ');
 };
 
-/** Writes one native filled, stroked or fill-and-stroke path object, or a compound path of one such object per subpath. */
+/**
+ * Writes one native filled, stroked or fill-and-stroke path object, or a compound path of one such object per subpath.
+ * A closed subpath ends with `f`, `s` or `b` and an open one with `F`, `S` or `B`, which fill, stroke or fill and stroke it without closing it, the grammar the reader accepts from files saved by Illustrator 28 to 31.
+ */
 export const writePath = (writer: NativeWriter, item: PathItem, options: NativePathOptions = {}): void => {
   const rule = item.geometry.fillRule ?? 'nonzero';
-  let operator = 'b';
+  let operators: readonly [closed: string, open: string] = ['b', 'B'];
   if (item.fill === undefined) {
-    operator = 's';
+    operators = ['s', 'S'];
   } else if (item.stroke === undefined) {
-    operator = 'f';
+    operators = ['f', 'F'];
   }
   const writeState = (): void => {
     if (item.fill !== undefined) {
@@ -174,7 +177,7 @@ export const writePath = (writer: NativeWriter, item: PathItem, options: NativeP
   writeNativeGeometry(writer, item.geometry, {
     yOffset: options.yOffset ?? 0,
     writeState,
-    ending: [operator],
+    ending: closed => [closed ? operators[0] : operators[1]],
     formatPoint: options.formatPoint ?? createPointFormatter(),
   });
   if (options.fillRuleState !== undefined) {
