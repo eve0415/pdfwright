@@ -49,6 +49,8 @@ const withManualCheckSet = async <T>(run: (directory: string, names: ReadonlyArr
 const container = async (directory: string, name: string): Promise<ContainerFacts> => readIllustratorContainer(await readFile(path.join(directory, name)));
 const total = (lengths: ReadonlyArray<number>): number => lengths.reduce((sum, length) => sum + length, 0);
 const occurrences = (text: string, part: string): number => text.split(part).length - 1;
+// A length in points as millimetres, to the nearest thousandth.
+const toMm = (value: unknown): number => Math.round((Number(value) * 25.4 * 1000) / 72) / 1000;
 
 // The wrapper Illustrator writes before the Zstandard frame in the joined private-data blocks.
 const WRAPPER_LENGTH = '%AI24_ZStandard_Data'.length;
@@ -119,6 +121,20 @@ describe('illustrator manual-check file set', () => {
           ['projecting', 'miter', 10, dash],
         ],
       ]);
+    });
+  });
+
+  // Each artboard reads back with its name and its corner and size in millimetres, and has its own page.
+  it('writes the artboard variant with every artboard it lists, one page each', async () => {
+    await withManualCheckSet(async directory => {
+      const bytes = await readFile(path.join(directory, '11-artboards.pdf'));
+      const read = readIllustratorPdf(bytes);
+      expect(read.document.artboards.map(({ x, y, width, height, name }) => [name, toMm(x), toMm(y), toMm(width), toMm(height)])).toStrictEqual([
+        ['Front', 0, 0, 100, 70],
+        ['Back', 120, -30, 60, 50],
+        ['帯 ラベル', -10, 90, 80, 30],
+      ]);
+      expect(loadDocument(bytes).pageCount).toBe(3);
     });
   });
 

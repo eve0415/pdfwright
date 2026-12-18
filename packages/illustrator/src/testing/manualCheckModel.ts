@@ -406,3 +406,38 @@ export const openPathManualCheckModel = (): IllustratorDocument => {
     title: 'Illustrator open path check',
   };
 };
+
+/**
+ * Three artboards of different sizes at different positions for the Illustrator 30.8.2 manual check of several artboards, which `writeIllustratorPdf` refuses: Front, 100 × 70 mm, at the origin; Back, 60 × 50 mm, 20 mm right of Front and 30 mm lower; and 帯 ラベル, 80 × 30 mm, 20 mm above Front and 10 mm left of it. Each layer draws on every artboard, so a page that misplaces an artboard shows another artboard's artwork.
+ */
+export const artboardManualCheckModel = (): IllustratorDocument => {
+  const artboards = [
+    { left: 0, bottom: 0, width: 100, height: 70, name: 'Front' },
+    { left: 120, bottom: -30, width: 60, height: 50, name: 'Back' },
+    { left: -10, bottom: 90, width: 80, height: 30, name: '帯 ラベル' },
+  ] as const;
+  return {
+    artboards: artboards.map(({ left, bottom, width, height, name }) => ({ x: mm(left), y: mm(bottom), width: mm(width), height: mm(height), name })),
+    bleed: mm(3),
+    layers: [
+      {
+        name: 'Fills',
+        items: artboards.map(({ left, bottom }, index) => ({
+          kind: 'path',
+          geometry: rectangle([left + 10, bottom + 10, left + 25 + 10 * index, bottom + 25]),
+          fill: { paint: { kind: 'process', cmyk: [index === 0 ? 1 : 0, index === 1 ? 1 : 0, index === 2 ? 1 : 0, 0] } },
+        })),
+      },
+      {
+        name: 'Frames',
+        items: artboards.map(({ left, bottom, width, height }) => ({
+          kind: 'path',
+          geometry: rectangle([left + 5, bottom + 5, left + width - 5, bottom + height - 5]),
+          stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: mm(0.5) },
+        })),
+      },
+    ],
+    lastModified: pdfDate({ year: 2026, month: 12, day: 18, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+    title: 'Illustrator artboard check',
+  };
+};

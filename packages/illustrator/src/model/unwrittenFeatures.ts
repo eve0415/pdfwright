@@ -3,7 +3,6 @@ import type { IllustratorDocument, Item, PathGeometry, Stroke } from './illustra
 import { UnsupportedFeatureError } from '@pdfwright/core';
 
 import { coordinateNumber } from './coordinateNumber.ts';
-import { writtenArtboard } from './firstArtboard.ts';
 
 const refuseOpen = (geometry: PathGeometry): void => {
   if (geometry.subpaths.some(subpath => subpath.closed === false)) {
@@ -26,7 +25,14 @@ const refuseStyle = ({ cap, join, miterLimit, dash }: Stroke): void => {
 };
 
 /** A refused value the writer can write, named by the reason its refusal carries, which only the package's own tests and checks admit. */
-export type AdmittedFeature = 'illustrator-open-path' | 'illustrator-stroke-style';
+export type AdmittedFeature = 'illustrator-artboards' | 'illustrator-open-path' | 'illustrator-stroke-style';
+
+/** Refuses a document with more than one artboard unless `admitted` names `illustrator-artboards`; the native writer and the page drawer ask it again of the document they are given, so a document prepared with one artboard does not let them write several. */
+export const refuseArtboards = (document: IllustratorDocument, admitted: ReadonlyArray<AdmittedFeature>): void => {
+  if (document.artboards.length > 1 && !admitted.includes('illustrator-artboards')) {
+    throw new UnsupportedFeatureError('writing more than one artboard is unsupported', 'illustrator-artboards');
+  }
+};
 
 const refuseItems = (items: ReadonlyArray<Item>, admitted: ReadonlyArray<AdmittedFeature>): void => {
   for (const item of items) {
@@ -49,10 +55,10 @@ const refuseItems = (items: ReadonlyArray<Item>, admitted: ReadonlyArray<Admitte
 };
 
 /**
- * Refuses a validated document that uses a value the writer does not write: more than one artboard, an open subpath, or a stroke whose cap, join, miter limit or dash is not the default the writer draws. Their native form has not been confirmed in Illustrator, so the writer writes neither the native copy nor the page for them. The writer can write open subpaths and the stroke styles, which are refused unless `admitted` names them, so that files for that confirmation can be written.
+ * Refuses a validated document that uses a value the writer does not write: more than one artboard, an open subpath, or a stroke whose cap, join, miter limit or dash is not the default the writer draws. Their native form has not been confirmed in Illustrator, so the writer writes neither the native copy nor the page for them. The writer can write several artboards, open subpaths and the stroke styles, which are refused unless `admitted` names them, so that files for that confirmation can be written.
  */
 export const refuseUnwrittenFeatures = (document: IllustratorDocument, admitted: ReadonlyArray<AdmittedFeature> = []): void => {
-  writtenArtboard(document);
+  refuseArtboards(document, admitted);
   for (const layer of document.layers) {
     refuseItems(layer.items, admitted);
   }

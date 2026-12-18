@@ -1,8 +1,10 @@
-import type { IllustratorDocument, Item, PathItem, Stroke, Subpath } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Item, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
+import type { WriteIllustratorPdfOptions } from '../writeIllustratorPdf.ts';
 
-import { UnsupportedFeatureError, ValidationError, loadDocument, pdfDate } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, listColorants, loadDocument, pdfDate, pdfName } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
+import { nameBasedUuid } from '../native/nameBasedUuid.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { normalizeModel } from './normalizeModel.ts';
@@ -170,5 +172,138 @@ describe('writing stroke styles and open subpaths behind the refusals', () => {
   ])('leaves the refusal of $case on writeIllustratorPdf', ({ write, reason }) => {
     expect(write).toThrow(UnsupportedFeatureError);
     expect(write).toThrow(expect.objectContaining({ reason }));
+  });
+});
+
+const rectangle = (left: number, bottom: number, right: number, top: number): PathGeometry => ({
+  subpaths: [
+    {
+      start: [left, bottom],
+      segments: [
+        { kind: 'line', to: [right, bottom] },
+        { kind: 'line', to: [right, top] },
+        { kind: 'line', to: [left, top] },
+      ],
+    },
+  ],
+});
+// Illustrator on a Japanese system writes the page colorant of the swatch Ｂｌｕｅ in Shift_JIS.
+const blueBytes = Uint8Array.of(0x82, 0x61, 0x82, 0x8c, 0x82, 0x95, 0x82, 0x85);
+const blue: SpotColor = { name: 'Ｂｌｕｅ', nameBytes: blueBytes, alternate: { space: 'cmyk', components: [1, 0.5, 0, 0] } };
+const spotFill = { paint: { kind: 'spot', spot: blue } } as const;
+// Three artboards of different sizes: the first named, the second below and right of it with a default name, the third above and left of it with a name outside ASCII. The Shift_JIS spot paints on every artboard, the second layer only on the first, and the third, with an opacity, only on the third.
+const boards: IllustratorDocument = {
+  artboards: [
+    { width: 100, height: 70, name: 'Front' },
+    { x: 150, y: -40, width: 60, height: 50 },
+    { x: -120, y: 90, width: 80, height: 30, name: '裏面 ③' },
+  ],
+  bleed: 3,
+  layers: [
+    {
+      name: 'Base',
+      items: [
+        { kind: 'path', geometry: rectangle(10, 10, 40, 30), fill: spotFill },
+        { kind: 'path', geometry: rectangle(160, -30, 190, 0), fill: spotFill },
+        { kind: 'path', geometry: rectangle(-110, 95, -50, 115), fill: spotFill },
+      ],
+    },
+    { name: 'First only', items: [{ kind: 'path', geometry: rectangle(50, 40, 60, 50), fill: { paint: black } }] },
+    {
+      name: 'Faded',
+      opacity: 0.5,
+      items: [{ kind: 'group', opacity: 0.5, isolated: true, items: [{ kind: 'path', geometry: rectangle(-100, 100, -60, 110), fill: spotFill }] }],
+    },
+  ],
+  lastModified: date,
+};
+const decoder = new TextDecoder();
+
+// The native layer data and the artboard identifiers of a document written behind the refusals.
+const identifiers = (document: IllustratorDocument): { readonly layers: Uint8Array; readonly uuids: ReadonlyArray<string | undefined> } => {
+  const native = readIllustratorPdf(writeUnchecked(document)).native;
+  // Latin-1 gives one character per byte, so the text's indexes are the native data's.
+  const text = new TextDecoder('latin1').decode(native);
+  const layers = native.subarray(text.indexOf('%%EndSetup\r') + '%%EndSetup\r'.length, text.indexOf('%%PageTrailer\r'));
+  return { layers, uuids: [...text.matchAll(/%_\((\S+)\) \/String \(ArtboardUUID\) ,\r/gu)].map(match => match[1]) };
+};
+const writeBoardsPublicly = (): void => {
+  writeIllustratorPdf(boards);
+};
+
+// The native header's cropmarks and page origin, every artboard's corners and ruler origin in array order, and the first point of every path in layer order.
+const nativePositions = (options: WriteIllustratorPdfOptions) => {
+  const read = readIllustratorPdf(writeUnchecked(boards, options));
+  const native = decoder.decode(read.native);
+  return {
+    cropmarks: read.header.get('%AI3_Cropmarks'),
+    pageOrigin: read.header.get('%%PageOrigin'),
+    corners: [...native.matchAll(/%_(\S+ \S+) \/RealPointRelToROrigin\r%_ \(PositionPoint([12])\) ,\r/gu)].map(match => match[1]),
+    rulers: [...native.matchAll(/%_(\S+ \S+) \/RealPoint\r%_ \(RulerOrigin\) ,\r/gu)].map(match => match[1]),
+    moves: [...native.matchAll(/\r(\S+ \S+) m\r/gu)].map(match => match[1]),
+  };
+};
+
+describe('writing several artboards behind the refusal', () => {
+  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('reads back three artboards written under %s', nativeOrigin => {
+    expect(readIllustratorPdf(writeUnchecked(boards, { nativeOrigin })).document).toStrictEqual(normalizeModel(boards));
+  });
+
+  it('puts the Shift_JIS page colorant on every page that paints the spot', () => {
+    const loaded = loadDocument(writeUnchecked(boards));
+    expect(listColorants(loaded).map(page => page.colorants.filter(colorant => colorant.kind === 'spot').map(colorant => [...colorant.name]))).toStrictEqual([
+      [[...blueBytes]],
+      [[...blueBytes]],
+      [[...blueBytes]],
+    ]);
+  });
+
+  // The private data and its LastModified are on the first page alone, which the reader reads.
+  it('attaches the private data to the first page only', () => {
+    const loaded = loadDocument(writeUnchecked(boards));
+    const keys = [0, 1, 2].map(index => {
+      const page = loaded.get(loaded.page(index).reference);
+      return page.kind === 'dictionary' ? ['PieceInfo', 'LastModified'].filter(name => page.entries.has(pdfName(name).bytes)) : [];
+    });
+    expect(keys).toStrictEqual([['PieceInfo', 'LastModified'], [], []]);
+  });
+
+  // Every native y is measured from the first artboard: as the model's under artboard-bottom-left, and moved down by the first artboard's height, 70, under artboard-top-left, for the artboards' corners as for the first point of each path, the third path's (−110, 95) on the third artboard among them. Each ruler origin comes from its own artboard's size.
+  it.each([
+    {
+      nativeOrigin: 'artboard-bottom-left',
+      expected: {
+        cropmarks: '0 0 100 70',
+        pageOrigin: '0 70',
+        corners: ['0 70', '100 0', '150 10', '210 -40', '-120 120', '-40 90'],
+        rulers: ['8141 8156', '8161 8166', '8151 8176'],
+        moves: ['10 10', '160 -30', '-110 95', '50 40', '-100 100'],
+      },
+    },
+    {
+      nativeOrigin: 'artboard-top-left',
+      expected: {
+        cropmarks: '0 -70 100 0',
+        pageOrigin: '0 0',
+        corners: ['0 0', '100 -70', '150 -60', '210 -110', '-120 50', '-40 20'],
+        rulers: ['8141.5 8226.5', '8161.5 8216.5', '8151.5 8206.5'],
+        moves: ['10 -60', '160 -100', '-110 25', '50 -30', '-100 30'],
+      },
+    },
+  ] as const)('writes the native positions of every artboard and item under $nativeOrigin', ({ nativeOrigin, expected }) => {
+    expect(nativePositions({ nativeOrigin })).toStrictEqual(expected);
+  });
+
+  // The first artboard's identifier is the one the writer gives a document of that artboard alone, and each later one's is derived from the same layer data with its index in the artboards as the path.
+  it('keeps the first artboard identifier and derives each later one from its index', () => {
+    const [alone] = identifiers({ ...boards, artboards: boards.artboards.slice(0, 1) }).uuids;
+    const { layers, uuids } = identifiers(boards);
+    expect(uuids).toStrictEqual([alone, nameBasedUuid('artboard', layers, '1'), nameBasedUuid('artboard', layers, '2')]);
+    expect(new Set(uuids).size).toBe(3);
+  });
+
+  it('leaves the refusal of several artboards on writeIllustratorPdf', () => {
+    expect(writeBoardsPublicly).toThrow(UnsupportedFeatureError);
+    expect(writeBoardsPublicly).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
   });
 });

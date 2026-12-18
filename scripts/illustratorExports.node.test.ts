@@ -54,7 +54,7 @@ const insideRefusal = (error: unknown): undefined => {
 };
 
 describe('local Illustrator export manifest', () => {
-  it('reads every sample field, the ladder sample, the acceptance list and the lock, stroke and open path samples', async () => {
+  it('reads every sample field, the ladder sample, the acceptance list and the lock, stroke, open path and artboard samples', async () => {
     await expect(
       readManifest({
         samples: [sample, second],
@@ -66,6 +66,7 @@ describe('local Illustrator export manifest', () => {
         lockSample: 'lock.pdf',
         strokeSample: 'strokes.pdf',
         openPathSample: 'open.pdf',
+        artboardSample: 'artboards.pdf',
       }),
     ).resolves.toStrictEqual({
       samples: [sample, second],
@@ -77,12 +78,18 @@ describe('local Illustrator export manifest', () => {
       lockSample: 'lock.pdf',
       strokeSample: 'strokes.pdf',
       openPathSample: 'open.pdf',
+      artboardSample: 'artboards.pdf',
     });
   });
 
-  it('omits the lock, stroke and open path samples when the manifest names none of them', async () => {
+  it('omits the lock, stroke, open path and artboard samples when the manifest names none of them', async () => {
     const manifest = await readManifest({ samples: [sample], ladderSample: 0, acceptance: [] });
-    expect(['lockSample' in manifest, 'strokeSample' in manifest, 'openPathSample' in manifest]).toStrictEqual([false, false, false]);
+    expect(['lockSample' in manifest, 'strokeSample' in manifest, 'openPathSample' in manifest, 'artboardSample' in manifest]).toStrictEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
   });
 
   it('reads a stroke sample without a lock sample', async () => {
@@ -210,6 +217,24 @@ describe('local Illustrator export manifest', () => {
       acceptance: [],
       openPathSample: path.join('sub', 'open.pdf'),
     });
+  });
+
+  it('reads an artboard sample without the other samples', async () => {
+    await expect(readManifest({ samples: [sample], ladderSample: 0, acceptance: [], artboardSample: 'sub/artboards.pdf' })).resolves.toStrictEqual({
+      samples: [sample],
+      ladderSample: 0,
+      acceptance: [],
+      artboardSample: path.join('sub', 'artboards.pdf'),
+    });
+  });
+
+  it.each([
+    { case: 'a number', artboardSample: 5, message: /invalid Illustrator artboard sample/u },
+    { case: 'null', artboardSample: null, message: /invalid Illustrator artboard sample/u },
+    { case: 'outside the directory', artboardSample: '../x.pdf', message: /inside the selected directory/u },
+    { case: 'an Illustrator file', artboardSample: 'artboards.ai', message: /inside the selected directory/u },
+  ])('refuses an artboard sample that is $case', async ({ artboardSample, message }) => {
+    await expect(readManifest({ samples: [sample], ladderSample: 0, acceptance: [], artboardSample })).rejects.toThrow(message);
   });
 
   it.each([
