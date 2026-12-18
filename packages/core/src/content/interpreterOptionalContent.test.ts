@@ -1,3 +1,4 @@
+import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
 import type { InspectWarning } from './inspectWarning.ts';
@@ -6,7 +7,7 @@ import type { ColorSelectEvent, CoverEvent, GlyphDrawnEvent, InterpretOptions, I
 import { describe, expect, it, vi } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { inOperationOf } from '../testing/inOperation.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';
 
@@ -460,5 +461,194 @@ describe('optional content of nested streams', () => {
       ],
       [false, true],
     ]);
+  });
+});
+
+// A recorded value as its reference, or its kind; `absent` for a value recorded as undefined.
+const shown = (value: PdfDirectObject | undefined): string => {
+  if (value === undefined) {
+    return 'absent';
+  }
+  return value.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)} R` : value.kind;
+};
+
+// The OC values the marked content open at a paint records, one for each sequence that has the field.
+const marked = (paint: PaintEvent): Array<PdfDirectObject | undefined> =>
+  paint.markedContent.flatMap(sequence => ('optionalContentValue' in sequence ? [sequence.optionalContentValue] : []));
+
+// A 1 × 1 image XObject with the entries given.
+const image = (number: number, entries: string): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1${entries}`, '\u0000'),
+});
+
+// A run's paints without what recording adds, and its result, as text.
+const plain = ({ paints, result }: Run): string =>
+  JSON.stringify([
+    paints.map(paint => [
+      paint.kind,
+      paint.sequence,
+      paint.hidden,
+      paint.contested,
+      paint.markedContent.map(sequence => [sequence.id, sequence.optionalContent, sequence.hiddenFrom, sequence.agreedFrom]),
+    ]),
+    result,
+  ]);
+
+describe('recording the optional content each paint is under', () => {
+  // Group Design (object 13) is listed but of an intent the configuration does not use; membership dictionary 40 names On and the unlisted group, 41 names On in OCGs and Off in a valid VE, and 42 names On and Off under AllOff.
+  const RECORDED_CATALOG = '/OCProperties<</OCGs[10 0 R 11 0 R 13 0 R]/D<</OFF[11 0 R]>>>>';
+  const MEMBERSHIPS: ReadonlyArray<TestObject> = [
+    { number: 13, body: '<</Type/OCG/Name(Design)/Intent/Design>>' },
+    { number: 40, body: '<</Type/OCMD/OCGs[10 0 R 12 0 R]>>' },
+    { number: 41, body: '<</Type/OCMD/OCGs[10 0 R]/VE[/Not 11 0 R]>>' },
+    { number: 42, body: '<</Type/OCMD/OCGs[10 0 R 11 0 R]/P/AllOff>>' },
+  ];
+  const NAMED = '/Properties<</On 10 0 R/Off 11 0 R/Design 13 0 R/Some 40 0 R/Ve 41 0 R/AllOff 42 0 R>>';
+
+  // Each paint as its kind, the OC entries of what draws it, the OC values of its marked content, and the groups each of those values names by a reader of the default configuration.
+  const recorded = (
+    mode: 'ignore' | 'default',
+    content: string,
+    objects: ReadonlyArray<TestObject> = [],
+    { resources = '', entries = '', options = {} }: { resources?: string; entries?: string; options?: InterpretOptions } = {},
+  ): Array<[string, Array<string>, Array<string>, Array<ReadonlyArray<string>>]> => {
+    const document = textPdf({
+      pages: [{ content, resources: `${NAMED}${resources}`, entries }],
+      objects: [...GROUPS, ...MEMBERSHIPS, ...objects],
+      catalog: RECORDED_CATALOG,
+    });
+    const paints: Array<PaintEvent> = [];
+    interpretPage(document, 0, {
+      ...options,
+      optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(document),
+      optionalContentRecording: 'record',
+      paint: event => {
+        paints.push(event);
+      },
+    });
+    const groups = new OptionalContent(document);
+    return paints.map(paint => {
+      const values = [...(paint.optionalContentValues ?? []), ...marked(paint)];
+      return [
+        paint.kind,
+        (paint.optionalContentValues ?? []).map(shown),
+        marked(paint).map(shown),
+        inOperation(() => values.map(value => groups.groupsOf(value))),
+      ];
+    });
+  };
+
+  const cell: TestObject = {
+    number: 31,
+    body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '1 0 0 rg 0 0 5 5 re f'),
+  };
+
+  describe.each(['ignore', 'default'] as const)('with optionalContent %s', mode => {
+    it('records the value a named property list selects, and the groups it names', () => {
+      expect(recorded(mode, `/OC /On BDC ${FILL} EMC /OC /Off BDC ${FILL} EMC`)).toStrictEqual([
+        ['fill', [], ['10 0 R'], [['10 0']]],
+        ['fill', [], ['11 0 R'], [['11 0']]],
+      ]);
+    });
+
+    it('records the OC entry of a form for everything it draws', () => {
+      expect(recorded(mode, `/F Do ${FILL}`, [form(20, '/OC 11 0 R', FILL)], { resources: '/XObject<</F 20 0 R>>' })).toStrictEqual([
+        ['fill', ['11 0 R'], [], [['11 0']]],
+        ['fill', [], [], []],
+      ]);
+    });
+
+    it('records the OC entry of an image, and of an image mask for the cells of the pattern it paints with', () => {
+      // 8.11.3.3 applies an image's OC entry to the image; the cell is drawn as part of the image mask's paint.
+      const objects = [image(21, '/ColorSpace/DeviceGray/BitsPerComponent 8/OC 10 0 R'), image(22, '/ImageMask true/OC 11 0 R'), cell];
+      expect(
+        recorded(mode, '/Im Do /Pattern cs /P scn /Mask Do', objects, { resources: '/XObject<</Im 21 0 R/Mask 22 0 R>>/Pattern<</P 31 0 R>>' }),
+      ).toStrictEqual([
+        ['image', ['10 0 R'], [], [['10 0']]],
+        ['image-mask', ['11 0 R'], [], [['11 0']]],
+        ['fill', ['11 0 R'], [], [['11 0']]],
+      ]);
+    });
+
+    it('records the OC entry of an annotation for its appearance, apart from the marked content the page leaves open', () => {
+      const objects = [annotation(22, '/OC 11 0 R'), form(30, '', FILL)];
+      expect(recorded(mode, '/OC /On BDC', objects, { entries: '/Annots[22 0 R]', options: { annotations: 'printable' } })).toStrictEqual([
+        ['fill', ['11 0 R'], [], [['11 0']]],
+      ]);
+    });
+
+    it('records the OC entries of a form within a form outermost first, beside the marked content around and inside them', () => {
+      const outer: TestObject = {
+        number: 20,
+        body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 42 0 R/Resources<</XObject<</G 23 0 R>>>>`, '/G Do'),
+      };
+      const inner: TestObject = {
+        number: 23,
+        body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 41 0 R/Resources<<${NAMED}>>`, `/OC /Off BDC ${FILL} EMC`),
+      };
+      expect(recorded(mode, '/OC /On BDC /F Do EMC', [outer, inner], { resources: '/XObject<</F 20 0 R>>' })).toStrictEqual([
+        ['fill', ['42 0 R', '41 0 R'], ['10 0 R', '11 0 R'], [['10 0', '11 0'], ['11 0'], ['10 0'], ['11 0']]],
+      ]);
+    });
+
+    it.each([
+      // Table 99: P applies to the OCGs entries that have an effect, and the unlisted group has none (8.11.2.3).
+      ['OCGs alone, one of them unlisted', 'Some', ['40 0 R'], [['10 0']]],
+      // Table 99, NOTE 2: a valid VE is used in preference to OCGs, so On, which only OCGs names, takes no part.
+      ['both OCGs and a valid VE naming another group', 'Ve', ['41 0 R'], [['11 0']]],
+      // Whether a group's state shows or hides the content does not matter.
+      ['the AllOff policy', 'AllOff', ['42 0 R'], [['10 0', '11 0']]],
+      // 8.11.2.3: a group whose intents the configuration does not use has no effect.
+      ['a group of an intent the configuration does not use', 'Design', ['13 0 R'], [[]]],
+    ])('records a membership through %s and names its groups with an effect', (_name, name, values, groups) => {
+      expect(recorded(mode, `/OC /${name} BDC ${FILL} EMC`)).toStrictEqual([['fill', [], values, groups]]);
+    });
+
+    it('records nothing for an inline property list, which is not optional content', () => {
+      // 8.11.3.2: the property list "shall be a named resource listed in the Properties subdictionary".
+      expect(recorded(mode, `/OC <</Type/OCG/Name(Inline)>> BDC ${FILL} EMC /Span /On BDC ${FILL} EMC`)).toStrictEqual([
+        ['fill', [], [], []],
+        ['fill', [], [], []],
+      ]);
+    });
+  });
+
+  it('records nothing unless asked, and changes no event, warning or completeness when it records', () => {
+    const outer: TestObject = {
+      number: 20,
+      body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 42 0 R/Resources<<${NAMED}>>`, `/OC /Ve BDC ${FILL} EMC /OC /Off BDC ${FILL} EMC`),
+    };
+    const objects = [...MEMBERSHIPS, outer, image(21, '/ColorSpace/DeviceGray/BitsPerComponent 8/OC 12 0 R')];
+    const content = `/OC /On BDC /F Do EMC /Im Do /OC /Design BDC ${FILL} EMC`;
+    const runWith = (options: InterpretOptions): Run =>
+      run({ content, resources: `${NAMED}/XObject<</F 20 0 R/Im 21 0 R>>` }, objects, options, true, RECORDED_CATALOG);
+    const runs = [runWith({}), runWith({ optionalContentRecording: 'off' }), runWith({ optionalContentRecording: 'record' })];
+    expect(
+      runs.map(result =>
+        result.paints.map(paint => ['optionalContentValues' in paint, paint.markedContent.map(sequence => 'optionalContentValue' in sequence)]),
+      ),
+    ).toStrictEqual([
+      [
+        [false, [false, false]],
+        [false, [false, false]],
+        [false, []],
+        [false, [false]],
+      ],
+      [
+        [false, [false, false]],
+        [false, [false, false]],
+        [false, []],
+        [false, [false]],
+      ],
+      [
+        [true, [true, true]],
+        [true, [true, true]],
+        [true, []],
+        [true, [true]],
+      ],
+    ]);
+    expect(runs.map(plain)).toStrictEqual([plain(runWith({})), plain(runWith({})), plain(runWith({}))]);
+    expect(runs.map(codes)).toStrictEqual([['optional-content'], ['optional-content'], ['optional-content']]);
   });
 });
