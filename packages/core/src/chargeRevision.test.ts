@@ -4390,10 +4390,10 @@ const spentWhenPagedReadExhausts = (): number => {
 };
 
 // The structure bytes of placing the first page of `input` into a new document, measured in the budgeted call that `charged` makes.
-const placedStructureBytes = (input: Input): number => {
+const placedStructureBytes = (input: Input, options: PlacePageOptions = {}): number => {
   let structureBytes = 0;
   charged(input, document => {
-    structureBytes = placePage(createDocument(), document, 0).placement.structureBytes;
+    structureBytes = placePage(createDocument(), document, 0, options).placement.structureBytes;
   });
   return structureBytes;
 };
@@ -4952,6 +4952,7 @@ const chargeMeasurements = () => {
     'placePage.loadedTarget': () => drawnPlacement(inputs.placeSource, inputs.targetSource),
     // The unreached group B is copied and the source Order read, then projected into the target's Order on the draw.
     'placePage.mergeAllLoadedTarget': () => drawnPlacement(inputs.mergeAllSource, inputs.targetSource, { optionalContent: 'merge-all' }),
+    'placePage.mergeAllStructureBytes': () => placedStructureBytes(inputs.mergeAllSource, { optionalContent: 'merge-all' }),
     // The JPEG's data stays in the source and is read again for the read of the save; with 'copy' the placement reads it into the target a page at a time.
     'placePage.pagedView': () => placedPagedCharge('view'),
     'placePage.pagedCopy': () => placedPagedCharge('copy'),
