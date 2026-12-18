@@ -45,6 +45,7 @@
  * They include `renderPage` of a path filled through a coloured tiling pattern whose copies overlap and one filled through an uncoloured tiling pattern, each charged for its tile, the copies laid within one period and each pixel taken from the tile, and for its cell's content.
  * They include `renderPage` of a fill under Multiply over another, a transparency group drawn at alpha 1 under Multiply, an isolated transparency group drawn at alpha 1, and a non-isolated transparency group at ca 0.5 that takes in its backdrop for a fill under Multiply.
  * They include `renderPage` of a page that selects 64 indirect ExtGStates in turn four times on a document that keeps no parsed object, which the page reads once each and applies again at later selections.
+ * They include a page's `contentStreams` over its one unfiltered stream, which copies the data as `decodeStream` does.
  * They include `imageRows` and `renderPage` of an image whose TIFF predictor row is longer than its row, read with `predictorRows` `'any'` and, in `renderPage`, drawn as the placeholder without it, and `renderPage` of an image whose PNG predictor rows are shorter than its rows.
  * They include `imageRows` and `renderPage` of images whose PNG predictor refuses the first row's tag before 1 MiB of FlateDecode output, behind one FlateDecode filter and behind two, and `imageRows` of an image whose last of three filters fails on its first byte before the one before it reads a MiB of FlateDecode output that it outputs nothing for, and of an image whose ASCIIHexDecode filter ends before its second row, before a MiB of FlateDecode output.
  * They include `renderPage` in `optionalContent: 'print'` of a group whose View usage, named by a usage application dictionary with Event Print, is read to note the state that dictionary would give.
@@ -80,5 +81,6 @@
  * They include `renderPage` under a `maxHeldBytes` of that page, refused as the colour resolver's decoder of the tint transform grows past the bound, charged the output it wrote before that growth.
  * They include `listColorants` under a `maxHeldBytes` of the page whose CIDFontType2 font has a hex-encoded CIDToGIDMap stream and no W array, refused as the map's decoder grows past the bound, charged the output it wrote before that growth.
  * They include `listColorants` under a `maxHeldBytes` of the page whose CIDFontType2 font has a hex-encoded CIDToGIDMap stream and a W array, refused as its W2 lookup is built beside the decoded map, before the font cache counts the font.
+ * They include `readTextString` of a string marked as UTF-8 on a document whose catalog Version is an indirect object the load left unread, which it reads for the version.
  */
 export const CHARGE_REVISION: number = 77;

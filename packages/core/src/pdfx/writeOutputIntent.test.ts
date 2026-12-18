@@ -18,7 +18,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
-import { pdfTextString, readTextString } from '../metadata/documentInfo.ts';
+import { pdfTextString, decodeTextString } from '../metadata/documentInfo.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
@@ -62,7 +62,7 @@ const intentOf = (document: LoadedDocument) => {
 // The text these tests read is ASCII or UTF-16BE, which a PDF 1.7 file reads as every version does.
 const textOf = (value: ReturnType<typeof intentOf>, key: string): string | undefined => {
   const entry = value.get(pdfName(key).bytes);
-  return entry?.kind === 'string' ? readTextString(entry.bytes, 17).text : undefined;
+  return entry?.kind === 'string' ? decodeTextString(entry.bytes, 17).text : undefined;
 };
 
 const profileStream = (document: LoadedDocument) => {

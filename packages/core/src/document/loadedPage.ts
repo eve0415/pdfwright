@@ -1,3 +1,4 @@
+import type { PageContentStreams } from '../content/pageContent.ts';
 import type { PdfDate } from '../date/pdfDate.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference, ReadonlyPdfDirectObject } from '../object/pdfObject.ts';
@@ -70,6 +71,13 @@ export interface LoadedPage {
   geometry: (box?: BoxName) => PageGeometry;
   /** The effective resource dictionary, own or inherited, as a fresh copy; a Resources that does not parse or is not a dictionary throws ParseError. */
   resources: () => PdfDictionaryEntries;
+  /**
+   * The page's content streams decoded, each into an array of the caller's own, with their positions in the Contents array and their references (ISO 32000-1:2008, 7.7.3.3, Table 30 and 7.8.2), in order; every stream is decoded before the call returns.
+   * A null item, or a reference to a missing object, is skipped without a warning (7.3.10). An item that cannot be read, is not a stream or cannot be decoded, such as one with a filter pdfwright does not decode, is left out with a `content-unreadable` warning carrying the `reason` of the error behind it where that error has one, and the items after it are still read. Decoder repair warnings, such as a Flate checksum mismatch, are left out.
+   * Each stream is decoded and charged as `decodeStream` decodes and charges it, the copy of unfiltered data included. Together the streams are bounded by the smaller of the document's `maxDecodedBytes` and `options.maxDecodedBytes`, which can only lower it: each stream is decoded with what the streams before it leave of that total, and past it the call throws ResourceLimitError with reason `max-decoded-bytes`.
+   * `options.maxHeldBytes`, capped by the document's own `LoadOptions.maxHeldBytes`, bounds the bytes the call holds at once as `decodeStream`'s `maxHeldBytes` counts them, every entry already decoded counted, its array's bytes and a fixed figure for its objects, until the call returns, past which it throws ResourceLimitError with reason `max-held-bytes` (CWE-770). An option that is not a non-negative safe integer, or options that are not an object, throw InvalidArgumentError with reason `stream-options`.
+   */
+  contentStreams: (options?: { maxDecodedBytes?: number; maxHeldBytes?: number }) => PageContentStreams;
   /** The page's Resources entry as written, own or inherited, with the page tree node it is inherited from; the value is borrowed, as `LoadedDocument.read` returns objects, and is not checked to be a dictionary, while a reference to an object that does not parse throws ParseError, since whether it names null decides whether the entry is present (ISO 32000-1:2008, 7.3.10). */
   resourcesEntry: () => ResourcesEntry;
   /**
@@ -442,7 +450,7 @@ const setBox = (objects: PageObjects, entry: PageEntry, [name, corners]: readonl
 
 const copied = (value: PdfObject | undefined): PublicPdfObject | undefined => (value === undefined ? undefined : copyObject(value, currentMeter()));
 
-export const createLoadedPage = (context: ContentContext, entry: PageEntry, index: number): LoadedPage => {
+export const createLoadedPage = (context: ContentContext, entry: PageEntry, index: number): Omit<LoadedPage, 'contentStreams'> => {
   const resolver = context.objects;
   return {
     index,

@@ -5,8 +5,6 @@ import type { CffOutlineInternals, TrueTypeOutlineInternals } from '../fontFile/
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 
-import { ParseError } from '../../error/parseError.ts';
-import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { formatNumber } from '../../number/formatNumber.ts';
@@ -14,6 +12,7 @@ import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { MAX_CFF_SUBSET_CODES, cffSubset } from '../cff/cffSubset.ts';
 import { objectAt } from '../cff/cffTable.ts';
+import { charstringRefusalError } from '../cff/charstring.ts';
 import { glyphBoxes } from '../trueType/glyphBounds.ts';
 
 import { cidVerticalMetrics, cidWidths, glyphVerticalMetrics } from './cidWidths.ts';
@@ -256,17 +255,8 @@ export const trueTypeFontProgram = (font: OpenTypeFont, internals: TrueTypeOutli
 // A seac endchar in a CID-keyed program names its parts by codes a reader resolves against CIDs, and draws other glyphs (Adobe Technical Note #5177, Appendix C), so a name-keyed glyph is written only when its walk reaches its end without one. A walk that stops before its end cannot tell whether one follows. One that reaches it reads what a reader reads: no operator's count of arguments taken or pushed depends on their values (4.1 to 4.6), so only a call's subroutine number, which picks the next charstring (4.7), can steer a reader elsewhere, and a number the charstring computes, with random or with arithmetic each reader does in its own precision, may steer it to another subroutine; a number written just before the call cannot.
 const nameKeyedCheck = (walks: CffGlyphWalks, glyph: number): void => {
   const refusal = walks.refusal(glyph);
-  if (refusal?.kind === 'seac') {
-    throw new UnsupportedFeatureError(
-      'a glyph of a name-keyed CFF font ends with the deprecated seac form of endchar, which composes glyphs by StandardEncoding codes',
-      'font-cff-seac',
-    );
-  }
-  if (refusal?.kind === 'steps') {
-    throw new ResourceLimitError('font-charstring-steps', refusal.message, refusal.offset);
-  }
   if (refusal !== undefined) {
-    throw new ParseError(refusal.message, refusal.offset, 'font-invalid');
+    throw charstringRefusalError(refusal, 'name');
   }
   const call = walks.computedCall(glyph);
   if (call !== undefined) {

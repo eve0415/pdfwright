@@ -26,6 +26,7 @@ import type { DocumentStructure, LoadPathProbe, LoadSession, ReadStructure, Save
 import type { ResourceNumbers } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
 
+import { readPageContentStreams } from '../content/pageContent.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -150,7 +151,7 @@ export interface LoadOptions {
    */
   maxSourceReadBytes?: number;
   /**
-   * The most bytes every call on the document that takes a `maxHeldBytes` option may hold at once as its holders count them, a non-negative safe integer or `Infinity`: each such call, `renderPage`, `extractText`, `walkPaints`, `listColorants`, `decodeStream` and `imageRows`, which checks it when the read opens, among them, runs under the smaller of its own option and this cap, so that one value set here bounds them all (CWE-770). Unbounded by default and when `null` or `Infinity`, the value `limits` reports for an unbounded cap.
+   * The most bytes every call on the document that takes a `maxHeldBytes` option may hold at once as its holders count them, a non-negative safe integer or `Infinity`: each such call, `renderPage`, `extractText`, `walkPaints`, `listColorants`, `decodeStream`, a page's `contentStreams` and `imageRows`, which checks it when the read opens, among them, runs under the smaller of its own option and this cap, so that one value set here bounds them all (CWE-770). Unbounded by default and when `null` or `Infinity`, the value `limits` reports for an unbounded cap.
    * A bounded call made while another bounded call on the document runs, such as from a `fontProvider` callback, counts what it holds in its own bound and in the enclosing call's, so that the cap bounds what the calls hold together; what the document holds is counted once, in the outermost call. Any other value throws InvalidArgumentError naming the option.
    * It is the default of `maxLoadHeldBytes`, so that set alone it bounds loading too and the load can throw ResourceLimitError with reason `max-held-bytes`; `maxLoadHeldBytes: Infinity` leaves the load unbounded.
    */
@@ -721,6 +722,7 @@ class LoadedPdf implements LoadedDocument {
       },
       resources: () => this.operation(() => page.resources()),
       resourcesEntry: () => this.operation(() => page.resourcesEntry()),
+      contentStreams: options => this.operation(() => readPageContentStreams(this.internals, entry, options)),
       setBox: (box, rect) => {
         this.operation(() => {
           page.setBox(box, rect);

@@ -1,4 +1,4 @@
-import type { IllustratorDocument, PathGeometry, Point, RasterItem, SpotColor, Subpath } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Item, LineCap, PathGeometry, Point, RasterItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
 
 import { mm, pdfDate } from '@pdfwright/core';
 
@@ -280,5 +280,43 @@ export const lockedManualCheckModel = (): IllustratorDocument => {
         items: [{ kind: 'path', geometry: rectangle([70, 5, 80, 15]), fill: { paint: { kind: 'process', cmyk: [0, 1, 1, 0] } } }],
       },
     ],
+  };
+};
+
+/**
+ * Builds closed paths with each stroke style for the Illustrator stroke-style check, written only through the internal path that admits them.
+ * The triangles' apexes join at about 53° and their base corners at about 63°, miter ratios of about 2.24 and 1.90 (ISO 32000-1:2008, 8.4.3.5), so a miter limit of 2 bevels the apex and miters the base.
+ */
+export const strokeManualCheckModel = (): IllustratorDocument => {
+  const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+  const triangle = (left: number, style: Partial<Stroke>): Item => ({
+    kind: 'path',
+    geometry: {
+      subpaths: [
+        {
+          start: point(left, 40),
+          segments: [
+            { kind: 'line', to: point(left + 10, 60) },
+            { kind: 'line', to: point(left + 20, 40) },
+          ],
+        },
+      ],
+    },
+    stroke: { paint: black, width: mm(3), ...style },
+  });
+  const dashed = (left: number, cap: LineCap): Item => ({
+    kind: 'path',
+    geometry: rectangle([left, 10, left + 26, 24]),
+    stroke: { paint: black, width: mm(2), cap, dash: { array: [mm(4), mm(3)], phase: mm(2) } },
+  });
+  return {
+    artboards: [{ width: mm(100), height: mm(70) }],
+    bleed: mm(3),
+    layers: [
+      { name: 'Joins', items: [triangle(6, {}), triangle(30, { join: 'round' }), triangle(54, { join: 'bevel' }), triangle(78, { miterLimit: 2 })] },
+      { name: 'Dashes', items: [dashed(6, 'butt'), dashed(37, 'round'), dashed(68, 'projecting')] },
+    ],
+    lastModified: pdfDate({ year: 2026, month: 12, day: 18, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+    title: 'Illustrator stroke style check',
   };
 };

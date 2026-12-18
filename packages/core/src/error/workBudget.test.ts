@@ -463,6 +463,7 @@ const propagatedArguments = {
   'page-box-name': false,
   'content-operation': false,
   'inline-image-data': false,
+  'color-kind': false,
 } as const satisfies Record<InvalidArgumentReason, boolean>;
 
 const isLimitReason = (key: string): key is ResourceLimitReason => Object.hasOwn(propagatedLimits, key);

@@ -53,6 +53,8 @@ import {
   pngToRgba8,
   pt,
   readContentOperations,
+  readMetadata,
+  readTextString,
   splitByFont,
   rect,
   ResourceLimitError,
@@ -203,6 +205,7 @@ describe('public API', () => {
         'pt',
         'readContentOperations',
         'readMetadata',
+        'readTextString',
         'readXmp',
         'rect',
         'registeredPrintingConditions',
@@ -818,6 +821,23 @@ describe('@pdfwright/core', () => {
     const entry = reference?.kind === 'reference' ? loaded.get(reference) : undefined;
     const name = entry?.kind === 'dictionary' ? entry.entries.get(pdfName('Name').bytes) : undefined;
     expect(name?.kind === 'string' ? new TextDecoder().decode(name.bytes) : name).toBe('Finishing');
+  });
+
+  it('decodes the bytes of a text string it wrote as its metadata reader reports them', () => {
+    const modificationDate = pdfDate({ year: 2026, month: 12, day: 18, hour: 9, minute: 0, second: 0, offset: 'Z' });
+    const loaded = loadDocument(
+      createDocument({ info: { title: '山A', modificationDate } })
+        .save()
+        .toBytes(),
+    );
+    const { info } = readMetadata(loaded, { scope: 'catalog' });
+    const dictionary = info?.reference === undefined ? undefined : loaded.get(info.reference);
+    const title = dictionary?.kind === 'dictionary' ? dictionary.entries.get(pdfName('Title').bytes) : undefined;
+    const expected = { text: '山A', encoding: 'utf-16be', languages: [], replaced: 0 };
+    expect([title?.kind === 'string' ? readTextString(loaded, title.bytes) : title, info?.values.get('Title')]).toStrictEqual([
+      expected,
+      { kind: 'text', ...expected },
+    ]);
   });
 
   it('refuses bytes that are not a PDF with the exported error classes', () => {
