@@ -12,8 +12,14 @@ import { firstArtboard } from '../packages/illustrator/src/model/firstArtboard.t
 import { formatNativeNumber } from '../packages/illustrator/src/native/formatNativeNumber.ts';
 import { writeNative } from '../packages/illustrator/src/native/writeNative.ts';
 import { drawPage } from '../packages/illustrator/src/page/drawPage.ts';
-import { compoundManualCheckModel, lockedManualCheckModel, manualCheckModel } from '../packages/illustrator/src/testing/manualCheckModel.ts';
+import {
+  compoundManualCheckModel,
+  lockedManualCheckModel,
+  manualCheckModel,
+  strokeManualCheckModel,
+} from '../packages/illustrator/src/testing/manualCheckModel.ts';
 import { readIllustratorContainer } from '../packages/illustrator/src/testing/readIllustratorPdf.ts';
+import { writeUnchecked } from '../packages/illustrator/src/testing/writeUnchecked.ts';
 import { writeIllustratorPdf } from '../packages/illustrator/src/writeIllustratorPdf.ts';
 import { encodeZstandardFrame } from '../packages/illustrator/src/zstd/frame.ts';
 
@@ -25,6 +31,7 @@ const FILENAMES = [
   '06-unequal-dates.pdf',
   '07-locked.pdf',
   '08-compound.pdf',
+  '09-stroke-styles.pdf',
 ] as const;
 const CHECKLIST = `# Illustrator 30.8.2 manual check
 
@@ -37,6 +44,7 @@ Every file must open with the artboard in view. For each file, record the initia
 - \`06-unequal-dates.pdf\`: Record the date-mismatch dialog. For the default keep-editing choice, check the same six layers, soft edges and ramp, four swatches, initial view, Fit Artboard, and both bounds queries. Reopen and choose accept changes; check the imported page's Layers panel, soft edges and ramp, initial view, Fit Artboard, both bounds queries, swatches, and whether the White and Primer plates survive page import.
 - \`07-locked.pdf\`: Check padlocks on Locked layer, the path inside Locked object while its layer stays unlocked, and Locked and hidden while its eye is off. Reopen the PDF and check that all three locks survive.
 - \`08-compound.pdf\`: This file has its own artwork. Check three layers in panel order: Compound die, Compound fills, Even-odd clip. In Compound die, check that the Cut stroke is one compound path of the rounded outline and the round hole. In Even-odd clip, check that the pale cyan raster shows inside the rounded outline but not inside the round hole, and that the clipping path is one compound path. In Compound fills, check that the left pair of squares fills solid and holds the arch, and that the right pair leaves a square hole. Record the fill rule the Attributes panel shows for the left compound path, the right compound path and the clipping path, and whether the Layers panel names each one Compound Path.
+- \`09-stroke-styles.pdf\`: This file has its own artwork, written with stroke styles that \`writeIllustratorPdf\` refuses. Check two layers in panel order: Dashes, Joins. In Joins, check that the Stroke panel shows, from left to right, a miter join with limit 10, a round join, a bevel join, and a miter join with limit 2, and that the fourth triangle's apex is beveled while its base corners stay mitered. In Dashes, check that each rectangle shows 4 mm dashes and 3 mm gaps, with butt, round and projecting caps from left to right, and record where the first dash of each rectangle begins, which a 2 mm phase moves along the path. Then save the file as a PDF with Preserve Illustrator Editing Capabilities and name that save as \`strokeSample\` in the export manifest.
 `;
 
 /** Re-encodes the native data as a single-segment Zstandard frame that declares its 4-byte content size (RFC 8878, 3.1.1.1.1 and 3.1.1.1.4). */
@@ -124,6 +132,7 @@ export const writeManualCheckSet = async (directory: string): Promise<ReadonlyAr
     unequal,
     writeIllustratorPdf(lockedManualCheckModel()),
     writeIllustratorPdf(compoundManualCheckModel()),
+    writeUnchecked(strokeManualCheckModel()),
   ];
   await Promise.all(
     FILENAMES.map(async (filename, index) => {
