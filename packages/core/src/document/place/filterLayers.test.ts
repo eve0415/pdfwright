@@ -751,13 +751,14 @@ describe('filterLayers', () => {
       expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
     });
 
-    it('filters a form inheriting a render mode past either end of Table 106 as in mode 8, which draws as that mode does', () => {
+    it('filters a form inheriting a render mode past either end of Table 106 or between its values as in mode 8, which draws as that mode does', () => {
       // Y shows hidden text and then kept text in the mode and font it inherits.
       const fixture = withForms('/Y 83 0 R', [form(83, LAYERED, 'BT 2 20 Td /OC /A BDC (A) Tj EMC (A) Tj ET')]);
-      const content = 'q 9 Tr /TT 8 Tf /Y Do Q q 9 Tr /T3 8 Tf 1 0 0 1 0 20 cm /Y Do Q q 10 Tr /T3 8 Tf 1 0 0 1 20 20 cm /Y Do Q';
+      const content =
+        'q 9 Tr /TT 8 Tf /Y Do Q q 9 Tr /T3 8 Tf 1 0 0 1 0 20 cm /Y Do Q q 10 Tr /T3 8 Tf 1 0 0 1 20 20 cm /Y Do Q q -1 Tr /T3 8 Tf 1 0 0 1 40 20 cm /Y Do Q q 2.5 Tr /T3 8 Tf 1 0 0 1 40 40 cm /Y Do Q';
       const filtered = filterPage(content, 'keep', {}, fixture);
       expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual([
-        'q 9 Tr /TT 8 Tf /PWLAYER0 Do Q q 9 Tr /T3 8 Tf 1 0 0 1 0 20 cm /PWLAYER1 Do Q q 10 Tr /T3 8 Tf 1 0 0 1 20 20 cm /PWLAYER1 Do Q',
+        'q 9 Tr /TT 8 Tf /PWLAYER0 Do Q q 9 Tr /T3 8 Tf 1 0 0 1 0 20 cm /PWLAYER1 Do Q q 10 Tr /T3 8 Tf 1 0 0 1 20 20 cm /PWLAYER1 Do Q q -1 Tr /T3 8 Tf 1 0 0 1 40 20 cm /PWLAYER1 Do Q q 2.5 Tr /T3 8 Tf 1 0 0 1 40 40 cm /PWLAYER1 Do Q',
         [
           [83, 'unlayered', 8, false, 'BT 2 20 Td (A) Tj (A) Tj ET'],
           [83, 'unlayered', 8, true, 'BT 2 20 Td 3 Tr (A) Tj 8 Tr (A) Tj ET'],
