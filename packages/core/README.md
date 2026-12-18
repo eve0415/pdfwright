@@ -1599,6 +1599,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `calculator-range` — An operand lies outside the operator's range.
 - `calculator-undefined-result` — A calculation does not produce a finite number.
 - `calculator-dimension` — The number of outputs differs from the function's Range.
+- `content-cycle` — A form XObject draws itself, directly or through other forms, in content that placement filters (ISO 32000-1:2008, 8.10.1).
 - `font-truncated` — A font structure or table extends past the end of the file.
 - `font-invalid` — A font structure or value is otherwise malformed.
 - `font-missing-cff` — A font with CFF outlines lacks its required CFF table.
