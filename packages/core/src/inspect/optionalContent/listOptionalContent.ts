@@ -72,7 +72,7 @@ export interface OptionalContentInventory {
   readonly groups: ReadonlyArray<OptionalContentGroupEntry>;
   /** The default configuration's Order: undefined when it has none, in which case a viewer chooses how to present the groups, and empty when it is empty, in which case none is presented (Table 101). */
   readonly order: ReadonlyArray<OptionalContentOrderNode> | undefined;
-  /** False when an object the reading needed could not be read, or when OCProperties, its default configuration or its OCGs, ON, OFF or AS entries are missing or malformed, so that which groups there are or which are off is not known. */
+  /** False when an object the reading needed could not be read, when OCProperties has no default configuration dictionary D, or when OCProperties is not a dictionary or its OCGs, ON, OFF or AS entry is not an array, so that which groups there are or which are off is not known. */
   readonly complete: boolean;
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
