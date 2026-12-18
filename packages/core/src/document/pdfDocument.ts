@@ -486,11 +486,19 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
         [...pages, ...groups],
         imageAllocation.nextNumber + groups.length,
       );
-      const resourceNumbers: ResourceNumbers = { imageNumbers, groupNumbers, fontNumbers, formNumbers: new Map(), copiedNumbers: new Map() };
+      const resourceNumbers: ResourceNumbers = {
+        imageNumbers,
+        groupNumbers,
+        fontNumbers,
+        formNumbers: new Map(),
+        copiedNumbers: new Map(),
+        registeredOptionalContent: new Set(),
+      };
       const formObjects: Array<PdfObject> = [];
       let nextFormNumber = formStart;
       const formWriter: FormObjects = {
         copies: resourceNumbers.copiedNumbers,
+        registered: resourceNumbers.registeredOptionalContent,
         catalogEdits: new Set<FormCatalogEdit>(),
         // The document is written outside any operation, so the forms' data still in a paged source is read as they are built.
         sourceData: 'read',
@@ -506,6 +514,11 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
           for (const [form, use] of record.forms) {
             if (use.drawn && !resourceNumbers.formNumbers.has(form)) {
               resourceNumbers.formNumbers.set(form, form.build(formWriter));
+            }
+          }
+          for (const [target, use] of record.optionalContentGroups) {
+            if (use.drawn && target.kind === 'placed') {
+              target.register(formWriter);
             }
           }
         }
@@ -581,6 +594,6 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
     },
   };
   registerFontHost(document, handles.fontHost);
-  registerFormRecords(document, records.forms);
+  registerFormRecords(document, records);
   return document;
 };

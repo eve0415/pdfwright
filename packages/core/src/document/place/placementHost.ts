@@ -4,6 +4,7 @@ import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { EditedObjects, ObjectChange } from '../editedObjects.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
+import type { PdfOptionalContentGroup } from '../writeOptionalContent.ts';
 
 /**
  * An object copied from a source document into a target, kept apart from the target's own objects.
@@ -28,8 +29,8 @@ export interface PlacementHost {
   readonly copies: Array<CopiedObject>;
   /** For each source, keyed by its edited objects, the copy of each source object by object number, generation and its role in the copy. */
   readonly sources: WeakMap<EditedObjects, Map<string, SourceCopy>>;
-  /** Group copies that a prepared placement registers on draw. */
-  readonly optionalGroups: Set<number>;
+  /** The handle of each group copy a prepared placement registers on draw, and of each group of the target a placement of the target itself reaches, by copy id. */
+  readonly optionalGroups: Map<number, PdfOptionalContentGroup>;
   /** Whether a loaded target's own fonts were listed, so that their subset tags are in the target's FontHost. */
   fontsListed: boolean;
 }
@@ -46,7 +47,7 @@ export const placementHostFor = (target: PdfDocument | LoadedDocument): Placemen
   if (known !== undefined) {
     return known;
   }
-  const host: PlacementHost = { copies: [], sources: new WeakMap(), optionalGroups: new Set(), fontsListed: false };
+  const host: PlacementHost = { copies: [], sources: new WeakMap(), optionalGroups: new Map(), fontsListed: false };
   hosts.set(target, host);
   return host;
 };

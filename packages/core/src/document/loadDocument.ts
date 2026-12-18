@@ -523,6 +523,7 @@ class LoadedPdf implements LoadedDocument {
     fontNumbers: new Map(),
     formNumbers: new Map(),
     copiedNumbers: new Map(),
+    registeredOptionalContent: new Set(),
   };
   private readonly features: ContentFeatures = { transparency: false, optionalContentVersion: 0 };
   private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
@@ -560,7 +561,7 @@ class LoadedPdf implements LoadedDocument {
       };
     });
     registerFontHost(this, this.handles.fontHost);
-    registerFormRecords(this, this.handles.records.forms);
+    registerFormRecords(this, this.handles.records);
     this.internals = {
       objects: this.objects,
       pages: this.pages,
@@ -656,6 +657,7 @@ class LoadedPdf implements LoadedDocument {
     const fonts = new Map(this.placed.fontNumbers);
     const forms = new Map(this.placed.formNumbers);
     const copies = new Map(this.placed.copiedNumbers);
+    const registered = new Set(this.placed.registeredOptionalContent);
     const fontBuilds = new Map(this.fontBuilds);
     const { transparency, optionalContentVersion } = this.features;
     try {
@@ -671,6 +673,7 @@ class LoadedPdf implements LoadedDocument {
       this.placed.groupNumbers = groups;
       this.placed.formNumbers = forms;
       this.placed.copiedNumbers = copies;
+      this.placed.registeredOptionalContent = registered;
       // The fonts' objects go with the objects undone, as the units the failed content recorded went.
       this.placed.fontNumbers = fonts;
       this.fontBuilds.clear();

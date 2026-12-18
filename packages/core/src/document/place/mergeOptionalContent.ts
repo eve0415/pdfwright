@@ -86,8 +86,8 @@ export interface PlacedOptionalContent {
   readonly applications: ReadonlyArray<Application<number>>;
   readonly radios: ReadonlyArray<Radio>;
   readonly originals: ReadonlyMap<number, PdfReference>;
-  /** Every reached group in source catalog order, as the placement reports it, with the copy id that keys its reuse. */
-  readonly reported: ReadonlyArray<PlacementReport['optionalContent']['groups'][number] & { readonly id: number }>;
+  /** Every reached group in source catalog order, as the placement reports it but for its target handle, with the copy id that keys its reuse and its handle. */
+  readonly reported: ReadonlyArray<Omit<PlacementReport['optionalContent']['groups'][number], 'target'> & { readonly id: number }>;
   /** Undefined when the caller does not ask for it. */
   readonly alternateConfigurations: number | undefined;
   /** The Order tree a 'merge-all' placement carries; undefined for any other placement and for a source configuration without Order. */
@@ -724,10 +724,12 @@ interface Registration {
 
 const registrations = new WeakMap<FormObjects, Array<Registration>>();
 
+/** Registers a placement's optional content once for the target, as `objects.registered` scopes it, whether its form or content under one of its groups registers it first. */
 export const registerOptionalContent = (placement: PlacedOptionalContent, objects: FormObjects, reference: Registration['reference']): void => {
-  if (placement.groups.length === 0) {
+  if (placement.groups.length === 0 || objects.registered.has(placement)) {
     return;
   }
+  objects.registered.add(placement);
   let batch = registrations.get(objects);
   if (batch === undefined) {
     const pending: Array<Registration> = [];
