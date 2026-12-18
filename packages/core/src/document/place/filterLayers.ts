@@ -336,7 +336,10 @@ class Filter {
     }
     this.remove(cursor, end);
     if (parent !== undefined && !parent.kept) {
-      parent.survivors.push(...survivors);
+      // A loop rather than a spread, which can pass more arguments than an engine takes.
+      for (const survivor of survivors) {
+        parent.survivors.push(survivor);
+      }
     }
   }
 

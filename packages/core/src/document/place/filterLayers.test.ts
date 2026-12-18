@@ -233,6 +233,11 @@ describe('filterLayers', () => {
     ]).toStrictEqual(['', '/Span BMC EMC', '/Span BMC EMC']);
   });
 
+  it('keeps every BX and EX of nested removed groups, however many there are', () => {
+    const count = 2 ** 17 + 1;
+    expect(filter(`q q ${'BX '.repeat(count)}Q Q`)).toBe(Array.from({ length: count }, () => 'BX').join(' '));
+  });
+
   it('copies a form XObject whatever its visibility, keeping its group, and removes a hidden image XObject or a missing one', () => {
     expect(filter('q /OC /A BDC /Fm Do EMC Q q /OC /A BDC /Im Do EMC Q q /OC /A BDC /Missing Do EMC Q')).toBe('q /Fm Do Q ');
   });
