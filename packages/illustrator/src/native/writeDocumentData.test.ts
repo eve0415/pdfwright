@@ -1,7 +1,7 @@
 import type { Artboard, Bleed, IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 
-import { mm, pdfDate } from '@pdfwright/core';
+import { InvalidArgumentError, mm, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { createNativeWriter } from './nativeWriter.ts';
@@ -130,5 +130,15 @@ describe('native document data of several artboards', () => {
       ...entry(0, 0, '-120 50', '-40 20', '裏面 ③', '8151.5 8206.5', 3),
       '%_; (ArtboardArray) ,',
     ]);
+  });
+
+  // The three artboards take exactly three identifiers, so two and four are each refused.
+  it.each([2, 4])('refuses %i identifiers for three artboards', count => {
+    const uuids = Array.from({ length: count }, (_value, index) => `00000000-0000-3000-8000-00000000000${String(index + 1)}`);
+    const write = (): void => {
+      writeDocumentData(createNativeWriter(), { artboards, layers: [], lastModified: date }, { artboardUuids: uuids });
+    };
+    expect(write).toThrow(InvalidArgumentError);
+    expect(write).toThrow(expect.objectContaining({ argument: 'options.artboardUuids' }));
   });
 });

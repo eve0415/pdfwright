@@ -2,6 +2,8 @@ import type { Coordinate, IllustratorDocument } from '../model/illustratorDocume
 import type { NativeOrigin } from './nativeOrigin.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 
+import { InvalidArgumentError } from '@pdfwright/core';
+
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 
@@ -14,6 +16,9 @@ export interface DocumentDataOptions {
 }
 
 const number = coordinateNumber;
+
+const mismatch = (): InvalidArgumentError =>
+  new InvalidArgumentError('artboardUuids must hold one identifier for each artboard', undefined, 'options.artboardUuids');
 
 const bleedSides = (
   document: IllustratorDocument,
@@ -28,6 +33,9 @@ const bleedSides = (
  * Every entry is written by the rule of the one-artboard dictionary recorded from Illustrator 30.8.2 saves: its corners as `PositionPoint1` and `PositionPoint2` in native coordinates, measured from the first artboard under either native origin; its name, or `Artboard n` as a default name; its `RulerOrigin` from its own width and height as the first artboard's is; and its `ArtboardUUID`. Only the first is selected. No save records the entries of a second or later artboard.
  */
 export const writeDocumentData = (writer: NativeWriter, document: IllustratorDocument, options: DocumentDataOptions): void => {
+  if (options.artboardUuids.length !== document.artboards.length) {
+    throw mismatch();
+  }
   const topLeft = options.nativeOrigin === 'artboard-top-left';
   // Native y is the model's, moved down by the first artboard's height under a top-left origin.
   const yOffset = topLeft ? -number(firstArtboard(document).height) : 0;
@@ -60,7 +68,11 @@ export const writeDocumentData = (writer: NativeWriter, document: IllustratorDoc
     data.unicodeString('Name', artboard.name ?? `Artboard ${String(index + 1)}`);
     data.int('DisplayMark', 0);
     data.point('RulerOrigin', [rulerX, rulerY], 'RealPoint');
-    data.asciiString('ArtboardUUID', options.artboardUuids[index] ?? '');
+    const uuid = options.artboardUuids[index];
+    if (uuid === undefined) {
+      throw mismatch();
+    }
+    data.asciiString('ArtboardUUID', uuid);
     data.close('');
   }
   data.close('ArtboardArray');
