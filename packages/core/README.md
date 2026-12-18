@@ -434,6 +434,20 @@ const { streams } = loadDocument(bytes).page(0).contentStreams();
 const operations = readContentOperations(streams.map(stream => stream.data));
 ```
 
+## Writing content
+
+`writeContentOperations(operations, options)` writes content operations back to the bytes of one content stream, so that `readContentOperations` reads the result as the same operations, inline image data byte-identical. It takes the reader's operations as they are, or operations a caller builds with only `operator`, `operands` and `inlineImage`, and writes operations read from several streams as one (ISO 32000-1:2008, 7.8.2, Table 30).
+
+```ts
+import { readContentOperations, writeContentOperations } from '@pdfwright/core';
+
+const content = new TextEncoder().encode('q 1 0 0 1 10 20 cm /Im1 Do Q');
+const kept = [...readContentOperations(content)].filter(({ operator }) => operator !== 'Do');
+const bytes = writeContentOperations(kept); // 'q\n1 0 0 1 10 20 cm\nQ\n'
+```
+
+Tokens are separated by one space and each operation ends with a line feed. Reals are written as the shortest decimal that reads back as the same number, without an exponent and with `.0` on a whole value, unless `fractionDigits`, an integer from 0 to 10, asks for `serializeObject`'s rounding; names are written at any length, and references with any safe integers. An inline image is written as BI, its parameters, ID, one space, its stored data, a line feed and EI (8.9.7), with no `/L` added and nothing re-encoded. Where an unfiltered image's parameters measure more data than it holds, a comment of `%` characters covers the position they point at, so the image reads back with its own data. Every image is then read back by the reader's own end rules, and one that would end elsewhere throws `InvalidArgumentError` `inline-image-data`: data a caller built, such as Flate bytes holding white space, `EI` and white space, and an image the reader ran to the end of its stream whose data past its measured length is white space, which written with `EI` would read back shorter. An operation whose bytes would read back as different operations, or past one of the reader's fixed caps, throws `InvalidArgumentError` `content-operation`. A dictionary entry whose value is null reads back absent (7.3.7), and the operands the reader returns after the last operator are not written. Nothing is charged, as `readContentOperations` charges nothing.
+
 ## Rendering pages
 
 The subpath `@pdfwright/core/render` exports `renderPage(document, pageIndex, options?)`, which draws a page of a loaded document to 8-bit sRGB pixels with straight alpha, `encodePng(page, options?)`, which encodes them as a PNG, `resampleRows(rows, options)`, which reduces rows of image samples with the box filter `renderPage` reduces images with, `subsampleRows(rows, options)`, which reduces them by nearest selection and keeps their packing, for indices and masks that cannot be averaged, and `RENDER_REVISION`, with the types `RenderPageOptions`, `ColorantName`, `RenderSize`, `RenderBox`, `RenderedPage`, `RenderWarning`, `RenderWarningKind`, `RenderWarningReason`, `FontProvider`, `MissingFont`, `MissingFontReason`, `EncodePngOptions`, `ResampleRowsOptions` and `SubsampleRowsOptions`. `renderPage` runs inside one document operation and is bounded by `maxPixels`, `maxRenderBytes`, `maxProcessedBytes`, `maxFontBytes`, `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxCoefficientBytes` and `keptStateScaleBytes`, which scales the fixed bounds of the renderer's state kept across paints, though not the content interpreter's fonts, and, when it or the document's `LoadOptions.maxHeldBytes` is given, by the smaller of the two, which bounds what the call holds at once as its holders count it, the document's caches dropping what they keep before it refuses, and the document's `maxImageBytes` and `maxDecodedBytes` bound the images it draws and its `maxSourceReadBytes` the bytes it asks a `RandomAccessSource` for; [Rendering pages](https://github.com/eve0415/pdfwright/blob/main/docs/rendering.md) gives what it draws and approximates, its options, limits, charges and warnings.
@@ -1546,6 +1560,8 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `resample-rows` — `resampleRows` or `subsampleRows` was given rows that are not iterable, or a row that is not a `Uint8Array` of the row size its options give; `argument` is `rows`.
 - `resample-options` — `resampleRows` or `subsampleRows` was given options that are not an object, an option outside its domain, or a target larger than the source on either axis, which `argument` names.
 - `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.
+- `content-operation` — `writeContentOperations` was given an operation whose bytes would read back as different operations or past a limit of `readContentOperations` that no option raises: an operator that is not one keyword, `R` after two operands written as integers, an `invalid` operand that is not one invalid token, an inline image on an operator other than BI, an `ID` operation after a BI without one, a name longer than the reader's token cap, or too many operands or values.
+- `inline-image-data` — `writeContentOperations` was given an inline image whose data `readContentOperations` would end elsewhere once written.
 - `color-kind` — `fillColor` or `strokeColor` was given a colour whose `kind` is not DeviceGray, DeviceRGB, DeviceCMYK or Separation; `argument` is `color`.
 
 ### `InvalidProfileReason`
