@@ -1499,6 +1499,10 @@ const spotSource = (content: string): LoadedDocument =>
 const colorants = (content: string): Array<string> =>
   placePage(createDocument(), spotSource(content), 0, { optionalContent: { on: [pdfReference(21, 0)] } }).placement.colorants.map(name => latin1Text(name));
 
+// The groups a placement that selects group 20 reports it keeps.
+const keptOfA = (document: LoadedDocument) =>
+  placePage(createDocument(), document, 0, { optionalContent: { on: [pdfReference(20, 0)] } }).placement.optionalContent.kept;
+
 describe('placePage with an optional content selection', () => {
   // Groups A, B, C and D, the default configuration turning B off. The page fills red, draws an image in a White separation and shows text in A, fills blue and a Gold separation and draws an image whose own OC entry names B in B, fills green and shows text in C, and fills grey outside any optional content; D is listed in Properties but no content names it.
   const LAYERED = makePdf(
@@ -1654,6 +1658,30 @@ describe('placePage with an optional content selection', () => {
       differing(placedFirst, placedSecond) > 0,
       placePage(createDocument(), source, 0, { optionalContent: second }).placement.optionalContent.kept,
     ]).toStrictEqual([0, 0, true, [pdfReference(41, 0)]]);
+  });
+
+  // A page that fills in membership dictionary 40, which lists A in OCGs and has the visibility expression 41, which is the first of `expressions`, objects 41 onwards.
+  const sharedExpressions = (expressions: ReadonlyArray<string>): LoadedDocument =>
+    loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources<</Properties<</M 40 0 R>>>>',
+        [
+          { number: 4, body: streamBody('', '/OC /M BDC 0 0 10 10 re f EMC') },
+          { number: 20, body: '<</Type/OCG/Name(A)>>' },
+          { number: 40, body: '<</Type/OCMD/OCGs 20 0 R/VE 41 0 R>>' },
+          ...expressions.map((body, index) => ({ number: 41 + index, body })),
+        ],
+        '/OCProperties<</OCGs[20 0 R]>>',
+      ),
+    );
+
+  it('reads a visibility expression whose arrays share their parts or lead back to themselves once for each object', () => {
+    // Expressions 41 to 64 each name the next twice and 65 names A, which 2^24 walks of every path would take; expression 41 of the second page names A and itself.
+    const chain = [...Array.from({ length: 24 }, (_, index) => `[/Or ${String(42 + index)} 0 R ${String(42 + index)} 0 R]`), '[/Or 20 0 R]'];
+    expect([keptOfA(sharedExpressions(chain)), keptOfA(sharedExpressions(['[/Or 20 0 R 41 0 R 41 0 R]']))]).toStrictEqual([
+      [pdfReference(20, 0)],
+      [pdfReference(20, 0)],
+    ]);
   });
 
   const refused = (options: unknown): string => {

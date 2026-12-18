@@ -245,13 +245,17 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
   const listedKeys = new Set(listed.map(referenceKey));
   // 8.11.2.2, Table 99: a membership dictionary names groups in OCGs, a group or an array of them, and in VE, a visibility expression of nested arrays.
   const named = new Set<string>();
+  // Each object is walked once, so that an expression whose arrays share or reach back to others costs its size, as the reader's memoised reads do.
+  const walked = new Set<string>();
   const collect = (value: PdfDirectObject | undefined, depth: number): void => {
     currentMeter().charge(VALUE_WEIGHT);
     if (value?.kind === 'reference') {
-      named.add(referenceKey(value));
-      if (listedKeys.has(referenceKey(value))) {
+      const key = referenceKey(value);
+      named.add(key);
+      if (listedKeys.has(key) || walked.has(key)) {
         return;
       }
+      walked.add(key);
     }
     const resolved = value?.kind === 'reference' ? sourceDeref(value) : value;
     if (resolved?.kind === 'array' && depth < MAX_EXPRESSION_DEPTH) {
