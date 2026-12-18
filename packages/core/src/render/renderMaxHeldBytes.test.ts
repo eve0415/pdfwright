@@ -188,6 +188,86 @@ describe('renderPage maxHeldBytes', () => {
   });
 });
 
+// A 2 by 2 point page that fills a unit square in a Separation space whose tint transform is a sampled function of `size` samples of 8 bits (ISO 32000-1:2008, 7.10.2) over `length` bytes of data, 20,000 by default, each the low byte of its index, hex-encoded, so that decoding it makes a buffer of its own and its decoded data is most of what the colour resolver holds.
+const sampledTint = (size: number, length = 20_000): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content: '/CS0 cs 0.3 scn 0 0 1 1 re f', resources: '/ColorSpace<</CS0 101 0 R>>', entries: '/CropBox[0 0 2 2]' }],
+    objects: [
+      { number: 101, body: '[/Separation/Spot/DeviceGray 102 0 R]' },
+      {
+        number: 102,
+        body: streamBody(
+          `/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8/Filter/ASCIIHexDecode`,
+          `${Array.from({ length }, (_, at) => (at % 256).toString(16).padStart(2, '0')).join('')}>`,
+        ),
+      },
+    ],
+  });
+const sampled = sampledTint(20_000);
+const UNCACHED = { parsedObjectCacheBytes: 0 } as const satisfies LoadOptions;
+
+// The peak of the call's ledger, what it holds once the call returns, the colour resolver's peak and what it holds then, before its multiplier, and the warnings' kinds and reasons, for a render of `bytes` under `options` through a ledger whose bound counts every holder.
+const counted = (
+  bytes: Uint8Array,
+  options: RenderPageOptions = {},
+): readonly [number, number, readonly [number, number] | undefined, ReadonlyArray<readonly [string, string | undefined]>] => {
+  const held = new HeldBytes({ maxBytes: Number.MAX_SAFE_INTEGER, reason: 'max-held-bytes', call: 'renderPage' });
+  const page = renderPageInterpreted(loadDocument(bytes, UNCACHED), 0, { ...OPTIONS, ...options }, () => undefined, undefined, held);
+  const resolver = held.accounts.find(({ holder }) => holder === 'The colour resolver');
+  return [
+    held.peakBytes,
+    held.usedBytes,
+    resolver === undefined ? undefined : [resolver.peakBytes, resolver.rawBytes],
+    page.warnings.map(({ kind, reason }) => [kind, reason] as const),
+  ];
+};
+
+// The class, reason and holder of what a render of `sampled` under `maxHeldBytes` throws, as `refusal` gives them, with the processed bytes the call charged.
+const chargedRefusal = (maxHeldBytes: number): { readonly refusal: readonly [boolean, string, string | undefined] | undefined; readonly processed: number } => {
+  const document = loadDocument(sampled, UNCACHED);
+  const budget = createBudget([document]);
+  try {
+    budget.run(() => renderPage(document, 0, { ...OPTIONS, maxHeldBytes }));
+  } catch (error: unknown) {
+    if (!(error instanceof Error)) {
+      throw error;
+    }
+    return {
+      refusal: [error instanceof ResourceLimitError, 'reason' in error ? String(error.reason) : '', /^(.+?) would hold more than /u.exec(error.message)?.[1]],
+      processed: budget.processedBytes.spent,
+    };
+  }
+  return { refusal: undefined, processed: budget.processedBytes.spent };
+};
+
+describe('renderPage maxHeldBytes over a stream the colour resolver decodes', () => {
+  it('takes the stream as its decoder writes it, rendering at the peak the decode sets and ending the page one byte below it', () => {
+    // The colour resolver peaks at 52,768 bytes as the decoder copies the samples out: the decoder's buffer of 32,768 bytes, grown from 256 by doubling, beside the 20,000 bytes of the samples, which stay taken until the space is kept. At the resolver's multiple of 1.21 that counts 63,850 bytes, beside the 1,648 of the cross-reference index and the 16 of the page buffer.
+    expect(counted(sampled)).toStrictEqual([65_514, 0, [52_768, 0], []]);
+    expect([refusal(65_514, sampled, UNCACHED), refusal(65_513, sampled, UNCACHED)]).toStrictEqual([undefined, heldBy('The colour resolver')]);
+  });
+
+  it('gives back the decoded stream right before the kept spaces take their count of the space, which includes it', () => {
+    // With 32,000 samples the decode peaks at 64,768 bytes, its buffer of 32,768 beside the samples, and the kept spaces then count the space at 37,858, the samples among them, so that counting the samples a second time beside that count would reach 69,858.
+    expect(counted(sampledTint(32_000, 32_000))).toStrictEqual([80_034, 0, [64_768, 0], []]);
+  });
+
+  it('refuses the stream before its decoder has written all of it', () => {
+    // At 61,137 bytes, one short of the 1,664 taken before the stream and the 59,474 its decoder's 49,152 bytes count at 1.21 as its buffer grows to 32,768 bytes beside the 16,384 it replaces, the 3,616 bytes of the samples past the 16,384 it wrote are neither written nor charged; at 65,513 the stream is refused only as its samples are copied out of a buffer holding all of them.
+    const early = chargedRefusal(61_137);
+    const late = chargedRefusal(65_513);
+    expect([early.refusal, late.refusal, late.processed - early.processed]).toStrictEqual([heldBy('The colour resolver'), heldBy('The colour resolver'), 3616]);
+  });
+
+  it('gives back what the decode took when the space it was decoded for is refused, or its tint transform cannot be built from it', () => {
+    // Under a keptStateScaleBytes of 32,768 the space may count 16,384 bytes, which its 20,000 bytes of samples pass once decoded; with one sample more than the data holds, the transform cannot be built (ISO 32000-1:2008, 7.10.2). Each decode peaks as it does for the space kept, and nothing stays taken once the call returns.
+    expect([counted(sampled, { keptStateScaleBytes: 32_768 }), counted(sampledTint(20_001))]).toStrictEqual([
+      [65_514, 0, [52_768, 0], [['colour-space-unreadable', 'color-space-bytes']]],
+      [65_514, 0, [52_768, 0], [['colour-space-unreadable', undefined]]],
+    ]);
+  });
+});
+
 describe('renderPage maxHeldBytes inside another bounded call on the document', () => {
   // A 4 by 2 point page showing one glyph of a font with no program, so that fontProvider is asked for it while the call holds 11,257 bytes, and a 100 by 100 point page with no content, whose page buffer, 40,000 bytes, is all its render holds of its own beside the 2,896 bytes the document's holders count: its cross-reference index of 101 object numbers and the one warning it kept at load. With no parsed object kept between reads, the document's caches count nothing, so no reservation is made room for by dropping them.
   const bytes = textPdfBytes({

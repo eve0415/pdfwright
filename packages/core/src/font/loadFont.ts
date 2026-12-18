@@ -33,6 +33,7 @@ import type { ProcedureSummary } from './type3Procedures.ts';
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { unreadable } from '../content/unreadable.ts';
 import { currentMeter } from '../document/operation.ts';
+import { TakenCount } from '../error/heldCount.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { forEachEntry, nullEntriesOf, parsedDictionaryEntries, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -176,6 +177,8 @@ export interface LoadContext {
   readonly metrics: MetricsSlot;
   // Takes the bytes of the W and W2 lookups the load builds as cidMetrics takes them, for a cache that counts what it holds; undefined counts nothing.
   readonly metricsHeld: HeldCount | undefined;
+  // Takes each buffer a CIDToGIDMap stream's decode writes before it is allocated, as cidToGid takes them, and keeps the decoded map taken for the cache to give back once its count of the model, which includes the map, takes it; undefined counts nothing.
+  readonly mapHeld: HeldCount | undefined;
   // Takes the decoded bytes of each embedded TrueType program the load decodes and the cache's store keeps for the call, for a cache that counts them; undefined counts nothing.
   readonly programsHeld: HeldCount | undefined;
   // The objects whose reads decide the model and the cache that records the model's later reads into them, undefined with `whole-call` retention.
@@ -461,17 +464,31 @@ const onceFrom = <T>(compute: (source: FontSource) => T): ((source: FontSource) 
 };
 
 // Table 122, FontFile2: "(Optional; PDF 1.1) A stream containing a TrueType font program". The program is decoded once, on the first call that reads it, through the source of the model that calls, and each table is read once. `fontFile` is the descriptor's FontFile2 entry when it is a reference: a stream is always an indirect object (7.3.8.1), so a direct entry names no program.
-// The decoded program, kept for the call, is taken through `held` at its length once decoded, unless it is a view of a file held in memory; a refusal keeps nothing, so the next read decodes it again.
+// The decode takes through `held`, before each is allocated, every buffer it writes as decodedData takes them, so that a program past the room left is refused before its bytes are, and the decoded program, kept for the call, stays taken at its length; unfiltered data already in one array is taken at its length unless it is a view of a file held in memory. A refusal, or a program that cannot be decoded, keeps nothing, so the next read decodes it again.
 const readEmbeddedTables = (fontFile: PdfReference | undefined, held: HeldCount | undefined): EmbeddedTables => {
   const program = onceFrom((source): Uint8Array | string | undefined => {
     const stream = source.objects.deref(fontFile);
     if (stream?.kind !== 'stream') {
       return undefined;
     }
-    const data = decodedData(source, stream);
+    if (held === undefined) {
+      return decodedData(source, stream);
+    }
+    const taken = new TakenCount(held);
+    let data: Uint8Array | string;
+    try {
+      data = decodedData(source, stream, taken);
+    } catch (error) {
+      taken.release(taken.bytes);
+      throw error;
+    }
+    if (typeof data === 'string') {
+      taken.release(taken.bytes);
+      return data;
+    }
     const bytes = source.objects.store.source;
-    if (held !== undefined && typeof data !== 'string' && !(bytes.pages === undefined && bytes.holds(data))) {
-      held.reserve(data.byteLength);
+    if (taken.bytes === 0 && !(bytes.pages === undefined && bytes.holds(data))) {
+      taken.reserve(data.byteLength);
     }
     return data;
   });
@@ -861,7 +878,7 @@ const gidsOf = (context: LoadContext, descendant: DescendantFont | undefined): (
   if (descendant?.subtype !== 'CIDFontType2') {
     return undefined;
   }
-  const gids = cidToGid(context.source, descendant.dictionary);
+  const gids = cidToGid(context.source, descendant.dictionary, context.mapHeld);
   if (typeof gids !== 'string') {
     context.held(gids.bytes);
     return gids.gid;

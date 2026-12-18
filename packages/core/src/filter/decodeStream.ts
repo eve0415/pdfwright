@@ -46,7 +46,7 @@ export interface DecodeContext {
   /** Follows indirect references in Filter, DecodeParms and the decode parameters, one step each; without it they must be direct. */
   readonly deref?: (value: PdfDirectObject | undefined) => PdfObject | undefined;
   /**
-   * Takes, before each is allocated, every buffer a filter writes into as it grows, the old and the new buffer together while one is copied into the other, the array of each filter's output and of each predictor's, and the copy of the stream's data that decodeOwnedStream makes when no filter decodes it (CWE-770).
+   * Takes, before each is allocated, every buffer a filter writes into as it grows, the old and the new buffer together while one is copied into the other, the array of each filter's output and of each predictor's, the copy of the stream's data that decodeOwnedStream makes when no filter decodes it, and the array decodeStream reads data in segments or in a source read in pages into when no filter decodes it (CWE-770).
    * A filter's output stays taken until the next filter has written its own, and the last one, the decoded data, until the caller gives it back with everything else still taken; without it nothing is taken.
    */
   readonly held?: HeldCount | undefined;
@@ -417,10 +417,12 @@ const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>,
   return decoded;
 };
 
+// Data already in one array is the result itself; data in segments or in a source read in pages is read into one array, taken through the context's held count before it is.
 const contiguousIdentity = (input: StreamBytes, context: DecodeContext): Uint8Array => {
   if (isUint8Array(input)) {
     return input;
   }
+  context.held?.reserve(input.byteLength);
   return context.joinIdentity?.(input) ?? heldContiguousBytes(input, context.meter);
 };
 

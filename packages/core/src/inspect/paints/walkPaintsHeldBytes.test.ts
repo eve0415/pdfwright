@@ -41,6 +41,26 @@ const annotated = (annotations: number): Uint8Array => {
   });
 };
 
+// A fill in a Separation space whose tint transform is a sampled function of `size` samples of 8 bits (ISO 32000-1:2008, 7.10.2) over 20,000 bytes of data, each the low byte of its index, hex-encoded, so that decoding it makes a buffer of its own and its decoded data is most of what the transform holds.
+const sampledTint = (size: number): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content: '/CS0 cs 0.3 scn 0 0 10 10 re f', resources: '/ColorSpace<</CS0 101 0 R>>' }],
+    objects: [
+      { number: 101, body: '[/Separation/Spot/DeviceGray 102 0 R]' },
+      {
+        number: 102,
+        body: streamBody(
+          `/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8/Filter/ASCIIHexDecode`,
+          `${Array.from({ length: 20_000 }, (_, at) => (at % 256).toString(16).padStart(2, '0')).join('')}>`,
+        ),
+      },
+    ],
+  });
+
+const sampled = sampledTint(20_000);
+// One sample more than the data holds, so that the transform cannot be built once its data is decoded, its stream holding fewer samples than its Size asks for (ISO 32000-1:2008, 7.10.2), and its colour is unresolved.
+const truncated = sampledTint(20_001);
+
 // One empty form drawn in `states` distinct fill colours, so that with `forms: 'once-per-state'` each draw keeps a key of its state and a description of its colour, the key after the draw has run, and the run of an empty form holds nothing that could pass the key.
 const drawn = (states: number): Uint8Array =>
   textPdfBytes({
@@ -131,6 +151,27 @@ const extract = (document: ReturnType<typeof loadDocument>): void => {
 
 const heldBy = (holder: string): readonly [boolean, string, string] => [true, 'max-held-bytes', holder];
 
+// What walking the first page of `bytes`, loaded with no parsed object kept, under `maxHeldBytes` throws, as `refusal` gives it, with the processed bytes the call charged.
+const chargedRefusal = (
+  bytes: Uint8Array,
+  maxHeldBytes: number,
+): { readonly refusal: readonly [boolean, string, string | undefined] | undefined; readonly processed: number } => {
+  const document = loadDocument(bytes, UNCACHED);
+  const budget = createBudget([document]);
+  try {
+    budget.run(() => walkPaints(document, 0, () => undefined, { maxHeldBytes }));
+  } catch (error: unknown) {
+    if (!(error instanceof Error)) {
+      throw error;
+    }
+    return {
+      refusal: [error instanceof ResourceLimitError, 'reason' in error ? String(error.reason) : '', /^(.+?) would hold more than /u.exec(error.message)?.[1]],
+      processed: budget.processedBytes.spent,
+    };
+  }
+  return { refusal: undefined, processed: budget.processedBytes.spent };
+};
+
 // The holders every page here has, as the call makes them, with what the document holds of `objectNumbers` object numbers; the font cache, tint transforms, form states and objects read vary between pages.
 const pageHolders = (
   objectNumbers: number,
@@ -187,10 +228,11 @@ describe('walkPaints under a held-bytes ledger with a bound', () => {
   });
 
   it('gives everything back when a holder refuses, whichever refuses', () => {
-    // The objects read, the tint transforms and the form states, at bounds that refuse each.
+    // The objects read, the tint transforms, among them one whose decoder is refused, and the form states, at bounds that refuse each.
     for (const [bytes, options, maxBytes] of [
       [annotated(20), { annotations: 'all' }, 21_785],
       [annotated(20), { annotations: 'all' }, 20_185],
+      [sampled, {}, 51_279],
       [drawn(10), { forms: 'once-per-state' }, 8677],
     ] as const) {
       const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'walkPaints' });
@@ -233,6 +275,27 @@ describe('walkPaints maxHeldBytes', () => {
       heldBy('The tint transforms'),
       heldBy('The tint transforms'),
     ]);
+  });
+
+  it('takes a sampled tint transform as its decoder writes it, walking at the peak the decode sets and refusing the transform one byte below it', () => {
+    // The 2,128 bytes taken before the transform, and its 52,768 bytes at their peak as its decoder copies its samples out: the decoder's buffer of 32,768 bytes, grown from 256 by doubling, beside the 20,000 bytes of the samples, which stay taken until the transform, which counts them, is taken in their place.
+    const counted = holders(sampled);
+    expect([counted.peak, counted.holders['The tint transforms']]).toStrictEqual([54_896, [52_768, 0]]);
+    expect(walked(sampled, { maxHeldBytes: 54_896 })).toStrictEqual(walked(sampled));
+    expect(refusal(sampled, { maxHeldBytes: 54_895 })).toStrictEqual(heldBy('The tint transforms'));
+  });
+
+  it('gives back what a tint transform decoded when the transform cannot be built from it', () => {
+    // The samples at their peak as their decoder copies them out, as for the transform built from them, with nothing taken once the build fails, which `holders` checks, and nothing kept for the transform.
+    const counted = holders(truncated);
+    expect([counted.peak, counted.holders['The tint transforms']]).toStrictEqual([54_896, [52_768, 0]]);
+  });
+
+  it('refuses a sampled tint transform before its decoder has written all of it', () => {
+    // At 51,279 bytes, one short of the 2,128 taken before the transform and the 49,152 its decoder takes growing its buffer to 32,768 bytes beside the 16,384 it replaces, the 3,616 bytes of the samples past the 16,384 it wrote are neither written nor charged; at 54,895 the transform is refused only as its samples are copied out of a buffer holding all of them.
+    const early = chargedRefusal(sampled, 51_279);
+    const late = chargedRefusal(sampled, 54_895);
+    expect([early.refusal, late.refusal, late.processed - early.processed]).toStrictEqual([heldBy('The tint transforms'), heldBy('The tint transforms'), 3616]);
   });
 
   it('takes the smaller of its own bound and the document cap LoadOptions.maxHeldBytes sets', () => {

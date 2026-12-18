@@ -40,6 +40,26 @@ export class HeldMirror {
   }
 }
 
+/** Passes each reservation and release to `held` and keeps what it has taken and not given back, so that its owner can give back at once what one load or one decode took. */
+export class TakenCount implements HeldCount {
+  private readonly held: HeldCount;
+  bytes = 0;
+
+  constructor(held: HeldCount) {
+    this.held = held;
+  }
+
+  reserve(bytes: number): void {
+    this.held.reserve(bytes);
+    this.bytes += bytes;
+  }
+
+  release(bytes: number): void {
+    this.held.release(bytes);
+    this.bytes -= bytes;
+  }
+}
+
 /**
  * A HeldCount for a holder that can drop what it keeps and read it again, such as a document's caches: it takes no more than `room` beyond what it has taken, so that its own growth never makes the ledger refuse, and the ledger asks it to drop what it keeps before refusing another holder.
  */

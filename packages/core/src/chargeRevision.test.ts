@@ -209,6 +209,10 @@ const expectedInputs = {
   unreadableContentsItemSource: 'f69a8752140db10b309cbfbf6a236ce9f48239d4358165786b9b036f9a14a7c0',
   reloadedFontSource: '1c7228f4afdbddbaf5e0b1e49d1b52ec50b77c597af1ed18c9bcb2772422b9d4',
   reloadedProgramSource: '7d7aa95cf94e555dd7b27606e549272edb65ee459d5af7b3171ac108522733e9',
+  heldProgramSource: '3f000ec7d1121777c26175f8f32fcd60a6ed20991cf6a58fcbfba7f35b4dc2cb',
+  heldCidToGidSource: '6e014963b3e62a714dc500d40fe438c5883f756b065e747835fad994170156f3',
+  heldCidToGidWidthsSource: 'db1bf68550ef4b9beee6592ac58c0eb366c7f98c9445e5cd524d54b2815c1582',
+  heldTintSource: 'fc296cf82cddea8e3c169367688b94c8e7644ff90d2b151a32ddefb9606b6204',
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
   restoredFontsSource: '022fba260031fda18fc70fe3526c7f123e6e9424bdd1de9a88a4c0c69c487ceb',
   sharedCMapProblemsSource: '9baac4661fa5dda8e69fabc915473ce2f6c434508595d8eebd763b962702e141',
@@ -478,6 +482,58 @@ const reloadedProgramSource = (): Uint8Array<ArrayBuffer> => {
     ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
   ]);
 };
+
+// A page whose text shows a glyph of a CIDFontType2 font whose FontFile2 stream holds paddedTrueTypeProgram(30_000), of 30,824 bytes, hex-encoded, read for the glyph's box; under a maxHeldBytes of 36,907, 24,576 bytes past the 12,331 that extractText holds before the program with no parsed object kept, its decoder's buffer grows to 16,384 bytes beside the 8,192 it replaces and is refused growing to 32,768, charged the 16,384 bytes it wrote.
+const heldProgramSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</A 10 0 R>>', 'BT /A 10 Tf 10 10 Td <0001> Tj ET', [
+    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/Boxes/Encoding/Identity-H/DescendantFonts[11 0 R]>>' },
+    {
+      number: 11,
+      body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Boxes/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/FontDescriptor 12 0 R>>',
+    },
+    { number: 12, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 4/Ascent 800/Descent -200/FontFile2 13 0 R>>' },
+    {
+      number: 13,
+      body: streamBody('/Filter/ASCIIHexDecode', `${[...paddedTrueTypeProgram(30_000)].map(byte => byte.toString(16).padStart(2, '0')).join('')}>`),
+    },
+  ]);
+
+// A page whose text shows a glyph of a CIDFontType2 font whose CIDToGIDMap stream of 40,000 bytes, hex-encoded, maps CID 1 to glyph 1 and every other CID to glyph 0 (ISO 32000-1:2008, Table 117); under a maxHeldBytes of 49,809, 49,152 bytes past the 657 that extractText holds before the map with no parsed object kept, its decoder's buffer grows to 32,768 bytes beside the 16,384 it replaces and is refused growing to 65,536, charged the 32,768 bytes it wrote.
+const heldCidToGidSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</A 10 0 R>>', 'BT /A 10 Tf 10 10 Td <0001> Tj ET', [
+    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/Boxes/Encoding/Identity-H/DescendantFonts[11 0 R]>>' },
+    {
+      number: 11,
+      body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Boxes/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/CIDToGIDMap 13 0 R/FontDescriptor 12 0 R>>',
+    },
+    { number: 12, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 4/Ascent 800/Descent -200>>' },
+    { number: 13, body: streamBody('/Filter/ASCIIHexDecode', `${Array.from({ length: 40_000 }, (_, at) => (at === 3 ? '01' : '00')).join('')}>`) },
+  ]);
+
+// The page of heldCidToGidSource with a W array of 500 widths from CID 0 (ISO 32000-1:2008, 9.7.4.3), whose lookup is built after the map is decoded; under a maxHeldBytes of 114,704, one byte under the 657 bytes that extractText holds before the map with no parsed object kept, the 40,000 of the decoded map, which stay taken until the font cache counts the font, and the 74,048 of the W lookup, its entries and the W2 lookup, the W2 lookup is refused, charged what the load read before it.
+const heldCidToGidWidthsSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</A 10 0 R>>', 'BT /A 10 Tf 10 10 Td <0001> Tj ET', [
+    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/Boxes/Encoding/Identity-H/DescendantFonts[11 0 R]>>' },
+    {
+      number: 11,
+      body: `<</Type/Font/Subtype/CIDFontType2/BaseFont/Boxes/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/W[0[${Array.from({ length: 500 }, () => '500').join(' ')}]]/CIDToGIDMap 13 0 R/FontDescriptor 12 0 R>>`,
+    },
+    { number: 12, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 4/Ascent 800/Descent -200>>' },
+    { number: 13, body: streamBody('/Filter/ASCIIHexDecode', `${Array.from({ length: 40_000 }, (_, at) => (at === 3 ? '01' : '00')).join('')}>`) },
+  ]);
+
+// A page that fills a rectangle in a Separation space whose tint transform is a sampled function of 20,000 samples of 8 bits (ISO 32000-1:2008, 7.10.2), hex-encoded; under a maxHeldBytes of 49,823, 49,151 bytes past the 672 that walkPaints holds before the transform with no parsed object kept, its decoder's buffer grows to 16,384 bytes beside the 8,192 it replaces and is refused growing to 32,768, charged the 16,384 bytes it wrote.
+const heldTintSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/ColorSpace<</CS0 10 0 R>>', '/CS0 cs 0.3 scn 0 0 10 10 re f', [
+    { number: 10, body: '[/Separation/Spot/DeviceGray 11 0 R]' },
+    {
+      number: 11,
+      body: streamBody(
+        '/FunctionType 0/Domain[0 1]/Range[0 1]/Size[20000]/BitsPerSample 8/Filter/ASCIIHexDecode',
+        `${Array.from({ length: 20_000 }, (_, at) => (at % 256).toString(16).padStart(2, '0')).join('')}>`,
+      ),
+    },
+  ]);
 
 // A page that selects font 10, fills a rectangle, at whose paint the walk sets font 10 to the Type 3 font 11, whose glyph A fills a box, draws a form that selects font 10 and shows A, selects three fonts of 90,000 values each, so that the content interpreter's font cache drops font 10, and draws the form again: font 10 is read again, charged its count, where its first selection after the edit is.
 const editedFontSource = (): Uint8Array<ArrayBuffer> =>
@@ -3587,6 +3643,10 @@ const inputs = {
   unreadableContentsItemSource: unreadableContentsItemSource(),
   reloadedFontSource: reloadedFontSource(),
   reloadedProgramSource: reloadedProgramSource(),
+  heldProgramSource: heldProgramSource(),
+  heldCidToGidSource: heldCidToGidSource(),
+  heldCidToGidWidthsSource: heldCidToGidWidthsSource(),
+  heldTintSource: heldTintSource(),
   droppedTextSource: droppedTextSource(),
   restoredFontsSource: restoredFontsSource(RESTORED_FONTS_CONTENT),
   restoredNumberSource: restoredFontsSource(RESTORED_NUMBER_CONTENT),
@@ -4237,6 +4297,26 @@ const placedStructureBytes = (input: Input): number => {
   return structureBytes;
 };
 
+// The processed bytes `call` charges for `input`, loaded with no parsed object kept, before ResourceLimitError `max-held-bytes` ends it; read without a processed-bytes bound, since under one of exactly the charge a decoder's output can reach that bound at the byte whose growth the held bound refuses, and the processed bytes refuse it first.
+const heldRefusalCharge = (input: Input, call: (document: LoadedDocument) => void, message: string): number => {
+  const document = loadDocument(input, { parsedObjectCacheBytes: 0 });
+  const budget = createBudget([document]);
+  let refusal: unknown;
+  try {
+    budget.run(() => {
+      call(document);
+    });
+  } catch (error: unknown) {
+    refusal = error;
+  }
+  assert.deepEqual(
+    [refusal instanceof ResourceLimitError, refusal instanceof ResourceLimitError ? refusal.reason : undefined],
+    [true, 'max-held-bytes'],
+    message,
+  );
+  return budget.processedBytes.spent;
+};
+
 // The measurement of each pinned charge by its name, each made in a test of its own.
 const chargeMeasurements = () => {
   const charges = {
@@ -4691,10 +4771,26 @@ const chargeMeasurements = () => {
         const document = loadDocument(inputs.inheritedTintSource, { parsedObjectCacheBytes: TINT_CHAIN_CACHE_BYTES });
         return { documents: [document], call: () => walkPaints(document, 0, () => undefined) };
       }),
+    'walkPaints.heldTintRefusal': () =>
+      heldRefusalCharge(
+        inputs.heldTintSource,
+        document => walkPaints(document, 0, () => undefined, { maxHeldBytes: 49_823 }),
+        'The tint transform must pass maxHeldBytes.',
+      ),
     'walkPaints.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.clips': () => charged(text, document => extractText(document, 0)),
     'extractText.reloadedFont': () => charged(inputs.reloadedFontSource, document => extractText(document, 0)),
     'extractText.reloadedProgram': () => charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
+    'extractText.heldProgramRefusal': () =>
+      heldRefusalCharge(inputs.heldProgramSource, document => extractText(document, 0, { maxHeldBytes: 36_907 }), 'The program must pass maxHeldBytes.'),
+    'extractText.heldCidToGidRefusal': () =>
+      heldRefusalCharge(inputs.heldCidToGidSource, document => extractText(document, 0, { maxHeldBytes: 49_809 }), 'The map must pass maxHeldBytes.'),
+    'extractText.heldCidToGidWidthsRefusal': () =>
+      heldRefusalCharge(
+        inputs.heldCidToGidWidthsSource,
+        document => extractText(document, 0, { maxHeldBytes: 114_704 }),
+        'The lookups must pass maxHeldBytes beside the decoded map.',
+      ),
     'extractText.droppedFontText': () => charged(inputs.droppedTextSource, document => extractText(document, 0)),
     'extractText.restoredFonts': () => charged(inputs.restoredFontsSource, document => extractText(document, 0)),
     'extractText.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => extractText(document, 0)),
@@ -4732,6 +4828,16 @@ const chargeMeasurements = () => {
     'listColorants.paints': () => charged(paints, document => listColorants(document)),
     'listColorants.keptFonts': () => charged(inputs.reloadedFontSource, document => listColorants(document)),
     'listColorants.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listColorants(document)),
+    // The page of heldCidToGidSource under a maxHeldBytes of 113,706, one short of the 657 bytes listColorants holds before the map with no parsed object kept and the 113,050 its decoder's buffer of 65,536 bytes beside the 32,768 it replaces counts at 1.15 times: refused growing that buffer, charged the 32,768 bytes it wrote.
+    'listColorants.heldCidToGidRefusal': () =>
+      heldRefusalCharge(inputs.heldCidToGidSource, document => listColorants(document, { maxHeldBytes: 113_706 }), 'The map must pass maxHeldBytes.'),
+    // The page of heldCidToGidWidthsSource under a maxHeldBytes of 131,812, one short of the 657 bytes listColorants holds before the map with no parsed object kept and the 131,156 that the 40,000 bytes of the decoded map and the 74,048 of the W and W2 lookups count at 1.15 times: the W2 lookup is refused as it is built, charged what the load read before it.
+    'listColorants.heldCidToGidWidthsRefusal': () =>
+      heldRefusalCharge(
+        inputs.heldCidToGidWidthsSource,
+        document => listColorants(document, { maxHeldBytes: 131_812 }),
+        'The lookups must pass maxHeldBytes beside the decoded map.',
+      ),
     'listFonts.text': () => charged(text, document => listFonts(document)),
     'listFonts.keptFonts': () => charged(inputs.reloadedFontSource, document => listFonts(document)),
     'listFonts.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listFonts(document)),
@@ -5057,6 +5163,13 @@ const chargeMeasurements = () => {
     'renderPage.textClipReadAgain': () => drawn(inputs.textClipReadAgainSource, { keptStateScaleBytes: 262_144, maxRenderBytes: 211_396 }),
     'renderPage.longNameTextClip': () => drawn(inputs.longNameTextClipSource),
     'renderPage.sharedProfile': () => drawn(inputs.sharedProfileSource, { keptStateScaleBytes: 16_000 }),
+    // The page of heldTintSource drawn into 2 by 2 pixels under a maxHeldBytes of 59,681, one short of the 208 bytes renderPage holds before the tint transform with no parsed object kept and the 59,474 its decoder's buffer of 32,768 bytes beside the 16,384 it replaces counts at the colour resolver's 1.21 times: refused growing that buffer, charged the 16,384 bytes it wrote.
+    'renderPage.heldTintRefusal': () =>
+      heldRefusalCharge(
+        inputs.heldTintSource,
+        document => renderPage(document, 0, { size: { kind: 'fit', width: 2, height: 2 }, maxHeldBytes: 59_681 }),
+        'The tint transform must pass maxHeldBytes.',
+      ),
     'renderPage.untrackedForms': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.untrackedFormsSource, { parsedObjectCacheBytes: 0 });

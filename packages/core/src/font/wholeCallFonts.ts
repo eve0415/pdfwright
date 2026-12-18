@@ -10,6 +10,7 @@ import type { FontSource } from './fontValues.ts';
 import type { Residency, StoredTables } from './loadFont.ts';
 
 import { currentMeter } from '../document/operation.ts';
+import { TakenCount } from '../error/heldCount.ts';
 
 import { instanceKey } from './drawFont.ts';
 import { loadFont } from './loadFont.ts';
@@ -73,7 +74,7 @@ export class WholeCallFonts {
   }
 
   /**
-   * Takes what each font loaded from now on counts through `count`, until the function returned is called, which gives it back: at its load, and as the model grows, reserving it, which makes the ledger's other elastic holders drop what they keep for it, after dropping the models read least recently, other than the one growing, that it does not fit beside once they have; the count refuses a model that does not fit alone. `dropHeld` drops models another holder needs room for.
+   * Takes what each font loaded from now on counts through `count`, until the function returned is called, which gives it back: at its load, the W and W2 lookups as the load builds them and a CIDToGIDMap stream as the load decodes it, each buffer before it is allocated, until the model's count, which includes them, is taken in their place, and as the model grows, reserving it, which makes the ledger's other elastic holders drop what they keep for it, after dropping the models read least recently, other than the one growing, that it does not fit beside once they have; the count refuses a model that does not fit alone. `dropHeld` drops models another holder needs room for.
    */
   holdIn(count: WholeCallCount): () => void {
     this.holding = count;
@@ -116,6 +117,12 @@ export class WholeCallFonts {
     currentMeter().charge(counted.bytes);
   }
 
+  // Gives back `bytes` that `take` took through the count.
+  private give(bytes: number): void {
+    this.holding?.release(bytes);
+    this.taken -= bytes;
+  }
+
   // Takes `bytes` more of the model of `key` through the count, which makes the ledger's other elastic holders drop what they keep for them, first dropping the models read least recently, other than that one, past what those can give back.
   private take(key: string, bytes: number): void {
     const holding = this.holding;
@@ -155,42 +162,62 @@ export class WholeCallFonts {
       }
       counted.bytes += bytes;
     };
+    const counts = this.holding !== undefined;
+    // What the load takes before its model is counted: the W and W2 lookups as it builds them and a CIDToGIDMap stream as its decoder writes it, each buffer before it is allocated, taken as `take` takes the model's bytes, and given back below, right before the model's count, which includes them, is taken in their place.
+    const loadHeld = counts
+      ? new TakenCount({
+          reserve: bytes => {
+            this.take(key, bytes);
+          },
+          release: bytes => {
+            this.give(bytes);
+          },
+        })
+      : undefined;
     // The W and W2 lookups a load builds are held by its model alone, so they are counted with it.
     const metricsHeld: HeldCount = {
       reserve: bytes => {
+        loadHeld?.reserve(bytes);
         counted.bytes += bytes;
       },
       release: bytes => {
+        loadHeld?.release(bytes);
         counted.bytes -= bytes;
       },
     };
-    const counts = this.holding !== undefined;
     const identity = {};
-    const model = loadFont(
-      {
-        source: this.source,
-        cmaps: this.cmaps,
-        warnings: [],
-        includeToUnicodeWarnings: this.includeToUnicodeWarnings,
-        chargesCMapProblems: this.includeToUnicodeWarnings,
-        held: counts ? held : nothing,
-        counts,
-        compares: false,
-        sharesName: this.source.objects.sharesName,
-        sharedByEdits: [],
-        residency,
-        tables: this.tables,
-        tablesKey: instanceKey({ key, identitySerial: 0 }),
-        identity,
-        origins: this.origins,
-        metrics: { kept: undefined, built: undefined },
-        metricsHeld: counts ? metricsHeld : undefined,
-        programsHeld: undefined,
-        recording: undefined,
-      },
-      value,
-      { key, identity, identitySerial: 0, reads: undefined, loadRevision: this.source.objects.objectRevision },
-    );
+    let model: FontModel;
+    try {
+      model = loadFont(
+        {
+          source: this.source,
+          cmaps: this.cmaps,
+          warnings: [],
+          includeToUnicodeWarnings: this.includeToUnicodeWarnings,
+          chargesCMapProblems: this.includeToUnicodeWarnings,
+          held: counts ? held : nothing,
+          counts,
+          compares: false,
+          sharesName: this.source.objects.sharesName,
+          sharedByEdits: [],
+          residency,
+          tables: this.tables,
+          tablesKey: instanceKey({ key, identitySerial: 0 }),
+          identity,
+          origins: this.origins,
+          metrics: { kept: undefined, built: undefined },
+          metricsHeld: counts ? metricsHeld : undefined,
+          mapHeld: loadHeld,
+          programsHeld: undefined,
+          recording: undefined,
+        },
+        value,
+        { key, identity, identitySerial: 0, reads: undefined, loadRevision: this.source.objects.objectRevision },
+      );
+    } finally {
+      // A load that fails keeps nothing it took.
+      loadHeld?.release(loadHeld.bytes);
+    }
     const entry: KeptModel = { model, counted, residency };
     this.fonts.set(key, entry);
     try {

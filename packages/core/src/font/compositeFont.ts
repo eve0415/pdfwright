@@ -5,6 +5,7 @@ import type { CidFontSubtype, DescendantFont, VerticalMetrics } from './fontMode
 import type { FontSource } from './fontValues.ts';
 
 import { currentMeter } from '../document/operation.ts';
+import { TakenCount } from '../error/heldCount.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { MappingTable } from './cmap/mappingTable.ts';
@@ -170,8 +171,9 @@ export interface CidToGid {
 /**
  * A CIDFontType2 font's glyph index for a CID (Table 117, CIDToGIDMap): the identity when the entry is absent or the name Identity; from a stream, "the glyph index for a particular CID value c shall be a 2-byte value stored in bytes 2 × c and 2 × c + 1, where the first byte shall be the high-order byte".
  * A CID past the end of the stream selects glyph 0. A map that cannot be read is returned as the reason.
+ * Given `held`, the decode takes through it each buffer before it is allocated, as decodedData does, so that a map past the room left is refused before its bytes are; once the map is decoded it gives back all but the decoded map, which stays taken for the caller to give back once what the model holds, which counts the map's bytes (FontCache), takes it, and a map that fails to decode gives back everything.
  */
-export const cidToGid = (source: FontSource, descendant: PdfDictionaryEntries): CidToGid | string => {
+export const cidToGid = (source: FontSource, descendant: PdfDictionaryEntries, held?: HeldCount): CidToGid | string => {
   const value = source.objects.deref(descendant.get(CID_TO_GID_MAP));
   if (value === undefined || nameOf(value) === 'Identity') {
     return { gid: cid => cid, bytes: 0 };
@@ -179,10 +181,19 @@ export const cidToGid = (source: FontSource, descendant: PdfDictionaryEntries): 
   if (value.kind !== 'stream') {
     return 'the CIDToGIDMap entry is not the name Identity or a stream';
   }
-  const data = decodedData(source, value);
+  const taken = held === undefined ? undefined : new TakenCount(held);
+  let data: Uint8Array | string;
+  try {
+    data = decodedData(source, value, taken);
+  } catch (error) {
+    taken?.release(taken.bytes);
+    throw error;
+  }
   if (typeof data === 'string') {
+    taken?.release(taken.bytes);
     return `the CIDToGIDMap stream cannot be decoded: ${data}`;
   }
+  taken?.release(taken.bytes - Math.min(taken.bytes, data.byteLength));
   return { gid: cid => (data[2 * cid] ?? 0) * 256 + (data[2 * cid + 1] ?? 0), bytes: data.byteLength };
 };
 

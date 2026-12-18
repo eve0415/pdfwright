@@ -74,5 +74,11 @@
  * They include the bytes that `extractText` asks of such a source for a page whose unfiltered content shows a literal string of 20,000 bytes over five of its pages, each of which the lexer reads past the cache as the string is counted and again as it is decoded.
  * They include `get` of a literal string of 131,072 bytes in a file held in memory under a `maxProcessedBytes` it passes, refused at the check 65,536 bytes into the string before the string is allocated.
  * They include `renderPage` of a page that shows two glyphs of Symbol, which embeds no program and has no Encoding, from a CFF program `fontProvider` gives, selected by the names the Symbol encoding gives their codes, which the program's own built-in encoding gives no glyph.
+ * They include `extractText` under a `maxHeldBytes` of a page whose CIDFontType2 font embeds a hex-encoded TrueType program, and of one whose CIDFontType2 font has a hex-encoded CIDToGIDMap stream, each refused as its decoder grows past the bound, charged the output it wrote before that growth.
+ * They include `extractText` under a `maxHeldBytes` of a page whose CIDFontType2 font has a hex-encoded CIDToGIDMap stream and a W array, refused as its W2 lookup is built beside the decoded map, which stays taken until the font cache counts the font.
+ * They include `walkPaints` under a `maxHeldBytes` of a page that fills in a Separation space whose tint transform is a hex-encoded sampled function, refused as its decoder grows past the bound, charged the output it wrote before that growth.
+ * They include `renderPage` under a `maxHeldBytes` of that page, refused as the colour resolver's decoder of the tint transform grows past the bound, charged the output it wrote before that growth.
+ * They include `listColorants` under a `maxHeldBytes` of the page whose CIDFontType2 font has a hex-encoded CIDToGIDMap stream and no W array, refused as the map's decoder grows past the bound, charged the output it wrote before that growth.
+ * They include `listColorants` under a `maxHeldBytes` of the page whose CIDFontType2 font has a hex-encoded CIDToGIDMap stream and a W array, refused as its W2 lookup is built beside the decoded map, before the font cache counts the font.
  */
-export const CHARGE_REVISION: number = 76;
+export const CHARGE_REVISION: number = 77;
