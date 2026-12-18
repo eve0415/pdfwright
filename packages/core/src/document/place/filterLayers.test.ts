@@ -142,6 +142,14 @@ const FORMS: Fixture = {
   size: 64,
 };
 
+// FORMS with `objects` besides and `xObjects` added to the page's XObject resources.
+const withForms = (xObjects: string, objects: Fixture['objects']): Fixture => ({
+  ...FORMS,
+  resources: FORMS.resources.replace('/XObject<<', `/XObject<<${xObjects}`),
+  objects: [...FORMS.objects, ...objects],
+});
+const LAYERED = '/Resources<</Properties<</A 10 0 R/B 11 0 R>>>>';
+
 const documentWith = (content: string, fixture: Fixture) =>
   loadDocument(
     textPdfBytes({
@@ -713,6 +721,27 @@ describe('filterLayers', () => {
       const filtered = filterPage(content, 'keep', {}, taken);
       expect(latin1Text(filtered.content.bytes)).toBe('q 8 0 0 8 30 30 cm /PWLAYER0 Do Q /PWLAYER1 Do q 1 0 0 1 10 10 cm 1 Tr /PWLAYER1 Do Q');
       expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', taken));
+    });
+
+    it('numbers the names of each resource dictionary apart, though two of them share their XObject resources', () => {
+      // S1 and S2 have Resources of their own sharing one XObject dictionary, and draw FmH under different render modes.
+      const fixture = withForms('/S1 88 0 R/S2 89 0 R', [
+        { number: 90, body: '<</FmH 40 0 R>>' },
+        form(88, '/Resources<</XObject 90 0 R>>', '1 Tr /FmH Do'),
+        form(89, '/Resources<</XObject 90 0 R>>', '1 0 0 1 20 0 cm 2 Tr /FmH Do'),
+      ]);
+      const content = '/S1 Do /S2 Do';
+      const filtered = filterPage(content, 'keep', {}, fixture);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual([
+        '/PWLAYER0 Do /PWLAYER1 Do',
+        [
+          [40, 'unlayered', 1, undefined, 'BT /TT 8 Tf 2 40 Td 3 Tr (A) Tj 1 Tr (A) Tj ET'],
+          [88, 'unlayered', undefined, undefined, '1 Tr /PWLAYER0 Do'],
+          [40, 'unlayered', 2, undefined, 'BT /TT 8 Tf 2 40 Td 3 Tr (A) Tj 2 Tr (A) Tj ET'],
+          [89, 'unlayered', undefined, undefined, '1 0 0 1 20 0 cm 2 Tr /PWLAYER0 Do'],
+        ],
+      ]);
+      expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
     });
 
     it('removes the Do of a form whose variant keeps nothing, with the group it leaves empty, and of a form in hidden content', () => {

@@ -37,7 +37,7 @@ export type FormScope = 'in-kept-layer' | 'unlayered';
 /** What one content stream draws once filtered. */
 export interface FilteredContent {
   readonly bytes: Uint8Array<ArrayBuffer>;
-  /** The XObject names the renamed Do operators of `bytes` draw, each with the form variant it draws; the resource dictionary the stream reads has no entry of that name, so one is added to it. */
+  /** The XObject names the renamed Do operators of `bytes` draw, each with the form variant it draws; the XObject resources of the resource dictionary the stream reads have no entry of that name, so one is added to them. A name is unique within one resource dictionary only, so it is added to that dictionary's own copy of its XObject resources, which another resource dictionary may share. */
   readonly names: ReadonlyMap<string, FormVariant>;
 }
 
@@ -69,7 +69,7 @@ interface FormEntry {
   readonly variants: Map<string, FormVariant>;
 }
 
-// The names made for variants in one XObject resource dictionary, and the number of the next.
+// The names made for variants in one resource dictionary, and the number of the next.
 interface Names {
   readonly byVariant: Map<FormVariant, string>;
   next: number;
@@ -85,7 +85,7 @@ export class LayerPlan {
   readonly entries: Map<string, FormEntry> = new Map();
   /** The forms being filtered, by reference. */
   readonly active: Set<string> = new Set();
-  /** The names made in each XObject resource dictionary, by its identity, so that the page and the forms without Resources, which read the page's, share them. */
+  /** The names made in each resource dictionary, by its identity, so that the page and the forms without Resources, which read the page's, share them; resource dictionaries that share their XObject resources each number their own. */
   readonly names: Map<PdfDictionaryEntries | undefined, Names> = new Map();
   /** How many forms deep the pass is. */
   depth = 0;
@@ -585,7 +585,7 @@ class Filter {
     this.charge(text.length + 1);
   }
 
-  // The name the variant is drawn by in this stream's XObject resources, made once for each dictionary as one its entries do not use, as colour conversion names its form copies.
+  // The name the variant is drawn by in this stream's XObject resources, made once for each resource dictionary as one its XObject entries do not use, as colour conversion names its form copies.
   private nameFor(variant: FormVariant): string {
     const { plan } = this.context;
     let names = plan.names.get(this.resources);
