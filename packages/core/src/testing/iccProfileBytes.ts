@@ -86,6 +86,30 @@ export const matrixLutTag = (type: 'mAB ' | 'mBA ', elements: ReadonlyArray<numb
   return bytes;
 };
 
+/** A lut16Type with two grid points per input, identity matrix and identity input and output tables, holding `corners`, the 2^inputs grid nodes of `outputs` 16-bit values each, first input varying slowest, under ICC.1:2022, 10.11. */
+export const lut16Tag = (inputs: number, outputs: number, corners: ReadonlyArray<number>): Uint8Array => {
+  if (corners.length !== 2 ** inputs * outputs || !corners.every(value => Number.isInteger(value) && value >= 0 && value <= 0xff_ff)) {
+    throw new RangeError(
+      `a two-point grid of ${String(inputs)} inputs and ${String(outputs)} outputs holds ${String(2 ** inputs * outputs)} integer values from 0 to 65535`,
+    );
+  }
+  const ramp = [0, 0xff_ff];
+  const samples = [...Array.from({ length: inputs }, () => ramp).flat(), ...corners, ...Array.from({ length: outputs }, () => ramp).flat()];
+  const bytes = new Uint8Array(52 + samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  bytes.set(ascii('mft2'));
+  bytes.set([inputs, outputs, 2], 8);
+  for (const offset of [12, 28, 44]) {
+    setFixed(view, offset, 1);
+  }
+  view.setUint16(48, 2);
+  view.setUint16(50, 2);
+  for (const [index, sample] of samples.entries()) {
+    view.setUint16(52 + 2 * index, sample);
+  }
+  return bytes;
+};
+
 const textTag = (text: string): Uint8Array => {
   // ICC.1:2022, 10.15: multiLocalizedUnicodeType with one en-US record.
   const units = Array.from(text, character => character.codePointAt(0) ?? 0);

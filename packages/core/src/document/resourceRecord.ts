@@ -3,6 +3,7 @@ import type { BlendingSpace, ContentHooks, ContentSummary, GraphicsStateOptions 
 import type { FontFace, FontNumbers, FontRecord, PdfFont } from './fontRecord.ts';
 import type { FormRecord, PdfForm } from './formRecord.ts';
 import type { GroupAttributes, PdfGroup } from './group.ts';
+import type { IccBased, IccSpaceRecord } from './iccBased.ts';
 import type { ImageRecord, PdfImage } from './image.ts';
 import type { PieceInfoRecord } from './pieceInfo.ts';
 import type { Separation, SeparationRecord } from './separation.ts';
@@ -23,9 +24,15 @@ interface ResourceUse {
   drawn: boolean;
 }
 
+/** A colour space a content stream names in its ColorSpace resources. */
+export type ColorSpaceResource =
+  | { readonly kind: 'separation'; readonly record: SeparationRecord }
+  | { readonly kind: 'ICCBased'; readonly record: IccSpaceRecord };
+
 export interface ResourceRecord {
   graphicsStates: Map<string, { name: string; options: GraphicsStateOptions }>;
-  separations: Map<string, { name: string; separation: SeparationRecord }>;
+  /** Separations keyed by colorant and ICCBased spaces by stream, so that both take names from one sequence. */
+  colorSpaces: Map<string, { name: string; space: ColorSpaceResource }>;
   images: Map<ImageRecord, string>;
   groups: Map<GroupRecord, string>;
   forms: Map<FormRecord, ResourceUse>;
@@ -47,6 +54,7 @@ export interface GroupRecord extends ResourceRecord {
 // Handles are opaque: each document maps the handles it issued to their records, so a handle from another document or built by hand has no record.
 export interface DocumentRecords {
   separations: WeakMap<Separation, SeparationRecord>;
+  iccSpaces: WeakMap<IccBased, IccSpaceRecord>;
   images: WeakMap<PdfImage, ImageRecord>;
   groups: WeakMap<PdfGroup, GroupRecord>;
   forms: WeakMap<PdfForm, FormRecord>;
@@ -99,7 +107,7 @@ export const graphicsStateDictionary = (options: GraphicsStateOptions): PdfDicti
 
 export const createResourceRecord = (): ResourceRecord => ({
   graphicsStates: new Map(),
-  separations: new Map(),
+  colorSpaces: new Map(),
   images: new Map(),
   groups: new Map(),
   forms: new Map(),
@@ -185,13 +193,27 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
     },
     registerSeparation: separation => {
       const record = separationRecord(records, separation);
-      const key = colorantKey(record.name);
-      const existing = resources.separations.get(key);
+      const key = `separation:${colorantKey(record.name)}`;
+      const existing = resources.colorSpaces.get(key);
       if (existing !== undefined) {
         return existing.name;
       }
-      const assigned = options.existing?.({ kind: 'separation', record }) ?? name('CS', resources.separations.size + 1);
-      resources.separations.set(key, { name: assigned, separation: record });
+      const assigned = options.existing?.({ kind: 'separation', record }) ?? name('CS', resources.colorSpaces.size + 1);
+      resources.colorSpaces.set(key, { name: assigned, space: { kind: 'separation', record } });
+      return assigned;
+    },
+    registerIccSpace: space => {
+      const record = records.iccSpaces.get(space);
+      if (record === undefined) {
+        throw new ValidationError('the ICCBased colour space was not created by this document', 'foreign-color-space');
+      }
+      const key = `ICCBased:${String(record.reference.objectNumber)}`;
+      const existing = resources.colorSpaces.get(key);
+      if (existing !== undefined) {
+        return existing.name;
+      }
+      const assigned = name('CS', resources.colorSpaces.size + 1);
+      resources.colorSpaces.set(key, { name: assigned, space: { kind: 'ICCBased', record } });
       return assigned;
     },
     registerImage: image => {
@@ -312,7 +334,7 @@ export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumb
   const reset = forms.length === 0 ? undefined : record.pageInitialState;
   if (
     record.graphicsStates.size === 0 &&
-    record.separations.size === 0 &&
+    record.colorSpaces.size === 0 &&
     record.images.size === 0 &&
     record.groups.size === 0 &&
     forms.length === 0 &&
@@ -326,10 +348,14 @@ export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumb
     // ISO 32000-1:2008, 8.11.3.2 and 14.6.2 resolve a BDC property name through Properties.
     resources.set(pdfName('Properties').bytes, pdfDictionary(properties));
   }
-  if (record.separations.size > 0) {
+  if (record.colorSpaces.size > 0) {
     const colorSpaces = new PdfDictionaryEntries();
-    for (const space of record.separations.values()) {
-      colorSpaces.set(pdfName(space.name).bytes, separationObject(space.separation));
+    for (const { name, space } of record.colorSpaces.values()) {
+      // ISO 32000-1:2008, 8.6.5.5: an ICCBased space is an array of the family name and the profile stream.
+      colorSpaces.set(
+        pdfName(name).bytes,
+        space.kind === 'separation' ? separationObject(space.record) : pdfArray([pdfName('ICCBased'), space.record.reference]),
+      );
     }
     resources.set(pdfName('ColorSpace').bytes, pdfDictionary(colorSpaces));
   }

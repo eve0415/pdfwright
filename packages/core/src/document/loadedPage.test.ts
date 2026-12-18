@@ -288,19 +288,23 @@ const inTree = (tree: string, page: string): LoadedDocument =>
     ]).bytes,
   );
 
+// PDF numbers have no exponent (ISO 32000-1:2008, 7.3.3), so 1e300 is written as its 301 digits; UserUnit 1e8 then puts a right edge at 1.7e300 at 1.7e308 and one at 2e300 past the largest finite number.
+const farPage = (right: string, rotate: number) =>
+  inTree('', `/MediaBox[1${'0'.repeat(300)}.0 0 ${right}.0 1]/UserUnit 100000000/Rotate ${String(rotate)}`).page(0);
+
 describe('page geometry', () => {
   // ISO 32000-1:2008, 14.11.2: the CropBox is clipped to the MediaBox; 7.7.3.4: Rotate is inherited from the page tree; Table 30: UserUnit scales the size.
   it('reads the CropBox clipped to the MediaBox, Rotate inherited from the page tree and the UserUnit, without reading a malformed ArtBox or TrimBox', () => {
     const page = inTree('/Rotate 90', '/CropBox[-5 9 100 88]/ArtBox[0 0 x]/TrimBox 5/UserUnit 2').page(0);
-    const expected = { bbox: [0, 9, 100, 88], rotate: 90, userUnit: 2, width: 158, height: 200 };
+    const expected = { bbox: [0, 9, 100, 88], rotate: 90, userUnit: 2, width: 158, height: 200, matrix: [0, -2, 2, 0, -18, 200] };
     expect([page.geometry(), page.geometry('CropBox')]).toStrictEqual([expected, expected]);
     expect(() => page.boxes()).toThrow(ParseError);
   });
 
   it.each([
-    ['MediaBox', { bbox: [0, 0, 140, 100], rotate: 0, userUnit: 1, width: 140, height: 100 }],
-    ['TrimBox', { bbox: [3, 4, 97, 66], rotate: 0, userUnit: 1, width: 94, height: 62 }],
-    ['BleedBox', { bbox: [1, 2, 99, 68], rotate: 0, userUnit: 1, width: 98, height: 66 }],
+    ['MediaBox', { bbox: [0, 0, 140, 100], rotate: 0, userUnit: 1, width: 140, height: 100, matrix: [1, 0, 0, 1, 0, 0] }],
+    ['TrimBox', { bbox: [3, 4, 97, 66], rotate: 0, userUnit: 1, width: 94, height: 62, matrix: [1, 0, 0, 1, -3, -4] }],
+    ['BleedBox', { bbox: [1, 2, 99, 68], rotate: 0, userUnit: 1, width: 98, height: 66, matrix: [1, 0, 0, 1, -1, -2] }],
   ] as const)('reads the %s', (box, expected) => {
     expect(inTree('', '/CropBox[1 2 99 68]/TrimBox[3 4 97 66]/ArtBox[0 0 x]').page(0).geometry(box)).toStrictEqual(expected);
   });
@@ -314,6 +318,20 @@ describe('page geometry', () => {
       .page(0)
       .geometry();
     expect([geometry.rotate, geometry.width, geometry.height]).toStrictEqual(expected);
+  });
+
+  // ISO 32000-1:2008, Table 30: the CropBox [10 20 90 60] turned clockwise by Rotate, moved to the origin and scaled by UserUnit 2; under Rotate 90 its upper left corner (10, 60) lands on the upper right corner (80, 160).
+  it.each([
+    [0, [2, 0, 0, 2, -20, -40]],
+    [90, [0, -2, 2, 0, -40, 180]],
+    [180, [-2, 0, 0, -2, 180, 120]],
+    [270, [0, 2, -2, 0, 120, -20]],
+  ] as const)('returns the frozen matrix mapping the unrotated page to the box turned by Rotate %i', (rotate, matrix) => {
+    const geometry = inTree(`/Rotate ${String(rotate)}`, '/CropBox[10 20 90 60]/UserUnit 2')
+      .page(0)
+      .geometry();
+    expect(geometry.matrix).toStrictEqual(matrix);
+    expect(Object.isFrozen(geometry.matrix)).toBe(true);
   });
 
   it.each([45, 91])('refuses Rotate %i, which is not a multiple of 90', rotate => {
@@ -330,7 +348,7 @@ describe('page geometry', () => {
       page.geometry('CroupBox');
     expect(croup).toThrow(InvalidArgumentError);
     expect(croup).toThrow(expect.objectContaining({ reason: 'page-box-name', argument: 'box' }));
-    expect(page.geometry('ArtBox')).toStrictEqual({ bbox: [2, 3, 98, 67], rotate: 0, userUnit: 1, width: 96, height: 64 });
+    expect(page.geometry('ArtBox')).toStrictEqual({ bbox: [2, 3, 98, 67], rotate: 0, userUnit: 1, width: 96, height: 64, matrix: [1, 0, 0, 1, -2, -3] });
   });
 
   // The CropBox meets the MediaBox along its right side at x 140, so it has no area inside it; one point further in, it has.
@@ -338,7 +356,38 @@ describe('page geometry', () => {
     const refused = inTree('', '/CropBox[140 0 200 50]').page(0);
     expect(() => refused.geometry()).toThrow(ValidationError);
     expect(() => refused.geometry()).toThrow(expect.objectContaining({ reason: 'page-box-empty' }));
-    expect(inTree('', '/CropBox[139 0 200 50]').page(0).geometry()).toStrictEqual({ bbox: [139, 0, 140, 50], rotate: 0, userUnit: 1, width: 1, height: 50 });
+    expect(inTree('', '/CropBox[139 0 200 50]').page(0).geometry()).toStrictEqual({
+      bbox: [139, 0, 140, 50],
+      rotate: 0,
+      userUnit: 1,
+      width: 1,
+      height: 50,
+      matrix: [1, 0, 0, 1, -139, 0],
+    });
+  });
+
+  it('returns the matrix of a box whose right edge scaled by the UserUnit is just finite, and refuses one whose edge is not', () => {
+    expect(farPage(`17${'0'.repeat(299)}`, 180).geometry()).toStrictEqual({
+      bbox: [1e300, 0, 1.7e300, 1],
+      rotate: 180,
+      userUnit: 1e8,
+      width: 7e307,
+      height: 1e8,
+      matrix: [-1e8, 0, 0, -1e8, 1.7000000000000001e308, 1e8],
+    });
+    expect(() => farPage(`2${'0'.repeat(300)}`, 180).geometry()).toThrow(ParseError);
+  });
+
+  // The box is 1e308 wide under every Rotate; only Rotate 90 and 180 translate by its right edge, which overflows.
+  it.each([
+    [0, [1e8, 0, 0, 1e8, -1e308, 0]],
+    [270, [0, 1e8, -1e8, 0, 1e8, -1e308]],
+  ] as const)('returns the finite matrix of a box 1e308 wide under Rotate %i', (rotate, matrix) => {
+    expect(farPage(`2${'0'.repeat(300)}`, rotate).geometry().matrix).toStrictEqual(matrix);
+  });
+
+  it.each([90, 180])('refuses the same box under Rotate %i, whose matrix is not finite', rotate => {
+    expect(() => farPage(`2${'0'.repeat(300)}`, rotate).geometry()).toThrow(ParseError);
   });
 });
 
