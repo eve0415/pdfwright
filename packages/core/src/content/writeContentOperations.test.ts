@@ -1,0 +1,442 @@
+import type { InvalidArgumentReason } from '../error/invalidArgumentError.ts';
+import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { ContentOperand, ContentOperation } from './contentOperations.ts';
+import type { WriteContentOptions } from './writeContentOperations.ts';
+
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { pt } from '../length/length.ts';
+import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
+
+import { readContentOperations } from './contentOperations.ts';
+import { writeContentOperations } from './writeContentOperations.ts';
+
+// An operation as the writer takes it: `stream` and `offset` mean nothing in the one stream written.
+type WrittenContentOperation = Pick<ContentOperation, 'operator' | 'operands' | 'inlineImage'>;
+
+const written = (operations: Iterable<WrittenContentOperation>, options?: WriteContentOptions): string =>
+  latin1Text(writeContentOperations(operations, options));
+
+// The operations as written: `stream` and `offset` dropped.
+const withoutPlaces = (operations: Iterable<ContentOperation>): Array<WrittenContentOperation> =>
+  Array.from(operations, ({ operator, operands, inlineImage }) => (inlineImage === undefined ? { operator, operands } : { operator, operands, inlineImage }));
+
+const read = (content: string | ReadonlyArray<string>, maxNesting?: number): Array<WrittenContentOperation> =>
+  withoutPlaces(
+    readContentOperations(
+      typeof content === 'string' ? latin1Bytes(content) : content.map(text => latin1Bytes(text)),
+      maxNesting === undefined ? {} : { maxNesting },
+    ),
+  );
+
+const name = (text: string): PdfDirectObject => ({ kind: 'name', bytes: latin1Bytes(text) });
+const integer = (value: number): PdfDirectObject => ({ kind: 'integer', value });
+const real = (value: number): PdfDirectObject => ({ kind: 'real', value });
+const invalid = (text: string, reason: Extract<PdfDirectObject, { kind: 'invalid' }>['reason']): PdfDirectObject => ({
+  kind: 'invalid',
+  bytes: latin1Bytes(text),
+  reason,
+});
+const stray = (text: string): ContentOperand => ({ kind: 'stray-delimiter', bytes: latin1Bytes(text) });
+const array = (...items: Array<PdfDirectObject>): PdfDirectObject => ({ kind: 'array', items });
+const dictionary = (...entries: Array<readonly [string, PdfDirectObject]>): PdfDirectObject => ({
+  kind: 'dictionary',
+  entries: parsedDictionaryEntries(entries.map(([key, value]) => [latin1Bytes(key), value] as const)),
+});
+const operation = (operator: string, ...operands: Array<ContentOperand>): WrittenContentOperation => ({ operator, operands });
+const image = (operands: ReadonlyArray<ContentOperand>, parameters: ReadonlyArray<ContentOperand>, data: string): WrittenContentOperation => ({
+  operator: 'BI',
+  operands,
+  inlineImage: { parameters, data: latin1Bytes(data) },
+});
+const gray = (width: number): Array<PdfDirectObject> => [name('W'), integer(width), name('H'), integer(1), name('BPC'), integer(8), name('CS'), name('G')];
+
+const zeros = (count: number): Array<PdfDirectObject> => Array.from({ length: count }, () => integer(0));
+const spelledZeros = (count: number): string => Array.from({ length: count }, () => '0').join(' ');
+const nested = (levels: number): PdfDirectObject => {
+  let value: PdfDirectObject = array();
+  for (let level = 1; level < levels; level++) {
+    value = array(value);
+  }
+  return value;
+};
+const characters = (alphabet: ReadonlyArray<string>, maxLength: number): fc.Arbitrary<string> =>
+  fc.array(fc.constantFrom(...alphabet), { maxLength }).map(list => list.join(''));
+
+// Writes the operations, asserts that the output reads back as them, and returns the output for the caller to assert whole.
+const roundTrip = (operations: ReadonlyArray<WrittenContentOperation>): string => {
+  const text = written(operations);
+  expect(read(text)).toEqual(operations);
+  return text;
+};
+
+// The reason and operation index of the InvalidArgumentError writing the operations throws, any other error as text, or `written` when nothing is thrown.
+type Refusal = { readonly reason: InvalidArgumentReason | undefined; readonly operation: string | undefined } | string;
+
+const refusal = (operations: ReadonlyArray<WrittenContentOperation>, options?: WriteContentOptions): Refusal => {
+  try {
+    writeContentOperations(operations, options);
+  } catch (error: unknown) {
+    return error instanceof InvalidArgumentError ? { reason: error.reason, operation: /operation (\d+) /v.exec(error.message)?.[1] } : String(error);
+  }
+  return 'written';
+};
+
+const content = (index = 0): Refusal => ({ reason: 'content-operation', operation: String(index) });
+const imageData = (index = 0): Refusal => ({ reason: 'inline-image-data', operation: String(index) });
+
+describe('writeContentOperations', () => {
+  it('writes every operand kind with one space between tokens and a line feed after each operation', () => {
+    expect(
+      roundTrip([
+        operation(
+          'X',
+          { kind: 'null' },
+          { kind: 'boolean', value: true },
+          { kind: 'boolean', value: false },
+          integer(-12),
+          real(1.5),
+          name('A b#'),
+          { kind: 'string', bytes: latin1Bytes('a(b)\\\n\u0000é'), encoding: 'literal' },
+          { kind: 'string', bytes: latin1Bytes('AB'), encoding: 'hex' },
+          array(integer(1), name('N'), array()),
+          dictionary(['K', real(0.5)], ['L', array()], ['M', integer(2)]),
+          { kind: 'reference', objectNumber: 9_999_999_999, generation: -1 },
+          invalid('1..2', 'malformed-number'),
+          array(invalid('foo', 'unknown-keyword')),
+          stray(')'),
+        ),
+        operation('Y'),
+      ]),
+    ).toBe('null true false -12 1.5 /A#20b#23 (a\\(b\\)\\\\\\n\\000\\351) <4142> [1 /N []] <</K 0.5/L[]/M 2>> 9999999999 -1 R 1..2 [foo] ) X\nY\n');
+  });
+
+  it('writes operations read from several streams as one stream', () => {
+    const operations = read(['q BI /F /AHx ID 61> EI 1 0', '0 1 2 3 cm Q']);
+    expect(roundTrip(operations)).toBe('q\nBI /F /AHx ID 61>\nEI\n1 0 0 1 2 3 cm\nQ\n');
+  });
+
+  it('writes each real as the shortest decimal that reads back as the same number', () => {
+    const cases: ReadonlyArray<readonly [number, string]> = [
+      [1, '1.0'],
+      [-2.5, '-2.5'],
+      [0.12345678901, '0.12345678901'],
+      [0.30000000000000004, '0.30000000000000004'],
+      [1.234e-7, '0.0000001234'],
+      [1e21, '1000000000000000000000.0'],
+      [5e-324, `0.${'0'.repeat(323)}5`],
+    ];
+    for (const [value, text] of cases) {
+      expect(roundTrip([operation('w', real(value))])).toBe(`${text} w\n`);
+    }
+  });
+
+  it('writes negative zero as 0.0, which reads back as zero', () => {
+    const text = written([operation('w', real(-0))]);
+    expect(text).toBe('0.0 w\n');
+    expect(read(text)).toEqual([operation('w', real(0))]);
+  });
+
+  it('rounds reals as serializeObject does at fractionDigits 0 and 10', () => {
+    const operations = [operation('w', real(2.5), real(3.5), real(0.12345678901), real(1e21))];
+    expect(written(operations, { fractionDigits: 0 })).toBe('2 4 0 1000000000000000000000.0 w\n');
+    expect(written(operations, { fractionDigits: 10 })).toBe('2.5 3.5 0.123456789 1000000000000000000000.0 w\n');
+    expect(written(operations)).toBe('2.5 3.5 0.12345678901 1000000000000000000000.0 w\n');
+  });
+
+  it('refuses fractionDigits outside the integers from 0 to 10, and options that are not an object', () => {
+    for (const fractionDigits of [-1, 11, 1.5, Number.NaN, '2']) {
+      const options: unknown = { fractionDigits };
+      // @ts-expect-error a caller without types can pass a value outside the option's type
+      expect(() => writeContentOperations([], options)).toThrow(InvalidArgumentError);
+      // @ts-expect-error a caller without types can pass a value outside the option's type
+      expect(() => writeContentOperations([], options)).toThrow(expect.objectContaining({ argument: 'options.fractionDigits' }));
+    }
+    // @ts-expect-error a caller without types can pass options that are not an object
+    expect(() => writeContentOperations([], null)).toThrow(expect.objectContaining({ argument: 'options' }));
+    // @ts-expect-error a caller without types can pass null for an option
+    expect(written([operation('w', real(0.1))], { fractionDigits: null })).toBe('0.1 w\n');
+  });
+
+  it('writes names of 127 and 128 bytes, with and without a null byte, as operands and as dictionary keys', () => {
+    const names = ['a'.repeat(127), 'a'.repeat(128), `${'a'.repeat(126)}\u0000`, `${'a'.repeat(127)}\u0000`];
+    const spelled = names.map(text => `/${text.replace('\u0000', '#00')}`);
+    expect(roundTrip([operation('n', ...names.map(text => name(text)), dictionary(...names.map((text, index) => [text, integer(index)] as const)))])).toBe(
+      `${spelled.join(' ')} <<${spelled.map((key, index) => `${key} ${String(index)}`).join('')}>> n\n`,
+    );
+  });
+
+  it('writes each stray delimiter as its bytes with white space on each side, so that > before > stays two', () => {
+    expect(roundTrip([operation('s', stray(')'), stray('>'), stray('>'), stray(']'), stray('>>'), stray('{'), stray('}'))])).toBe(') > > ] >> { } s\n');
+    expect(refusal([operation('s', stray('('))])).toEqual(content());
+    expect(refusal([operation('s', stray('>>>'))])).toEqual(content());
+  });
+
+  it('refuses an operator that does not read back as one keyword, beside the nearest accepted one', () => {
+    expect(roundTrip([operation('truex'), operation('R'), operation('ID'), operation('EI'), operation('obj')])).toBe('truex\nR\nID\nEI\nobj\n');
+    for (const operator of ['true', 'false', 'null', '', 'T j', '1x', '.x', 'Tj/', `TĀ`]) {
+      expect(refusal([operation(operator)])).toEqual(content());
+    }
+  });
+
+  it('refuses R after two integers, which reads back as a reference, and writes it after one', () => {
+    expect(roundTrip([operation('R', integer(1)), operation('R', real(1), integer(2)), operation('R', integer(1), real(2))])).toBe('1 R\n1.0 2 R\n1 2.0 R\n');
+    expect(refusal([operation('q'), operation('R', integer(-1), integer(2))])).toEqual(content(1));
+  });
+
+  it('refuses R after two reals written with no decimal point, which read back as integers, and writes it after one written with one', () => {
+    expect(refusal([operation('R', real(1), real(2)), operation('Q')], { fractionDigits: 2 })).toEqual(content());
+    expect(refusal([operation('R', { kind: 'real', value: pt(1) }, { kind: 'real', value: pt(2) }), operation('Q')])).toEqual(content());
+    const operations = [operation('R', real(1.5), integer(2))];
+    const text = written(operations, { fractionDigits: 1 });
+    expect(text).toBe('1.5 2 R\n');
+    expect(read(text)).toEqual(operations);
+  });
+
+  it('refuses an invalid operand that does not read back as the token it holds', () => {
+    expect(
+      roundTrip([
+        operation('i', invalid('1..2', 'malformed-number'), invalid('99999999999999999', 'integer-out-of-range')),
+        operation('i', array(invalid('foo', 'unknown-keyword')), dictionary(['K', invalid('EI', 'unknown-keyword')])),
+      ]),
+    ).toBe('1..2 99999999999999999 i\n[foo] <</K EI>> i\n');
+    expect(refusal([operation('i', invalid('foo', 'unknown-keyword'))])).toEqual(content());
+    expect(refusal([operation('i', array(invalid('R', 'unknown-keyword')))])).toEqual(content());
+    expect(refusal([operation('i', array(invalid('true', 'unknown-keyword')))])).toEqual(content());
+    expect(refusal([operation('i', array(invalid('endobj', 'unknown-keyword')))])).toEqual(content());
+    expect(refusal([operation('i', invalid('12', 'malformed-number'))])).toEqual(content());
+    expect(refusal([operation('i', invalid('1..2', 'integer-out-of-range'))])).toEqual(content());
+    expect(refusal([operation('i', invalid('1 2', 'malformed-number'))])).toEqual(content());
+  });
+
+  it('refuses an inline image on an operator other than BI', () => {
+    expect(roundTrip([image([], [], 'x')])).toBe('BI ID x\nEI\n');
+    expect(refusal([{ operator: 'Do', operands: [], inlineImage: { parameters: [], data: latin1Bytes('x') } }])).toEqual(content());
+  });
+
+  it('refuses an ID operation after a BI without an image, and writes another operator there', () => {
+    expect(roundTrip([operation('BI'), operation('Tj', name('W'), integer(1)), operation('ID')])).toBe('BI\n/W 1 Tj\nID\n');
+    expect(refusal([operation('BI'), operation('ID', name('W'), integer(1))])).toEqual(content(1));
+  });
+
+  it("refuses a name whose escaped spelling is longer than the reader's 65,536-byte token cap", () => {
+    expect(roundTrip([operation('n', name('a'.repeat(65_535)))])).toBe(`/${'a'.repeat(65_535)} n\n`);
+    expect(refusal([operation('n', name('a'.repeat(65_536)))])).toEqual(content());
+    const escaped = '\u0080'.repeat(21_845);
+    expect(roundTrip([operation('n', name(escaped))])).toBe(`/${'#80'.repeat(21_845)} n\n`);
+    expect(refusal([operation('n', dictionary([`${escaped}\u0080`, integer(1)]))])).toEqual(content());
+  });
+
+  it("refuses an operator longer than the reader's 65,536-byte token cap", () => {
+    expect(roundTrip([operation('a'.repeat(65_536))])).toBe(`${'a'.repeat(65_536)}\n`);
+    expect(refusal([operation('a'.repeat(65_537))])).toEqual(content());
+  });
+
+  it('refuses more than 16,384 operands before one operator or between BI and ID', () => {
+    expect(roundTrip([operation('o', ...zeros(16_384))])).toBe(`${'0 '.repeat(16_384)}o\n`);
+    expect(refusal([operation('o', ...zeros(16_385))])).toEqual(content());
+    expect(roundTrip([image([], zeros(16_384), '')])).toBe(`BI ${'0 '.repeat(16_384)}ID \nEI\n`);
+    expect(refusal([image([], zeros(16_385), '')])).toEqual(content());
+  });
+
+  it('refuses an operand of more than 16,384 values, counting the operand itself and nested values but not dictionary keys', () => {
+    expect(roundTrip([operation('v', array(...zeros(16_383)))])).toBe(`[${spelledZeros(16_383)}] v\n`);
+    expect(refusal([operation('v', array(...zeros(16_384)))])).toEqual(content());
+    expect(roundTrip([operation('v', array(array(...zeros(8190)), array(...zeros(8191))))])).toBe(`[[${spelledZeros(8190)}] [${spelledZeros(8191)}]] v\n`);
+    expect(refusal([operation('v', array(array(...zeros(8191)), array(...zeros(8191))))])).toEqual(content());
+    const entries = Array.from({ length: 16_383 }, (_, index) => [`k${String(index)}`, integer(0)] as const);
+    expect(roundTrip([operation('v', dictionary(...entries))])).toBe(`<<${entries.map(([key]) => `/${key} 0`).join('')}>> v\n`);
+  });
+
+  it('writes an array nested 16,384 levels deep, which reads back with maxNesting raised, and refuses one level more', () => {
+    const text = written([operation('d', nested(16_384))]);
+    expect(text).toBe(`${'['.repeat(16_384)}${']'.repeat(16_384)} d\n`);
+    const [back] = read(text, 16_384);
+    let levels = 0;
+    for (let value = back?.operands[0]; value?.kind === 'array'; value = value.items[0]) {
+      levels++;
+    }
+    expect(levels).toBe(16_384);
+    expect(refusal([operation('d', nested(16_385))])).toEqual(content());
+  });
+
+  describe('inline images', () => {
+    it('writes measured data that holds a line feed and EI among its samples as stored', () => {
+      expect(roundTrip([image([], gray(3), '\nEI'), operation('Q')])).toBe('BI /W 3 /H 1 /BPC 8 /CS /G ID \nEI\nEI\nQ\n');
+    });
+
+    it('writes JPEG data that holds white space, EI and white space in a COM segment as stored', () => {
+      const jpeg = 'ÿØÿþ\u0000\u0006 EI ÿÙ';
+      expect(roundTrip([image([], [name('F'), name('DCT')], jpeg), operation('Q')])).toBe(`BI /F /DCT ID ${jpeg}\nEI\nQ\n`);
+    });
+
+    it('writes data that ends at the first EI, empty data, and data with leading and trailing white space as stored', () => {
+      expect(roundTrip([image([integer(1)], [name('F'), name('AHx')], '616263>'), image([], [], ''), image([], [name('F'), name('AHx')], '\n00> ')])).toBe(
+        '1 BI /F /AHx ID 616263>\nEI\nBI ID \nEI\nBI /F /AHx ID \n00> \nEI\n',
+      );
+    });
+
+    it('covers the measured position of an image read by its first EI with a comment', () => {
+      const operations = read('BI /W 8 /H 1 /BPC 8 /CS /G ID ab\nEI  12 EI\n');
+      expect(operations).toEqual([image([], gray(8), 'ab'), operation('EI', integer(12))]);
+      expect(roundTrip(operations)).toBe('BI /W 8 /H 1 /BPC 8 /CS /G ID ab\nEI\n%%%\n12 EI\n');
+    });
+
+    it('writes a one-character comment when the measured position falls on the line feed after the image', () => {
+      const operations = read('BI /W 5 /H 1 /BPC 8 /CS /G ID ab EI %\nEI\n');
+      expect(operations).toEqual([image([], gray(5), 'ab'), operation('EI')]);
+      expect(roundTrip(operations)).toBe('BI /W 5 /H 1 /BPC 8 /CS /G ID ab\nEI\n%\nEI\n');
+    });
+
+    it('measures an image by a real written with no decimal point as the integer it reads back as, and covers that position with a comment', () => {
+      const operations = read('BI /W 4.0 /H 1 /BPC 8 /CS /G ID a EI EI');
+      expect(operations).toEqual([image([], [name('W'), real(4), ...gray(4).slice(2)], 'a'), operation('EI')]);
+      const text = 'BI /W 4 /H 1 /BPC 8 /CS /G ID a\nEI\n%\nEI\n';
+      expect(written(operations, { fractionDigits: 3 })).toBe(text);
+      expect(written([image([], [name('W'), real(3.6), ...gray(4).slice(2)], 'a'), operation('EI')], { fractionDigits: 0 })).toBe(text);
+      expect(written([image([], [name('W'), { kind: 'real', value: pt(4) }, ...gray(4).slice(2)], 'a'), operation('EI')])).toBe(text);
+      expect(read(text)).toEqual([image([], gray(4), 'a'), operation('EI')]);
+    });
+
+    it('checks an image whose data holds EI by the integer its real width reads back as', () => {
+      // The data holds ` EI `, so the image reads back whole only when the check measures it by the width `/W 6` reads back as.
+      const text = 'BI /W 6 /H 1 /BPC 8 /CS /G ID a EI b\nEI\n';
+      expect(written([image([], [name('W'), real(6), ...gray(6).slice(2)], 'a EI b')], { fractionDigits: 0 })).toBe(text);
+      expect(written([image([], [name('W'), { kind: 'real', value: pt(6) }, ...gray(6).slice(2)], 'a EI b')])).toBe(text);
+      expect(read(text)).toEqual([image([], gray(6), 'a EI b')]);
+    });
+
+    it('keeps the shorter comment when a moved measured position falls before EI followed by a regular character', () => {
+      const operations = [image([], gray(46), 'a'), image([], gray(8), 'b'), operation('EIx', integer(1))];
+      expect(roundTrip(operations)).toBe('BI /W 46 /H 1 /BPC 8 /CS /G ID a\nEI\nBI /W 8 /H 1 /BPC 8 /CS /G ID b\nEI\n%%%%\n1 EIx\n');
+    });
+
+    it('lengthens the comment when the operation it moves would put another measured position where data would end', () => {
+      const operations = read('BI /W 45 /H 1 /BPC 8 /CS /G ID a EI BI /W 12 /H 1 /BPC 8 /CS /G ID b EI 1 EI');
+      expect(operations).toEqual([image([], gray(45), 'a'), image([], gray(12), 'b'), operation('EI', integer(1))]);
+      expect(roundTrip(operations)).toBe('BI /W 45 /H 1 /BPC 8 /CS /G ID a\nEI\nBI /W 12 /H 1 /BPC 8 /CS /G ID b\nEI\n%%%%%%\n1 EI\n');
+    });
+
+    it('lengthens the comment when its own line feed would fall on a measured position before an EI operation', () => {
+      const operations = read('BI /W 42 /H 1 /BPC 8 /CS /G ID a EI BI /W 8 /H 1 /BPC 8 /CS /G ID b EI EI');
+      expect(operations).toEqual([image([], gray(42), 'a'), image([], gray(8), 'b'), operation('EI')]);
+      expect(roundTrip(operations)).toBe('BI /W 42 /H 1 /BPC 8 /CS /G ID a\nEI\nBI /W 8 /H 1 /BPC 8 /CS /G ID b\nEI\n%%%%\nEI\n');
+    });
+
+    it('refuses data that would read back ending at white space, EI and white space it holds', () => {
+      expect(refusal([operation('q'), image([], [name('F'), name('Fl')], 'ab\nEI\ncd')])).toEqual(imageData(1));
+    });
+
+    it('refuses an unterminated image whose data past its measured length is white space, and writes one whose data is not', () => {
+      const operations = read('BI /W 2 /H 1 /BPC 8 /CS /G ID ab\n');
+      expect(operations).toEqual([image([], gray(2), 'ab\n')]);
+      expect(refusal(operations)).toEqual(imageData());
+      expect(roundTrip(read('BI /W 2 /H 1 /BPC 8 /CS /G ID abc'))).toBe('BI /W 2 /H 1 /BPC 8 /CS /G ID abc\nEI\n');
+    });
+  });
+
+  describe('properties', () => {
+    const nestedOnly = fc.constantFrom(invalid('foo', 'unknown-keyword'), invalid('EI', 'unknown-keyword'));
+    const scalar = fc.oneof(
+      fc.constant<PdfDirectObject>({ kind: 'null' }),
+      fc.boolean().map((value): PdfDirectObject => ({ kind: 'boolean', value })),
+      fc.maxSafeInteger().map(value => integer(value)),
+      // Negative zero reads back as zero (parse/lexer.ts), so the generator gives zero for it.
+      fc.double({ noNaN: true, noDefaultInfinity: true }).map(value => real(value === 0 ? 0 : value)),
+      fc.uint8Array({ maxLength: 300 }).map((bytes): PdfDirectObject => ({ kind: 'name', bytes })),
+      fc
+        .tuple(fc.uint8Array({ maxLength: 40 }), fc.constantFrom<'literal' | 'hex'>('literal', 'hex'))
+        .map(([bytes, encoding]): PdfDirectObject => ({ kind: 'string', bytes, encoding })),
+      fc
+        .tuple(fc.maxSafeInteger(), fc.maxSafeInteger())
+        .map(([objectNumber, generation]): PdfDirectObject => ({ kind: 'reference', objectNumber, generation })),
+      fc.constantFrom(
+        invalid('1..2', 'malformed-number'),
+        invalid('-.', 'malformed-number'),
+        invalid('99999999999999999', 'integer-out-of-range'),
+        invalid(`1${'0'.repeat(400)}.`, 'real-out-of-range'),
+      ),
+    );
+    const { value } = fc.letrec<{ value: PdfDirectObject }>(tie => ({
+      value: fc.oneof(
+        { depthSize: 'small', maxDepth: 3 },
+        scalar,
+        fc.array(fc.oneof(tie('value'), nestedOnly), { maxLength: 4 }).map(items => array(...items)),
+        fc
+          .uniqueArray(fc.tuple(fc.uint8Array({ maxLength: 20 }), fc.oneof(tie('value'), nestedOnly)), { selector: ([key]) => latin1Text(key), maxLength: 3 })
+          .map((entries): PdfDirectObject => ({
+            kind: 'dictionary',
+            // A null value reads back absent (ISO 32000-1:2008, 7.3.7).
+            entries: parsedDictionaryEntries(entries.filter(([, entry]) => entry.kind !== 'null')),
+          })),
+      ),
+    }));
+    const operand = fc.oneof(
+      { weight: 6, arbitrary: value.map((entry): ContentOperand => entry) },
+      { weight: 1, arbitrary: fc.constantFrom(')', '>', ']', '>>', '{', '}').map(text => stray(text)) },
+    );
+    const operations = fc.array(
+      fc.record({ operator: fc.constantFrom('q', 'Q', 'cm', 'Tj', 'TJ', 'Do', 'BX', 'EX', 'EI', 'foo'), operands: fc.array(operand, { maxLength: 5 }) }),
+      { maxLength: 8 },
+    );
+
+    it('reads back the operations it writes, over operands of every kind', () => {
+      fc.assert(
+        fc.property(operations, list => {
+          expect(read(written(list))).toEqual(list);
+        }),
+        { numRuns: 200 },
+      );
+    });
+
+    // Source text as the reader meets it: inline images of the measured class, short and exact, of the JPEG class and of the first-EI class, ID and EI operators, strings holding white space and EI, and comments.
+    const piece = fc.oneof(
+      fc.constantFrom('q', 'Q', 'ID', 'EI', '1 EI', '( EI ) Tj', '(a\nEI\nb) Tj', '% EI \n', '1 0 0 1 2 3 cm', '[ EI ] TJ'),
+      fc
+        .tuple(characters(['a', ' ', '\n', 'E', 'I'], 8), fc.oneof(fc.integer({ min: -3, max: 12 }), fc.integer({ min: 13, max: 120 })))
+        .map(([bytes, extra]) => `BI /W ${String(bytes.length + extra)} /H 1 /BPC 8 /CS /G ID ${bytes}\nEI`),
+      fc.constant('BI /F /DCT ID ÿØÿþ\u0000\u0006 EI ÿÙ\nEI'),
+      characters(['6', '1', ' ', '\n', 'E'], 6).map(bytes => `BI /F /AHx ID ${bytes}>\nEI`),
+    );
+    // An image that runs to the end of its stream with no EI, and whether its data past its measured length is only white space, which the writer refuses.
+    interface Unterminated {
+      readonly text: string;
+      readonly refused: boolean;
+    }
+    const unterminated = fc.oneof(
+      fc.tuple(characters(['a', 'b', ' ', '\n'], 6), fc.integer({ min: -3, max: 6 })).map(([bytes, extra]): Unterminated => {
+        const width = bytes.length + extra;
+        const trailing = width > 0 ? bytes.slice(width) : '';
+        return { text: `BI /W ${String(width)} /H 1 /BPC 8 /CS /G ID ${bytes}`, refused: trailing.length > 0 && trailing.trim() === '' };
+      }),
+      characters(['6', '1', ' ', '\n'], 6).map((bytes): Unterminated => ({ text: `BI /F /AHx ID ${bytes}`, refused: false })),
+    );
+    const source = fc.record({
+      first: fc.array(piece, { maxLength: 6 }),
+      last: fc.option(unterminated, { nil: undefined }),
+      second: fc.option(fc.array(piece, { maxLength: 4 }), { nil: undefined }),
+      separator: fc.constantFrom(' ', '\n'),
+    });
+
+    it('reads back the operations of generated source text, or refuses exactly an unterminated image whose trailing data is white space', () => {
+      fc.assert(
+        fc.property(source, ({ first, last, second, separator }) => {
+          const streams = [[...first, ...(last === undefined ? [] : [last.text])].join(separator), ...(second === undefined ? [] : [second.join(separator)])];
+          const operations = read(streams);
+          let reason: unknown;
+          let back: Array<WrittenContentOperation> | undefined;
+          try {
+            back = read(written(operations));
+          } catch (error: unknown) {
+            reason = error instanceof InvalidArgumentError ? error.reason : error;
+          }
+          expect({ reason, back }).toEqual(last?.refused === true ? { reason: 'inline-image-data', back: undefined } : { reason: undefined, back: operations });
+        }),
+        { numRuns: 2000 },
+      );
+    });
+  });
+});

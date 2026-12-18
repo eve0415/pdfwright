@@ -1,11 +1,11 @@
 import type { FontFace, FontHandles, FontRecord, PdfFont, WritingMode } from '../../document/fontRecord.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { PdfDocument } from '../../document/pdfDocument.ts';
+import type { EncodedTextUnit } from '../fontFile/horizontalRun.ts';
 import type { OpenTypeInternals } from '../fontFile/openTypeInternals.ts';
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { FontProgram } from './fontObjects.ts';
 import type { GlyphCluster, GlyphPositionVector } from './glyphRun.ts';
-import type { EncodedTextUnit } from './textRun.ts';
 import type { VerticalSelections } from './verticalText.ts';
 
 import { withDocumentOperation } from '../../document/documentInternals.ts';

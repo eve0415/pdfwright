@@ -61,6 +61,7 @@ import {
   UnsupportedFeatureError,
   walkPaints,
   wrapText,
+  writeContentOperations,
 } from '@pdfwright/core';
 import { encodePng, renderPage, resampleRows, subsampleRows } from '@pdfwright/core/render';
 import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
@@ -217,6 +218,7 @@ describe('public API', () => {
         'subtract',
         'walkPaints',
         'wrapText',
+        'writeContentOperations',
         'writeGtsPdfxOutputIntent',
         'writePdfX4Metadata',
       ],
@@ -794,6 +796,14 @@ describe('@pdfwright/core', () => {
       { operator: 'f', operands: [], stream: 0, offset: at('f') },
       { operator: 'Q', operands: [], stream: 0, offset: at('Q') },
     ]);
+  });
+
+  it('writes content operations that read back as the operations', () => {
+    const operations = [...readContentOperations(latin1Bytes('q 1 0 0 1 10 20 cm BI /W 2 /H 1 /BPC 8 /CS /G ID ab EI Q'))];
+    const written = writeContentOperations(operations);
+    expect(latin1Text(written)).toBe('q\n1 0 0 1 10 20 cm\nBI /W 2 /H 1 /BPC 8 /CS /G ID ab\nEI\nQ\n');
+    const placeless = ({ operator, operands, inlineImage }: (typeof operations)[number]): object => ({ operator, operands, inlineImage });
+    expect([...readContentOperations(written)].map(placeless)).toEqual(operations.map(placeless));
   });
 
   it('writes a named optional content group through the main entry', () => {
