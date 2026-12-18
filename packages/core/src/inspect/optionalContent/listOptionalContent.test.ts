@@ -510,6 +510,10 @@ const tilingCell = (number: number, content: string): TestObject => ({
   body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', content),
 });
 
+// The warning codes of a file whose OCGs lists one entry that is not a group and whose page draws `missing` XObjects that are not defined, each at an offset of its own.
+const warningCodes = (missing: number) =>
+  listOptionalContent(pagesFile([{ content: '/X Do '.repeat(missing) }], { ocgs: '10 0 R 0' })).warnings.map(({ code }) => code);
+
 // Two pages, each filling under one group.
 const twoGroupPages = () => pagesFile([{ content: `/OC /A BDC ${FILL} EMC` }, { content: `/OC /C BDC ${FILL} EMC` }]);
 
@@ -821,6 +825,13 @@ describe('listOptionalContent pages', () => {
     expect(() => listOptionalContent(twoGroupPages(), { maxHeldBytes: 3466 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
     // The catalog read alone fits.
     expect(() => listOptionalContent(twoGroupPages(), { pages: [], maxHeldBytes: 3466 })).not.toThrow();
+  });
+
+  // The catalog read's warning takes one of the 1,024 places, so the page walks keep 1,023 and end with a warnings-truncated entry past them.
+  it('shares the 1,024 warning places between the catalog read and the page walks', () => {
+    const missingResources = Array.from({ length: 1023 }, () => 'resource-missing');
+    expect(warningCodes(1023)).toStrictEqual(['optional-content', ...missingResources]);
+    expect(warningCodes(1024)).toStrictEqual(['optional-content', ...missingResources, 'warnings-truncated']);
   });
 
   it.each([
