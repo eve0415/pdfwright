@@ -508,6 +508,14 @@ describe('stroke state', () => {
   });
 });
 
+// The sources of each clip event and its path node's origin, or `glyphs`.
+const origins = (events: ReadonlyArray<DrawEvent>): Array<string> =>
+  events.flatMap(event =>
+    event.kind === 'clip'
+      ? [`${event.context.sources.map(source => source.kind).join('/')} ${event.clip.kind === 'path' ? event.clip.origin : event.clip.kind}`]
+      : [],
+  );
+
 describe('clips', () => {
   // 8.5.4: the clip changes after the paint, and Q restores it.
   it('adds W and W* paths to the clip after the paint, and Q restores the clip', () => {
@@ -565,6 +573,31 @@ describe('clips', () => {
     ]);
     // The Type 3 glyph is drawn by its procedure, which "Only a value of 3 for text rendering mode" stops.
     expect(events.map(event => eventText(event))).toStrictEqual(['0 paint fill nonzero 0 0 m 500 0 l 500 700 l 0 700 l h @ 0.01 0 0 0.01 0 0']);
+  });
+
+  // 8.10.1 and Table 95: a form's BBox clips it, a transparency group (11.6.6) and a soft mask's group (11.6.5.2) among forms, and an annotation's appearance stream is a form (12.5.5); 8.7.3.1, Table 75: a tiling cell is clipped by its BBox.
+  it('tells the BBox of a form, group, soft mask group, tiling cell and annotation appearance from a clip the content makes', () => {
+    expect(
+      origins(
+        drawRun(
+          RICH_PAGE,
+          RICH_OBJECTS.filter(object => object !== SIMPLE_FONT),
+          { annotations: 'printable' },
+        ).events,
+      ),
+    ).toStrictEqual([
+      'page content',
+      'page/form bbox',
+      'page/form/form bbox',
+      'page/form/form content',
+      'page/soft-mask bbox',
+      'page/tiling-pattern bbox',
+      'page content',
+      'page glyphs',
+      'annotation bbox',
+    ]);
+    // 8.5.4: a W ended by a paint adds a clip the content makes, as one ended by n does.
+    expect(origins(drawRun({ content: '0 0 5 5 re W f 0 0 5 5 re W* S' }).events)).toStrictEqual(['page content', 'page content']);
   });
 });
 

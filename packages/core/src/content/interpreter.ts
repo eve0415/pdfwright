@@ -407,10 +407,11 @@ export const drawGlyphAt = ({ font, shown, textScale, ctm, writingMode }: DrawGl
 
 /**
  * One clipping path the current clip is the intersection of, linked to the clip it intersects (ISO 32000-1:2008, 8.5.4): a path W or W* made, a form's BBox under the form's matrix (8.10.1), or the glyphs a text object showed in render modes 4 to 7, whose outlines are combined into one path at ET (9.3.6).
+ * A path node's `origin` is `content` for a path W or W* made and `bbox` for the BBox of a form, transparency group, soft mask group or annotation appearance (8.10.1, Table 95; 11.6.5.2; 12.5.5) or of a tiling cell (8.7.3.1, Table 75); a renderer clips by both alike.
  * Nodes are shared, so a consumer can key what it computes for a clip by the node.
  */
 export type DrawClip =
-  | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule; readonly parent: DrawClip | undefined }
+  | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule; readonly origin: 'content' | 'bbox'; readonly parent: DrawClip | undefined }
   | { readonly kind: 'glyphs'; readonly glyphs: ReadonlyArray<DrawGlyph>; readonly parent: DrawClip | undefined };
 
 /** The compositing of enclosing transparency group XObjects (ISO 32000-1:2008, 11.6.6), which Table 52 says reset the blend mode, soft mask and alpha constants inside them. */
@@ -1546,7 +1547,7 @@ class Interpreter {
   private boxClip([left, bottom, right, top]: readonly [number, number, number, number], ctm: Matrix, parent: DrawClip | undefined): DrawClip {
     const recorder = new PathRecorder(ctm, this.maxPathPoints);
     recorder.rectangle([left, bottom, right - left, top - bottom]);
-    return { kind: 'path', path: recorder.path(), rule: 'nonzero', parent };
+    return { kind: 'path', path: recorder.path(), rule: 'nonzero', origin: 'bbox', parent };
   }
 
   // Runs `run` between a begin event a draw handler is given and its end event; without a handler, `begin` is not called.
@@ -3995,7 +3996,13 @@ class Interpreter {
       this.state = { ...this.state, clip: this.state.clip.intersect(this.path, this.pendingClip) };
       if (this.rawPath !== undefined) {
         this.addDrawClip(
-          { kind: 'path', path: this.drawnPath(this.rawPath, this.maxDrawnClipSegments), rule: this.pendingClip, parent: this.state.drawClip },
+          {
+            kind: 'path',
+            path: this.drawnPath(this.rawPath, this.maxDrawnClipSegments),
+            rule: this.pendingClip,
+            origin: 'content',
+            parent: this.state.drawClip,
+          },
           scope.context,
         );
       }

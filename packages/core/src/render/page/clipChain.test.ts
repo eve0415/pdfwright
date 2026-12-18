@@ -688,7 +688,7 @@ describe('failed clip nodes', () => {
   // Each paint under a failed node adds one more node below the last, as `re W n` repeated without Q does: each walk reads the parent of the new node only, where walking up to the failed node would read 1 + 2 + … + 100 = 5,050 parents.
   it('walks each node under a failed node once', () => {
     const { chain, root } = chainOf();
-    const failed: DrawClip = { kind: 'path', path: unbuildable, rule: 'nonzero', parent: undefined };
+    const failed: DrawClip = { kind: 'path', path: unbuildable, rule: 'nonzero', origin: 'content', parent: undefined };
     expect(() => chain.clipFor(failed)).toThrow(GeometryError);
     let reads = 0;
     let parent = failed;
@@ -699,6 +699,7 @@ describe('failed clip nodes', () => {
         kind: 'path',
         path: square,
         rule: 'nonzero',
+        origin: 'content',
         get parent() {
           reads++;
           return above;
@@ -715,11 +716,11 @@ describe('failed clip nodes', () => {
     // The diamond is not a rectangle, so its node holds a mask of 8 × 6 = 48 bytes, past the 47 the memory allows.
     const diamond: RawPath = { matrix: [1, 0, 0, 1, 0, 0], verbs: square.verbs, points: Float64Array.of(4, 0, 7, 3, 4, 6, 1, 3) };
     const refused = chainOf(new RenderMemory({ maxRenderBytes: 47 })).chain;
-    const failed: DrawClip = { kind: 'path', path: diamond, rule: 'nonzero', parent: undefined };
-    const under: DrawClip = { kind: 'path', path: square, rule: 'nonzero', parent: failed };
-    const below: DrawClip = { kind: 'path', path: square, rule: 'nonzero', parent: under };
+    const failed: DrawClip = { kind: 'path', path: diamond, rule: 'nonzero', origin: 'content', parent: undefined };
+    const under: DrawClip = { kind: 'path', path: square, rule: 'nonzero', origin: 'content', parent: failed };
+    const below: DrawClip = { kind: 'path', path: square, rule: 'nonzero', origin: 'content', parent: under };
     // A node beside the failed one, never built, has not failed.
-    const beside: DrawClip = { kind: 'path', path: square, rule: 'nonzero', parent: undefined };
+    const beside: DrawClip = { kind: 'path', path: square, rule: 'nonzero', origin: 'content', parent: undefined };
     const thrown = withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
       let caught: unknown;
       try {
@@ -739,8 +740,8 @@ describe('failed clip nodes', () => {
       undefined,
     ]);
     const { chain } = chainOf();
-    const geometry: DrawClip = { kind: 'path', path: unbuildable, rule: 'nonzero', parent: undefined };
-    const inside: DrawClip = { kind: 'path', path: square, rule: 'nonzero', parent: geometry };
+    const geometry: DrawClip = { kind: 'path', path: unbuildable, rule: 'nonzero', origin: 'content', parent: undefined };
+    const inside: DrawClip = { kind: 'path', path: square, rule: 'nonzero', origin: 'content', parent: geometry };
     expect(() => chain.clipFor(geometry)).toThrow(GeometryError);
     expect(chain.clipFor(inside)).toBe('failed');
     expect([chain.failureOf(geometry), chain.failureOf(inside)]).toStrictEqual([undefined, undefined]);
@@ -777,7 +778,9 @@ describe('failed clip nodes', () => {
   // The square's node is built under the root clip after a sibling chain failed, so a failure marks only its own chain.
   it('builds a chain beside a failed node', () => {
     const { chain } = chainOf();
-    expect(() => chain.clipFor({ kind: 'path', path: unbuildable, rule: 'nonzero', parent: undefined })).toThrow(GeometryError);
-    expect(chain.clipFor({ kind: 'path', path: square, rule: 'nonzero', parent: undefined })).toStrictEqual({ rect: { left: 1, top: 1, right: 3, bottom: 3 } });
+    expect(() => chain.clipFor({ kind: 'path', path: unbuildable, rule: 'nonzero', origin: 'content', parent: undefined })).toThrow(GeometryError);
+    expect(chain.clipFor({ kind: 'path', path: square, rule: 'nonzero', origin: 'content', parent: undefined })).toStrictEqual({
+      rect: { left: 1, top: 1, right: 3, bottom: 3 },
+    });
   });
 });
