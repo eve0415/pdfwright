@@ -563,7 +563,7 @@ export type SelectionRefusal = (path: string, value: unknown, expected: string) 
 
 /**
  * Checks and copies an `OptionalContentSelection` given as the `optionalContent` option, before the call reads anything, so that a change the caller makes to it during the call, from a `visit` callback for one, changes nothing: `on` is read once, its length once and checked against `MAX_OPTIONAL_CONTENT_ENTRIES` before any item is read, and each item and its fields once.
- * Each item must be a reference, as a configuration's ON array holds (ISO 32000-1:2008, 8.11.4.3, Table 101), with a positive safe-integer object number and a generation from 0 to 65535 (7.3.10); anything else throws what `refuse` builds.
+ * Each item must be a reference, as a configuration's ON array holds (ISO 32000-1:2008, 8.11.4.3, Table 101), with a positive safe-integer object number and a generation from 0 to 65535 (7.3.10 and Annex C, Table C.1); anything else throws what `refuse` builds.
  */
 export const selectedGroups = (value: unknown, refuse: SelectionRefusal): SelectedGroups => {
   if (typeof value !== 'object' || value === null) {
