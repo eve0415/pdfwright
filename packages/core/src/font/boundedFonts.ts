@@ -253,6 +253,7 @@ export class BoundedFonts implements ReadRecorder {
       reads.everything();
     }
     const metricsHeld = this.held === undefined ? undefined : new TakenCount(this.held);
+    const mapHeld = this.held === undefined ? undefined : new TakenCount(this.held);
     const context: LoadContext = {
       source: this.recordingSource,
       cmaps: this.cmaps,
@@ -271,6 +272,7 @@ export class BoundedFonts implements ReadRecorder {
       origins: this.origins,
       metrics,
       metricsHeld,
+      mapHeld,
       programsHeld: this.heldPrograms,
       recording: { reads, recorder: this },
     };
@@ -286,13 +288,16 @@ export class BoundedFonts implements ReadRecorder {
       if (!loaded && (record !== undefined || changed)) {
         this.forgot = true;
       }
-      // A load that fails keeps none of the lookups it built.
+      // A load that fails keeps none of the lookups it built, nor the CIDToGIDMap it decoded.
       if (metricsHeld !== undefined) {
         if (loaded) {
           this.heldMetrics += metricsHeld.bytes;
         } else {
           metricsHeld.release(metricsHeld.bytes);
         }
+      }
+      if (!loaded) {
+        mapHeld?.release(mapHeld.bytes);
       }
     }
     if (metrics.built !== undefined) {
@@ -312,6 +317,8 @@ export class BoundedFonts implements ReadRecorder {
       this.sharing.add(entry);
     }
     this.bytes += counted.bytes;
+    // The CIDToGIDMap stays taken until here, where what the model counts, the map among it, is taken in its place.
+    mapHeld?.release(mapHeld.bytes);
     this.drop(key);
     return model;
   }

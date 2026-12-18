@@ -66,6 +66,32 @@ const failingChain = textPdfBytes({
   ],
 });
 
+// A page showing three glyphs of CID 1 in the font whose descendant maps CIDs to glyphs through a CIDToGIDMap stream of 40,000 bytes, hex-encoded, which maps CID 1 to glyph 1 and every other CID to glyph 0 (ISO 32000-1:2008, Table 117).
+const largeMapGlyphs = textPdfBytes({
+  pages: [{ content: `BT /T 10 Tf 1 1 Td <${'0001'.repeat(3)}> Tj ET`, resources: '/Font<</T 100 0 R>>' }],
+  objects: [
+    ...cidFont().filter(({ number }) => number !== 101),
+    {
+      number: 101,
+      body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Mono/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 102 0 R/CIDToGIDMap 104 0 R/DW 500>>',
+    },
+    { number: 104, body: streamBody('/Filter/ASCIIHexDecode', `${hex(Uint8Array.from({ length: 40_000 }, (_, at) => (at === 3 ? 1 : 0)))}>`) },
+  ],
+});
+
+// The page of `largeMapGlyphs` with a W array of 500 widths from CID 0 (ISO 32000-1:2008, 9.7.4.3), whose lookup is built after the map is decoded, so that the call holds the decoded map and the lookup together, past what the map's decode held, until the font cache counts the font.
+const largeMapWidthGlyphs = textPdfBytes({
+  pages: [{ content: `BT /T 10 Tf 1 1 Td <${'0001'.repeat(3)}> Tj ET`, resources: '/Font<</T 100 0 R>>' }],
+  objects: [
+    ...cidFont().filter(({ number }) => number !== 101),
+    {
+      number: 101,
+      body: `<</Type/Font/Subtype/CIDFontType2/BaseFont/Mono/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 102 0 R/CIDToGIDMap 104 0 R/DW 500/W[0[${Array.from({ length: 500 }, () => '500').join(' ')}]]>>`,
+    },
+    { number: 104, body: streamBody('/Filter/ASCIIHexDecode', `${hex(Uint8Array.from({ length: 40_000 }, (_, at) => (at === 3 ? 1 : 0)))}>`) },
+  ],
+});
+
 // A page showing one glyph and then 200 opaque rectangle fills of different widths, the first 12 of which reach its box, so that the fills kept to test it against are most of what the call holds, and a repeat of the first, which the fills kept count again and the index, having seen its rectangle under its clip, does not.
 const covers = textPdfBytes({
   pages: [
@@ -269,10 +295,11 @@ describe('extractText under a held-bytes ledger with a bound', () => {
   });
 
   it('gives everything back when a holder refuses, whichever refuses', () => {
-    // The glyph boxes, the font programs, the cover index and the content interpretation with Type 3 glyphs pending, at the bounds the tests below refuse them at.
+    // The glyph boxes, the font programs, the font metrics lookups with a decoded CIDToGIDMap taken, the cover index and the content interpretation with Type 3 glyphs pending, at the bounds the tests below refuse them at.
     for (const [bytes, maxBytes] of [
       [glyphs(3), 17_795],
       [glyphs(3), 14_162],
+      [largeMapWidthGlyphs, 116_160],
       [covers, 46_811],
       [type3, 17_535],
     ] as const) {
@@ -346,6 +373,38 @@ describe('extractText maxHeldBytes', () => {
     const [refused, readRefused] = read(14_957);
     const [fitted, readFitted] = read(14_958);
     expect([refused, fitted, readFitted - readRefused]).toStrictEqual([heldBy('The font programs'), heldBy('The glyph records'), 796]);
+  });
+
+  it('takes a CIDToGIDMap stream as its decoder writes it, extracting at the peak the decode sets and refusing the map one byte below it', () => {
+    // The 2,113 bytes taken before the map, and its 105,536 bytes at their peak as its decoder copies it out: the decoder's buffer of 65,536 bytes, grown from 256 by doubling, beside the 40,000 bytes of the map, all given back once it is decoded, since the font cache's count of the model holds them.
+    const counted = holders(largeMapGlyphs);
+    expect([counted.peak, counted.holders['The font metrics lookups']]).toStrictEqual([107_649, [105_536, 0]]);
+    expect(extracted(largeMapGlyphs, { maxHeldBytes: 107_649 })).toStrictEqual(extracted(largeMapGlyphs));
+    expect(refusal(largeMapGlyphs, { maxHeldBytes: 107_648 })).toStrictEqual(heldBy('The font metrics lookups'));
+  });
+
+  it('refuses a CIDToGIDMap stream before its decoder has written all of it', () => {
+    // At 51,265 bytes, 49,152 past the 2,113 taken before the map, the decoder's buffer grows to 32,768 bytes beside the 16,384 it replaces and is refused growing to 65,536, so the 7,232 bytes of the map past the 32,768 it wrote are neither written nor charged; at 107,648 the map is refused only as it is copied out of a buffer holding all of it.
+    const early = chargedRefusal(largeMapGlyphs, 51_265);
+    const late = chargedRefusal(largeMapGlyphs, 107_648);
+    expect([early.refusal, late.refusal, late.processed - early.processed]).toStrictEqual([
+      heldBy('The font metrics lookups'),
+      heldBy('The font metrics lookups'),
+      7232,
+    ]);
+  });
+
+  it('keeps the decoded CIDToGIDMap taken while the W lookup is built, until the font cache counts the font', () => {
+    // The font metrics lookups peak at 114,048 bytes once the W2 lookup is built: the 40,000 bytes of the decoded map, beside the 1,024 bytes of the W lookup, the 72,000 of its 500 entries at 144 bytes each, and the 1,024 of the W2 lookup, past the 105,536 bytes of the map's decode. The font cache's 48,355 bytes, which count the map, are taken once the map is given back, and the call peaks at 135,812 with the glyph boxes after them.
+    const counted = holders(largeMapWidthGlyphs);
+    expect([counted.peak, counted.holders['The font metrics lookups'], counted.holders['The font cache']]).toStrictEqual([135_812, [114_048, 0], [48_355, 0]]);
+    expect(extracted(largeMapWidthGlyphs, { maxHeldBytes: 135_812 })).toStrictEqual(extracted(largeMapWidthGlyphs));
+    // 116,161 bytes, the 2,113 taken before the map beside the lookups' peak, fit the lookups, which 116,160 refuses as the W2 lookup is built.
+    expect([135_811, 116_161, 116_160].map(maxHeldBytes => refusal(largeMapWidthGlyphs, { maxHeldBytes }))).toStrictEqual([
+      heldBy('The glyph boxes'),
+      heldBy('The font cache'),
+      heldBy('The font metrics lookups'),
+    ]);
   });
 
   it('keeps nothing taken for a program whose second filter fails, once the first has written its output', () => {

@@ -185,6 +185,7 @@ export class WholeCallFonts {
         origins: this.origins,
         metrics: { kept: undefined, built: undefined },
         metricsHeld: counts ? metricsHeld : undefined,
+        mapHeld: undefined,
         programsHeld: undefined,
         recording: undefined,
       },

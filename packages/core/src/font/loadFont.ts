@@ -177,6 +177,8 @@ export interface LoadContext {
   readonly metrics: MetricsSlot;
   // Takes the bytes of the W and W2 lookups the load builds as cidMetrics takes them, for a cache that counts what it holds; undefined counts nothing.
   readonly metricsHeld: HeldCount | undefined;
+  // Takes each buffer a CIDToGIDMap stream's decode writes before it is allocated, as cidToGid takes them, and keeps the decoded map taken for the cache to give back once its count of the model, which includes the map, takes it; undefined counts nothing.
+  readonly mapHeld: HeldCount | undefined;
   // Takes the decoded bytes of each embedded TrueType program the load decodes and the cache's store keeps for the call, for a cache that counts them; undefined counts nothing.
   readonly programsHeld: HeldCount | undefined;
   // The objects whose reads decide the model and the cache that records the model's later reads into them, undefined with `whole-call` retention.
@@ -876,7 +878,7 @@ const gidsOf = (context: LoadContext, descendant: DescendantFont | undefined): (
   if (descendant?.subtype !== 'CIDFontType2') {
     return undefined;
   }
-  const gids = cidToGid(context.source, descendant.dictionary);
+  const gids = cidToGid(context.source, descendant.dictionary, context.mapHeld);
   if (typeof gids !== 'string') {
     context.held(gids.bytes);
     return gids.gid;
