@@ -550,6 +550,7 @@ describe('as-read mode', () => {
     [9_999_999_999, 0, '9999999999 0 R'],
     [-1, 0, '-1 0 R'],
     [1, -1, '1 -1 R'],
+    [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, '9007199254740991 9007199254740991 R'],
   ])('writes the reference %s %s R', (objectNumber, generation, written) => {
     const reference: PdfDirectObject = { kind: 'reference', objectNumber, generation };
     expect(writeAsRead(reference)).toBe(written);
