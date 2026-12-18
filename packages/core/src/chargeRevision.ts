@@ -83,5 +83,6 @@
  * They include `listColorants` under a `maxHeldBytes` of the page whose CIDFontType2 font has a hex-encoded CIDToGIDMap stream and a W array, refused as its W2 lookup is built beside the decoded map, before the font cache counts the font.
  * They include `readTextString` of a string marked as UTF-8 on a document whose catalog Version is an indirect object the load left unread, which it reads for the version.
  * They include `writeGtsPdfxOutputIntent` on a page whose ColorSpace resources name three ICCBased streams, one of them twice, of which it decodes the two whose N is 4, each once, and shares the second, which holds the profile.
+ * They include `placePage` of a document into itself whose reached optional content group is named by a string marked as UTF-8 and whose catalog Version is an indirect object the load left unread, which the placement reads to decode the name it reports.
  */
-export const CHARGE_REVISION: number = 79;
+export const CHARGE_REVISION: number = 80;
