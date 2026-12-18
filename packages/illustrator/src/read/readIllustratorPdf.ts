@@ -1,6 +1,6 @@
 import type { Coordinate, IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { NativeOrigin } from '../native/nativeOrigin.ts';
-import type { ContainerFacts, NativePayloadCompression, ZstandardDecompressor } from './readContainer.ts';
+import type { ContainerFacts, ContainerLoadOptions, NativePayloadCompression, ZstandardDecompressor } from './readContainer.ts';
 import type { NativeReadResult } from './readNative.ts';
 import type { SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
 import type { Length, PdfDate } from '@pdfwright/core';
@@ -19,6 +19,14 @@ export interface ReadIllustratorPdfOptions {
   readonly maxNativeBytes?: number;
   /** What the reader does with native content `IllustratorDocument` cannot hold, such as text: `'skip'`, the default, leaves it out of `document` and counts it in `skipped`; `'refuse'` raises `UnsupportedFeatureError` at the first such construct, with the reason `native-<kind>` that names its `SkippedNativeKind`. */
   readonly unsupportedContent?: UnsupportedNativeContent;
+  /**
+   * The most bytes one operation of the read may process, as `LoadOptions.maxProcessedBytes` of `@pdfwright/core` counts them: the load, each read of a private-data block and the read of the page colorants are each one operation (CWE-400). Defaults to core's 1 GiB or 64 times the PDF's length, whichever is larger; the value is taken as given, so one above the default raises the cap. Past it, `ResourceLimitError` with reason `max-processed-bytes`. On Cloudflare Workers, where a clock does not advance during a call, this is the bound on the read's time that holds in every runtime.
+   */
+  readonly maxProcessedBytes?: number;
+  /** Asked whether to stop, as `LoadOptions.shouldStop` of `@pdfwright/core` is asked, by the load and by every later read of the document, the read of the page colorants included; returning true stops the read with `ResourceLimitError` reason `stopped`. */
+  readonly shouldStop?: () => boolean;
+  /** The most bytes the load and each later read of the document that counts what it holds, the read of the page colorants among them, may hold at once, as `LoadOptions.maxHeldBytes` of `@pdfwright/core` counts them (CWE-770); unbounded by default. Past it, `ResourceLimitError` with reason `max-held-bytes`. */
+  readonly maxHeldBytes?: number;
 }
 
 /** What `readIllustratorPdf` recovers from the first page's Illustrator page-piece data. */
@@ -91,8 +99,9 @@ export const readIllustratorPdfParts = (
   zstandard: ZstandardDecompressor,
   maxNativeBytes?: number,
   unsupportedContent?: UnsupportedNativeContent,
+  load?: ContainerLoadOptions,
 ): IllustratorPdfRead => {
-  const facts = readIllustratorContainer(pdf, zstandard, maxNativeBytes);
+  const facts = readIllustratorContainer(pdf, zstandard, maxNativeBytes, load);
   const native = readNative(facts.native, pageDate(facts.pageDate), unsupportedContent);
   checkPages(facts, native.document.artboards);
   return { facts, read: { ...native, document: withPageColorantBytes(native.document, facts.pageSpotColorants) } };
@@ -104,7 +113,7 @@ export const readIllustratorPdfParts = (
  * Conflicting alternate colours for the same spot name bytes, and different native literal bytes that decode to the same spot name, in retained artwork raise ParseError with reason 'native-spot-identity' in either unsupported-content mode. A spot whose native name is not printable ASCII takes as `nameBytes` the one page colorant that spells it in Shift_JIS or in lossy UTF-8 when the page does not hold it in UTF-8 and every page can be read completely, which reads the page content with `listColorants` from `@pdfwright/core`. Empty groups and groups containing only a clipping path are retained; groups emptied by skipped content are omitted and counted as 'emptied-group'.
  *
  * When the Zstandard decoder throws, the reader raises `ParseError` with reason `native-zstandard` and the original thrown value as its cause. The same reason identifies a decoder result whose length differs from the declared content size of a payload containing exactly one ordinary frame. A truncated content-size field in an ordinary frame header raises `ParseError` at the end of the payload.
- * A PDF without Illustrator page-piece data, and native data with several artboards whose PDF has another number of pages or a page whose TrimBox is not its artboard's size, raise `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, an external-file stream, an unsupported stream filter and native grammar the reader does not support raise `UnsupportedFeatureError`; native data larger than `options.maxNativeBytes` and groups and clipping groups nested deeper than 128 levels in the native data or recovered model and more than 1000 artboards in the native data raise `ResourceLimitError`, and joined private-data blocks the engine cannot allocate raise it with reason `allocation-failed`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array`, an `options.maxNativeBytes` that is not a non-negative safe integer, or an `options.unsupportedContent` other than `'skip'` and `'refuse'` raises `InvalidArgumentError`. Native content the model cannot hold is left out of `document` and counted in `skipped`, or refused under `options.unsupportedContent: 'refuse'`.
+ * A PDF without Illustrator page-piece data, and native data with several artboards whose PDF has another number of pages or a page whose TrimBox is not its artboard's size, raise `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, an external-file stream, an unsupported stream filter and native grammar the reader does not support raise `UnsupportedFeatureError`; native data larger than `options.maxNativeBytes` and groups and clipping groups nested deeper than 128 levels in the native data or recovered model and more than 1000 artboards in the native data raise `ResourceLimitError`, and joined private-data blocks the engine cannot allocate raise it with reason `allocation-failed`, an operation of the read past `options.maxProcessedBytes` or `options.maxHeldBytes` raises it with reason `max-processed-bytes` or `max-held-bytes`, and `options.shouldStop` returning true raises it with reason `stopped`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array`, an `options.maxNativeBytes` that is not a non-negative safe integer, an `options.unsupportedContent` other than `'skip'` and `'refuse'`, or an `options.maxProcessedBytes`, `options.maxHeldBytes` or `options.shouldStop` that `loadDocument` of `@pdfwright/core` refuses raises `InvalidArgumentError`. Native content the model cannot hold is left out of `document` and counted in `skipped`, or refused under `options.unsupportedContent: 'refuse'`.
  */
 export const readIllustratorPdf = (pdf: Uint8Array | ReadonlyArray<Uint8Array>, options: ReadIllustratorPdfOptions): IllustratorPdfContents => {
   const supplied: unknown = options;
@@ -115,7 +124,14 @@ export const readIllustratorPdf = (pdf: Uint8Array | ReadonlyArray<Uint8Array>, 
   if (unsupportedContent !== undefined && unsupportedContent !== 'skip' && unsupportedContent !== 'refuse') {
     throw new InvalidArgumentError("options.unsupportedContent must be 'skip' or 'refuse'");
   }
-  const { facts, read } = readIllustratorPdfParts(pdf, options.zstandard, options.maxNativeBytes, options.unsupportedContent);
+  // Only these limits reach the load, so that no other load option an untyped caller passes changes how the PDF is read.
+  const { maxProcessedBytes, shouldStop, maxHeldBytes } = options;
+  const load: ContainerLoadOptions = {
+    ...(maxProcessedBytes === undefined ? null : { maxProcessedBytes }),
+    ...(shouldStop === undefined ? null : { shouldStop }),
+    ...(maxHeldBytes === undefined ? null : { maxHeldBytes }),
+  };
+  const { facts, read } = readIllustratorPdfParts(pdf, options.zstandard, options.maxNativeBytes, options.unsupportedContent, load);
   return {
     document: read.document,
     skipped: read.skipped,

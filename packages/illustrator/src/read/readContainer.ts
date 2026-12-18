@@ -1,4 +1,4 @@
-import type { Length, LoadedDocument, PdfDictionaryEntries, PdfObject, StreamBytes } from '@pdfwright/core';
+import type { Length, LoadOptions, LoadedDocument, PdfDictionaryEntries, PdfObject, StreamBytes } from '@pdfwright/core';
 
 import {
   InvalidArgumentError,
@@ -62,6 +62,9 @@ export interface ContainerFacts {
   /** The distinct spot colorant names, as bytes, that the pages paint or declare, or none when some page could not be read completely; the page content is read only when this is called. */
   readonly pageSpotColorants: () => ReadonlyArray<Uint8Array>;
 }
+
+/** The limits of core's `LoadOptions` that the read forwards to its load, and through it to every operation on the loaded document. */
+export type ContainerLoadOptions = Pick<LoadOptions, 'maxHeldBytes' | 'maxProcessedBytes' | 'shouldStop'>;
 
 const decoder = new TextDecoder();
 const key = (name: string): Uint8Array => pdfName(name).bytes;
@@ -274,16 +277,17 @@ const decodeWrapped = (joined: Uint8Array, offset: number, zstandard: ZstandardD
   }
 };
 
-/** Resolves the first page's Illustrator page-piece data, joins its private-data blocks and decompresses the native payload they wrap, limiting the blocks' stored or filter-produced bytes to `maxNativeBytes` plus 1 MiB and the payload to `maxNativeBytes`. */
+/** Resolves the first page's Illustrator page-piece data, joins its private-data blocks and decompresses the native payload they wrap, limiting the blocks' stored or filter-produced bytes to `maxNativeBytes` plus 1 MiB and the payload to `maxNativeBytes`; `load` is given to `loadDocument`, so its limits bound the load and every later read of the document. */
 export const readIllustratorContainer = (
   pdf: Uint8Array | ReadonlyArray<Uint8Array>,
   zstandard: ZstandardDecompressor,
   maxNativeBytes: number = DEFAULT_MAX_NATIVE_BYTES,
+  load: ContainerLoadOptions = {},
 ): ContainerFacts => {
   if (!Number.isSafeInteger(maxNativeBytes) || maxNativeBytes < 0) {
     throw new InvalidArgumentError('maxNativeBytes must be a non-negative safe integer');
   }
-  const loaded = loadDocument(pdf);
+  const loaded = loadDocument(pdf, load);
   if (loaded.pageCount === 0) {
     throw new ValidationError('the PDF has no page');
   }
