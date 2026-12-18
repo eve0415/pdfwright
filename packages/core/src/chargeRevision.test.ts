@@ -1,4 +1,4 @@
-import type { Budget, LoadOptions, LoadWarning, LoadedDocument, PagePaint, PdfDirectObject, SaveOptions } from '@pdfwright/core';
+import type { Budget, LoadOptions, LoadWarning, LoadedDocument, PagePaint, PdfDirectObject, PlacePageOptions, SaveOptions } from '@pdfwright/core';
 import type { RenderPageOptions } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
@@ -310,6 +310,7 @@ const expectedInputs = {
   pageProfileSource: 'c028ebac8bbb4ee67800dae2f7cd3df60d06c2e8f62fc24559a8c3d3a6a2c69a',
   selfPlacementVersionSource: '1ff5a168df2035ba3e9e506ef7db2d6dcfa1b14e07b783d4ef5949905d354e52',
   selfPlacementPdfDocSource: '49a3b86d4598e5bd98d6815cec741e56a98f9c2f94b4b2091774781ff782deb1',
+  mergeAllSource: 'e4bc5060bd94cab5ece7910b9b2c4f23da0ad580bab9aaf353e32b968682c944',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1214,6 +1215,23 @@ const selfPlacementVersionSource = (name = '<EFBBBF41>'): Uint8Array<ArrayBuffer
     ],
     { header: '%PDF-1.7' },
   ).bytes;
+
+// A page drawing in group A beside a group B it does not reach, which the default configuration turns off, and an Order that nests B under A inside a labelled collection, both of which optionalContent 'merge-all' reads and copies.
+const mergeAllSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[20 0 R 21 0 R]/D<</OFF[21 0 R]/Order[[(Template) 20 0 R[21 0 R]]]>>>>>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Properties<</A 20 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', '/OC /A BDC 0 0 1 1 re f EMC') },
+        { number: 20, body: '<</Type/OCG/Name(A)>>' },
+        { number: 21, body: '<</Type/OCG/Name(B)>>' },
+      ],
+    },
+  ]).bytes;
 
 // A page beside object 22, a dictionary whose literal string of 30,000 bytes runs from the first page of a source read in pages of 4,096 bytes across six more; a load reads neither the second page nor the third.
 const pagedLongParseSource = (): Uint8Array<ArrayBuffer> => onePage('', FILL, [{ number: 22, body: `<</Pad (${'p'.repeat(30_000)})>>` }]);
@@ -3452,14 +3470,14 @@ const renderedUntil = (input: Input, reason: string, options: RenderPageOptions 
 };
 
 // The processed bytes of placing the first page of `source` into a loaded `target` and drawing it on the target's first page, which writes the placed objects into the target, charged to a budget that lists both.
-const drawnPlacement = (source: Input, target: Input): number =>
+const drawnPlacement = (source: Input, target: Input, options: PlacePageOptions = {}): number =>
   chargedOn(() => {
     const from = loadDocument(source);
     const into = loadDocument(target);
     return {
       documents: [from, into],
       call: () => {
-        const form = placePage(into, from, 0);
+        const form = placePage(into, from, 0, options);
         into.page(0).appendContent(content => {
           content.form(form, [1, 0, 0, 1, 0, 0]);
         });
@@ -3760,6 +3778,7 @@ const inputs = {
   pageProfileSource: pageProfileSource(),
   selfPlacementVersionSource: selfPlacementVersionSource(),
   selfPlacementPdfDocSource: selfPlacementVersionSource('(A)'),
+  mergeAllSource: mergeAllSource(),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -4931,6 +4950,8 @@ const chargeMeasurements = () => {
     'placePage.arrayStructureBytes': () => placePage(createDocument(), loadDocument(inputs.indirectContentsSource), 0).placement.structureBytes,
     'placePage.segments': () => drawnPlacement(paintsSegments, inputs.objectsSource),
     'placePage.loadedTarget': () => drawnPlacement(inputs.placeSource, inputs.targetSource),
+    // The unreached group B is copied and the source Order read, then projected into the target's Order on the draw.
+    'placePage.mergeAllLoadedTarget': () => drawnPlacement(inputs.mergeAllSource, inputs.targetSource, { optionalContent: 'merge-all' }),
     // The JPEG's data stays in the source and is read again for the read of the save; with 'copy' the placement reads it into the target a page at a time.
     'placePage.pagedView': () => placedPagedCharge('view'),
     'placePage.pagedCopy': () => placedPagedCharge('copy'),
