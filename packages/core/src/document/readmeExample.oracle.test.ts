@@ -20,6 +20,7 @@ const examples = [
   ['## Page-piece data', 'pieceInfoExample.ts'],
   ['## Editing an existing file', 'editExample.ts'],
   ['### Paints', '../inspect/paints/paintsOnlyWhiteExample.ts'],
+  ['### Optional content groups', '../inspect/optionalContent/layersPanelExample.ts'],
   ['### Checking the text of a proof', '../inspect/proofExample.ts'],
   ['## Rendering a page', '../render/renderExample.ts'],
   ['### Rendering in little memory', '../render/smallMemoryExample.ts'],
