@@ -1830,3 +1830,17 @@ it.each(['created', 'loaded'] as const)(
     ]);
   },
 );
+
+it('refuses a placed group handle in the layer order', () => {
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const target = createDocument();
+  const [a] = targets(placePage(target, source, 0));
+  if (a === undefined) {
+    throw new Error('the placement reports no target groups');
+  }
+  const order = (): void => {
+    target.optionalContentOrder([a]);
+  };
+  expect(order).toThrow(ValidationError);
+  expect(order).toThrow(expect.objectContaining({ reason: 'foreign-optional-content-group' }));
+});
