@@ -16,6 +16,7 @@ import { readContentByteSpans } from '../../content/contentOperations.ts';
 import { interpreterLimits } from '../../content/interpreter.ts';
 import { checkOperands } from '../../content/operands.ts';
 import { unreadable } from '../../content/unreadable.ts';
+import { allocate } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
@@ -557,10 +558,10 @@ class Filter {
       this.nameUses.push({ category, name: text, absent: this.resource(this.named(category), name) === undefined });
     }
     if (this.useCount === this.useStarts.length) {
-      const starts = new Float64Array(this.useCount * 2);
+      const starts = allocate(Float64Array, this.useCount * 2, 'the offsets of the operations that look up resource names');
       starts.set(this.useStarts);
       this.useStarts = starts;
-      const ids = new Uint32Array(this.useCount * 2);
+      const ids = allocate(Uint32Array, this.useCount * 2, 'the resource names those operations look up');
       ids.set(this.useIds);
       this.useIds = ids;
     }
