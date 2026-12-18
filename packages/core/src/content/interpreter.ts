@@ -2254,7 +2254,7 @@ class Interpreter {
     };
     let control: InterpretControl;
     try {
-      control = this.handlers.paint?.(event, font, this.draw === undefined ? undefined : shape);
+      control = this.handlers.paint?.(event, font, shape);
     } catch (error: unknown) {
       if (unreadable(error)) {
         this.failedCallouts++;

@@ -649,6 +649,7 @@ describe('paint shapes', () => {
   });
 
   it('gives the paint handler no shape without a draw handler', () => {
+    // Each paint site builds its shape only when there is a draw handler, and the paint handler receives that shape as built.
     const { given } = shapesOf(false);
     expect([given.size, [...given.values()].every(shape => shape === undefined)]).toStrictEqual([18, true]);
   });
