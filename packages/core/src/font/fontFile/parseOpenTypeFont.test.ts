@@ -1,4 +1,5 @@
 import type { ParseReason } from '../../error/parseError.ts';
+import type { SyntheticCffOptions } from '../../testing/syntheticCff.ts';
 import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
 import type { OpenTypeVerticalMetrics } from './fontMetrics.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
@@ -1153,6 +1154,186 @@ describe('CFF font handles', () => {
       expect(() => parseOpenTypeFont(bytes)).toThrow(UnsupportedFeatureError);
       expect(() => parseOpenTypeFont(bytes)).toThrow(expect.objectContaining({ reason: 'font-cff2' }));
     }
+  });
+});
+
+// Type 2 integer operands (Adobe Technical Note #5177, 3.2): one byte to 107, two bytes to 1131, and the 16-bit form past that.
+const operand = (value: number): Array<number> => {
+  if (Math.abs(value) <= 107) {
+    return [value + 139];
+  }
+  if (Math.abs(value) <= 1131) {
+    const magnitude = Math.abs(value) - 108;
+    return [(value < 0 ? 251 : 247) + (magnitude >> 8), magnitude & 255];
+  }
+  return [28, ...i16(value)];
+};
+const operands = (...values: ReadonlyArray<number>): Array<number> => values.flatMap(operand);
+// A glyf header with one contour and no further data: numberOfContours, xMin, yMin, xMax and yMax.
+const glyfHeader = (...box: readonly [number, number, number, number]): Array<number> => i16(1, ...box);
+const trueTypeOf = (glyphs: SyntheticFontOptions['glyphs']): OpenTypeFont =>
+  parseOpenTypeFont(syntheticTrueType({ name: 'Boxes', unitsPerEm: 1000, glyphs, characters: [[0x41, 1]] }));
+const cffOf = (glyphs: ReadonlyArray<ReadonlyArray<number>>, options: Partial<SyntheticCffOptions> = {}): OpenTypeFont =>
+  parseOpenTypeFont(
+    syntheticCff({ name: 'Boxes', unitsPerEm: 1000, glyphs: glyphs.map(data => ({ advance: 500, data })), characters: [[0x41, 1]], ...options }),
+  );
+// The class name and reason of the error a glyphBounds call throws; any other outcome fails the test.
+const refusal = (font: OpenTypeFont, glyph: number): readonly [string, unknown] => {
+  try {
+    font.glyphBounds(glyph);
+  } catch (error) {
+    if (error instanceof Error && 'reason' in error) {
+      return [error.name, error.reason];
+    }
+    throw error;
+  }
+  throw new Error('the call did not throw');
+};
+
+describe('glyph ink boxes', () => {
+  // A moveto to the origin.
+  const MOVE = [139, 139, 21];
+  const SQUARE = [...operands(100, 0), 5, ...operands(0, 100), 5, 14];
+
+  it('returns the glyf header box as stored, composite glyphs included, and undefined for a glyph with no outline', () => {
+    const font = trueTypeOf([
+      { advance: 500, box: [10, 0, 490, 700] },
+      { advance: 600, box: [100, -50, 600, 720] },
+      // The components' union is [300, -20, 800, 750]; the header states another box.
+      { advance: 700, components: [{ glyph: 1, offset: [200, 30] }], box: [-40, -300, 1100, 900] },
+      // Every component is empty, and the header still states a box.
+      { advance: 700, components: [{ glyph: 4 }], box: [5, 6, 70, 80] },
+      { advance: 300 },
+      { advance: 300, contours: [] },
+      { advance: 300, contours: [], box: [10, 20, 30, 40] },
+      // The off-curve point lies outside the curve, whose top is at 200.
+      {
+        advance: 300,
+        contours: [
+          [
+            [0, 0, true],
+            [50, 400, false],
+            [100, 0, true],
+          ],
+        ],
+        box: [0, 0, 100, 400],
+      },
+      // Wider and taller than 16 ems.
+      { advance: 300, box: [-10_000, -9000, 10_000, 9000] },
+    ]);
+    expect(Array.from({ length: font.glyphCount }, (_, glyph) => font.glyphBounds(glyph))).toStrictEqual([
+      [10, 0, 490, 700],
+      [100, -50, 600, 720],
+      [-40, -300, 1100, 900],
+      [5, 6, 70, 80],
+      undefined,
+      undefined,
+      undefined,
+      [0, 0, 100, 400],
+      [-10_000, -9000, 10_000, 9000],
+    ]);
+    expect(Object.isFrozen(font.glyphBounds(1))).toBe(true);
+  });
+
+  it('accepts a minimum equal to its maximum and refuses a header with contours reversed on either axis or shorter than 10 bytes', () => {
+    const font = trueTypeOf([
+      { advance: 500, data: glyfHeader(50, 60, 50, 60) },
+      { advance: 500, data: glyfHeader(100, 0, 50, 10) },
+      { advance: 500, data: glyfHeader(0, 100, 10, 50) },
+      // Nine bytes, with a glyph after them, so that a read past the entry finds bytes rather than the end of glyf.
+      { advance: 500, data: glyfHeader(0, 0, 10, 10).slice(0, 9) },
+      { advance: 500, data: glyfHeader(0, 0, 10, 10) },
+      // No contours, with the box a bounding-box computation over no points leaves, and an instructionLength of 0.
+      { advance: 500, data: [...i16(0, 32_767, 32_767, -32_768, -32_768), 0, 0] },
+    ]);
+    expect(font.glyphBounds(0)).toStrictEqual([50, 60, 50, 60]);
+    expect(font.glyphBounds(5)).toBeUndefined();
+    // The offset is the header's xMin in glyf, after one and two entries of 10 bytes.
+    for (const [glyph, offset] of [
+      [1, 12],
+      [2, 22],
+    ] as const) {
+      expect(() => font.glyphBounds(glyph)).toThrow(ParseError);
+      expect(() => font.glyphBounds(glyph)).toThrow(expect.objectContaining({ reason: 'font-invalid', offset }));
+    }
+    expect(() => font.glyphBounds(3)).toThrow(ParseError);
+    // The offset is the entry's end in glyf, after three entries of 10 bytes.
+    expect(() => font.glyphBounds(3)).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: 39 }));
+  });
+
+  it('accepts glyph IDs from 0 to glyphCount − 1 only', () => {
+    for (const font of [
+      trueTypeOf([
+        { advance: 500, box: [0, 0, 10, 10] },
+        { advance: 500, box: [0, 0, 20, 20] },
+      ]),
+      cffOf([
+        [...MOVE, ...SQUARE],
+        [...MOVE, ...SQUARE],
+      ]),
+    ]) {
+      expect(font.glyphBounds(1)).toStrictEqual([0, 0, 100, 100].map(edge => (font.outlines === 'cff' ? edge : edge / 5)));
+      for (const glyph of [2, -1, 0.5, Number.NaN]) {
+        expect(() => font.glyphBounds(glyph)).toThrow(InvalidArgumentError);
+        expect(() => font.glyphBounds(glyph)).toThrow(expect.objectContaining({ reason: 'glyph-id' }));
+      }
+    }
+  });
+
+  it("returns a CFF glyph's box from its lines and its curves' extrema, beyond 16 ems too, and undefined for a charstring that draws nothing", () => {
+    // From the origin through control points (0, 120) and (100, 60) to (100, 0): the curve's top is 40√3 at t = 1 − 1/√3, below the control points and away from t = 0.5.
+    const curve = [...MOVE, ...operands(0, 120, 100, -60, 0, -60), 8, 14];
+    const wide = [...operands(-9000, -100), 21, ...operands(18_500, 300), 5, 14];
+    const font = cffOf([[...MOVE, ...SQUARE], curve, wide, [14]]);
+    expect([1, 2, 3].map(glyph => font.glyphBounds(glyph))).toStrictEqual([
+      [0, 0, 100, expect.closeTo(40 * Math.sqrt(3), 9)],
+      [-9000, -100, 9500, 200],
+      undefined,
+    ]);
+  });
+
+  it('refuses a CFF glyph whose walk the library refuses or that uses random', () => {
+    const seac = [...MOVE, ...SQUARE.slice(0, -1), 139, 139, 204, 247, 86, 14];
+    const glyphs = [
+      [...MOVE, ...SQUARE],
+      [...MOVE, 2, ...SQUARE],
+      seac,
+      // Six bytes, so 4,480 steps, calling a global subroutine of 1,500 lines of three steps each.
+      [...MOVE, 32, 29, 14],
+      [12, 23, 139, 21, ...SQUARE],
+    ];
+    const globalSubrs = [[...Array.from({ length: 1500 }, () => [140, 140, 5]).flat(), 11]];
+    const nameKeyed = cffOf(glyphs, { globalSubrs });
+    const cidKeyed = cffOf(glyphs, { globalSubrs, keying: { kind: 'cid', fontDicts: [{}] } });
+    expect([1, 2, 3, 4].map(glyph => refusal(nameKeyed, glyph))).toStrictEqual([
+      ['ParseError', 'font-invalid'],
+      ['UnsupportedFeatureError', 'font-cff-seac'],
+      ['ResourceLimitError', 'font-charstring-steps'],
+      ['UnsupportedFeatureError', 'font-glyph-bounds'],
+    ]);
+    expect([1, 2, 3, 4].map(glyph => refusal(cidKeyed, glyph))).toStrictEqual([
+      ['ParseError', 'font-invalid'],
+      ['ParseError', 'font-invalid'],
+      ['ResourceLimitError', 'font-charstring-steps'],
+      ['UnsupportedFeatureError', 'font-glyph-bounds'],
+    ]);
+    expect([nameKeyed.glyphBounds(0), cidKeyed.glyphBounds(0)]).toStrictEqual([
+      [0, 0, 100, 100],
+      [0, 0, 100, 100],
+    ]);
+  });
+
+  it('refuses a CFF font whose FontMatrix does not scale by unitsPerEm, which it still parses', () => {
+    const font = cffOf(
+      [
+        [...MOVE, ...SQUARE],
+        [...MOVE, ...SQUARE],
+      ],
+      { extraDict: { top: [...[1 / 2000, 0, 0, 1 / 2000, 0, 0].flatMap(dictNumber), 12, 7] } },
+    );
+    expect(font.textWidth('A', 1000)).toBe(500);
+    expect(() => font.glyphBounds(1)).toThrow(UnsupportedFeatureError);
+    expect(() => font.glyphBounds(1)).toThrow(expect.objectContaining({ reason: 'font-cff-font-matrix' }));
   });
 });
 
