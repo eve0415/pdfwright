@@ -591,7 +591,16 @@ export type DrawShape =
  */
 export type DrawEvent =
   | { readonly kind: 'paint'; readonly event: PaintEvent; readonly shape: DrawShape; readonly sequence: number }
-  | { readonly kind: 'clip'; readonly clip: DrawClip; readonly context: PaintContext; readonly sequence: number }
+  | {
+      readonly kind: 'clip';
+      readonly clip: DrawClip;
+      readonly context: PaintContext;
+      /** The open marked-content sequences, outermost first, as a paint event there would carry them. */
+      readonly markedContent: ReadonlyArray<MarkedContent>;
+      /** Whether optional content hides the content the clip is made in, as a paint event there would say; the clip applies either way (ISO 32000-1:2008, 8.11.3.1), and a renderer reads neither this nor `markedContent`. */
+      readonly hidden: boolean;
+      readonly sequence: number;
+    }
   | {
       readonly kind: 'begin-group';
       readonly form: PdfStream;
@@ -1691,10 +1700,24 @@ class Interpreter {
   }
 
   // Adds a clipping path to the state's drawClip and reports it.
-  private addDrawClip(clip: DrawClip, context: PaintContext, fontBytes = 0): void {
+  private addDrawClip(clip: DrawClip, scope: Scope, fontBytes = 0): void {
     this.keepClipNode(clip, fontBytes);
     this.state = { ...this.state, drawClip: clip };
-    stopAt(this.draw?.({ kind: 'clip', clip, context, sequence: this.drawSequence++ }));
+    this.reportClip(clip, scope);
+  }
+
+  // Gives a draw handler the clip event of a node, with the marked content and hiding a paint event there would have.
+  private reportClip(clip: DrawClip, scope: Scope): void {
+    stopAt(
+      this.draw?.({
+        kind: 'clip',
+        clip,
+        context: scope.context,
+        markedContent: this.markedContent,
+        hidden: this.hiddenIn(scope) !== false,
+        sequence: this.drawSequence++,
+      }),
+    );
   }
 
   setPage(page: Pick<Scope, 'resources' | 'owner'>): void {
@@ -1861,7 +1884,7 @@ class Interpreter {
           };
     try {
       if (boxClip !== undefined) {
-        stopAt(this.draw?.({ kind: 'clip', clip: boxClip, context: scope.context, sequence: this.drawSequence++ }));
+        this.reportClip(boxClip, scope);
       }
       const step = new Step(scope, firstRead);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
@@ -3015,7 +3038,7 @@ class Interpreter {
       const fontBytes = this.clipFonts?.bytes ?? 0;
       this.pendingClipGlyphs -= this.clipGlyphs.length;
       this.pendingClipFontBytes -= fontBytes;
-      this.addDrawClip({ kind: 'glyphs', glyphs: this.clipGlyphs, parent: this.state.drawClip }, scope.context, fontBytes);
+      this.addDrawClip({ kind: 'glyphs', glyphs: this.clipGlyphs, parent: this.state.drawClip }, scope, fontBytes);
       this.clipGlyphs = undefined;
       this.clipFonts = undefined;
     }
@@ -4004,7 +4027,7 @@ class Interpreter {
             origin: 'content',
             parent: this.state.drawClip,
           },
-          scope.context,
+          scope,
         );
       }
     }

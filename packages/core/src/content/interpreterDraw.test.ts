@@ -654,6 +654,68 @@ describe('paint shapes', () => {
   });
 });
 
+// Group 10 is on and group 11 off; form 140 paints inside its BBox.
+const OC_OBJECTS: ReadonlyArray<TestObject> = [
+  { number: 10, body: '<</Type/OCG/Name(On)>>' },
+  { number: 11, body: '<</Type/OCG/Name(Off)>>' },
+  form(140, '/BBox[0 0 10 10]', '0 0 1 1 re f'),
+];
+const OC_CATALOG = '/OCProperties<</OCGs[10 0 R 11 0 R]/D<</OFF[11 0 R]>>>>';
+const layer = (name: string): string => `/OC /${name} BDC /Fm Do BT /F1 12 Tf 7 Tr (A) Tj ET 0 0 5 5 re W n EMC`;
+
+describe('clip event context', () => {
+  // 8.11.3.1: content optional content hides "shall not be drawn", while a clip it makes still applies; the clip events say which, with the sequences open around them.
+  it('gives each clip event the open marked-content sequences and whether optional content hides the content around it', () => {
+    const { events } = drawRun(
+      { content: `/Tx BMC ${layer('Off')} ${layer('On')} EMC`, resources: '/Properties<</On 10 0 R/Off 11 0 R>>/XObject<</Fm 140 0 R>>/Font<</F1 101 0 R>>' },
+      OC_OBJECTS,
+      {},
+      OC_CATALOG,
+    );
+    expect(
+      events.flatMap(event =>
+        event.kind === 'clip'
+          ? [
+              `${event.clip.kind === 'path' ? event.clip.origin : event.clip.kind} hidden ${String(event.hidden)} in ${event.markedContent.map(marked => `${latin1Text(marked.tag)}:${String(marked.optionalContent)}`).join(',')}`,
+            ]
+          : [],
+      ),
+    ).toStrictEqual([
+      'bbox hidden true in Tx:undefined,OC:hidden',
+      'glyphs hidden true in Tx:undefined,OC:hidden',
+      'content hidden true in Tx:undefined,OC:hidden',
+      'bbox hidden false in Tx:undefined,OC:visible',
+      'glyphs hidden false in Tx:undefined,OC:visible',
+      'content hidden false in Tx:undefined,OC:visible',
+    ]);
+  });
+
+  it('gives a clip event that follows the paint event of its n the same marked content and hiding as that paint event', () => {
+    const seen: Array<string> = [];
+    const document = textPdf({
+      pages: [{ content: `${layer('Off')} ${layer('On')}`, resources: '/Properties<</On 10 0 R/Off 11 0 R>>/XObject<</Fm 140 0 R>>/Font<</F1 101 0 R>>' }],
+      objects: [SIMPLE_FONT, ...OC_OBJECTS],
+      catalog: OC_CATALOG,
+    });
+    inOperation(() =>
+      interpretPage(document, 0, {
+        optionalContent: new OptionalContent(document),
+        paint: event => {
+          if (event.kind === 'clip') {
+            seen.push(`paint ${String(event.hidden)} ${String(event.markedContent.length)}`);
+          }
+        },
+        draw: event => {
+          if (event.kind === 'clip' && event.clip.kind === 'path' && event.clip.origin === 'content') {
+            seen.push(`clip ${String(event.hidden)} ${String(event.markedContent.length)}`);
+          }
+        },
+      }),
+    );
+    expect(seen).toStrictEqual(['paint true 1', 'clip true 1', 'paint false 1', 'clip false 1']);
+  });
+});
+
 describe('groups', () => {
   // 11.6.6 and 11.6.4.4: each group is composited with its own alpha constant, which inspection folds into the paints inside it.
   it('encloses nested groups in begin and end events with their own alpha, and a clip in a form in them ends with the form', () => {
