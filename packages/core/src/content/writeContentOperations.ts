@@ -9,7 +9,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { DEFAULT_WALK_LIMITS, ValueWalk } from '../object/valueWalk.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
-import { nameSpellingLength, writeDirectWith } from '../serialize/serializeObject.ts';
+import { nameSpellingLength, realToken, writeDirectWith } from '../serialize/serializeObject.ts';
 
 import { CONTENT_VALUE_LIMIT, MAX_CONTENT_OPERANDS, directValues } from './contentOperations.ts';
 import { InlineImageEnds, inlineImageExtent, unfilteredImageLength } from './inlineImageData.ts';
@@ -135,6 +135,17 @@ const checkOperands = (operands: ReadonlyArray<ContentOperand>, index: number): 
     checkOperand(operand, index);
   }
 };
+
+// An operand as it reads back: a real written with no decimal point lexes as an integer (ISO 32000-1:2008, 7.3.3).
+const asRead = (operand: ContentOperand, mode: WriteMode): ContentOperand => {
+  if (operand.kind !== 'real') {
+    return operand;
+  }
+  const token = realToken(operand, mode);
+  return token.includes('.') ? operand : { kind: 'integer', value: Number(token) };
+};
+
+const readsAsInteger = (operand: ContentOperand | undefined, mode: WriteMode): boolean => operand !== undefined && asRead(operand, mode).kind === 'integer';
 
 // One space before each token after the first, so that no two tokens merge (ISO 32000-1:2008, 7.2.2); a stray delimiter is written as its bytes.
 const writeOperands = (writer: ByteWriter, operands: ReadonlyArray<ContentOperand>, mode: WriteMode, index: number): void => {
@@ -279,7 +290,7 @@ const writeComment = (output: ByteWriter, positions: Positions, bytes: Operation
 
 interface WrittenImage {
   readonly index: number;
-  readonly parameters: ReadonlyArray<ContentOperand>;
+  readonly parameters: ReadonlyArray<PdfDirectObject>;
   readonly idEnd: number;
   readonly start: number;
   readonly end: number;
@@ -309,7 +320,7 @@ const checkFractionDigits = (options: unknown): number | undefined => {
  * A list `readContentOperations` yields round-trips, except an inline image that ran to the end of its stream with no EI and whose data past its measured length is white space, which written with EI would read back shorter and is refused. A comment is at most two bytes longer than the operation it precedes, so that the output stays a constant factor of the operations, and an image whose measured position no such comment keeps from ending its data is refused too.
  * A dictionary entry whose value is null reads back absent (7.3.7), and the operands the reader returns after the last operator have no place in the input.
  *
- * Throws InvalidArgumentError with reason `content-operation`, naming the operation's index, for an operation whose bytes would read back as different operations or past a limit of the reader that no option raises: an operator that does not lex as one keyword of its spelling, or is `true`, `false` or `null`; `R` after two integer operands, which reads back as a reference; an `invalid` operand that does not lex as one invalid token of its reason, or, inside an array or dictionary, as a keyword the parser keeps; an inline image on an operator other than BI; a BI without an image followed by an `ID` operation; a name whose escaped spelling is longer than 65,536 bytes; more than 16,384 operands, or parameters, in one operation; and an operand of more than 16,384 values, itself included and dictionary keys not.
+ * Throws InvalidArgumentError with reason `content-operation`, naming the operation's index, for an operation whose bytes would read back as different operations or past a limit of the reader that no option raises: an operator that does not lex as one keyword of its spelling, or is `true`, `false` or `null`; `R` after two operands written as integers, a real written with no decimal point included, which reads back as a reference; an `invalid` operand that does not lex as one invalid token of its reason, or, inside an array or dictionary, as a keyword the parser keeps; an inline image on an operator other than BI; a BI without an image followed by an `ID` operation; a name whose escaped spelling is longer than 65,536 bytes; more than 16,384 operands, or parameters, in one operation; and an operand of more than 16,384 values, itself included and dictionary keys not.
  * Throws InvalidArgumentError with reason `inline-image-data`, naming the operation's index, for an inline image whose data `readContentOperations` would end elsewhere in the output, such as Flate data holding white space, EI and white space.
  * Throws InvalidArgumentError with `argument` `options` or `options.fractionDigits` for options that are not an object or a `fractionDigits` that is not undefined, null or an integer from 0 to 10, and as `serializeObject` throws for a value it cannot write, such as an integer that is not safe, a real that is not finite or an array with a hole (`sparse-array`); a value that contains itself passes the 16,384 values first.
  * No document is read, so nothing counts toward a document's operation limits.
@@ -328,10 +339,6 @@ export const writeContentOperations = (
   for (const { operator, operands, inlineImage } of operations) {
     const bytes = checkOperator(operator, index);
     checkOperands(operands, index);
-    const last = operands.at(-1);
-    if (operator === 'R' && last?.kind === 'integer' && operands.at(-2)?.kind === 'integer') {
-      refuse(index, 'is R after two integers, which reads back as a reference');
-    }
     if (inlineImage !== undefined && operator !== 'BI') {
       refuse(index, 'has an inline image on an operator other than BI');
     }
@@ -341,6 +348,9 @@ export const writeContentOperations = (
     }
     bareImage = operator === 'BI' && inlineImage === undefined;
     writeOperands(head, operands, mode, index);
+    if (operator === 'R' && readsAsInteger(operands.at(-1), mode) && readsAsInteger(operands.at(-2), mode)) {
+      refuse(index, 'is R after two operands written as integers, which reads back as a reference');
+    }
     if (head.length > 0) {
       head.writeByte(0x20);
     }
@@ -377,11 +387,13 @@ export const writeContentOperations = (
       output.writeBytes(data);
       output.writeBytes(IMAGE_END);
       const start = at + idEnd + 1;
-      const measured = unfilteredImageLength(directValues(parameters));
+      // The reader measures the data by the parameters as they read back.
+      const readParameters = directValues(parameters.map(parameter => asRead(parameter, mode)));
+      const measured = unfilteredImageLength(readParameters);
       if (measured !== undefined && measured > data.length) {
         positions.push(start + measured);
       }
-      images.push({ index, parameters, idEnd: at + idEnd, start, end: start + data.length });
+      images.push({ index, parameters: readParameters, idEnd: at + idEnd, start, end: start + data.length });
     }
     index++;
   }
@@ -390,7 +402,7 @@ export const writeContentOperations = (
   const ends = new InlineImageEnds(written);
   for (const image of images) {
     const lexer = lexerForView(written, 0, image.idEnd, true, quiet);
-    const extent = inlineImageExtent(lexer, directValues(image.parameters), ends);
+    const extent = inlineImageExtent(lexer, image.parameters, ends);
     if (extent.start !== image.start || extent.end !== image.end || lexer.position !== image.end + 3) {
       throw new InvalidArgumentError(
         `writeContentOperations: operation ${String(image.index)} has inline image data that would read back ending elsewhere`,

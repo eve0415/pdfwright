@@ -85,7 +85,7 @@ const safeInteger = (value: number): string => {
   return Object.is(value, -0) ? '0' : String(value);
 };
 
-const realToken = (object: Extract<PdfDirectObject, { kind: 'real' }>, mode: WriteMode): string => {
+export const realToken = (object: Extract<PdfDirectObject, { kind: 'real' }>, mode: WriteMode): string => {
   const locked = object[lockedRealPrecision];
   let precision: number;
   if (locked !== undefined) {

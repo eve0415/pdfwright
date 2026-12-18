@@ -7,6 +7,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { pt } from '../length/length.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
@@ -75,9 +76,9 @@ const roundTrip = (operations: ReadonlyArray<WrittenContentOperation>): string =
 // The reason and operation index of the InvalidArgumentError writing the operations throws, any other error as text, or `written` when nothing is thrown.
 type Refusal = { readonly reason: InvalidArgumentReason | undefined; readonly operation: string | undefined } | string;
 
-const refusal = (operations: ReadonlyArray<WrittenContentOperation>): Refusal => {
+const refusal = (operations: ReadonlyArray<WrittenContentOperation>, options?: WriteContentOptions): Refusal => {
   try {
-    writeContentOperations(operations);
+    writeContentOperations(operations, options);
   } catch (error: unknown) {
     return error instanceof InvalidArgumentError ? { reason: error.reason, operation: /operation (\d+) /v.exec(error.message)?.[1] } : String(error);
   }
@@ -186,6 +187,15 @@ describe('writeContentOperations', () => {
     expect(refusal([operation('q'), operation('R', integer(-1), integer(2))])).toEqual(content(1));
   });
 
+  it('refuses R after two reals written with no decimal point, which read back as integers, and writes it after one written with one', () => {
+    expect(refusal([operation('R', real(1), real(2)), operation('Q')], { fractionDigits: 2 })).toEqual(content());
+    expect(refusal([operation('R', { kind: 'real', value: pt(1) }, { kind: 'real', value: pt(2) }), operation('Q')])).toEqual(content());
+    const operations = [operation('R', real(1.5), integer(2))];
+    const text = written(operations, { fractionDigits: 1 });
+    expect(text).toBe('1.5 2 R\n');
+    expect(read(text)).toEqual(operations);
+  });
+
   it('refuses an invalid operand that does not read back as the token it holds', () => {
     expect(
       roundTrip([
@@ -279,6 +289,16 @@ describe('writeContentOperations', () => {
       const operations = read('BI /W 5 /H 1 /BPC 8 /CS /G ID ab EI %\nEI\n');
       expect(operations).toEqual([image([], gray(5), 'ab'), operation('EI')]);
       expect(roundTrip(operations)).toBe('BI /W 5 /H 1 /BPC 8 /CS /G ID ab\nEI\n%\nEI\n');
+    });
+
+    it('measures an image by a real written with no decimal point as the integer it reads back as, and covers that position with a comment', () => {
+      const operations = read('BI /W 4.0 /H 1 /BPC 8 /CS /G ID a EI EI');
+      expect(operations).toEqual([image([], [name('W'), real(4), ...gray(4).slice(2)], 'a'), operation('EI')]);
+      const text = 'BI /W 4 /H 1 /BPC 8 /CS /G ID a\nEI\n%\nEI\n';
+      expect(written(operations, { fractionDigits: 3 })).toBe(text);
+      expect(written([image([], [name('W'), real(3.6), ...gray(4).slice(2)], 'a'), operation('EI')], { fractionDigits: 0 })).toBe(text);
+      expect(written([image([], [name('W'), { kind: 'real', value: pt(4) }, ...gray(4).slice(2)], 'a'), operation('EI')])).toBe(text);
+      expect(read(text)).toEqual([image([], gray(4), 'a'), operation('EI')]);
     });
 
     it('lengthens the comment when the operation it moves would put another measured position where data would end', () => {
