@@ -135,7 +135,7 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
    * A glyph's ink box [xMin, yMin, xMax, yMax] in font units, returned frozen, or undefined for a glyph with no outline: an empty `loca` entry, a simple glyph whose numberOfContours is 0, or a charstring that draws nothing. No limit applies to its size.
    * For TrueType outlines it is the box the glyph's `glyf` header stores (OpenType 1.9.1, glyf, Glyph Headers), for a composite glyph too, which is the box `show` places marks by. That box covers all of the glyph's points, off-curve points included, so it contains the ink and can exceed it where an off-curve point lies outside the curve. A composite glyph whose components are all empty keeps the box its header stores.
    * For CFF outlines it is the box of the charstring's lines and of its curves' exact extrema, never the font's `FontBBox` (Adobe Technical Note #5177), in charstring units, which are font units because a FontMatrix that scales otherwise is refused.
-   * Throws InvalidArgumentError with reason `glyph-id` for an ID outside the integer range 0 to glyphCount − 1; ParseError with reason `font-truncated` for a nonempty TrueType glyph shorter than its 10-byte header, and with reason `font-invalid` for a header whose minimum exceeds its maximum on either axis; and UnsupportedFeatureError with reason `font-cff-font-matrix` for a CFF font whose FontMatrix, or Top DICT and Font DICT FontMatrix together, scale its outlines otherwise than its unitsPerEm within a thousandth or translate them, as `embedFont` refuses it, and with reason `font-glyph-bounds` for a charstring that uses the random operator.
+   * Throws InvalidArgumentError with reason `glyph-id` for an ID outside the integer range 0 to glyphCount − 1; ParseError with reason `font-truncated` for a nonempty TrueType glyph shorter than its 10-byte header, and with reason `font-invalid` for the header of a glyph with contours, simple or composite, whose minimum exceeds its maximum on either axis; and UnsupportedFeatureError with reason `font-cff-font-matrix` for a CFF font whose FontMatrix, or Top DICT and Font DICT FontMatrix together, scale its outlines otherwise than its unitsPerEm within a thousandth or translate them, as `embedFont` refuses it, and with reason `font-glyph-bounds` for a charstring that uses the random operator.
    * A charstring whose walk the library refuses throws, in a CID-keyed font too, where `show` still draws it: ResourceLimitError with reason `font-charstring-steps` past 4,096 steps plus 64 for each byte of the glyph's charstring, UnsupportedFeatureError with reason `font-cff-seac` for the seac form of endchar in a name-keyed font, and ParseError with reason `font-invalid` for a charstring Adobe Technical Note #5177 does not allow, the seac form in a CID-keyed font included.
    */
   readonly glyphBounds: (glyphId: number) => readonly [xMin: number, yMin: number, xMax: number, yMax: number] | undefined;
@@ -236,6 +236,9 @@ const trueTypeGlyphBox =
       return undefined;
     }
     const [xMin, yMin, xMax, yMax] = read.box;
+    if (xMin > xMax || yMin > yMax) {
+      throw new ParseError(`the glyf header of glyph ${String(glyph)} has a minimum above its maximum`, read.offset + 2, 'font-invalid');
+    }
     return Object.freeze([xMin, yMin, xMax, yMax] as const);
   };
 

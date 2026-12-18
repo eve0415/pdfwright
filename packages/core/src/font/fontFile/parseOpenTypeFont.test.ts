@@ -1235,7 +1235,7 @@ describe('glyph ink boxes', () => {
     expect(Object.isFrozen(font.glyphBounds(1))).toBe(true);
   });
 
-  it('accepts a minimum equal to its maximum and refuses a header reversed on either axis or shorter than 10 bytes', () => {
+  it('accepts a minimum equal to its maximum and refuses a header with contours reversed on either axis or shorter than 10 bytes', () => {
     const font = trueTypeOf([
       { advance: 500, data: glyfHeader(50, 60, 50, 60) },
       { advance: 500, data: glyfHeader(100, 0, 50, 10) },
@@ -1243,11 +1243,18 @@ describe('glyph ink boxes', () => {
       // Nine bytes, with a glyph after them, so that a read past the entry finds bytes rather than the end of glyf.
       { advance: 500, data: glyfHeader(0, 0, 10, 10).slice(0, 9) },
       { advance: 500, data: glyfHeader(0, 0, 10, 10) },
+      // No contours, with the box a bounding-box computation over no points leaves, and an instructionLength of 0.
+      { advance: 500, data: [...i16(0, 32_767, 32_767, -32_768, -32_768), 0, 0] },
     ]);
     expect(font.glyphBounds(0)).toStrictEqual([50, 60, 50, 60]);
-    for (const glyph of [1, 2]) {
+    expect(font.glyphBounds(5)).toBeUndefined();
+    // The offset is the header's xMin in glyf, after one and two entries of 10 bytes.
+    for (const [glyph, offset] of [
+      [1, 12],
+      [2, 22],
+    ] as const) {
       expect(() => font.glyphBounds(glyph)).toThrow(ParseError);
-      expect(() => font.glyphBounds(glyph)).toThrow(expect.objectContaining({ reason: 'font-invalid' }));
+      expect(() => font.glyphBounds(glyph)).toThrow(expect.objectContaining({ reason: 'font-invalid', offset }));
     }
     expect(() => font.glyphBounds(3)).toThrow(ParseError);
     // The offset is the entry's end in glyf, after three entries of 10 bytes.

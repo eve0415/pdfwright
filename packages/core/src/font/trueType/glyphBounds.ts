@@ -28,12 +28,12 @@ export type GlyphBoundsReading =
 
 const signed = (value: number): number => (value >= 32_768 ? value - 65_536 : value);
 
-/** A `glyf` entry's numberOfContours, negative for a composite glyph, and its box [xMin yMin xMax yMax] in font units as its header stores it (OpenType 1.9.1, glyf, Glyph Headers), or `empty` for a glyph whose `loca` entry has no length. */
-export type TrueTypeGlyphHeader = { readonly contours: number; readonly box: Rectangle } | 'empty';
+/** A `glyf` entry's offset in `glyf`, its numberOfContours, negative for a composite glyph, and its box [xMin yMin xMax yMax] in font units as its header stores it, even with a minimum above its maximum (OpenType 1.9.1, glyf, Glyph Headers), or `empty` for a glyph whose `loca` entry has no length. */
+export type TrueTypeGlyphHeader = { readonly offset: number; readonly contours: number; readonly box: Rectangle } | 'empty';
 
 /**
  * Reads the headers of `glyf` entries through the `loca` offsets, for a glyph index the caller has checked against numGlyphs.
- * Throws ParseError with reason `font-invalid` for offsets past the `glyf` table or decreasing and for a box whose minimum exceeds its maximum on either axis, and `font-truncated` for a nonempty entry shorter than its 10-byte header; the offset is in `glyf`, or in `loca` for a `loca` table too short to hold the entry.
+ * Throws ParseError with reason `font-invalid` for offsets past the `glyf` table or decreasing, and `font-truncated` for a nonempty entry shorter than its 10-byte header; the offset is in `glyf`, or in `loca` for a `loca` table too short to hold the entry.
  */
 export const glyphHeaders = (loca: Uint8Array, glyf: Uint8Array, long: boolean): ((glyph: number) => TrueTypeGlyphHeader) => {
   const locations = sfntReader(loca);
@@ -53,11 +53,8 @@ export const glyphHeaders = (loca: Uint8Array, glyf: Uint8Array, long: boolean):
     if (start + 10 > end) {
       throw new ParseError('the glyph ends before the end of its header', end, 'font-truncated');
     }
-    const [xMin, yMin, xMax, yMax] = [2, 4, 6, 8].map(field => signed(outlines.u16(start + field)));
-    if (xMin === undefined || yMin === undefined || xMax === undefined || yMax === undefined || xMin > xMax || yMin > yMax) {
-      throw new ParseError(`the glyf header of glyph ${String(glyph)} has a minimum above its maximum`, start + 2, 'font-invalid');
-    }
-    return { contours: signed(outlines.u16(start)), box: [xMin, yMin, xMax, yMax] };
+    const field = (at: number): number => signed(outlines.u16(start + at));
+    return { offset: start, contours: field(0), box: [field(2), field(4), field(6), field(8)] };
   };
 };
 
@@ -77,7 +74,7 @@ export const glyphBoxes = (loca: Uint8Array, glyf: Uint8Array, long: boolean, co
       if (xMin === undefined || yMin === undefined || xMax === undefined || yMax === undefined) {
         return undefined;
       }
-      if (xMax - xMin > MAX_GLYPH_EMS || yMax - yMin > MAX_GLYPH_EMS) {
+      if (xMin > xMax || yMin > yMax || xMax - xMin > MAX_GLYPH_EMS || yMax - yMin > MAX_GLYPH_EMS) {
         return undefined;
       }
       return [xMin, yMin, xMax, yMax];
