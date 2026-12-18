@@ -73,6 +73,16 @@ describe('native groups', () => {
     );
   });
 
+  it('ends an open clipping subpath with H W N and no closing line, beside a closed one ending with h W n', () => {
+    const open: Subpath = { ...square, closed: false };
+    const group: ClipGroup = { kind: 'clipGroup', clip: { subpaths: [open, square] }, items: [] };
+    const writer = createNativeWriter();
+    writeClipGroup(writer, group, { writeItem: pathWriter(writer) });
+    expect(decode(writer.finish())).toBe(
+      '0 Ae\rq\r0 Ae\r*u\r3 As\r0 0 m\r2 0 L\r2 2 L\r0 2 L\rH\rW\rN\r4 As\r0 0 m\r2 0 L\r2 2 L\r0 2 L\r0 0 L\rh\rW\rn\r*U\rQ\r9 () XW\r',
+    );
+  });
+
   it('writes XR on a clipping path only when its rule differs from the rule last selected in the layer', () => {
     const inner: ClipGroup = { kind: 'clipGroup', clip: { ...path.geometry, fillRule: 'evenodd' }, items: [path] };
     const outer: ClipGroup = { kind: 'clipGroup', clip: path.geometry, items: [inner] };

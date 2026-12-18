@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Item, PathItem, Stroke } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Item, PathItem, Stroke, Subpath } from '../model/illustratorDocument.ts';
 
 import { UnsupportedFeatureError, ValidationError, loadDocument, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
@@ -12,17 +12,14 @@ import { writeUnchecked } from './writeUnchecked.ts';
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 0, second: 0, offset: 'Z' });
 const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
 // A closed triangle whose apex joins at 90° and whose base corners join at 45°.
-const triangle: PathItem['geometry'] = {
-  subpaths: [
-    {
-      start: [10, 10],
-      segments: [
-        { kind: 'line', to: [60, 60] },
-        { kind: 'line', to: [110, 10] },
-      ],
-    },
+const outline: Subpath = {
+  start: [10, 10],
+  segments: [
+    { kind: 'line', to: [60, 60] },
+    { kind: 'line', to: [110, 10] },
   ],
 };
+const triangle: PathItem['geometry'] = { subpaths: [outline] };
 const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
   artboards: [{ width: 120, height: 100 }],
   layers: [{ name: 'Art', items }],
@@ -38,22 +35,15 @@ const boxes = (style: Partial<Stroke>) => {
 const writeTinyDash = (): void => {
   writeUnchecked(styled({ dash: { array: [0.004, 0.005], phase: 0 } }), { fractionDigits: 2 });
 };
-const writeOpen = (): void => {
-  writeUnchecked(
-    board([
-      {
-        kind: 'path',
-        geometry: { subpaths: [{ start: [10, 10], segments: [{ kind: 'line', to: [60, 60] }], closed: false }] },
-        stroke: { paint: black, width: 1 },
-      },
-    ]),
-  );
-};
 const writeRoundCaps = (): void => {
   writeIllustratorPdf(styled({ cap: 'round' }));
 };
+const openTriangle: PathItem['geometry'] = { subpaths: [{ ...outline, closed: false }] };
+const writeOpenPublicly = (): void => {
+  writeIllustratorPdf(board([{ kind: 'path', geometry: openTriangle, stroke: { paint: black, width: 1 } }]));
+};
 
-describe('writing stroke styles behind the refusal', () => {
+describe('writing stroke styles and open subpaths behind the refusals', () => {
   it('writes the bytes writeIllustratorPdf writes for a document at the default style', () => {
     const document = styled({});
     expect(writeUnchecked(document)).toStrictEqual(writeIllustratorPdf(document));
@@ -133,13 +123,52 @@ describe('writing stroke styles behind the refusal', () => {
     expect(readIllustratorPdf(writeUnchecked(document, { fractionDigits })).document).toStrictEqual(normalizeModel(document));
   });
 
-  it('still refuses an open subpath, which it does not admit', () => {
-    expect(writeOpen).toThrow(UnsupportedFeatureError);
-    expect(writeOpen).toThrow(expect.objectContaining({ reason: 'illustrator-open-path' }));
+  // Each open subpath reads back with closed: false and without the closing line a closed one gains, so a writer that closed it, or wrote it closed, reads back different.
+  it.each([
+    { case: 'a stroked open subpath', item: { kind: 'path', geometry: openTriangle, stroke: { paint: black, width: 2, cap: 'round' } } },
+    { case: 'a filled open subpath', item: { kind: 'path', geometry: openTriangle, fill: { paint: black } } },
+    { case: 'a filled and stroked open subpath', item: { kind: 'path', geometry: openTriangle, fill: { paint: black }, stroke: { paint: black, width: 2 } } },
+    {
+      case: 'an open subpath whose last point is its start',
+      item: {
+        kind: 'path',
+        geometry: { subpaths: [{ ...outline, segments: [...outline.segments, { kind: 'line', to: [10, 10] }], closed: false }] },
+        stroke: { paint: black, width: 2, cap: 'projecting' },
+      },
+    },
+    {
+      case: 'a compound path of an open and a closed member on the same points',
+      item: { kind: 'path', geometry: { subpaths: [...openTriangle.subpaths, ...triangle.subpaths] }, stroke: { paint: black, width: 2 } },
+    },
+    {
+      case: 'an open clipping path',
+      item: { kind: 'clipGroup', clip: openTriangle, items: [{ kind: 'path', geometry: triangle, fill: { paint: black } }] },
+    },
+  ] as const satisfies Array<{ case: string; item: Item }>)('reads back $case', ({ item }) => {
+    const document = board([item]);
+    expect(readIllustratorPdf(writeUnchecked(document)).document).toStrictEqual(normalizeModel(document));
   });
 
-  it('leaves the refusal on writeIllustratorPdf', () => {
-    expect(writeRoundCaps).toThrow(UnsupportedFeatureError);
-    expect(writeRoundCaps).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-style' }));
+  // Left open, the triangle's base corners are ends with projecting caps, whose outer corners reach 5√2 from them along both axes (ISO 32000-1:2008, 8.4.3.3), where the closed triangle with round joins reaches 5; the header boxes are computed from the same open subpaths as the ArtBox.
+  it('widens the ArtBox and the native header boxes for projecting caps at open ends', () => {
+    const bytes = writeUnchecked(board([{ kind: 'path', geometry: openTriangle, stroke: { paint: black, width: 10, join: 'round', cap: 'projecting' } }]));
+    const { header } = readIllustratorPdf(bytes);
+    expect({
+      art: loadDocument(bytes).page(0).boxes().ArtBox.rect,
+      bounding: header.get('%%BoundingBox'),
+      hiRes: header.get('%%HiResBoundingBox'),
+    }).toStrictEqual({
+      art: [2.92893, 2.92893, 117.07107, 65],
+      bounding: '2 2 118 65',
+      hiRes: '2.9289321881 2.9289321881 117.0710678119 65',
+    });
+  });
+
+  it.each([
+    { case: 'a stroke style', write: writeRoundCaps, reason: 'illustrator-stroke-style' },
+    { case: 'an open subpath', write: writeOpenPublicly, reason: 'illustrator-open-path' },
+  ])('leaves the refusal of $case on writeIllustratorPdf', ({ write, reason }) => {
+    expect(write).toThrow(UnsupportedFeatureError);
+    expect(write).toThrow(expect.objectContaining({ reason }));
   });
 });

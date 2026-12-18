@@ -107,6 +107,16 @@ const model = (
 ): IllustratorDocument =>
   bleed === undefined ? { artboards: [artboard], layers, lastModified: date } : { artboards: [artboard], bleed, layers, lastModified: date };
 
+// The page of a document prepared with open subpaths admitted.
+const openContent = (items: ReadonlyArray<Item>): string => {
+  const opened = model([{ name: 'Art', items }]);
+  const document = createDocument();
+  drawPage(document, opened, prepareDocument(opened, undefined, ['illustrator-open-path']));
+  return pageContent(loadDocument(document.save().toBytes()));
+};
+const outlined = (closed: boolean): PathItem['geometry'] => ({ subpaths: [{ ...outline, closed }] });
+const layerPage = (body: string): string => `q\n1 0 0 1 0 0 cm\n/OC /MC0 BDC\n${body}EMC\nQ\n`;
+
 describe('visible Illustrator page', () => {
   it('writes distinct process colors to the fill and stroke channels', () => {
     const painted: PathItem = {
@@ -431,6 +441,44 @@ describe('visible Illustrator page', () => {
 
     it('writes a dash length one unit of the page precision long', () => {
       expect(styledContent({ dash: { array: [0, 0.01], phase: 0 } }, 2)).toContain('\n[0 0.01] 0 d\n');
+    });
+  });
+
+  describe('open subpaths', () => {
+    const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+
+    // ISO 32000-1:2008, 8.5.2.1: h closes the subpath, so the same points painted closed and open differ only by it.
+    it.each([
+      { case: 'stroked', paints: { stroke: { paint: black, width: 2 } }, setup: '0 0 0 1 K\n2 w\n', operator: 'S' },
+      { case: 'filled', paints: { fill: { paint: black } }, setup: '0 0 0 1 k\n', operator: 'f' },
+      {
+        case: 'filled and stroked',
+        paints: { fill: { paint: black }, stroke: { paint: black, width: 2 } },
+        setup: '0 0 0 1 k\n0 0 0 1 K\n2 w\n',
+        operator: 'B',
+      },
+    ] as const)('closes a $case closed subpath with h and leaves an open one without it', ({ paints, setup, operator }) => {
+      const drawn = [true, false].map(closed => openContent([{ kind: 'path', geometry: outlined(closed), ...paints }]));
+      const body = (closing: string): string => layerPage(`q\n/GS1 gs\n${setup}10 10 m\n40 10 l\n40 30 l\n10 30 l\n${closing}${operator}\nQ\n`);
+      expect(drawn).toStrictEqual([body('h\n'), body('')]);
+    });
+
+    it('clips by an open subpath without closing it, beside a closed one', () => {
+      const clip: PathItem['geometry'] = {
+        subpaths: [
+          { ...outline, closed: false },
+          {
+            start: [20, 15],
+            segments: [
+              { kind: 'line', to: [30, 15] },
+              { kind: 'line', to: [25, 25] },
+            ],
+          },
+        ],
+      };
+      expect(openContent([{ kind: 'clipGroup', clip, items: [] }])).toBe(
+        layerPage('q\n10 10 m\n40 10 l\n40 30 l\n10 30 l\n20 15 m\n30 15 l\n25 25 l\nh\nW\nn\nQ\n'),
+      );
     });
   });
 
