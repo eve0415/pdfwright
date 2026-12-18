@@ -7,7 +7,7 @@ import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } f
 import type { ObjectReader } from './defaultColorSpace.ts';
 
 import { currentMeter } from '../document/operation.ts';
-import { HeldMirror } from '../error/heldCount.ts';
+import { HeldMirror, TakenCount } from '../error/heldCount.ts';
 import { ParseError } from '../error/parseError.ts';
 import { decodedData, numberOf } from '../font/fontValues.ts';
 import { boundedReal, createBoundedFunctionReader } from '../function/boundedFunction.ts';
@@ -246,9 +246,11 @@ export class TintTransforms {
   private numbers = 0;
   private revision: number;
   private readonly heldCount: HeldMirror;
+  // The `held` the instance was given, through which each build takes the buffers its decodes write until the transform it built is taken at what it counts.
+  private readonly decodeHeld: HeldCount | undefined;
 
   /**
-   * Given `held`, the instance takes through it what the transforms it keeps are counted as holding (`keptBytes`), with EVALUATION_HELD_BYTES for each evaluation kept and EVALUATION_NUMBER_HELD_BYTES for each number the evaluations hold, before it keeps a transform or an evaluation, gives back what it drops, and gives back the rest at `releaseHeld` (CWE-770). The transforms are taken at what they count, which 300 distinct transforms of Type 2, calculator, sampled and stitching functions, some with arrays of 1,000 numbers or 300 dictionaries they do not use, held at most 0.84 times of on Node 26, measured as heap used plus ArrayBuffers after a forced collection.
+   * Given `held`, the instance takes through it what the transforms it keeps are counted as holding (`keptBytes`), with EVALUATION_HELD_BYTES for each evaluation kept and EVALUATION_NUMBER_HELD_BYTES for each number the evaluations hold, before it keeps a transform or an evaluation, gives back what it drops, and gives back the rest at `releaseHeld` (CWE-770). While it builds a transform it takes through it each buffer the decode of a stream the transform reads writes, before it is allocated, as decodedData takes them, and keeps the decoded data taken until it takes the transform, which counts the data, in its place, so that a stream past the room left is refused before its bytes are; a build that fails gives back what it took. The transforms are taken at what they count, which 300 distinct transforms of Type 2, calculator, sampled and stitching functions, some with arrays of 1,000 numbers or 300 dictionaries they do not use, held at most 0.84 times of on Node 26, measured as heap used plus ArrayBuffers after a forced collection.
    */
   constructor(document: DocumentInternals, read: ObjectReader, maxKeptBytes: number = KEPT_DECODED_LIMITS * document.maxDecodedBytes, held?: HeldCount) {
     this.document = document;
@@ -256,6 +258,7 @@ export class TintTransforms {
     this.maxKeptBytes = maxKeptBytes;
     this.revision = document.objects.objectRevision;
     this.heldCount = new HeldMirror(held);
+    this.decodeHeld = held;
   }
 
   /** Gives back what the instance took through `held`, when the call ends. */
@@ -342,6 +345,8 @@ export class TintTransforms {
     // The decoded data of each stream read, and what the functions read are counted as holding besides.
     const held = { bytes: KEPT_BUILT_BYTES };
     const resolved = new Map<string, PdfObject>();
+    // Each buffer the decodes write, taken before it is allocated, and the decoded data, kept taken until the transform built is taken at what it counts, the data among it; a build that fails gives it all back.
+    const taken = this.decodeHeld === undefined ? undefined : new TakenCount(this.decodeHeld);
     // A stream that cannot be decoded is a function that cannot be read.
     const decode = (value: PdfDirectObject): PdfObject => {
       // A function object a renderer fails to read makes it refuse the whole function, as Ghostscript 10.05.1 does for a number of 256 characters or more.
@@ -352,7 +357,7 @@ export class TintTransforms {
       if (object?.kind !== 'stream') {
         return object ?? { kind: 'null' };
       }
-      const data = decodedData(document, object);
+      const data = decodedData(document, object, taken);
       if (typeof data === 'string') {
         throw new ParseError(`a tint transform cannot be decoded: ${data}`, 0);
       }
@@ -397,6 +402,10 @@ export class TintTransforms {
       if (!unreadable(error)) {
         throw error;
       }
+    } finally {
+      if (built === undefined) {
+        taken?.release(taken.bytes);
+      }
     }
     const kept: Slot = { built };
     if (key === undefined) {
@@ -405,6 +414,7 @@ export class TintTransforms {
       this.keyed.set(key, kept);
     }
     if (built !== undefined) {
+      taken?.release(taken.bytes);
       this.hold(built.bytes);
       this.held.add(kept);
       this.heldBytes += built.bytes;

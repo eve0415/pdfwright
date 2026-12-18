@@ -212,6 +212,7 @@ const expectedInputs = {
   heldProgramSource: '3f000ec7d1121777c26175f8f32fcd60a6ed20991cf6a58fcbfba7f35b4dc2cb',
   heldCidToGidSource: '6e014963b3e62a714dc500d40fe438c5883f756b065e747835fad994170156f3',
   heldCidToGidWidthsSource: 'db1bf68550ef4b9beee6592ac58c0eb366c7f98c9445e5cd524d54b2815c1582',
+  heldTintSource: 'fc296cf82cddea8e3c169367688b94c8e7644ff90d2b151a32ddefb9606b6204',
   droppedTextSource: '975497f84ab950be02acac9aaed965bdf22462e4308d54d773de02db2b34855c',
   restoredFontsSource: '022fba260031fda18fc70fe3526c7f123e6e9424bdd1de9a88a4c0c69c487ceb',
   sharedCMapProblemsSource: '9baac4661fa5dda8e69fabc915473ce2f6c434508595d8eebd763b962702e141',
@@ -519,6 +520,19 @@ const heldCidToGidWidthsSource = (): Uint8Array<ArrayBuffer> =>
     },
     { number: 12, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 4/Ascent 800/Descent -200>>' },
     { number: 13, body: streamBody('/Filter/ASCIIHexDecode', `${Array.from({ length: 40_000 }, (_, at) => (at === 3 ? '01' : '00')).join('')}>`) },
+  ]);
+
+// A page that fills a rectangle in a Separation space whose tint transform is a sampled function of 20,000 samples of 8 bits (ISO 32000-1:2008, 7.10.2), hex-encoded; under a maxHeldBytes of 49,823, 49,151 bytes past the 672 that walkPaints holds before the transform with no parsed object kept, its decoder's buffer grows to 16,384 bytes beside the 8,192 it replaces and is refused growing to 32,768, charged the 16,384 bytes it wrote.
+const heldTintSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/ColorSpace<</CS0 10 0 R>>', '/CS0 cs 0.3 scn 0 0 10 10 re f', [
+    { number: 10, body: '[/Separation/Spot/DeviceGray 11 0 R]' },
+    {
+      number: 11,
+      body: streamBody(
+        '/FunctionType 0/Domain[0 1]/Range[0 1]/Size[20000]/BitsPerSample 8/Filter/ASCIIHexDecode',
+        `${Array.from({ length: 20_000 }, (_, at) => (at % 256).toString(16).padStart(2, '0')).join('')}>`,
+      ),
+    },
   ]);
 
 // A page that selects font 10, fills a rectangle, at whose paint the walk sets font 10 to the Type 3 font 11, whose glyph A fills a box, draws a form that selects font 10 and shows A, selects three fonts of 90,000 values each, so that the content interpreter's font cache drops font 10, and draws the form again: font 10 is read again, charged its count, where its first selection after the edit is.
@@ -3632,6 +3646,7 @@ const inputs = {
   heldProgramSource: heldProgramSource(),
   heldCidToGidSource: heldCidToGidSource(),
   heldCidToGidWidthsSource: heldCidToGidWidthsSource(),
+  heldTintSource: heldTintSource(),
   droppedTextSource: droppedTextSource(),
   restoredFontsSource: restoredFontsSource(RESTORED_FONTS_CONTENT),
   restoredNumberSource: restoredFontsSource(RESTORED_NUMBER_CONTENT),
@@ -4756,6 +4771,12 @@ const chargeMeasurements = () => {
         const document = loadDocument(inputs.inheritedTintSource, { parsedObjectCacheBytes: TINT_CHAIN_CACHE_BYTES });
         return { documents: [document], call: () => walkPaints(document, 0, () => undefined) };
       }),
+    'walkPaints.heldTintRefusal': () =>
+      heldRefusalCharge(
+        inputs.heldTintSource,
+        document => walkPaints(document, 0, () => undefined, { maxHeldBytes: 49_823 }),
+        'The tint transform must pass maxHeldBytes.',
+      ),
     'walkPaints.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.clips': () => charged(text, document => extractText(document, 0)),
     'extractText.reloadedFont': () => charged(inputs.reloadedFontSource, document => extractText(document, 0)),

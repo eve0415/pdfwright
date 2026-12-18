@@ -76,5 +76,6 @@
  * They include `renderPage` of a page that shows two glyphs of Symbol, which embeds no program and has no Encoding, from a CFF program `fontProvider` gives, selected by the names the Symbol encoding gives their codes, which the program's own built-in encoding gives no glyph.
  * They include `extractText` under a `maxHeldBytes` of a page whose CIDFontType2 font embeds a hex-encoded TrueType program, and of one whose CIDFontType2 font has a hex-encoded CIDToGIDMap stream, each refused as its decoder grows past the bound, charged the output it wrote before that growth.
  * They include `extractText` under a `maxHeldBytes` of a page whose CIDFontType2 font has a hex-encoded CIDToGIDMap stream and a W array, refused as its W2 lookup is built beside the decoded map, which stays taken until the font cache counts the font.
+ * They include `walkPaints` under a `maxHeldBytes` of a page that fills in a Separation space whose tint transform is a hex-encoded sampled function, refused as its decoder grows past the bound, charged the output it wrote before that growth.
  */
 export const CHARGE_REVISION: number = 77;
