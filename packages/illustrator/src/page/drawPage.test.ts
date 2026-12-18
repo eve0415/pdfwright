@@ -509,7 +509,7 @@ const filled = (left: number, bottom: number, right: number, top: number): PathI
   geometry: rectangle(left, bottom, right, top),
   fill,
 });
-// The second artboard lies below and right of the first and the third above and left of it, each of its own size; every layer is visible on every page, the second draws only on the first artboard and the third only on the third.
+// The second artboard lies below and right of the first and the third above and left of it, each of its own size; every visible layer is named on every page, the second draws only on the first artboard and the third only on the third, and the hidden layer's item lies on the second artboard outside the art the visible layers draw there.
 const boards: IllustratorDocument = {
   artboards: [
     { width: 100, height: 70 },
@@ -521,6 +521,7 @@ const boards: IllustratorDocument = {
     { name: 'Base', items: [filled(10, 10, 40, 30), filled(160, -30, 190, 0), filled(-110, 95, -50, 115)] },
     { name: 'First only', items: [filled(50, 40, 60, 50)] },
     { name: 'Faded', opacity: 0.5, items: [{ kind: 'group', opacity: 0.5, isolated: true, items: [filled(-100, 100, -60, 110)] }] },
+    { name: 'Hidden', visible: false, items: [filled(195, -38, 205, 5)] },
   ],
   lastModified: date,
 };
@@ -591,13 +592,26 @@ describe('pages of several artboards', () => {
     expect([formCount(loaded), xObjects(loaded.page(1).resources())]).toStrictEqual([0, []]);
   });
 
-  // An item meets the first page's MediaBox, which reaches x = 103 in model coordinates, when its left edge is at 103, and not when it is half a point beyond.
+  // An item meets a page's MediaBox when one of its edges lies on the opposite edge of the box, and not when it is half a point beyond: the first page's box is (−3, −3) to (103, 73) and the second's (147, −43) to (213, 13) in model coordinates.
   it.each([
-    { left: 103, moves: ['10 10', '103 10'] },
-    { left: 103.5, moves: ['10 10'] },
-  ])('draws an item whose left edge is at $left on the first page as $moves', ({ left, moves: expected }) => {
-    const edged: IllustratorDocument = { ...boards, layers: [{ name: 'Base', items: [filled(10, 10, 40, 30), filled(left, 10, 110, 20)] }] };
-    expect(moves(contentOf(renderBoards(edged), 0))).toStrictEqual(expected);
+    { edge: 'left edge at 103', page: 0, item: filled(103, 10, 110, 20), moves: ['10 10', '103 10'] },
+    { edge: 'left edge at 103.5', page: 0, item: filled(103.5, 10, 110, 20), moves: ['10 10'] },
+    { edge: 'right edge at 147', page: 1, item: filled(140, -20, 147, -10), moves: ['160 -30', '140 -20'] },
+    { edge: 'right edge at 146.5', page: 1, item: filled(140, -20, 146.5, -10), moves: ['160 -30'] },
+    { edge: 'top edge at -3', page: 0, item: filled(20, -10, 30, -3), moves: ['10 10', '20 -10'] },
+    { edge: 'top edge at -3.5', page: 0, item: filled(20, -10, 30, -3.5), moves: ['10 10'] },
+    { edge: 'bottom edge at 73', page: 0, item: filled(20, 73, 30, 80), moves: ['10 10', '20 73'] },
+    { edge: 'bottom edge at 73.5', page: 0, item: filled(20, 73.5, 30, 80), moves: ['10 10'] },
+  ])('draws an item whose $edge on page $page as $moves', ({ page, item, moves: expected }) => {
+    const edged: IllustratorDocument = { ...boards, layers: [{ name: 'Base', items: [filled(10, 10, 40, 30), filled(160, -30, 190, 0), item] }] };
+    expect(moves(contentOf(renderBoards(edged), page))).toStrictEqual(expected);
+  });
+
+  // A page that draws no item has the artboard as its ArtBox, as a single empty artboard does, wherever the artboard lies.
+  it('gives a page that draws no item its TrimBox as its ArtBox', () => {
+    const empty: IllustratorDocument = { ...boards, artboards: boards.artboards.slice(0, 2), layers: [{ name: 'Base', items: [filled(10, 10, 40, 30)] }] };
+    const boxes = renderBoards(empty).page(1).boxes();
+    expect({ art: boxes.ArtBox.rect, trim: boxes.TrimBox.rect }).toStrictEqual({ art: [3, 3, 63, 53], trim: [3, 3, 63, 53] });
   });
 
   it('refuses several artboards unless the prepared document admits them', () => {
