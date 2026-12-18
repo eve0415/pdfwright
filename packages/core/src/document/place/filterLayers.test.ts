@@ -396,6 +396,14 @@ describe('filterLayers', () => {
         filter('BT /TT 8 Tf q /OC /A BDC (A) Tj EMC Q ET'),
       ]).toStrictEqual(['', '', 'BT /TT 8 Tf q 3 Tr (A) Tj 0 Tr Q ET']);
     });
+    it('keeps a q…Q group holding a hidden show outside a text object, whose advance Q does not undo, so that a later show is extracted where the original shows it', () => {
+      const content = 'BT /F 10 Tf 50 50 Td ET q /OC /A BDC (xyxy) Tj EMC Q /OC /B BDC (B) Tj EMC';
+      const filtered = filter(content);
+      expect(filtered).toBe('BT /F 10 Tf 50 50 Td ET q 3 Tr (xyxy) Tj 0 Tr Q (B) Tj ');
+      expect(keptGlyphs(filtered, 'ignore')).toStrictEqual(keptGlyphs(content, 'default'));
+      // After xyxy, each Helvetica glyph 5 wide.
+      expect(keptGlyphs(content, 'default')).toStrictEqual([['B', 70, 50]]);
+    });
   });
 
   describe('limits', () => {
