@@ -707,6 +707,7 @@ describe('illustrator document validation', () => {
       { case: 'one length of one unit at 2 digits', array: [0.01], fractionDigits: 2 },
       { case: 'a rational length of one unit at 0 digits', array: [{ numerator: 1n, denominator: 1n }], fractionDigits: 0 },
       { case: 'a length of one unit beside one of 1 at 2 digits', array: [0.01, 1], fractionDigits: 2 },
+      { case: 'a rational length of 0 beside one of 1 at 0 digits', array: [{ numerator: 0n, denominator: 1n }, 1], fractionDigits: 0 },
     ] as const)('accepts a dash of $case', ({ array, fractionDigits }) => {
       expect(() => {
         validateDocument(dashed(array), fractionDigits);
