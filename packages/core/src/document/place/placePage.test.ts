@@ -531,6 +531,9 @@ describe('placePage', () => {
     ['', '/CA .6', 'isolated', { isolated: true, knockout: false, colorSpace: undefined, added: true }],
     ['', '/SMask<</S/Alpha>>', 'isolated', { isolated: true, knockout: false, colorSpace: undefined, added: true }],
     ['', '/BM/Difference', 'as-page', undefined],
+    ['/Group<</S/Transparency/I false/K true/CS/DeviceRGB>>', '', 'none', undefined],
+    ['/Group 5 0 R', '/BM/Difference', 'none', undefined],
+    ['', '/BM/Difference', 'none', undefined],
   ] as const)('writes the page group %s with graphics state %s and policy %s', (group, state, policy, expected) => {
     const input = loadDocument(
       makePdf(`${group}/Resources<</ExtGState<</GS<</Type/ExtGState${state}>>>>>>`, [{ number: 5, body: '<</S/Transparency/I false/K true/CS/DeviceGray>>' }]),
@@ -553,6 +556,26 @@ describe('placePage', () => {
             expected.colorSpace,
           ],
     );
+  });
+
+  it('copies no page group under group none', () => {
+    const input = loadDocument(
+      makePdf('/Contents 4 0 R/Group 5 0 R', [
+        { number: 4, body: streamBody('', contents) },
+        { number: 5, body: '<</S/Transparency/CS[/ICCBased 6 0 R]>>' },
+        { number: 6, body: streamBody('/N 3', 'profile') },
+      ]),
+    );
+    expect(placePage(createDocument(), input, 0, { group: 'as-page' }).placement.copied.objects).toBe(3);
+    expect(placePage(createDocument(), input, 0, { group: 'none' }).placement.copied.objects).toBe(1);
+  });
+
+  it('ignores a malformed page group under group none', () => {
+    const input = loadDocument(makePdf('/Contents 4 0 R/Group 7', [{ number: 4, body: streamBody('', contents) }]));
+    const isolated = (): PdfForm => placePage(createDocument(), input, 0);
+    expect(isolated).toThrow(ParseError);
+    expect(isolated).toThrow(expect.objectContaining({ offset: 0 }));
+    expect(placePage(createDocument(), input, 0, { group: 'none' }).placement.group).toBeUndefined();
   });
 
   it('enforces both copy caps at the limit and one past it', () => {
