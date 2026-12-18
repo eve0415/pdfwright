@@ -78,7 +78,7 @@ describe('the interpreter nodes a clip chain keeps', () => {
     // Only weak references to the node and its path leave this function, as when Q has restored the clip above a node the last paint was drawn under.
     const built = () => {
       const path = triangle();
-      const node: DrawClip = { kind: 'path', path, rule: 'nonzero', parent: undefined };
+      const node: DrawClip = { kind: 'path', path, rule: 'nonzero', origin: 'content', parent: undefined };
       run(() => {
         chain.clipFor(node);
       });
@@ -93,7 +93,7 @@ describe('the interpreter nodes a clip chain keeps', () => {
 
   it('drops the mask of a node that leaves the chain, while the interpreter still holds the node', async () => {
     const { chain, memory, run } = chainOf();
-    const node: DrawClip = { kind: 'path', path: triangle(), rule: 'nonzero', parent: undefined };
+    const node: DrawClip = { kind: 'path', path: triangle(), rule: 'nonzero', origin: 'content', parent: undefined };
     // Only a weak reference to the mask leaves this function.
     const masked = () => {
       let coverage: WeakRef<Uint8Array> | undefined;

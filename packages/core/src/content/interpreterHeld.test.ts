@@ -320,8 +320,13 @@ describe('what the interpretation holds', () => {
   });
 });
 
-// What kept.clips holds at each paint of `content` and after the interpretation, with the page's `resources` and the document's `objects`.
-const clipsAtPaints = (content: string, resources?: string, objects: ReadonlyArray<TestObject> = []): ReadonlyArray<number> => {
+// What kept.clips holds at each paint of `content` and after the interpretation, with the page's `resources`, the document's `objects`, the copies a caller keeps and a bound on the clipping paths' bytes.
+const clipsAtPaints = (
+  content: string,
+  resources?: string,
+  objects: ReadonlyArray<TestObject> = [],
+  { clipCopies, maxClipPathBytes }: { readonly clipCopies?: { readonly node: number; readonly point: number }; readonly maxClipPathBytes?: number } = {},
+): ReadonlyArray<number> => {
   const document = loadDocument(textPdfBytes({ pages: [{ content, ...(resources === undefined ? null : { resources }) }], objects }));
   const parts = internalsOf(document);
   if (parts === undefined) {
@@ -340,7 +345,8 @@ const clipsAtPaints = (content: string, resources?: string, objects: ReadonlyArr
   const uncounted = { reserve: (): void => undefined, release: (): void => undefined };
   withOperation([document], parts, () =>
     interpretPage(parts, 0, {
-      kept: { clips: count, content: uncounted, fonts: uncounted },
+      ...(maxClipPathBytes === undefined ? null : { maxClipPathBytes }),
+      kept: { clips: count, content: uncounted, fonts: uncounted, ...(clipCopies === undefined ? null : { clipCopies }) },
       paint: () => {
         seen.push(current);
         return undefined;
@@ -373,5 +379,51 @@ describe('the clipping paths kept, through kept.clips', () => {
       [2 * 164 + fontBytes, 0],
       [3 * 164 + fontBytes, 0],
     ]);
+  });
+});
+
+describe('the copies a caller keeps of the clipping paths, through kept.clips', () => {
+  // 1,000 bytes a node and 10 a point, so that a node's share and a point's share cannot stand in for each other.
+  const copies = { clipCopies: { node: 1000, point: 10 } };
+
+  it('takes the figure of a node and of each of its points with the node, and gives them back when Q drops it', () => {
+    // A rectangle is 5 verbs and 4 points, 69 bytes; a triangle closed by h is 4 verbs and 3 points, 52 bytes (8.5.2.1, Table 59).
+    expect([
+      clipsAtPaints('q 0 0 1 1 re W n 0 g 0 0 1 1 re f Q 0 0 1 1 re f', undefined, [], copies),
+      clipsAtPaints('q 0 0 m 1 0 l 0 1 l h W n 0 g 0 0 1 1 re f Q 0 0 1 1 re f', undefined, [], copies),
+      clipsAtPaints('q 0 0 1 1 re W n q 0 0 m 1 0 l 0 1 l h W n 0 0 1 1 re f Q 0 0 1 1 re f Q 0 0 1 1 re f', undefined, [], copies),
+    ]).toStrictEqual([
+      [0, 69 + 1000 + 40, 0, 0],
+      [0, 52 + 1000 + 30, 0, 0],
+      [0, 69 + 1000 + 40, 69 + 1000 + 40 + 52 + 1000 + 30, 69 + 1000 + 40, 0, 0],
+    ]);
+  });
+
+  it("takes a form BBox node's figures while the form runs, and gives them back when it ends", () => {
+    // 8.10.1: Do clips the form by its BBox, a rectangle of 4 points under the form's matrix, and restores the state after it.
+    const objects = [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 2 2]', '0 0 1 1 re f') }];
+    expect(clipsAtPaints('/Fm Do 0 0 1 1 re f', '/XObject<</Fm 100 0 R>>', objects, copies)).toStrictEqual([69 + 1000 + 40, 0, 0]);
+    // 8.4.2: a Q after the form restores the clip its q saved, so the page's clip node goes back too, after the form's own node has gone.
+    expect(clipsAtPaints('q 0 0 1 1 re W n /Fm Do Q 0 0 1 1 re f', '/XObject<</Fm 100 0 R>>', objects, copies)).toStrictEqual([0, 2 * (69 + 1000 + 40), 0, 0]);
+  });
+
+  it('counts each glyph of a text clip as three points, for the six numbers of its matrix, from the ET that makes the node', () => {
+    // 9.3.6: the glyphs are kept from their show, and become a node at ET; the stream's end drops it.
+    const font = '/Font<</F 100 0 R>>';
+    const objects = [{ number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' }];
+    const fontBytes = 1171;
+    expect(clipsAtPaints('BT /F 1 Tf 7 Tr (AB) Tj 0 Tr (A) Tj ET 0 0 1 1 re f', font, objects, copies)).toStrictEqual([
+      2 * 164 + fontBytes,
+      2 * 164 + fontBytes + 1000 + 2 * 3 * 10,
+      0,
+    ]);
+  });
+
+  it('keeps the copies out of maxClipPathBytes, which counts what the interpreter keeps alone', () => {
+    const content = 'q 0 0 1 1 re W n 0 0 1 1 re f Q';
+    expect(clipsAtPaints(content, undefined, [], { ...copies, maxClipPathBytes: 69 })).toStrictEqual([0, 69 + 1000 + 40, 0]);
+    const past = (): ReadonlyArray<number> => clipsAtPaints(content, undefined, [], { ...copies, maxClipPathBytes: 68 });
+    expect(past).toThrow(ResourceLimitError);
+    expect(past).toThrow(expect.objectContaining({ reason: 'clip-paths' }));
   });
 });

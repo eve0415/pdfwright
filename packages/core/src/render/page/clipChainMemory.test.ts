@@ -122,7 +122,7 @@ const unbuildable: RawPath = {
   points: Float64Array.of(0, 0, 1e300, 0, 0, 1e300),
 };
 
-const pathNode = (path: RawPath, parent: DrawClip | undefined): DrawClip => ({ kind: 'path', path, rule: 'nonzero', parent });
+const pathNode = (path: RawPath, parent: DrawClip | undefined): DrawClip => ({ kind: 'path', path, rule: 'nonzero', origin: 'content', parent });
 
 describe('the masks a clip chain reserves', () => {
   // A triangle with legs of 4 pixels holds the mask of its 4 by 4 box, one of 3 pixels a 3 by 3 box, and one of 2 pixels a 2 by 2 box, each inside the one before.
@@ -208,6 +208,7 @@ const counted = (parent: DrawClip | undefined, reads: { count: number }): DrawCl
   kind: 'path',
   path: triangle(2),
   rule: 'nonzero',
+  origin: 'content',
   get parent() {
     reads.count++;
     return parent;
