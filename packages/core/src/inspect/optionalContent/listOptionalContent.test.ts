@@ -262,12 +262,30 @@ describe('listOptionalContent groups', () => {
 const nested = (depth: number): string => `${'['.repeat(depth - 1)}10 0 R${']'.repeat(depth - 1)}`;
 const nestedTree = (depth: number): ReadonlyArray<OptionalContentOrderNode> => (depth === 1 ? [group(10)] : [collection(undefined, nestedTree(depth - 1))]);
 
-// Arrays 50 onward, each holding the next twice, the last holding groups 10 and 11.
-const doubling = (levels: number): ReadonlyArray<TestObject> =>
+// Arrays 50 onward, each holding the next twice, the last holding groups 10 and 11 and then `last`.
+const doubling = (levels: number, last = ''): ReadonlyArray<TestObject> =>
   Array.from({ length: levels }, (_, index) => ({
     number: 50 + index,
-    body: index === levels - 1 ? '[10 0 R 11 0 R]' : `[${String(51 + index)} 0 R ${String(51 + index)} 0 R]`,
+    body: index === levels - 1 ? `[10 0 R 11 0 R${last}]` : `[${String(51 + index)} 0 R ${String(51 + index)} 0 R]`,
   }));
+
+// The node lists of `order`, an Order holding one collection whose arrays each hold the next twice, as pairs of the first and second child's lists at each level, and the list at the bottom.
+const doubledLists = (order: ReadonlyArray<OptionalContentOrderNode> | undefined, levels: number) => {
+  const [top] = order ?? [];
+  assert(order?.length === 1 && top?.kind === 'collection');
+  const lists = new Set([order]);
+  const pairs: Array<readonly [ReadonlyArray<OptionalContentOrderNode>, ReadonlyArray<OptionalContentOrderNode>]> = [];
+  let level = top.children;
+  lists.add(level);
+  for (let index = 0; index < levels - 1; index++) {
+    const [first, second] = level;
+    assert(level.length === 2 && first?.kind === 'collection' && second?.kind === 'collection');
+    pairs.push([first.children, second.children]);
+    level = first.children;
+    lists.add(level);
+  }
+  return { lists, pairs, bottom: level };
+};
 
 describe('listOptionalContent order', () => {
   // ISO 32000-1:2008, Table 101: an array after a group is its children; a first text-string element labels an array, which then does not nest under a group.
@@ -327,24 +345,25 @@ describe('listOptionalContent order', () => {
 
   it('shares the node list of an array reached from several places, so that a file of a few kilobytes gives a tree linear in it', () => {
     const { order } = listOptionalContent(file(properties('10 0 R 11 0 R', '/Order[50 0 R]'), [...groupObjects(), ...doubling(18)]));
-    const [top] = order ?? [];
-    assert(order?.length === 1 && top?.kind === 'collection');
-    const lists = new Set([order]);
-    const pairs: Array<readonly [ReadonlyArray<OptionalContentOrderNode>, ReadonlyArray<OptionalContentOrderNode>]> = [];
-    let level = top.children;
-    lists.add(level);
-    for (let index = 0; index < 17; index++) {
-      const [first, second] = level;
-      assert(level.length === 2 && first?.kind === 'collection' && second?.kind === 'collection');
-      pairs.push([first.children, second.children]);
-      level = first.children;
-      lists.add(level);
-    }
+    const { lists, pairs, bottom } = doubledLists(order, 18);
     for (const [first, second] of pairs) {
       expect(first).toBe(second);
     }
-    expect(level).toStrictEqual([group(10), group(11)]);
+    expect(bottom).toStrictEqual([group(10), group(11)]);
     expect(lists.size).toBe(19);
+  });
+
+  it('shares the node lists of arrays that lead back to an array being read, leaving that array out once', () => {
+    const inventory = listOptionalContent(file(properties('10 0 R 11 0 R', '/Order[50 0 R]'), [...groupObjects(), ...doubling(18, ' 50 0 R')]));
+    const { lists, pairs, bottom } = doubledLists(inventory.order, 18);
+    for (const [first, second] of pairs) {
+      expect(first).toBe(second);
+    }
+    expect(bottom).toStrictEqual([group(10), group(11)]);
+    expect(lists.size).toBe(19);
+    expect(inventory.warnings).toStrictEqual([
+      { code: 'optional-content', detail: "the default configuration's Order reaches 1 array again while reading it, which it leaves out" },
+    ]);
   });
 
   it('charges the entries of a shared array once', () => {

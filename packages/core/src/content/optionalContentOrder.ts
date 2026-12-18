@@ -32,12 +32,11 @@ export interface OrderReading {
   readonly leftOut: (why: 'cycle' | 'not-array') => void;
 }
 
-// What reading one array gave: its label, its nodes, its height in arrays and the depth of the shallowest array still being read that it leads back to, or Infinity.
+// What reading one array gave: its label, its nodes and its height in arrays.
 interface ArrayRead {
   readonly label: OrderLabel | undefined;
   readonly nodes: ReadonlyArray<OrderNode>;
   readonly height: number;
-  readonly reached: number;
 }
 
 interface Frame {
@@ -50,7 +49,6 @@ interface Frame {
   // A listed group read as the previous item, whose children are known once the next item is.
   pending: PdfReference | undefined;
   height: number;
-  reached: number;
 }
 
 const NO_CHILDREN: ReadonlyArray<OrderNode> = Object.freeze([]);
@@ -73,7 +71,6 @@ const settle = (frame: Frame): void => {
 // ISO 32000-1:2008, Table 101: an array that follows a group holds the group's children, and a first element that is a text string labels the array, which then does not communicate nesting.
 const attach = (frame: Frame, read: ArrayRead): void => {
   frame.height = Math.max(frame.height, read.height + 1);
-  frame.reached = Math.min(frame.reached, read.reached);
   if (frame.pending !== undefined && read.label === undefined) {
     frame.nodes.push(groupNode(frame.pending, read.nodes));
     frame.pending = undefined;
@@ -86,13 +83,13 @@ const attach = (frame: Frame, read: ArrayRead): void => {
 /**
  * Reads the Order array of an optional content configuration (ISO 32000-1:2008, 8.11.4.3, Table 101) as a tree, or undefined when the value is absent, null or a free or stale reference.
  * A reference to a group `listed` accepts is a group node, and an array without a label right after it, as the next item, is its children; any other array is a collection, labelled when its first element is a text string. A group `listed` refuses, and any other item, is left out, so an array after such a group is a collection.
- * Each indirect array is read once, its entries counted once, and its node list frozen and shared wherever it is reached, so that the tree stays linear in the file; a list that leads back to an array being read above it depends on where it was entered and is read again wherever it is reached. An array reached again while it is being read is left out, as is an Order that is not an array, each told to `leftOut`.
+ * Each indirect array is read once, its entries counted once, and its node list frozen and shared wherever it is reached, so that the tree stays linear in the file. An array reached again while it is being read is left out, as is an Order that is not an array, each told to `leftOut`; a list that leads back to an array being read is kept as that first reading left it, so the place of the cut depends only on the file.
  * The arrays are walked with an explicit stack, and nesting past MAX_ORDER_DEPTH arrays throws ResourceLimitError `optional-content-order-depth` (CWE-674, CWE-400), wherever a shared list is reached.
  */
 export const readOptionalContentOrder = (value: PdfDirectObject | undefined, reading: OrderReading): ReadonlyArray<OrderNode> | undefined => {
   const kept = new Map<string, ArrayRead>();
-  // The indirect arrays being read, by reference, with the depth each was entered at.
-  const active = new Map<string, number>();
+  // The indirect arrays being read, by reference.
+  const active = new Set<string>();
   const frameOf = (array: Extract<PdfObject, { readonly kind: 'array' }>, key: string | undefined, depth: number): Frame => {
     if (depth > MAX_ORDER_DEPTH) {
       throw depthLimit();
@@ -102,17 +99,16 @@ export const readOptionalContentOrder = (value: PdfDirectObject | undefined, rea
     const labelValue = first === undefined ? undefined : reading.read(first);
     const label = labelValue?.kind === 'string' ? { text: reading.decode(labelValue.bytes), bytes: labelValue.bytes } : undefined;
     if (key !== undefined) {
-      active.set(key, depth);
+      active.add(key);
     }
-    return { items: array.items, index: label === undefined ? 0 : 1, key, depth, label, nodes: [], pending: undefined, height: 1, reached: Infinity };
+    return { items: array.items, index: label === undefined ? 0 : 1, key, depth, label, nodes: [], pending: undefined, height: 1 };
   };
-  // A frame for an array, a kept read for an indirect array read before, the depth of the array being read that it is, or undefined for a value that is not an array.
-  const open = (item: PdfDirectObject, depth: number): Frame | ArrayRead | number | undefined => {
+  // A frame for an array, a kept read for an indirect array read before, `cycle` for an array being read, or undefined for a value that is not an array.
+  const open = (item: PdfDirectObject, depth: number): Frame | ArrayRead | 'cycle' | undefined => {
     const key = item.kind === 'reference' ? keyOf(item) : undefined;
     if (key !== undefined) {
-      const entered = active.get(key);
-      if (entered !== undefined) {
-        return entered;
+      if (active.has(key)) {
+        return 'cycle';
       }
       const known = kept.get(key);
       if (known !== undefined) {
@@ -139,14 +135,10 @@ export const readOptionalContentOrder = (value: PdfDirectObject | undefined, rea
     if (item === undefined) {
       settle(frame);
       stack.pop();
-      // A list that leads back to no array above its own is the same wherever it is reached, so it is kept and shared.
-      const independent = frame.reached >= frame.depth;
-      const read: ArrayRead = { label: frame.label, nodes: Object.freeze(frame.nodes), height: frame.height, reached: independent ? Infinity : frame.reached };
+      const read: ArrayRead = { label: frame.label, nodes: Object.freeze(frame.nodes), height: frame.height };
       if (frame.key !== undefined) {
         active.delete(frame.key);
-        if (independent) {
-          kept.set(frame.key, read);
-        }
+        kept.set(frame.key, read);
       }
       const parent = stack.at(-1);
       if (parent === undefined) {
@@ -162,9 +154,8 @@ export const readOptionalContentOrder = (value: PdfDirectObject | undefined, rea
       continue;
     }
     const child = open(item, frame.depth + 1);
-    if (typeof child === 'number') {
+    if (child === 'cycle') {
       reading.leftOut('cycle');
-      frame.reached = Math.min(frame.reached, child);
       settle(frame);
     } else if (child === undefined) {
       settle(frame);
