@@ -601,8 +601,8 @@ it('renders the layers from successive draws after refusing a changed registrati
   expect(draw).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
   expect(await renderLayerPage(dir.path, 'placed', target.save().toBytes())).toStrictEqual(expected);
   expect([firstForm.placement.optionalContent, next.placement.optionalContent]).toStrictEqual([
-    { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1, alternateConfigurations: 0 },
-    { groups: [carried(20, 'A', 'on', false), carried(21, 'B', 'off', false)], hidden: 1, alternateConfigurations: 0 },
+    { groups: [carried(20, 'A', 'on', true), carried(21, 'B', 'off', true)], hidden: 1, kept: [], alternateConfigurations: 0 },
+    { groups: [carried(20, 'A', 'on', false), carried(21, 'B', 'off', false)], hidden: 1, kept: [], alternateConfigurations: 0 },
   ]);
 });
 

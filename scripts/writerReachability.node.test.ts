@@ -93,7 +93,17 @@ describe('font writer reachability', () => {
         specifier,
         true,
         specifier !== '@pdfwright/core/testing' && specifier !== '@pdfwright/core/render'
-          ? ['copyPage.ts', 'groupValue.ts', 'layerArray.ts', 'mergeOptionalContent.ts', 'placePage.ts', 'placementHost.ts']
+          ? [
+              'copyPage.ts',
+              'filterLayers.ts',
+              'groupValue.ts',
+              'layerArray.ts',
+              'mergeOptionalContent.ts',
+              'placePage.ts',
+              'placementHost.ts',
+              'resourceNames.ts',
+              'selectedLayers.ts',
+            ]
               .map(file => path.join(PLACE, file))
               .toSorted()
           : [],
