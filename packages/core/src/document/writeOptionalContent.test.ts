@@ -356,6 +356,8 @@ const right = (content: ContentBuilder): void => {
   content.fill('nonzero');
 };
 
+const pixels = ({ rgba }: { readonly rgba: Uint8ClampedArray<ArrayBuffer> }): string => new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength).toHex();
+
 describe('initial state and lock', () => {
   it.each<{ groups: ReadonlyArray<Created>; written: string }>([
     {
@@ -407,8 +409,9 @@ describe('initial state and lock', () => {
       const shown = renderPage(loadDocument(layered({})), 0, { optionalContent });
       const hidden = renderPage(loadDocument(layered({ visible: false })), 0, { optionalContent });
       expect([hidden.warnings, shown.warnings]).toStrictEqual([[], []]);
-      expect(hidden.rgba).toStrictEqual(expected.rgba);
-      expect(shown.rgba).not.toStrictEqual(expected.rgba);
+      // Compared as hex, so that a failure prints one string rather than a diff of every pixel.
+      expect(pixels(hidden)).toBe(pixels(expected));
+      expect(pixels(shown)).not.toBe(pixels(expected));
     }
   });
 
