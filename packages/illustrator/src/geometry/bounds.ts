@@ -102,7 +102,7 @@ interface SegmentTangents {
 const direction = (from: Vector, to: Vector): Vector | undefined => {
   const dx = to[0] - from[0];
   const dy = to[1] - from[1];
-  const length = Math.hypot(dx, dy);
+  const length = Math.sqrt(dx * dx + dy * dy);
   return length === 0 ? undefined : [dx / length, dy / length];
 };
 
