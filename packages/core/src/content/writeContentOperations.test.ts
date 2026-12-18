@@ -278,6 +278,18 @@ describe('writeContentOperations', () => {
       expect(roundTrip(operations)).toBe('BI /W 5 /H 1 /BPC 8 /CS /G ID ab\nEI\n%\nEI\n');
     });
 
+    it('lengthens the comment when the operation it moves would put another measured position where data would end', () => {
+      const operations = read('BI /W 45 /H 1 /BPC 8 /CS /G ID a EI BI /W 12 /H 1 /BPC 8 /CS /G ID b EI 1 EI');
+      expect(operations).toEqual([image([], gray(45), 'a'), image([], gray(12), 'b'), operation('EI', integer(1))]);
+      expect(roundTrip(operations)).toBe('BI /W 45 /H 1 /BPC 8 /CS /G ID a\nEI\nBI /W 12 /H 1 /BPC 8 /CS /G ID b\nEI\n%%%%%%\n1 EI\n');
+    });
+
+    it('lengthens the comment when its own line feed would fall on a measured position before an EI operation', () => {
+      const operations = read('BI /W 42 /H 1 /BPC 8 /CS /G ID a EI BI /W 8 /H 1 /BPC 8 /CS /G ID b EI EI');
+      expect(operations).toEqual([image([], gray(42), 'a'), image([], gray(8), 'b'), operation('EI')]);
+      expect(roundTrip(operations)).toBe('BI /W 42 /H 1 /BPC 8 /CS /G ID a\nEI\nBI /W 8 /H 1 /BPC 8 /CS /G ID b\nEI\n%%%%\nEI\n');
+    });
+
     it('refuses data that would read back ending at white space, EI and white space it holds', () => {
       expect(refusal([operation('q'), image([], [name('F'), name('Fl')], 'ab\nEI\ncd')])).toEqual(imageData(1));
     });
@@ -346,9 +358,9 @@ describe('writeContentOperations', () => {
 
     // Source text as the reader meets it: inline images of the measured class, short and exact, of the JPEG class and of the first-EI class, ID and EI operators, strings holding white space and EI, and comments.
     const piece = fc.oneof(
-      fc.constantFrom('q', 'Q', 'ID', 'EI', '( EI ) Tj', '(a\nEI\nb) Tj', '% EI \n', '1 0 0 1 2 3 cm', '[ EI ] TJ'),
+      fc.constantFrom('q', 'Q', 'ID', 'EI', '1 EI', '( EI ) Tj', '(a\nEI\nb) Tj', '% EI \n', '1 0 0 1 2 3 cm', '[ EI ] TJ'),
       fc
-        .tuple(characters(['a', ' ', '\n', 'E', 'I'], 8), fc.integer({ min: -3, max: 12 }))
+        .tuple(characters(['a', ' ', '\n', 'E', 'I'], 8), fc.oneof(fc.integer({ min: -3, max: 12 }), fc.integer({ min: 13, max: 120 })))
         .map(([bytes, extra]) => `BI /W ${String(bytes.length + extra)} /H 1 /BPC 8 /CS /G ID ${bytes}\nEI`),
       fc.constant('BI /F /DCT ID ÿØÿþ\u0000\u0006 EI ÿÙ\nEI'),
       characters(['6', '1', ' ', '\n', 'E'], 6).map(bytes => `BI /F /AHx ID ${bytes}>\nEI`),

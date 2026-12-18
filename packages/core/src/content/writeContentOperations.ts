@@ -7,7 +7,7 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { DEFAULT_WALK_LIMITS, ValueWalk } from '../object/valueWalk.ts';
-import { isRegular } from '../parse/characterClass.ts';
+import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 import { nameSpellingLength, writeDirectWith } from '../serialize/serializeObject.ts';
 
@@ -153,6 +153,9 @@ const writeOperands = (writer: ByteWriter, operands: ReadonlyArray<ContentOperan
   }
 };
 
+// What follows inline image data: a line feed, EI and a line feed (ISO 32000-1:2008, 8.9.7).
+const IMAGE_END = Uint8Array.of(0x0a, 0x45, 0x49, 0x0a);
+
 /** Measured positions of short images not yet passed, smallest first: a binary heap. */
 class Positions {
   private readonly heap: Array<number> = [];
@@ -201,24 +204,75 @@ class Positions {
   }
 }
 
+/** The bytes of the operation written next, read by offset, and -1 past them: its head, and for an inline image one space, the data and its end. */
+type OperationBytes = (offset: number) => number;
+
+/** For each offset of an operation, whether a white-space run starts there that EI and white space follow within the operation, where a measured length ending at it would end the data (`InlineImageEnds.eiAfter`); the last byte, the line feed, is left to the next operation. */
+const eiRuns = (bytes: OperationBytes, length: number): Uint8Array => {
+  const runs = allocateBytes(length, 'the white-space runs of an operation');
+  let next = length - 1;
+  for (let offset = length - 2; offset >= 0; offset--) {
+    if (isWhitespace(bytes(offset))) {
+      runs[offset] = bytes(next) === 0x45 && bytes(next + 1) === 0x49 && next + 2 < length && isWhitespace(bytes(next + 2)) ? 1 : 0;
+    } else {
+      next = offset;
+    }
+  }
+  return runs;
+};
+
+// A comment of `comment` bytes, `%` and a line feed, and then the operation: whether the measured position `relative` to where the comment starts ends no data there.
+const keeps = (relative: number, comment: number, length: number, startsWithEi: boolean, runs: () => Uint8Array): boolean => {
+  if (comment > 0 && relative <= comment - 2) {
+    return true;
+  }
+  if (relative === comment - 1) {
+    return !startsWithEi;
+  }
+  const offset = relative - comment;
+  return offset >= length - 1 || runs()[offset] === 0;
+};
+
+// How many checks of a measured position against a comment length one operation may make, for each of its bytes and positions, so that the search stays linear.
+const SEARCH_FACTOR = 8;
+
 /**
  * Writes the comment, if any, that an operation of `length` bytes written next needs.
  * Unfiltered data whose parameters measure more bytes than it holds ends at its measured length when white space and EI follow there (`inlineImageExtent`), so a measured position in the operation, or on the line feed before it, is covered with `%` bytes, which are no white space; the lexer skips the comment (ISO 32000-1:2008, 7.2.3).
- * A comment is at most `length` plus 2 bytes, so the output stays a constant factor of the operations; a position the comment and the operation it moves leave uncovered is left for the read-back check.
+ * The comment moves the operation, so a longer one is tried when a position then falls where it would end data, up to `length` plus 2 bytes, which keeps the output a constant factor of the operations; a position no such comment keeps is left for the read-back check.
  */
-const writeComment = (output: ByteWriter, positions: Positions, length: number): void => {
+const writeComment = (output: ByteWriter, positions: Positions, bytes: OperationBytes, length: number): void => {
   const position = output.length;
   while (positions.first !== undefined && positions.first < position - 1) {
     positions.pop();
   }
-  let comment = 0;
-  for (let first = positions.first; first !== undefined && first < position + comment + length; first = positions.first) {
-    const covering = Math.max(1, first - position + 1) + 1;
-    if (covering > length + 2) {
+  const longest = length + 2;
+  const near: Array<number> = [];
+  let shortest = 0;
+  for (let first = positions.first; first !== undefined && first < position + longest + length; first = positions.first) {
+    near.push(first - position);
+    positions.pop();
+    if (first < position + length) {
+      shortest = Math.max(1, first - position + 1) + 1;
+    }
+  }
+  const startsWithEi = bytes(0) === 0x45 && bytes(1) === 0x49 && isWhitespace(bytes(2));
+  let runs: Uint8Array | undefined;
+  const operationRuns = (): Uint8Array => (runs ??= eiRuns(bytes, length));
+  let budget = SEARCH_FACTOR * (length + near.length);
+  let comment = shortest;
+  for (let candidate = shortest; candidate <= longest && budget > 0; candidate = candidate === 0 ? 2 : candidate + 1) {
+    budget -= near.length;
+    if (near.every(relative => keeps(relative, candidate, length, startsWithEi, operationRuns))) {
+      comment = candidate;
       break;
     }
-    comment = covering;
-    positions.pop();
+  }
+  // A position on the operation's line feed or past it is the next operation's to keep.
+  for (const relative of near) {
+    if (relative >= comment + length - 1) {
+      positions.push(position + relative);
+    }
   }
   if (comment > 0) {
     output.writeRepeated(0x25, comment - 1);
@@ -255,7 +309,7 @@ const checkFractionDigits = (options: unknown): number | undefined => {
  * Tokens are separated by one space and each operation ends with a line feed. An inline image is written as its operands, BI, its parameters and ID, one space, its stored data, a line feed and EI (8.9.7), with no `/L` added and no data re-encoded.
  * Reals are written as the shortest decimal that reads back as the same number, with no exponent (7.3.3) and `.0` on a whole value, or rounded as `serializeObject` rounds them when `fractionDigits` is set; names of any length with a null byte as `#00`, references with any safe integers, and stray delimiters as their bytes.
  * Before an operation that holds the position at which an unfiltered inline image's parameters measure its data to end, past the data it holds, a comment of `%` bytes covers that position, so that the image reads back with the data it holds.
- * A list `readContentOperations` yields round-trips, except an inline image that ran to the end of its stream with no EI and whose data past its measured length is white space, which written with EI would read back shorter and is refused. A comment is at most two bytes longer than the operation it precedes, so that the output stays a constant factor of the operations; where the measured positions of several images fall in one operation and that bound leaves one where the image would end, the image is refused too.
+ * A list `readContentOperations` yields round-trips, except an inline image that ran to the end of its stream with no EI and whose data past its measured length is white space, which written with EI would read back shorter and is refused. A comment is at most two bytes longer than the operation it precedes, so that the output stays a constant factor of the operations, and an image whose measured position no such comment keeps from ending its data is refused too.
  * A dictionary entry whose value is null reads back absent (7.3.7), and the operands the reader returns after the last operator have no place in the input.
  *
  * Throws InvalidArgumentError with reason `content-operation`, naming the operation's index, for an operation whose bytes would read back as different operations or past a limit of the reader that no option raises: an operator that does not lex as one keyword of its spelling, or is `true`, `false` or `null`; `R` after two integer operands, which reads back as a reference; an `invalid` operand that does not lex as one invalid token of its reason, or, inside an array or dictionary, as a keyword the parser keeps; an inline image on an operator other than BI; a BI without an image followed by an `ID` operation; a name whose escaped spelling is longer than 65,536 bytes; more than 16,384 operands, or parameters, in one operation; and an operand of more than 16,384 values, itself included and dictionary keys not.
@@ -293,7 +347,7 @@ export const writeContentOperations = (operations: Iterable<WrittenContentOperat
     head.writeBytes(bytes);
     if (inlineImage === undefined) {
       head.writeByte(0x0a);
-      writeComment(output, positions, head.length);
+      writeComment(output, positions, offset => head.at(offset), head.length);
       head.moveTo(output);
     } else {
       const { parameters, data } = inlineImage;
@@ -302,12 +356,26 @@ export const writeContentOperations = (operations: Iterable<WrittenContentOperat
       head.writeAscii(' ID');
       const idEnd = head.length;
       // One white-space character after ID (8.9.7), then the data, a line feed, EI and a line feed.
-      writeComment(output, positions, head.length + 1 + data.length + 4);
+      const dataStart = head.length + 1;
+      const dataEnd = dataStart + data.length;
+      writeComment(
+        output,
+        positions,
+        offset =>
+          offset < dataStart - 1
+            ? head.at(offset)
+            : offset < dataStart
+              ? 0x20
+              : offset < dataEnd
+                ? (data[offset - dataStart] ?? -1)
+                : (IMAGE_END[offset - dataEnd] ?? -1),
+        dataEnd + IMAGE_END.length,
+      );
       const at = output.length;
       head.moveTo(output);
       output.writeByte(0x20);
       output.writeBytes(data);
-      output.writeAscii('\nEI\n');
+      output.writeBytes(IMAGE_END);
       const start = at + idEnd + 1;
       const measured = unfilteredImageLength(directValues(parameters));
       if (measured !== undefined && measured > data.length) {
