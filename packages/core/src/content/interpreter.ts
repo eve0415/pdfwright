@@ -668,6 +668,14 @@ export interface InterpretHandlers {
   readonly draw?: (event: DrawEvent) => InterpretControl;
   /** Receives every warning in report order with its full detail, so the interpretation keeps no warning list and determines `complete` the same way. */
   readonly warning?: (warning: InspectWarning) => void;
+  /** Called under `optionalContentRecording: 'record'` with each optional content value the content reaches where it reaches it, whether or not anything is painted under it: the value of each BDC with the tag OC and a named property list, and the OC entry of each form and image drawn and of each annotation whose appearance is drawn (ISO 32000-1:2008, 8.11.3.2 and 8.11.3.3). */
+  readonly optionalContentNamed?: (event: OptionalContentNamedEvent) => void;
+}
+
+/** An optional content value the content reaches; see InterpretHandlers `optionalContentNamed`. */
+export interface OptionalContentNamedEvent {
+  /** The entry as written, a reference to the group or membership dictionary where it is indirect. */
+  readonly value: PdfDirectObject;
 }
 
 export interface InterpretOptions extends InterpretHandlers {
@@ -713,12 +721,12 @@ export interface InterpretOptions extends InterpretHandlers {
   /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
   readonly optionalContent?: OptionalContent | 'ignore';
   /**
-   * `record` keeps which optional content each paint is under, whatever `optionalContent` says: the value the named property list of each BDC with the tag OC selects, on its `MarkedContent`, and the OC entries of the annotation, forms and image drawing each paint, on the paint event's `optionalContentValues`, which OptionalContent `groupsOf` turns into groups. It reads nothing more than the entries it keeps, and charges nothing. `off`, the default, keeps none of them. A draw `once-per-state` skips makes no events, so nothing is recorded for it.
+   * `record` keeps which optional content each paint is under, whatever `optionalContent` says: the value the named property list of each BDC with the tag OC selects, on its `MarkedContent`, and the OC entries of the annotation, forms and image drawing each paint, on the paint event's `optionalContentValues`, which OptionalContent `groupsOf` turns into groups; and it calls `optionalContentNamed` with each of those values where the content reaches it. It reads nothing more than the entries it keeps, and charges nothing. `off`, the default, keeps none of them and calls no `optionalContentNamed`. A draw `once-per-state` skips makes no events, so nothing is recorded for it, and `optionalContentNamed` is refused with `once-per-state`.
    */
   readonly optionalContentRecording?: 'off' | 'record';
   /**
    * `every-draw`, the default, runs a form XObject each time Do draws it. `once-per-state` runs it once for each distinct state that can change what it paints, as `FormMemo` keys a draw, and skips a later draw in an equal state: the skipped draw makes no events and counts nothing past its own Do operation: no decode, no content bytes, operations or glyphs of the form. A draw whose first run made a paint event that `endsWait` says would end a wait is run instead.
-   * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, one drawn under a current transformation matrix that is not finite or in a tiling cell that a paint under one draws, and one whose run made a paint event under such a matrix are run each time, and a run in which the paint handler or a font load fails with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
+   * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, one drawn under a current transformation matrix that is not finite or in a tiling cell that a paint under one draws, and one whose run made a paint event under such a matrix are run each time, and a run in which the paint handler or a font load fails with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey`, `glyph` or `optionalContentNamed` handler, whose events depend on more than the key holds.
    */
   readonly forms?: 'every-draw' | 'once-per-state';
   /**
@@ -1748,6 +1756,15 @@ class Interpreter {
     }
     this.complete &&= membership.complete;
     return membership.visibility === 'hidden' && membership.contested ? 'contested' : membership.visibility;
+  }
+
+  // Records an optional content value the content reaches, and returns it, under recording; returns undefined otherwise.
+  private reached(value: PdfDirectObject | undefined): PdfDirectObject | undefined {
+    if (!this.recording || value === undefined) {
+      return undefined;
+    }
+    this.handlers.optionalContentNamed?.({ value });
+    return value;
   }
 
   // Whether optional content hides what is painted now: the whole stream, or a sequence opened in it. A sequence open where the stream was drawn is not counted again, so a soft mask's group, which starts visible, is hidden only by its own sequences.
@@ -3862,7 +3879,7 @@ class Interpreter {
           tag: nameBytes(tag),
           properties,
           optionalContent: shown,
-          ...(this.recording && marksOptional ? { optionalContentValue: named } : null),
+          ...(marksOptional && this.reached(named) !== undefined ? { optionalContentValue: named } : null),
           hiddenFrom: hides ? position : this.markedContent.at(-1)?.hiddenFrom,
           agreedFrom: visibility === 'hidden' ? position : this.markedContent.at(-1)?.agreedFrom,
           textObject: this.textObject,
@@ -4078,7 +4095,7 @@ class Interpreter {
         hidden,
         skippable: hidden !== false,
         // 8.11.3.3: the annotation's OC entry applies to its whole appearance.
-        optionalContentValue: this.recording ? annotation.get(OPTIONAL_CONTENT) : undefined,
+        optionalContentValue: this.reached(annotation.get(OPTIONAL_CONTENT)),
       };
       // With a draw handler, an error read as unreadable content, from the draw handler or another, ends the appearance as it ends a content stream, and the next annotation is drawn; without one, such an error leaves as it did before draw events existed.
       try {
@@ -4213,7 +4230,7 @@ class Interpreter {
     const visibility = this.optionalContent === undefined ? 'none' : this.visibility(object.dictionary.get(OPTIONAL_CONTENT));
     const own: Hiding = visibility === 'hidden' || (visibility === 'contested' && 'contested');
     const hidden = hiding(own, this.hiddenIn(scope));
-    const optionalContentValue = this.recording ? object.dictionary.get(OPTIONAL_CONTENT) : undefined;
+    const optionalContentValue = this.reached(object.dictionary.get(OPTIONAL_CONTENT));
     if (kind === 'Form') {
       const reference = value?.kind === 'reference' ? value : undefined;
       const { sources, colour } = scope.context;
@@ -4532,9 +4549,11 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   // A skipped draw makes none of these events, and the key leaves out what they report beyond paints, such as whether a selection is skippable.
   if (
     forms === 'once-per-state' &&
-    [options.select, options.text, options.cover, options.fontKey, options.glyph, options.draw].some(handler => handler !== undefined)
+    [options.select, options.text, options.cover, options.fontKey, options.glyph, options.draw, options.optionalContentNamed].some(
+      handler => handler !== undefined,
+    )
   ) {
-    throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey, glyph or draw handler');
+    throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey, glyph, optionalContentNamed or draw handler');
   }
   // A cache made here is the call's own, so it takes through `held` as the interpretation does and gives back when it ends.
   const fonts = options.fonts ?? new FontCache(document, undefined, 'least-recently-used', 'all', options.held);

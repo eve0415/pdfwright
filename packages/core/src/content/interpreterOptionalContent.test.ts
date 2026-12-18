@@ -6,6 +6,7 @@ import type { ColorSelectEvent, CoverEvent, GlyphDrawnEvent, InterpretOptions, I
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
@@ -507,18 +508,26 @@ describe('recording the optional content each paint is under', () => {
   const NAMED = '/Properties<</On 10 0 R/Off 11 0 R/Design 13 0 R/Some 40 0 R/Ve 41 0 R/AllOff 42 0 R>>';
 
   // Each paint as its kind, the OC entries of what draws it, the OC values of its marked content, and the groups each of those values names by a reader of the default configuration.
-  const recorded = (
+  interface Recording {
+    readonly document: ReturnType<typeof textPdf>;
+    readonly paints: ReadonlyArray<PaintEvent>;
+    readonly named: ReadonlyArray<string>;
+  }
+
+  // Interprets one page recording optional content, with optional content ignored or read under the default configuration.
+  const recording = (
     mode: 'ignore' | 'default',
     content: string,
     objects: ReadonlyArray<TestObject> = [],
     { resources = '', entries = '', options = {} }: { resources?: string; entries?: string; options?: InterpretOptions } = {},
-  ): Array<[string, Array<string>, Array<string>, Array<ReadonlyArray<string>>]> => {
+  ): Recording => {
     const document = textPdf({
       pages: [{ content, resources: `${NAMED}${resources}`, entries }],
       objects: [...GROUPS, ...MEMBERSHIPS, ...objects],
       catalog: RECORDED_CATALOG,
     });
     const paints: Array<PaintEvent> = [];
+    const named: Array<string> = [];
     interpretPage(document, 0, {
       ...options,
       optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(document),
@@ -526,7 +535,16 @@ describe('recording the optional content each paint is under', () => {
       paint: event => {
         paints.push(event);
       },
+      optionalContentNamed: ({ value }) => {
+        named.push(shown(value));
+      },
     });
+    return { document, paints, named };
+  };
+
+  // Each paint as its kind, the OC entries of what draws it, the OC values of its marked content, and the groups each of those values names by a reader of the default configuration.
+  const recorded = (...args: Parameters<typeof recording>): Array<[string, Array<string>, Array<string>, Array<ReadonlyArray<string>>]> => {
+    const { document, paints } = recording(...args);
     const groups = new OptionalContent(document);
     return paints.map(paint => {
       const values = [...(paint.optionalContentValues ?? []), ...marked(paint)];
@@ -605,6 +623,22 @@ describe('recording the optional content each paint is under', () => {
       expect(recorded(mode, `/OC /${name} BDC ${FILL} EMC`)).toStrictEqual([['fill', [], values, groups]]);
     });
 
+    it('reports each value the content reaches where it reaches it, with nothing painted under it too', () => {
+      // An empty sequence, a form and an annotation appearance that paint nothing, and an image, in that order; the inline property list reaches none.
+      const objects = [
+        form(20, '/OC 11 0 R', ''),
+        image(21, '/ColorSpace/DeviceGray/BitsPerComponent 8/OC 41 0 R'),
+        annotation(22, '/OC 42 0 R'),
+        form(30, '', ''),
+      ];
+      const result = recording(mode, '/OC /On BDC EMC /F Do /OC /Design BDC /Im Do EMC /OC <</Type/OCG/Name(Inline)>> BDC EMC', objects, {
+        resources: '/XObject<</F 20 0 R/Im 21 0 R>>',
+        entries: '/Annots[22 0 R]',
+        options: { annotations: 'printable' },
+      });
+      expect([result.named, result.paints.map(paint => paint.kind)]).toStrictEqual([['10 0 R', '11 0 R', '13 0 R', '41 0 R', '42 0 R'], ['image']]);
+    });
+
     it('records nothing for an inline property list, which is not optional content', () => {
       // 8.11.3.2: the property list "shall be a named resource listed in the Properties subdictionary".
       expect(recorded(mode, `/OC <</Type/OCG/Name(Inline)>> BDC ${FILL} EMC /Span /On BDC ${FILL} EMC`)).toStrictEqual([
@@ -612,6 +646,20 @@ describe('recording the optional content each paint is under', () => {
         ['fill', [], [], []],
       ]);
     });
+  });
+
+  it('reports no value unless recording, and refuses the report with forms once-per-state', () => {
+    const named: Array<PdfDirectObject> = [];
+    const document = textPdf({ pages: [page(`/OC /On BDC ${FILL} EMC`)], objects: GROUPS, catalog: CATALOG });
+    const options: InterpretOptions = {
+      optionalContentNamed: ({ value }) => {
+        named.push(value);
+      },
+    };
+    interpretPage(document, 0, options);
+    interpretPage(document, 0, { ...options, optionalContentRecording: 'off', optionalContent: new OptionalContent(document) });
+    expect(named).toStrictEqual([]);
+    expect(() => interpretPage(document, 0, { ...options, optionalContentRecording: 'record', forms: 'once-per-state' })).toThrow(InvalidArgumentError);
   });
 
   it('records nothing unless asked, and changes no event, warning or completeness when it records', () => {
