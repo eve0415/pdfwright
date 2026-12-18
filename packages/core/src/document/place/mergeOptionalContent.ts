@@ -10,7 +10,7 @@ import { checkOptionalContentEntries, readOptionalContentConfiguration } from '.
 import { unreadable } from '../../content/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { dictionaryOf, latin1, nameOf } from '../../font/fontValues.ts';
-import { readTextString } from '../../metadata/documentInfo.ts';
+import { decodeTextString } from '../../metadata/documentInfo.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
@@ -596,7 +596,7 @@ export const prepareOptionalContent = (
       continue;
     }
     const labelValue = read(entries.get(NAME));
-    const name = labelValue?.kind === 'string' ? readTextString(labelValue.bytes, version).text : '';
+    const name = labelValue?.kind === 'string' ? decodeTextString(labelValue.bytes, version).text : '';
     groups.push({ id, name, state, intents, effective, locked: rules?.locked.has(label) ?? false });
   }
   if (policy === 'merge') {
