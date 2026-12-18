@@ -1,6 +1,6 @@
 import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 
-import { markClass } from '../fontFile/markProperties.ts';
+import { markClass } from './markProperties.ts';
 
 /** Position and nominal width of a mark in PDF glyph space (1000 units to the em). */
 export interface MarkPlacement {

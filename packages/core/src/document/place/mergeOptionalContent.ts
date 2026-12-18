@@ -10,7 +10,7 @@ import { checkOptionalContentEntries, readOptionalContentConfiguration } from '.
 import { unreadable } from '../../content/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { dictionaryOf, latin1, nameOf } from '../../font/fontValues.ts';
-import { readTextString } from '../../metadata/documentInfo.ts';
+import { decodeTextString } from '../../metadata/documentInfo.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
@@ -401,7 +401,6 @@ interface SourceRadio {
 }
 
 interface SourceRules {
-  readonly ambiguous: ReadonlySet<string>;
   readonly locked: ReadonlySet<string>;
   readonly applications: ReadonlyMap<string, ReadonlyArray<RuleMember<ConfigApplication>>>;
   readonly radios: ReadonlyMap<string, ReadonlyArray<RuleMember<SourceRadio>>>;
@@ -462,45 +461,12 @@ const byGroup = <T extends { readonly groups: ReadonlyArray<PdfReference> }>(rul
   return index;
 };
 
-// Equal group dictionaries in one source can be resolved as a single group by a reader.
-const ambiguousSourceGroups = (source: SourceIndex, usage: SourceRules['applications']): ReadonlySet<string> => {
-  const byValue = new Map<string, { readonly state: State; readonly signatures: ReadonlyArray<string>; readonly labels: Set<string>; differs: boolean }>();
-  for (const ref of references(items(source.read, source.properties?.get(GROUPS), refuse))) {
-    const label = referenceKey(ref);
-    const state = source.config?.states.get(label);
-    const group = source.read(ref);
-    if (state === undefined || group?.kind !== 'dictionary') {
-      continue;
-    }
-    const value = groupValue(group);
-    const signatures = [...new Set(usage.get(label)?.map(({ rule }) => rule.signature))].sort();
-    const known = byValue.get(value);
-    if (known === undefined) {
-      byValue.set(value, { state, signatures, labels: new Set([label]), differs: false });
-    } else {
-      known.labels.add(label);
-      known.differs ||= known.state !== state || known.signatures.length !== signatures.length || known.signatures.some((rule, i) => rule !== signatures[i]);
-    }
-  }
-  const ambiguous = new Set<string>();
-  for (const value of byValue.values()) {
-    if (value.differs) {
-      for (const label of value.labels) {
-        ambiguous.add(label);
-      }
-    }
-  }
-  return ambiguous;
-};
-
 const sourceRules = (objects: OptionalContentObjects, source: SourceIndex): SourceRules => {
   if (source.rules === undefined) {
     const { read, defaults } = source;
-    const usage = byGroup(applications(read, items(read, defaults?.get(AS), refuse), refuse));
     source.rules = {
-      ambiguous: ambiguousSourceGroups(source, usage),
       locked: new Set(references(items(read, defaults?.get(LOCKED), refuse)).map(referenceKey)),
-      applications: usage,
+      applications: byGroup(applications(read, items(read, defaults?.get(AS), refuse), refuse)),
       radios: byGroup(
         items(read, defaults?.get(RADIO), refuse).map((item, index) => {
           const groups = references(items(read, item, refuse));
@@ -579,9 +545,6 @@ export const prepareOptionalContent = (
   const version =
     rules === undefined ? 0 : Math.max(versionNumber(page.source.structure.headerVersion), versionNumber(nameOf(read(catalog?.get(VERSION))) ?? ''));
   for (const { reference, label, id, state } of reached.sort((left, right) => left.order - right.order)) {
-    if (rules?.ambiguous.has(label) === true) {
-      conflict('equal source optional content groups have different states or usage');
-    }
     const object = read(reference);
     const entries = object?.kind === 'dictionary' ? object.entries : undefined;
     if (entries === undefined || repeatsKeys(entries) || nameOf(read(entries.get(TYPE))) !== 'OCG') {
@@ -596,7 +559,7 @@ export const prepareOptionalContent = (
       continue;
     }
     const labelValue = read(entries.get(NAME));
-    const name = labelValue?.kind === 'string' ? readTextString(labelValue.bytes, version).text : '';
+    const name = labelValue?.kind === 'string' ? decodeTextString(labelValue.bytes, version).text : '';
     groups.push({ id, name, state, intents, effective, locked: rules?.locked.has(label) ?? false });
   }
   if (policy === 'merge') {

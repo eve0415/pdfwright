@@ -43,7 +43,7 @@ const imageBits = (mask: PdfDirectObject | undefined, bits: PdfDirectObject | un
 };
 
 // ISO 32000-1:2008, 8.9.3 pads each sample row to a byte boundary; 8.9.7, Table 93 gives inline image width, height, bits, colour space and filter keys.
-const unfilteredImageLength = (parameters: ReadonlyArray<PdfDirectObject>): number | undefined => {
+export const unfilteredImageLength = (parameters: ReadonlyArray<PdfDirectObject>): number | undefined => {
   if (parameters.length % 2 !== 0 || inlineParameter(parameters, ['F', 'Filter']) !== undefined) {
     return undefined;
   }

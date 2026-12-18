@@ -11,7 +11,7 @@ import { OptionalContent, readOptionalContentConfiguration } from '../content/op
 import { ValidationError } from '../error/validationError.ts';
 import { dictionaryOf, nameOf } from '../font/fontValues.ts';
 import { pt } from '../length/length.ts';
-import { readTextString } from '../metadata/documentInfo.ts';
+import { decodeTextString } from '../metadata/documentInfo.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 
@@ -49,7 +49,7 @@ const groupName = (document: LoadedDocument, group: PdfReference): string => {
   if (name?.kind !== 'string') {
     throw new Error('optional content group has no text-string name');
   }
-  return readTextString(name.bytes, 17).text;
+  return decodeTextString(name.bytes, 17).text;
 };
 
 const visibility = (document: LoadedDocument) =>

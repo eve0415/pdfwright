@@ -73,7 +73,9 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `resample-rows` — `resampleRows` or `subsampleRows` was given rows that are not iterable, or a row that is not a `Uint8Array` of the row size its options give; `argument` is `rows`.
  * - `resample-options` — `resampleRows` or `subsampleRows` was given options that are not an object, an option outside its domain, or a target larger than the source on either axis, which `argument` names.
  * - `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.
- * - `color-kind` — `fillColor` or `strokeColor` was given a colour whose `kind` is not DeviceGray, DeviceRGB, DeviceCMYK or Separation; `argument` is `color`.
+ * - `content-operation` — `writeContentOperations` was given an operation whose bytes would read back as different operations or past a limit of `readContentOperations` that no option raises: an operator that is not one keyword, `R` after two operands written as integers, an `invalid` operand that is not one invalid token, an inline image on an operator other than BI, an `ID` operation after a BI without one, a name longer than the reader's token cap, or too many operands or values.
+ * - `inline-image-data` — `writeContentOperations` was given an inline image whose data `readContentOperations` would end elsewhere once written.
+ * - `color-kind` — `fillColor` or `strokeColor` was given a colour whose `kind` is not DeviceGray, DeviceRGB, DeviceCMYK, Separation or ICCBased; `argument` is `color`.
  */
 export type InvalidArgumentReason =
   | 'metadata-history'
@@ -146,6 +148,8 @@ export type InvalidArgumentReason =
   | 'resample-rows'
   | 'resample-options'
   | 'page-box-name'
+  | 'content-operation'
+  | 'inline-image-data'
   | 'color-kind';
 
 /** A caller supplied an argument or save mode this operation does not accept. */

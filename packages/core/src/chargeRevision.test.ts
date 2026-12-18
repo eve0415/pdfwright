@@ -28,6 +28,7 @@ import {
   prepareFlateImage,
   prepareJpegImage,
   pt,
+  readTextString,
   rect,
   srgbProfileBytes,
   walkPaints,
@@ -302,6 +303,7 @@ const expectedInputs = {
   pagedParseSource: '727757d825b69c92927df77ef2bc56adf57623440bdef92c15217e9f83610d75',
   pagedLongParseSource: 'c8c1b4884aa09bb95f9ee7925877134a70b7cbec55f1a94cc43176a899754a5c',
   pagedContentStringSource: 'c4b2c351913f24e553d828c7640dff9bb71ec73c513fd95f80d07e02d7cfcd6c',
+  indirectVersionSource: '7a93c375af435263d6d49ed043d76b5fd7dbbbb39473b6170ce90584b5632f49',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1192,6 +1194,24 @@ const pagedLongParseSource = (): Uint8Array<ArrayBuffer> => onePage('', FILL, [{
 
 // A page whose unfiltered content stream shows a literal string of 20,000 bytes, which runs across five pages of a source read in pages of 4,096 bytes.
 const pagedContentStringSource = (): Uint8Array<ArrayBuffer> => renderSource('', `BT (${'p'.repeat(20_000)}) Tj ET`);
+
+// A PDF 1.7 file whose catalog Version 2.0 is the indirect object 9, which a load leaves unread.
+const indirectVersionSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf(
+    [
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Version 9 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>>>' },
+          { number: 9, body: '/2.0' },
+        ],
+      },
+    ],
+    { header: '%PDF-1.7' },
+  ).bytes;
 
 // `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
 const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -3678,6 +3698,7 @@ const inputs = {
   pagedParseSource: pagedParseSource(),
   pagedLongParseSource: pagedLongParseSource(),
   pagedContentStringSource: pagedContentStringSource(),
+  indirectVersionSource: indirectVersionSource(),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -4958,6 +4979,11 @@ const chargeMeasurements = () => {
             compareDocuments(a, b);
           },
         };
+      }),
+    // A string marked as UTF-8 reads the catalog Version, whose indirect object the load left unread.
+    'readTextString.indirectVersion': () =>
+      charged(inputs.indirectVersionSource, document => {
+        expect(readTextString(document, Uint8Array.of(0xef, 0xbb, 0xbf, 0x41)).encoding, 'The catalog Version 2.0 must be read.').toBe('utf8');
       }),
     ...Object.fromEntries(
       (['geometry', 'resourcesEntry'] as const).map(method => [

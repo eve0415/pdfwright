@@ -1,6 +1,7 @@
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
-import type { MissingGlyph, PreparedText } from '../font/embed/textRun.ts';
+import type { PreparedText } from '../font/embed/textRun.ts';
 import type { VerticalSelections } from '../font/embed/verticalText.ts';
+import type { MissingGlyph } from '../font/fontFile/horizontalRun.ts';
 import type { OpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { LoadedDocument } from './loadDocument.ts';
