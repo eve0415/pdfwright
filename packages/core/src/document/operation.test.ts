@@ -682,6 +682,7 @@ describe('every public entry point that takes a document', () => {
         gives: '4 0 R',
       },
     },
+    contentStreams: { exhausts: page => page.contentStreams() },
     setBox: {
       exhausts: page => {
         page.setBox('MediaBox', undefined);
