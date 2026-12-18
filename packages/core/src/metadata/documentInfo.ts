@@ -300,7 +300,7 @@ const readUtf8 = (bytes: Uint8Array): TextString => {
   return { text: text.text(), encoding: 'utf8', languages, replaced };
 };
 
-/** Whether a text string starts with the bytes 239, 187 and 191, the only strings `readTextString` reads differently by version. */
+/** Whether a text string starts with the bytes 239, 187 and 191, the only strings `decodeTextString` reads differently by version. */
 export const utf8Marked = (bytes: Uint8Array): boolean => bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
 
 const readPdfDoc = (bytes: Uint8Array): TextString => {
@@ -322,7 +322,7 @@ const PDF_2_0 = 20;
  * Decodes a text string as a file of PDF version `version`, as `versionNumber` writes it, holds it: UTF-16BE after the bytes 254 and 255, and from PDF 2.0 UTF-8 after the bytes 239, 187 and 191, each with language escapes removed, and PDFDocEncoding through Annex D otherwise.
  * ISO 32000-1:2008, 7.9.2.2 has text strings "encoded in either PDFDocEncoding or the UTF-16BE Unicode character encoding scheme", so before PDF 2.0 a string that starts with the bytes 239, 187 and 191 is PDFDocEncoding text that starts with ï»¿.
  */
-export const readTextString = (bytes: Uint8Array, version: number): TextString => {
+export const decodeTextString = (bytes: Uint8Array, version: number): TextString => {
   if (bytes[0] === 0xfe && bytes[1] === 0xff) {
     return readUtf16(bytes);
   }
@@ -354,7 +354,7 @@ export const readInfoValues = (
       continue;
     }
     if (value.kind === 'string') {
-      values.set(latin1(key), { kind: 'text', ...readTextString(value.bytes, version) });
+      values.set(latin1(key), { kind: 'text', ...decodeTextString(value.bytes, version) });
     } else if (value.kind === 'name') {
       values.set(latin1(key), { kind: 'name', name: latin1(value.bytes) });
     } else {

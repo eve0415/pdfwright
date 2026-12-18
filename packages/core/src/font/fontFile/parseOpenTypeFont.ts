@@ -1,4 +1,5 @@
 import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
+import type { TrueTypeGlyphHeader } from '../trueType/glyphBounds.ts';
 import type { HheaTable, OpenTypeVerticalMetrics, Os2Table } from './fontMetrics.ts';
 import type { CffOutlineInternals, OpenTypeInternals } from './openTypeInternals.ts';
 import type { TextOptions } from './textOptions.ts';
@@ -8,9 +9,11 @@ import { allocateBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { hasUnitsPerEmScale } from '../cff/cffFontMatrix.ts';
 import { checkCffTable } from '../cff/cffTable.ts';
-import { cffGlyphWalks } from '../cff/charstring.ts';
+import { cffGlyphWalks, charstringRefusalError } from '../cff/charstring.ts';
 import { readCmapTable } from '../trueType/cmapTable.ts';
+import { glyphBoxes, glyphHeaders } from '../trueType/glyphBounds.ts';
 
 import {
   checkGlyphLocations,
@@ -25,6 +28,7 @@ import {
   requiredTable,
 } from './fontMetrics.ts';
 import { fontFileLimits, readFontTables } from './fontTables.ts';
+import { horizontalRun } from './horizontalRun.ts';
 import { isVariationSelector, registerOpenTypeInternals } from './openTypeInternals.ts';
 import { shouldPlaceMarks } from './textOptions.ts';
 import { baseGlyph, hasMarkCodePoints, isUnmappedIgnorable, mapCluster, sourceClusters } from './textUnits.ts';
@@ -129,6 +133,14 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
   /** The advance width of a glyph from `hmtx`; a glyph at or past numberOfHMetrics takes the last advance width the table lists. Throws InvalidArgumentError for an ID that is not from 0 to glyphCount − 1. */
   readonly advanceWidth: (glyphId: number) => number;
   /**
+   * A glyph's ink box [xMin, yMin, xMax, yMax] in font units, returned frozen, or undefined for a glyph with no outline: an empty `loca` entry, a simple glyph whose numberOfContours is 0, or a charstring that draws nothing. No limit applies to its size.
+   * For TrueType outlines it is the box the glyph's `glyf` header stores (OpenType 1.9.1, glyf, Glyph Headers), for a composite glyph too, which is the box `show` places marks by. That box covers all of the glyph's points, off-curve points included, so it contains the ink and can exceed it where an off-curve point lies outside the curve. A composite glyph whose components are all empty keeps the box its header stores.
+   * For CFF outlines it is the box of the charstring's lines and of its curves' exact extrema, never the font's `FontBBox` (Adobe Technical Note #5177), in charstring units, which are font units because a FontMatrix that scales otherwise is refused.
+   * Throws InvalidArgumentError with reason `glyph-id` for an ID outside the integer range 0 to glyphCount − 1; ParseError with reason `font-truncated` for a nonempty TrueType glyph shorter than its 10-byte header, and with reason `font-invalid` for the header of a glyph with contours, simple or composite, whose minimum exceeds its maximum on either axis; and UnsupportedFeatureError with reason `font-cff-font-matrix` for a CFF font whose FontMatrix, or Top DICT and Font DICT FontMatrix together, scale its outlines otherwise than its unitsPerEm within a thousandth or translate them, as `embedFont` refuses it, and with reason `font-glyph-bounds` for a charstring that uses the random operator.
+   * A charstring whose walk the library refuses throws, in a CID-keyed font too, where `show` still draws it: ResourceLimitError with reason `font-charstring-steps` past 4,096 steps plus 64 for each byte of the glyph's charstring, UnsupportedFeatureError with reason `font-cff-seac` for the seac form of endchar in a name-keyed font, and ParseError with reason `font-invalid` for a charstring Adobe Technical Note #5177 does not allow, the seac form in a CID-keyed font included.
+   */
+  readonly glyphBounds: (glyphId: number) => readonly [xMin: number, yMin: number, xMax: number, yMax: number] | undefined;
+  /**
    * A glyph’s vertical advance height, signed top side bearing and Y origin in font units, returned as an immutable object, or undefined when the font has neither `vhea` nor `vmtx`.
    * For TrueType, the origin is the glyph’s `glyf` yMax plus its top side bearing, using zero for yMax when the glyph has no outline data.
    * For composite glyphs with `USE_MY_METRICS`, the values still come from the composite’s own `vmtx` metrics and `glyf` bounds.
@@ -158,6 +170,14 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
    * Throws InvalidArgumentError when fontSize is not a finite number of 0 or more, or with reason text-marks for an invalid marks value. A combining cluster over 256 UTF-16 code units throws ResourceLimitError with reason glyph-cluster-text.
    */
   readonly textWidth: (text: string, fontSize: number, options?: TextOptions) => number;
+  /**
+   * The ink box [xMin, yMin, xMax, yMax] of a string as `show` draws it with a horizontal handle, in the units of the size from the run's origin, returned frozen, or undefined when no glyph drawn has an outline, as for the empty string or a space.
+   * It lays the string out as `show` does with `missingGlyph: 'notdef'`, as `textWidth` measures it: the same clusters, compositions and variation sequences, glyph 0 (.notdef) for an unmapped character that advances, nothing for an unmapped default-ignorable one, and attached marks placed over their base by the boxes `show` places them by with marks: 'place' (the default), or drawn after it at their nominal advances with marks: 'leave'.
+   * It is the union of the `glyphBounds` box of each glyph drawn, divided by unitsPerEm and multiplied by fontSize: a glyph that advances is placed at the sum of the advance widths before it, and a placed mark at its base's origin moved by the offset `show` writes for it, so a trailing space does not widen the box.
+   * Character spacing, word spacing, horizontal scaling and rise are taken as 0, 0, 100 and 0, as `textWidth` takes them, and the box is exact, before the rounding to the document's fractionDigits that content applies. At fontSize 0 a string with ink gives [0, 0, 0, 0]. For text shaped separately and drawn with `drawGlyphs`, place each glyph's `glyphBounds` at the positions supplied.
+   * Throws as `textWidth` does for fontSize, marks and a combining cluster over 256 UTF-16 code units, and as `glyphBounds` does for a glyph drawn, so a CFF glyph whose walk the library refuses or that uses random throws even where `show` still draws it, and a CFF font whose FontMatrix does not scale by unitsPerEm throws for any glyph.
+   */
+  readonly inkBounds: (text: string, fontSize: number, options?: TextOptions) => readonly [xMin: number, yMin: number, xMax: number, yMax: number] | undefined;
 }
 
 // OpenType 1.9.1, OS/2, fsType: bits 0 to 3 hold one usage permission, bit 8 forbids subsetting and bit 9 allows only bitmaps to be embedded.
@@ -214,6 +234,52 @@ const readCmap = (table: Uint8Array): TrueTypeCmap => {
   return reading.cmap;
 };
 
+type GlyphBox = readonly [xMin: number, yMin: number, xMax: number, yMax: number];
+
+// OpenType 1.9.1, glyf, Glyph Headers: a simple glyph whose numberOfContours is 0 draws nothing, whatever box its header states.
+const trueTypeGlyphBox =
+  (header: (glyph: number) => TrueTypeGlyphHeader) =>
+  (glyph: number): GlyphBox | undefined => {
+    const read = header(glyph);
+    if (read === 'empty' || read.contours === 0) {
+      return undefined;
+    }
+    const [xMin, yMin, xMax, yMax] = read.box;
+    if (xMin > xMax || yMin > yMax) {
+      throw new ParseError(`the glyf header of glyph ${String(glyph)} has a minimum above its maximum`, read.offset + 2, 'font-invalid');
+    }
+    return Object.freeze([xMin, yMin, xMax, yMax] as const);
+  };
+
+const cffGlyphBox = ({ cff, cffWalks }: Pick<CffOutlineInternals, 'cff' | 'cffWalks'>, unitsPerEm: number): ((glyph: number) => GlyphBox | undefined) => {
+  let scaled: boolean | undefined;
+  return glyph => {
+    scaled ??= hasUnitsPerEmScale(cff, unitsPerEm);
+    if (!scaled) {
+      throw new UnsupportedFeatureError(
+        "the CFF FontMatrix does not scale the outlines by the font's unitsPerEm, so charstring units are not font units",
+        'font-cff-font-matrix',
+      );
+    }
+    const refusal = cffWalks.refusal(glyph);
+    if (refusal !== undefined) {
+      throw charstringRefusalError(refusal, cff.keying);
+    }
+    const box = cffWalks.glyphSpaceBounds(glyph);
+    if (box === 'undetermined') {
+      throw new UnsupportedFeatureError(
+        `the charstring of glyph ${String(glyph)} uses the random operator, so its outline is not determined`,
+        'font-glyph-bounds',
+      );
+    }
+    if (box === undefined || box === 'empty') {
+      return undefined;
+    }
+    const [xMin, yMin, xMax, yMax] = box;
+    return Object.freeze([xMin, yMin, xMax, yMax] as const);
+  };
+};
+
 const readCffOutlines = (table: Uint8Array, glyphCount: number, unitsPerEm: number): Pick<CffOutlineInternals, 'cff' | 'cffWalks'> => {
   const cff = checkCffTable(table, glyphCount);
   return { cff, cffWalks: cffGlyphWalks(table, cff, unitsPerEm) };
@@ -257,6 +323,15 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
     return glyph < glyphCount ? glyph : 0;
   };
   const verticalAlternates = verticalAlternateReader(tables.get('GSUB'), glyphCount, verticalLimits);
+  const glyphBox =
+    cff === undefined
+      ? trueTypeGlyphBox(glyphHeaders(requiredTable(tables, 'loca'), requiredTable(tables, 'glyf'), headValues.longOffsets))
+      : cffGlyphBox(cff, headValues.unitsPerEm);
+  // The boxes `show` places marks by (embedFont.ts, fontObjects.ts), in ems.
+  const placementBounds =
+    cff === undefined
+      ? glyphBoxes(requiredTable(tables, 'loca'), requiredTable(tables, 'glyf'), headValues.longOffsets, glyphCount, headValues.unitsPerEm)
+      : cff.cffWalks.bounds;
   const internals: OpenTypeInternals =
     cff === undefined
       ? { outlines: 'truetype', tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics, verticalAlternates }
@@ -297,6 +372,12 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
         throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`);
       }
       return advance(glyph);
+    },
+    glyphBounds: (glyph: number): GlyphBox | undefined => {
+      if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
+        throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
+      }
+      return glyphBox(glyph);
     },
     verticalMetrics: (glyph: number): OpenTypeVerticalMetrics | undefined => {
       if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
@@ -347,6 +428,50 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
       }
       // Scaling to the em first keeps a width that fits a double finite at any size.
       return (units / headValues.unitsPerEm) * fontSize;
+    },
+    inkBounds: (text: string, fontSize: number, options?: TextOptions): GlyphBox | undefined => {
+      const placeMarks = shouldPlaceMarks(options?.marks);
+      if (!Number.isFinite(fontSize) || fontSize < 0) {
+        throw new InvalidArgumentError('fontSize must be a finite number of 0 or more');
+      }
+      const { unitsPerEm } = headValues;
+      const run = horizontalRun(text, font, internals, placeMarks, placementBounds, 'notdef');
+      // Positioned units follow their base in the order of their spans' placements (horizontalRun.ts).
+      const placements = run.spans.flatMap(span => span.marks);
+      let placement = 0;
+      let pen = 0;
+      let basePen = 0;
+      let box: [number, number, number, number] | undefined;
+      for (const unit of run.units) {
+        // ISO 32000-1:2008, 9.4.3–9.4.4: a mark is shown at its base's origin moved by thousandths of an em, as showCommands writes it with TJ and Ts.
+        const mark = unit.positioned === true ? placements[placement++] : undefined;
+        const ink = font.glyphBounds(unit.glyph);
+        if (mark === undefined) {
+          basePen = pen;
+        }
+        if (ink !== undefined) {
+          const [xMin, yMin, xMax, yMax] =
+            mark === undefined
+              ? [
+                  ((pen + ink[0]) / unitsPerEm) * fontSize,
+                  (ink[1] / unitsPerEm) * fontSize,
+                  ((pen + ink[2]) / unitsPerEm) * fontSize,
+                  (ink[3] / unitsPerEm) * fontSize,
+                ]
+              : [
+                  ((basePen + ink[0]) / unitsPerEm + mark.x / 1000) * fontSize,
+                  (ink[1] / unitsPerEm + mark.y / 1000) * fontSize,
+                  ((basePen + ink[2]) / unitsPerEm + mark.x / 1000) * fontSize,
+                  (ink[3] / unitsPerEm + mark.y / 1000) * fontSize,
+                ];
+          box = box === undefined ? [xMin, yMin, xMax, yMax] : [Math.min(box[0], xMin), Math.min(box[1], yMin), Math.max(box[2], xMax), Math.max(box[3], yMax)];
+        }
+        if (mark === undefined) {
+          pen += advance(unit.glyph);
+        }
+      }
+      // Adding 0 turns a negative zero, which a size of 0 gives a negative edge, into 0.
+      return box === undefined ? undefined : Object.freeze([box[0] + 0, box[1] + 0, box[2] + 0, box[3] + 0] as const);
     },
   });
   registerOpenTypeInternals(font, internals);

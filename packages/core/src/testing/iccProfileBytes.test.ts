@@ -4,7 +4,7 @@ import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { parseIccStructure } from '../icc/iccStructure.ts';
 
-import { gammaCurveTag, iccProfileBytes, matrixLutTag, rawIccProfileBytes, sampledCurveTag, xyzTag } from './iccProfileBytes.ts';
+import { gammaCurveTag, iccProfileBytes, lut16Tag, matrixLutTag, rawIccProfileBytes, sampledCurveTag, xyzTag } from './iccProfileBytes.ts';
 
 const RED = [0.4361, 0.2225, 0.0139] as const;
 const GREEN = [0.3851, 0.7169, 0.0971] as const;
@@ -99,6 +99,32 @@ describe('ICC profile bytes', () => {
     ['a fractional sample', [0, 0.5]],
   ])('refuses a sampled curve with %s', (_, samples) => {
     expect(() => sampledCurveTag(samples)).toThrow(RangeError);
+  });
+
+  it('writes a lut16 table with its corners in order', () => {
+    const corners = Array.from({ length: 16 * 3 }, (_, index) => index * 1000);
+    const lut = parseIccProfile(iccProfileBytes({ profileClass: 'prtr', colorSpace: 'CMYK', pcs: 'Lab ', tags: [['A2B0', lut16Tag(4, 3, corners)]] }))
+      .deviceToPcs[0];
+    expect(lut?.kind === 'lut16' ? [lut.clut.gridPoints, lut.clut.inputChannels, lut.clut.outputChannels, [...lut.clut.values]] : lut).toStrictEqual([
+      [2, 2, 2, 2],
+      4,
+      3,
+      corners,
+    ]);
+  });
+
+  it.each([
+    ['one corner value too few', 47, 0],
+    ['one corner value too many', 49, 0],
+    ['a value above 65535', 48, 65_536],
+  ])('refuses a lut16 table with %s', (_, count, value) => {
+    expect(() =>
+      lut16Tag(
+        4,
+        3,
+        Array.from({ length: count }, () => value),
+      ),
+    ).toThrow(RangeError);
   });
 
   it.each([11, 13])('refuses a matrix of %i elements', count => {

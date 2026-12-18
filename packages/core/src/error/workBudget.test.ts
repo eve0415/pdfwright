@@ -461,6 +461,8 @@ const propagatedArguments = {
   'resample-rows': false,
   'resample-options': false,
   'page-box-name': false,
+  'content-operation': false,
+  'inline-image-data': false,
   'color-kind': false,
 } as const satisfies Record<InvalidArgumentReason, boolean>;
 

@@ -95,6 +95,32 @@ describe('illustrator manual-check file set', () => {
     });
   });
 
+  it('writes the stroke-style variant with every style it lists', async () => {
+    await withManualCheckSet(async directory => {
+      const strokes = readIllustratorPdf(await readFile(path.join(directory, '09-stroke-styles.pdf')));
+      const styles = strokes.document.layers.map(layer =>
+        layer.items.map(item =>
+          item.kind === 'path' && item.stroke !== undefined ? [item.stroke.cap, item.stroke.join, item.stroke.miterLimit, item.stroke.dash] : [],
+        ),
+      );
+      const solid = { array: [], phase: 0 };
+      const dash = { array: [11.3385826772, 8.5039370079], phase: 5.6692913386 };
+      expect(styles).toStrictEqual([
+        [
+          ['butt', 'miter', 10, solid],
+          ['butt', 'round', 10, solid],
+          ['butt', 'bevel', 10, solid],
+          ['butt', 'miter', 2, solid],
+        ],
+        [
+          ['butt', 'miter', 10, dash],
+          ['round', 'miter', 10, dash],
+          ['projecting', 'miter', 10, dash],
+        ],
+      ]);
+    });
+  });
+
   it('keeps identical native artwork across compression variants that differ in their frames', async () => {
     await withManualCheckSet(async directory => {
       const [standard, contentSize, rawBlocks] = await Promise.all(

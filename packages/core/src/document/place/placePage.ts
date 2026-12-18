@@ -20,7 +20,7 @@ import { structureBytesBudget } from '../../error/workBudget.ts';
 import { decodeStreamBytes } from '../../filter/decodeStream.ts';
 import { deflateStreamBytes } from '../../flate/deflateStreamBytes.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
-import { readTextString } from '../../metadata/documentInfo.ts';
+import { decodeTextString } from '../../metadata/documentInfo.ts';
 import { copyDictionaryWith, copyDirectWith } from '../../object/cloneObject.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
@@ -451,7 +451,7 @@ const outputIntents = (page: PageCopy, catalog: PdfDictionaryEntries | undefined
     const subtype = nameOf(objects.deref(intent?.get(S)));
     const identifier = objects.deref(intent?.get(key('OutputConditionIdentifier')));
     if (subtype !== undefined && identifier?.kind === 'string') {
-      result.push({ subtype, outputConditionIdentifier: readTextString(identifier.bytes, version).text });
+      result.push({ subtype, outputConditionIdentifier: decodeTextString(identifier.bytes, version).text });
     }
   }
   return result;

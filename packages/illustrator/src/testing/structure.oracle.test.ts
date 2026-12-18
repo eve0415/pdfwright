@@ -16,8 +16,10 @@ import { tokenizeNative } from '../read/nativeTokenizer.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { endCommentsLength } from './endComments.ts';
+import { strokeManualCheckModel } from './manualCheckModel.ts';
 import { normalizeModel } from './normalizeModel.ts';
 import { readIllustratorContainer, readIllustratorPdf } from './readIllustratorPdf.ts';
+import { writeUnchecked } from './writeUnchecked.ts';
 
 const exportsDirectory = env['PDFWRIGHT_ADOBE_EXPORTS_DIR'];
 if (exportsDirectory === undefined) {
@@ -27,6 +29,7 @@ if (exportsDirectory === undefined) {
 const manifest = exportsDirectory === undefined ? undefined : await readIllustratorExportManifest(exportsDirectory);
 const samples = manifest?.samples ?? [];
 const lockSample = manifest?.lockSample ?? '';
+const strokeSample = manifest?.strokeSample ?? '';
 
 const localSource = async (file: string): Promise<Uint8Array> => {
   if (exportsDirectory === undefined) {
@@ -64,6 +67,27 @@ const lockFields = (lines: ReadonlyArray<string>): Map<string, { readonly layer:
     fields.set(name.slice(1, -4), { layer: [lb[0], lb[2], lb[6]].join(' '), state });
   }
   return fields;
+};
+
+// A line that sets any of the line cap, line join, line width, miter limit and dash, as the reader reads it.
+const STYLE_LINE = /^(?:\S+\s+[JjwM]|\[[^\]]*\]\s*\S+\s+d)(?:\s+(?:\S+\s+[JjwM]|\[[^\]]*\]\s*\S+\s+d))*$/u;
+const PATH_ENDINGS = new Set(['f', 'F', 's', 'S', 'b', 'B']);
+// For each painted path object in the layers, in order, the last stroke style line written before its painting operator.
+const styleLines = (lines: ReadonlyArray<string>): Array<string | undefined> => {
+  const styles: Array<string | undefined> = [];
+  let current: string | undefined;
+  const setupEnd = lines.indexOf('%%EndSetup');
+  if (setupEnd === -1) {
+    throw new Error('native data has no %%EndSetup');
+  }
+  for (const line of lines.slice(setupEnd)) {
+    if (STYLE_LINE.test(line)) {
+      current = line;
+    } else if (PATH_ENDINGS.has(line)) {
+      styles.push(current);
+    }
+  }
+  return styles;
 };
 
 const rectangle: PathItem = {
@@ -109,6 +133,14 @@ describe('local Illustrator structure comparison', () => {
     expect(sourceFields.get('Locked sublayer')).toMatchObject({ layer: '1 0 1', state: ['1 A', '0 Xw', '0 A'] });
     expect(observed.find(line => line.startsWith('%AI5_OpenViewLayers: '))).toBe('%AI5_OpenViewLayers: 37277');
     expect(written.find(line => line.startsWith('%AI5_OpenViewLayers: '))).toBe('%AI5_OpenViewLayers: 37277');
+  });
+
+  // The save is the stroke-style manual-check file opened and saved again by Illustrator 30.8.2 with editing capabilities, so its paths are the ones the model writes, in the same order.
+  it.skipIf(strokeSample === '')('matches Illustrator stroke style lines path by path', async () => {
+    const observed = styleLines(textLines(tokenizeNative(readIllustratorContainer(await localSource(strokeSample)).native)));
+    const written = styleLines(textLines(tokenizeNative(readIllustratorContainer(writeUnchecked(strokeManualCheckModel())).native)));
+    expect(written).toHaveLength(7);
+    expect(observed).toStrictEqual(written);
   });
 
   it.skipIf(exportsDirectory === undefined)('selects local structure samples', () => {

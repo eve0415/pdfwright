@@ -1,5 +1,5 @@
 import type { Plate } from '../../../../scripts/plateOracle.ts';
-import type { Fill, IllustratorDocument, PathGeometry, PathItem, SpotColor, Subpath } from '../model/illustratorDocument.ts';
+import type { Fill, IllustratorDocument, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
 
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -11,8 +11,9 @@ import { text } from 'node:stream/consumers';
 import { loadDocument, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
-import { parseTiff, readPlate, renderPlates, renderRgbPixel, sampleIndex } from '../../../../scripts/plateOracle.ts';
+import { parsePam, parseTiff, readPlate, renderPlates, renderRgbPixel, sampleIndex } from '../../../../scripts/plateOracle.ts';
 import { readerReports } from '../../../../scripts/readerOracle.ts';
+import { writeUnchecked } from '../testing/writeUnchecked.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 0, second: 0, offset: 'Z' });
@@ -99,6 +100,219 @@ const renderedInk = (plate: Plate, [minX, minY, maxX, maxY]: readonly [number, n
   }
   return { ink, escaped };
 };
+
+// The RGB pixels of page 1 as MuPDF draws it at 72 dpi.
+const renderMuPdf = async (file: string, output: string) => {
+  const child = spawn('mutool', ['draw', '-q', '-r', '72', '-c', 'rgb', '-F', 'pam', '-o', output, file, '1']);
+  const [closed, stderr] = await Promise.all([once(child, 'close'), text(child.stderr)]);
+  if (closed[0] !== 0) {
+    throw new Error(`MuPDF exited ${String(closed[0])}: ${stderr}`);
+  }
+  const image = parsePam(await readFile(output));
+  if (image.samplesPerPixel !== 3) {
+    throw new Error('MuPDF did not write an RGB image');
+  }
+  return (x: number, y: number): ReadonlyArray<number> => {
+    const offset = sampleIndex(image, x, y);
+    return [...image.data.subarray(offset, offset + 3)];
+  };
+};
+
+// A pixel at 72 dpi is one point square, so the pixel holding page point (x, y) is column ⌊x⌋ and row ⌊height − y⌋; it reads as ink when dark, paper when light, and edge between.
+const coverage = ([red = 0, green = 0, blue = 0]: ReadonlyArray<number>): string => {
+  const level = (red + green + blue) / 3;
+  if (level < 96) {
+    return 'ink';
+  }
+  return level > 200 ? 'paper' : 'edge';
+};
+
+type StyleSample = readonly [x: number, y: number, expected: 'ink' | 'paper'];
+
+// The triangle (10, 10), (60, 60), (110, 10), closed and stroked 20 wide: its apex joins at 90°, a miter ratio of √2 (ISO 32000-1:2008, 8.4.3.5).
+// A miter tip reaches 60 + 10√2 ≈ 74.14 above the apex, a round join 70 and a bevel 60 + 10 / √2 ≈ 67.07, so the pixels at (60.5, 71.5) and (60.5, 68.5) tell the three apart with a margin of about a pixel.
+const joined = (style: Partial<Stroke>): IllustratorDocument => ({
+  artboards: [{ width: 120, height: 80 }],
+  lastModified: date,
+  layers: [
+    {
+      name: 'Joins',
+      items: [
+        {
+          kind: 'path',
+          geometry: {
+            subpaths: [
+              {
+                start: [10, 10],
+                segments: [
+                  { kind: 'line', to: [60, 60] },
+                  { kind: 'line', to: [110, 10] },
+                ],
+              },
+            ],
+          },
+          stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 20, ...style },
+        },
+      ],
+    },
+  ],
+});
+
+// The rectangle from (10, 10) to (110, 30), closed and stroked 16 wide along a dash of 4 on and 28 off that starts at (10, 10) and runs right (ISO 32000-1:2008, 8.4.3.6).
+// With phase 0 the first two dashes cover x from 10 to 14 and from 42 to 46 on the bottom edge; with phase 2, from 10 to 12 and from 40 to 44.
+// A round cap reaches 8 past the end of a dash along the edge, so it covers (20.5, 10.5) but not (21.5, 17.5), 9.9 from the dash end; a projecting cap covers the square to x = 22 and y = 18, both of them (8.4.3.3).
+const dashedEdge = (style: Partial<Stroke>): IllustratorDocument => ({
+  artboards: [{ width: 120, height: 40 }],
+  lastModified: date,
+  layers: [
+    {
+      name: 'Dashes',
+      items: [
+        {
+          kind: 'path',
+          geometry: {
+            subpaths: [
+              {
+                start: [10, 10],
+                segments: [
+                  { kind: 'line', to: [110, 10] },
+                  { kind: 'line', to: [110, 30] },
+                  { kind: 'line', to: [10, 30] },
+                ],
+              },
+            ],
+          },
+          stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 16, ...style },
+        },
+      ],
+    },
+  ],
+});
+
+describe('visible-page stroke style render oracle', () => {
+  const dash = { array: [4, 28], phase: 0 };
+  it.each([
+    {
+      case: 'miter joins',
+      document: joined({}),
+      samples: [
+        [60.5, 71.5, 'ink'],
+        [60.5, 68.5, 'ink'],
+      ],
+    },
+    {
+      case: 'round joins',
+      document: joined({ join: 'round' }),
+      samples: [
+        [60.5, 71.5, 'paper'],
+        [60.5, 68.5, 'ink'],
+      ],
+    },
+    {
+      case: 'bevel joins',
+      document: joined({ join: 'bevel' }),
+      samples: [
+        [60.5, 71.5, 'paper'],
+        [60.5, 68.5, 'paper'],
+      ],
+    },
+    {
+      case: 'a miter limit of 1.5, above the apex ratio',
+      document: joined({ miterLimit: 1.5 }),
+      samples: [
+        [60.5, 71.5, 'ink'],
+        [60.5, 68.5, 'ink'],
+      ],
+    },
+    {
+      case: 'a miter limit of 1.4, below the apex ratio',
+      document: joined({ miterLimit: 1.4 }),
+      samples: [
+        [60.5, 71.5, 'paper'],
+        [60.5, 68.5, 'paper'],
+      ],
+    },
+    {
+      case: 'butt caps on a dash',
+      document: dashedEdge({ dash }),
+      samples: [
+        [12.5, 10.5, 'ink'],
+        [13.5, 10.5, 'ink'],
+        [20.5, 10.5, 'paper'],
+        [21.5, 17.5, 'paper'],
+        [40.5, 10.5, 'paper'],
+      ],
+    },
+    {
+      case: 'round caps on a dash',
+      document: dashedEdge({ cap: 'round', dash }),
+      samples: [
+        [12.5, 10.5, 'ink'],
+        [20.5, 10.5, 'ink'],
+        [21.5, 17.5, 'paper'],
+        [28.5, 10.5, 'paper'],
+      ],
+    },
+    {
+      case: 'projecting caps on a dash',
+      document: dashedEdge({ cap: 'projecting', dash }),
+      samples: [
+        [12.5, 10.5, 'ink'],
+        [20.5, 10.5, 'ink'],
+        [21.5, 17.5, 'ink'],
+        [28.5, 10.5, 'paper'],
+      ],
+    },
+    {
+      case: 'butt caps on a dash with phase 2',
+      document: dashedEdge({ dash: { array: [4, 28], phase: 2 } }),
+      samples: [
+        [10.5, 10.5, 'ink'],
+        [13.5, 10.5, 'paper'],
+        [40.5, 10.5, 'ink'],
+      ],
+    },
+  ] as const satisfies Array<{ case: string; document: IllustratorDocument; samples: ReadonlyArray<StyleSample> }>)(
+    'renders $case alike in Ghostscript and MuPDF',
+    async ({ document, samples }) => {
+      const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-stroke-'));
+      try {
+        const file = path.join(directory, 'stroke.pdf');
+        await writeFile(file, writeUnchecked(document));
+        const gsFile = path.join(directory, 'gs.tif');
+        const gsPixel = await renderRgbTiff(
+          'gs',
+          ['-q', '-dBATCH', '-dNOPAUSE', '-sDEVICE=tiff24nc', '-sCompression=none', '-r72', `-sOutputFile=${gsFile}`, file],
+          gsFile,
+        );
+        const muPixel = await renderMuPdf(file, path.join(directory, 'mu.pam'));
+        const height = Number(document.artboards[0]?.height);
+        const pixel = (x: number, y: number) => [Math.floor(x), Math.floor(height - y)] as const;
+        const read = samples.map(([x, y]) => ({ Ghostscript: coverage(gsPixel(...pixel(x, y))), MuPDF: coverage(muPixel(...pixel(x, y))) }));
+        expect(read).toStrictEqual(samples.map(([, , expected]) => ({ Ghostscript: expected, MuPDF: expected })));
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // A dash with projecting caps on the triangle's sloping sides puts cap corners up to 5√2 from the path (ISO 32000-1:2008, 8.4.3.3).
+  it('keeps a rendered dash with projecting caps within its written ArtBox', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-stroke-box-'));
+    try {
+      const file = path.join(directory, 'dashed.pdf');
+      const bytes = writeUnchecked(joined({ cap: 'projecting', join: 'round', dash: { array: [7, 3], phase: 1 } }));
+      await writeFile(file, bytes);
+      const artBox = loadDocument(bytes).page(0).boxes().ArtBox.rect;
+      const black = await readPlate(await renderPlates(file, path.join(directory, 'plates'), true), new TextEncoder().encode('Black'));
+      const { ink, escaped } = renderedInk(black, artBox);
+      expect(ink).toBeGreaterThan(0);
+      expect(escaped).toBe(0);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('visible-page render oracle', () => {
   it('renders RGB spot alternates in composite and their fill and stroke tints on separate plates', async () => {

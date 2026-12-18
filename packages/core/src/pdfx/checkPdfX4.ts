@@ -16,7 +16,7 @@ import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodedBytes, decodedData } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
-import { readTextString } from '../metadata/documentInfo.ts';
+import { decodeTextString } from '../metadata/documentInfo.ts';
 import { PDFX_ID_NAMESPACE, PDF_NAMESPACE, XMP_MM_NAMESPACE } from '../metadata/mapping.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -63,7 +63,7 @@ interface Context {
 const key = (name: string): Uint8Array => pdfName(name).bytes;
 const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? new TextDecoder('latin1').decode(value.bytes) : undefined);
 const textOf = (value: PdfObject | undefined, version: number): string | undefined =>
-  value?.kind === 'string' ? readTextString(value.bytes, version).text : undefined;
+  value?.kind === 'string' ? decodeTextString(value.bytes, version).text : undefined;
 const passed = (detail: string): Outcome => ({ status: 'passed', detail });
 const violation = (detail: string, location?: string): Outcome => ({ status: 'violation', detail, location });
 const unchecked = (detail: string): Outcome => ({ status: 'not-checked', detail });
