@@ -1,4 +1,3 @@
-import type { Bounds } from '../geometry/bounds.ts';
 import type {
   Coordinate,
   IllustratorDocument,
@@ -17,7 +16,7 @@ import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, P
 
 import { UnsupportedFeatureError, ValidationError, add, cmyk, pt, rect, rgb, subtract } from '@pdfwright/core';
 
-import { artBounds, itemBounds } from '../geometry/bounds.ts';
+import { artBounds, itemBounds, visibleBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { roundSpotComponent } from '../model/spotAlternate.ts';
@@ -263,28 +262,9 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
       number(x) + number(width) + number(right),
       number(y) + number(height) + number(top),
     ];
-    const layerItems = (layer: Layer): ReadonlyArray<Item> => (several ? layer.items.filter(item => meets(item, box)) : layer.items);
-    let art: Bounds | undefined = several ? undefined : (prepared?.bounds ?? artBounds(model));
-    if (several) {
-      for (const layer of model.layers) {
-        if (layer.visible !== false) {
-          for (const item of layerItems(layer)) {
-            const bounds = itemBounds(item);
-            if (bounds !== undefined) {
-              art =
-                art === undefined
-                  ? bounds
-                  : {
-                      minX: Math.min(art.minX, bounds.minX),
-                      minY: Math.min(art.minY, bounds.minY),
-                      maxX: Math.max(art.maxX, bounds.maxX),
-                      maxY: Math.max(art.maxY, bounds.maxY),
-                    };
-            }
-          }
-        }
-      }
-    }
+    // The layers with only the items the page draws.
+    const pageLayers = several ? model.layers.map(layer => ({ ...layer, items: layer.items.filter(item => meets(item, box)) })) : model.layers;
+    const art = several ? visibleBounds(pageLayers, itemBounds) : (prepared?.bounds ?? artBounds(model));
     const { minX, minY, maxX, maxY } = art ?? { minX: number(x), minY: number(y), maxX: number(x) + number(width), maxY: number(y) + number(height) };
     const x0 = Math.max(0, number(left) + minX - number(x));
     const y0 = Math.max(0, number(bottom) + minY - number(y));
@@ -311,11 +291,11 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
       } else {
         content.transform(1, 0, 0, 1, subtract(length(left), x), subtract(length(bottom), y));
       }
-      for (const [index, layer] of model.layers.entries()) {
+      for (const [index, layer] of pageLayers.entries()) {
         if (layer.visible === false) {
           continue;
         }
-        const items = layerItems(layer);
+        const { items } = layer;
         content.optionalContent(optionalContentGroup(index, layer), drawing => {
           if (layer.opacity === undefined || layer.opacity === 1) {
             for (const item of items) {
