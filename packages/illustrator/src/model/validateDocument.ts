@@ -342,7 +342,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       checkStrokeStyle(item.stroke);
     }
   };
-  // ISO 32000-1:2008, 8.4.3.3 to 8.4.3.6: three cap and join styles, a miter limit of at least 1 that the page writes exactly, so the page, the native copy and the bounds miter the same joins, dash lengths that are not negative and not all 0 as the page writes them, and a phase that is not negative.
+  // ISO 32000-1:2008, 8.4.3.3 to 8.4.3.6: three cap and join styles, a miter limit of at least 1 that the page writes exactly, so the page, the native copy and the bounds miter the same joins, dash lengths that are not negative, not all 0 as the page writes them, and not written as 0 where they are positive, so the page does not draw an empty dash where the native copy draws one, and a phase that is not negative.
   const checkStrokeStyle = ({ cap, join, miterLimit, dash }: Stroke): void => {
     const capValue: unknown = cap;
     if (capValue !== undefined && capValue !== 'butt' && capValue !== 'round' && capValue !== 'projecting') {
@@ -375,6 +375,9 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       const written = dash.array.map(entry => Number(typeof entry === 'number' ? formatNumber(entry, fractionDigits) : formatLength(entry, fractionDigits)));
       if (written.length > 0 && written.every(entry => entry === 0)) {
         throw new ValidationError('dash lengths cannot all round to 0', 'illustrator-model');
+      }
+      if (dash.array.some((entry, index) => written[index] === 0 && (typeof entry === 'number' ? entry > 0 : entry.numerator > 0n))) {
+        throw new ValidationError('a positive dash length cannot round to 0', 'illustrator-model');
       }
       if (coordinate(dash.phase, 'dash phase') < 0) {
         throw new ValidationError('dash phase cannot be negative', 'illustrator-model');

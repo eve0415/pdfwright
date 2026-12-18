@@ -683,7 +683,7 @@ describe('illustrator document validation', () => {
       );
     });
 
-    // The page writes dash lengths with `fractionDigits` fractional digits, rounding ties to even, and refuses a pattern whose lengths all round to 0; a length one unit of that precision long survives, beside another that rounds to 0.
+    // The page writes dash lengths with `fractionDigits` fractional digits, rounding ties to even, and refuses a pattern whose lengths all round to 0 and a positive length that rounds to 0, which the page would draw as an empty dash; a length one unit of that precision long survives, and so does a length of exactly 0.
     const dashed = (array: ReadonlyArray<Coordinate>): IllustratorDocument =>
       withItems([{ ...path, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 2, dash: { array, phase: 0 } } }]);
     it.each([
@@ -691,6 +691,9 @@ describe('illustrator document validation', () => {
       { case: 'two lengths below half a unit at 5 digits', array: [0.000004, 0.000004], fractionDigits: undefined },
       { case: 'one length of half a unit at 2 digits', array: [0.005], fractionDigits: 2 },
       { case: 'a rational length of half a unit at 0 digits', array: [{ numerator: 1n, denominator: 2n }], fractionDigits: 0 },
+      { case: 'two lengths of 0', array: [0, 0], fractionDigits: undefined },
+      { case: 'a length of half a unit beside one of 1 at 2 digits', array: [0.005, 1], fractionDigits: 2 },
+      { case: 'a rational length of half a unit beside one of 1 at 0 digits', array: [{ numerator: 1n, denominator: 2n }, 1], fractionDigits: 0 },
     ] as const)('refuses a dash of $case', ({ array, fractionDigits }) => {
       const validate = (): void => {
         validateDocument(dashed(array), fractionDigits);
@@ -703,6 +706,7 @@ describe('illustrator document validation', () => {
       { case: 'a zero length and one of one unit at 5 digits', array: [0, 0.00001], fractionDigits: undefined },
       { case: 'one length of one unit at 2 digits', array: [0.01], fractionDigits: 2 },
       { case: 'a rational length of one unit at 0 digits', array: [{ numerator: 1n, denominator: 1n }], fractionDigits: 0 },
+      { case: 'a length of one unit beside one of 1 at 2 digits', array: [0.01, 1], fractionDigits: 2 },
     ] as const)('accepts a dash of $case', ({ array, fractionDigits }) => {
       expect(() => {
         validateDocument(dashed(array), fractionDigits);
