@@ -55,7 +55,7 @@ export interface FormVariant {
   readonly renderMode: number | undefined;
   /** Whether the font the form inherits is a Type 3 font or one that cannot be resolved, or undefined when no hidden show reads it. */
   readonly type3: boolean | undefined;
-  /** The resource dictionary the form's names resolve against: its own Resources or, without them, the page's (7.8.3). */
+  /** The resource dictionary the form's names resolve against: its own Resources, one instance for every form that holds one object by reference, or, without them, the page's (7.8.3). */
   readonly resources: PdfDictionaryEntries | undefined;
   /** What the form draws, or undefined when it keeps nothing, so that the Do drawing it is removed. */
   readonly content: FilteredContent | undefined;
@@ -96,8 +96,10 @@ export class LayerPlan {
   depth = 0;
   /** The resource names the operations each stream keeps look up, by the resource dictionary they are looked up in: the page's for the page and for a form without Resources (7.8.3), and a form's own otherwise. A form variant that keeps nothing adds none, since it is not drawn. */
   readonly used: Map<PdfDictionaryEntries, UsedNames> = new Map();
-  /** The Resources of forms whose kept operations name a resource absent from them, which are copied whole, as qpdf's QPDFPageObjectHelper::removeUnreferencedResourcesHelper leaves them. */
+  /** The Resources of forms whose kept operations name a resource absent from them, which are copied whole, as qpdf leaves them (QPDFPageObjectHelper.cc:605-618). */
   readonly unresolved: Set<PdfDictionaryEntries> = new Set();
+  /** The resource dictionaries held by reference, by that reference, so that every holder naming one object reads one instance of it, however often the source reads the object again. */
+  readonly shared: Map<string, PdfDictionaryEntries> = new Map();
 }
 
 /** What a layer filter reads its content with: the source's objects, the optional content reader that decides visibility, what happens to content outside any optional content, the budget it counts against and the plan it records form variants and images in. */
@@ -312,6 +314,23 @@ const recordNames = (plan: LayerPlan, resources: PdfDictionaryEntries | undefine
   if (own && absent) {
     plan.unresolved.add(resources);
   }
+};
+
+// The resource dictionary a stream or font holds as its own Resources entry `value`, resolved to `object`: for a reference, the instance the plan first read of it.
+const ownResources = (plan: LayerPlan, value: PdfDirectObject | undefined, object: PdfObject | undefined): PdfDictionaryEntries | undefined => {
+  if (object?.kind !== 'dictionary') {
+    return undefined;
+  }
+  if (value?.kind !== 'reference') {
+    return object.entries;
+  }
+  const key = referenceKey(value);
+  const known = plan.shared.get(key);
+  if (known !== undefined) {
+    return known;
+  }
+  plan.shared.set(key, object.entries);
+  return object.entries;
 };
 
 // What a stream starts with: the page's resources, which a form without Resources reads, the text state, and the marked content open where it is drawn, which a form inherits as the interpreter's forms do, with the number of sequences open.
@@ -683,9 +702,10 @@ class Filter {
       if (decoded instanceof Error) {
         throw decoded;
       }
-      const own = this.deref(stream.dictionary.get(RESOURCES));
-      const owned = own?.kind === 'dictionary';
-      const resources = owned ? own.entries : this.start.page;
+      const value = stream.dictionary.get(RESOURCES);
+      const own = ownResources(plan, value, this.deref(value));
+      const owned = own !== undefined;
+      const resources = own ?? this.start.page;
       const before = { operations: budget.operations, contentBytes: budget.contentBytes };
       const base: Marked = { oc: false, hidden: false, layered: scope === 'in-kept-layer', sequence: undefined };
       const text: TextState = { mode, spelling: String(mode), font: type3 ? 'type3' : 'other', inheritedMode: true, inheritedFont: true };
@@ -988,8 +1008,8 @@ const usesOptionalContent = (): UnsupportedFeatureError =>
 
 /**
  * Prunes the resource dictionaries that every stream filtered with `filter.plan` reads, `page` being the page's, to the names their kept operations look up, and checks the streams the content uses that are copied unfiltered. Call it once, after the last stream of the page is filtered.
- * A dictionary that a filtered stream reads keeps, of XObject, Font, ExtGState, ColorSpace, Pattern, Shading and Properties, only the entries the operations kept name (7.8.3, Table 33), the names of an inline image's ColorSpace entry included (8.9.7, Table 93), and the default colour spaces DefaultGray, DefaultRGB and DefaultCMYK, which apply without being named (8.6.5.6); a category left empty is left out, and every other key, ProcSet among them, is copied as it is. A renamed Do names a variant, not its source form, so the form's own entry goes unless a kept operation still names it. The names a form without Resources, and a stream copied unfiltered without them, look up count against the page's dictionary, where 7.8.3 and the content interpreter look them up. The Resources of a form whose kept operations name a resource absent from them are copied whole, as qpdf leaves them.
- * The streams copied unfiltered are those the kept names reach: the group of a graphics state's soft mask (11.6.5.2, Table 144), a tiling pattern's cell (8.7.3.1, Table 75), the ExtGState of a shading pattern (Table 76), the glyph procedures of a Type 3 font named by Tf or by a graphics state's Font entry (9.6.5, Table 112), and the forms those streams draw. Each is read once with the content reader. One that names a property list of its Properties resources in BDC with the tag OC (8.11.3.2), or draws an XObject that has an OC entry (8.11.3.3), throws UnsupportedFeatureError `optional-content`, since copying it would draw what the selection hides. Otherwise its bytes stay as they are and its own Resources keep every category whole but Properties, which keeps only the entries it names, so that a producer that copied a whole resource dictionary is not refused; a dictionary read both as such and by a filtered stream keeps the more of the two.
+ * A dictionary that a filtered stream reads keeps, of XObject, Font, ExtGState, ColorSpace, Pattern, Shading and Properties, only the entries the operations kept name (7.8.3, Table 33), the names of an inline image's ColorSpace entry included (8.9.7, Table 93), and the default colour spaces DefaultGray, DefaultRGB and DefaultCMYK, which apply without being named (8.6.5.6); a category left empty is left out, and every other key, ProcSet among them, is copied as it is. A renamed Do names a variant, not its source form, so the form's own entry goes unless a kept operation still names it. The names a form without Resources, and a stream copied unfiltered without them, look up count against the page's dictionary, where 7.8.3 and the content interpreter look them up. The Resources of a form whose kept operations name a resource absent from them are copied whole, as qpdf leaves them (QPDFPageObjectHelper.cc:605-618).
+ * The streams copied unfiltered are those the kept names reach: the group of a graphics state's soft mask (11.6.5.2, Table 144), a tiling pattern's cell (8.7.3.1, Table 75), the ExtGState of a shading pattern (Table 76), the glyph procedures of a Type 3 font named by Tf or by a graphics state's Font entry (9.6.5, Table 112), and the forms those streams draw. Each is read once with the content reader. One that names a property list of its Properties resources in BDC with the tag OC (8.11.3.2), or draws an XObject that has an OC entry (8.11.3.3), throws UnsupportedFeatureError `optional-content`, since copying it would draw what the selection hides. Otherwise its bytes stay as they are and its own Resources keep every category whole but Properties, which keeps only the entries it names, so that a producer that copied a whole resource dictionary is not refused, and keep them whole when it names a resource absent from them; a dictionary read both as such and by a filtered stream keeps the more of the two.
  * The operations and decoded bytes of the streams copied unfiltered count against `filter.budget` as the filtered ones do, and a stream that cannot be decoded throws the ParseError or UnsupportedFeatureError of its decoding.
  */
 export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries | undefined): LayerResources => {
@@ -1108,7 +1128,8 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
       return;
     }
     scanned.add(referenceKey(value));
-    const own = dictionaryOf(object.dictionary.get(RESOURCES));
+    const resources = object.dictionary.get(RESOURCES);
+    const own = ownResources(plan, resources, deref(resources));
     scan(object, own ?? page, own !== undefined, value);
   };
   // 9.6.5, Table 112: a Type 3 font's glyph procedures read its Resources or, without them, the page's.
@@ -1123,7 +1144,8 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     if (subtype?.kind !== 'name' || !nameIs(subtype.bytes, 'Type3') || procedures === undefined) {
       return;
     }
-    const own = dictionaryOf(font.entries.get(RESOURCES));
+    const resources = font.entries.get(RESOURCES);
+    const own = ownResources(plan, resources, deref(resources));
     const holder = value?.kind === 'reference' ? value : undefined;
     for (const [, procedure] of procedures.entries()) {
       const stream = deref(procedure);

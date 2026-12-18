@@ -1363,6 +1363,46 @@ describe('filterLayers', () => {
         expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
       });
 
+      it('keeps whole every category but Properties of Resources a soft-mask group shares with a filtered form, and the property lists either names, however often the source reads them', () => {
+        const fixture = withResources(`/XObject<</F 330 0 R>>/ExtGState<</SM${softMask(331)}>>`, [
+          form(330, '/Resources 332 0 R', '/OC /A BDC 0 0 4 4 re f EMC /Span /Tag BDC 0 0 1 rg 8 8 4 4 re f EMC'),
+          form(331, '/Group<</S/Transparency/CS/DeviceGray>>/Resources 332 0 R', '/Span /Note BDC 1 g 0 0 64 64 re f EMC'),
+          { number: 332, body: '<</Properties<</A 10 0 R/Tag<</MCID 1>>/Note<</MCID 2>>>>/ExtGState<</Unused<</CA 1>>>>>>' },
+        ]);
+        const content = '/SM gs /F Do';
+        for (const parsedObjectCacheBytes of [0, 8 * 1024 * 1024]) {
+          const filtered = filterPage(content, 'keep', {}, fixture, { parsedObjectCacheBytes });
+          const shared = variantResources(filtered, 330);
+          expect([
+            shape(shared === undefined ? undefined : filtered.pruned.dictionaries.get(shared)),
+            filtered.pruned.holders.map(({ reference, resources }) => [reference.objectNumber, resources === shared]),
+          ]).toStrictEqual([
+            [
+              ['Properties', ['Tag', 'Note']],
+              ['ExtGState', ['Unused']],
+            ],
+            [[331, true]],
+          ]);
+          expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
+        }
+      });
+
+      it('keeps whole the Resources two soft-mask groups share when either names a resource absent from them, whichever is read first', () => {
+        const fixture = withResources(`/ExtGState<</S1${softMask(333)}/S2${softMask(334)}>>`, [
+          form(333, '/Group<</S/Transparency/CS/DeviceGray>>/Resources 335 0 R', '/Missing gs 1 g 0 0 64 64 re f'),
+          form(334, '/Group<</S/Transparency/CS/DeviceGray>>/Resources 335 0 R', '1 g 0 0 64 64 re f'),
+          { number: 335, body: '<</Properties<</A 10 0 R>>>>' },
+        ]);
+        for (const content of ['/S1 gs /S2 gs 0 0 1 rg 0 0 8 8 re f', '/S2 gs /S1 gs 0 0 1 rg 0 0 8 8 re f']) {
+          const filtered = filterPage(content, 'keep', {}, fixture);
+          const kept = [...filtered.pruned.dictionaries].filter(([resources]) => resources !== filtered.resources);
+          expect([kept.map(([resources, copy]) => [shape(resources), copy === resources]), filtered.pruned.holders]).toStrictEqual([
+            [[[['Properties', ['A']]], true]],
+            [],
+          ]);
+        }
+      });
+
       it('counts the operations and content bytes of a stream copied unfiltered against the budget', () => {
         const fixture = withResources(`/ExtGState<</SM${softMask(322)}>>`, [form(322, '/Resources<<>>', '0 0 1 1 re f')]);
         // The page's 3 operations and 19 bytes, and the group's 2 and 12.
