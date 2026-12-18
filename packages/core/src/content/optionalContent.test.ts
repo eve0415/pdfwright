@@ -442,11 +442,11 @@ describe('optional content under a selection', () => {
     expect(memberships(`/OCProperties<</OCGs ${A}/D<<>>>>`, [], [10], selecting('10 0'))).toStrictEqual(['none optional-content optional-content incomplete']);
   });
 
-  it('marks memberships contested when OCProperties repeats a key, or D repeats one and holds the Intent a selection reads, and only then', () => {
+  it('marks memberships contested under a selection when OCProperties or D repeats the Intent, and not when D repeats only OFF', () => {
     expect([
       contested(`/OCProperties<</OCGs[${A}]/D<<>>/D<</OFF[${A}]>>>>`),
       contested(`/OCProperties<</OCGs[${A}]/D<</OFF[]/OFF[${A}]>>>>`),
-      contested(`/OCProperties<</OCGs[${A}]/D<</Intent/View/OFF[]/OFF[${A}]>>>>`),
+      contested(`/OCProperties<</OCGs[${A}]/D<</Intent/View/Intent/View>>>>`),
       contested(`/OCProperties<</OCGs[${A}]/D<</OFF[${A}]>>>>`),
     ]).toStrictEqual([
       [true, true],

@@ -91,7 +91,7 @@ export interface OptionalContentConfiguration {
 /**
  * The optional content groups to draw, for the `optionalContent` option of `renderPage`, `walkPaints`, `extractText` and `listColorants`: each group OCProperties OCGs lists is on when `on` holds a reference with its object number and generation, and off otherwise, as a configuration's ON and OFF arrays name groups by reference (ISO 32000-1:2008, 8.11.4.3, Table 101).
  * Everything else is read as in mode `default`: membership dictionaries with their visibility policies and expressions, form, image and annotation OC entries, and the default configuration's Intent, so a group whose intents it does not use has no effect even when `on` holds it (8.11.2.3). A reference that OCGs does not list changes nothing.
- * The array is read and copied once, before the call starts; it holds at most `MAX_OPTIONAL_CONTENT_ENTRIES` references.
+ * The array is read and copied once, before the call starts; it holds at most 1,000,000 references.
  */
 export interface OptionalContentSelection {
   readonly on: ReadonlyArray<PdfReference>;
