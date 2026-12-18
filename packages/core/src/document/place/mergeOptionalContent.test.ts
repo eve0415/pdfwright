@@ -110,7 +110,12 @@ const visible = (document: LoadedDocument, page = 0): string =>
     .map(glyph => glyph.text)
     .join('');
 const basicPage = { content: `${marked('A', word('A', 15))} ${marked('B', word('B', 40))}`, resources: font + props };
-const carried = (number: number, name: string, state: 'on' | 'off', added: boolean) => ({ source: pdfReference(number, 0), name, state, added });
+const carried = (number: number, name: string, state: 'on' | 'off', added: boolean, generation = 0) => ({
+  source: pdfReference(number, generation),
+  name,
+  state,
+  added,
+});
 
 it('refuses an optional content usage application with an unknown event', () => {
   const source = pdf([basicPage], layers, config('/AS[<</Event/Unknown/Category[/Print]/OCGs[20 0 R]>>]'));
@@ -785,9 +790,10 @@ it('reports every carried group in catalog order and marks the groups each place
 it('reports equal-named groups by their source references', () => {
   const pages = [
     { content: marked('L', word('L', 15)), resources: font + '/Properties<</L 20 0 R>>' },
-    { content: marked('L', word('M', 40)), resources: font + '/Properties<</L 21 0 R>>' },
+    { content: marked('L', word('M', 40)), resources: font + '/Properties<</L 21 1 R>>' },
   ];
-  const source = pdf(pages, [group(20, 'Layer'), group(21, 'Layer')], config('/OFF[20 0 R]'));
+  // The second group is written at generation 1, so a report keyed by name or by object number alone differs from the one by reference.
+  const source = pdf(pages, [group(20, 'Layer'), { ...group(21, 'Layer'), generation: 1 }], config('/OFF[20 0 R]', '20 0 R 21 1 R'));
   const target = createDocument();
   const first = placePage(target, source, 0);
   const second = placePage(target, source, 1);
@@ -797,7 +803,7 @@ it('reports equal-named groups by their source references', () => {
   });
   expect([first.placement.optionalContent.groups, second.placement.optionalContent.groups]).toStrictEqual([
     [carried(20, 'Layer', 'off', true)],
-    [carried(21, 'Layer', 'on', true)],
+    [carried(21, 'Layer', 'on', true, 1)],
   ]);
   const saved = loadDocument(target.save().chunks);
   expect([visible(saved), properties(saved, separated)]).toStrictEqual([
