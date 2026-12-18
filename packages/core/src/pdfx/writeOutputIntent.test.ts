@@ -937,14 +937,14 @@ describe('the profile stream of a page ICCBased space', () => {
   });
 
   // ISO 32000-1:2008, 8.6.5.5, Table 66: N, Alternate, Range and Metadata are the entries of an ICC profile stream beside the stream entries of 7.3.8.2, Table 5.
-  it.each<[string, string, Uint8Array, boolean]>([
-    ['a Flate stream with N 4', '/N 4/Filter/FlateDecode', deflateZlib(profile), true],
-    ['an unfiltered stream with N 4 and an Alternate', '/N 4/Alternate/DeviceCMYK', profile, true],
-    ['a stream holding the profile under N 3', '/N 3/Filter/FlateDecode', deflateZlib(profile), false],
-    ['a stream with a Range entry', '/N 4/Range[0 1 0 1 0 1 0 1]/Filter/FlateDecode', deflateZlib(profile), false],
-    ['a stream with a Metadata entry', '/N 4/Metadata 5 0 R/Filter/FlateDecode', deflateZlib(profile), false],
-    ['a stream whose data does not inflate', '/N 4/Filter/FlateDecode', profile, false],
-  ])('for %s, reuses the page space stream: %s', (_, dictionary, data, reused) => {
+  it.each<[string, boolean, string, Uint8Array]>([
+    ['a Flate stream with N 4', true, '/N 4/Filter/FlateDecode', deflateZlib(profile)],
+    ['an unfiltered stream with N 4 and an Alternate', true, '/N 4/Alternate/DeviceCMYK', profile],
+    ['a stream holding the profile under N 3', false, '/N 3/Filter/FlateDecode', deflateZlib(profile)],
+    ['a stream with a Range entry', false, '/N 4/Range[0 1 0 1 0 1 0 1]/Filter/FlateDecode', deflateZlib(profile)],
+    ['a stream with a Metadata entry', false, '/N 4/Metadata 5 0 R/Filter/FlateDecode', deflateZlib(profile)],
+    ['a stream whose data does not inflate', false, '/N 4/Filter/FlateDecode', profile],
+  ])('shares %s: %s', (_, reused, dictionary, data) => {
     const document = loadDocument(
       buildPdf([
         {
@@ -965,6 +965,26 @@ describe('the profile stream of a page ICCBased space', () => {
       reused,
       [profile.byteLength, -1],
     ]);
+  });
+
+  it('searches past a page whose Resources does not parse', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources 9 0 R>>' },
+            { number: 4, body: streamBody('/N 4/Filter/FlateDecode', latin1Text(deflateZlib(profile))) },
+            { number: 6, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CS0[/ICCBased 4 0 R]>>>>>>' },
+            { number: 9, body: '<</Broken (unterminated' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    expect(writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' }).profile).toStrictEqual(pdfReference(4, 0));
   });
 
   it('writes the same bytes as before for a page whose colour spaces hold no ICCBased space', async () => {
