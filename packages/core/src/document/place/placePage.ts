@@ -144,7 +144,12 @@ const maxStructureBytes = (value: number | undefined, source: LoadedDocument): n
   return limit;
 };
 
-const deref = (page: PageCopy, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
+// What `deref` and `featuresOf` read copies through: a page copy's own lookup, or one that writes some objects in place of their copies.
+interface Copies {
+  readonly at: PageCopy['at'];
+}
+
+const deref = (page: Copies, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
   if (value?.kind !== 'reference') {
     return value;
   }
@@ -154,7 +159,7 @@ const deref = (page: PageCopy, value: PdfDirectObject | undefined): PdfDirectObj
 
 const enabled = (value: PdfDirectObject | undefined): boolean => value?.kind === 'boolean' && value.value;
 
-const blends = (page: PageCopy, value: PdfDirectObject | undefined): boolean => {
+const blends = (page: Copies, value: PdfDirectObject | undefined): boolean => {
   const mode = deref(page, value);
   const modes = mode?.kind === 'array' ? mode.items : [mode];
   return modes.some(item => {
@@ -172,12 +177,16 @@ interface Features {
   readonly colorants: ReadonlyArray<Uint8Array<ArrayBuffer>>;
 }
 
+// The copied values a placement scans for features: the page's Resources and Group, and its content streams.
+const pageRoots = (page: PageCopy): Array<PdfDirectObject | undefined> => [
+  page.copy.resources,
+  page.copy.group,
+  ...page.copy.contents.map((id): PdfDirectObject => ({ kind: 'reference', objectNumber: id, generation: 0 })),
+];
+
 // Scan copied dictionaries without decoding painting streams, so a single content stream can keep its encoding.
-const featuresOf = (page: PageCopy): Features => {
-  const pending: Array<PdfDirectObject | undefined> = [page.copy.resources, page.copy.group];
-  for (const id of page.copy.contents) {
-    pending.push({ kind: 'reference', objectNumber: id, generation: 0 });
-  }
+const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefined>): Features => {
+  const pending: Array<PdfDirectObject | undefined> = [...roots];
   const visited = new Set<number>();
   const colorants = new Map<string, Uint8Array>();
   let transparency = false;
@@ -343,6 +352,14 @@ const formContents = (page: PageCopy): FormContents => {
     }
     return { chunks: streamSpans(stream.data), entries };
   }
+  const { spans, length } = decodedContents(page);
+  currentMeter().charge(length);
+  const encoded = deflateStreamBytes(streamBytesFromSpans(spans, length));
+  return { chunks: [encoded], entries: [[FILTER, pdfName('FlateDecode')]] };
+};
+
+/** The page's content streams decoded and joined, a line feed between each two, as the spans of the joined bytes and their length. */
+const decodedContents = (page: PageCopy): { readonly spans: ReadonlyArray<Uint8Array>; readonly length: number } => {
   const spans: Array<Uint8Array> = [];
   const { maxDecodedBytes } = page.source;
   let total = 0;
@@ -381,10 +398,7 @@ const formContents = (page: PageCopy): FormContents => {
     }
   }
   // ISO 32000-1:2008, Table 30: the streams are concatenated at lexical token boundaries, retaining state across streams.
-  const length = total + page.copy.contents.length - 1;
-  currentMeter().charge(length);
-  const encoded = deflateStreamBytes(streamBytesFromSpans(spans, length));
-  return { chunks: [encoded], entries: [[FILTER, pdfName('FlateDecode')]] };
+  return { spans, length: Math.max(0, total + page.copy.contents.length - 1) };
 };
 
 interface ResourceSharing {
@@ -569,7 +583,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
   const prepare = (page: PageCopy<PlacementBoxes>) => {
     const { bbox, rotate, userUnit, width, height, matrix } = pageGeometry(page.boxes, box);
     const { catalog } = page;
-    const features = featuresOf(page);
+    const features = featuresOf(page, pageRoots(page));
     const { colorants, overprint, transparency } = features;
     const layers = outside(() =>
       prepareOptionalContent(target, page, catalog, optionalContent, features, { alternateConfigurations: fields.alternateConfigurations }),
