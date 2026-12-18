@@ -308,6 +308,7 @@ const expectedInputs = {
   pagedContentStringSource: 'c4b2c351913f24e553d828c7640dff9bb71ec73c513fd95f80d07e02d7cfcd6c',
   indirectVersionSource: '7a93c375af435263d6d49ed043d76b5fd7dbbbb39473b6170ce90584b5632f49',
   optionalContentSource: 'ce3c414518cf95f668c9d4648c2ab7f61ec77be8e6b8d71a15be983eccbeb5f7',
+  optionalContentPagesSource: '91741fbbfc93253d5e7d4243b36e594455f4133eb6a7fc97e7bb19bee63494d7',
   pageProfileSource: 'c028ebac8bbb4ee67800dae2f7cd3df60d06c2e8f62fc24559a8c3d3a6a2c69a',
   selfPlacementVersionSource: '1ff5a168df2035ba3e9e506ef7db2d6dcfa1b14e07b783d4ef5949905d354e52',
   selfPlacementPdfDocSource: '49a3b86d4598e5bd98d6815cec741e56a98f9c2f94b4b2091774781ff782deb1',
@@ -1335,6 +1336,33 @@ const optionalContentSource = (): Uint8Array<ArrayBuffer> =>
         { number: 13, body: '(Varnish)' },
         { number: 20, body: '[11 0 R]' },
         { number: 21, body: '[(Finishing)12 0 R]' },
+      ],
+    },
+  ]).bytes;
+
+// Two pages using three groups: the first fills under group 10, draws twice a form whose OC entry is group 11, and opens an empty sequence under a membership dictionary of groups 10 and 12; the second fills outside optional content and has a printable annotation whose OC entry is group 12.
+const optionalContentPagesSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[10 0 R 11 0 R 12 0 R]/D<<>>>>>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2>>' },
+        {
+          number: 3,
+          body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Properties<</A 10 0 R/M 20 0 R>>/XObject<</F 30 0 R>>>>/Contents 4 0 R>>',
+        },
+        { number: 4, body: streamBody('', '/OC /A BDC 0 0 10 10 re f EMC /F Do /F Do /OC /M BDC EMC') },
+        { number: 5, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>/Contents 6 0 R/Annots[40 0 R]>>' },
+        { number: 6, body: streamBody('', '0 0 10 10 re f') },
+        { number: 10, body: '<</Type/OCG/Name(A)>>' },
+        { number: 11, body: '<</Type/OCG/Name(B)>>' },
+        { number: 12, body: '<</Type/OCG/Name(C)>>' },
+        { number: 20, body: '<</Type/OCMD/OCGs[10 0 R 12 0 R]/P/AnyOff>>' },
+        { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 11 0 R/Resources<<>>', '0 0 10 10 re f') },
+        { number: 40, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 12 0 R/AP<</N 41 0 R>>>>' },
+        { number: 41, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', '0 0 10 10 re f') },
       ],
     },
   ]).bytes;
@@ -3845,6 +3873,7 @@ const inputs = {
   pagedContentStringSource: pagedContentStringSource(),
   indirectVersionSource: indirectVersionSource(),
   optionalContentSource: optionalContentSource(),
+  optionalContentPagesSource: optionalContentPagesSource(),
   pageProfileSource: pageProfileSource(),
   selfPlacementVersionSource: selfPlacementVersionSource(),
   selfPlacementPdfDocSource: selfPlacementVersionSource('(A)'),
@@ -5172,6 +5201,20 @@ const chargeMeasurements = () => {
           listOptionalContent(document).groups.map(({ name }) => name?.text),
           'The three groups must be read.',
         ).toStrictEqual(['Cut', '白', 'Varnish']);
+      }),
+    // Both pages' content, the form at each draw, and the annotation's appearance are decoded and walked.
+    'listOptionalContent.pages': () =>
+      charged(inputs.optionalContentPagesSource, document => {
+        const { groups, unlayeredPaintOn } = listOptionalContent(document);
+        expect(
+          groups.map(({ namedOn, paintedOn }) => [namedOn, paintedOn]),
+          'Each group must be named and painted on its pages.',
+        ).toStrictEqual([
+          [[0], [0]],
+          [[0], [0]],
+          [[0, 1], [1]],
+        ]);
+        expect(unlayeredPaintOn, 'The second page fills outside optional content.').toStrictEqual([1]);
       }),
     // The output intent shares object 12, after decoding object 11, whose N is 4 too, once for its two names, and not object 10, whose N is 3.
     'writeGtsPdfxOutputIntent.pageProfile': () =>
