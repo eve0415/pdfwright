@@ -22,6 +22,10 @@ class OptionalContent extends OptionalContentOutsideOperation {
   override membership(value: PdfDirectObject | undefined): Membership {
     return inOperation(() => super.membership(value));
   }
+
+  override groupsOf(value: PdfDirectObject | undefined): ReadonlyArray<string> {
+    return inOperation(() => super.groupsOf(value));
+  }
 }
 
 // Groups A, B and C as objects 10, 11 and 12; the catalog entries decide their states.
@@ -1001,5 +1005,96 @@ describe('reasons of warnings', () => {
     expect(parts === undefined ? undefined : new OptionalContent(parts).membership(pdfReference(10, 0)).warnings).toStrictEqual([
       { code: 'content-unreadable', detail: 'the optional content configuration reads 2 objects that cannot be read, the first: unexpected keyword endobj' },
     ]);
+  });
+});
+
+describe('the groups a value names', () => {
+  // Groups A on, B and C off, D listed with the intent Design only, U unlisted.
+  const D = '13 0 R';
+  const U = '14 0 R';
+  const CATALOG = properties(`/OFF[${B} ${C}]`, `${A} ${B} ${C} ${D}`);
+  const OTHERS: ReadonlyArray<TestObject> = [
+    { number: 13, body: '<</Type/OCG/Name(D)/Intent/Design>>' },
+    { number: 14, body: '<</Type/OCG/Name(U)>>' },
+  ];
+
+  // The groups each object number names, read in order by one reader.
+  const groupsOf = (objects: ReadonlyArray<TestObject>, numbers: ReadonlyArray<number>, catalog = CATALOG): Array<ReadonlyArray<string>> => {
+    const content = reader(catalog, [...OTHERS, ...objects]);
+    return numbers.map(number => content.groupsOf(pdfReference(number, 0)));
+  };
+
+  it.each([
+    ['a listed group', [], 10, ['10 0']],
+    ['a group OCProperties does not list', [], 14, []],
+    ['a group of an intent the configuration does not use', [], 13, []],
+    ['a reference to a free object', [], 90, []],
+    ['a dictionary that is neither a group nor a membership dictionary', [`<</Type/Other/OCGs[${A}]>>`], 20, []],
+    // Table 99: P applies to the OCGs entries that have an effect.
+    ['a membership dictionary whose OCGs lists an unlisted group beside a listed one', [`<</Type/OCMD/OCGs[${U} ${B} ${D}]>>`], 20, ['11 0']],
+    ['a membership dictionary whose OCGs is a single group', [`<</Type/OCMD/OCGs ${C}>>`], 20, ['12 0']],
+    // Whether a group's state shows or hides the content does not matter.
+    ['a membership dictionary under AllOff', [`<</Type/OCMD/OCGs[${A} ${B}]/P/AllOff>>`], 20, ['10 0', '11 0']],
+    ['a membership dictionary with Not', [`<</Type/OCMD/VE[/Not ${B}]>>`], 20, ['11 0']],
+    // Table 99, NOTE 2: a valid VE is used in preference to OCGs and P, so A, which only OCGs names, takes no part.
+    ['a membership dictionary with OCGs and a valid VE naming other groups', [`<</Type/OCMD/OCGs[${A}]/VE[/Or ${B} ${C}]>>`], 20, ['11 0', '12 0']],
+    // A Not with two operands is malformed, so OCGs is used.
+    ['a membership dictionary with OCGs and a malformed VE', [`<</Type/OCMD/OCGs[${A}]/VE[/Not ${B} ${C}]>>`], 20, ['10 0']],
+    // A VE whose groups all have no effect is valid and gives the dictionary no effect, so OCGs is not used.
+    ['a membership dictionary with OCGs and a VE of groups without effect', [`<</Type/OCMD/OCGs[${A}]/VE[/And ${U} ${D}]>>`], 20, []],
+  ])('names for %s the listed groups with an effect', (_name, bodies, number, expected) => {
+    expect(groupsOf(numbered(bodies), [number])).toStrictEqual([expected]);
+  });
+
+  it('names the groups of an expression at every depth, through references, in the order first named', () => {
+    // Expression 30 is Not C; 31 names B and leads to 30 again, which adds nothing new.
+    const objects = [
+      { number: 30, body: `[/Not ${C}]` },
+      { number: 31, body: `[/Or ${B} 30 0 R]` },
+      ...numbered([`<</Type/OCMD/VE[/And 30 0 R [/Or 31 0 R ${A}] ${U}]>>`]),
+    ];
+    expect(groupsOf(objects, [20, 20])).toStrictEqual([
+      ['12 0', '11 0', '10 0'],
+      ['12 0', '11 0', '10 0'],
+    ]);
+  });
+
+  it('names the groups of an expression that names another many times, collecting each once', () => {
+    // Each of objects 30 to 59 names the next twice, so a reading that collected each reference wherever it is named would visit 2^30 expressions.
+    const objects = [
+      ...Array.from({ length: 30 }, (_, index) => ({ number: 30 + index, body: `[/And ${String(31 + index)} 0 R ${String(31 + index)} 0 R]` })),
+      { number: 60, body: `[/Or ${A} ${C}]` },
+      ...numbered(['<</Type/OCMD/VE 30 0 R>>']),
+    ];
+    expect(groupsOf(objects, [20])).toStrictEqual([['10 0', '12 0']]);
+  });
+
+  it('reads a visibility expression of 32 nested arrays and refuses 33, as membership does', () => {
+    const objects = numbered([`<</Type/OCMD/VE${nestedExpression(32, B)}>>`, `<</Type/OCMD/VE${nestedExpression(33, B)}>>`]);
+    const content = reader(CATALOG, [...OTHERS, ...objects]);
+    expect(content.groupsOf(pdfReference(20, 0))).toStrictEqual(['11 0']);
+    expectLimit(() => content.groupsOf(pdfReference(21, 0)), 'visibility-expression-depth');
+  });
+
+  it('names no group where no configuration is read', () => {
+    expect([groupsOf([], [10], ''), groupsOf([], [10], '/OCProperties 5')]).toStrictEqual([[[]], [[]]]);
+  });
+
+  it('charges the arrays it reads to the entries membership charges', () => {
+    // The configuration reads OCGs, 2 entries; membership then reads the dictionary's OCGs once and groupsOf once more.
+    const catalog = properties('', `${A} ${B}`);
+    const read = (count: number): ReadonlyArray<string> => {
+      const content = reader(catalog);
+      const value = pdfDictionary(
+        parsedDictionaryEntries([
+          [pdfName('Type').bytes, pdfName('OCMD')],
+          [pdfName('OCGs').bytes, pdfArray(Array.from({ length: count }, () => pdfReference(10, 0)))],
+        ]),
+      );
+      content.membership(value);
+      return content.groupsOf(value);
+    };
+    expect(read(499_999)).toStrictEqual(['10 0']);
+    expectLimit(() => read(500_000), 'optional-content-entries');
   });
 });

@@ -22,7 +22,13 @@ const CATALOG = '/OCProperties<</OCGs[10 0 R 11 0 R 12 0 R]/D<<>>>>';
 const CONFIGURATION = 584;
 
 // The bytes one reader holds after reading the membership of each object number in turn, by reference or, with `direct`, as the dictionary the object holds, and after it gives them back.
-const heldAfter = (objects: ReadonlyArray<TestObject>, numbers: ReadonlyArray<number>, catalog = CATALOG, direct = false): ReadonlyArray<number> => {
+const heldAfter = (
+  objects: ReadonlyArray<TestObject>,
+  numbers: ReadonlyArray<number>,
+  catalog = CATALOG,
+  direct = false,
+  read: 'membership' | 'groups' = 'membership',
+): ReadonlyArray<number> => {
   let current = 0;
   const parts = textPdf({ pages: [{}], objects: [...GROUPS, ...objects], catalog });
   const content = new OptionalContent(parts, 'default', {
@@ -44,7 +50,7 @@ const heldAfter = (objects: ReadonlyArray<TestObject>, numbers: ReadonlyArray<nu
     return object;
   };
   for (const number of numbers) {
-    inOperation(() => content.membership(valueOf(number)));
+    inOperation(() => (read === 'membership' ? content.membership(valueOf(number)) : content.groupsOf(valueOf(number))));
   }
   const held = current;
   content.releaseHeld();
@@ -128,6 +134,34 @@ describe('what an optional content reader holds', () => {
     expect([heldAfter(objects, [20]), heldAfter(objects, [20, 21, 22])]).toStrictEqual([
       [CONFIGURATION + 2 * 96 + 192 + 96 + 96, 0],
       [CONFIGURATION + 2 * 96 + 192 + 2 * 96 + 3 * 96, 0],
+    ]);
+  });
+
+  it('counts each value groupsOf reads with the groups it names, once however often it is read, and each expression it collects through a reference once', () => {
+    // 20 names A and B in OCGs, read by reference and as the dictionary it holds, 21 names them through expression 30, and 22 names the unlisted group U.
+    const objects = [
+      { number: 20, body: '<</Type/OCMD/OCGs[10 0 R 11 0 R]>>' },
+      { number: 21, body: '<</Type/OCMD/VE 30 0 R>>' },
+      { number: 22, body: '<</Type/OCMD/OCGs[13 0 R]>>' },
+      { number: 30, body: '[/And 10 0 R 11 0 R]' },
+    ];
+    // A's and B's groups, 96 each; a list of two groups kept, 96 for its entry, 32 for the list and 48 for each group.
+    const groups = 2 * 96;
+    const list = 96 + 32 + 2 * 48;
+    expect([
+      heldAfter(objects, [20], CATALOG, false, 'groups'),
+      heldAfter(objects, [20, 20], CATALOG, false, 'groups'),
+      heldAfter(objects, [20], CATALOG, true, 'groups'),
+      // The expression read, 96, and its list, beside the list of 21.
+      heldAfter(objects, [21, 21], CATALOG, false, 'groups'),
+      // U's group, 96, and an empty list, 96 for its entry alone.
+      heldAfter(objects, [22], CATALOG, false, 'groups'),
+    ]).toStrictEqual([
+      [CONFIGURATION + groups + list, 0],
+      [CONFIGURATION + groups + list, 0],
+      [CONFIGURATION + groups + list, 0],
+      [CONFIGURATION + groups + 96 + 2 * list, 0],
+      [CONFIGURATION + 96 + 96, 0],
     ]);
   });
 

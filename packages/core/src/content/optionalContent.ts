@@ -30,7 +30,7 @@ const TYPE = pdfName('Type').bytes;
 const POLICY = pdfName('P').bytes;
 const EXPRESSION = pdfName('VE').bytes;
 
-/** Array entries read for optional content in one inspection call: OCProperties OCGs; the default configuration's ON, OFF, Intent and AS arrays, each AS dictionary's Category and OCGs, and its categories once more for each group it lists; a group's Intent array; a membership dictionary's OCGs, one for a single group; the elements of each visibility expression array read; and, in `listOptionalContent`, the default configuration's Locked array and the elements of each Order array read. */
+/** Array entries read for optional content in one inspection call: OCProperties OCGs; the default configuration's ON, OFF, Intent and AS arrays, each AS dictionary's Category and OCGs, and its categories once more for each group it lists; a group's Intent array; a membership dictionary's OCGs, one for a single group; the elements of each visibility expression array read; for `groupsOf`, each OCGs and visibility expression array it reads again and each group of a referenced expression it adds to the expression containing it; and, in `listOptionalContent`, the default configuration's Locked array and the elements of each Order array read. */
 export const MAX_OPTIONAL_CONTENT_ENTRIES = 1_000_000;
 
 /** Nested arrays of one visibility expression, the outermost counting 1. */
@@ -50,6 +50,12 @@ export const OC_WARNING_BYTES = 96;
 
 /** The bytes a reader counts for each of its configuration's warnings that a membership of its own copies: its slot in the membership's warnings array. */
 export const OC_WARNING_SLOT_BYTES = 16;
+
+/** The bytes a reader counts for each list of groups `groupsOf` keeps that names at least one group: the array object. */
+export const OC_GROUPS_BYTES = 32;
+
+/** The bytes a reader counts for each group a list `groupsOf` keeps names: its slot in the list and its key, a string of an object number and generation. */
+export const OC_GROUP_KEY_BYTES = 48;
 
 // The bytes a reader counts for warnings it keeps.
 const warningsBytes = (warnings: ReadonlyArray<InspectWarning>): number =>
@@ -179,6 +185,11 @@ interface Failure {
 type Failed = (failure: Failure) => void;
 
 const NONE: Membership = { visibility: 'none', warnings: [], complete: true, contested: false };
+
+const NO_GROUPS: ReadonlyArray<string> = [];
+
+// A read whose failure the visibility of the same value reports.
+const ignoreFailure = (): void => undefined;
 
 const POLICIES = new Set(['AllOn', 'AnyOn', 'AnyOff', 'AllOff']);
 
@@ -628,10 +639,14 @@ export class OptionalContent {
   private readonly expressions = new Map<string, number>();
   // The expressions being read, by reference, with the depth each was entered at.
   private readonly active = new Map<string, number>();
+  // The groups each value given to groupsOf names, by reference or by dictionary, and the groups each valid expression reached through a reference names.
+  private readonly groupsByReference = new Map<string, ReadonlyArray<string>>();
+  private readonly groupsByIdentity = new WeakMap<PdfDictionaryEntries, ReadonlyArray<string>>();
+  private readonly expressionGroups = new Map<string, ReadonlyArray<string>>();
   private readonly mode: OptionalContentReading;
 
   /**
-   * `held`, where given, takes the bytes of what the reader keeps for its call before it keeps them, and releaseHeld gives them back: OC_ENTRY_BYTES for each entry of the maps it keeps, the state of each group its configuration lists and the print categories of each group a usage application dictionary with Event Print names (ISO 32000-1:2008, 8.11.4.3 and 8.11.4.4), and each group (8.11.2.1), visibility expression (8.11.2.2) and membership by reference or by dictionary it reads; OC_FAILURE_BYTES more and two bytes for each UTF-16 code unit of the message for each object it cannot read; OC_MEMBERSHIP_BYTES for its configuration, with OC_ENTRY_BYTES and two bytes for each UTF-16 code unit of each intent it uses (8.11.2.3) and the bytes of its warnings, as OC_WARNING_BYTES gives them; and for each membership it makes, OC_MEMBERSHIP_BYTES, with, for one that keeps warnings of its own, OC_WARNING_SLOT_BYTES for each warning of the configuration it copies and the bytes of each of its own. Each figure is at least what it counts holds in V8, and identical input is counted identically by a freshly made reader.
+   * `held`, where given, takes the bytes of what the reader keeps for its call before it keeps them, and releaseHeld gives them back: OC_ENTRY_BYTES for each entry of the maps it keeps, the state of each group its configuration lists and the print categories of each group a usage application dictionary with Event Print names (ISO 32000-1:2008, 8.11.4.3 and 8.11.4.4), and each group (8.11.2.1), visibility expression (8.11.2.2) and membership by reference or by dictionary it reads; OC_FAILURE_BYTES more and two bytes for each UTF-16 code unit of the message for each object it cannot read; OC_MEMBERSHIP_BYTES for its configuration, with OC_ENTRY_BYTES and two bytes for each UTF-16 code unit of each intent it uses (8.11.2.3) and the bytes of its warnings, as OC_WARNING_BYTES gives them; for each membership it makes, OC_MEMBERSHIP_BYTES, with, for one that keeps warnings of its own, OC_WARNING_SLOT_BYTES for each warning of the configuration it copies and the bytes of each of its own; and for each value `groupsOf` reads and each expression reached through a reference whose groups it collects, OC_ENTRY_BYTES, with OC_GROUPS_BYTES for a list that names a group and OC_GROUP_KEY_BYTES for each group it names. Each figure is at least what it counts holds in V8, and identical input is counted identically by a freshly made reader.
    */
   constructor(document: Pick<DocumentInternals, 'objects' | 'structure'>, mode: OptionalContentReading = 'default', held?: HeldCount) {
     this.document = document;
@@ -667,6 +682,122 @@ export class OptionalContent {
       this.byIdentity.set(value.entries, membership);
     }
     return membership;
+  }
+
+  /**
+   * The groups whose states decide the visibility a property list, or a form, image or annotation OC entry, gives its content, as keys of object number and generation in the order first named: a group gives itself, and a membership dictionary with a valid visibility expression VE the groups the expression names, at any depth, and otherwise the groups its OCGs names (ISO 32000-1:2008, 8.11.2.2, Table 99, NOTE 2: a valid VE is used in preference to OCGs and P).
+   * Whether a group's state makes the content visible or hidden does not matter, so a group under the AllOff policy or a Not operator counts. Only a group that OCProperties OCGs lists and whose intents the configuration uses counts, since any other "shall have no effect on visibility" (8.11.2.3); a value that has no effect, a membership dictionary whose expression has no effect among them, names none.
+   * It reads only what `membership` reads for the value, with the same limits, memoises its answer for each value, and charges the arrays it reads again to the same entries; a visibility expression nested past MAX_EXPRESSION_DEPTH throws ResourceLimitError `visibility-expression-depth`, as `membership` does.
+   */
+  groupsOf(value: PdfDirectObject | undefined): ReadonlyArray<string> {
+    const configuration = this.defaultConfiguration();
+    if (configuration?.readable !== true || value === undefined) {
+      return NO_GROUPS;
+    }
+    const key = value.kind === 'reference' ? keyOf(value.objectNumber, value.generation) : undefined;
+    const known = key === undefined ? (value.kind === 'dictionary' ? this.groupsByIdentity.get(value.entries) : undefined) : this.groupsByReference.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const groups = this.namedGroups(configuration, value, key);
+    if (key !== undefined) {
+      this.keepGroups(this.groupsByReference, key, groups);
+    } else if (value.kind === 'dictionary') {
+      this.takeGroups(groups);
+      this.groupsByIdentity.set(value.entries, groups);
+    }
+    return groups;
+  }
+
+  // Takes what a kept list of groups holds, beside its entry in the map that keeps it.
+  private takeGroups(groups: ReadonlyArray<string>): void {
+    this.reads.take(OC_ENTRY_BYTES + (groups.length === 0 ? 0 : OC_GROUPS_BYTES + groups.length * OC_GROUP_KEY_BYTES));
+  }
+
+  private keepGroups(map: Map<string, ReadonlyArray<string>>, key: string, groups: ReadonlyArray<string>): void {
+    this.takeGroups(groups);
+    map.set(key, groups);
+  }
+
+  // The groups a value names, read as `read` reads its visibility: a free or stale reference and anything but a dictionary typed OCG or OCMD name none.
+  private namedGroups(configuration: OptionalContentConfiguration, value: PdfDirectObject, key: string | undefined): ReadonlyArray<string> {
+    const object = this.reads.read(value, ignoreFailure);
+    const type = object?.kind === 'dictionary' ? nameOf(this.reads.read(object.entries.get(TYPE), ignoreFailure)) : undefined;
+    if (object?.kind !== 'dictionary') {
+      return NO_GROUPS;
+    }
+    if (type === 'OCG') {
+      return key !== undefined && this.group(configuration, key, object.entries, new Trace()) !== 'none' ? [key] : NO_GROUPS;
+    }
+    return type === 'OCMD' ? this.membershipGroups(configuration, object.entries) : NO_GROUPS;
+  }
+
+  // The groups a membership dictionary names, by the rule `membershipDictionary` decides its state with: the expression's when it is valid, otherwise those of OCGs.
+  private membershipGroups(configuration: OptionalContentConfiguration, entries: PdfDictionaryEntries): ReadonlyArray<string> {
+    const expression = entries.get(EXPRESSION);
+    if (this.reads.read(expression, ignoreFailure) !== undefined && expression !== undefined) {
+      if (this.expression(configuration, expression, 1).value !== 'malformed') {
+        return this.expressionGroupsOf(configuration, expression);
+      }
+    }
+    const groups = this.reads.read(entries.get(OCGS), ignoreFailure);
+    let members: ReadonlyArray<PdfDirectObject> = [];
+    if (groups?.kind === 'array') {
+      this.reads.charge(groups.items.length);
+      members = groups.items;
+    } else if (groups !== undefined) {
+      this.reads.charge(1);
+      members = [entries.get(OCGS) ?? { kind: 'null' }];
+    }
+    const found = new Set<string>();
+    for (const member of members) {
+      this.addOperand(configuration, member, found);
+    }
+    return found.size === 0 ? NO_GROUPS : [...found];
+  }
+
+  // Adds an operand of OCGs or of an expression to `found` when it is a group with an effect.
+  private addOperand(configuration: OptionalContentConfiguration, operand: PdfDirectObject, found: Set<string>): void {
+    const state = this.operand(configuration, operand, new Trace());
+    if ((state === 'on' || state === 'off') && operand.kind === 'reference') {
+      found.add(keyOf(operand.objectNumber, operand.generation));
+    }
+  }
+
+  // The groups a valid expression names. `expression` has read it whole, so it has no cycle and nests no deeper than MAX_EXPRESSION_DEPTH; an expression reached through a reference is collected once, so an expression that names another many times costs the entries of its own arrays and of the groups it takes from each.
+  private expressionGroupsOf(configuration: OptionalContentConfiguration, value: PdfDirectObject): ReadonlyArray<string> {
+    if (value.kind !== 'reference') {
+      return this.expressionArrayGroups(configuration, value);
+    }
+    const key = keyOf(value.objectNumber, value.generation);
+    const known = this.expressionGroups.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const object = this.reads.read(value, ignoreFailure);
+    const groups = object === undefined ? NO_GROUPS : this.expressionArrayGroups(configuration, object);
+    this.keepGroups(this.expressionGroups, key, groups);
+    return groups;
+  }
+
+  private expressionArrayGroups(configuration: OptionalContentConfiguration, value: PdfObject): ReadonlyArray<string> {
+    if (value.kind !== 'array') {
+      return NO_GROUPS;
+    }
+    this.reads.charge(value.items.length);
+    const found = new Set<string>();
+    for (const operand of value.items.slice(1)) {
+      if (this.isExpression(operand)) {
+        const groups = this.expressionGroupsOf(configuration, operand);
+        this.reads.charge(groups.length);
+        for (const group of groups) {
+          found.add(group);
+        }
+      } else {
+        this.addOperand(configuration, operand, found);
+      }
+    }
+    return found.size === 0 ? NO_GROUPS : [...found];
   }
 
   private defaultConfiguration(): OptionalContentConfiguration | undefined {
