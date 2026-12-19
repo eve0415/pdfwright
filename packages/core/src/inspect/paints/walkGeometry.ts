@@ -143,7 +143,7 @@ class GeometryProjection implements PaintFields<Geometry> {
   private readonly dashes = new WeakMap<ReadonlyArray<number>, ReadonlyArray<number>>();
   private readonly nodes = new WeakMap<DrawClip, PaintClip>();
   private nextId = 0;
-  // The paint events of the streams being interpreted, one for each depth, the deepest last, with the area nodes made for their spaces in a tiling pattern's colour, so that a cell finds the paint it is drawn for.
+  // The paint events that can still begin a cell: the paint whose cell or soft-mask group is being drawn, for each one open, the outermost first, and the latest paint, with the area nodes made for their spaces in a tiling pattern's colour, so that a cell finds the paint it is drawn for. Any other paint is dropped, since its clip in force may be one Q has dropped since.
   private readonly paints: Array<PaintEvent> = [];
   private readonly areas: Array<Map<number, PaintClip> | undefined> = [];
   // For each cell or soft-mask group being drawn, the paints its paint found, and the node a clip with no parent there intersects: for a cell, its paint's area or clip; for a soft-mask group, none, as it is drawn in a context of its own (11.6.5.2).
@@ -174,13 +174,14 @@ class GeometryProjection implements PaintFields<Geometry> {
   }
 
   paint(event: PaintEvent): void {
-    const depth = event.context.sources.length;
-    while (this.paints.length > 0 && (this.paints.at(-1)?.context.sources.length ?? 0) >= depth) {
-      this.paints.pop();
-      this.areas.pop();
-    }
+    this.truncate(this.cellPaints.at(-1) ?? 0);
     this.paints.push(event);
     this.areas.push(undefined);
+  }
+
+  // Keeps the first `length` paints.
+  private truncate(length: number): void {
+    this.paints.length = this.areas.length = Math.min(this.paints.length, length);
   }
 
   // 8.7.3.1: a tiling pattern paints by replicating its cell over the area the path encloses, or its stroke covers, which is reported as a clip node, the cell's BBox node's parent.
@@ -212,6 +213,8 @@ class GeometryProjection implements PaintFields<Geometry> {
   readonly draw = (event: DrawEvent): InterpretControl => {
     switch (event.kind) {
       case 'clip': {
+        // A clip made after the latest paint, a form's BBox among them, may follow a Q that dropped the paint's clip in force.
+        this.truncate(this.cellPaints.at(-1) ?? 0);
         const node = this.nodeOf(event.clip);
         return this.walk.report(event.context.sources.length, () => ({
           operation: 'clip',
@@ -231,9 +234,7 @@ class GeometryProjection implements PaintFields<Geometry> {
       }
       case 'end-tiling': {
         this.roots.pop();
-        const length = this.cellPaints.pop() ?? 0;
-        this.paints.length = Math.min(this.paints.length, length);
-        this.areas.length = this.paints.length;
+        this.truncate(this.cellPaints.pop() ?? 0);
         return undefined;
       }
       case 'begin-soft-mask': {
@@ -243,9 +244,7 @@ class GeometryProjection implements PaintFields<Geometry> {
       }
       case 'end-soft-mask': {
         this.roots.pop();
-        const length = this.cellPaints.pop() ?? 0;
-        this.paints.length = Math.min(this.paints.length, length);
-        this.areas.length = this.paints.length;
+        this.truncate(this.cellPaints.pop() ?? 0);
         return undefined;
       }
       default: {
