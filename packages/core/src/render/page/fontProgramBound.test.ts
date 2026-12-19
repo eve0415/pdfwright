@@ -1,6 +1,7 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { FontProvider } from '../../font/glyph/fontProvider.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
-import type { FontProvider, GlyphShape } from './drawText.ts';
+import type { GlyphShape } from './drawText.ts';
 
 import { describe, expect, it } from 'vitest';
 

@@ -1,6 +1,7 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { PredictorParameters } from '../filter/predictor.ts';
 import type { DecodeJpegOptions } from '../jpeg/decodeJpeg.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ImageLayout, ImagePreparation, ImageSamples, PreparedImage } from './image.ts';
 
 import { borrowBytes } from '../bytes/fixedBytes.ts';
@@ -86,7 +87,7 @@ export type PrepareJpegImageOptions = Omit<ImageLayout, 'bitsPerComponent'> & {
 
 /** Encoded bytes and the PDF entries that describe their decoding. */
 export interface ImageEncoding {
-  readonly data: Uint8Array;
+  readonly data: StreamBytes;
   readonly filter: 'FlateDecode' | 'DCTDecode';
   readonly decodeParms?: PredictorParameters;
   readonly invertedCmyk?: boolean;

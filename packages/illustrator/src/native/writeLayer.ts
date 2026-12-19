@@ -1,6 +1,10 @@
 import type { Item, Layer } from '../model/illustratorDocument.ts';
+import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
+import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 import type { FillRuleState, NativePointFormatter } from './writePath.ts';
+
+import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { escapeNativeString } from './nativeString.ts';
@@ -15,6 +19,8 @@ export interface NativeLayerOptions {
   readonly yOffset?: number;
   /** Shared by every layer of one write so that a point is formatted once; a fresh formatter is used when omitted. */
   readonly formatPoint?: NativePointFormatter;
+  readonly compatibility?: NativeCompatibility;
+  readonly planes?: RasterPlaneStore;
 }
 
 interface ItemPosition {
@@ -23,6 +29,8 @@ interface ItemPosition {
   readonly lockState: { value: boolean };
   readonly fillRuleState: FillRuleState;
   readonly formatPoint: NativePointFormatter;
+  readonly compatibility: NativeCompatibility;
+  readonly planes: RasterPlaneStore;
 }
 
 const encoder = new TextEncoder();
@@ -51,7 +59,7 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
       break;
     }
     case 'raster': {
-      writeRaster(writer, item, { itemPath: position.path, yOffset: position.yOffset });
+      writeRaster(writer, item, { itemPath: position.path, yOffset: position.yOffset, compatibility: position.compatibility, planes: position.planes });
       // The raster's state lines end with 0 XR.
       position.fillRuleState.value = 'nonzero';
       break;
@@ -104,8 +112,18 @@ export const writeLayer = (writer: NativeWriter, layer: Layer, options: NativeLa
   const lockState = { value: locked && (visible !== 0 || layer.items.length === 0) };
   const fillRuleState: FillRuleState = { value: undefined };
   const formatPoint = options.formatPoint ?? createPointFormatter();
+  const compatibility = options.compatibility ?? 'pdf';
+  const planes = options.planes ?? createRasterPlaneStore();
   for (const [index, item] of layer.items.entries()) {
-    writeItem(writer, item, { path: `${String(options.index)}/${String(index)}`, yOffset: options.yOffset ?? 0, lockState, fillRuleState, formatPoint });
+    writeItem(writer, item, {
+      path: `${String(options.index)}/${String(index)}`,
+      yOffset: options.yOffset ?? 0,
+      lockState,
+      fillRuleState,
+      formatPoint,
+      compatibility,
+      planes,
+    });
   }
   if (layer.opacity !== undefined && layer.opacity !== 1) {
     writer.line(`0 ${formatNativeNumber(layer.opacity)} 0 2 0 Xy`);

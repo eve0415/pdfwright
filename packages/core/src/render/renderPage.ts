@@ -5,10 +5,10 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PagePlacement } from '../document/pageGeometry.ts';
 import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
+import type { FontProvider } from '../font/glyph/fontProvider.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import type { DeviceSpace, RenderSize } from './page/deviceSpace.ts';
-import type { FontProvider } from './page/drawText.ts';
 import type { RenderWarning, RenderWarningKind } from './page/renderWarnings.ts';
 
 import { borrowBytes } from '../bytes/fixedBytes.ts';
@@ -37,6 +37,7 @@ import { shownValue } from '../error/shownValue.ts';
 import { FONT_CACHE_HELD } from '../font/boundedFonts.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { dictionaryOf } from '../font/fontValues.ts';
+import { FontProviderError } from '../font/glyph/fontProvider.ts';
 import { GLYPH_OUTLINE_HELD } from '../font/glyph/glyphOutlineCache.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -49,7 +50,7 @@ import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from './kept
 import { ClipChain } from './page/clipChain.ts';
 import { deviceSpace } from './page/deviceSpace.ts';
 import { PageDrawer } from './page/drawPage.ts';
-import { FontProviderError, TextDrawer } from './page/drawText.ts';
+import { TextDrawer } from './page/drawText.ts';
 import { MissingAppearances } from './page/missingAppearances.ts';
 import { PaintColours, SHADING_HELD } from './page/paintColour.ts';
 import { RenderCharges } from './page/renderCharges.ts';
@@ -61,7 +62,7 @@ import { Frames } from './transparency/frames.ts';
 import { SoftMasks } from './transparency/softMasks.ts';
 import { TransferTables } from './transparency/transfer.ts';
 
-export type { MissingFontReason } from './page/drawText.ts';
+export type { MissingFontReason } from '../font/glyph/fontProvider.ts';
 
 const RESOURCES = pdfName('Resources').bytes;
 

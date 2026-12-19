@@ -17,6 +17,7 @@ import type {
 } from '@pdfwright/core';
 import type { DecodedPng, FontInventory, PdfName, PdfString, PngIccProfile } from '@pdfwright/core';
 import type { ReadonlyPdfDictionary, ReadonlyPdfDirectObject, ReadonlyPdfObject } from '@pdfwright/core';
+import type { FontProvider as MainFontProvider, MissingFont as MainMissingFont, MissingFontReason as MainMissingFontReason } from '@pdfwright/core';
 import type { ColorantName, FontProvider, MissingFont, MissingFontReason, RenderPageOptions } from '@pdfwright/core/render';
 import type { SpotColor } from '@pdfwright/illustrator';
 
@@ -151,6 +152,8 @@ describe('public API', () => {
         'createColorTransform',
         'createDeflateStream',
         'createDocument',
+        'createFlateRunEncoder',
+        'createImagePlaneEncoder',
         'createPdfFunction',
         'createPdfFunctionReader',
         'decodeJpeg',
@@ -170,6 +173,8 @@ describe('public API', () => {
         'inflateChunks',
         'inflateRaw',
         'inflateZlib',
+        'isImagePlane',
+        'joinFlateRuns',
         'lineBreaks',
         'listColorants',
         'listFontFaces',
@@ -204,6 +209,7 @@ describe('public API', () => {
         'pngToRgba8',
         'prepareFlateImage',
         'prepareImage',
+        'prepareImagePlanes',
         'prepareJpegImage',
         'preparePdfX4Pages',
         'pt',
@@ -230,7 +236,7 @@ describe('public API', () => {
       ],
       '@pdfwright/core/render': ['RENDER_REVISION', 'encodePng', 'renderPage', 'resampleRows', 'subsampleRows'],
       '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
-      '@pdfwright/illustrator': ['IllustratorContainerError', 'OUTPUT_REVISION', 'readIllustratorPdf', 'writeIllustratorPdf'],
+      '@pdfwright/illustrator': ['IllustratorContainerError', 'OUTPUT_REVISION', 'readIllustratorPdf', 'saveIllustratorPdf', 'writeIllustratorPdf'],
     });
   });
 });
@@ -1204,6 +1210,9 @@ it('declares newly allocated bytes with ArrayBuffer backing', () => {
   expectTypeOf<Parameters<FontProvider>[0]>().toEqualTypeOf<MissingFont>();
   expectTypeOf<MissingFont['reason']>().toEqualTypeOf<MissingFontReason>();
   expectTypeOf<MissingFontReason>().toEqualTypeOf<'not-embedded' | 'type1' | 'cff2' | 'unsupported-program' | 'damaged'>();
+  expectTypeOf<MainFontProvider>().toEqualTypeOf<FontProvider>();
+  expectTypeOf<MainMissingFont>().toEqualTypeOf<MissingFont>();
+  expectTypeOf<MainMissingFontReason>().toEqualTypeOf<MissingFontReason>();
   expectTypeOf<ReturnType<Testing['latin1Bytes']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Testing['buildPdf']>['bytes']>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Illustrator['writeIllustratorPdf']>>().toEqualTypeOf<Bytes>();

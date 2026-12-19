@@ -8,6 +8,7 @@
  * - `optionalContent` saves a new page with optional content in both the page stream and a transparency group.
  * - `optionalContentStates` saves a new page with optional content groups created hidden, locked, and both.
  * - `optionalContentOrder` saves a new page with optional content groups in a nested layer order with a label, and a group the order does not name.
+ * - `imagePlanes` saves a new page with a CMYK image and its soft mask pushed a row at a time.
  * - `edited` and `editedPacked` fully rewrite a PDF 1.4 file with metadata and content edits and a derived ID, using a classic table and generated object streams, respectively.
  * - `preservedObjectStreams` rewrites a PDF with an existing object stream.
  * - `incrementalClassic` appends an edit after a classic table and `incrementalXrefStream` appends a produced stream and a freed object after a cross-reference stream.

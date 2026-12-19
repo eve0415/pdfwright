@@ -2,13 +2,14 @@ import type { IllustratorDocument } from './model/illustratorDocument.ts';
 import type { AdmittedFeature } from './model/unwrittenFeatures.ts';
 import type { WriteNativeOptions } from './native/writeNative.ts';
 import type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
-import type { DocumentOptions } from '@pdfwright/core';
+import type { BufferedSavedPdf, DocumentOptions } from '@pdfwright/core';
 
 import { InvalidArgumentError, ValidationError, createDocument } from '@pdfwright/core';
 
-import { attachPrivateData } from './container/privateData.ts';
+import { attachCompatibility17Data, attachPrivateData } from './container/privateData.ts';
 import { prepareDocument } from './model/prepareDocument.ts';
-import { writeNative } from './native/writeNative.ts';
+import { createRasterPlaneStore } from './model/rasterPlanes.ts';
+import { writeNative, writeNativeRuns } from './native/writeNative.ts';
 import { drawPage } from './page/drawPage.ts';
 
 const checkFractionDigits = (fractionDigits: number | undefined): void => {
@@ -18,13 +19,14 @@ const checkFractionDigits = (fractionDigits: number | undefined): void => {
 };
 
 const documentOptions = (model: IllustratorDocument, options: WriteIllustratorPdfOptions): DocumentOptions => {
-  const { info, fractionDigits } = options;
-  // ISO 32000-1:2008, 14.3.3, Table 317: ModDate is the date the document was most recently modified, which is the model's lastModified unless the caller says otherwise.
-  const dated = info === undefined ? undefined : { ...info, modificationDate: info.modificationDate ?? model.lastModified };
-  if (dated === undefined) {
-    return fractionDigits === undefined ? {} : { fractionDigits };
-  }
-  return fractionDigits === undefined ? { info: dated } : { info: dated, fractionDigits };
+  const { compatibility, info, fractionDigits } = options;
+  return {
+    // Files saved by Illustrator at compatibility 17 are PDF 1.5, which has everything the page uses: optional content without locked groups (ISO 32000-1:2008, 8.11) and soft-masked images.
+    ...(compatibility === 'illustrator-17' ? { version: '1.5' } : null),
+    // ISO 32000-1:2008, 14.3.3, Table 317: ModDate is the date the document was most recently modified, which is the model's lastModified unless the caller says otherwise.
+    ...(info === undefined ? null : { info: { ...info, modificationDate: info.modificationDate ?? model.lastModified } }),
+    ...(fractionDigits === undefined ? null : { fractionDigits }),
+  };
 };
 
 const nativeOptions = (options: WriteIllustratorPdfOptions): WriteNativeOptions => {
@@ -32,19 +34,30 @@ const nativeOptions = (options: WriteIllustratorPdfOptions): WriteNativeOptions 
   if (origin !== undefined && origin !== 'artboard-bottom-left' && origin !== 'artboard-top-left') {
     throw new ValidationError('nativeOrigin must be artboard-bottom-left or artboard-top-left', 'illustrator-model');
   }
-  const { creator, nativeOrigin } = options;
-  if (creator === undefined) {
-    return nativeOrigin === undefined ? {} : { nativeOrigin };
-  }
-  return nativeOrigin === undefined ? { creator } : { creator, nativeOrigin };
+  const { compatibility, creator, nativeOrigin } = options;
+  return {
+    ...(compatibility === undefined ? null : { compatibility }),
+    ...(creator === undefined ? null : { creator }),
+    ...(nativeOrigin === undefined ? null : { nativeOrigin }),
+  };
 };
 
-/** Writes the PDF `writeIllustratorPdf` writes, refusing every value the writer does not write except the `admitted` ones. */
-export const writeIllustratorFile = (
+const checkCompatibility = ({ compatibility, compression }: WriteIllustratorPdfOptions): void => {
+  const value: unknown = compatibility;
+  if (value !== undefined && value !== 'pdf' && value !== 'illustrator-17') {
+    throw new ValidationError('compatibility must be pdf or illustrator-17', 'illustrator-model');
+  }
+  if (compatibility === 'illustrator-17' && compression !== undefined) {
+    throw new ValidationError('compression applies to the pdf compatibility only', 'illustrator-model');
+  }
+};
+
+/** Saves the PDF `saveIllustratorPdf` saves, refusing every value the writer does not write except the `admitted` ones. */
+export const saveIllustratorFile = (
   model: IllustratorDocument,
   options: WriteIllustratorPdfOptions,
   admitted: ReadonlyArray<AdmittedFeature>,
-): Uint8Array<ArrayBuffer> => {
+): BufferedSavedPdf => {
   const { compression, fractionDigits } = options;
   const supplied: unknown = compression;
   if (
@@ -55,11 +68,19 @@ export const writeIllustratorFile = (
   ) {
     throw new ValidationError('compression must be a supported mode or a Zstandard encoder', 'illustrator-model');
   }
+  checkCompatibility(options);
   checkFractionDigits(fractionDigits);
   const prepared = prepareDocument(model, fractionDigits, admitted);
-  const native = writeNative(model, nativeOptions(options), prepared);
+  const compatibility = options.compatibility ?? 'pdf';
+  const planes = createRasterPlaneStore();
   const document = createDocument(documentOptions(model, options));
-  const page = drawPage(document, model, prepared);
-  attachPrivateData(document, page, { native, lastModified: model.lastModified, options: { compression: options.compression ?? 'zstandard' } });
-  return document.save().toBytes();
+  const page = drawPage(document, model, prepared, { planes, compatibility });
+  const native = { ...nativeOptions(options), planes };
+  const { lastModified } = model;
+  if (compatibility === 'illustrator-17') {
+    attachCompatibility17Data(document, page, { native: writeNativeRuns(model, native, prepared), lastModified });
+  } else {
+    attachPrivateData(document, page, { native: writeNative(model, native, prepared), lastModified, options: { compression: compression ?? 'zstandard' } });
+  }
+  return document.save();
 };

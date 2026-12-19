@@ -20,6 +20,7 @@ import type {
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
+import { sampleBytes } from '../model/rasterPlanes.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 
 const number = (value: Coordinate): number => Number(formatNativeNumber(value));
@@ -103,7 +104,7 @@ const path = (value: PathItem): PathItem => {
   throw new Error('path has no paint');
 };
 
-const raster = (value: RasterItem): RasterItem => {
+const raster = (value: RasterItem): RasterItem<Uint8Array> => {
   const scaleX = number(rawNumber(value.bounds.width) / value.width);
   const scaleY = number(rawNumber(value.bounds.height) / value.height);
   const tx = number(value.bounds.x);
@@ -111,16 +112,27 @@ const raster = (value: RasterItem): RasterItem => {
   const bounds = { x: tx, y: ty - scaleY * value.height, width: scaleX * value.width, height: scaleY * value.height };
   const color =
     value.color.space === 'cmyk'
-      ? { space: 'cmyk' as const, samples: new Uint8Array(value.color.samples) }
-      : {
-          space: 'spot' as const,
-          spot: spot(value.color.spot),
-          samples: new Uint8Array(value.color.samples ?? new Uint8Array(value.width * value.height).fill(255)),
-        };
-  return { kind: 'raster', locked: value.locked ?? false, width: value.width, height: value.height, bounds, color, alpha: new Uint8Array(value.alpha) };
+      ? { space: 'cmyk' as const, samples: new Uint8Array(sampleBytes(value.color.samples)) }
+      : value.color.space === 'process'
+        ? { space: 'process' as const, swatch: value.color.swatch, samples: new Uint8Array(sampleBytes(value.color.samples)) }
+        : {
+            space: 'spot' as const,
+            spot: spot(value.color.spot),
+            samples:
+              value.color.samples === undefined ? new Uint8Array(value.width * value.height).fill(255) : new Uint8Array(sampleBytes(value.color.samples)),
+          };
+  return {
+    kind: 'raster',
+    locked: value.locked ?? false,
+    width: value.width,
+    height: value.height,
+    bounds,
+    color,
+    alpha: new Uint8Array(sampleBytes(value.alpha)),
+  };
 };
 
-const item = (value: Item): Item => {
+const item = (value: Item): Item<Uint8Array> => {
   switch (value.kind) {
     case 'path': {
       return path(value);
@@ -154,7 +166,7 @@ const COLORS = [
   [255, 79, 255],
 ] as const;
 
-const layer = (value: Layer, index: number): Layer => {
+const layer = (value: Layer, index: number): Layer<Uint8Array> => {
   const color = value.color ?? COLORS[index % COLORS.length] ?? COLORS[0];
   return {
     name: value.name,
@@ -177,7 +189,7 @@ const bleedSides = (bleed: Bleed): Bleed =>
     : { top: number(bleed.top), right: number(bleed.right), bottom: number(bleed.bottom), left: number(bleed.left) };
 
 /** Materializes defaults and the native writer's decimal rounding for comparison with its reader. */
-export const normalizeModel = (document: IllustratorDocument): IllustratorDocument => ({
+export const normalizeModel = (document: IllustratorDocument): IllustratorDocument<Uint8Array> => ({
   artboards: document.artboards.map(artboard),
   bleed: bleedSides(document.bleed ?? 0),
   layers: document.layers.map(layer),

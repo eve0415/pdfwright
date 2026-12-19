@@ -16,7 +16,7 @@ const decodeShiftJis = (bytes: Uint8Array): string | undefined => {
 // A name of printable ASCII has one spelling in UTF-8, Shift_JIS and the lossy UTF-8 decoding alike, so only another name can be spelled otherwise on the page.
 const spelledOnlyInAscii = (name: string): boolean => /^[\u0020-\u007e]*$/u.test(name);
 
-const spotsOf = (items: ReadonlyArray<Item>, found: Map<string, SpotColor>): void => {
+const spotsOf = (items: ReadonlyArray<Item<Uint8Array>>, found: Map<string, SpotColor>): void => {
   const paint = (value: Paint | undefined): void => {
     if (value?.kind === 'spot') {
       found.set(value.spot.name, value.spot);
@@ -36,13 +36,13 @@ const spotsOf = (items: ReadonlyArray<Item>, found: Map<string, SpotColor>): voi
   }
 };
 
-const withBytes = (items: ReadonlyArray<Item>, pairs: ReadonlyMap<string, Uint8Array>): Array<Item> => {
+const withBytes = (items: ReadonlyArray<Item<Uint8Array>>, pairs: ReadonlyMap<string, Uint8Array>): Array<Item<Uint8Array>> => {
   const spot = (value: SpotColor): SpotColor => {
     const nameBytes = pairs.get(value.name);
     return nameBytes === undefined ? value : { ...value, nameBytes };
   };
   const paint = (value: Paint): Paint => (value.kind === 'spot' ? { ...value, spot: spot(value.spot) } : value);
-  return items.map((item): Item => {
+  return items.map((item): Item<Uint8Array> => {
     if (item.kind === 'path') {
       return {
         ...item,
@@ -60,7 +60,10 @@ const withBytes = (items: ReadonlyArray<Item>, pairs: ReadonlyMap<string, Uint8A
 /**
  * Gives each spot whose native name is not printable ASCII the page colorant that spells it, when the page does not hold the name in UTF-8: the one page colorant that no other spot names whose bytes decode to the name as Shift_JIS, or as UTF-8 with invalid sequences, C0 controls and U+007F replaced by U+FFFD. A spot with no such colorant, or with several, keeps no `nameBytes`.
  */
-export const withPageColorantBytes = (document: IllustratorDocument, pageSpotColorants: () => ReadonlyArray<Uint8Array>): IllustratorDocument => {
+export const withPageColorantBytes = (
+  document: IllustratorDocument<Uint8Array>,
+  pageSpotColorants: () => ReadonlyArray<Uint8Array>,
+): IllustratorDocument<Uint8Array> => {
   const spots = new Map<string, SpotColor>();
   for (const layer of document.layers) {
     spotsOf(layer.items, spots);

@@ -1,5 +1,5 @@
 export { OUTPUT_REVISION } from './outputRevision.ts';
-export { writeIllustratorPdf } from './writeIllustratorPdf.ts';
+export { saveIllustratorPdf, writeIllustratorPdf } from './writeIllustratorPdf.ts';
 export type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
 export { readIllustratorPdf } from './read/readIllustratorPdf.ts';
 export { IllustratorContainerError } from './read/illustratorContainerError.ts';
@@ -7,6 +7,7 @@ export type { IllustratorContainerReason } from './read/illustratorContainerErro
 export type { IllustratorPdfContents, ReadIllustratorPdfOptions } from './read/readIllustratorPdf.ts';
 export type { NativePayloadCompression, ZstandardDecompressor } from './read/readContainer.ts';
 export type { SkippedNativeContent, SkippedNativeKind, UnsupportedNativeContent } from './read/skippedNativeContent.ts';
+export type { NativeCompatibility } from './native/nativeCompatibility.ts';
 export type { NativeOrigin } from './native/nativeOrigin.ts';
 export type {
   Anchor,
@@ -27,7 +28,9 @@ export type {
   PathGeometry,
   PathItem,
   Point,
+  ProcessSwatch,
   RasterItem,
+  RasterSamples,
   Segment,
   SpotColor,
   Stroke,

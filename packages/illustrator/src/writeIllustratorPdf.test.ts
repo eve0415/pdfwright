@@ -1,7 +1,18 @@
 import type { WriteIllustratorPdfOptions } from './index.ts';
 import type { IllustratorDocument, Layer } from './model/illustratorDocument.ts';
 
-import { InvalidArgumentError, ValidationError, compareDocuments, loadDocument, md5, pdfDate, pdfDateString, pdfName } from '@pdfwright/core';
+import {
+  InvalidArgumentError,
+  ValidationError,
+  compareDocuments,
+  listOptionalContent,
+  loadDocument,
+  md5,
+  pdfDate,
+  pdfDateString,
+  pdfName,
+  serializeObject,
+} from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { writeNative } from './native/writeNative.ts';
@@ -11,7 +22,7 @@ import { rawZstandardFrame } from './testing/rawZstandardFrame.ts';
 import { readIllustratorContainer, readIllustratorPdf } from './testing/readIllustratorPdf.ts';
 import { writeIllustratorPdfExample } from './testing/writeIllustratorPdfExample.ts';
 
-import { writeIllustratorPdf } from './index.ts';
+import { saveIllustratorPdf, writeIllustratorPdf } from './index.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
 const model: IllustratorDocument = {
@@ -57,7 +68,7 @@ const printableTitled: IllustratorDocument = { ...pinned, title: printable };
 
 describe('single-artboard output', () => {
   it.each([
-    { name: 'the example document', bytes: () => writeIllustratorPdfExample(), digest: 'd64e6e9de679a7375b9a17f27d8942b1' },
+    { name: 'the example document', bytes: () => writeIllustratorPdfExample(), digest: '408f71a3ff2d8e8e6d870eedc2478663' },
     { name: 'a named artboard with bleed sides', bytes: () => writeIllustratorPdf(pinned), digest: 'eca5dac4a0055dc49b1c6a3d82afd092' },
     {
       name: 'a named artboard with bleed sides from the top-left origin',
@@ -87,6 +98,55 @@ describe('single-artboard output', () => {
 });
 
 describe('illustrator PDF writer', () => {
+  it('saves the bytes it writes as a stream of the saved chunks', async () => {
+    const options: WriteIllustratorPdfOptions = { nativeOrigin: 'artboard-top-left', fractionDigits: 3 };
+    const saved = saveIllustratorPdf(model, options);
+    const chunks: Array<Uint8Array> = [];
+    for await (const chunk of saved.toStream()) {
+      chunks.push(chunk);
+    }
+    expect(chunks).toStrictEqual([...saved.chunks]);
+    expect(chunks.length).toBeGreaterThan(5);
+    expect(saved.toBytes()).toStrictEqual(writeIllustratorPdf(model, options));
+  });
+
+  it('reads back a raster that tints a process swatch, and paints it on the page in the Separation of its plate', () => {
+    const document: IllustratorDocument = {
+      ...model,
+      layers: [
+        {
+          name: 'Plate',
+          items: [
+            {
+              kind: 'raster',
+              width: 3,
+              height: 1,
+              bounds: { x: 10, y: 20, width: 30, height: 10 },
+              color: { space: 'process', swatch: { name: 'C=0 M=0 Y=0 K=100', cmyk: [0, 0, 0, 1] }, samples: Uint8Array.of(0, 41, 255) },
+              alpha: Uint8Array.of(7, 255, 0),
+            },
+          ],
+        },
+      ],
+    };
+    const bytes = writeIllustratorPdf(document);
+    const read = readIllustratorPdf(bytes);
+    expect(read.document).toStrictEqual(normalizeModel(document));
+    expect(read.skipped).toStrictEqual([]);
+    const loaded = loadDocument(bytes);
+    const objects = loaded.page(0).resources().get(pdfName('XObject').bytes);
+    const [reference] = objects?.kind === 'dictionary' ? Array.from(objects.entries.entries(), ([, value]) => value) : [];
+    const image = reference?.kind === 'reference' ? loaded.get(reference) : undefined;
+    if (reference?.kind !== 'reference' || image?.kind !== 'stream') {
+      throw new Error('the page has no image');
+    }
+    const space = image.dictionary.get(pdfName('ColorSpace').bytes);
+    expect(space === undefined ? undefined : new TextDecoder().decode(serializeObject(space, { fractionDigits: 5 }))).toBe(
+      '[/Separation /Black /DeviceCMYK <</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>]',
+    );
+    expect(loaded.decodeStream(reference).data).toStrictEqual(Uint8Array.of(0, 41, 255));
+  });
+
   it('retains Japanese layer names in the native copy and wraps every visible layer in order', () => {
     const names = ['プライマー', '白ベタ', 'デザイン', 'カットライン', '裏面', '裏白ベタ'];
     const items = model.layers.flatMap(layer => layer.items);
@@ -123,6 +183,8 @@ describe('illustrator PDF writer', () => {
         return decoder.decode(name.bytes);
       }),
     ).toStrictEqual(['プライマー', '白ベタ', 'デザイン', 'カットライン', '裏白ベタ']);
+    // The Layers panel lists the topmost layer first, so the presented order is the reverse of the paint order the groups are created in.
+    expect(listOptionalContent(document).order).toStrictEqual(refs.items.toReversed().map(reference => ({ kind: 'group', reference, children: [] })));
 
     const page = document.page(0);
     const properties = page.resources().get(pdfName('Properties').bytes);

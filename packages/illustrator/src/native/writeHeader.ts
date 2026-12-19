@@ -1,5 +1,6 @@
-import type { IllustratorDocument, Item, Paint, SpotColor } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Item, Paint, ProcessSwatch, RasterSamples, SpotColor } from '../model/illustratorDocument.ts';
 import type { PreparedDocument } from '../model/prepareDocument.ts';
+import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 import type { NativePointFormatter } from './writePath.ts';
@@ -7,9 +8,10 @@ import type { NativePointFormatter } from './writePath.ts';
 import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from '@pdfwright/core';
 
 import { integerBounds } from '../geometry/bounds.ts';
+import { isUint8Array } from '../isUint8Array.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
-import { spotNameKey } from '../model/spotName.ts';
+import { PROCESS_PLATES, swatchNameKey, swatchPlate } from '../model/processSwatch.ts';
 
 import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
 import { nativeArtBounds } from './nativeArtBounds.ts';
@@ -18,6 +20,7 @@ import { escapeNativeString } from './nativeString.ts';
 export interface HeaderOptions {
   readonly creator?: string;
   readonly nativeOrigin?: NativeOrigin;
+  readonly compatibility?: NativeCompatibility;
   readonly prepared?: PreparedDocument;
   /** Shared with the layers of the same write so that a point is formatted once. */
   readonly formatPoint?: NativePointFormatter;
@@ -25,23 +28,26 @@ export interface HeaderOptions {
 
 export interface DocumentColors {
   readonly spots: ReadonlyArray<SpotColor>;
+  /** The process swatches that rasters tint, in the order of their names' UTF-8 bytes. */
+  readonly swatches: ReadonlyArray<ProcessSwatch>;
   readonly process: ReadonlyArray<string>;
 }
 
 const encoder = new TextEncoder();
-const PROCESS_PLATES = ['Cyan', 'Magenta', 'Yellow', 'Black'] as const;
 const ALL_PLATES = (1 << PROCESS_PLATES.length) - 1;
 const number = coordinateNumber;
 
-// The native copy names a spot by `name` in UTF-8, and lists spots in the order of those bytes.
-const nativeNameKey = (spot: SpotColor): string => spotNameKey(encoder.encode(spot.name));
+// The native copy names a spot or swatch by `name` in UTF-8, and lists each kind in the order of those bytes.
+const inNameOrder = <T>(named: ReadonlyMap<string, T>): Array<T> =>
+  [...named].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)).map(([, value]) => value);
 
 export const documentColors = (document: IllustratorDocument): DocumentColors => {
   const spots = new Map<string, SpotColor>();
+  const swatches = new Map<string, ProcessSwatch>();
   const used = new Set<string>();
   const paint = (value: Paint, visible: boolean): void => {
     if (value.kind === 'spot') {
-      spots.set(nativeNameKey(value.spot), value.spot);
+      spots.set(swatchNameKey(value.spot.name), value.spot);
     } else if (visible) {
       for (const [index, component] of value.cmyk.entries()) {
         if (component > 0) {
@@ -51,7 +57,15 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
     }
   };
   // Sample `index` belongs to plate `index % 4`, and only whether each plate has a nonzero sample is read, so the scan ends once all four have.
-  const scanRaster = (samples: Uint8Array): void => {
+  const scanRaster = (samples: RasterSamples): void => {
+    if (!isUint8Array(samples)) {
+      for (const [index, plate] of PROCESS_PLATES.entries()) {
+        if (samples.nonzero[index] === true) {
+          used.add(plate);
+        }
+      }
+      return;
+    }
     let seen = 0;
     for (const [bit, plate] of PROCESS_PLATES.entries()) {
       if (used.has(plate)) {
@@ -83,7 +97,14 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
         }
         case 'raster': {
           if (item.color.space === 'spot') {
-            spots.set(nativeNameKey(item.color.spot), item.color.spot);
+            spots.set(swatchNameKey(item.color.spot.name), item.color.spot);
+          } else if (item.color.space === 'process') {
+            const { swatch, samples } = item.color;
+            swatches.set(swatchNameKey(swatch.name), swatch);
+            const plate = swatchPlate(swatch.cmyk);
+            if (visible && plate !== undefined && (isUint8Array(samples) ? samples.some(sample => sample > 0) : samples.nonzero[0] === true)) {
+              used.add(plate);
+            }
           } else if (visible) {
             scanRaster(item.color.samples);
           }
@@ -104,7 +125,8 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
     visit(layer.items, layer.visible !== false);
   }
   return {
-    spots: [...spots.entries()].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)).map(([, spot]) => spot),
+    spots: inNameOrder(spots),
+    swatches: inNameOrder(swatches),
     process: PROCESS_PLATES.filter(name => used.has(name)),
   };
 };
@@ -122,6 +144,12 @@ const writeSpotComments = (writer: NativeWriter, spots: ReadonlyArray<SpotColor>
         prefix = '%%+';
       }
     }
+  }
+};
+
+const writeSwatchComments = (writer: NativeWriter, swatches: ReadonlyArray<ProcessSwatch>): void => {
+  for (const [index, { name, cmyk }] of swatches.entries()) {
+    writer.line(index === 0 ? '%%CMYKProcessColor:' : '%%+', ...cmyk.map(component => formatNativeNumber(component)), { utf8: name });
   }
 };
 
@@ -156,12 +184,13 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   const artboard = firstArtboard(document);
   const width = number(artboard.width);
   const height = number(artboard.height);
-  const creator = options.creator ?? '@pdfwright/illustrator';
-  for (const character of creator) {
-    const code = character.codePointAt(0);
-    if (code === undefined || code < 32 || code > 126) {
-      throw new InvalidArgumentError('creator requires printable ASCII');
-    }
+  const current = options.compatibility !== 'illustrator-17';
+  // Files saved by Illustrator at compatibility 17 name version 17.0 of the format here, whichever version saved them, and name that one in %%AI8_CreatorVersion.
+  const creator = options.creator ?? (current ? '@pdfwright/illustrator' : 'Adobe Illustrator(R) 17.0');
+  // A JavaScript caller can pass an array, whose items would each be checked by their first character only.
+  const given: unknown = creator;
+  if (typeof given !== 'string' || /[^ -~]/u.test(given)) {
+    throw new InvalidArgumentError('creator requires printable ASCII');
   }
   const topLeft = options.nativeOrigin === 'artboard-top-left';
   const rulerX = topLeft ? 8191.5 - width / 2 : Math.floor(8191.5 - width / 2);
@@ -197,15 +226,16 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   writer.line('%%Canvassize: 16383');
   writer.line(`%%BoundingBox: ${String(minX)} ${String(minY)} ${String(maxX)} ${String(maxY)}`);
   writer.line(`%%HiResBoundingBox: ${hiRes.minX} ${hiRes.minY} ${hiRes.maxX} ${hiRes.maxY}`);
-  const { spots, process } = colors;
+  const { spots, swatches, process } = colors;
   if (process.length > 0) {
     writer.line(`%%DocumentProcessColors: ${process.join(' ')}`);
   }
-  writer.line('%AI5_FileFormat 14.0');
+  writer.line(current ? '%AI5_FileFormat 14.0' : '%AI5_FileFormat 13.0');
   writer.line('%AI12_BuildNumber: 7');
   writer.line('%AI3_ColorUsage: Color');
   writer.line('%AI7_ImageSettings: 0');
   writeSpotComments(writer, spots);
+  writeSwatchComments(writer, swatches);
   writer.line(`%AI3_Cropmarks: 0 ${topLeft ? formatNativeNumber(-height) : '0'} ${formatNativeNumber(width)} ${topLeft ? '0' : formatNativeNumber(height)}`);
   const templateX = 8191.5 - rulerX;
   const templateY = topLeft ? rulerY - 8191.5 : rulerY + height - 8191.5;
@@ -228,7 +258,9 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   writer.line('%AI3_DocumentPreview: None');
   writer.line('%AI5_ArtSize: 14400 14400');
   writer.line('%AI5_RulerUnits: 1');
-  writer.line('%AI24_LargeCanvasScale: 1');
+  if (current) {
+    writer.line('%AI24_LargeCanvasScale: 1');
+  }
   writer.line('%AI9_ColorModel: 2');
   writer.line('%AI5_ArtFlags: 0 0 0 1 0 0 1 0 0');
   writer.line('%AI5_TargetResolution: 800');
@@ -236,20 +268,27 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   const viewLeft = Math.round(width / 2 - 954);
   const viewTop = Math.round((topLeft ? -height : height) / 2 + 474);
   const viewPrefix = `${String(viewLeft)} ${String(viewTop)} 1`;
-  writer.line('%AI17_Begin_Content_if_version_gt:24 4');
-  writer.line(`%AI10_OpenToVie: ${viewPrefix} 0 0 0 1908 1024 26 0 0 1926 50 0 0 0 1 1 0 1 1 0 1`);
-  writer.line('%AI17_Alternate_Content');
-  writer.line(`%AI9_OpenToView: ${viewPrefix} 1908 1024 26 0 0 1926 50 0 0 0 1 1 0 1 1 0 1`);
-  writer.line('%AI17_End_Versioned_Content');
+  const openToView = `%AI9_OpenToView: ${viewPrefix} 1908 1024 26 0 0 1926 50 0 0 0 1 1 0 1 1 0 1`;
+  if (current) {
+    writer.line('%AI17_Begin_Content_if_version_gt:24 4');
+    writer.line(`%AI10_OpenToVie: ${viewPrefix} 0 0 0 1908 1024 26 0 0 1926 50 0 0 0 1 1 0 1 1 0 1`);
+    writer.line('%AI17_Alternate_Content');
+    writer.line(openToView);
+    writer.line('%AI17_End_Versioned_Content');
+  } else {
+    writer.line(openToView);
+  }
   writer.line(
     `%AI5_OpenViewLayers: ${document.layers
       .toReversed()
       .map(layer => String((layer.visible === false ? 6 : 7) - (layer.locked === true ? 4 : 0)))
       .join('')}`,
   );
-  writer.line('%AI17_Begin_Content_if_version_gt:24 4');
-  writer.line('%AI17_Alternate_Content');
-  writer.line('%AI17_End_Versioned_Content');
+  if (current) {
+    writer.line('%AI17_Begin_Content_if_version_gt:24 4');
+    writer.line('%AI17_Alternate_Content');
+    writer.line('%AI17_End_Versioned_Content');
+  }
   writer.line(`%%PageOrigin:0 ${topLeft ? '0' : formatNativeNumber(height)}`);
   writer.line('%AI7_GridSettings: 72 8 72 8 0 0 0.8 0.8 0.8 0.9 0.9 0.9');
   writer.line('%AI9_Flatten: 1');

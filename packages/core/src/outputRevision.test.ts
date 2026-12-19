@@ -7,6 +7,7 @@ import {
   cmyk,
   convertToCmyk,
   createDocument,
+  createImagePlaneEncoder,
   embedFont,
   gray,
   loadDocument,
@@ -17,6 +18,7 @@ import {
   placePage,
   prepareFlateImage,
   prepareImage,
+  prepareImagePlanes,
   prepareJpegImage,
   pt,
   rect,
@@ -677,6 +679,30 @@ const optionalContentOrder = (): Uint8Array<ArrayBuffer> => {
   return document.save().toBytes();
 };
 
+const imagePlanes = (): Uint8Array<ArrayBuffer> => {
+  // Wide enough that the colour plane fills more than one block of a flate run.
+  const width = 300;
+  const height = 240;
+  const color = createImagePlaneEncoder({ width, height, components: 4 });
+  const softMask = createImagePlaneEncoder({ width, height, components: 1 });
+  const colorRow = new Uint8Array(width * 4);
+  const maskRow = new Uint8Array(width);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      colorRow.set([x & 255, (x * y) & 255, y, (x ^ y) & 31], x * 4);
+      maskRow[x] = x < y ? 255 : (x - y) & 255;
+    }
+    color.push(colorRow);
+    softMask.push(maskRow);
+  }
+  const document = createDocument();
+  const image = document.image({ source: prepareImagePlanes({ color: color.finish(), softMask: softMask.finish() }), colorSpace: 'DeviceCMYK' });
+  document.addPage({ mediaBox }).draw(content => {
+    content.image(image, [100, 0, 0, 80, 0, 0]);
+  });
+  return document.save().toBytes();
+};
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 const hashBytes = async (entries: Readonly<Record<string, Uint8Array<ArrayBuffer>>>) =>
   Object.fromEntries(await Promise.all(Object.entries(entries).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
@@ -734,6 +760,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     optionalContent: optionalContent(),
     optionalContentStates: optionalContentStates(),
     optionalContentOrder: optionalContentOrder(),
+    imagePlanes: imagePlanes(),
   };
   assert.deepEqual(await hashBytes(outputs), expected.hashes, revisionMessage);
 });

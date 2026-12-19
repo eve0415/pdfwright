@@ -32,7 +32,7 @@ export interface ReadIllustratorPdfOptions {
 /** What `readIllustratorPdf` recovers from the first page's Illustrator page-piece data. */
 export interface IllustratorPdfContents {
   /** The layer artwork in model coordinates, measured from the first artboard's lower-left corner wherever the native copy puts it, with every artboard in page order, with artwork defaults materialized and every number at the native copy's precision; optional names remain absent when not needed, a spot carries `nameBytes` only for a page colorant that is not its name in UTF-8, and negative zero is read as zero. */
-  readonly document: IllustratorDocument;
+  readonly document: IllustratorDocument<Uint8Array>;
   /** The native content left out of `document` because the model cannot hold it, one entry per kind, ordered by first offset; empty when nothing was left out, as for this package's output. */
   readonly skipped: ReadonlyArray<SkippedNativeContent>;
   /** Where the native copy puts the first artboard: `'artboard-bottom-left'` or `'artboard-top-left'` when that corner is at the native origin, `undefined` when neither is. */

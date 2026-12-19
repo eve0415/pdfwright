@@ -1,5 +1,6 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
-import type { PageOptions } from './pdfDocument.ts';
+import type { PdfVersion } from '../write/writeDocument.ts';
+import type { CreatedSaveOptions, PageOptions } from './pdfDocument.ts';
 import type { PdfRect } from './rect.ts';
 
 import fc from 'fast-check';
@@ -45,6 +46,35 @@ const softMasks = (bytes: Uint8Array): Array<number> => {
 };
 
 const square = (size: number): PdfRect => rect(pt(0), pt(0), pt(size), pt(size));
+
+// The eight-byte header line of ISO 32000-1:2008, 7.5.2.
+const headerLine = (bytes: Uint8Array): string => latin1Text(bytes.subarray(0, 9));
+const versioned = (version: PdfVersion | undefined, options?: CreatedSaveOptions): Uint8Array => {
+  const document = createDocument({ fileIdentifier: [Uint8Array.of(1), Uint8Array.of(2)], ...(version === undefined ? null : { version }) });
+  // The pages share no bytes with the header and are enough objects for the packed layout to be used.
+  for (let size = 1; size <= 40; size++) {
+    document.addPage({ mediaBox: square(size) });
+  }
+  return document.save(options).toBytes();
+};
+
+describe('declared PDF version', () => {
+  it.each([undefined, { objectStreams: 'generate' }] as const)('writes the version in the header and changes nothing else, with save options %j', options => {
+    const standard = versioned(undefined, options);
+    expect(headerLine(standard)).toBe('%PDF-1.7\n');
+    for (const version of ['1.5', '1.6', '1.7'] as const) {
+      const bytes = versioned(version, options);
+      expect(headerLine(bytes)).toBe(`%PDF-${version}\n`);
+      expect(bytes.subarray(9)).toStrictEqual(standard.subarray(9));
+    }
+  });
+
+  it.each(['1.4', '1.8', '2.0', '1.50', 1.5, null, {}])('refuses the version %j', version => {
+    const options = { version };
+    // @ts-expect-error -- The type allows only the versions the writer declares.
+    expect(() => createDocument(options)).toThrow(expect.objectContaining({ code: 'invalid-argument', argument: 'options.version' }));
+  });
+});
 
 describe('minimal PDF document', () => {
   it('reserves one graphics state level for each isolated draw stream', () => {

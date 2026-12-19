@@ -6,19 +6,21 @@ import type {
   PathGeometry,
   PathItem,
   Point,
+  ProcessSwatch,
   RasterItem,
   SpotColor,
   Stroke,
   Subpath,
 } from './illustratorDocument.ts';
 
-import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, formatLength, formatNumber } from '@pdfwright/core';
+import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, formatLength, formatNumber, isImagePlane } from '@pdfwright/core';
 
 import { isUint8Array } from '../isUint8Array.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 
 import { coordinateNumber } from './coordinateNumber.ts';
 import { firstArtboard } from './firstArtboard.ts';
+import { plateSpot, swatchNameKey, swatchPlate } from './processSwatch.ts';
 import { sameAlternate } from './spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from './spotName.ts';
 
@@ -223,6 +225,15 @@ const nativeNumber = (value: Coordinate, name: string): void => {
   }
 };
 
+// Whether samples are as many bytes as their plane needs, or a compressed plane of its size and components.
+const fills = (samples: unknown, { width, height }: RasterItem, components: 1 | 4): boolean => {
+  if (isUint8Array(samples)) {
+    return samples.length === width * height * components;
+  }
+  // A copy of a plane is no ImagePlane, so a plane's size is the size of the samples its run holds.
+  return isImagePlane(samples) && samples.width === width && samples.height === height && samples.components === components;
+};
+
 /** Validates every model value before any output is emitted, with the page's reals written with `fractionDigits` fractional digits, 5 by default. */
 export const validateDocument = (document: IllustratorDocument, fractionDigits = 5): void => {
   knownFields(document, ['artboards', 'bleed', 'layers', 'lastModified', 'title'], 'document');
@@ -287,6 +298,36 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
     spotNames.set(spot.name, key);
     spots.set(key, spot);
+  };
+  const swatches = new Map<string, ProcessSwatch>();
+  const checkSwatch = (swatch: ProcessSwatch): void => {
+    knownFields(swatch, ['name', 'cmyk'], 'process swatch');
+    nativeName(swatch.name, 'swatch.name');
+    spotComponents(swatch.cmyk, 4, 'process swatch');
+    const plate = swatchPlate(swatch.cmyk);
+    if (plate === undefined) {
+      throw new UnsupportedFeatureError('a raster can tint a process swatch of one plate only', 'illustrator-raster-process-swatch');
+    }
+    const key = swatchNameKey(swatch.name);
+    const earlier = swatches.get(key);
+    if (earlier !== undefined && swatchPlate(earlier.cmyk) !== plate) {
+      throw new ValidationError('process swatches with one name must have one colour', 'illustrator-model');
+    }
+    swatches.set(key, swatch);
+  };
+  // Checked once every spot and swatch is known: Illustrator names each swatch of a document once, whether spot or process, and the page paints a process-swatch raster in the Separation of its plate, which a spot of that colorant shares.
+  const checkSwatchesAgainstSpots = (): void => {
+    for (const swatch of swatches.values()) {
+      if (spotNames.has(swatch.name)) {
+        throw new ValidationError('a process swatch and a spot cannot have one name', 'illustrator-model');
+      }
+      const plate = swatchPlate(swatch.cmyk);
+      const separation = plate === undefined ? undefined : plateSpot(swatch, plate);
+      const spot = separation === undefined ? undefined : spots.get(spotNameKey(pageColorantBytes(separation)));
+      if (separation !== undefined && spot !== undefined && !sameAlternate(spot.alternate, separation.alternate)) {
+        throw new ValidationError('a spot that names a process colorant has another colour than the process swatch', 'illustrator-spot-identity');
+      }
+    }
   };
   const checkPaint = (paint: Paint): void => {
     knownVariant(paint.kind, ['process', 'spot'], 'paint');
@@ -427,14 +468,20 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
     point([x, y]);
     point([x + rasterWidth, y + rasterHeight]);
-    if (item.alpha.length !== pixels) {
+    if (!fills(item.alpha, item, 1)) {
       throw new ValidationError('raster alpha length does not match dimensions', 'illustrator-model');
     }
-    knownVariant(item.color.space, ['cmyk', 'spot'], 'raster color space');
+    knownVariant(item.color.space, ['cmyk', 'spot', 'process'], 'raster color space');
     if (item.color.space === 'cmyk') {
       knownFields(item.color, ['space', 'samples'], 'CMYK raster');
-      if (item.color.samples.length !== pixels * 4) {
+      if (!fills(item.color.samples, item, 4)) {
         throw new ValidationError('CMYK sample length does not match dimensions', 'illustrator-model');
+      }
+    } else if (item.color.space === 'process') {
+      knownFields(item.color, ['space', 'swatch', 'samples'], 'process raster');
+      checkSwatch(item.color.swatch);
+      if (!fills(item.color.samples, item, 1)) {
+        throw new ValidationError('process sample length does not match dimensions', 'illustrator-model');
       }
     } else {
       knownFields(item.color, ['space', 'spot', 'samples'], 'spot raster');
@@ -442,7 +489,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       if (item.color.spot.alternate.space === 'rgb') {
         throw new UnsupportedFeatureError('spot rasters require a CMYK alternate', 'illustrator-raster-spot-alternate');
       }
-      if (item.color.samples !== undefined && item.color.samples.length !== pixels) {
+      if (item.color.samples !== undefined && !fills(item.color.samples, item, 1)) {
         throw new ValidationError('spot sample length does not match dimensions', 'illustrator-model');
       }
     }
@@ -524,4 +571,5 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
     items(layer.items, 0);
   }
+  checkSwatchesAgainstSpots();
 };
