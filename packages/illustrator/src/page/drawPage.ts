@@ -326,6 +326,10 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
     });
     return page;
   });
+  // ISO 32000-1:2008, 8.11.4.3, Table 101, Order: a viewer presents the groups in the order of this array. Illustrator's Layers panel lists the topmost layer first, and files saved by Illustrator at compatibility 17 write Order the same way, so the groups, which the first page creates bottom first, are named in reverse.
+  if (groups.size > 0) {
+    document.optionalContentOrder([...groups.values()].toReversed());
+  }
   const [first] = pages;
   if (first === undefined) {
     throw new ValidationError('a document needs at least one artboard', 'illustrator-model');
