@@ -7,11 +7,11 @@ import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { walkGeometry } from './walkGeometry.ts';
 
-// A form whose one path holds 4,096 points, drawn `draws` times: about 4,200,000 operations, which only the node project runs in its time.
+// A form whose one path holds 4,092 points and whose BBox clip holds 4, drawn `draws` times: about 4,200,000 operations, which only the node project runs in its time.
 const formDrawn = (draws: number): Uint8Array =>
   textPdfBytes({
     pages: [{ content: '/F Do '.repeat(draws), resources: '/XObject<</F 100 0 R>>' }],
-    objects: [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', `${'0 0 1 1 re '.repeat(1024)}f`) }],
+    objects: [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', `${'0 0 1 1 re '.repeat(1023)}f`) }],
   });
 
 describe('maxPathPoints', () => {

@@ -3,6 +3,7 @@ import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type {
   ColorSpaceUse,
   ContentSource,
+  DrawEvent,
   DrawnEvent,
   DrawShape,
   InterpretControl,
@@ -357,29 +358,56 @@ const freezeSource = (source: ContentSource): PaintSource => {
 };
 
 /**
- * What a walk adds to each paint beside the fields `walkPaints` gives: whether the interpreter is given a draw handler, which gives each path paint its shape and keeps the line parameters, and, made once when the walk starts with a function that reports a `bad-operands` warning and leaves the walk incomplete, the fields of each paint from its operation, its event and shape where it has them, its sequence and its transform.
+ * What a walk adds to each paint beside the fields `walkPaints` gives, and the events it gives `visit` beside paints, made once when the walk starts from what the walker lends it (`PaintWalkHandle`).
  * The fields are spread into the paint's own object, so a walk still makes one object a paint.
  */
-export interface PaintExtension<G extends object> {
-  readonly draws: boolean;
-  readonly start: (
-    damaged: (detail: string) => void,
-  ) => (operation: PaintOperation, event: PaintEvent | undefined, shape: DrawShape | undefined, sequence: number, transform: PaintCommon['transform']) => G;
+export interface PaintExtension<G extends object, E extends object> {
+  readonly start: (walk: PaintWalkHandle<E>) => PaintFields<G>;
+}
+
+/** What a walker lends its extension. */
+export interface PaintWalkHandle<E extends object> {
+  /** Reports a `bad-operands` warning and leaves the walk incomplete. */
+  readonly damaged: (detail: string) => void;
+  /** Gives `visit` an event that is not a paint, made `depth` content streams deep, first giving the Type 3 text paint waiting for its glyph procedure where a paint that deep would show the procedure did not run; the event is not counted among the paints. */
+  readonly report: (depth: number, make: () => E) => InterpretControl;
+  /** The frozen snapshots paints carry of their sources and marked content. */
+  readonly sources: (sources: ReadonlyArray<ContentSource>) => ReadonlyArray<PaintSource>;
+  readonly markedContent: (sequences: ReadonlyArray<MarkedContent>) => ReadonlyArray<PaintMarkedContent>;
+}
+
+/** What an extension does in a walk. */
+export interface PaintFields<G extends object> {
+  /** The fields of a paint from its operation, its event and shape where it has them, its sequence and its transform. */
+  readonly fields: (
+    operation: PaintOperation,
+    event: PaintEvent | undefined,
+    shape: DrawShape | undefined,
+    sequence: number,
+    transform: PaintCommon['transform'],
+  ) => G;
+  /** Called with every paint event, before its paints are given. */
+  readonly paint: (event: PaintEvent) => void;
+  /** Called for each of a paint event's own spaces, `owner`, whose colour is a tiling pattern, which is no paint of its own, before the paints of the spaces after it. */
+  readonly cells: (event: PaintEvent, operation: PaintOperation, owner: number, shape: DrawShape | undefined) => InterpretControl;
+  /** The interpreter's draw handler, which makes it give each path paint its shape and keep the line parameters and clipping paths; undefined to interpret without one. */
+  readonly draw: ((event: DrawEvent) => InterpretControl) | undefined;
 }
 
 const NO_FIELDS: object = Object.freeze({});
-const NO_EXTENSION: PaintExtension<object> = { draws: false, start: () => () => NO_FIELDS };
-const DRAW_NOTHING = (): InterpretControl => undefined;
+const NO_EXTENSION: PaintExtension<object, never> = {
+  start: () => ({ fields: () => NO_FIELDS, paint: () => undefined, cells: () => undefined, draw: undefined }),
+};
 
 /** Walks one page's paints for one call, keeping frozen snapshots of what paints share. */
-class PaintWalker<G extends object> {
+class PaintWalker<G extends object, E extends object> {
   private readonly read: ObjectReader;
   private readonly objects: NonNullable<ReturnType<typeof internalsOf>>['objects'];
   private readonly defaults: DefaultColorSpaces;
   private readonly palettes: IndexedPalettes;
   private readonly tints: TintTransforms;
-  private readonly visit: (paint: PagePaint & G) => InterpretControl;
-  private readonly extras: ReturnType<PaintExtension<G>['start']>;
+  private readonly visit: (item: (PagePaint & G) | E) => InterpretControl;
+  readonly extension: PaintFields<G>;
   private readonly sourceSnapshots = new WeakMap<ReadonlyArray<ContentSource>, ReadonlyArray<PaintSource>>();
   private readonly markedSnapshots = new WeakMap<ReadonlyArray<MarkedContent>, ReadonlyArray<PaintMarkedContent>>();
   private readonly transforms = new WeakMap<PaintEvent['state']['ctm'], NonNullable<PaintCommon['transform']>>();
@@ -406,8 +434,8 @@ class PaintWalker<G extends object> {
 
   constructor(
     parts: NonNullable<ReturnType<typeof internalsOf>>,
-    visit: (paint: PagePaint & G) => 'stop' | undefined,
-    extension: PaintExtension<G>,
+    visit: (item: (PagePaint & G) | E) => 'stop' | undefined,
+    extension: PaintExtension<G, E>,
     tintsHeld?: HeldCount,
   ) {
     this.read = value => {
@@ -430,10 +458,15 @@ class PaintWalker<G extends object> {
     this.palettes = new IndexedPalettes(parts, this.read);
     this.tints = new TintTransforms(parts, this.read, undefined, tintsHeld);
     // A callback without type checking can return anything; only `stop` stops.
-    this.visit = paint => (visit(paint) === 'stop' ? 'stop' : undefined);
-    this.extras = extension.start(detail => {
-      this.warnings.add('bad-operands', detail);
-      this.complete = false;
+    this.visit = item => (visit(item) === 'stop' ? 'stop' : undefined);
+    this.extension = extension.start({
+      damaged: detail => {
+        this.warnings.add('bad-operands', detail);
+        this.complete = false;
+      },
+      report: (depth, make) => this.report(depth, make),
+      sources: sources => this.sources(sources),
+      markedContent: sequences => this.markedContent(sequences),
     });
   }
 
@@ -445,6 +478,17 @@ class PaintWalker<G extends object> {
   private deliver(paint: PagePaint & G): InterpretControl {
     this.count++;
     const control = this.visit(paint);
+    if (control === 'stop') {
+      this.stopped = true;
+    }
+    return control;
+  }
+
+  private report(depth: number, make: () => E): InterpretControl {
+    if (this.pending !== undefined && depth <= this.pending.context.sources.length && this.flush() === 'stop') {
+      return 'stop';
+    }
+    const control = this.visit(make());
     if (control === 'stop') {
       this.stopped = true;
     }
@@ -695,7 +739,7 @@ class PaintWalker<G extends object> {
       this.warnings.add('bad-operands', `paint ${String(sequence)} is reported without its transform: ${matrix} is not finite`);
       this.complete = false;
     }
-    const extra = this.extras(operation, event, shape, sequence, transform);
+    const extra = this.extension.fields(operation, event, shape, sequence, transform);
     if (transform === undefined && outcome.mark !== 'none') {
       const { colour } = outcome;
       return {
@@ -853,6 +897,7 @@ class PaintWalker<G extends object> {
     if (this.unplacedCells !== undefined && !inUnplacedCell(event, this.unplacedCells)) {
       this.unplacedCells = undefined;
     }
+    this.extension.paint(event);
     if (event.kind === 'clip') {
       return undefined;
     }
@@ -884,6 +929,9 @@ class PaintWalker<G extends object> {
         this.warnings.add('bad-operands', "a tiling pattern's cell is placed by a paint whose current transformation matrix is not finite");
         this.complete = false;
         this.unplacedCells = event.context.sources.length;
+      }
+      if (outcome === undefined && this.extension.cells(event, operation, owner, shape) === 'stop') {
+        return 'stop';
       }
       if (outcome !== undefined && this.deliver(this.build(event, operation, owner, this.hiddenByContested(event, outcome), shape)) === 'stop') {
         return 'stop';
@@ -921,7 +969,7 @@ class PaintWalker<G extends object> {
       sources: Object.freeze([Object.freeze({ kind: 'annotation', index: event.index, printable: event.printable })]),
       markedContent: NO_MARKED_CONTENT,
     } as const;
-    const extra = this.extras('annotation', undefined, undefined, common.sequence, common.transform);
+    const extra = this.extension.fields('annotation', undefined, undefined, common.sequence, common.transform);
     if (event.hidden && !event.contested) {
       return this.deliver({ ...common, ...NONE['optional-content'], ...extra });
     }
@@ -1003,15 +1051,15 @@ export const walkPaintsHeld = (
   });
 
 /**
- * Runs a walk of a page's paints for `call`, which names the call in the errors it throws: checks the document, `visit` and the options walkPaints takes but `forms`, which `formsOf` reads and checks after the content limits, and walks with `extension`'s fields on each paint, under `ledger` in place of the ledger `maxHeldBytes` makes when it is given.
+ * Runs a walk of a page's paints for `call`, which names the call in the errors it throws: checks the document, `visit` and the options walkPaints takes but `forms`, which `formsOf` reads and checks after the content limits, and walks with `extension`'s fields on each paint and its events beside them, under `ledger` in place of the ledger `maxHeldBytes` makes when it is given.
  */
-export const runPaintWalk = <G extends object>(
+export const runPaintWalk = <G extends object, E extends object>(
   call: 'walkPaints' | 'walkGeometry',
   document: LoadedDocument,
   pageIndex: number,
-  visit: (paint: PagePaint & G) => 'stop' | undefined,
+  visit: (item: (PagePaint & G) | E) => 'stop' | undefined,
   options: Omit<WalkPaintsOptions, 'forms'>,
-  extension: PaintExtension<G>,
+  extension: PaintExtension<G, E>,
   ledger: HeldBytes | undefined,
   formsOf: () => NonNullable<WalkPaintsOptions['forms']>,
 ): PaintWalk =>
@@ -1052,13 +1100,13 @@ interface WalkSettings {
 }
 
 // Walks the page's paints, with the holders taking through `holding` when it is given and giving everything back before it returns or throws.
-const walk = <G extends object>(
+const walk = <G extends object, E extends object>(
   parts: NonNullable<ReturnType<typeof internalsOf>>,
   pageIndex: number,
-  visit: (paint: PagePaint & G) => 'stop' | undefined,
+  visit: (item: (PagePaint & G) | E) => 'stop' | undefined,
   options: Omit<WalkPaintsOptions, 'forms'>,
   settings: WalkSettings,
-  extension: PaintExtension<G>,
+  extension: PaintExtension<G, E>,
   holding: HeldBytes | undefined,
 ): PaintWalk => {
   const { limits, mode, forms } = settings;
@@ -1073,6 +1121,7 @@ const walk = <G extends object>(
   );
   const reader = mode === 'ignore' ? 'ignore' : new OptionalContent(parts, mode, holding?.account('The optional content'));
   const walker = new PaintWalker(parts, visit, extension, holding?.account('The tint transforms'));
+  const { draw } = walker.extension;
   const readHeld = holding?.account('The objects read');
   // Every object the walk reads from the source is one a renderer reads too, and a renderer that fails to read one draws the page otherwise.
   const read = new Set<number>();
@@ -1106,9 +1155,7 @@ const walk = <G extends object>(
                   forms: holding.account('The form states'),
                 },
           paint: (event, _font, shape) => walker.paint(event, shape),
-          // A draw handler makes the interpreter give each paint its shape and keep the line parameters; the walk reads both from the paint.
-          // It also makes the interpreter keep each clipping path until Q or the end of its stream, which the walk never reads, so only the verbs of one with a segment are kept.
-          ...(extension.draws ? { draw: DRAW_NOTHING, maxDrawnClipSegments: 0 } : null),
+          ...(draw === undefined ? null : { draw }),
           drawn: event => walker.drawn(event),
           endsWait: shallowest => walker.endsWait(shallowest),
           missingAppearance: event => walker.missingAppearance(event),

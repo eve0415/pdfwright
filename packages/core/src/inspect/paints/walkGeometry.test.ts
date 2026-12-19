@@ -1,41 +1,48 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
-import type { GeometryPaint, PaintLine, PaintPath, WalkGeometryOptions } from './walkGeometry.ts';
+import type { GeometryClip, GeometryPaint, PaintClip, PaintLine, PaintPath, WalkGeometryOptions } from './walkGeometry.ts';
 import type { PagePaint, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { interpretPage } from '../../content/interpreter.ts';
 import { IDENTITY, multiply, transformPoint } from '../../content/matrix.ts';
+import { OptionalContent } from '../../content/optionalContent.ts';
+import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
-import { textPdfBytes } from '../../testing/textPdf.ts';
+import { textPdf, textPdfBytes } from '../../testing/textPdf.ts';
 
 import { walkGeometry } from './walkGeometry.ts';
 import { walkPaints } from './walkPaints.ts';
 
 interface Walked {
   readonly paints: ReadonlyArray<GeometryPaint>;
+  readonly items: ReadonlyArray<GeometryPaint | GeometryClip>;
   readonly walk: PaintWalk;
 }
+
+const isPaint = (item: GeometryPaint | GeometryClip): item is GeometryPaint => item.operation !== 'clip';
 
 const bytesOf = (page: TestPage, objects: ReadonlyArray<TestObject> = [], catalog = ''): Uint8Array => textPdfBytes({ pages: [page], objects, catalog });
 
 const walked = (bytes: Uint8Array, options: WalkGeometryOptions = {}): Walked => {
-  const paints: Array<GeometryPaint> = [];
+  const items: Array<GeometryPaint | GeometryClip> = [];
   const walk = walkGeometry(
     loadDocument(bytes),
     0,
-    paint => {
-      paints.push(paint);
+    item => {
+      items.push(item);
       return undefined;
     },
     options,
   );
-  return { paints, walk };
+  return { paints: items.filter(item => isPaint(item)), items, walk };
 };
 
 const geometryOf = (page: TestPage, objects: ReadonlyArray<TestObject> = []): ReadonlyArray<unknown> =>
@@ -225,6 +232,26 @@ const warned = (walk: PaintWalk): ReadonlyArray<readonly [string, string | undef
   walk.warnings.map(({ code, detail }) => [code, /reported without its (?<field>\w+)/u.exec(detail)?.groups?.['field']]);
 
 describe('points that are not finite', () => {
+  it('gives a clip node no path, or no glyphs, where a point or a glyph matrix is not finite, with a warning', () => {
+    const resources = '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
+    const { items, walk } = walked(bytesOf({ content: `${overflowing(40)}0 0 1 1 re W n BT /F1 10 Tf 7 Tr (A) Tj ET`, resources }));
+    expect([
+      items.map(item => (item.operation === 'clip' ? [item.clip.kind, item.clip.path, item.clip.glyphs] : item.operation)),
+      walk.complete,
+      warned(walk),
+    ]).toStrictEqual([
+      [
+        ['path', undefined, undefined],
+        ['glyphs', undefined, undefined],
+      ],
+      false,
+      [
+        ['bad-operands', 'path'],
+        ['bad-operands', 'glyphs'],
+      ],
+    ]);
+  });
+
   it('gives no path for a matrix that is not finite, with the warning of its transform', () => {
     const { paints, walk } = walked(bytesOf({ content: `${overflowing(40)}${TRIANGLE} f` }));
     expect([paints.map(({ transform, path }) => ({ transform, path })), walk.complete, warned(walk)]).toStrictEqual([
@@ -257,11 +284,28 @@ const formDrawn = (draws: number): Uint8Array =>
 const longPath = (rectangles: number, extra: boolean): Uint8Array => bytesOf({ content: `${'0 0 1 1 re '.repeat(rectangles)}${extra ? '0 0 m ' : ''}f` });
 
 describe('maxPathPoints', () => {
-  it("counts a form's path at each draw", () => {
-    const passed = walked(formDrawn(1000), { maxPathPoints: 5000 });
-    expect([passed.walk.paints, passed.paints.every(({ path }) => path?.points.length === 10)]).toStrictEqual([1000, true]);
-    expect(() => walked(formDrawn(1000), { maxPathPoints: 4999 })).toThrow(expect.objectContaining({ reason: 'max-path-points' }));
-    expect(() => walked(formDrawn(1000), { maxPathPoints: 4999 })).toThrow(ResourceLimitError);
+  // Each draw reports the form's 5 points and the 4 of its BBox clip, so 5,000 would pass a count that left the clips out.
+  it("counts a form's path and its BBox clip at each draw", () => {
+    const passed = walked(formDrawn(1000), { maxPathPoints: 9000 });
+    expect([passed.walk.paints, passed.items.length, passed.paints.every(({ path }) => path?.points.length === 10)]).toStrictEqual([1000, 2000, true]);
+    expect(() => walked(formDrawn(1000), { maxPathPoints: 8999 })).toThrow(expect.objectContaining({ reason: 'max-path-points' }));
+    expect(() => walked(formDrawn(1000), { maxPathPoints: 8999 })).toThrow(ResourceLimitError);
+  });
+
+  it('counts a clipping path a form makes once at each draw, when its event is given', () => {
+    // Each draw reports the 4 points of the BBox clip and the 4 of the W n clip: 16 over two draws.
+    const bytes = bytesOf({ content: '/F Do /F Do', resources: '/XObject<</F 100 0 R>>' }, [
+      { number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 1 1 re W n') },
+    ]);
+    const passed = walked(bytes, { maxPathPoints: 16 });
+    expect(passed.items.map(item => (item.operation === 'clip' ? `${item.clip.kind} ${String(item.clip.id)}` : item.operation))).toStrictEqual([
+      'bbox 0',
+      'path 1',
+      'bbox 2',
+      'path 3',
+    ]);
+    expect(() => walked(bytes, { maxPathPoints: 15 })).toThrow(expect.objectContaining({ reason: 'max-path-points' }));
+    expect(() => walked(bytes, { maxPathPoints: 15 })).toThrow(ResourceLimitError);
   });
 
   it('counts the path a fill and stroke share once', () => {
@@ -284,18 +328,6 @@ describe('maxPathPoints', () => {
     expect(atBound.paints.map(({ path }) => path?.points.length)).toStrictEqual([2_097_152]);
     expect(() => walked(longPath(262_144, true), { maxPathPoints: 2_000_000 })).toThrow(expect.objectContaining({ reason: 'path-points' }));
     expect(() => walked(longPath(262_144, true), { maxPathPoints: 2_000_000 })).toThrow(ResourceLimitError);
-  });
-});
-
-describe('clipping paths', () => {
-  it('keeps no points of the clipping paths a page and the form it draws keep at once', () => {
-    // Each clip holds 65,536 points, 1 MiB as 16-byte points, and 81,920 verbs.
-    const clip = `${'0 0 1 1 re '.repeat(16_384)}W n `;
-    const bytes = bytesOf({ content: `${clip}/F Do`, resources: '/XObject<</F 100 0 R>>' }, [
-      { number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', `${clip}0 0 1 1 re f`) },
-    ]);
-    const { paints, walk } = walked(bytes, { maxHeldBytes: 524_288 });
-    expect([paints.map(({ path }) => path?.segments), walk.complete]).toStrictEqual([['mlllh'], true]);
   });
 });
 
@@ -331,7 +363,7 @@ describe('options', () => {
 });
 
 // The paints of walkPaints that walkGeometry gives, without their geometry.
-const withoutGeometry = ({ path: _path, line: _line, ...paint }: GeometryPaint): PagePaint => paint;
+const withoutGeometry = ({ path: _path, line: _line, clip: _clip, ...paint }: GeometryPaint): PagePaint => paint;
 
 const both = (bytes: Uint8Array, options: WalkPaintsOptions): ReadonlyArray<unknown> => {
   const painted: Array<PagePaint> = [];
@@ -360,54 +392,393 @@ const TYPE3 = [
   { number: 112, body: streamBody('', '1000 0 d0 1 0 0 rg 0 0 m 600 0 l 300 700 l b') },
 ];
 
+type ParityPage = readonly [string, TestPage, ReadonlyArray<TestObject>, WalkPaintsOptions & { readonly catalog?: string }];
+
+const PARITY_PAGES: ReadonlyArray<ParityPage> = [
+  [
+    'a soft mask',
+    { content: `/SM gs 1 0 0 rg ${TRIANGLE} f`, resources: '/ExtGState<</SM<</SMask<</S/Luminosity/G 100 0 R>>>>>>' },
+    [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency/CS/DeviceGray>>', `1 g ${TRIANGLE} f`) }],
+    {},
+  ],
+  [
+    'a tiling pattern',
+    { content: `/Pattern cs /P scn 0 0 1 RG ${TRIANGLE} B`, resources: '/Pattern<</P 100 0 R>>' },
+    [
+      {
+        number: 100,
+        body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '0 1 0 rg 0 0 5 5 re f 0 0 m 5 5 l S'),
+      },
+    ],
+    {},
+  ],
+  ['Type 3 text', { content: 'BT /T3 12 Tf 2 Tr 10 10 Td (ab) Tj ET', resources: '/Font<</T3 110 0 R>>' }, TYPE3, {}],
+  [
+    'forms',
+    { content: `${CTM}/F Do 1 0 0 1 5 5 cm /F Do`, resources: '/XObject<</F 100 0 R>>' },
+    [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Matrix[2 0 0 3 10 20]', `[1 2] 0 d ${TRIANGLE} b`) }],
+    {},
+  ],
+  [
+    'annotations',
+    { content: `${TRIANGLE} f`, entries: '/Annots[100 0 R 102 0 R]' },
+    [
+      { number: 100, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 101 0 R>>>>' },
+      { number: 101, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', `0 0 1 rg ${TRIANGLE} S`) },
+      { number: 102, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4>>' },
+    ],
+    { annotations: 'printable' },
+  ],
+  [
+    'optional content',
+    { content: `/OC /Off BDC ${TRIANGLE} f EMC /OC /On BDC 2 w ${TRIANGLE} S EMC`, resources: '/Properties<</Off 100 0 R/On 101 0 R>>' },
+    [
+      { number: 100, body: '<</Type/OCG/Name(Off)>>' },
+      { number: 101, body: '<</Type/OCG/Name(On)>>' },
+    ],
+    { catalog: '/OCProperties<</OCGs[100 0 R 101 0 R]/D<</OFF[100 0 R]>>>>' },
+  ],
+  [
+    'clips',
+    {
+      content: `q 0 0 50 50 re W n 1 1 9 9 re W* f /F Do BT /F1 10 Tf 7 Tr 5 5 Td (AB) Tj ET 0 0 1 1 re f Q 2 2 3 3 re f`,
+      resources: '/XObject<</F 100 0 R>>/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>',
+    },
+    [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Matrix[2 0 0 2 5 5]', '1 1 3 3 re W n 0 0 5 5 re f') }],
+    {},
+  ],
+];
+
 describe('parity with walkPaints', () => {
-  it.each<[string, TestPage, ReadonlyArray<TestObject>, WalkPaintsOptions & { readonly catalog?: string }]>([
-    [
-      'a soft mask',
-      { content: `/SM gs 1 0 0 rg ${TRIANGLE} f`, resources: '/ExtGState<</SM<</SMask<</S/Luminosity/G 100 0 R>>>>>>' },
-      [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency/CS/DeviceGray>>', `1 g ${TRIANGLE} f`) }],
-      {},
-    ],
-    [
-      'a tiling pattern',
-      { content: `/Pattern cs /P scn 0 0 1 RG ${TRIANGLE} B`, resources: '/Pattern<</P 100 0 R>>' },
-      [
-        {
-          number: 100,
-          body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '0 1 0 rg 0 0 5 5 re f 0 0 m 5 5 l S'),
-        },
-      ],
-      {},
-    ],
-    ['Type 3 text', { content: 'BT /T3 12 Tf 2 Tr 10 10 Td (ab) Tj ET', resources: '/Font<</T3 110 0 R>>' }, TYPE3, {}],
-    [
-      'forms',
-      { content: `${CTM}/F Do 1 0 0 1 5 5 cm /F Do`, resources: '/XObject<</F 100 0 R>>' },
-      [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Matrix[2 0 0 3 10 20]', `[1 2] 0 d ${TRIANGLE} b`) }],
-      {},
-    ],
-    [
-      'annotations',
-      { content: `${TRIANGLE} f`, entries: '/Annots[100 0 R 102 0 R]' },
-      [
-        { number: 100, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 101 0 R>>>>' },
-        { number: 101, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', `0 0 1 rg ${TRIANGLE} S`) },
-        { number: 102, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4>>' },
-      ],
-      { annotations: 'printable' },
-    ],
-    [
-      'optional content',
-      { content: `/OC /Off BDC ${TRIANGLE} f EMC /OC /On BDC 2 w ${TRIANGLE} S EMC`, resources: '/Properties<</Off 100 0 R/On 101 0 R>>' },
-      [
-        { number: 100, body: '<</Type/OCG/Name(Off)>>' },
-        { number: 101, body: '<</Type/OCG/Name(On)>>' },
-      ],
-      { catalog: '/OCProperties<</OCGs[100 0 R 101 0 R]/D<</OFF[100 0 R]>>>>' },
-    ],
-  ])('gives the paints, warnings and result of walkPaints on a page with %s', (_name, page, objects, { catalog, ...options }) => {
+  it.each(PARITY_PAGES)('gives the paints, warnings and result of walkPaints on a page with %s', (_name, page, objects, { catalog, ...options }) => {
     const [painted, geometry] = both(bytesOf(page, objects, catalog), options);
     expect(geometry).toStrictEqual(painted);
+  });
+
+  // The interpreter's clip events, with each path mapped by its matrix, as walkGeometry should give them; the areas of tiling patterns are walkGeometry's own.
+  it.each(PARITY_PAGES)('gives the clip events of the interpreter in order on a page with %s', (_name, page, objects, { catalog, annotations }) => {
+    const bytes = bytesOf(page, objects, catalog);
+    const parts = internalsOf(loadDocument(bytes));
+    const drawn: Array<unknown> = [];
+    inOperation(() =>
+      interpretPage(parts ?? textPdf({ pages: [] }), 0, {
+        annotations: annotations ?? 'none',
+        optionalContent: catalog === undefined || parts === undefined ? 'ignore' : new OptionalContent(parts),
+        draw: event => {
+          if (event.kind === 'clip') {
+            const { clip } = event;
+            drawn.push(
+              clip.kind === 'glyphs'
+                ? ['glyphs', clip.glyphs.length]
+                : [clip.origin === 'bbox' ? 'bbox' : 'path', mapped(clip.path.points, clip.path.matrix), clip.rule],
+            );
+          }
+          return undefined;
+        },
+      }),
+    );
+    const { items } = walked(bytes, annotations === undefined ? {} : { annotations });
+    const clips = items.flatMap(item => (item.operation === 'clip' ? [item.clip] : []));
+    expect(
+      clips
+        .filter(({ kind }) => kind !== 'pattern-fill' && kind !== 'pattern-stroke')
+        .map(({ kind, path, glyphs }) => (kind === 'glyphs' ? [kind, glyphs?.length] : [kind, path?.points, path?.rule])),
+    ).toStrictEqual(drawn);
+    // Every node a paint's clip reaches was given as an event before the paint.
+    const given = new Set<PaintClip>();
+    const ungiven: Array<number> = [];
+    for (const item of items) {
+      if (item.operation === 'clip') {
+        given.add(item.clip);
+      } else if (!chain(item.clip).every(node => given.has(node))) {
+        ungiven.push(item.sequence);
+      }
+    }
+    expect(ungiven).toStrictEqual([]);
+  });
+});
+
+// The points of a recorded path mapped by its matrix.
+const mapped = (points: ArrayLike<number>, matrix: Matrix): ReadonlyArray<number> =>
+  Array.from({ length: points.length / 2 }, (_, at) => transformPoint(matrix, points[2 * at] ?? Number.NaN, points[2 * at + 1] ?? Number.NaN)).flat();
+
+// A clip node and its parents, innermost first.
+const chain = (clip: PaintClip | undefined): ReadonlyArray<PaintClip> => (clip === undefined ? [] : [clip, ...chain(clip.parent)]);
+
+// Each item as one line: a clip event as its node's id, kind and the ids of its parents, a paint as its operation and the ids of its clip chain.
+const ids = (clip: PaintClip | undefined): string =>
+  chain(clip)
+    .map(({ id }) => ` ${String(id)}`)
+    .join('');
+const summary = (items: ReadonlyArray<GeometryPaint | GeometryClip>): ReadonlyArray<string> =>
+  items.map(item =>
+    item.operation === 'clip'
+      ? `clip ${String(item.clip.id)} ${item.clip.kind}${item.clip.parent === undefined ? '' : ` <${ids(item.clip.parent)}`}`
+      : `${item.operation} @${ids(item.clip)}`,
+  );
+
+const LAYERS = '/OCProperties<</OCGs[100 0 R 101 0 R]/D<</OFF[101 0 R]>>>>';
+const LAYER_OBJECTS: ReadonlyArray<TestObject> = [
+  { number: 100, body: '<</Type/OCG/Name(On)>>' },
+  { number: 101, body: '<</Type/OCG/Name(Off)>>' },
+];
+
+// A coloured tiling pattern, object 110, whose 5 by 5 cell runs `cell`.
+const tiling = (cell: string): ReadonlyArray<TestObject> => [
+  { number: 110, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', cell) },
+];
+const PATTERN = '/Pattern<</P1 110 0 R>>';
+
+describe('clips', () => {
+  it('gives a clip set before a layer to the paints of the next layer, and the parent clip after Q', () => {
+    const content =
+      'q 0 0 50 50 re W n /OC /On BDC 0 0 10 10 re f EMC /OC /Off BDC 0 0 5 5 re f q 1 1 8 8 re W n 2 2 3 3 re f Q 3 3 1 1 re f EMC Q 4 4 1 1 re f';
+    const { items, paints } = walked(bytesOf({ content, resources: '/Properties<</On 100 0 R/Off 101 0 R>>' }, LAYER_OBJECTS, LAYERS));
+    expect(summary(items)).toStrictEqual(['clip 0 path', 'fill @ 0', 'fill @ 0', 'clip 1 path < 0', 'fill @ 1 0', 'fill @ 0', 'fill @']);
+    expect(paints.map(({ markedContent }) => markedContent.map(({ optionalContent }) => optionalContent))).toStrictEqual([
+      ['visible'],
+      ['hidden'],
+      ['hidden'],
+      ['hidden'],
+      [],
+    ]);
+    expect(paints[0]?.clip).toBe(paints[1]?.clip);
+    expect(paints[3]?.clip).toBe(paints[0]?.clip);
+    const [first, , , second] = items;
+    expect([first?.operation === 'clip' && first.clip.path, second?.operation === 'clip' && [second.hidden, second.clip.parent]]).toStrictEqual([
+      { segments: 'mlllh', points: [0, 0, 50, 0, 50, 50, 0, 50], rule: 'nonzero' },
+      [true, paints[0]?.clip],
+    ]);
+  });
+
+  it('gives a clip set inside a hidden layer to the paints of the next layer', () => {
+    // ISO 32000-1:2008, 8.11.3.1: hidden content still sets the clip.
+    const content = '/OC /Off BDC 0 0 50 50 re W n EMC /OC /On BDC 0 0 10 10 re f EMC';
+    const { items } = walked(bytesOf({ content, resources: '/Properties<</On 100 0 R/Off 101 0 R>>' }, LAYER_OBJECTS, LAYERS));
+    expect(summary(items)).toStrictEqual(['clip 0 path', 'fill @ 0']);
+    expect(items.map(item => (item.operation === 'clip' ? item.hidden : item.mark))).toStrictEqual([true, 'colour']);
+  });
+
+  it('stops at a clip event its callback stops at', () => {
+    const items: Array<GeometryClip | GeometryPaint> = [];
+    const walk = walkGeometry(loadDocument(bytesOf({ content: '0 0 1 1 re W n 0 0 1 1 re f' })), 0, item => {
+      items.push(item);
+      return item.operation === 'clip' ? 'stop' : undefined;
+    });
+    expect([summary(items), walk.stopped, walk.paints]).toStrictEqual([['clip 0 path'], true, 0]);
+  });
+
+  it("gives a form's BBox as the first event inside the form, a new node at each draw, with the form's sources and marked content", () => {
+    const objects = [...LAYER_OBJECTS, { number: 102, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 20]/Matrix[2 0 0 3 5 7]', '1 1 2 2 re f') }];
+    const content = '0 0 50 50 re W n /OC /Off BDC /F Do EMC /F Do';
+    const { items } = walked(bytesOf({ content, resources: '/XObject<</F 102 0 R>>/Properties<</Off 101 0 R>>' }, objects, LAYERS));
+    expect(summary(items)).toStrictEqual(['clip 0 path', 'clip 1 bbox < 0', 'fill @ 1 0', 'clip 2 bbox < 0', 'fill @ 2 0']);
+    const boxes = items.flatMap(item => (item.operation === 'clip' && item.clip.kind === 'bbox' ? [item] : []));
+    expect(
+      boxes.map(({ clip, sources, markedContent, hidden }) => ({
+        path: clip.path,
+        sources: sources.map(({ kind }) => kind),
+        markedContent: markedContent.map(({ tag }) => tag),
+        hidden,
+      })),
+    ).toStrictEqual([
+      { path: { segments: 'mlllh', points: [5, 7, 25, 7, 25, 67, 5, 67], rule: 'nonzero' }, sources: ['page', 'form'], markedContent: ['OC'], hidden: true },
+      { path: { segments: 'mlllh', points: [5, 7, 25, 7, 25, 67, 5, 67], rule: 'nonzero' }, sources: ['page', 'form'], markedContent: [], hidden: false },
+    ]);
+  });
+
+  it('gives a W n clip an event and no paint, and a W f clip an event after its paint', () => {
+    const { items, walk } = walked(bytesOf({ content: `${CTM}${TRIANGLE} W n ${TRIANGLE} h W f` }));
+    expect([summary(items), walk.paints]).toStrictEqual([['clip 0 path', 'fill @ 0', 'clip 1 path < 0'], 1]);
+    const [clipped, paint, filled] = items;
+    expect(clipped?.operation === 'clip' && clipped.clip.path).toStrictEqual({ segments: 'mll', points: TRIANGLE_POINTS, rule: 'nonzero' });
+    // A path the paint and its clip paint by one rule is one object.
+    expect(filled?.operation === 'clip' && filled.clip.path).toBe(paint?.operation === 'fill' && paint.path);
+  });
+
+  it('gives a W* f clip the even-odd rule and its fill the nonzero rule', () => {
+    const { items } = walked(bytesOf({ content: `${TRIANGLE} W* f` }));
+    expect(items.map(item => (item.operation === 'clip' ? item.clip.path?.rule : item.path?.rule))).toStrictEqual(['nonzero', 'even-odd']);
+  });
+
+  it('gives the glyphs of text in render mode 7 at ET, each with its matrix from glyph space to the page, and the fill after it the clip', () => {
+    // Trm for the first glyph is [10 0 0 10 0 0] × Tm = [0 10 -10 0 100 200]; the second is 5 text space units on, the width 500 at size 10 (ISO 32000-1:2008, 9.4.4).
+    const resources = '/Font<</F1 120 0 R>>';
+    const objects = [{ number: 120, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 66/Widths[500 600]>>' }];
+    const { items } = walked(bytesOf({ content: 'BT /F1 10 Tf 7 Tr 0 1 -1 0 100 200 Tm (AB) Tj ET 0 0 1 1 re f', resources }, objects));
+    expect(summary(items)).toStrictEqual(['clip 0 glyphs', 'fill @ 0']);
+    const [clip] = items;
+    expect(clip?.operation === 'clip' && [clip.clip.path, clip.clip.line, clip.clip.glyphs]).toStrictEqual([
+      undefined,
+      undefined,
+      [
+        { font: '120.0', gid: undefined, matrix: [0, 0.01, -0.01, 0, 100, 200] },
+        { font: '120.0', gid: undefined, matrix: [0, 0.01, -0.01, 0, 100, 205] },
+      ],
+    ]);
+  });
+
+  it('gives the glyphs of a CIDFontType2 font in a text clip the glyph index its CIDToGIDMap gives', () => {
+    // ISO 32000-1:2008, 9.7.4.2, Table 117: the map gives CID n the glyph index in bytes 2n and 2n + 1, here 9 for CID 1 and 11 for CID 2, which an identity map would give as 1 and 2; the second glyph is 10 text space units on, the DW 1000 at size 10 (9.4.4).
+    const objects = [
+      { number: 120, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[121 0 R]>>' },
+      {
+        number: 121,
+        body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000/CIDToGIDMap 122 0 R>>',
+      },
+      { number: 122, body: streamBody('', '\u0000\u0007\u0000\u0009\u0000\u000b') },
+    ];
+    const { items } = walked(bytesOf({ content: 'BT /F1 10 Tf 7 Tr 0 1 -1 0 100 200 Tm <00010002> Tj ET', resources: '/Font<</F1 120 0 R>>' }, objects));
+    expect(summary(items)).toStrictEqual(['clip 0 glyphs']);
+    const [clip] = items;
+    expect(clip?.operation === 'clip' && clip.clip.glyphs).toStrictEqual([
+      { font: '120.0', gid: 9, matrix: [0, 0.01, -0.01, 0, 100, 200] },
+      { font: '120.0', gid: 11, matrix: [0, 0.01, -0.01, 0, 100, 210] },
+    ]);
+  });
+
+  it('gives text in a Type 3 font in render mode 7 its paints and no clip', () => {
+    const { items } = walked(bytesOf({ content: 'BT /T3 12 Tf 7 Tr 10 10 Td (a) Tj ET 0 0 1 1 re f', resources: '/Font<</T3 110 0 R>>' }, TYPE3));
+    expect(summary(items)).toStrictEqual(['fill @', 'fill @']);
+  });
+
+  it('gives a Type 3 text paint whose glyph procedure did not run before the BBox clip after it', () => {
+    // Code 99 names no glyph procedure, so the text paint is given once the walk is past it; an annotation appearance's BBox clip, unlike W n, has no paint event of its own to show that.
+    const objects = [
+      ...TYPE3,
+      { number: 100, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 101 0 R>>>>' },
+      { number: 101, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 1 1 re f') },
+    ];
+    const page = { content: 'BT /T3 12 Tf 10 10 Td (c) Tj ET', resources: '/Font<</T3 110 0 R>>', entries: '/Annots[100 0 R]' };
+    const { items } = walked(bytesOf(page, objects), { annotations: 'printable' });
+    expect(summary(items)).toStrictEqual(['text-fill @', 'clip 0 bbox', 'fill @ 0']);
+  });
+
+  it('gives a clip inside a Type 3 glyph procedure that ran, and no text paint for the glyph', () => {
+    const objects = [
+      {
+        number: 110,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 111 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<<>>>>',
+      },
+      { number: 111, body: streamBody('', '1000 0 0 0 800 700 d1 0 0 400 400 re W n 0 0 800 700 re f') },
+    ];
+    const { items } = walked(bytesOf({ content: 'BT /T3 12 Tf 10 10 Td (a) Tj ET', resources: '/Font<</T3 110 0 R>>' }, objects));
+    expect(summary(items)).toStrictEqual(['clip 0 path', 'fill @ 0']);
+  });
+
+  it('gives frozen nodes, numbered in the order they are given', () => {
+    const { items } = walked(bytesOf({ content: 'q 0 0 9 9 re W n q 1 1 5 5 re W n Q 2 2 5 5 re W n 0 0 1 1 re f Q' }));
+    const clips = items.flatMap(item => (item.operation === 'clip' ? [item.clip] : []));
+    expect([clips.map(({ id }) => id), clips.map(({ parent }) => parent?.id), clips.every(node => Object.isFrozen(node))]).toStrictEqual([
+      [0, 1, 2],
+      [undefined, 0, 0],
+      true,
+    ]);
+  });
+});
+
+describe('tiling patterns', () => {
+  it('gives the area of a pattern fill before the stroke of B, which shares its path, and the cell its BBox under that area', () => {
+    const { items, walk } = walked(bytesOf({ content: '/Pattern cs /P1 scn 0 0 1 RG 0 0 100 100 re B', resources: PATTERN }, tiling('0 1 0 rg 0 0 5 5 re f')));
+    expect([summary(items), walk.paints]).toStrictEqual([['clip 0 pattern-fill', 'stroke @', 'clip 1 bbox < 0', 'fill @ 1 0'], 2]);
+    const [area, stroke] = items;
+    expect(area?.operation === 'clip' && [area.clip.path, area.clip.line]).toStrictEqual([
+      { segments: 'mlllh', points: [0, 0, 100, 0, 100, 100, 0, 100], rule: 'nonzero' },
+      undefined,
+    ]);
+    expect(area?.operation === 'clip' && area.clip.path).toBe(stroke?.operation === 'stroke' && stroke.path);
+  });
+
+  it('gives the area a clip in force at the paint as its parent, which the cell paints carry below it', () => {
+    const content = 'q 0 0 50 50 re W n /Pattern cs /P1 scn 0 0 100 100 re f Q';
+    const { items } = walked(bytesOf({ content, resources: PATTERN }, tiling('0 1 0 rg 0 0 5 5 re f')));
+    expect(summary(items)).toStrictEqual(['clip 0 path', 'clip 1 pattern-fill < 0', 'clip 2 bbox < 1 0', 'fill @ 2 1 0']);
+  });
+
+  it('gives the area of a pattern whose cell paints nothing', () => {
+    const { items, walk } = walked(bytesOf({ content: '/Pattern cs /P1 scn 0 0 100 100 re f', resources: PATTERN }, tiling('0 0 m n')));
+    expect([summary(items), walk.paints]).toStrictEqual([['clip 0 pattern-fill', 'clip 1 bbox < 0'], 0]);
+  });
+
+  it('gives the area of a pattern stroke with its line', () => {
+    const { items } = walked(bytesOf({ content: '/Pattern CS /P1 SCN 2 w 0 0 m 10 0 l S', resources: PATTERN }, tiling('0 1 0 rg 0 0 5 5 re f')));
+    expect(summary(items)).toStrictEqual(['clip 0 pattern-stroke', 'clip 1 bbox < 0', 'fill @ 1 0']);
+    const [area] = items;
+    expect(area?.operation === 'clip' && [area.clip.path, area.clip.line]).toStrictEqual([
+      { segments: 'ml', points: [0, 0, 10, 0], rule: 'nonzero' },
+      { ...DEFAULT_LINE, width: 2 },
+    ]);
+  });
+
+  it('gives the area of a pattern stroke of B after the fill, which shares its path', () => {
+    const { items } = walked(bytesOf({ content: '1 0 0 rg /Pattern CS /P1 SCN 0 0 100 100 re B', resources: PATTERN }, tiling('0 1 0 rg 0 0 5 5 re f')));
+    expect(summary(items)).toStrictEqual(['fill @', 'clip 0 pattern-stroke', 'clip 1 bbox < 0', 'fill @ 1 0']);
+    const [fill, area] = items;
+    expect(area?.operation === 'clip' && [area.clip.path, area.clip.line]).toStrictEqual([
+      { segments: 'mlllh', points: [0, 0, 100, 0, 100, 100, 0, 100], rule: 'nonzero' },
+      DEFAULT_LINE,
+    ]);
+    expect(area?.operation === 'clip' && area.clip.path).toBe(fill?.operation === 'fill' && fill.path);
+  });
+
+  it('gives each cell of a B filled and stroked in two patterns the area of its own operation', () => {
+    const objects = [
+      ...tiling('0 1 0 rg 0 0 5 5 re f'),
+      { number: 111, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '1 0 0 rg 0 0 4 4 re f') },
+    ];
+    const content = '/Pattern cs /P1 scn /Pattern CS /P2 SCN 0 0 100 100 re B';
+    const { items, paints } = walked(bytesOf({ content, resources: '/Pattern<</P1 110 0 R/P2 111 0 R>>' }, objects));
+    expect(summary(items)).toStrictEqual(['clip 0 pattern-fill', 'clip 1 pattern-stroke', 'clip 2 bbox < 0', 'fill @ 2 0', 'clip 3 bbox < 1', 'fill @ 3 1']);
+    expect(paints.map(({ path }) => path?.points)).toStrictEqual([
+      [0, 0, 5, 0, 5, 5, 0, 5],
+      [0, 0, 4, 0, 4, 4, 0, 4],
+    ]);
+  });
+
+  it('counts the path a pattern fill and its W clip share once, and gives both one object, though the cell BBox comes between them', () => {
+    // The area's 4 points and the BBox's 4: 12 would pass a walk that projected the W clip's path again.
+    const bytes = bytesOf({ content: '/Pattern cs /P1 scn 0 0 100 100 re W f', resources: PATTERN }, tiling('0 0 m n'));
+    const { items } = walked(bytes, { maxPathPoints: 8 });
+    expect(summary(items)).toStrictEqual(['clip 0 pattern-fill', 'clip 1 bbox < 0', 'clip 2 path']);
+    const [area, , clip] = items;
+    expect(area?.operation === 'clip' && area.clip.path).toStrictEqual({ segments: 'mlllh', points: [0, 0, 100, 0, 100, 100, 0, 100], rule: 'nonzero' });
+    expect(clip?.operation === 'clip' && clip.clip.path).toBe(area?.operation === 'clip' && area.clip.path);
+    expect(() => walked(bytes, { maxPathPoints: 7 })).toThrow(expect.objectContaining({ reason: 'max-path-points' }));
+    expect(() => walked(bytes, { maxPathPoints: 7 })).toThrow(ResourceLimitError);
+  });
+
+  it('gives the area event the marked content and visibility of the content around it', () => {
+    const content = '/OC /Off BDC /Pattern cs /P1 scn 0 0 100 100 re f EMC 0 0 10 10 re f';
+    const resources = `${PATTERN}/Properties<</Off 101 0 R>>`;
+    const { items } = walked(bytesOf({ content, resources }, [...LAYER_OBJECTS, ...tiling('0 1 0 rg 0 0 5 5 re f')], LAYERS));
+    expect(summary(items)).toStrictEqual(['clip 0 pattern-fill', 'clip 1 bbox < 0', 'fill @ 1 0', 'clip 2 pattern-fill', 'clip 3 bbox < 2', 'fill @ 3 2']);
+    const areas = items.flatMap(item => (item.operation === 'clip' && item.clip.kind === 'pattern-fill' ? [item] : []));
+    expect(areas.map(({ hidden, markedContent }) => [hidden, markedContent.map(({ tag }) => tag)])).toStrictEqual([
+      [true, ['OC']],
+      [false, []],
+    ]);
+  });
+
+  it('gives text in a pattern colour no area, and its cell the clip in force at the show', () => {
+    const resources = `${PATTERN}/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>`;
+    const content = '0 0 50 50 re W n /Pattern cs /P1 scn BT /F1 12 Tf (A) Tj ET';
+    const { items } = walked(bytesOf({ content, resources }, tiling('0 1 0 rg 0 0 5 5 re f')));
+    expect(summary(items)).toStrictEqual(['clip 0 path', 'clip 1 bbox < 0', 'fill @ 1 0']);
+  });
+
+  it("keeps a soft mask group's clips apart from the clip of the cell it is set in", () => {
+    const objects = [
+      {
+        number: 110,
+        body: streamBody(
+          '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<</ExtGState<</SM<</SMask<</S/Luminosity/G 111 0 R>>>>>>>>',
+          '/SM gs 0 1 0 rg 0 0 5 5 re f',
+        ),
+      },
+      { number: 111, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency/CS/DeviceGray>>', `1 g ${TRIANGLE} f`) },
+    ];
+    const { items } = walked(bytesOf({ content: '/Pattern cs /P1 scn 0 0 100 100 re f', resources: PATTERN }, objects));
+    expect(summary(items)).toStrictEqual(['clip 0 pattern-fill', 'clip 1 bbox < 0', 'clip 2 bbox', 'fill @ 2', 'fill @ 1 0']);
   });
 });
 
