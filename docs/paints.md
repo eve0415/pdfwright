@@ -211,7 +211,7 @@ A path is given in a compact form, since a page can paint millions of points:
 - A subpath is closed exactly when it ends in `h`, as `h`, `re`, `s`, `b` and `b*` close it. A fill closes an open subpath without marking it closed.
 - `rule` is `even-odd` for `f*`, `B*` and `b*`, and `nonzero` for every other operator, strokes included (8.5.3, Table 60).
 
-The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object, so `paint.path === previous.path` pairs them. This holds where both are in plain colours: where one is in a tiling pattern's colour, its area is given as a clip node with the same `path` object, before the paint of the other. Two operators that paint the same points give two objects.
+The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object, so `paint.path === previous.path` pairs them. The order holds whichever of them is in a tiling pattern's colour: that operation's area is given in its place as a clip node with the same `path` object, so a `pattern-fill` node comes before the stroke and a `pattern-stroke` node after the fill. Two operators that paint the same points give two objects.
 
 The paths of a form, tiling cell, Type 3 glyph procedure, soft-mask group or annotation appearance are given at each draw, mapped through its matrix and the matrix that draws it. A tiling pattern's paint is not a paint, so the area it fills is given as a clip node (see [Tiling patterns](#tiling-patterns)); its cell's paths are given once for each paint that draws the pattern, at the cell's position in pattern space mapped to the page, not once for each tile.
 
