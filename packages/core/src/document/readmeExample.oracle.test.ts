@@ -21,6 +21,7 @@ const examples = [
   ['## Editing an existing file', 'editExample.ts'],
   ['## Placing chosen layers', 'place/whitePlateExample.ts'],
   ['### Paints', '../inspect/paints/paintsOnlyWhiteExample.ts'],
+  ['### Paint geometry', '../inspect/paints/cutContourExample.ts'],
   ['### Optional content groups', '../inspect/optionalContent/layersPanelExample.ts'],
   ['### Checking the text of a proof', '../inspect/proofExample.ts'],
   ['## Rendering a page', '../render/renderExample.ts'],

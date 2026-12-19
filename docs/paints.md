@@ -186,6 +186,58 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 - a draw walked again while Type 3 text waits
 - a draw whose state differs only in a value compared by identity, while the page has room for its state
 
+## Walking geometry
+
+`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same warnings, `complete` and counts, and gives each paint two more fields:
+
+- `path`, for a `fill` or a `stroke`: the path it paints, in the page's default user space
+- `line`, for a `stroke` or a `text-stroke`: the line parameters it is stroked with
+
+Every other paint has both fields, set to `undefined`.
+
+### Paths
+
+A path is given in a compact form, since a page can paint millions of points:
+
+- `segments` holds one letter for each segment: `m` begins a subpath at one point, `l` draws a line to one point, `c` draws a cubic Bézier curve through two control points to an end point, and `h` closes the subpath ([ISO 32000-1:2008, 8.5.2.1, Table 59](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)).
+- `v` and `y` are given as `c`, with the control point they leave out written out: the current point for `v`, the end point for `y`.
+- `re` is given as `m l l l h`.
+- `points` is a frozen array of coordinates, x then y: one point for `m` and `l`, three for `c` and none for `h`, each mapped by the current transformation matrix at the path's first segment.
+- A subpath is closed exactly when it ends in `h`, as `h`, `re`, `s`, `b` and `b*` close it. A fill closes an open subpath without marking it closed.
+- `rule` is `even-odd` for `f*`, `B*` and `b*`, and `nonzero` for every other operator, strokes included (8.5.3, Table 60).
+
+The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object, so `paint.path === previous.path` pairs them. Two operators that paint the same points give two objects.
+
+The paths of a form, tiling cell, Type 3 glyph procedure, soft-mask group or annotation appearance are given at each draw, mapped through its matrix and the matrix that draws it. A tiling pattern's paint is not a paint, so the area it fills has no path; its cell's paths are given once for each paint that draws the pattern, at the cell's position in pattern space mapped to the page, not once for each tile.
+
+A paint that optional content hides still has its path.
+
+### Line style
+
+`line` gives the line width, cap (`butt`, `round` or `projecting-square`), join (`miter`, `round` or `bevel`), miter limit, dash array and dash phase, as `w`, `J`, `j`, `M` and `d`, or a graphics state parameter dictionary's `LW`, `LC`, `LJ`, `ML` and `D`, last set them (8.4.3, Tables 52, 54 and 55).
+The values are in user space, and the paint's `transform` maps the pen to the page.
+An empty `dash` is a solid line (8.4.3.6).
+
+### Points that are not finite
+
+Products of finite `cm` operands can take the current transformation matrix, or a point it maps, past the finite numbers.
+A path with such a point is given as `path: undefined`, with a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`.
+Where the paint's `transform` is `undefined` too, the warning `walkPaints` gives for it stands for both.
+
+### What the walk adds
+
+`walkGeometry` reads what a renderer reads to draw paths and strokes, so it can refuse a page that `walkPaints` reads:
+
+- the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`
+- the clipping paths a page keeps at once count against 65,536, past which it throws `clip-paths`
+- the glyphs that text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws `clip-glyphs`
+
+`maxPathPoints` bounds the points of the paths the walk reports over the page, 16,777,216 by default. A path in a form or another stream is counted each time it is drawn, and the path a fill and stroke share is counted once. Past it, the walk throws `ResourceLimitError` with reason `max-path-points` before it maps the path. One path holds at most 1,048,576 points whatever `maxPathPoints` is, past which the walk throws `path-points`, as `renderPage` does.
+
+The walk charges the processed bytes `walkPaints` charges, and what the content interpreter charges for the paths and clipping paths it records: 16 bytes for each point, 544 for each clipping path and 48 for each glyph of a text clip.
+
+It takes no `forms` option, since a form draw that `once-per-state` skips would lose its geometry: the state it compares leaves out the transformation matrix and the clip. A `forms` option, or `annotations: 'view'`, throws `InvalidArgumentError`.
+
 ## Limits and costs
 
 The walk takes `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes`, `maxHeldBytes` and `cmapProvider` as `extractText` does; [what `maxHeldBytes` bounds](rendering.md#what-maxheldbytes-bounds) lists what a walk counts.

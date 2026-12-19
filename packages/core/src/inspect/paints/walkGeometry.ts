@@ -148,7 +148,7 @@ class GeometryProjection {
 /**
  * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, and the line parameters of each stroke and glyph stroke.
  * A paint whose path has a point that is not finite in page space, as products of finite `cm` operands can make it, is given with `path: undefined`, a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`; where its `transform` is undefined, the warning walkPaints gives for that stands for both.
- * The walk reads what renderers read to draw paths and strokes, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`, and the clipping paths a page keeps at once count against 65,536, past which it throws ResourceLimitError `clip-paths`.
+ * The walk reads what renderers read to draw paths and strokes, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`, the clipping paths a page keeps at once count against 65,536, past which it throws ResourceLimitError `clip-paths`, and the glyphs text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws ResourceLimitError `clip-glyphs`.
  * The paths count against `maxPathPoints`. A `forms` option, or `annotations: 'view'`, throws InvalidArgumentError, as do the arguments walkPaints refuses.
  */
 export const walkGeometry = (
