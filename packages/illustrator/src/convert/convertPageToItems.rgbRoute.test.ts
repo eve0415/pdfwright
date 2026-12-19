@@ -219,9 +219,13 @@ describe('the RGB route of convertPageToItems', () => {
   });
 
   it.each([
-    ['one output intent', '/OutputIntents[7 0 R]', [intent(7, 'GTS_PDFX', 8), profileStream(8, syntheticCmykBytes, 4)]],
-    ['two output intents', '/OutputIntents[7 0 R 9 0 R]', [intent(7, 'GTS_PDFX', 8), profileStream(8, syntheticCmykBytes, 4), intent(9, 'GTS_PDFA1', 8)]],
-  ] as const)('converts into the profile of a source whose %s embed one CMYK profile, which another profile conflicts with', (_, intents, objects) => {
+    ['one output intent that embeds', '/OutputIntents[7 0 R]', [intent(7, 'GTS_PDFX', 8), profileStream(8, syntheticCmykBytes, 4)]],
+    [
+      'two output intents that embed',
+      '/OutputIntents[7 0 R 9 0 R]',
+      [intent(7, 'GTS_PDFX', 8), profileStream(8, syntheticCmykBytes, 4), intent(9, 'GTS_PDFA1', 8)],
+    ],
+  ] as const)('converts into the profile of a source with %s one CMYK profile, which another profile conflicts with', (_, intents, objects) => {
     const source = rgbPage(intents, objects);
     const document = loadDocument(source);
     const options = cmykRoute(document, fograBytes);
