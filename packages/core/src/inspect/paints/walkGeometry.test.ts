@@ -948,6 +948,29 @@ describe('images and transparency groups', () => {
     expect(paints[3]?.transparencyGroups).toBe(paints[2]?.transparencyGroups);
   });
 
+  it("gives a tiling cell's paints the alpha constant and blend mode of the paint that draws the cell, which no entry gives", () => {
+    // ISO 32000-1:2008, 11.6.7: the cell is an implicit non-isolated group composited at the alpha constant and blend mode of the paint that draws it, here 0.5 and Multiply inside group 170 drawn at 0.25 and Normal.
+    const objects = [
+      {
+        number: 170,
+        body: streamBody(
+          '/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency>>/Resources<</ExtGState<</B<</ca 0.5/BM/Multiply>>>>/Pattern<</P 172 0 R>>>>',
+          '/B gs /Pattern cs /P scn 0 0 4 4 re f',
+        ),
+      },
+      { number: 172, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '0 1 0 rg 0 0 5 5 re f') },
+    ];
+    const { paints } = walked(bytesOf({ content: '/A gs /G Do', resources: '/XObject<</G 170 0 R>>/ExtGState<</A<</ca 0.25>>>>' }, objects));
+    expect(
+      paints.map(paint => [
+        paint.sources.at(-1)?.kind,
+        paint.alpha,
+        paint.blendMode,
+        paint.transparencyGroups.map(({ alpha, blendMode }) => [alpha, blendMode]),
+      ]),
+    ).toStrictEqual([['tiling-pattern', 0.125, 'Multiply', [[0.25, 'Normal']]]]);
+  });
+
   it('gives a Type 3 text paint, given only at the next paint after its group ends, the groups it was shown in', () => {
     const objects = [
       {

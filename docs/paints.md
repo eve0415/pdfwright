@@ -243,7 +243,7 @@ An empty `dash` is a solid line (8.4.3.6).
 
 ### Transparency groups
 
-A transparency group XObject composites what it draws as a unit before compositing the result with what lies below it ([ISO 32000-1:2008, 11.6.6](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), so a paint's `alpha`, the product of its own alpha constant and those of its groups, is not how two overlapping paints of one group composite. `transparencyGroups` gives the groups themselves, outermost first, one entry for each group XObject that draws the paint, Do or an annotation appearance:
+A transparency group XObject composites what it draws as a unit before compositing the result with what lies below it ([ISO 32000-1:2008, 11.6.6](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), so a paint's `alpha`, the product of its own alpha constant and those of its groups (and, in a tiling cell, the alpha constant of the paint that draws the cell), is not how two overlapping paints of one group composite. `transparencyGroups` gives the groups themselves, outermost first, one entry for each group XObject that draws the paint, Do or an annotation appearance:
 
 - `reference`: the group's form XObject, `undefined` where it is not an indirect object
 - `alpha` and `blendMode`: the nonstroking alpha constant and blend mode in force where the group is drawn, which composite the group (11.6.4.4), not multiplied by those of the groups around it
@@ -252,7 +252,7 @@ A transparency group XObject composites what it draws as a unit before compositi
 
 Each draw of a group makes one frozen entry, shared by every paint of that draw, so `entry === other` tells the paints of one draw apart from those of another draw of the same form. The arrays are frozen and shared by the paints of the same draws, and an inner group's array holds the same entries as its outer group's.
 
-A soft mask's group is drawn in a context of its own (11.6.5.2), so its paints, and those of the groups it draws, start with no group around them. A tiling pattern's cell carries the groups of the paint that draws it. A Type 3 text paint carries the groups it is shown in, even when the walk gives it after the group ends.
+A soft mask's group is drawn in a context of its own (11.6.5.2), so its paints, and those of the groups it draws, start with no group around them. A tiling pattern's cell carries the groups of the paint that draws it, and its paints' `alpha` also carries that paint's alpha constant, and their `blendMode` that paint's blend mode where it is not Normal and no group's is, since the cell is composited with them as an implicit non-isolated group (11.6.7) that `transparencyGroups` does not list. A Type 3 text paint carries the groups it is shown in, even when the walk gives it after the group ends.
 
 ### Clips
 
