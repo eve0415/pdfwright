@@ -17,6 +17,7 @@ import type {
 } from '@pdfwright/core';
 import type { DecodedPng, FontInventory, PdfName, PdfString, PngIccProfile } from '@pdfwright/core';
 import type { ReadonlyPdfDictionary, ReadonlyPdfDirectObject, ReadonlyPdfObject } from '@pdfwright/core';
+import type { FontProvider as MainFontProvider, MissingFont as MainMissingFont, MissingFontReason as MainMissingFontReason } from '@pdfwright/core';
 import type { ColorantName, FontProvider, MissingFont, MissingFontReason, RenderPageOptions } from '@pdfwright/core/render';
 import type { SpotColor } from '@pdfwright/illustrator';
 
@@ -1204,6 +1205,9 @@ it('declares newly allocated bytes with ArrayBuffer backing', () => {
   expectTypeOf<Parameters<FontProvider>[0]>().toEqualTypeOf<MissingFont>();
   expectTypeOf<MissingFont['reason']>().toEqualTypeOf<MissingFontReason>();
   expectTypeOf<MissingFontReason>().toEqualTypeOf<'not-embedded' | 'type1' | 'cff2' | 'unsupported-program' | 'damaged'>();
+  expectTypeOf<MainFontProvider>().toEqualTypeOf<FontProvider>();
+  expectTypeOf<MainMissingFont>().toEqualTypeOf<MissingFont>();
+  expectTypeOf<MainMissingFontReason>().toEqualTypeOf<MissingFontReason>();
   expectTypeOf<ReturnType<Testing['latin1Bytes']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Testing['buildPdf']>['bytes']>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Illustrator['writeIllustratorPdf']>>().toEqualTypeOf<Bytes>();
