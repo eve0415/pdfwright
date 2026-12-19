@@ -1419,7 +1419,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
 - `flatten-depth` — Bisections along a branch of a cubic while flattening a path, at most 16.
 - `font-character-codes` — Distinct glyph and source-text pairs an embedded font shows, at most 65,535 for TrueType outlines, the two-byte codes after CID 0, and 65,534 for CFF outlines, whose program holds a glyph for each code and .notdef in an INDEX of at most 65,535.
-- `font-charstring-steps` — Steps walking the charstring of a name-keyed CFF glyph shown or embedded, or of a CFF glyph of either keying whose box `glyphBounds` reads, and the subroutines it calls, at most 4,096 plus 64 for each byte of the glyph's charstring.
+- `font-charstring-steps` — Steps walking the charstring of a name-keyed CFF glyph shown or embedded, or of a CFF glyph of either keying whose box `glyphBounds` reads or whose outline `glyphOutline` reads, and the subroutines it calls, at most 4,096 plus 64 for each byte of the glyph's charstring.
 - `font-program-bytes` — The charstrings an embedded CFF font's program holds, one for each code that shows a glyph and one for .notdef, would take more than the font's `CFF ` table.
 - `font-unicode-bytes` — An embedded font retains more than 1 MiB of UTF-16 mapping bytes.
 - `glyph-run-glyphs` — A glyph run contains more than 65,535 glyphs.
@@ -1430,9 +1430,9 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `function-objects` — Function objects built by one PDF function reader.
 - `glyph-component-depth` — Levels of composite glyphs nested in a font being subset, at most 32.
 - `glyph-outline-components` — Component records one TrueType glyph outline places, those of nested composite glyphs included, at most 4,096.
-- `glyph-outline-contours` — Contours of one glyph outline read from an embedded font program, a TrueType glyph's components included, at most 16,384.
+- `glyph-outline-contours` — Contours of one glyph outline read from an embedded font program or by `glyphOutline`, a TrueType glyph's components included, at most 16,384.
 - `glyph-outline-depth` — Levels of composite glyphs nested below one TrueType glyph outline, at most 16.
-- `glyph-outline-points` — End and control points of one glyph outline read from an embedded font program, a TrueType glyph's components included, at most 65,536.
+- `glyph-outline-points` — End and control points of one glyph outline read from an embedded font program or by `glyphOutline`, a TrueType glyph's components included, at most 65,536.
 - `graphics-state-depth` — Graphics-state saves within one content stream.
 - `graphics-state-operands` — Values in dash and colour arrays of more than 4 values created by content and held across the current and saved graphics states of all open streams on a page, at most 65,536, counting shared arrays once.
 - `icc-clut-entries` — Entries in an ICC lookup table’s CLUT.
