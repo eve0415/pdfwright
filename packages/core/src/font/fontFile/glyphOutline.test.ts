@@ -106,6 +106,7 @@ describe('glyph outlines of TrueType outlines', () => {
     // The header stores an xMin of 200 and an xMax of 100 over the points (0, 0), (200, 0) and (200, 100).
     const data = [...i16(1, 200, 0, 100, 100), ...u16(2, 0), 0x01, 0x01, 0x01, ...i16(0, 200, 0), ...i16(0, 0, 100)];
     const font = trueTypeOf([{ advance: 500 }, { advance: 300, box: [200, 0, 300, 100], data }]);
+    expect(() => font.glyphBounds(1)).toThrow(ParseError);
     expect(() => font.glyphBounds(1)).toThrow(expect.objectContaining({ reason: 'font-invalid' }));
     expect(() => font.glyphOutline(1)).toThrow(ParseError);
     expect(() => font.glyphOutline(1)).toThrow(expect.objectContaining({ reason: 'font-invalid' }));
