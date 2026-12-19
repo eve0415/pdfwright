@@ -14,7 +14,7 @@ import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { walkGeometry } from './walkGeometry.ts';
 
-// One page of every path construction operator (ISO 32000-1:2008, 8.5.2, Table 59) under every painting operator (8.5.3, Table 60), clips made by W n, W* n and W f (8.5.4), a dashed stroke with projecting caps and round joins and one with round caps and bevel joins (8.4.3), a form with a BBox and a Matrix drawn under a rotated matrix and under none (8.10.1), a text clip in render mode 7 under a skewed matrix (9.3.6), and a line width and dash set by a graphics state parameter dictionary (8.4.5, Table 58).
+// One page of every path construction operator (ISO 32000-1:2008, 8.5.2, Table 59) under every painting operator (8.5.3, Table 60), clips made by W n, W* n and W f (8.5.4), a dashed stroke with projecting caps and round joins and one with round caps and bevel joins (8.4.3), a form with a BBox and a sheared Matrix drawn under a rotated matrix and under none (8.10.1), a text clip in render mode 7 under a skewed matrix and a sheared text matrix (9.3.6, 9.4.2), and a line width and dash set by a graphics state parameter dictionary (8.4.5, Table 58).
 // No operand puts a point on its neighbour, apart from the control point that v and y place on an end point by definition (8.5.2, Table 59), so no path holds a degenerate line a renderer may drop.
 const CONTENT = [
   'q 0 2 -2 0 300 100 cm',
@@ -35,14 +35,14 @@ const CONTENT = [
   '/Fm1 Do',
   'Q',
   '/Fm1 Do',
-  'q 2 0 0.5 1.5 50 50 cm BT /F1 24 Tf 7 Tr 50 300 Td (Hi) Tj ET 0 0 0 1 k 40 290 80 40 re f Q',
+  'q 2 0 0.5 1.5 50 50 cm BT /F1 24 Tf 7 Tr 1 0.25 0 1 50 300 Tm (Hi) Tj ET 0 0 0 1 k 40 290 80 40 re f Q',
   '/GS1 gs 100 700 m 200 700 l S',
 ].join('\n');
 
 const PAGE = textPdfBytes({
   pages: [{ content: CONTENT, resources: '/XObject<</Fm1 13 0 R>>/Font<</F1 14 0 R>>/ExtGState<</GS1<</LW 4/D[[2 2]1]>>>>' }],
   objects: [
-    { number: 13, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 20 20]/Matrix[0 1 -1 0 40 30]', '0 0 m 30 25 l S') },
+    { number: 13, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 20 20]/Matrix[2 0 0.5 1 40 30]', '0 0 m 30 25 l S') },
     { number: 14, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>' },
   ],
 });
