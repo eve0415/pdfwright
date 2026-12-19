@@ -158,8 +158,10 @@ export const walkGeometry = (
   options: WalkGeometryOptions = {},
 ): PaintWalk => {
   // The memo of form draws keys a draw apart from the transformation matrix and the clip, so a skipped draw would lose its geometry.
-  if ('forms' in options && options.forms !== undefined) {
-    throw new InvalidArgumentError(`walkGeometry: forms ${shownValue(options.forms)} is not taken; every draw of a form is walked`);
+  // A caller without type checking can pass options that are not an object, which the walk reads as walkPaints reads them.
+  const given: unknown = options;
+  if ((typeof given === 'object' || typeof given === 'function') && given !== null && 'forms' in given && given.forms !== undefined) {
+    throw new InvalidArgumentError(`walkGeometry: forms ${shownValue(given.forms)} is not taken; every draw of a form is walked`);
   }
   // The interpreter takes `view` from a caller with a draw handler, as this walk is.
   const annotations: unknown = options.annotations;
