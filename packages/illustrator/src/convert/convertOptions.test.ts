@@ -216,9 +216,9 @@ describe('forwarded limits', () => {
       ],
     };
     const cmapProvider = { cmap: (name: string): Uint8Array | undefined => (name === '90ms-RKSJ-H' ? cmap : undefined) };
-    // Without the CMap the string cannot be split and shows no glyph to count.
-    expect(convert(page, { maxGlyphs: 1 }).placements[0]?.refused).toStrictEqual([{ construct: 'text', count: 1 }]);
-    expect(convert(page, { maxGlyphs: 2, cmapProvider }).placements[0]?.refused).toStrictEqual([{ construct: 'text', count: 1 }]);
+    // Without the CMap the string cannot be split and shows no glyph to count or paint; with it, the two glyphs of the font, which embeds no program, are refused.
+    expect(convert(page, { maxGlyphs: 1 }).placements[0]?.refused).toStrictEqual([]);
+    expect(convert(page, { maxGlyphs: 2, cmapProvider }).placements[0]?.refused).toStrictEqual([{ construct: 'text-outline-not-embedded', count: 1 }]);
     throwsLimit(() => convert(page, { maxGlyphs: 1, cmapProvider }), 'max-glyphs');
   });
 
@@ -361,6 +361,21 @@ describe('option validation', () => {
         { placements: [AT_ORIGIN], cmapProvider: () => undefined },
       ].map(refusal),
     ).toStrictEqual(['options.box', 'options.annotations', 'options.predictorRows', 'options.cmapProvider', 'options.cmapProvider'].map(refusedBeforeAnyRead));
+  });
+
+  it('refuses a fontProvider that is not a function, and a maxFontBytes that is not a non-negative safe integer, before any read, and takes 0', () => {
+    expect(
+      [refusal({ placements: [AT_ORIGIN], maxFontBytes: 0 }), refusal({ placements: [AT_ORIGIN], fontProvider: () => undefined })].map(
+        ({ refused }) => refused,
+      ),
+    ).toStrictEqual([undefined, undefined]);
+    const values = [-1, 1.5, Number.POSITIVE_INFINITY, Number.NaN, 2 ** 53, '1', null];
+    expect([{}, 'provider', null].map(fontProvider => refusal({ placements: [AT_ORIGIN], fontProvider }))).toStrictEqual(
+      [0, 1, 2].map(() => refusedBeforeAnyRead('options.fontProvider')),
+    );
+    expect(values.map(maxFontBytes => refusal({ placements: [AT_ORIGIN], maxFontBytes }))).toStrictEqual(
+      values.map(() => refusedBeforeAnyRead('options.maxFontBytes')),
+    );
   });
 
   it('refuses placements that are not an array of objects with a matrix and a clip before any read', () => {

@@ -5,11 +5,14 @@ import type { DefaultSpace, ImageRefusal, PageImage } from './pageImages.ts';
 import type {
   BoxName,
   CMapProvider,
+  FontProvider,
   GeometryPaint,
   InspectWarning,
   LoadedDocument,
   PaintClip,
   PaintColour,
+  PaintGlyph,
+  PaintGlyphOutline,
   PaintLine,
   PaintPath,
   PaintSource,
@@ -30,6 +33,7 @@ import { PAGE_NESTING } from '../page/drawPage.ts';
 
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
 import { ItemPoints, convertSettings } from './convertOptions.ts';
+import { glyphClip, glyphGeometries, glyphRefusal, glyphsEncloseArea } from './convertText.ts';
 import { ImageReads, defaultSpace, orientation, readPageImage } from './pageImages.ts';
 import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
 import { ACCURACY, compose, penWidth, singularValues } from './transform.ts';
@@ -59,10 +63,14 @@ export interface ConvertPageToItemsOptions {
   readonly maxOperations?: number;
   /** Forwarded to `walkGeometry`; past it ResourceLimitError `max-content-bytes`. 268,435,456 (256 MiB) by default. */
   readonly maxContentBytes?: number;
-  /** Forwarded to `walkGeometry`, which counts the glyphs of text it refuses too; past it ResourceLimitError `max-glyphs`. 1,000,000 by default. */
+  /** Forwarded to `walkGeometry`, which counts the glyphs of refused text too; past it ResourceLimitError `max-glyphs`. 1,000,000 by default. */
   readonly maxGlyphs?: number;
-  /** Forwarded to `walkGeometry`, which counts the points of the page's paths and clipping paths once however many placements copy them; past it ResourceLimitError `max-path-points`. 16,777,216 by default. `walkGeometry`'s fixed limits on the clips it keeps apply too. */
+  /** Forwarded to `walkGeometry`, which counts the points of the page's paths and clipping paths once however many placements copy them, and those of a glyph's outline each time a glyph is given it; past it ResourceLimitError `max-path-points`. 16,777,216 by default. `walkGeometry`'s fixed limits on the clips it keeps apply too. */
   readonly maxPathPoints?: number;
+  /** Forwarded to `walkGeometry`, which reads the outlines of glyphs as `renderPage` reads them: it gives a font program for a font whose own program cannot be drawn, called once per font key and request, as `renderPage`'s `fontProvider`; what it throws propagates unchanged. */
+  readonly fontProvider?: FontProvider;
+  /** Forwarded to `walkGeometry`: the most bytes the decoded font programs the call holds may count, a non-negative safe integer, as `renderPage`'s `maxFontBytes`, 25,165,824 (24 MiB) by default; the glyphs of a program that alone counts more are refused as `text-outline-not-kept`. */
+  readonly maxFontBytes?: number;
   /** Forwarded to `walkGeometry` and to each read of an image, as `walkGeometry` and `LoadedDocument.imageRows` take it; past it ResourceLimitError `max-held-bytes`. By default the document's `LoadOptions.maxHeldBytes` alone. */
   readonly maxHeldBytes?: number;
   /** Forwarded to `walkGeometry`, as `walkPaints` takes it. */
@@ -94,8 +102,9 @@ export interface ConvertPageToItemsOptions {
  * Why a paint of the page is not converted.
  *
  * - `annotation`: an annotation's appearance, or an annotation without one.
- * - `text`: a glyph of text, or a paint of a Type 3 glyph procedure.
- * - `text-clip`: a paint under the clip text in render modes 4 to 7 adds (ISO 32000-1:2008, 9.3.6).
+ * - `text-outline-not-embedded`, `text-outline-type1`, `text-outline-cff2`, `text-outline-unsupported-program`, `text-outline-damaged`, `text-outline-cid-unknown`, `text-outline-not-kept`, `text-outline-outline-limit`: text with a glyph whose outline is unavailable, for the reason `PaintGlyphOutline` of `@pdfwright/core` gives, where `renderPage` draws a box in its place; or a paint under the clip of such text in render modes 4 to 7 (ISO 32000-1:2008, 9.3.6).
+ * - `text-position-unknown`: text with a glyph whose position is unknown, after a string its font could not split, or a paint under the clip of such text.
+ * - `text-transparency`: text, or a paint of a Type 3 glyph procedure, whose own alpha constant, `ca` for a fill and `CA` for a stroke, is below 1: text knockout (9.3.8), true by default, makes a text object one elementary object, while `renderPage` composites each glyph alone and the walk does not read `TK`.
  * - `tiling-pattern`: a paint of a tiling pattern's cell, or under the area such a pattern paints (8.7.3).
  * - `inline-image`: an inline image or image mask (8.9.7), which the walk gives no image XObject for.
  * - `image-data`: an image whose data, or whose soft mask's, the image reader does not decode, JPXDecode, JBIG2Decode or CCITTFaxDecode (7.4), or that is damaged or ends before its last row.
@@ -106,16 +115,16 @@ export interface ConvertPageToItemsOptions {
  * - `shading`: a shading or a shading pattern (8.7.4).
  * - `transfer-function`: a transfer function applies (10.4).
  * - `soft-mask`: a soft mask applies to the paint or a group it is in (11.6.5).
- * - `colour-unresolved`, `none-colorant`, `default-colour-space`, `optional-content`: renderers disagree on what the paint shows, as `UnknownReason` describes.
+ * - `colour-unresolved`, `none-colorant`, `default-colour-space`, `optional-content`: renderers disagree on what the paint shows, as `UnknownReason` describes; `colour-unresolved` includes the paints of a d1 Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text (Table 113).
  * - `blend-mode`: a blend mode other than Normal (11.3.5).
  * - `knockout`: the paint is in a knockout group (11.4.6).
- * - `geometry-not-finite`: the paint's matrix, or a point of a clip around it, is not finite.
+ * - `geometry-not-finite`: the paint's matrix, a glyph's matrix, or a point of a clip around it, is not finite.
  * - `colour-space`: an image in a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation of a colorant but All and None whose alternate space is DeviceCMYK or DeviceGray and whose tint transform can be read and gives that space's components, for which `convertToCmyk` is the route for RGB and grey images but not for Lab ones, which it keeps, and an image whose DeviceCMYK space a Default space replaces with an ICCBased space of other than four components, or whose Separation alternate a Default space replaces (8.6.5.6); a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray or an ICCBased space of other than four components, for which `convertToCmyk` of `@pdfwright/core` is the route, one in Lab or DeviceN, which it does not make one the model holds, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
  * - `spot-name`: a Separation, of a paint or an image, whose colorant name `readColorantName` cannot read, or whose text or bytes the writer refuses: an empty name, a name with a C0 control, U+007F or a lone surrogate, or bytes that are more than 127 or hold a NUL (7.3.5; Annex C, Table C.1).
  * - `spot-identity`: a Separation whose colorant has another alternate at tint 1.0 than an earlier converted paint's, or whose name reads as the same text as that of another earlier colorant, which the writer refuses in one document.
  * - `overprint-mode`: a process paint that overprints where the writer's overprint mode 1 would change the plates it leaves (8.6.7): a DeviceCMYK or four-component ICCBased paint under mode 0, or a DeviceGray paint, to which mode 1 does not apply, so that it paints the cyan, magenta and yellow plates at 0 under either mode.
  * - `open-path`: a stroke of an open subpath, which the writer refuses.
- * - `stroke-style`: a stroke whose cap, join, miter limit or dash is not the default the writer draws.
+ * - `stroke-style`: a stroke, of a path or of text, whose cap, join, miter limit or dash is not the default the writer draws.
  * - `stroke-transform`: a stroke whose pen, under the paint's matrix and the placement, is an ellipse whose edge lies more than 0.01 pt from that of the circle of its mean width, which it is written as (8.4.3.2).
  * - `stroke-width`: a stroke written wider than the 14400 points the writer writes.
  * - `off-canvas`: a paint with a control point, or under a clip or the placement's clip or box with one, outside -991 to 8192 points on either axis, the part of the Illustrator canvas the writer accepts on every artboard size.
@@ -123,8 +132,9 @@ export interface ConvertPageToItemsOptions {
  */
 export type RefusedConstruct =
   | 'annotation'
-  | 'text'
-  | 'text-clip'
+  | `text-outline-${Extract<PaintGlyphOutline, { readonly kind: 'unavailable' }>['reason']}`
+  | 'text-position-unknown'
+  | 'text-transparency'
   | 'tiling-pattern'
   | 'inline-image'
   | 'image-data'
@@ -196,10 +206,13 @@ type ClipOutcome = 'empty' | { readonly construct: RefusedConstruct } | { readon
 // The fewest clip nodes no placement can write: with the path and the placement's own clipping group, they pass the page's levels.
 const DEEP = PAGE_NESTING.levels - PAGE_NESTING.path - PAGE_NESTING.clipGroup + 1;
 
+// What a fill or stroke paints: a path in page space, or the glyphs of text, each its own object (ISO 32000-1:2008, 9.3.6).
+type Shape = PaintPath | ReadonlyArray<PaintGlyph>;
+
 interface PageFill {
   readonly kind: 'fill';
   readonly chain: Chain;
-  readonly path: PaintPath;
+  readonly shape: Shape;
   readonly paint: Paint;
   readonly approximation: Approximation | undefined;
   readonly overprint: boolean;
@@ -209,14 +222,14 @@ interface PageFill {
 interface PageStroke {
   readonly kind: 'stroke';
   readonly chain: Chain;
-  readonly path: PaintPath;
+  readonly shape: Shape;
   readonly paint: Paint;
   readonly approximation: Approximation | undefined;
   readonly overprint: boolean;
   readonly alpha: number;
   readonly width: number;
   readonly transform: AffineMatrix;
-  // Whether it is the stroke of the fill before it, as `B`, `B*`, `b` and `b*` paint, both at alpha constant 1.
+  // Whether it is the stroke of the fill before it, as `B`, `B*`, `b` and `b*` paint, and text in render modes 2 and 6, both at alpha constant 1.
   readonly paired: boolean;
 }
 
@@ -317,9 +330,27 @@ const convertColour = (paint: GeometryPaint & { readonly mark: 'colour' }): Conv
   return { paint: { kind: 'spot', spot, tint }, approximation: linearTint(painted, full, tint) ? undefined : 'tint-transform-linearized' };
 };
 
-const samePath = (first: PaintPath, second: PaintPath): boolean =>
+// The fill and stroke of text in render modes 2 and 6 share their glyphs.
+const sameShape = (first: Shape, second: Shape): boolean =>
   first === second ||
-  (first.segments === second.segments && first.points.length === second.points.length && first.points.every((value, at) => value === second.points[at]));
+  ('segments' in first &&
+    'segments' in second &&
+    first.segments === second.segments &&
+    first.points.length === second.points.length &&
+    first.points.every((value, at) => value === second.points[at]));
+
+// Whether a fill of the shape paints any area (ISO 32000-1:2008, 8.5.3.1).
+const shapeEnclosesArea = (shape: Shape): boolean => ('segments' in shape ? enclosesArea(shape) : glyphsEncloseArea(shape));
+
+// The geometries a fill or stroke of the shape gives under `matrix`, one for a path and one for each glyph with a contour, empty where it paints nothing.
+const geometriesOf = (draw: PageFill | PageStroke, matrix: AffineMatrix): ReadonlyArray<PathGeometry> => {
+  const { shape } = draw;
+  if (!('segments' in shape)) {
+    return glyphGeometries(shape, matrix);
+  }
+  const geometry = draw.kind === 'stroke' ? strokeGeometryOf(shape, matrix) : areaOf(shape, matrix);
+  return geometry === undefined ? [] : [geometry];
+};
 
 // Reads the page's paints one at a time as fills, strokes and refusals that no placement changes, in paint order. Each clip node and each pair of a clip and a draw of the transparency groups is resolved once, since the walk shares them between paints; a paint that shows nothing is dropped and a refusal kept once per construct with its count, so what is held grows only with what the placements will hold.
 class PageReader {
@@ -378,8 +409,14 @@ class PageReader {
     if (paint.operation === 'annotation' || sources.has('annotation')) {
       return { kind: 'refused', construct: 'annotation' };
     }
-    if (paint.operation === 'text-fill' || paint.operation === 'text-stroke' || sources.has('type3-glyph')) {
-      return { kind: 'refused', construct: 'text' };
+    const text = paint.operation === 'text-fill' || paint.operation === 'text-stroke';
+    // ISO 32000-1:2008, 9.3.8: under text knockout, true by default, a text object is one elementary object, which a group of each glyph's alpha would not composite as.
+    if ((text || sources.has('type3-glyph')) && paint.alphaConstant < 1) {
+      return { kind: 'refused', construct: 'text-transparency' };
+    }
+    const glyphs = text ? glyphRefusal(paint.glyphs) : undefined;
+    if (glyphs !== undefined) {
+      return { kind: 'refused', construct: glyphs };
     }
     if (sources.has('tiling-pattern')) {
       return { kind: 'refused', construct: 'tiling-pattern' };
@@ -404,8 +441,9 @@ class PageReader {
       return undefined;
     }
     // A fill or stroke whose operator has no current path paints nothing (8.5.3); a path not finite in page space is reported by the walk's warnings.
-    const { path, transform } = paint;
-    if (path === undefined || transform === undefined) {
+    const { transform } = paint;
+    const shape = text ? paint.glyphs : paint.path;
+    if (shape === undefined || transform === undefined) {
       return undefined;
     }
     if (paint.blendMode !== 'Normal') {
@@ -426,28 +464,29 @@ class PageReader {
       return { kind: 'refused', construct: converted.construct };
     }
     const { paint: colour, approximation } = converted;
-    if (paint.operation === 'fill') {
-      // A path without a segment fills nothing (8.5.3.1), under any placement, so its colorant is not checked against the others.
-      if (!enclosesArea(path)) {
+    if (paint.operation === 'fill' || paint.operation === 'text-fill') {
+      // A path without a segment, or glyphs without a contour, fill nothing (8.5.3.1), under any placement, so their colorant is not checked against the others.
+      if (!shapeEnclosesArea(shape)) {
         return undefined;
       }
       if (chain === 'deep') {
         return DEEP_REFUSAL;
       }
-      return this.identified(colour) ? { kind: 'fill', chain, path, paint: colour, approximation, overprint: paint.overprint, alpha } : SPOT_IDENTITY;
+      return this.identified(colour) ? { kind: 'fill', chain, shape, paint: colour, approximation, overprint: paint.overprint, alpha } : SPOT_IDENTITY;
     }
     const { line } = paint;
     if (line === undefined) {
       return undefined;
     }
-    const geometry = strokeGeometryOf(path, IDENTITY);
+    // Every subpath of a glyph's outline is closed.
+    const geometry = 'segments' in shape ? strokeGeometryOf(shape, IDENTITY) : undefined;
     if (geometry !== undefined && hasOpenSubpath(geometry)) {
       return { kind: 'refused', construct: 'open-path' };
     }
     if (hasUnwrittenStrokeStyle(strokeStyle(line))) {
       return { kind: 'refused', construct: 'stroke-style' };
     }
-    if (geometry === undefined) {
+    if (!shapeEnclosesArea(shape)) {
       return undefined;
     }
     if (chain === 'deep') {
@@ -463,9 +502,9 @@ class PageReader {
       last.transparencyGroups === paint.transparencyGroups &&
       previous.draw.alpha === 1 &&
       alpha === 1 &&
-      samePath(previous.draw.path, path);
+      sameShape(previous.draw.shape, shape);
     return this.identified(colour)
-      ? { kind: 'stroke', chain, path, paint: colour, approximation, overprint: paint.overprint, alpha, width: line.width, transform, paired }
+      ? { kind: 'stroke', chain, shape, paint: colour, approximation, overprint: paint.overprint, alpha, width: line.width, transform, paired }
       : SPOT_IDENTITY;
   }
 
@@ -660,14 +699,23 @@ class PageReader {
 }
 
 const extend = (outcome: ClipOutcome, node: PaintClip): ClipOutcome => {
-  if (outcome === 'empty' || (node.path !== undefined && !enclosesArea(node.path))) {
+  // A text clip whose glyphs cannot all be read has an area that cannot be known, so it is refused before it can be found empty.
+  const glyphs = node.kind === 'glyphs' ? glyphRefusal(node.glyphs) : undefined;
+  if (
+    outcome === 'empty' ||
+    (node.path !== undefined && !enclosesArea(node.path)) ||
+    (node.kind === 'glyphs' && glyphs === undefined && node.glyphs !== undefined && !glyphsEncloseArea(node.glyphs))
+  ) {
     return 'empty';
   }
   if ('construct' in outcome) {
     return outcome;
   }
+  if (glyphs !== undefined) {
+    return { construct: glyphs };
+  }
   if (node.kind === 'glyphs') {
-    return { construct: 'text-clip' };
+    return { count: Math.min(outcome.count + 1, DEEP) };
   }
   if (node.kind === 'pattern-fill' || node.kind === 'pattern-stroke') {
     return { construct: 'tiling-pattern' };
@@ -741,8 +789,9 @@ const leavesBox = (clip: PathGeometry, [a, b, c, d, e, f]: AffineMatrix, width: 
   });
 };
 
-// The area of a clip node, which a chain holds only with a path enclosing some area.
-const clipArea = (node: PaintClip, matrix: AffineMatrix): PathGeometry => (node.path === undefined ? undefined : areaOf(node.path, matrix)) ?? { subpaths: [] };
+// The area of a clip node, which a chain holds only with a path or glyphs enclosing some area.
+const clipArea = (node: PaintClip, matrix: AffineMatrix): PathGeometry =>
+  (node.glyphs !== undefined ? glyphClip(node.glyphs, matrix) : node.path === undefined ? undefined : areaOf(node.path, matrix)) ?? { subpaths: [] };
 
 // The rectangle of a raster's bounds, whose corners the canvas must hold.
 const boundsOutline = ({ x, y, width, height }: RasterItem['bounds']): PathGeometry => ({
@@ -828,15 +877,15 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     return known;
   };
   const placedOnCanvas = onCanvas(placement.clip) && (box === undefined || onCanvas(box));
-  // Adds the item inside its containers, or gives the construct that keeps the writer from writing it there.
-  const emit = ({ containers, levels }: Chain, item: PathItem | RasterItem, alpha: number): 'nesting-depth' | 'off-canvas' | undefined => {
+  // Adds the items of one paint, all of one kind, inside their containers, or gives the construct that keeps the writer from writing one of them there and adds none.
+  const emit = ({ containers, levels }: Chain, items: ReadonlyArray<PathItem | RasterItem>, alpha: number): 'nesting-depth' | 'off-canvas' | undefined => {
     // A path is drawn inside one q of its own, and a raster inside two, its own and the image operator's.
-    if (base + levels + PAGE_NESTING[item.kind === 'raster' ? 'raster' : 'path'] + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
+    if (base + levels + PAGE_NESTING[items[0]?.kind === 'raster' ? 'raster' : 'path'] + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
       return 'nesting-depth';
     }
     if (
       !placedOnCanvas ||
-      !onCanvas(item.kind === 'path' ? item.geometry : boundsOutline(item.bounds)) ||
+      !items.every(item => onCanvas(item.kind === 'path' ? item.geometry : boundsOutline(item.bounds))) ||
       containers.some(container => 'id' in container && !areaOfNode(container).onCanvas)
     ) {
       return 'off-canvas';
@@ -845,11 +894,13 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     while (depth < open.length && depth < containers.length && open[depth]?.container === containers[depth]) {
       depth++;
     }
-    // The points the item adds to the result, counted before it is added: its own, a raster's four corners, those of each clipping group opened for it, and with the placement's first item those of its clip and box.
-    if (item.kind === 'path') {
-      points.countGeometry(item.geometry);
-    } else {
-      points.count(4);
+    // The points the items add to the result, counted before they are added: their own, a raster's four corners, those of each clipping group opened for them, and with the placement's first item those of its clip and box.
+    for (const item of items) {
+      if (item.kind === 'path') {
+        points.countGeometry(item.geometry);
+      } else {
+        points.count(4);
+      }
     }
     for (const container of containers.slice(depth)) {
       if ('id' in container) {
@@ -875,11 +926,12 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       open.push({ container, items });
     }
     // ISO 32000-1:2008, 11.4 and 11.6.6: an object at alpha a composites as a group holding it alone at opacity a.
-    (open.at(-1)?.items ?? inner).push(alpha < 1 ? { kind: 'group', opacity: alpha, items: [item] } : item);
+    (open.at(-1)?.items ?? inner).push(...items.map((item): Item => (alpha < 1 ? { kind: 'group', opacity: alpha, items: [item] } : item)));
     return undefined;
   };
   // The width the stroke is written at, or why it is not: the placement makes its pen an ellipse whose edge moves by more than 0.01 pt between its axes (ISO 32000-1:2008, 8.4.3.2), or the width passes the writer's.
   const strokeWidth = (stroke: PageStroke): number | 'stroke-transform' | 'stroke-width' => {
+    // ISO 32000-1:2008, 8.4.3.2: the pen of text too is in user space, which the paint's matrix maps to the page, not in text space.
     const width = penWidth(stroke.width, compose(stroke.transform, matrix));
     if (width === undefined) {
       return 'stroke-transform';
@@ -897,7 +949,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     }
     if (draw.kind === 'image') {
       const raster = rasterOf(draw, matrix);
-      const outcome = typeof raster === 'string' ? raster : emit(draw.chain, raster, draw.alpha);
+      const outcome = typeof raster === 'string' ? raster : emit(draw.chain, [raster], draw.alpha);
       if (outcome === undefined) {
         approximate(draw);
       } else {
@@ -911,13 +963,20 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       at++;
     }
     // Every draw has a segment, which keeps a geometry under any matrix.
-    const geometry = draw.kind === 'stroke' ? strokeGeometryOf(draw.path, matrix) : areaOf(draw.path, matrix);
-    if (geometry === undefined) {
+    const geometries = geometriesOf(draw, matrix);
+    if (geometries.length === 0) {
       continue;
     }
     if (draw.kind === 'stroke') {
       const width = strokeWidth(draw);
-      const outcome = typeof width === 'string' ? width : emit(draw.chain, { kind: 'path', geometry, stroke: strokeOf(draw, width) }, draw.alpha);
+      const outcome =
+        typeof width === 'string'
+          ? width
+          : emit(
+              draw.chain,
+              geometries.map(geometry => ({ kind: 'path', geometry, stroke: strokeOf(draw, width) })),
+              draw.alpha,
+            );
       if (typeof outcome === 'string') {
         refuse(outcome);
       } else {
@@ -931,7 +990,11 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       refuse(width);
     }
     const stroke = pair !== undefined && typeof width === 'number' ? strokeOf(pair, width) : undefined;
-    const outcome = emit(draw.chain, stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke }, draw.alpha);
+    const outcome = emit(
+      draw.chain,
+      geometries.map(geometry => (stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke })),
+      draw.alpha,
+    );
     if (outcome !== undefined) {
       refuse(outcome, stroke === undefined ? 1 : 2);
     } else {
@@ -946,11 +1009,12 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
 };
 
 /**
- * Converts the paths, clips and images of a zero-based page to Illustrator items, once for each placement, reading the page once with `walkGeometry`.
+ * Converts the paths, text, clips and images of a zero-based page to Illustrator items, once for each placement, reading the page once with `walkGeometry`.
  * Each placement gives one clipping group of its `clip` holding the page's converted paints, with the page box as a clipping group inside it where the outline leaves the box; clipping paths become nested clipping groups outermost first, a transparency group drawn at an alpha below 1 a group, and a paint at an alpha constant below 1 a group holding it alone.
+ * Text is converted to outlines, read with `walkGeometry`'s `glyphOutlines: 'read'` from the program `renderPage` draws each glyph from: each glyph with a contour becomes one path, in content order, among the items of the container its paint is in, its outline mapped to the page by the glyph's matrix, every subpath closed, filled by the nonzero winding number rule (ISO 32000-1:2008, 9.2.3) with its quadratic curves kept. Text in render modes 0, 2, 4 and 6 is filled and in modes 1, 2, 5 and 6 stroked (9.3.6, Table 106), modes 2 and 6 giving one path with both for each glyph, under the rules for the colour and the stroke of a path, the pen in user space (8.4.3.2). The clip text in modes 4 to 7 adds becomes a clipping group of every glyph's outline as one path clipped by the nonzero rule, as `renderPage` reads it, written as a compound clip where it has several subpaths. A Type 3 glyph's procedure gives paints of its own (9.6.5), which convert as any other.
  * Colours in DeviceCMYK and four-component ICCBased spaces become process colours of their components, DeviceGray the process colour `0 0 0 1−g` (ISO 32000-1:2008, 10.3.3), and Separation spaces whose alternate is DeviceCMYK or DeviceGray spots named by `readColorantName`, with the colorant's bytes as `nameBytes` where they are not the name in UTF-8, and the alternate at tint 1.0 as the spot's alternate. A colour that keeps every plate but changes its definition is converted and counted in `approximated`; whatever else cannot be written exactly is left out and counted in `refused`, never approximated silently.
  * Each image XObject an image or image mask paint draws is read once with `LoadedDocument.imageRows`, with its soft mask, and unpacked once to 8-bit planes, however many paints and placements draw it: 1, 2, 4 and 8-bit samples through their Decode array (8.9.5.2), Indexed codes through their lookup table (8.6.6.3), and an image mask as the alpha of a raster of its paint's colour (8.9.6.2). It becomes a raster wherever the paint's matrix and the placement draw it upright, turned by a quarter turn or mirrored, with its samples permuted once for each of those eight ways and each placement drawing it one way sharing the same arrays. A DeviceCMYK image gives CMYK samples, a four-component ICCBased image its components, and a Separation image, whose tint transform is read through one `createPdfFunctionReader` for the call, once for each object it is read from or each colour space object it is a direct value in, and evaluated once at each level the samples of the images using it hold, the ink amounts of a spot. Data that is damaged or that the reader does not decode is refused as `image-data`, not thrown.
- * Throws what `walkGeometry` and the reads of an image throw for a limit, ResourceLimitError `max-processed-bytes` past `maxProcessedBytes`, `max-item-points` for points past `maxItemPoints`, `max-raster-bytes` for raster planes past `maxRasterBytes`, `max-tint-evaluation-bytes` for tint transform evaluations past `maxTintEvaluationBytes`, what the function reader the images' tint transforms share throws for a limit, `function-objects` past 65,536 function objects in the call among them, what `walkGeometry` throws for a page it cannot read, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError, naming the option, before the document is read, for `placements` that is not an array of objects, a placement matrix that is not six finite numbers with a finite determinant other than 0, a clip that is not a path geometry of closed subpaths the writer accepts, a `box` or `annotations` that names none of their values, a limit that is not a positive safe integer, a `predictorRows` other than `within-image-row` and `any`, or a `cmapProvider` without a `cmap` function.
+ * Throws what `walkGeometry` and the reads of an image throw for a limit, ResourceLimitError `max-processed-bytes` past `maxProcessedBytes`, `max-item-points` for points past `maxItemPoints`, `max-raster-bytes` for raster planes past `maxRasterBytes`, `max-tint-evaluation-bytes` for tint transform evaluations past `maxTintEvaluationBytes`, what the function reader the images' tint transforms share throws for a limit, `function-objects` past 65,536 function objects in the call among them, what `walkGeometry` throws for a page it cannot read, what `fontProvider` throws, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError, naming the option, before the document is read, for `placements` that is not an array of objects, a placement matrix that is not six finite numbers with a finite determinant other than 0, a clip that is not a path geometry of closed subpaths the writer accepts, a `box` or `annotations` that names none of their values, a limit that is not a positive safe integer, a `maxFontBytes` that is not a non-negative safe integer, a `predictorRows` other than `within-image-row` and `any`, a `cmapProvider` without a `cmap` function, or a `fontProvider` that is not a function.
  */
 export const convertPageToItems = (document: LoadedDocument, pageIndex: number, options: ConvertPageToItemsOptions): PageItems => {
   const settings = convertSettings(options);

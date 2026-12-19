@@ -190,7 +190,7 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
   const maxFilterOutputBytes = read('maxFilterOutputBytes');
   const maxCoefficientBytes = read('maxCoefficientBytes');
   const maxScans = read('maxScans');
-  const { predictorRows, cmapProvider, optionalContent, annotations = 'printable', box = 'CropBox' } = options;
+  const { predictorRows, cmapProvider, fontProvider, maxFontBytes, optionalContent, annotations = 'printable', box = 'CropBox' } = options;
   const boxName: unknown = box;
   if (boxName !== 'MediaBox' && boxName !== 'CropBox' && boxName !== 'BleedBox' && boxName !== 'TrimBox' && boxName !== 'ArtBox') {
     return refuse('options.box', 'must name a page boundary');
@@ -203,9 +203,17 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
   if (rows !== undefined && rows !== 'within-image-row' && rows !== 'any') {
     return refuse('options.predictorRows', 'must be within-image-row or any');
   }
-  const provider: unknown = cmapProvider;
-  if (provider !== undefined && !(isObject(provider) && 'cmap' in provider && typeof provider.cmap === 'function')) {
+  const cmaps: unknown = cmapProvider;
+  if (cmaps !== undefined && !(isObject(cmaps) && 'cmap' in cmaps && typeof cmaps.cmap === 'function')) {
     return refuse('options.cmapProvider', 'must be an object with a cmap function');
+  }
+  const provider: unknown = fontProvider;
+  if (provider !== undefined && typeof provider !== 'function') {
+    return refuse('options.fontProvider', 'must be a function');
+  }
+  const fontBytes: unknown = maxFontBytes;
+  if (fontBytes !== undefined && (typeof fontBytes !== 'number' || !Number.isSafeInteger(fontBytes) || fontBytes < 0)) {
+    return refuse('options.maxFontBytes', 'must be a non-negative safe integer');
   }
   const held = maxHeldBytes === undefined ? null : { maxHeldBytes };
   return {
@@ -213,6 +221,7 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
     box,
     walk: {
       annotations,
+      glyphOutlines: 'read',
       ...held,
       ...(optionalContent === undefined ? null : { optionalContent }),
       ...(cmapProvider === undefined ? null : { cmapProvider }),
@@ -220,6 +229,8 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
       ...(maxContentBytes === undefined ? null : { maxContentBytes }),
       ...(maxGlyphs === undefined ? null : { maxGlyphs }),
       ...(maxPathPoints === undefined ? null : { maxPathPoints }),
+      ...(fontProvider === undefined ? null : { fontProvider }),
+      ...(maxFontBytes === undefined ? null : { maxFontBytes }),
     },
     rows: {
       ...held,
