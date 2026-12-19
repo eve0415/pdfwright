@@ -736,6 +736,7 @@ describe('every public entry point that takes a document', () => {
     placePage: document => core.placePage(core.createDocument(), document, 0),
     extractText: document => core.extractText(document, 0),
     walkPaints: document => core.walkPaints(document, 0, () => undefined),
+    walkGeometry: document => core.walkGeometry(document, 0, () => undefined),
     readMetadata: document => core.readMetadata(document),
     readTextString: document => core.readTextString(document, Uint8Array.of(0xef, 0xbb, 0xbf, 0x41)),
     setMetadata: document => core.setMetadata(document, { title: 'New', modificationDate: date }),

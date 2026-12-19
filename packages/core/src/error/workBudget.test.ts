@@ -346,6 +346,7 @@ const propagatedLimits = {
   'max-operations': false,
   'max-output-bytes': false,
   'max-page-tree-depth': false,
+  'max-path-points': false,
   'max-processed-bytes': true,
   'max-read-bytes': true,
   'max-recovered-objects': false,
