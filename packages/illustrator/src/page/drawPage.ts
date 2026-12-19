@@ -153,6 +153,11 @@ const drawRaster = (content: ContentBuilder, item: RasterItem, resources: PageRe
   content.restore();
 };
 
+/**
+ * The graphics state levels the visible page nests an item of a layer at opacity 1 in. ISO 32000-1:2008, Annex C, Table C.1 allows 28, of which core keeps one around the page's content, so 27 remain: a path and a clipping group spend one each, their q, and a group three, its q, the q of the group's placement and the save Do makes (8.10.1); a layer below opacity 1 is drawn as a group too. Past them the page refuses to write with ValidationError, long before the 128 levels of `GROUP_NESTING_LIMIT`.
+ */
+export const PAGE_NESTING = { levels: 27, path: 1, clipGroup: 1, group: 3 } as const;
+
 const drawItem = (content: ContentBuilder, item: Item, resources: PageResources): void => {
   switch (item.kind) {
     case 'path': {

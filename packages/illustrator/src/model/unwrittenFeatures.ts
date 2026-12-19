@@ -4,19 +4,24 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
 
 import { coordinateNumber } from './coordinateNumber.ts';
 
+/** Whether a geometry has an open subpath, which the writer refuses with reason `illustrator-open-path`. */
+export const hasOpenSubpath = (geometry: PathGeometry): boolean => geometry.subpaths.some(subpath => subpath.closed === false);
+
+/** Whether a stroke's cap, join, miter limit or dash is not the default the writer draws, which it refuses with reason `illustrator-stroke-style`. */
+export const hasUnwrittenStrokeStyle = ({ cap, join, miterLimit, dash }: Pick<Stroke, 'cap' | 'join' | 'miterLimit' | 'dash'>): boolean =>
+  (cap ?? 'butt') !== 'butt' ||
+  (join ?? 'miter') !== 'miter' ||
+  (miterLimit ?? 10) !== 10 ||
+  (dash !== undefined && (dash.array.length > 0 || coordinateNumber(dash.phase) !== 0));
+
 const refuseOpen = (geometry: PathGeometry): void => {
-  if (geometry.subpaths.some(subpath => subpath.closed === false)) {
+  if (hasOpenSubpath(geometry)) {
     throw new UnsupportedFeatureError('writing an open subpath is unsupported', 'illustrator-open-path');
   }
 };
 
-const refuseStyle = ({ cap, join, miterLimit, dash }: Stroke): void => {
-  if (
-    (cap ?? 'butt') !== 'butt' ||
-    (join ?? 'miter') !== 'miter' ||
-    (miterLimit ?? 10) !== 10 ||
-    (dash !== undefined && (dash.array.length > 0 || coordinateNumber(dash.phase) !== 0))
-  ) {
+const refuseStyle = (stroke: Stroke): void => {
+  if (hasUnwrittenStrokeStyle(stroke)) {
     throw new UnsupportedFeatureError(
       'writing a stroke style other than butt caps, miter joins, a miter limit of 10 and a solid line is unsupported',
       'illustrator-stroke-style',
