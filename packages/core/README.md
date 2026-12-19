@@ -1495,6 +1495,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
 - `max-path-points` — Points of the paths and clipping paths `walkGeometry` reports over a page, a form's each time it is drawn, bounded by maxPathPoints.
 - `max-processed-bytes` — Stream bytes decoded, file syntax parsed and clip tests made by one operation, bounded by maxProcessedBytes, or by maxLoadProcessedBytes while loading.
+- `max-raster-bytes` — Bytes of 8-bit raster planes that `convertPageToItems` of `@pdfwright/illustrator` allocates in one call, bounded by maxRasterBytes.
 - `max-read-bytes` — Bytes one read of a loaded document's RandomAccessSource asks for, bounded by the source's maxReadBytes; `offset` and `length` say what was asked for.
 - `max-recovered-objects` — Readable copies of objects that a reconstruction of a damaged file finds, bounded by maxRecoveredObjects.
 - `max-render-bytes` — Live bytes in render scratch buffers and clip masks, 32 MiB by default.

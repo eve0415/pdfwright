@@ -2,7 +2,7 @@ import type { Item, PathGeometry, RasterItem, SpotColor } from '../model/illustr
 import type { AffineMatrix, ConvertPageToItemsOptions, PageItems, PagePlacement, PlacedItems, RefusedConstruct } from './convertPageToItems.ts';
 import type { TestObject } from '@pdfwright/core/testing';
 
-import { createBudget, loadDocument, pdfDate } from '@pdfwright/core';
+import { InvalidArgumentError, ResourceLimitError, createBudget, loadDocument, pdfDate } from '@pdfwright/core';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
@@ -691,6 +691,49 @@ describe('convertPageToItems images', () => {
       return budget.processedBytes.spent;
     };
     expect([processed(1), processed(200)]).toStrictEqual([6035, 6035]);
+  });
+
+  describe('maxRasterBytes', () => {
+    it('allocates the 4 samples and 1 alpha of a 1 by 1 CMYK image within 5 bytes and throws at 4', () => {
+      expect(convert(BLACK_PAGE, { maxRasterBytes: 5 }).placements).toStrictEqual(placed([BLACK_RASTER]));
+      const past = (): PageItems => convert(BLACK_PAGE, { maxRasterBytes: 4 });
+      expect(past).toThrow(ResourceLimitError);
+      expect(past).toThrow(expect.objectContaining({ reason: 'max-raster-bytes' }));
+    });
+
+    it('counts a plane for each colour an image mask is painted in, 2 + 8 + 8 bytes for a 2 by 1 mask in two colours', () => {
+      const twice = drawn('/Width 2/Height 1/ImageMask true', [0x40], { before: '0 0 0 1 k' });
+      const page: SourcePage = { ...twice, content: `${twice.content} 0 0 0.2 1 k q 20 0 0 30 100 40 cm /I Do Q` };
+      expect(convert(page, { maxRasterBytes: 18 }).placements).toStrictEqual(
+        placed([
+          cmykRaster([0, 0, 0, 255, 0, 0, 0, 255], [255, 0], AT_10_40, [2, 1]),
+          cmykRaster([0, 0, 51, 255, 0, 0, 51, 255], [255, 0], { x: 100, y: 40, width: 20, height: 30 }, [2, 1]),
+        ]),
+      );
+      const past = (): PageItems => convert(page, { maxRasterBytes: 17 });
+      expect(past).toThrow(ResourceLimitError);
+      expect(past).toThrow(expect.objectContaining({ reason: 'max-raster-bytes' }));
+    });
+
+    it('counts the planes of each orientation an image is permuted into, 30 bytes for a 2 by 3 image and its soft mask drawn upright and 60 drawn mirrored too', () => {
+      const page: SourcePage = { ...CMYK_PAGE, content: 'q 20 0 0 30 10 40 cm /I Do Q q -20 0 0 30 130 40 cm /I Do Q' };
+      expect(convert(page, { maxRasterBytes: 60 }).placements).toStrictEqual(
+        placed([
+          cmykRaster(cmykOf(PIXELS), alphaOf(PIXELS)),
+          cmykRaster(cmykOf([1, 0, 3, 2, 5, 4]), alphaOf([1, 0, 3, 2, 5, 4]), { x: 110, y: 40, width: 20, height: 30 }),
+        ]),
+      );
+      const past = (): PageItems => convert(page, { maxRasterBytes: 59 });
+      expect(past).toThrow(ResourceLimitError);
+      expect(past).toThrow(expect.objectContaining({ reason: 'max-raster-bytes' }));
+      expect(convert(CMYK_PAGE, { maxRasterBytes: 30 }).placements).toStrictEqual(placed([cmykRaster(cmykOf(PIXELS), alphaOf(PIXELS))]));
+    });
+
+    it.each([-1, 1.5, Number.POSITIVE_INFINITY])('refuses a maxRasterBytes of %s', maxRasterBytes => {
+      const refused = (): PageItems => convert(BLACK_PAGE, { maxRasterBytes });
+      expect(refused).toThrow(InvalidArgumentError);
+      expect(refused).toThrow(expect.objectContaining({ argument: 'options.maxRasterBytes' }));
+    });
   });
 
   describe('Default colour spaces', () => {

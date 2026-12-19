@@ -18,7 +18,6 @@ import type {
 
 import { InvalidArgumentError, walkGeometry } from '@pdfwright/core';
 
-import { allocateBytes } from '../allocateBytes.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
@@ -28,7 +27,7 @@ import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
 
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
-import { defaultSpace, orientation, readPageImage } from './pageImages.ts';
+import { ImageReads, defaultSpace, orientation, readPageImage } from './pageImages.ts';
 import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
 
 /** An affine matrix `[a, b, c, d, e, f]`, mapping x y to a·x + c·y + e, b·x + d·y + f (ISO 32000-1:2008, 8.3.4). */
@@ -52,6 +51,8 @@ export interface ConvertPageToItemsOptions {
   readonly optionalContent?: WalkGeometryOptions['optionalContent'];
   /** Whose appearances are walked: `printable` by default, so that every annotation a printed sheet would show is listed as refused rather than lost; `none` converts the page content alone. */
   readonly annotations?: 'printable' | 'none' | 'all';
+  /** The most bytes of 8-bit planes the call may allocate for its rasters, a non-negative safe integer, 1 GiB by default: each image's unpacked samples and alpha, an opaque alpha, each orientation it is permuted into and each colour an image mask is painted in, counted before each is allocated (CWE-770). Past it, ResourceLimitError with reason `max-raster-bytes`. */
+  readonly maxRasterBytes?: number;
 }
 
 /**
@@ -307,6 +308,7 @@ class PageReader {
   readonly draws: Array<PageDraw> = [];
   private readonly document: LoadedDocument;
   private readonly pageIndex: number;
+  private readonly reads: ImageReads;
   // How the Default colour spaces around each list of sources a walk shares between paints replace each device space.
   private readonly defaults = new WeakMap<ReadonlyArray<PaintSource>, Map<'DeviceCMYK' | 'DeviceGray', DefaultSpace>>();
   // Each image XObject read, by its object number and generation, and the samples of each colour an image mask is painted in.
@@ -321,9 +323,10 @@ class PageReader {
   private readonly spots = new Map<string, SpotColor>();
   private readonly spotNames = new Map<string, string>();
 
-  constructor(document: LoadedDocument, pageIndex: number) {
+  constructor(document: LoadedDocument, pageIndex: number, reads: ImageReads) {
     this.document = document;
     this.pageIndex = pageIndex;
+    this.reads = reads;
   }
 
   read(paint: GeometryPaint): void {
@@ -481,7 +484,7 @@ class PageReader {
     const key = `${String(objectNumber)} ${String(generation)}`;
     let image = this.images.get(key);
     if (image === undefined) {
-      image = readPageImage(this.document, paint.image);
+      image = readPageImage(this.document, this.reads, paint.image);
       this.images.set(key, image);
     }
     if (typeof image === 'string') {
@@ -564,7 +567,7 @@ class PageReader {
     }
     let samples = colours.get(key);
     if (samples === undefined) {
-      samples = allocateBytes(image.width * image.height * levels.length, 'image mask samples');
+      samples = this.reads.allocate(image.width * image.height * levels.length, 'image mask samples');
       for (let at = 0; at < samples.length; at++) {
         samples[at] = levels[at % levels.length] ?? 0;
       }
@@ -705,6 +708,8 @@ const onCanvas = (geometry: PathGeometry): boolean =>
     const v = coordinateNumber(y);
     return u >= CANVAS_LOWEST && u <= CANVAS_HIGHEST && v >= CANVAS_LOWEST && v <= CANVAS_HIGHEST;
   });
+
+const DEFAULT_MAX_RASTER_BYTES = 2 ** 30;
 
 const checkMatrix = (matrix: AffineMatrix, at: number): void => {
   const [a, b, c, d] = matrix;
@@ -926,14 +931,17 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
  * Each placement gives one clipping group of its `clip` holding the page's converted paints, with the page box as a clipping group inside it where the outline leaves the box; clipping paths become nested clipping groups outermost first, a transparency group drawn at an alpha below 1 a group, and a paint at an alpha constant below 1 a group holding it alone.
  * Colours in DeviceCMYK and four-component ICCBased spaces become process colours of their components, DeviceGray the process colour `0 0 0 1−g` (ISO 32000-1:2008, 10.3.3), and Separation spaces whose alternate is DeviceCMYK or DeviceGray spots named by `readColorantName`, with the colorant's bytes as `nameBytes` where they are not the name in UTF-8, and the alternate at tint 1.0 as the spot's alternate. A colour that keeps every plate but changes its definition is converted and counted in `approximated`; whatever else cannot be written exactly is left out and counted in `refused`, never approximated silently.
  * Each image XObject an image or image mask paint draws is read once with `LoadedDocument.imageRows`, with its soft mask, and unpacked once to 8-bit planes, however many paints and placements draw it: 1, 2, 4 and 8-bit samples through their Decode array (8.9.5.2), Indexed codes through their lookup table (8.6.6.3), and an image mask as the alpha of a raster of its paint's colour (8.9.6.2). It becomes a raster wherever the paint's matrix and the placement draw it upright, turned by a quarter turn or mirrored, with its samples permuted once for each of those eight ways and each placement drawing it one way sharing the same arrays. A DeviceCMYK image gives CMYK samples, a four-component ICCBased image its components, and a Separation image, whose tint transform is read with `createPdfFunction`, the ink amounts of a spot. Data that is damaged or that the reader does not decode is refused as `image-data`, not thrown.
- * Throws what `walkGeometry` and the reads of an image throw for a limit, what `walkGeometry` throws for a page it cannot read, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError for a placement matrix with an entry that is not finite or a determinant of 0.
+ * Throws what `walkGeometry` and the reads of an image throw for a limit, ResourceLimitError `max-raster-bytes` for raster planes past `maxRasterBytes`, what `walkGeometry` throws for a page it cannot read, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError for a placement matrix with an entry that is not finite or a determinant of 0, or a `maxRasterBytes` that is not a non-negative safe integer.
  */
 export const convertPageToItems = (document: LoadedDocument, pageIndex: number, options: ConvertPageToItemsOptions): PageItems => {
-  const { placements, box = 'CropBox', optionalContent, annotations = 'printable' } = options;
+  const { placements, box = 'CropBox', optionalContent, annotations = 'printable', maxRasterBytes = DEFAULT_MAX_RASTER_BYTES } = options;
   placements.forEach((placement, at) => {
     checkMatrix(placement.matrix, at);
   });
-  const page = new PageReader(document, pageIndex);
+  if (!Number.isSafeInteger(maxRasterBytes) || maxRasterBytes < 0) {
+    throw new InvalidArgumentError('convertPageToItems: maxRasterBytes must be a non-negative safe integer', undefined, 'options.maxRasterBytes');
+  }
+  const page = new PageReader(document, pageIndex, new ImageReads(maxRasterBytes));
   const walk = walkGeometry(
     document,
     pageIndex,

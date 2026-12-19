@@ -12,7 +12,7 @@ import type {
   ReadonlyPdfObjectWithoutData,
 } from '@pdfwright/core';
 
-import { ParseError, UnsupportedFeatureError, createPdfFunction, ownedCopy, pdfName } from '@pdfwright/core';
+import { ParseError, ResourceLimitError, UnsupportedFeatureError, createPdfFunction, ownedCopy, pdfName } from '@pdfwright/core';
 
 import { allocateBytes } from '../allocateBytes.ts';
 
@@ -44,6 +44,25 @@ export interface ImagePlanes {
 }
 
 const NO_SAMPLES = new Uint8Array();
+
+/** What the reads of one call share: the bytes of the planes it allocates, counted against `maxRasterBytes` before each allocation. */
+export class ImageReads {
+  private readonly maxRasterBytes: number;
+  private spent = 0;
+
+  constructor(maxRasterBytes: number) {
+    this.maxRasterBytes = maxRasterBytes;
+  }
+
+  /** A plane of `length` bytes, or ResourceLimitError `max-raster-bytes` where it would take the call past `maxRasterBytes`. */
+  allocate(length: number, what: string): Uint8Array {
+    if (length > this.maxRasterBytes - this.spent) {
+      throw new ResourceLimitError('max-raster-bytes', `convertPageToItems: raster planes exceed maxRasterBytes (${String(this.maxRasterBytes)} bytes)`);
+    }
+    this.spent += length;
+    return allocateBytes(length, what);
+  }
+}
 
 /** An image XObject read once, with the colour the model holds its samples in. */
 export interface PageImage {
@@ -240,6 +259,7 @@ const allRows = (rows: ImageRows): ReadonlyArray<Uint8Array> | undefined => {
 
 // A plane of `components` bytes a sample, each from the code of one component of the rows through `expand`, which writes the bytes of a sample at `at`, or undefined where a code has no byte.
 const plane = (
+  reads: ImageReads,
   rows: ReadonlyArray<Uint8Array>,
   layout: { readonly width: number; readonly height: number; readonly components: number; readonly bitsPerComponent: number },
   outputs: number,
@@ -247,7 +267,7 @@ const plane = (
   expand: (codes: (component: number) => number, output: Uint8Array, at: number) => boolean,
 ): Uint8Array | undefined => {
   const { width, height, components, bitsPerComponent } = layout;
-  const output = allocateBytes(width * height * outputs, what);
+  const output = reads.allocate(width * height * outputs, what);
   for (let y = 0; y < height; y++) {
     const row = rows[y];
     if (row === undefined) {
@@ -263,13 +283,13 @@ const plane = (
 };
 
 // The samples of `source`, `components` bytes a sample, `width` across and `height` down, permuted into `orientation`.
-const permute = (source: Uint8Array, components: number, width: number, height: number, turn: Orientation, what: string): Uint8Array => {
+const permute = (reads: ImageReads, source: Uint8Array, components: number, width: number, height: number, turn: Orientation, what: string): Uint8Array => {
   const swap = turn >= 4;
   const flipColumns = (turn & 2) !== 0;
   const flipRows = (turn & 1) !== 0;
   const across = swap ? height : width;
   const down = swap ? width : height;
-  const output = allocateBytes(source.length, what);
+  const output = reads.allocate(source.length, what);
   for (let y = 0; y < down; y++) {
     for (let x = 0; x < across; x++) {
       const column = flipColumns ? across - 1 - x : x;
@@ -286,6 +306,7 @@ const permute = (source: Uint8Array, components: number, width: number, height: 
 };
 
 const pageImage = (
+  reads: ImageReads,
   width: number,
   height: number,
   colour: PageImage['colour'],
@@ -307,9 +328,9 @@ const pageImage = (
       let known = planes.get(turn);
       if (known === undefined) {
         known = {
-          samples: samples.length === 0 ? samples : permute(samples, components, width, height, turn, 'permuted raster samples'),
+          samples: samples.length === 0 ? samples : permute(reads, samples, components, width, height, turn, 'permuted raster samples'),
           // A plane of one value is the same in every orientation.
-          alpha: opaque ? alpha : permute(alpha, 1, width, height, turn, 'permuted raster alpha'),
+          alpha: opaque ? alpha : permute(reads, alpha, 1, width, height, turn, 'permuted raster alpha'),
         };
         planes.set(turn, known);
       }
@@ -321,6 +342,7 @@ const pageImage = (
 // The alpha plane of the soft mask, or why it is refused; a plane of 255 where there is none.
 const softMaskAlpha = (
   document: LoadedDocument,
+  reads: ImageReads,
   dictionary: ReadonlyPdfDictionary,
   width: number,
   height: number,
@@ -330,7 +352,7 @@ const softMaskAlpha = (
   }
   const reference = dictionary.get(SMASK);
   if (reference === undefined) {
-    return { alpha: allocateBytes(width * height, 'raster alpha').fill(255), opaque: true };
+    return { alpha: reads.allocate(width * height, 'raster alpha').fill(255), opaque: true };
   }
   if (reference.kind !== 'reference') {
     return 'image-data';
@@ -361,7 +383,7 @@ const softMaskAlpha = (
   if (read === undefined) {
     return 'image-data';
   }
-  const alpha = plane(read, rows, 1, 'raster alpha', (codes, output, at) => {
+  const alpha = plane(reads, read, rows, 1, 'raster alpha', (codes, output, at) => {
     const level = table[codes(0)];
     output[at] = level ?? 0;
     return level !== undefined;
@@ -369,7 +391,7 @@ const softMaskAlpha = (
   return alpha === undefined ? 'image-samples' : { alpha, opaque: false };
 };
 
-const readImage = (document: LoadedDocument, reference: PdfReference): PageImage | ImageRefusal => {
+const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfReference): PageImage | ImageRefusal => {
   const image = document.read(reference, { streamData: 'omit' });
   if (image.kind !== 'stream') {
     return 'image-data';
@@ -391,11 +413,11 @@ const readImage = (document: LoadedDocument, reference: PdfReference): PageImage
     if (read === undefined) {
       return 'image-data';
     }
-    const alpha = plane(read, rows, 1, 'raster alpha', (codes, output, at) => {
+    const alpha = plane(reads, read, rows, 1, 'raster alpha', (codes, output, at) => {
       output[at] = codes(0) === painting ? 255 : 0;
       return true;
     });
-    return alpha === undefined ? 'image-data' : pageImage(rows.width, rows.height, { kind: 'mask' }, undefined, undefined, NO_SAMPLES, alpha, false);
+    return alpha === undefined ? 'image-data' : pageImage(reads, rows.width, rows.height, { kind: 'mask' }, undefined, undefined, NO_SAMPLES, alpha, false);
   }
   const model = modelOf(document, resolve(document, dictionary.get(COLOR_SPACE)));
   if (typeof model === 'string') {
@@ -424,7 +446,7 @@ const readImage = (document: LoadedDocument, reference: PdfReference): PageImage
       }
     }
   }
-  const alpha = softMaskAlpha(document, dictionary, width, height);
+  const alpha = softMaskAlpha(document, reads, dictionary, width, height);
   if (typeof alpha === 'string') {
     return alpha;
   }
@@ -434,7 +456,7 @@ const readImage = (document: LoadedDocument, reference: PdfReference): PageImage
   }
   const samples =
     model.kind === 'indexed'
-      ? plane(read, rows, 4, 'raster samples', (codes, output, at) => {
+      ? plane(reads, read, rows, 4, 'raster samples', (codes, output, at) => {
           const index = tables[0]?.[codes(0)];
           if (index === undefined) {
             return false;
@@ -442,7 +464,7 @@ const readImage = (document: LoadedDocument, reference: PdfReference): PageImage
           output.set(model.lookup.subarray(index * 4, index * 4 + 4), at);
           return true;
         })
-      : plane(read, rows, components, 'raster samples', (codes, output, at) => {
+      : plane(reads, read, rows, components, 'raster samples', (codes, output, at) => {
           for (let component = 0; component < components; component++) {
             const level = tables[component]?.[codes(component)];
             if (level === undefined) {
@@ -456,6 +478,7 @@ const readImage = (document: LoadedDocument, reference: PdfReference): PageImage
     return 'image-samples';
   }
   return pageImage(
+    reads,
     width,
     height,
     model.kind === 'spot' ? { kind: 'spot', spot: model.spot } : { kind: 'cmyk' },
@@ -468,12 +491,12 @@ const readImage = (document: LoadedDocument, reference: PdfReference): PageImage
 };
 
 /**
- * Reads an image XObject and its soft mask once and unpacks them to 8-bit planes, or gives why the image is refused.
- * Data that is damaged or that the reader does not decode is refused, not thrown; a limit the reads reach throws, as the reads throw it.
+ * Reads an image XObject and its soft mask once and unpacks them to 8-bit planes within `reads`, or gives why the image is refused.
+ * Data that is damaged or that the reader does not decode is refused, not thrown; a limit the reads reach throws, as the reads throw it, and so does `reads` past its `maxRasterBytes`.
  */
-export const readPageImage = (document: LoadedDocument, reference: PdfReference): PageImage | ImageRefusal => {
+export const readPageImage = (document: LoadedDocument, reads: ImageReads, reference: PdfReference): PageImage | ImageRefusal => {
   try {
-    return readImage(document, reference);
+    return readImage(document, reads, reference);
   } catch (error: unknown) {
     if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
       return 'image-data';
