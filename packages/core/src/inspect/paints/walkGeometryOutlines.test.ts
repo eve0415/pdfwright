@@ -17,6 +17,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { embedFont } from '../../font/embed/embedFont.ts';
 import { parseOpenTypeFont } from '../../font/fontFile/parseOpenTypeFont.ts';
 import { pt } from '../../length/length.ts';
+import { pdfReference } from '../../object/pdfObject.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { dictNumber, syntheticCff } from '../../testing/syntheticCff.ts';
 import { i16, syntheticTrueType, u16 } from '../../testing/syntheticTrueType.ts';
@@ -411,6 +412,22 @@ describe('fontProvider', () => {
     expect([throwsItself(new RangeError('no program')), throwsItself({ reason: 'not an error' }), throwsItself('a string')]).toStrictEqual([true, true, true]);
   });
 
+  it('gives the program it gave for the glyphs read after an edit made during the walk', () => {
+    // Object 130 is set to itself at the first paint, which changes the document's object revision and leaves the font as it was.
+    const document = loadDocument(pageOf('BT /F1 10 Tf (A) Tj (A) Tj ET', [...simpleObjects('TrueType'), { number: 130, body: '<</Unrelated true>>' }]));
+    const glyphs = editedWalk(
+      document,
+      () => {
+        document.set(pdfReference(130, 0), document.get(pdfReference(130, 0)));
+      },
+      { ...READ, fontProvider: () => PROGRAM },
+    );
+    expect(glyphs.map(({ outline }) => (outline?.kind === 'outline' ? [outline.glyph, outline.program] : outline))).toStrictEqual([
+      [1, 'provided'],
+      [1, 'provided'],
+    ]);
+  });
+
   it('is not asked under glyphOutlines none', () => {
     const asked: Array<unknown> = [];
     walked(pageOf('BT /F1 10 Tf (A) Tj ET', simpleObjects('Type1')), { fontProvider: font => void asked.push(font) });
@@ -499,12 +516,12 @@ const refusal = (bytes: Uint8Array, maxHeldBytes: number): string | readonly [st
 };
 
 describe('held bytes', () => {
-  // Two uses of glyph 1, of 3 points: 352 bytes for each glyph and its outline copy once, 320 bytes and 64 for each point, 512; a clip event is no paint event, so the paint's count stays until the fill.
-  it("counts a text paint's outline copies once beside its glyphs until the next paint, and a text clip's until the walk ends", () => {
+  // Two uses of glyph 1, of 3 points: 352 bytes for each glyph and its outline copy once, 320 bytes and 64 for each point, 512; a clip event is no paint event, so the paint's count stays until the fill. The two text clips use the copy three times, two in one clip, and count it once.
+  it("counts a text paint's outline copies once beside its glyphs until the next paint, and a text clip's once over the walk's clips until the walk ends", () => {
     const held = ledger();
     const seen: Array<readonly [string, number | undefined, number | undefined]> = [];
     walkGeometryHeld(
-      uncached(pageOf('BT /F1 10 Tf <00010001> Tj 7 Tr <0001> Tj ET 0 0 1 1 re f', type0Objects(PROGRAM))),
+      uncached(pageOf('BT /F1 10 Tf <00010001> Tj 7 Tr <00010001> Tj ET BT /F1 10 Tf 7 Tr <0001> Tj ET 0 0 1 1 re f', type0Objects(PROGRAM))),
       0,
       item => void seen.push([item.operation, heldBy(held, 'The text glyphs'), heldBy(held, 'The text clip outlines')]),
       READ,
@@ -513,6 +530,7 @@ describe('held bytes', () => {
     expect([seen, heldBy(held, 'The text glyphs'), heldBy(held, 'The text clip outlines')]).toStrictEqual([
       [
         ['text-fill', 1216, 0],
+        ['clip', 1216, 512],
         ['clip', 1216, 512],
         ['fill', 0, 512],
       ],
@@ -538,6 +556,61 @@ describe('held bytes', () => {
       'walked',
       ['max-held-bytes', 'The text glyphs'],
     ]);
+  });
+});
+
+// A TrueType program whose glyph 1 is a square of 400 units at 1,000 units to the em, which an edit during a walk puts in place of PROGRAM.
+const SQUARE = syntheticTrueType({
+  name: 'Outlines',
+  unitsPerEm: 1000,
+  glyphs: [{ advance: 500 }, { advance: 500, contours: [[point(0, 0), point(400, 0), point(400, 400), point(0, 400)]] }],
+  characters: [[0x41, 1]],
+});
+
+// The glyphs of the text paints a walk of `document` gives, with `edit` made as the first paint is visited.
+const editedWalk = (document: LoadedDocument, edit: () => void, options: WalkGeometryOptions, held?: HeldBytes): ReadonlyArray<PaintGlyph> => {
+  const glyphs: Array<PaintGlyph> = [];
+  walkGeometryHeld(
+    document,
+    0,
+    item => {
+      if (glyphs.length === 0) {
+        edit();
+      }
+      glyphs.push(...(item.operation === 'clip' ? [] : (item.glyphs ?? [])));
+      return undefined;
+    },
+    options,
+    held ?? ledger(),
+  );
+  return glyphs;
+};
+
+describe('an edit during the walk', () => {
+  // Glyph 1 shown three times, with the program stream 123 replaced by the stream of SQUARE, object 125, at the first paint. What was read before the edit is given back at it, so each holder peaks at one revision's count: the outline cache at SQUARE's outline with its copy, 1,397, above PROGRAM's 1,316, and the program store at PROGRAM, 1,984, above SQUARE.
+  it('reads the outlines after the edit from the new program, sharing them, and drops what was read before it', () => {
+    const document = uncached(
+      pageOf('BT /F1 10 Tf <0001> Tj <0001> Tj <0001> Tj ET', [...type0Objects(PROGRAM), { number: 125, body: streamBody('', latin1Text(SQUARE)) }]),
+    );
+    const held = ledger();
+    const glyphs = editedWalk(
+      document,
+      () => {
+        document.set(pdfReference(123, 0), document.get(pdfReference(125, 0)));
+      },
+      READ,
+      held,
+    );
+    const peaks = ['The glyph outline cache', 'The glyph outline programs'].map(holder => held.accounts.find(account => account.holder === holder)?.peakBytes);
+    expect([glyphs.map(({ outline }) => (outline?.kind === 'outline' ? [outline.path.segments, [...outline.path.points]] : outline)), peaks]).toStrictEqual([
+      [
+        ['mllh', [-24.4140625, 0, 73.2421875, 0, 73.2421875, 48.828125]],
+        ['mlllh', [0, 0, 400, 0, 400, 400, 0, 400]],
+        ['mlllh', [0, 0, 400, 0, 400, 400, 0, 400]],
+      ],
+      [1397, 1984],
+    ]);
+    expect(glyphs[1]?.outline).toBe(glyphs[2]?.outline);
   });
 });
 
