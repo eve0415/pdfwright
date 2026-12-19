@@ -169,6 +169,12 @@ describe('native header comments', () => {
     expect(() => writeHeader(createNativeWriter(), document, { creator })).toThrow(InvalidArgumentError);
   });
 
+  it('rejects a creator that is not a string, whatever it would be written as', () => {
+    const creator = [`a\r%%Title: (second)`];
+    // @ts-expect-error -- The type takes a string, and a JavaScript caller can pass an array of them.
+    expect(() => writeHeader(createNativeWriter(), document, { creator })).toThrow(InvalidArgumentError);
+  });
+
   it('accepts a creator of the first and last printable ASCII characters', () => {
     const writer = createNativeWriter();
     writeHeader(writer, document, { creator: '~ ' });

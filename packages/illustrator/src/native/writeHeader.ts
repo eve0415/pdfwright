@@ -187,11 +187,10 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   const current = options.compatibility !== 'illustrator-17';
   // Files saved by Illustrator at compatibility 17 name version 17.0 of the format here, whichever version saved them, and name that one in %%AI8_CreatorVersion.
   const creator = options.creator ?? (current ? '@pdfwright/illustrator' : 'Adobe Illustrator(R) 17.0');
-  for (const character of creator) {
-    const code = character.codePointAt(0);
-    if (code === undefined || code < 32 || code > 126) {
-      throw new InvalidArgumentError('creator requires printable ASCII');
-    }
+  // A JavaScript caller can pass an array, whose items would each be checked by their first character only.
+  const given: unknown = creator;
+  if (typeof given !== 'string' || /[^ -~]/u.test(given)) {
+    throw new InvalidArgumentError('creator requires printable ASCII');
   }
   const topLeft = options.nativeOrigin === 'artboard-top-left';
   const rulerX = topLeft ? 8191.5 - width / 2 : Math.floor(8191.5 - width / 2);
