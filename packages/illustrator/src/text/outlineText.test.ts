@@ -61,7 +61,7 @@ const outlined = (font: OpenTypeFont, text: string, options: OutlineTextOptions)
 
 describe('outlineText', () => {
   it("places each glyph's outline at its origin and the matrix, marks before their base, quadratic curves kept, one path for each glyph", () => {
-    // At 16 points and 1,024 units to the em a font unit is 1/64 pt. `o` is at 0, `=` at 448 units (7 pt) and `x` at 960 units (15 pt); the marks are centred on x's ink, 512 units (8 pt) right of their own origins, and drawn before it. The matrix moves the run's origin to (10, 20).
+    // At 16 points and 1,024 units to the em a font unit is 1/64 pt. `o` is at 0, `=` at 448 units (7 pt) and `x` at 960 units (15 pt); the marks are centred on x's ink, 512 units (8 pt) right of their own origins, the mark above 64 units (1 pt) below its own origin, and drawn before it. The matrix moves the run's origin to (10, 20).
     expect(outlined(TRUE_TYPE, 'o=x̣́', { fontSize: 16, matrix: [1, 0, 0, 1, 10, 20], fill: BLACK })).toStrictEqual({
       kind: 'group',
       items: [
@@ -107,8 +107,27 @@ describe('outlineText', () => {
     });
   });
 
-  it('writes the label as a group of compound paths that reads back as cubic curves at the same points', () => {
-    const bytes = write([outlined(TRUE_TYPE, 'o=', { fontSize: 16, matrix: [1, 0, 0, 1, 10, 20], fill: BLACK })]);
+  it("keeps a CFF glyph's cubic curve as a cubic segment, its two control points in order", () => {
+    // The counter's bottom side runs from (448, 128) through (384, 48) and (240, 112) to (192, 128) in font units, 1/64 pt each at 16 points.
+    expect(outlined(CFF, 'あ', { fontSize: 16, matrix: [1, 0, 0, 1, 10, 20], fill: BLACK })).toStrictEqual({
+      kind: 'group',
+      items: [
+        filled(
+          [
+            [11, 20],
+            [line(19, 20), line(19, 28), line(11, 28)],
+          ],
+          [
+            [13, 22],
+            [line(13, 26), line(17, 26), line(17, 22), { kind: 'curve', control1: [16, 20.75], control2: [13.75, 21.75], to: [13, 22] }],
+          ],
+        ),
+      ],
+    });
+  });
+
+  it('writes the label as a group of paths, a glyph of several contours a compound path, that reads back as cubic curves at the same points in the same order', () => {
+    const bytes = write([outlined(TRUE_TYPE, 'o=x̣́', { fontSize: 16, matrix: [1, 0, 0, 1, 10, 20], fill: BLACK })]);
     const read = readIllustratorPdf(bytes, { zstandard: decompress });
     const written = (...subpaths: ReadonlyArray<readonly [Point, ReadonlyArray<Segment>]>): PathItem => ({
       kind: 'path',
@@ -158,6 +177,18 @@ describe('outlineText', () => {
                   [corner(18, 27), corner(24, 27), corner(24, 25), corner(18, 25)],
                 ],
               ),
+              written([
+                [28, 17],
+                [corner(28, 19), corner(30, 19), corner(30, 17), corner(28, 17)],
+              ]),
+              written([
+                [28, 31],
+                [corner(28, 33), corner(30, 33), corner(30, 31), corner(28, 31)],
+              ]),
+              written([
+                [26, 20],
+                [corner(26, 30), corner(32, 30), corner(32, 20), corner(26, 20)],
+              ]),
             ],
           },
         ],
@@ -193,8 +224,8 @@ describe('outlineText', () => {
 
   it('draws marks after their base at their nominal advances with marks: leave', () => {
     const items = outlined(TRUE_TYPE, 'x̣́', { fontSize: 16, matrix: [1, 0, 0, 1, 0, 0], fill: BLACK, marks: 'leave' }).items;
-    // The base is drawn first, and both marks at its advance, 8 pt, which their ink lies 5 pt left of.
-    expect(items.map(item => (item.kind === 'path' ? item.geometry.subpaths.map(({ start }) => start) : []))).toStrictEqual([[[1, 0]], [[3, -3]], [[3, 11]]]);
+    // The base is drawn first, and both marks at its advance, 8 pt, which their ink lies 5 pt left of; the mark above is not moved down, so it lies 1 pt higher than when placed.
+    expect(items.map(item => (item.kind === 'path' ? item.geometry.subpaths.map(({ start }) => start) : []))).toStrictEqual([[[1, 0]], [[3, -3]], [[3, 12]]]);
   });
 
   it('gives a stroke and a fill to every glyph, the stroke at its width times the scale of a matrix that scales both axes alike', () => {
