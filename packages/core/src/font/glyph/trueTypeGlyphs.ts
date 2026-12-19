@@ -1,5 +1,5 @@
-import { glyphNameText } from '../../font/encoding/glyphNames.ts';
-import { MAC_ROMAN_ENCODING, STANDARD_ENCODING } from '../../font/encoding/simpleEncodings.ts';
+import { glyphNameText } from '../encoding/glyphNames.ts';
+import { MAC_ROMAN_ENCODING, STANDARD_ENCODING } from '../encoding/simpleEncodings.ts';
 
 // ISO 32000-1:2008, 9.6.6.4: the standard Roman encoding a (1, 0) subtable is read through is Mac OS Roman, which gives these codes to characters MacRomanEncoding (Annex D) leaves out.
 const MAC_OS_ROMAN_ADDITIONS = [

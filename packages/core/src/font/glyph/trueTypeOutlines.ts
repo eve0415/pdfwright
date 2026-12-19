@@ -3,8 +3,8 @@ import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { MAX_UNITS_PER_EM, MIN_UNITS_PER_EM } from '../../font/trueType/glyphBounds.ts';
-import { sfntReader } from '../../font/trueType/sfnt.ts';
+import { MAX_UNITS_PER_EM, MIN_UNITS_PER_EM } from '../trueType/glyphBounds.ts';
+import { sfntReader } from '../trueType/sfnt.ts';
 
 import { GlyphPathBuilder, MAX_OUTLINE_CONTOURS, MAX_OUTLINE_POINTS } from './glyphPath.ts';
 

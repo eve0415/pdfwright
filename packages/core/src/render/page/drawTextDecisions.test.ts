@@ -1,9 +1,9 @@
-import type { GlyphPath } from '../glyph/glyphPath.ts';
+import type { GlyphPath } from '../../font/glyph/glyphPath.ts';
 import type { PathSubpath } from '../path.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../glyph/glyphPath.ts';
+import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../../font/glyph/glyphPath.ts';
 
 import { glyphSubpaths } from './drawText.ts';
 

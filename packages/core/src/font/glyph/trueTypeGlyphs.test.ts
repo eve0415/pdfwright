@@ -2,9 +2,9 @@ import type { CmapLookup, SimpleTrueTypeInput } from './trueTypeGlyphs.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { readPostNames } from '../../font/trueType/postNames.ts';
-import { findTable } from '../../font/trueType/sfnt.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { readPostNames } from '../trueType/postNames.ts';
+import { findTable } from '../trueType/sfnt.ts';
 
 import { readCmapSubtable } from './cmapSubtable.ts';
 import { simpleTrueTypeGlyph } from './trueTypeGlyphs.ts';

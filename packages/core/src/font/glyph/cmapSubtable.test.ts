@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../../error/parseError.ts';
-import { cmapTable, format12, format14, format4, u16, u32 } from '../../font/trueType/cmapTableFixture.ts';
+import { cmapTable, format12, format14, format4, u16, u32 } from '../trueType/cmapTableFixture.ts';
 
 import { readCmapSubtable } from './cmapSubtable.ts';
 

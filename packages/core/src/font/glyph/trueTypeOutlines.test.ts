@@ -7,8 +7,8 @@ import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { findTable } from '../../font/trueType/sfnt.ts';
 import { syntheticTrueType, u16 } from '../../testing/syntheticTrueType.ts';
+import { findTable } from '../trueType/sfnt.ts';
 
 import { readTrueTypeOutlines } from './trueTypeOutlines.ts';
 

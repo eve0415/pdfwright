@@ -5,8 +5,8 @@ import type { GlyphPath } from './glyphPath.ts';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../../error/parseError.ts';
-import { CharstringRefusalError } from '../../font/cff/charstring.ts';
 import { dictNumber, syntheticCffTable } from '../../testing/syntheticCff.ts';
+import { CharstringRefusalError } from '../cff/charstring.ts';
 
 import { readCffOutlines } from './cffOutlines.ts';
 import { CLOSE, CUBIC, LINE, MOVE } from './glyphPath.ts';
