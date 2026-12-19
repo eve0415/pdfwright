@@ -8,15 +8,14 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { runChecked } from '../../../../../scripts/readerOracle.ts';
-import { multiply, transformPoint } from '../../content/matrix.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { walkGeometry } from './walkGeometry.ts';
 
-// One page of every path construction operator (ISO 32000-1:2008, 8.5.2, Table 59) under every painting operator (8.5.3, Table 60), clips made by W n, W* n and W f (8.5.4), a dashed stroke with projecting caps and bevel joins and a round one (8.4.3), a form with a BBox and a Matrix drawn under a rotated matrix and under none (8.10.1), a text clip in render mode 7 under a skewed matrix (9.3.6), and a line width and dash set by a graphics state parameter dictionary (8.4.5, Table 58).
-// No control point of a curve and no end of a line falls on its neighbour, so no path holds a degenerate segment a renderer may drop.
+// One page of every path construction operator (ISO 32000-1:2008, 8.5.2, Table 59) under every painting operator (8.5.3, Table 60), clips made by W n, W* n and W f (8.5.4), a dashed stroke with projecting caps and round joins and one with round caps and bevel joins (8.4.3), a form with a BBox and a Matrix drawn under a rotated matrix and under none (8.10.1), a text clip in render mode 7 under a skewed matrix (9.3.6), and a line width and dash set by a graphics state parameter dictionary (8.4.5, Table 58).
+// No operand puts a point on its neighbour, apart from the control point that v and y place on an end point by definition (8.5.2, Table 59), so no path holds a degenerate line a renderer may drop.
 const CONTENT = [
   'q 0 2 -2 0 300 100 cm',
   '10 20 m 30 40 l 50 60 70 80 90 100 c S',
@@ -29,10 +28,10 @@ const CONTENT = [
   '5 5 m 15 5 l 15 15 l b',
   '5 5 m 15 5 l 15 15 l b*',
   '0 0 m 100 0 l 100 100 l 0 100 l h 20 20 m 80 20 l 80 80 l 20 80 l h W* n',
-  '3 w 2 J 2 j 4 M [6 2 1] 1.5 d 30 30 m 60 30 l 60 60 l S',
+  '3 w 2 J 1 j 4 M [6 2 1] 1.5 d 30 30 m 60 30 l 60 60 l S',
   '10 10 m 90 10 l 50 90 l h W n',
   '0 0 80 80 re W f',
-  '1 J 1 j [] 0 d 40 40 m 70 40 l S',
+  '1 J 2 j [] 0 d 40 40 m 70 40 l S',
   '/Fm1 Do',
   'Q',
   '/Fm1 Do',
@@ -48,7 +47,7 @@ const PAGE = textPdfBytes({
   ],
 });
 
-// One fill, stroke, clipping path or text clip in the order it is painted, with its points in the page's default user space: the glyphs of a text clip each as the six numbers of the matrix mapping its glyph space to the page. `clips` gives the clips in force, outermost first, by their positions in the list; `transform` is the matrix that maps a paint's user space, and so its line width, to the page.
+// One fill, stroke, clipping path or text clip in the order it is painted, with its points in the page's default user space: the glyphs of a text clip each as the six numbers of the matrix mapping its text space to the page, so that a, b, c and d are compared at the font size rather than at a thousandth of it. `clips` gives the clips in force, outermost first, by their positions in the list; `transform` is the matrix that maps a paint's user space, and so its line width, to the page.
 interface Drawn {
   readonly kind: string;
   readonly rule: 'nonzero' | 'even-odd' | undefined;
@@ -92,6 +91,7 @@ const KINDS = new Map<string, 'fill' | 'stroke' | 'clip' | 'text-clip'>([
 const IGNORED = new Set(['document', 'page', 'set_default_colorspaces', 'layer']);
 
 // MuPDF holds coordinates and matrices in single precision, which is within a ten-thousandth of a unit for the values here below 1,000; a swapped axis or a lost translation is off by far more.
+// The arithmetic below is written out rather than taken from content/matrix.ts, which walkGeometry uses, so that a defect there cannot move both sides of the comparison alike.
 const TOLERANCE = 0.001;
 
 // A number of walkGeometry's within the tolerance of MuPDF's counts as equal to it and is replaced by it, so that the comparison shows only the differences past the tolerance.
@@ -116,6 +116,9 @@ const numbers = (text: string): Array<number> =>
 // MuPDF gives the caps of the start, the dashes and the end of a line, which PDF sets together (8.4.3.3).
 const capOf = (caps: ReadonlyArray<number>): string | undefined =>
   caps.length === 3 && new Set(caps).size === 1 ? CAPS[caps[0] ?? -1] : `caps ${caps.join(',')}`;
+
+// ISO 32000-1:2008, 8.3.4: x′ = a × x + c × y + e and y′ = b × x + d × y + f.
+const mapPoint = ([a, b, c, d, e, f]: Matrix, x: number, y: number): [number, number] => [a * x + c * y + e, b * x + d * y + f];
 
 const matrixOf = (text: string): Matrix => {
   const [a = Number.NaN, b = Number.NaN, c = Number.NaN, d = Number.NaN, e = Number.NaN, f = Number.NaN] = numbers(text);
@@ -153,7 +156,6 @@ const traced = (xml: string): Array<Drawn> => {
   const [x0 = Number.NaN, , , y1 = Number.NaN] = numbers(attribute(page, 'mediabox'));
   // The flip [1 0 0 -1 -x0 y1] is its own inverse when x0 is 0, as on this page.
   expect(x0).toBe(0);
-  const unflip: Matrix = [1, 0, 0, -1, 0, y1];
   const drawn: Array<Drawn> = [];
   const stack: Array<number> = [];
   let open:
@@ -170,7 +172,9 @@ const traced = (xml: string): Array<Drawn> => {
     const kind = KINDS.get(element.name);
     if (kind !== undefined) {
       if (!element.closing) {
-        open = { kind, element, transform: multiply(matrixOf(attribute(element, 'transform')), unflip), segments: '', points: [], trm: [1, 0, 0, 1, 0, 0] };
+        // The trace's transform followed by the unflip [1 0 0 -1 0 y1].
+        const [a, b, c, d, e, f] = matrixOf(attribute(element, 'transform'));
+        open = { kind, element, transform: [a, -b, c, -d, e, y1 - f], segments: '', points: [], trm: [1, 0, 0, 1, 0, 0] };
         continue;
       }
       if (open === undefined) {
@@ -212,7 +216,7 @@ const traced = (xml: string): Array<Drawn> => {
       open.segments += letter;
       const keys = POINT_ATTRIBUTES.get(element.name) ?? [];
       for (let at = 0; at < keys.length; at += 2) {
-        const [x, y] = transformPoint(open.transform, Number(attribute(element, keys[at] ?? '')), Number(attribute(element, keys[at + 1] ?? '')));
+        const [x, y] = mapPoint(open.transform, Number(attribute(element, keys[at] ?? '')), Number(attribute(element, keys[at + 1] ?? '')));
         open.points.push(x, y);
       }
       continue;
@@ -227,10 +231,16 @@ const traced = (xml: string): Array<Drawn> => {
       continue;
     }
     if (element.name === 'g' && open.kind === 'text-clip') {
-      // The glyph's origin is given in user space; glyph space is 1,000 units to the text space unit (9.2.4).
+      // The glyph's origin is given in user space, so trm followed by the transform maps text space to the page, and the origin maps as a point.
       const [a, b, c, d] = open.trm;
-      const glyph: Matrix = [a / 1000, b / 1000, c / 1000, d / 1000, Number(attribute(element, 'x')), Number(attribute(element, 'y'))];
-      open.points.push(...multiply(glyph, open.transform));
+      const [a2, b2, c2, d2] = open.transform;
+      open.points.push(
+        a * a2 + b * c2,
+        a * b2 + b * d2,
+        c * a2 + d * c2,
+        c * b2 + d * d2,
+        ...mapPoint(open.transform, Number(attribute(element, 'x')), Number(attribute(element, 'y'))),
+      );
       continue;
     }
     throw new Error(`the trace has an element this test does not read: ${element.name}`);
@@ -251,7 +261,8 @@ const walked = (bytes: Uint8Array): Array<Drawn> => {
         kind: clip.kind === 'glyphs' ? 'text-clip' : 'clip',
         rule: clip.path?.rule,
         segments: clip.path?.segments ?? '',
-        points: clip.path?.points ?? clip.glyphs?.flatMap(glyph => glyph.matrix) ?? [],
+        // Glyph space is 1,000 units to the text space unit (9.2.4).
+        points: clip.path?.points ?? clip.glyphs?.flatMap(({ matrix: [a, b, c, d, e, f] }) => [a * 1000, b * 1000, c * 1000, d * 1000, e, f]) ?? [],
         line: clip.line,
         transform: undefined,
         clips: chain(clip.parent),
