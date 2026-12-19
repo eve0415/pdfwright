@@ -15,7 +15,7 @@ import { unreadable } from '../../content/unreadable.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { differencesItems } from '../../font/drawFont.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
-import { OUTLINE_POINT_BYTES, fontOutlines } from '../../font/glyph/fontOutlines.ts';
+import { fontOutlines } from '../../font/glyph/fontOutlines.ts';
 import { DEFAULT_FONT_PROGRAM_BYTES, FontPrograms } from '../../font/glyph/fontPrograms.ts';
 import { DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, GlyphOutlineCache } from '../../font/glyph/glyphOutlineCache.ts';
 import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../../font/glyph/glyphPath.ts';
@@ -158,11 +158,6 @@ export const glyphSubpaths = (path: GlyphPath, matrix: Matrix): ReadonlyArray<Pa
     }
   }
   return subpaths;
-};
-
-/** Charges the points of a glyph outline at OUTLINE_POINT_BYTES each, before the outline is mapped for one use: a paint draws it, or a text clip measures or scans it, whether the outline was read for the use or taken from the cache. */
-export const chargeOutlinePoints = (path: GlyphPath): void => {
-  currentMeter().charge((path.points.length / 2) * OUTLINE_POINT_BYTES);
 };
 
 /** The device path of a glyph shape under `matrix`, which maps glyph space to device space; nonzero, as glyph outlines are filled (ISO 32000-1:2008, 9.2.3). */

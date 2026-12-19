@@ -29,6 +29,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { dictionaryOf, numberOf, numbersOf } from '../../font/fontValues.ts';
+import { chargeOutlinePoints } from '../../font/glyph/fontOutlines.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { blendModeOf } from '../blend.ts';
@@ -52,7 +53,7 @@ import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, SoftMasks } from '../tr
 
 import { ClipChain } from './clipChain.ts';
 import { paintParts, paintRawPath } from './drawPath.ts';
-import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
+import { glyphSubpaths, shapePath } from './drawText.ts';
 import { GlyphUnion } from './glyphUnion.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
 import { FUNCTION_LIMITS, paintStream } from './paintColour.ts';

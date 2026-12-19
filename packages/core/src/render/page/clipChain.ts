@@ -14,6 +14,7 @@ import { allocate } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { chargeOutlinePoints } from '../../font/glyph/fontOutlines.ts';
 import { pathBytes } from '../../font/glyph/glyphPath.ts';
 import { intersectMask, rectangle } from '../clip.ts';
 import { coverageModeOf } from '../coverageMode.ts';
@@ -21,7 +22,7 @@ import { guardBandPath } from '../guardBand.ts';
 import { HeldTally, MAX_PATH_SEGMENTS, bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
 
 import { checkRecordedSegments, mapRawPath, rawFlatPart, rawPathBytes } from './drawPath.ts';
-import { chargeOutlinePoints, shapePath } from './drawText.ts';
+import { shapePath } from './drawText.ts';
 import { chargedFlatten, chargedScan, flatDevicePart, geometry } from './pageRender.ts';
 import { chargeModeSteps } from './renderCharges.ts';
 
