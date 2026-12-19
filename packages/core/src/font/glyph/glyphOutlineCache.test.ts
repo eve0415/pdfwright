@@ -1,3 +1,4 @@
+import type { GlyphOutline } from '../fontFile/parseOpenTypeFont.ts';
 import type { CachedGlyphResult } from './glyphOutlineCache.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -433,5 +434,61 @@ describe('GlyphOutlineCache with a held count', () => {
     expect(over).toThrow(ResourceLimitError);
     expect(over).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     expect([cache.size, held.rawBytes, ledger.usedBytes, cache.get(F1, 1), cache.get(F1, 3)]).toStrictEqual([832, 832, 832, undefined, undefined]);
+  });
+});
+
+// An outline of glyph `glyph` of a move and two lines to the points `points`, closed: 4 bytes of verbs and 48 of points, so that under a key of 3 characters the cache counts it as 96 + 6 + 512 + 52, 666, and its public copy as 320 + 3 × 64, 512.
+const triangle = (
+  glyph: number,
+  points: readonly [number, number, number, number, number, number],
+): Extract<CachedGlyphResult, { readonly kind: 'outline' }> => ({
+  kind: 'outline',
+  glyph,
+  path: { verbs: Uint8Array.of(0, 1, 1, 4), points: Float64Array.from(points) },
+  programAdvance: undefined,
+  pdfWidth: undefined,
+});
+
+// A public copy as its parts, with whether it and its points are frozen.
+const copied = (copy: GlyphOutline | undefined): readonly [string, ReadonlyArray<number>, boolean] | undefined =>
+  copy === undefined ? undefined : [copy.segments, [...copy.points], Object.isFrozen(copy) && Object.isFrozen(copy.points)];
+
+describe('GlyphOutlineCache keeping copies', () => {
+  // An outline, its copy and its font count 666 + 512 + 132, 1,310.
+  it('keeps an outline with its copy under a bound of exactly both with its font, and neither one byte below', () => {
+    const a = triangle(1, [0, 0, 10, 0, 10, 5]);
+    const exact = new GlyphOutlineCache(1310, undefined, 'keep');
+    exact.set(F1, 1, a);
+    const below = new GlyphOutlineCache(1309, undefined, 'keep');
+    below.set(F1, 1, a);
+    const plain = new GlyphOutlineCache(1309);
+    plain.set(F1, 1, a);
+    expect([
+      [exact.size, exact.get(F1, 1) === a, copied(exact.copy(a.path))],
+      [below.size, below.get(F1, 1), below.copy(a.path)],
+      [plain.size, plain.get(F1, 1) === a, plain.copy(a.path)],
+    ]).toStrictEqual([
+      [1310, true, ['mllh', [0, 0, 10, 0, 10, 5], true]],
+      [0, undefined, undefined],
+      [798, true, undefined],
+    ]);
+  });
+
+  it('drops the copy of an evicted outline with it, gives back what both counted, and gives the copy of a kept outline as one object', () => {
+    // Room for one outline with its copy and its font, 1,310, and not two: the second evicts the first, and the font with it, which is counted again for the second.
+    const held = new HeldBytes().account('The glyph outline cache');
+    const cache = new GlyphOutlineCache(1810, held, 'keep');
+    const a = triangle(1, [0, 0, 10, 0, 10, 5]);
+    const b = triangle(2, [1, 1, 2, 1, 2, 3]);
+    cache.set(F1, 1, a);
+    const before = [cache.size, held.rawBytes, copied(cache.copy(a.path))];
+    cache.set(F1, 2, b);
+    const kept = cache.copy(b.path);
+    expect([before, [cache.size, held.rawBytes, cache.get(F1, 1), cache.copy(a.path), copied(kept)], held.peakBytes]).toStrictEqual([
+      [1310, 1310, ['mllh', [0, 0, 10, 0, 10, 5], true]],
+      [1310, 1310, undefined, undefined, ['mllh', [1, 1, 2, 1, 2, 3], true]],
+      1310,
+    ]);
+    expect(cache.copy(b.path)).toBe(kept);
   });
 });
