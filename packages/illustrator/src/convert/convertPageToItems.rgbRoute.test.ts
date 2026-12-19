@@ -15,7 +15,7 @@ import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { convertPageToItems } from './convertPageToItems.ts';
 
-// The two helpers below are the package README's example of the RGB route, line for line.
+// The three helpers below are the package README's example of the RGB route, line for line.
 
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, index) => byte === b[index]);
 
@@ -27,12 +27,18 @@ const sourceCmykProfile = (document: LoadedDocument): Uint8Array | undefined => 
     return undefined;
   }
   let profile: Uint8Array | undefined;
+  // Each profile is decoded once, however many intents repeat its reference.
+  const checked = new Set<number>();
   for (const item of intents.items) {
     const intent = item.kind === 'reference' ? document.read(item) : item;
     const embedded = intent.kind === 'dictionary' ? intent.entries.get(pdfName('DestOutputProfile').bytes) : undefined;
     if (embedded?.kind !== 'reference') {
       return undefined;
     }
+    if (checked.has(embedded.objectNumber)) {
+      continue;
+    }
+    checked.add(embedded.objectNumber);
     const { data } = document.decodeStream(embedded);
     const { header } = parseIccProfile(data);
     if (header.profileClass !== 'output' || header.colorSpace !== 'CMYK' || (profile !== undefined && !sameBytes(profile, data))) {
@@ -50,6 +56,16 @@ const cmykRoute = (document: LoadedDocument, pressProfile: Uint8Array): ConvertT
   return own === undefined
     ? { ...common, outputProfile: pressProfile, outputIntent: { outputConditionIdentifier: 'Press', info: 'Coated sheet press', existing: 'replace' } }
     : { ...common, outputProfile: own, outputIntent: { outputConditionIdentifier: 'Source', info: 'Printing condition of the source' } };
+};
+
+// The page's items, converted again after convertToCmyk only when some placement refuses a colour space, so that a source with no RGB skips the pass, which refuses PieceInfo.
+const convertPage = (document: LoadedDocument, page: number, placements: ReadonlyArray<PagePlacement>, pressProfile: Uint8Array): PageItems => {
+  const direct = convertPageToItems(document, page, { placements });
+  if (!direct.placements.some(({ refused }) => refused.some(({ construct }) => construct === 'colour-space'))) {
+    return direct;
+  }
+  convertToCmyk(document, cmykRoute(document, pressProfile));
+  return convertPageToItems(document, page, { placements });
 };
 
 // The press condition without the policy for existing intents.
@@ -108,6 +124,26 @@ const rgbPage = (intents: string, objects: ReadonlyArray<TestObject>): Uint8Arra
       ],
     },
   ]).bytes;
+
+// A 200 by 100 page of the content and resources given, with the page entries given, and further objects numbered from 5.
+const page = (content: string, resources: string, entries: string, objects: ReadonlyArray<TestObject>): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<<${resources}>>${entries}>>` },
+        { number: 4, body: streamBody('', content) },
+        ...objects,
+      ],
+    },
+  ]).bytes;
+
+// Private application data on the page, as Illustrator and writeIllustratorPdf save it (ISO 32000-1:2008, 14.5).
+const PIECE_INFO = '/PieceInfo<</Illustrator<</LastModified(D:20261220120000Z)/Private<</AIMetaData 5 0 R>>>>>>';
+const PRIVATE_DATA: TestObject = { number: 5, body: streamBody('', '%!PS-Adobe-3.0') };
 
 const intent = (number: number, subtype: string, profile: number | undefined): TestObject => ({
   number,
@@ -182,8 +218,11 @@ describe('the RGB route of convertPageToItems', () => {
     expect(converted(document).placements).toStrictEqual([{ item: placed(INTO_PRESS), refused: [], approximated: [] }]);
   });
 
-  it('converts into the profile of a source whose one output intent embeds a CMYK profile, which another profile conflicts with', () => {
-    const source = rgbPage('/OutputIntents[7 0 R]', [intent(7, 'GTS_PDFX', 8), profileStream(8, syntheticCmykBytes, 4)]);
+  it.each([
+    ['one output intent', '/OutputIntents[7 0 R]', [intent(7, 'GTS_PDFX', 8), profileStream(8, syntheticCmykBytes, 4)]],
+    ['two output intents', '/OutputIntents[7 0 R 9 0 R]', [intent(7, 'GTS_PDFX', 8), profileStream(8, syntheticCmykBytes, 4), intent(9, 'GTS_PDFA1', 8)]],
+  ] as const)('converts into the profile of a source whose %s embed one CMYK profile, which another profile conflicts with', (_, intents, objects) => {
+    const source = rgbPage(intents, objects);
     const document = loadDocument(source);
     const options = cmykRoute(document, fograBytes);
     expect(() => convertToCmyk(loadDocument(source), { ...options, outputProfile: fograBytes })).toThrow(ValidationError);
@@ -217,5 +256,68 @@ describe('the RGB route of convertPageToItems', () => {
     );
     expect(convertToCmyk(document, options).outputIntent.action).toBe('replaced');
     expect(converted(document).placements).toStrictEqual([{ item: placed(INTO_PRESS), refused: [], approximated: [] }]);
+  });
+
+  it('converts a source whose placements refuse no colour space without the pass, which refuses its PieceInfo', () => {
+    const source = page(`${CMYK_FILL.join(' ')} k 150 0 10 10 re f`, '', PIECE_INFO, [PRIVATE_DATA]);
+    expect(() => convertToCmyk(loadDocument(source), cmykRoute(loadDocument(source), fograBytes))).toThrow(ValidationError);
+    expect(() => convertToCmyk(loadDocument(source), cmykRoute(loadDocument(source), fograBytes))).toThrow(
+      expect.objectContaining({ reason: 'application-data' }),
+    );
+    expect(convertPage(loadDocument(source), 0, [AT_ORIGIN], fograBytes).placements).toStrictEqual([
+      { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [placed(INTO_PRESS).items[1]] }, refused: [], approximated: [] },
+    ]);
+  });
+
+  it('refuses the pass for a source with RGB and PieceInfo', () => {
+    const source = page('0.2 0.4 0.6 rg 0 0 10 10 re f', '', PIECE_INFO, [PRIVATE_DATA]);
+    expect(() => convertPage(loadDocument(source), 0, [AT_ORIGIN], fograBytes)).toThrow(ValidationError);
+    expect(() => convertPage(loadDocument(source), 0, [AT_ORIGIN], fograBytes)).toThrow(expect.objectContaining({ reason: 'application-data' }));
+  });
+
+  it('converts a Separation of an RGB alternate at full tint only, and keeps Lab and 16-bit RGB images refused, after the pass', () => {
+    const source = page(
+      '/S cs 1 sc 0 0 10 10 re f 0.5 sc 20 0 10 10 re f /L cs 50 20 -10 sc 40 0 10 10 re f q 20 0 0 10 60 0 cm /I Do Q',
+      '/ColorSpace<</S[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0.3]/N 1>>]/L[/Lab<</WhitePoint[0.9505 1 1.089]/Range[-100 100 -100 100]>>]>>/XObject<</I 5 0 R>>',
+      '',
+      [
+        {
+          number: 5,
+          body: streamBody(
+            '/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 16/Filter/FlateDecode',
+            latin1Text(deflateZlib(Uint8Array.of(255, 255, 0, 0, 0, 0, 0, 0, 128, 0, 255, 255))),
+          ),
+        },
+      ],
+    );
+    const document = loadDocument(source);
+    expect(converted(document).placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'colour-space', count: 4 }], approximated: [] }]);
+    expect(convertPage(document, 0, [AT_ORIGIN], fograBytes).placements).toStrictEqual([
+      {
+        item: {
+          kind: 'clipGroup',
+          clip: AT_ORIGIN.clip,
+          items: [
+            {
+              kind: 'path',
+              geometry: rectangle(0, 0, 10, 10),
+              fill: {
+                paint: {
+                  kind: 'spot',
+                  spot: { name: 'Spot', alternate: { space: 'cmyk', components: [0, 0.9888609140154117, 0.6053101396200503, 0.0001373311970702678] } },
+                  tint: 1,
+                },
+              },
+            },
+          ],
+        },
+        refused: [
+          { construct: 'colour-unresolved', count: 1 },
+          { construct: 'colour-space', count: 1 },
+          { construct: 'image-samples', count: 1 },
+        ],
+        approximated: [],
+      },
+    ]);
   });
 });

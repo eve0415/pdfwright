@@ -409,16 +409,22 @@ The model holds a point as an array in a segment object, about 118 to 146 bytes 
 
 ### RGB artwork
 
-The model holds no RGB, so each placement refuses DeviceRGB, CalRGB, ICCBased RGB and Lab colours, Separations with an RGB alternate and RGB images as `colour-space`. To convert them, run `convertToCmyk` of `@pdfwright/core` on the loaded source before `convertPageToItems`, with `compressedRgbImages: 'transcode'`: the default `'keep-icc-tagged'` keeps an RGB JPEG as ICC-tagged RGB, which stays refused, and `'transcode'` refuses RGB JPEG 2000 data and an RGB JPEG behind any other filter with `UnsupportedFeatureError` reason `compressed-rgb-image`. The `outputProfile` depends on the source's output intents (ISO 32000-1:2008, 14.11.5):
+The model holds no RGB, so each placement refuses DeviceRGB, CalRGB and ICCBased RGB colours, Separations with an RGB alternate and RGB images as `colour-space`. To convert them, run `convertToCmyk` of `@pdfwright/core` on the loaded source and call `convertPageToItems` again, with `compressedRgbImages: 'transcode'`: the default `'keep-icc-tagged'` keeps an RGB JPEG as ICC-tagged RGB, which stays refused, and `'transcode'` refuses RGB JPEG 2000 data and an RGB JPEG behind any other filter with `UnsupportedFeatureError` reason `compressed-rgb-image`. The `outputProfile` depends on the source's output intents (ISO 32000-1:2008, 14.11.5):
 
 - When the source has output intents and every one of them embeds a `DestOutputProfile` of the same bytes that is a CMYK output profile, that profile is the `outputProfile`, with no `existing` option. The converter passes the source's CMYK through as numbers, so RGB converted into any other printing condition would disagree with the CMYK beside it, and `convertToCmyk` checks every existing intent against its profile, which these all match. The intents are kept, and a GTS_PDFX intent with the identifier given takes the place of the source's GTS_PDFX one, or is added when it has none.
 - Otherwise, for a source with no output intent, with intents whose profiles differ, such as a file that is both PDF/X and PDF/A, with an intent that embeds no profile, such as a registered condition, or with an RGB intent only, it is the press's CMYK profile, given with `outputConditionIdentifier` and `info` and with `existing: 'replace'`, which every source with an output intent needs, since `convertToCmyk` refuses each intent of another profile with `ValidationError` reason `output-intent-conflict`, and which changes nothing for a source without one. This replaces the source's intents and relabels its CMYK under the press condition without converting it.
 
-`convertToCmyk` changes the loaded document in place, so load the bytes again to keep the original. It converts and checks every page of the source, so its cost grows with the page count, and a construct it refuses on a page that is never placed stops the route for the placed one too. On one-page sources it processed about 0.41 to 0.74 MB and took 30 to 56 ms, most of it parsing the profiles.
+`convertToCmyk` changes the loaded document in place, so load the bytes again to keep the original. It converts and checks every page of the source, so its cost grows with the page count, and a construct it refuses on a page that is never placed stops the route for the placed one too. On one-page sources it processed about 0.41 to 0.74 MB and took 30 to 56 ms, most of it parsing the profiles. It refuses a source that carries PieceInfo (ISO 32000-1:2008, 14.5) with `ValidationError` reason `application-data`, since converting would invalidate that application data, and every file saved by Illustrator with its editing data or by `writeIllustratorPdf` carries it. The example below therefore converts the page first and runs the pass only when some placement refuses a colour space, so that a source with no RGB keeps its PieceInfo and skips the cost of the pass.
+
+Some artwork stays refused after the pass:
+
+- `convertToCmyk` keeps Lab colours and images as they are, so they stay refused as `colour-space`.
+- It writes the alternate of a Separation with an RGB alternate as DeviceCMYK under a sampled tint transform (ISO 32000-1:2008, 7.10.2), whose values between samples the walk does not take as the ones every renderer computes. A fill or stroke in such a space converts at tint 1 only and stays refused as `colour-unresolved` below it; an image in it converts, with `tint-transform-linearized`.
+- An RGB image of 16 bits per component is converted at 16 bits, which the model's 8-bit planes cannot hold, so it is refused as `image-samples`.
 
 ```ts
 import type { ConvertToCmykOptions, LoadedDocument } from '@pdfwright/core';
-import type { PagePlacement, PathGeometry } from '@pdfwright/illustrator';
+import type { PageItems, PagePlacement, PathGeometry } from '@pdfwright/illustrator';
 
 import { convertToCmyk, loadDocument, parseIccProfile, pdfDate, pdfName, srgbProfileBytes } from '@pdfwright/core';
 import { convertPageToItems, writeIllustratorPdf } from '@pdfwright/illustrator';
@@ -433,12 +439,18 @@ const sourceCmykProfile = (document: LoadedDocument): Uint8Array | undefined => 
     return undefined;
   }
   let profile: Uint8Array | undefined;
+  // Each profile is decoded once, however many intents repeat its reference.
+  const checked = new Set<number>();
   for (const item of intents.items) {
     const intent = item.kind === 'reference' ? document.read(item) : item;
     const embedded = intent.kind === 'dictionary' ? intent.entries.get(pdfName('DestOutputProfile').bytes) : undefined;
     if (embedded?.kind !== 'reference') {
       return undefined;
     }
+    if (checked.has(embedded.objectNumber)) {
+      continue;
+    }
+    checked.add(embedded.objectNumber);
     const { data } = document.decodeStream(embedded);
     const { header } = parseIccProfile(data);
     if (header.profileClass !== 'output' || header.colorSpace !== 'CMYK' || (profile !== undefined && !sameBytes(profile, data))) {
@@ -458,6 +470,16 @@ const cmykRoute = (document: LoadedDocument, pressProfile: Uint8Array): ConvertT
     : { ...common, outputProfile: own, outputIntent: { outputConditionIdentifier: 'Source', info: 'Printing condition of the source' } };
 };
 
+// The page's items, converted again after convertToCmyk only when some placement refuses a colour space, so that a source with no RGB skips the pass, which refuses PieceInfo.
+const convertPage = (document: LoadedDocument, page: number, placements: ReadonlyArray<PagePlacement>, pressProfile: Uint8Array): PageItems => {
+  const direct = convertPageToItems(document, page, { placements });
+  if (!direct.placements.some(({ refused }) => refused.some(({ construct }) => construct === 'colour-space'))) {
+    return direct;
+  }
+  convertToCmyk(document, cmykRoute(document, pressProfile));
+  return convertPageToItems(document, page, { placements });
+};
+
 const outline = (left: number, bottom: number, right: number, top: number): PathGeometry => ({
   subpaths: [
     {
@@ -472,14 +494,13 @@ const outline = (left: number, bottom: number, right: number, top: number): Path
 });
 
 const source = loadDocument(sourceBytes);
-convertToCmyk(source, cmykRoute(source, pressProfile));
 const { width, height } = source.page(0).geometry('CropBox');
 const placements: Array<PagePlacement> = [
   { matrix: [1, 0, 0, 1, 20, 20], clip: outline(20, 20, 20 + width, 20 + height) },
   // Turned a quarter anticlockwise, to the right of the first.
   { matrix: [0, 1, -1, 0, 40 + width + height, 20], clip: outline(40 + width, 20, 40 + width + height, 20 + width) },
 ];
-const converted = convertPageToItems(source, 0, { placements });
+const converted = convertPage(source, 0, placements, pressProfile);
 const sheet = writeIllustratorPdf({
   artboards: [{ width: 60 + width + height, height: 40 + Math.max(width, height) }],
   layers: [{ name: 'Placed artwork', items: converted.placements.flatMap(({ item }) => (item === undefined ? [] : [item])) }],
@@ -511,7 +532,7 @@ In Illustrator 30.8.2, package output opened as editable layers with the artboar
 - A raster can tint a named process swatch, `color: { space: 'process', swatch: { name, cmyk }, samples }`, such as the black swatch Illustrator names `C=0 M=0 Y=0 K=100`. The swatch is one process colorant at full tint, and any other raises `UnsupportedFeatureError` with reason `illustrator-raster-process-swatch`. The page paints the raster as the Separation of that colorant, `Cyan`, `Magenta`, `Yellow` or `Black` (ISO 32000-1:2008, 8.6.6.4), and the native copy as a tint of the swatch, which its palette and `%%CMYKProcessColor` list, so the artwork gains no spot colour. The native raster takes the form of files saved by Illustrator at compatibility 17: the swatch as the fill, kind 2, and 255 less each ink amount, which is how those files relate the native bytes to the page's samples. Manual-check file `12-process-raster.pdf`, written by `scripts/writeIllustratorManualCheckSet.ts`, holds an ink ramp, a plate that shares the design's soft edge and the same plate at 30 %. In a manual check in Illustrator 31 on 2026-12-19, one document of such plates under a design, with a hard edge and one that fades over 8 mm, was opened in this form and in the form of compatibility 17, and both showed the same fade.
 - `compatibility: 'illustrator-17'` writes the native form of files saved by Illustrator at compatibility 17. The file is PDF 1.5 and its page draws what the page of the other form draws. The private data has `ContainerVersion 11`, `RoundtripStreamType 1`, `RoundtripVersion 17` and a `NumBlock`; `AIPrivateData1` holds the two bounding boxes and a blank `%AI7_Thumbnail` as text, and the blocks after it hold `%AI12_CompressedData` and one zlib stream, 65,536 bytes a block. Each raster plane is compressed once for the page and the native copy, and a one-component plane once more as the inverted bytes the native copy stores; rasters that share their planes share one page image. The native header names `Adobe Illustrator(R) 17.0` unless `creator` is given and `%AI5_FileFormat 13.0`, and no line is written that newer versions add. Every one-component raster has kind 2 and stores 255 less each ink amount. `ArtboardUUID` is derived from the layers with each raster plane counted as the MD5 digest of its samples. `compression` does not apply and raises `ValidationError`. In manual checks in Illustrator 31 on 2026-12-19, package output in this form opened without a warning as four editable layers in the model's order, its plates that tint the black process swatch showed as ink rather than inverted, a soft edge faded as it does in the other form, a cut path was dragged with its anchors, and a copy was saved at the same compatibility. This package reads that copy with nothing skipped: every colour and alpha byte of its three rasters, thousands of them partly transparent, the swatch, the 30 % layer opacity, the clips, the stroke widths of 0.001 and the spot names in UTF-8 with their Shift_JIS page colorants are as they were written, and only the dragged path has moved. Illustrator replaced the native CMYK components of the two RGB spots with its own conversion of their RGB values, left out the anchor counts and added its own setup section. Not checked: reopening the copy in Illustrator, spot plates in this form, and any other version of Illustrator. Illustrator 30.8.2 rejected zlib data in the container of the other form, as described above.
 - Before anything is written, `ValidationError` with reason `illustrator-model` refuses a negative dash phase, which the page cannot write (ISO 32000-1:2008, 8.4.3.6) and which is not reduced to an equivalent phase, dash lengths that all round to 0 at `fractionDigits`, a positive dash length that rounds to 0 there, which the page would draw as an empty dash where the native copy draws one, a miter limit that `fractionDigits` would round, so that the page miters the same joins as the native copy and the bounding boxes (8.4.3.5), and a miter limit, dash length or dash phase whose whole part needs more than the 15 significant digits the native copy writes.
-- RGB documents, text and gradients are outside `IllustratorDocument`. TypeScript rejects these fields in document literals; `UnsupportedFeatureError` rejects extra fields if they reach runtime. A grey of level v is written as the process colour `{ kind: 'process', cmyk: [0, 0, 0, 1−v] }`, which the page paints as the same DeviceCMYK colour Illustrator paints for its own grey `v g` or `v G` (ISO 32000-1:2008, 10.3.3); only the swatch kind differs when Illustrator opens the file, since the native copy holds `0 0 0 1−v k` or `K` in place of `v g` or `v G`. RGB process fills and strokes, the native `Xa` and `XA` paints, have no form in the model, because their native form has not been recorded from a save and the reader refuses them, so a caller converts an RGB colour with `createColorTransform` from `@pdfwright/core` into the CMYK of its print condition, and the RGB of a loaded source PDF on input with `convertToCmyk` before `convertPageToItems`, as [RGB artwork](#rgb-artwork) describes; what would record the native form is an RGB fill and stroke in a CMYK document saved by Illustrator 30.8.2 with Preserve Illustrator Editing Capabilities.
+- RGB documents, text and gradients are outside `IllustratorDocument`. TypeScript rejects these fields in document literals; `UnsupportedFeatureError` rejects extra fields if they reach runtime. A grey of level v is written as the process colour `{ kind: 'process', cmyk: [0, 0, 0, 1−v] }`, which the page paints as the same DeviceCMYK colour Illustrator paints for its own grey `v g` or `v G` (ISO 32000-1:2008, 10.3.3); only the swatch kind differs when Illustrator opens the file, since the native copy holds `0 0 0 1−v k` or `K` in place of `v g` or `v G`. RGB process fills and strokes, the native `Xa` and `XA` paints, have no form in the model, because their native form has not been recorded from a save and the reader refuses them, so a caller converts an RGB colour with `createColorTransform` from `@pdfwright/core` into the CMYK of its print condition, and the RGB of a loaded source PDF on input with `convertToCmyk` before converting its page again, as [RGB artwork](#rgb-artwork) describes; what would record the native form is an RGB fill and stroke in a CMYK document saved by Illustrator 30.8.2 with Preserve Illustrator Editing Capabilities.
 - Layer names must differ from one another; two layers with the same name raise `ValidationError`. In the native copy each layer also carries an XMLUID, an XML name made from its layer name: a space becomes `_`, an underscore `_x5f_`, and any other character that cannot stand there its code point in hexadecimal between `_x` and `_`, so `Base 30%` becomes `Base_30_x25_`. Two different names can give the same XMLUID, as `A%` and `A x25 ` both give `A_x25_`. In paint order, the first such layer keeps it and each later one gets the suffix `_n_`, with the smallest n from 1 that no other layer's XMLUID uses, so those two layers get `A_x25_` and `A_x25__1_`. Reordering or renaming layers can therefore change which layer carries a suffix.
 - The native copy's artboard and raster identifiers, `ArtboardUUID`, `AI24 ImageRawDataUUID` and `AI24 ImageAlphaRawDataUUID`, are name-based UUIDs (RFC 9562, 5.3), and how they are derived does not change between releases. A raster's two identifiers depend only on its colour or alpha bytes and its position in the layer tree, and the artboard's on the bytes of the native layer data, where the form of compatibility 17 counts each raster plane as the MD5 digest of its samples, so an identifier changes only when those do. The first artboard's identifier is derived with an empty path and each later artboard's with its index in `artboards`, counted from 0, as the path, so adding artboards after the first leaves its identifier as it was.
 - `SpotColor.alternate` is `{ space: 'cmyk', components: [c, m, y, k] }` or `{ space: 'rgb', components: [r, g, b], nativeCmyk: [c, m, y, k] }`. All components are in 0 to 1. The visible PDF paints a Separation in the alternate's space, with a linear tint transform from no ink to the full-tint components. The page rounds those components to native precision before applying `fractionDigits`. `nativeCmyk` holds the CMYK values stored beside the RGB alternate in the native copy. When creating a spot without a source file, supply a CMYK approximation of the RGB swatch for the intended print condition. The native copy formats both component sets like CMYK spot components and lists RGB spots in `%%RGBCustomColor` and the palette. One set of colorant name bytes must have one alternate space and matching components, including native CMYK components, at the ten fractional digits the native copy writes. A conflict raises `ValidationError` with reason `illustrator-spot-identity`. A spot raster with an RGB alternate raises `UnsupportedFeatureError` with reason `illustrator-raster-spot-alternate`.
