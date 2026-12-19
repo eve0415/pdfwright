@@ -99,8 +99,9 @@ const subpath = (value: unknown, argument: string): Subpath => {
   if (!Array.isArray(segments) || segments.length === 0) {
     return refuse(argument, 'has a subpath without a segment');
   }
+  // Array.from visits a hole as undefined, which is refused, where map would skip it.
   const copied: ReadonlyArray<unknown> = segments;
-  return { start, segments: copied.map(entry => segment(entry, argument)) };
+  return { start, segments: Array.from(copied, entry => segment(entry, argument)) };
 };
 
 // A clip copied as a PathGeometry the writer accepts.
@@ -117,7 +118,7 @@ const clipOf = (value: unknown, argument: string): PathGeometry => {
     return refuse(argument, 'requires at least one subpath');
   }
   const copied: ReadonlyArray<unknown> = subpaths;
-  const read = copied.map(entry => subpath(entry, argument));
+  const read = Array.from(copied, entry => subpath(entry, argument));
   return rule === undefined ? { subpaths: read } : { subpaths: read, fillRule: rule };
 };
 

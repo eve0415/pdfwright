@@ -321,6 +321,15 @@ const refusal = (options: unknown): { readonly refused: string | undefined; read
 };
 const refusedBeforeAnyRead = (argument: string): ReturnType<typeof refusal> => ({ refused: argument, reads: 0 });
 
+// An array with a hole before `entries`.
+const afterHole = (...entries: ReadonlyArray<unknown>): ReadonlyArray<unknown> => {
+  const array: Array<unknown> = [];
+  for (const [at, entry] of entries.entries()) {
+    array[at + 1] = entry;
+  }
+  return array;
+};
+
 describe('option validation', () => {
   it.each([
     'maxItemPoints',
@@ -398,6 +407,8 @@ describe('option validation', () => {
       { subpaths: [{ start: [0], segments: [line] }] },
       { subpaths: [{ start: [0, 0], segments: [{ kind: 'curve', control1: [0, 1], to: [1, 1] }] }] },
       { subpaths: [{ start: [{ numerator: 1n, denominator: 0n }, 0], segments: [line] }] },
+      { subpaths: afterHole(subpath) },
+      { subpaths: [{ start: [0, 0], segments: afterHole(line, line) }] },
     ];
     expect(clips.map(clip => refusal({ placements: [AT_ORIGIN, { matrix: [1, 0, 0, 1, 0, 0], clip }] }))).toStrictEqual(
       clips.map(() => refusedBeforeAnyRead('options.placements[1].clip')),
