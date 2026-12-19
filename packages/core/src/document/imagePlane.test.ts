@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 
@@ -65,6 +66,10 @@ describe('image planes', () => {
     for (const piece of [1, 7, 20, 40]) {
       expect(file(piece)).toStrictEqual(whole);
     }
+  });
+
+  it('give the digest of their samples', () => {
+    expect(planeOf({ ...sized, components: 4 }, cmyk, 7).run.md5()).toStrictEqual(md5(cmyk));
   });
 
   it('write one soft mask object for images that share a plane', () => {

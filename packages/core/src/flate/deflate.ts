@@ -14,7 +14,8 @@ export interface DeflateOptions {
 // Input is tokenized and Huffman-coded in blocks of at most this many bytes; a block never has more tokens than bytes.
 const BLOCK_BYTES = 1024 * 1024;
 
-const compressionLevel = (options?: DeflateOptions): number => {
+/** The level the options choose, refused outside 0 to 9. */
+export const compressionLevel = (options?: DeflateOptions): number => {
   const level = options?.level ?? 6;
   if (!Number.isInteger(level) || level < 0 || level > 9) {
     throw new InvalidArgumentError('compression level must be from 0 to 9');
@@ -23,7 +24,7 @@ const compressionLevel = (options?: DeflateOptions): number => {
 };
 
 // RFC 1951, 3.2.4 limits stored blocks to 65,535 bytes and writes LEN followed by one's complement NLEN.
-const writeStored = (writer: BitWriter, data: Uint8Array, final: boolean): void => {
+export const writeStored = (writer: BitWriter, data: Uint8Array, final: boolean): void => {
   let offset = 0;
   do {
     const length = Math.min(65_535, data.length - offset);

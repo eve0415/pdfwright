@@ -1,4 +1,7 @@
+import type { FlateRunOptions } from './flateRun.ts';
+
 import fc from 'fast-check';
+import { unzlibSync as inflateFflate } from 'fflate';
 import { inflate as inflatePako } from 'pako';
 import { describe, expect, it } from 'vitest';
 
@@ -6,16 +9,19 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { md5 } from '../hash/md5.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { comparison } from '../testing/byteComparison.ts';
+import { seededBytes } from '../testing/seededBytes.ts';
 
 import { adler32 } from './adler32.ts';
+import { deflateRaw } from './deflate.ts';
 import { createFlateRunEncoder, joinFlateRuns } from './flateRun.ts';
 import { inflateZlib } from './inflate.ts';
-import { concat, foxText, randomData } from './testData.ts';
+import { concat, foxText, randomData, seededInput } from './testData.ts';
 
 const BLOCK = 256 * 1024;
+const LEVELS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
-const runOf = (data: Uint8Array, piece = data.length) => {
-  const encoder = createFlateRunEncoder();
+const runOf = (data: Uint8Array, { piece = data.length, ...options }: FlateRunOptions & { piece?: number } = {}) => {
+  const encoder = createFlateRunEncoder(options);
   for (let offset = 0; offset < data.length; offset += piece) {
     encoder.push(data.subarray(offset, offset + piece));
   }
@@ -30,6 +36,22 @@ const mixed = (length: number): Uint8Array => {
     state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
     return index % 5000 < 4000 ? Math.floor(index / 700) & 255 : state >>> 24;
   });
+};
+// Three values in a random order give every position many candidate matches, so each level from 1 to 9 writes different bytes.
+const threeValues = (length: number): Uint8Array => seededBytes(length, 7).map(byte => byte % 3);
+// RFC 1951, 3.2.4: a stored block that is not final is a zero byte, LEN and its one's complement NLEN, both least-significant byte first, then LEN bytes of data.
+const storedBlock = (payload: Uint8Array): Uint8Array =>
+  concat([Uint8Array.of(0, payload.length & 255, payload.length >>> 8, ~payload.length & 255, (~payload.length >>> 8) & 255), payload]);
+const trailer = (data: Uint8Array): Uint8Array => {
+  const bytes = Uint8Array.of(3, 0, 0, 0, 0, 0);
+  new DataView(bytes.buffer).setUint32(2, adler32(data));
+  return bytes;
+};
+// Options a JavaScript caller can pass although the type does not admit them.
+const invalidOptions = (options: { level?: number | string; md5?: number | string }): FlateRunOptions => {
+  // @ts-expect-error -- The type admits only the levels 0 to 9 and a boolean.
+  const given: FlateRunOptions = options;
+  return given;
 };
 
 describe('flate runs', () => {
@@ -57,7 +79,7 @@ describe('flate runs', () => {
     const data = mixed(BLOCK * 2 + 77);
     const whole = zlib([runOf(data)]);
     for (const piece of [997, BLOCK - 1, BLOCK, BLOCK + 1]) {
-      expect(same(zlib([runOf(data, piece)]), whole)).toBe(true);
+      expect(same(zlib([runOf(data, { piece })]), whole)).toBe(true);
     }
   });
 
@@ -75,7 +97,7 @@ describe('flate runs', () => {
 
   it('reports the length and digest of its bytes, and gives a new digest array on each call', () => {
     const data = mixed(70_000);
-    const run = runOf(data, 1111);
+    const run = runOf(data, { piece: 1111 });
     expect(run.byteLength).toBe(70_000);
     run.md5().fill(0);
     expect(run.md5()).toStrictEqual(md5(data));
@@ -89,6 +111,69 @@ describe('flate runs', () => {
       encoder.push(row);
     }
     expect(inflateZlib(zlib([encoder.finish()])).data).toStrictEqual(Uint8Array.of(1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3));
+  });
+
+  it('writes the recorded bytes with no options', () => {
+    const runs = [threeValues(BLOCK + 1), new Uint8Array(), foxText()].map(data => runOf(data));
+    // Recorded when level 6 was the only one, so it must not move with the options.
+    const recorded = [0x7e, 0x10, 0x92, 0xae, 0x1b, 0x28, 0xe9, 0xaf, 0x8c, 0x20, 0xa3, 0x06, 0xfc, 0x74, 0x71, 0xcd];
+    expect(md5(zlib(runs))).toStrictEqual(Uint8Array.from(recorded));
+  });
+
+  it('compresses at the level it is given, as deflateRaw does, under one zlib header', () => {
+    const data = threeValues(20_000);
+    const streams = LEVELS.slice(1).map(level => zlib([runOf(data, { level })]));
+    const expected = LEVELS.slice(1).map(level => {
+      const blocks = deflateRaw(data, { level });
+      // RFC 1951, 3.2.3: the first bit of a block marks the final one, which a run has none of.
+      blocks[0] = (blocks[0] ?? 0) & 0xfe;
+      // FLEVEL stays at the default algorithm (RFC 1950, 2.2).
+      return concat([Uint8Array.of(0x78, 0x9c), blocks]);
+    });
+    expect(new Set(expected.map(bytes => md5(bytes).join(' '))).size).toBe(9);
+    for (const [index, stream] of streams.entries()) {
+      const prefix = expected[index] ?? new Uint8Array();
+      expect(same(stream.subarray(0, prefix.length), prefix)).toBe(true);
+      expect(same(inflatePako(stream), data)).toBe(true);
+    }
+  });
+
+  // A stored block holds at most 65,535 bytes. Past 256 KiB, the block of the other levels, an encoder that kept to it would cut a stored block short.
+  it.each([0, 1, 65_535, 65_536, 262_140, 262_141, 262_145])('stores %i bytes at level 0 in whole blocks and nothing between them', length => {
+    const data = seededBytes(length, 3);
+    const blocks: Array<Uint8Array> = [];
+    for (let offset = 0; offset < length; offset += 65_535) {
+      blocks.push(storedBlock(data.subarray(offset, offset + 65_535)));
+    }
+    const expected = concat([Uint8Array.of(0x78, 0x9c), ...blocks, trailer(data)]);
+    for (const piece of [Math.max(length, 1), 65_536]) {
+      expect(same(zlib([runOf(data, { level: 0, piece })]), expected)).toBe(true);
+    }
+  });
+
+  it('joins runs of different levels in any order, and one more than once', () => {
+    const parts = LEVELS.map(level => seededBytes(3000 + level * 77, level).map(byte => byte & 7));
+    const runs = LEVELS.map((level, index) => runOf(parts[index] ?? new Uint8Array(), { level, md5: level % 2 === 0 }));
+    for (const order of [LEVELS, LEVELS.toReversed(), [6, 0, 0, 9, 1, 0, 6]]) {
+      const stream = zlib(order.flatMap(level => runs[level] ?? []));
+      const data = concat(order.flatMap(level => parts[level] ?? []));
+      expect(same(inflatePako(stream), data)).toBe(true);
+      expect(same(inflateFflate(stream), data)).toBe(true);
+      expect(inflateZlib(stream).warnings).toStrictEqual([]);
+    }
+  });
+
+  it('gives no digest when told not to, and changes nothing else', () => {
+    const data = mixed(70_000);
+    const skipped = runOf(data, { md5: false });
+    expect(() => skipped.md5()).toThrow(InvalidArgumentError);
+    expect(skipped.byteLength).toBe(70_000);
+    expect(same(zlib([skipped]), zlib([runOf(data)]))).toBe(true);
+    expect(runOf(data, { level: 0, md5: true }).md5()).toStrictEqual(md5(data));
+  });
+
+  it.each([{ level: -1 }, { level: 10 }, { level: 1.5 }, { level: '6' }, { md5: 0 }, { md5: 'none' }])('refuses the options %o before any data', options => {
+    expect(() => createFlateRunEncoder(invalidOptions(options))).toThrow(InvalidArgumentError);
   });
 
   it('refuses a push or a second finish after finish, data that is not bytes, and a run it did not make', () => {
@@ -108,6 +193,18 @@ describe('flate runs', () => {
 });
 
 describe('properties', () => {
+  it('inflate to the joined bytes at any mix of levels, with and without a digest, in any order', () => {
+    const part = fc.record({ data: seededInput(3000, 7), level: fc.constantFrom(...LEVELS), md5: fc.boolean() });
+    fc.assert(
+      fc.property(fc.array(part, { minLength: 1, maxLength: 5 }), fc.array(fc.nat(4), { maxLength: 8 }), (parts, picks) => {
+        const runs = parts.map(({ data, ...options }) => runOf(data, options));
+        const order = picks.map(pick => pick % parts.length);
+        const stream = zlib(order.flatMap(index => runs[index] ?? []));
+        expect(same(inflatePako(stream), concat(order.flatMap(index => parts[index]?.data ?? [])))).toBe(true);
+      }),
+    );
+  });
+
   it('join to the bytes of the runs in order, with the checksum of those bytes', () => {
     const part = fc.oneof(
       fc.uint8Array({ maxLength: 300 }),
@@ -115,7 +212,7 @@ describe('properties', () => {
     );
     fc.assert(
       fc.property(fc.array(part, { maxLength: 6 }), fc.integer({ min: 1, max: 500 }), (parts, piece) => {
-        const stream = zlib(parts.map(data => runOf(data, piece)));
+        const stream = zlib(parts.map(data => runOf(data, { piece })));
         const data = concat(parts);
         expect(same(inflateZlib(stream).data, data)).toBe(true);
         expect(new DataView(stream.buffer, stream.byteOffset + stream.length - 4).getUint32(0)).toBe(adler32(data));
