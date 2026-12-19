@@ -58,8 +58,12 @@ const rectangle = (left: number, bottom: number, right: number, top: number): Pa
 });
 
 const date = pdfDate({ year: 2026, month: 12, day: 19, hour: 12, minute: 0, second: 0, offset: 'Z' });
-const write = (item: ClipGroup | undefined): Uint8Array =>
-  writeIllustratorPdf({ artboards: [{ width: 600, height: 800 }], layers: [{ name: 'Art', items: item === undefined ? [] : [item] }], lastModified: date });
+const write = (item: ClipGroup | undefined, size: readonly [number, number] = [600, 800]): Uint8Array =>
+  writeIllustratorPdf({
+    artboards: [{ width: size[0], height: size[1] }],
+    layers: [{ name: 'Art', items: item === undefined ? [] : [item] }],
+    lastModified: date,
+  });
 
 const AT_ORIGIN: PagePlacement = { matrix: [1, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 200, 100) };
 
@@ -587,6 +591,41 @@ describe('convertPageToItems', () => {
       expect(wide('14400.001', 'S').placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'stroke-width', count: 1 }], approximated: [] }]);
       expect(wide('14400.001', 'B').placements).toStrictEqual([
         { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [SQUARE_ITEM] }, refused: [{ construct: 'stroke-width', count: 1 }], approximated: [] },
+      ]);
+    });
+
+    it.each([
+      { case: 'a fill under a clip far outside the page', content: `-20000 -20000 40000 40000 re W n ${CMYK} ${SQUARE}`, placement: AT_ORIGIN },
+      { case: 'a fill far outside the page', content: `${CMYK} -100000 -100000 200000 200000 re f`, placement: AT_ORIGIN },
+      { case: 'a fill under an outline past 8192', content: `${CMYK} ${SQUARE}`, placement: { matrix: [1, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 9000, 100) } },
+      // The outline leaves the box at its left edge, so the box, which ends past 8192, clips the fill.
+      { case: 'a fill under a box past 8192', content: `${CMYK} ${SQUARE}`, placement: { matrix: [1, 0, 0, 1, 8000, 0], clip: rectangle(7990, 0, 8100, 100) } },
+    ] satisfies ReadonlyArray<{ readonly case: string; readonly content: string; readonly placement: PagePlacement }>)(
+      'refuses $case as off the canvas',
+      ({ content, placement }) => {
+        expect(convert({ content }, { placements: [placement] }).placements).toStrictEqual([
+          { item: undefined, refused: [{ construct: 'off-canvas', count: 1 }], approximated: [] },
+        ]);
+      },
+    );
+
+    it.each([
+      // An artboard 1 pt wide puts the highest coordinate at 8192, and one 14400 pt wide the lowest at -991.
+      { edge: 'highest', at: 7992, past: 7992.01, artboard: [1, 1] as const },
+      { edge: 'lowest', at: -991, past: -991.01, artboard: [14_400, 14_400] as const },
+    ])('writes a fill at the $edge coordinate every artboard admits and refuses one past it', ({ at, past, artboard }) => {
+      const page = sourcePdf({ content: `${CMYK} 0 0 200 100 re f` });
+      // An outline inside the page box, so that no box clip is added.
+      const placed = (offset: number): PagePlacement => ({ matrix: [1, 0, 0, 1, offset, offset], clip: rectangle(at + 1, at + 1, at + 199, at + 99) });
+      const kept = convertPageToItems(loadDocument(page), 0, { placements: [placed(at)] }).placements[0];
+      expect(kept).toStrictEqual({
+        item: { kind: 'clipGroup', clip: placed(at).clip, items: [filled([0, 0, 0, 1], at, at, at + 200, at + 100)] },
+        refused: [],
+        approximated: [],
+      });
+      expect(write(kept?.item, artboard)).toBeInstanceOf(Uint8Array);
+      expect(convert({ content: `${CMYK} 0 0 200 100 re f` }, { placements: [placed(past)] }).placements).toStrictEqual([
+        { item: undefined, refused: [{ construct: 'off-canvas', count: 1 }], approximated: [] },
       ]);
     });
 

@@ -16,7 +16,7 @@ import { InvalidArgumentError, walkGeometry } from '@pdfwright/core';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { hasOpenSubpath, hasUnwrittenStrokeStyle } from '../model/unwrittenFeatures.ts';
-import { exceedsStrokeWidthLimit } from '../model/validateDocument.ts';
+import { ARTBOARD_SIZE_LIMIT, canvasRange, exceedsStrokeWidthLimit } from '../model/validateDocument.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
 
 import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
@@ -65,6 +65,7 @@ export interface ConvertPageToItemsOptions {
  * - `stroke-style`: a stroke whose cap, join, miter limit or dash is not the default the writer draws.
  * - `stroke-transform`: a stroke whose pen, under the paint's matrix and the placement, is an ellipse whose edge lies more than 0.01 pt from that of the circle of its mean width, which it is written as (8.4.3.2).
  * - `stroke-width`: a stroke written wider than the 14400 points the writer writes.
+ * - `off-canvas`: a paint with a control point, or under a clip or the placement's clip or box with one, outside -991 to 8192 points on either axis, the part of the Illustrator canvas the writer accepts on every artboard size.
  * - `nesting-depth`: the groups and clipping groups around the item would nest it deeper than the visible page's 28 graphics state levels (ISO 32000-1:2008, Annex C, Table C.1), as the writer draws it on a layer at opacity 1.
  */
 export type RefusedConstruct =
@@ -89,6 +90,7 @@ export type RefusedConstruct =
   | 'stroke-style'
   | 'stroke-transform'
   | 'stroke-width'
+  | 'off-canvas'
   | 'nesting-depth';
 
 /** A conversion that keeps every plate but changes a colour definition; none is made yet. */
@@ -407,6 +409,31 @@ const containersOf = (clip: PaintClip | undefined, groups: ReadonlyArray<PaintTr
   return { containers, levels: nodes.length * PAGE_NESTING.clipGroup + drawn * PAGE_NESTING.group };
 };
 
+// The canvas window narrows from below as the artboard grows and from above as it shrinks, so the largest artboard gives the lowest coordinate every artboard admits and the smallest the highest; every size up to 1 point gives the same window as 0.
+const [CANVAS_LOWEST] = canvasRange(ARTBOARD_SIZE_LIMIT);
+const [, CANVAS_HIGHEST] = canvasRange(0);
+
+// Whether every control point of a geometry passes `test`.
+const everyPoint = (geometry: PathGeometry, test: (point: Point) => boolean): boolean =>
+  geometry.subpaths.every(
+    subpath =>
+      test(subpath.start) &&
+      subpath.segments.every(segment =>
+        segment.kind === 'line'
+          ? test(segment.to)
+          : segment.kind === 'curve'
+            ? test(segment.control1) && test(segment.control2) && test(segment.to)
+            : test(segment.control) && test(segment.to),
+      ),
+  );
+
+const onCanvas = (geometry: PathGeometry): boolean =>
+  everyPoint(geometry, ([x, y]) => {
+    const u = coordinateNumber(x);
+    const v = coordinateNumber(y);
+    return u >= CANVAS_LOWEST && u <= CANVAS_HIGHEST && v >= CANVAS_LOWEST && v <= CANVAS_HIGHEST;
+  });
+
 const checkMatrix = (matrix: AffineMatrix, at: number): void => {
   const [a, b, c, d] = matrix;
   if (!matrix.every(value => Number.isFinite(value)) || a * d - b * c === 0) {
@@ -423,24 +450,13 @@ const leavesBox = (clip: PathGeometry, [a, b, c, d, e, f]: AffineMatrix, width: 
   const determinant = a * d - b * c;
   const { sum, difference } = singularValues([a, b, c, d, e, f]);
   const tolerance = ACCURACY / (sum + difference);
-  const outside = ([x, y]: Point): boolean => {
+  return !everyPoint(clip, ([x, y]) => {
     const u = coordinateNumber(x) - e;
     const v = coordinateNumber(y) - f;
     const boxX = (d * u - c * v) / determinant;
     const boxY = (a * v - b * u) / determinant;
-    return boxX < -tolerance || boxX > width + tolerance || boxY < -tolerance || boxY > height + tolerance;
-  };
-  return clip.subpaths.some(
-    subpath =>
-      outside(subpath.start) ||
-      subpath.segments.some(segment =>
-        segment.kind === 'line'
-          ? outside(segment.to)
-          : segment.kind === 'curve'
-            ? outside(segment.control1) || outside(segment.control2) || outside(segment.to)
-            : outside(segment.control) || outside(segment.to),
-      ),
-  );
+    return boxX >= -tolerance && boxX <= width + tolerance && boxY >= -tolerance && boxY <= height + tolerance;
+  });
 };
 
 // The area of a clip node, which a chain holds only with a path enclosing some area.
@@ -461,9 +477,25 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
   const open: Array<{ readonly container: Container; readonly items: Array<Item> }> = [];
   // The levels the path, the placement's own clip and the box spend.
   const base = PAGE_NESTING.path + PAGE_NESTING.clipGroup * (box === undefined ? 1 : 2);
-  const emit = ({ containers, levels }: Chain, item: PathItem, alpha: number): boolean => {
+  // Each clip node's area under the placement, mapped once, and whether it lies on the canvas.
+  const areas = new Map<PaintClip, { readonly clip: PathGeometry; readonly onCanvas: boolean }>();
+  const areaOfNode = (node: PaintClip): { readonly clip: PathGeometry; readonly onCanvas: boolean } => {
+    let known = areas.get(node);
+    if (known === undefined) {
+      const clip = clipArea(node, matrix);
+      known = { clip, onCanvas: onCanvas(clip) };
+      areas.set(node, known);
+    }
+    return known;
+  };
+  const placedOnCanvas = onCanvas(placement.clip) && (box === undefined || onCanvas(box));
+  // Adds the item inside its containers, or gives the construct that keeps the writer from writing it there.
+  const emit = ({ containers, levels }: Chain, item: PathItem, alpha: number): 'nesting-depth' | 'off-canvas' | undefined => {
     if (base + levels + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
-      return false;
+      return 'nesting-depth';
+    }
+    if (!placedOnCanvas || !onCanvas(item.geometry) || containers.some(container => 'id' in container && !areaOfNode(container).onCanvas)) {
+      return 'off-canvas';
     }
     if (box !== undefined && root.length === 0) {
       root.push({ kind: 'clipGroup', clip: box, items: inner });
@@ -478,14 +510,14 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       const parent = open.at(-1)?.items ?? inner;
       parent.push(
         'id' in container
-          ? { kind: 'clipGroup', clip: clipArea(container, matrix), items }
+          ? { kind: 'clipGroup', clip: areaOfNode(container).clip, items }
           : { kind: 'group', opacity: container.alpha, isolated: container.isolated, items },
       );
       open.push({ container, items });
     }
     // ISO 32000-1:2008, 11.4 and 11.6.6: an object at alpha a composites as a group holding it alone at opacity a.
     (open.at(-1)?.items ?? inner).push(alpha < 1 ? { kind: 'group', opacity: alpha, items: [item] } : item);
-    return true;
+    return undefined;
   };
   // The width the stroke is written at, or why it is not: the placement makes its pen an ellipse whose edge moves by more than 0.01 pt between its axes (ISO 32000-1:2008, 8.4.3.2), or the width passes the writer's.
   const penWidth = (stroke: PageStroke): number | 'stroke-transform' | 'stroke-width' => {
@@ -513,10 +545,10 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     if (draw.kind === 'stroke') {
       const width = penWidth(draw);
       const geometry = strokeGeometryOf(draw.path, matrix);
-      if (typeof width === 'string') {
-        refuse(width);
-      } else if (geometry !== undefined && !emit(draw.chain, { kind: 'path', geometry, stroke: strokeOf(draw, width) }, draw.alpha)) {
-        refuse('nesting-depth');
+      const outcome =
+        typeof width === 'string' || geometry === undefined ? width : emit(draw.chain, { kind: 'path', geometry, stroke: strokeOf(draw, width) }, draw.alpha);
+      if (typeof outcome === 'string') {
+        refuse(outcome);
       }
       continue;
     }
@@ -527,11 +559,12 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       refuse(width);
     }
     const stroke = pair !== undefined && typeof width === 'number' ? strokeOf(pair, width) : undefined;
-    if (
-      geometry !== undefined &&
-      !emit(draw.chain, stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke }, draw.alpha)
-    ) {
-      refuse('nesting-depth', stroke === undefined ? 1 : 2);
+    const outcome =
+      geometry === undefined
+        ? undefined
+        : emit(draw.chain, stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke }, draw.alpha);
+    if (outcome !== undefined) {
+      refuse(outcome, stroke === undefined ? 1 : 2);
     }
   }
   return {
