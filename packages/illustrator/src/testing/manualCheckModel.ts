@@ -11,11 +11,16 @@ import type {
   Stroke,
   Subpath,
 } from '../model/illustratorDocument.ts';
+import type { OutlineTextOptions } from '../text/outlineText.ts';
+import type { OpenTypeFont } from '@pdfwright/core';
 
 import { loadDocument, mm, pdfDate } from '@pdfwright/core';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
 
 import { convertPageToItems } from '../convert/convertPageToItems.ts';
+import { outlineText } from '../text/outlineText.ts';
+
+import { labelCff, labelTrueType } from './labelFonts.ts';
 
 const point = (x: number, y: number): Point => [mm(x), mm(y)];
 const CURVE = 0.5522847498;
@@ -569,5 +574,36 @@ export const placedArtworkManualCheckModel = (): IllustratorDocument => {
     layers: [{ name: 'Placed artwork', items }],
     lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 12, minute: 0, second: 0, offset: 'Z' }),
     title: 'Illustrator placed artwork check',
+  };
+};
+
+// A label outlined with `outlineText`, which must have a glyph with an outline.
+const label = (font: OpenTypeFont, text: string, options: OutlineTextOptions): Item => {
+  const group = outlineText(font, text, options);
+  if (group === undefined) {
+    throw new Error('the label must have an outline');
+  }
+  return group;
+};
+
+/** Four labels outlined with `outlineText` at 36 points in the synthetic label fonts: TrueType `o` with its counter, the composite `=`, `x` with a mark below and one above and the shifted `l`, in black; CFF `あ` with its counter, in black; `o=` stroked in magenta with no fill; and `ol` in cyan, turned a quarter anticlockwise. */
+export const outlinedTextManualCheckModel = (): IllustratorDocument => {
+  const trueType = labelTrueType();
+  const black = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
+  return {
+    artboards: [{ width: 200, height: 140 }],
+    layers: [
+      {
+        name: 'Outlined text',
+        items: [
+          label(trueType, 'o=x\u0323\u0301 l', { fontSize: 36, matrix: [1, 0, 0, 1, 20, 90], fill: black }),
+          label(labelCff(), '\u3042', { fontSize: 36, matrix: [1, 0, 0, 1, 140, 90], fill: black }),
+          label(trueType, 'o=', { fontSize: 36, matrix: [1, 0, 0, 1, 20, 20], stroke: { paint: { kind: 'process', cmyk: [0, 1, 0, 0] }, width: 1 } }),
+          label(trueType, 'ol', { fontSize: 36, matrix: [0, 1, -1, 0, 180, 20], fill: { paint: { kind: 'process', cmyk: [1, 0, 0, 0] } } }),
+        ],
+      },
+    ],
+    lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+    title: 'Illustrator outlined text check',
   };
 };

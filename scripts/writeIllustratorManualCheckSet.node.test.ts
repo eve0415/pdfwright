@@ -84,6 +84,21 @@ const summary = (item: Item): ItemSummary => {
   }
 };
 
+// An item of the outlined-text variant: a group as its paths' subpath counts, fill colours and stroke colours and widths.
+const glyphPaths = (item: Item): ReadonlyArray<unknown> =>
+  item.kind === 'group'
+    ? item.items.map(child =>
+        child.kind === 'path'
+          ? [
+              child.geometry.subpaths.length,
+              child.geometry.fillRule,
+              child.fill?.paint.kind === 'process' ? child.fill.paint.cmyk : undefined,
+              child.stroke?.paint.kind === 'process' ? [child.stroke.paint.cmyk, child.stroke.width] : undefined,
+            ]
+          : child.kind,
+      )
+    : [item.kind];
+
 // One copy of the placed design: its octagon, the ramp under its square clip at `bounds`, the spot square, the group of two squares under its form's BBox, and the overprinting bar.
 const placedCopy = (
   raster: readonly [number, number],
@@ -232,6 +247,39 @@ describe('illustrator manual-check file set', () => {
           placedCopy([8, 16], { x: 155, y: 25, width: 30, height: 60 }),
           placedCopy([16, 8], { x: 25, y: 195, width: 60, height: 30 }),
           placedCopy([16, 8], { x: 145, y: 195, width: 60, height: 30 }),
+        ],
+      ]);
+    });
+  });
+
+  it('writes the outlined-text variant as four groups of one path for each glyph with an outline, a glyph of several contours as one path', async () => {
+    await withManualCheckSet(async directory => {
+      const { document } = readIllustratorPdf(await readFile(path.join(directory, '16-outlined-text.pdf')));
+      const [layer] = document.layers;
+      const black = [0, 0, 0, 1];
+      const cyan = [1, 0, 0, 0];
+      const magenta = [[0, 1, 0, 0], 1];
+      expect([layer?.name, layer?.items.map(glyphPaths)]).toStrictEqual([
+        'Outlined text',
+        [
+          // o, =, the mark below, the mark above, x and l, the marks drawn before their base.
+          [
+            [2, 'nonzero', black, undefined],
+            [2, 'nonzero', black, undefined],
+            [1, 'nonzero', black, undefined],
+            [1, 'nonzero', black, undefined],
+            [1, 'nonzero', black, undefined],
+            [1, 'nonzero', black, undefined],
+          ],
+          [[2, 'nonzero', black, undefined]],
+          [
+            [2, 'nonzero', undefined, magenta],
+            [2, 'nonzero', undefined, magenta],
+          ],
+          [
+            [2, 'nonzero', cyan, undefined],
+            [1, 'nonzero', cyan, undefined],
+          ],
         ],
       ]);
     });
