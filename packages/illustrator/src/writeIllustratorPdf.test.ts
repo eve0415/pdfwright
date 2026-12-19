@@ -21,7 +21,7 @@ import { rawZstandardFrame } from './testing/rawZstandardFrame.ts';
 import { readIllustratorContainer, readIllustratorPdf } from './testing/readIllustratorPdf.ts';
 import { writeIllustratorPdfExample } from './testing/writeIllustratorPdfExample.ts';
 
-import { writeIllustratorPdf } from './index.ts';
+import { saveIllustratorPdf, writeIllustratorPdf } from './index.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
 const model: IllustratorDocument = {
@@ -97,6 +97,18 @@ describe('single-artboard output', () => {
 });
 
 describe('illustrator PDF writer', () => {
+  it('saves the bytes it writes as a stream of the saved chunks', async () => {
+    const options: WriteIllustratorPdfOptions = { nativeOrigin: 'artboard-top-left', fractionDigits: 3 };
+    const saved = saveIllustratorPdf(model, options);
+    const chunks: Array<Uint8Array> = [];
+    for await (const chunk of saved.toStream()) {
+      chunks.push(chunk);
+    }
+    expect(chunks).toStrictEqual([...saved.chunks]);
+    expect(chunks.length).toBeGreaterThan(5);
+    expect(saved.toBytes()).toStrictEqual(writeIllustratorPdf(model, options));
+  });
+
   it('retains Japanese layer names in the native copy and wraps every visible layer in order', () => {
     const names = ['プライマー', '白ベタ', 'デザイン', 'カットライン', '裏面', '裏白ベタ'];
     const items = model.layers.flatMap(layer => layer.items);

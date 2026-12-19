@@ -2,7 +2,7 @@ import type { IllustratorDocument } from './model/illustratorDocument.ts';
 import type { AdmittedFeature } from './model/unwrittenFeatures.ts';
 import type { WriteNativeOptions } from './native/writeNative.ts';
 import type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
-import type { DocumentOptions } from '@pdfwright/core';
+import type { BufferedSavedPdf, DocumentOptions } from '@pdfwright/core';
 
 import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, createDocument } from '@pdfwright/core';
 
@@ -57,12 +57,12 @@ const checkCompatibility = ({ compatibility, compression }: WriteIllustratorPdfO
   }
 };
 
-/** Writes the PDF `writeIllustratorPdf` writes, refusing every value the writer does not write except the `admitted` ones. */
-export const writeIllustratorFile = (
+/** Saves the PDF `saveIllustratorPdf` saves, refusing every value the writer does not write except the `admitted` ones. */
+export const saveIllustratorFile = (
   model: IllustratorDocument,
   options: WriteIllustratorPdfOptions,
   admitted: ReadonlyArray<AdmittedFeature>,
-): Uint8Array<ArrayBuffer> => {
+): BufferedSavedPdf => {
   const { compression, fractionDigits } = options;
   const supplied: unknown = compression;
   if (
@@ -85,5 +85,5 @@ export const writeIllustratorFile = (
   } else {
     attachPrivateData(document, page, { native, lastModified, options: { compression: compression ?? 'zstandard' } });
   }
-  return document.save().toBytes();
+  return document.save();
 };
