@@ -755,6 +755,28 @@ describe('groups', () => {
     ]);
   });
 
+  // 8.10.2, Table 95: the group's BBox clips it, intersected with the clip in force at Do, which begin-group gives.
+  it('gives begin-group the clip in force where the group is drawn, which its BBox clip takes as its parent', () => {
+    const { events } = drawRun({ content: '0 0 50 50 re W n /G Do', resources: '/XObject<</G 110 0 R>>' }, [
+      form(110, '/BBox[0 0 10 10]/Group<</S/Transparency>>', '0 0 1 1 re f'),
+    ]);
+    expect(events.map(event => event.kind)).toStrictEqual(['clip', 'begin-group', 'clip', 'paint', 'end-group']);
+    const [pageClip, begin, boxClip] = events;
+    if (pageClip?.kind !== 'clip' || begin?.kind !== 'begin-group' || boxClip?.kind !== 'clip') {
+      throw new Error('the events are not those expected');
+    }
+    expect([begin.clip === pageClip.clip, boxClip.clip.parent === pageClip.clip, begin.clip === boxClip.clip]).toStrictEqual([true, true, false]);
+  });
+
+  it('gives begin-group no clip when none is in force where the group is drawn', () => {
+    const { events } = drawRun({ content: '/G Do', resources: '/XObject<</G 110 0 R>>' }, [
+      form(110, '/BBox[0 0 10 10]/Group<</S/Transparency>>', '0 0 1 1 re f'),
+    ]);
+    expect(events.map(event => event.kind)).toStrictEqual(['begin-group', 'clip', 'paint', 'end-group']);
+    const [begin, boxClip] = events;
+    expect([begin?.kind === 'begin-group' && begin.clip, boxClip?.kind === 'clip' && boxClip.clip.parent]).toStrictEqual([undefined, undefined]);
+  });
+
   // 11.6.5.2: the soft mask's group is drawn where gs sets it, and the paints after it carry the mask.
   it('encloses the drawing of a soft mask group in soft-mask events, gives later paints the mask and drops it where SMask None removes it', () => {
     const { events } = drawRun(

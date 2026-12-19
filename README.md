@@ -234,7 +234,7 @@ These functions read a loaded document without changing it. Damaged content neve
 - `listColorants` lists each page's colorants as painted, selected or only declared.
 - `listOptionalContent` lists the optional content groups, with each group's default state and lock, the pages that name and paint each group, and the tree in which the default configuration presents them.
 - `walkPaints` calls back with each painting operation of a page and what it marks.
-- `walkGeometry` calls back with the same paints, the path, line style and clip each paints with, and each clipping path.
+- `walkGeometry` calls back with the same paints, the path, line style and clip each paints with, the image each image paint draws and the transparency groups each is drawn in, and each clipping path.
 - `extractText` returns the glyphs a page shows with their text, position and visibility.
 - `matchText` compares the text a page shows with an intended text.
 

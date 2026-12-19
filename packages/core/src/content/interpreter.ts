@@ -627,6 +627,8 @@ export type DrawEvent =
       readonly softMask: SoftMask | undefined;
       /** The state the group's content starts in, with the form's matrix and BBox clip. */
       readonly state: GraphicsState;
+      /** The clip in force where the group is drawn, which its BBox clip intersects. */
+      readonly clip: DrawClip | undefined;
       readonly hidden: boolean;
       readonly sequence: number;
     }
@@ -2837,6 +2839,7 @@ class Interpreter {
           blendMode: base.blendMode,
           softMask: base.softMask,
           state,
+          clip: base.drawClip,
           hidden: drawing.hidden !== false,
         };
       },

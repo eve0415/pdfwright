@@ -1,8 +1,9 @@
-import type { DrawClip, DrawEvent, DrawGlyph, DrawShape, InterpretControl, LineStyle, PaintEvent } from '../../content/interpreter.ts';
+import type { DrawClip, DrawEvent, DrawGlyph, DrawShape, GraphicsState, InterpretControl, LineStyle, PaintEvent } from '../../content/interpreter.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 import type { HeldBytes } from '../../document/heldBytes.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
+import type { PdfReference } from '../../object/pdfObject.ts';
 import type {
   PagePaint,
   PaintCommon,
@@ -106,16 +107,41 @@ export interface GeometryClip {
 }
 
 /**
+ * A transparency group XObject a paint is drawn in (ISO 32000-1:2008, 11.6.6): `reference` names the form XObject, undefined where it is not an indirect object; `isolated` and `knockout` are its group attributes I and K (Table 147); `alpha` and `blendMode` are the nonstroking alpha constant and blend mode in force where it is drawn, which composite the group as a whole (11.6.4.4) and are not folded into those of any group around it; `clip` is the innermost node of the clip in force where it is drawn, which the node of its BBox takes as its parent.
+ * One frozen object is made for each draw of a group and shared by every paint of that draw, so two draws of one form give two objects.
+ */
+export interface PaintTransparencyGroup {
+  readonly reference: PdfReference | undefined;
+  readonly alpha: number;
+  readonly isolated: boolean;
+  readonly knockout: boolean;
+  readonly blendMode: string;
+  readonly clip: PaintClip | undefined;
+}
+
+/**
  * A paint with its geometry: `path` for a `fill` or `stroke`, undefined for every other operation, where a point of the path is not finite in page space, and, with no warning, where the painting operator has no current path to paint (ISO 32000-1:2008, 8.5.3); `line` for a `stroke` or `text-stroke`, undefined for every other operation; `clip`, the innermost node of the clip in force, undefined where nothing clips the paint.
+ * `image`, for an `image` or `image-mask` paint, is the image XObject it draws, whose samples `LoadedDocument.imageRows` reads; undefined for an inline image (8.9.7) and for every other operation.
+ * `transparencyGroups` holds the transparency groups the paint is drawn in, outermost first, empty outside any group; the paint's `alpha` is the product of its own alpha constant and theirs. A soft mask's group is drawn in a context of its own (11.6.5.2), so its paints start with none. A tiling pattern's cell carries those of the paint that draws it, and its paints' `alpha` also carries that paint's alpha constant, and their `blendMode` that paint's blend mode where it is not Normal and none of the groups the cell is drawn in has one other than Normal, even where a group the cell draws has one, since the cell is composited with them as an implicit non-isolated group that no entry gives (11.6.7). The arrays are frozen and shared by the paints drawn in the same draws.
  * The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object. Where one of them is in a tiling pattern's colour, its area is given as a `pattern-fill` or `pattern-stroke` clip node with that path object in its place.
  */
-export type GeometryPaint = PagePaint & { readonly path: PaintPath | undefined; readonly line: PaintLine | undefined; readonly clip: PaintClip | undefined };
+export type GeometryPaint = PagePaint & {
+  readonly path: PaintPath | undefined;
+  readonly line: PaintLine | undefined;
+  readonly clip: PaintClip | undefined;
+  readonly image: PdfReference | undefined;
+  readonly transparencyGroups: ReadonlyArray<PaintTransparencyGroup>;
+};
 
 interface Geometry {
   readonly path: PaintPath | undefined;
   readonly line: PaintLine | undefined;
   readonly clip: PaintClip | undefined;
+  readonly image: PdfReference | undefined;
+  readonly transparencyGroups: ReadonlyArray<PaintTransparencyGroup>;
 }
+
+const NO_TRANSPARENCY_GROUPS: ReadonlyArray<PaintTransparencyGroup> = Object.freeze([]);
 
 const finiteMatrix = (matrix: ReadonlyArray<number>): boolean => matrix.every(value => Number.isFinite(value));
 
@@ -152,6 +178,10 @@ class GeometryProjection implements PaintFields<Geometry> {
   // For each cell or soft-mask group being drawn, the paints its paint found, and the node a clip with no parent there intersects: for a cell, its paint's area or clip; for a soft-mask group, none, as it is drawn in a context of its own (11.6.5.2).
   private readonly cellPaints: Array<number> = [];
   private readonly roots: Array<PaintClip | undefined> = [];
+  // The transparency groups of each group, cell and soft-mask group being drawn, the innermost last, and those of the paints in each state a group or cell starts, which the interpreter gives a compositing object of its own; a paint is given at its event's state, since a Type 3 text paint can be given after the group it is shown in ends.
+  private readonly chains: Array<ReadonlyArray<PaintTransparencyGroup>> = [];
+  private readonly groupChains = new WeakMap<GraphicsState['group'], ReadonlyArray<PaintTransparencyGroup>>();
+  private readonly references = new WeakMap<PdfReference, PdfReference>();
 
   constructor(maxPathPoints: number, walk: PaintWalkHandle<GeometryClip>) {
     this.maxPathPoints = maxPathPoints;
@@ -174,7 +204,23 @@ class GeometryProjection implements PaintFields<Geometry> {
     if (pathed && path === undefined && transform !== undefined) {
       this.walk.damaged(`paint ${String(sequence)} is reported without its path: a point of it is not finite in page space`);
     }
-    return { path, line: lined ? this.line(event.state.line) : undefined, clip };
+    const image = (operation === 'image' || operation === 'image-mask') && shape?.kind === 'image' ? this.reference(shape.reference) : undefined;
+    const transparencyGroups =
+      event === undefined ? (this.chains.at(-1) ?? NO_TRANSPARENCY_GROUPS) : (this.groupChains.get(event.state.group) ?? NO_TRANSPARENCY_GROUPS);
+    return { path, line: lined ? this.line(event.state.line) : undefined, clip, image, transparencyGroups };
+  }
+
+  // A frozen copy of a reference the interpreter read, made once for each.
+  private reference(reference: PdfReference | undefined): PdfReference | undefined {
+    if (reference === undefined) {
+      return undefined;
+    }
+    let copy = this.references.get(reference);
+    if (copy === undefined) {
+      copy = Object.freeze({ kind: 'reference', objectNumber: reference.objectNumber, generation: reference.generation });
+      this.references.set(reference, copy);
+    }
+    return copy;
   }
 
   paint(event: PaintEvent): void {
@@ -242,6 +288,27 @@ class GeometryProjection implements PaintFields<Geometry> {
         const paint = this.paints[at];
         this.roots.push(this.areas[at]?.get(event.space) ?? (paint === undefined ? undefined : this.clipOf(paint.state.drawClip)));
         this.cellPaints.push(this.paints.length);
+        // The cell is drawn right after its paint, in the groups that paint is drawn in.
+        this.groupChains.set(event.state.group, this.chains.at(-1) ?? NO_TRANSPARENCY_GROUPS);
+        return undefined;
+      }
+      // ISO 32000-1:2008, 11.6.6: the group's paints are composited in it, and it with its alpha constant and blend mode into the groups around it. Its BBox node is made at its clip event inside the group, after this one, so the entry takes the clip it intersects, made before.
+      case 'begin-group': {
+        const entry: PaintTransparencyGroup = Object.freeze({
+          reference: this.reference(event.reference),
+          alpha: event.alpha,
+          isolated: event.isolated,
+          knockout: event.knockout,
+          blendMode: event.blendMode,
+          clip: this.clipOf(event.clip),
+        });
+        const chain = Object.freeze([...(this.chains.at(-1) ?? NO_TRANSPARENCY_GROUPS), entry]);
+        this.chains.push(chain);
+        this.groupChains.set(event.state.group, chain);
+        return undefined;
+      }
+      case 'end-group': {
+        this.chains.pop();
         return undefined;
       }
       case 'end-tiling': {
@@ -254,11 +321,13 @@ class GeometryProjection implements PaintFields<Geometry> {
         this.truncate(this.cellPaints.at(-1) ?? 0);
         this.roots.push(undefined);
         this.cellPaints.push(this.paints.length);
+        this.chains.push(NO_TRANSPARENCY_GROUPS);
         return undefined;
       }
       case 'end-soft-mask': {
         this.roots.pop();
         this.truncate(this.cellPaints.pop() ?? 0);
+        this.chains.pop();
         return undefined;
       }
       default: {
@@ -376,7 +445,7 @@ class GeometryProjection implements PaintFields<Geometry> {
 }
 
 /**
- * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, none where the painting operator has no current path, the line parameters of each stroke and glyph stroke, and the clip in force.
+ * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, none where the painting operator has no current path, the line parameters of each stroke and glyph stroke, the clip in force, the image XObject each image and image mask draws, and the transparency groups the paint is drawn in.
  * `visit` is also given the event of each clip node (`GeometryClip`), which `paints` does not count: each path `W` or `W*` makes, each BBox of a form, tiling pattern cell, soft-mask group and annotation appearance, the glyphs of each text object in render modes 4 to 7 but those in a Type 3 font, which paint in mode 7 and add no clip (ISO 32000-1:2008, 9.3.6), and the area each path painted in a tiling pattern's colour fills or strokes, which is no paint (8.7.3.1). A cell's paints are given once for each paint that draws the pattern, at the cell's position mapped to the page, under the cell's BBox, the paint's area or, for a paint without a path such as text or an image mask, the paint's clip, and the clip in force at the paint; a soft-mask group's clips start from its BBox alone (11.6.5.2).
  * A paint whose path has a point that is not finite in page space, as products of finite `cm` operands can make it, is given with `path: undefined`, a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`; where its `transform` is undefined, the warning walkPaints gives for that stands for both. A clip node whose path has such a point, or whose glyph has such a matrix, is given without its path or glyphs, with the same warning.
  * The walk reads what renderers read to draw paths and strokes, under the bounds `renderPage` gives its content interpretation at its default `keptStateScaleBytes`, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`; the clipping paths a page keeps at once count against 8,192, and their paths, text clip glyphs and the fonts of those glyphs against 4,718,592 bytes, a path at one byte a verb and 16 a point, past either of which it throws ResourceLimitError `clip-paths`; and the glyphs text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws ResourceLimitError `clip-glyphs`. A clipping path of more than 65,536 segments, which `renderPage` keeps as its verbs alone, keeps its points here and counts them, so a page `renderPage` renders can end here with `clip-paths`.
