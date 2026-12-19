@@ -142,13 +142,15 @@ export interface PaintClip {
 
 /**
  * The event of a clip node, given where the node is made: a path `W` or `W*` made after the paints of the operator ending the path, as 8.5.4 sets the clip after painting, and alone for `n`; a BBox as the first event of the stream it clips; a text clip at `ET`; and the area of a tiling pattern's paint before the paints of its cell. The fill and the stroke of `B`, `B*`, `b` and `b*` keep their order, fill first, whichever is in a tiling pattern's colour: the area takes that operation's place with the same `path` object, so a `pattern-fill` node comes before the stroke and a `pattern-stroke` node after the fill.
- * `sources` and `markedContent` are those a paint there would carry, and `hidden` says whether optional content hides the content around it; the clip applies either way (ISO 32000-1:2008, 8.11.3.1).
+ * `sources`, `markedContent`, `optionalContentGroups` and `transform` are those a paint there would carry: for a BBox, one inside the stream it clips, so that the groups of a form's OC entry (8.11.3.3) and the form's Matrix are in them, and for the area of a tiling pattern's paint, those of that paint. `transform` is undefined where the matrix is not finite, with a `bad-operands` warning unless the node is given without its path or glyphs, whose warning stands for both. `hidden` says whether optional content hides the content around it; the clip applies either way (ISO 32000-1:2008, 8.11.3.1).
  */
 export interface GeometryClip {
   readonly operation: 'clip';
   readonly clip: PaintClip;
   readonly sources: ReadonlyArray<PaintSource>;
   readonly markedContent: ReadonlyArray<PaintMarkedContent>;
+  readonly optionalContentGroups: ReadonlyArray<PdfReference>;
+  readonly transform: PaintCommon['transform'];
   readonly hidden: boolean;
 }
 
@@ -374,12 +376,25 @@ class GeometryProjection implements PaintFields<Geometry> {
       this.areas[this.areas.length - 1] = areas;
       this.areaBytes[this.areaBytes.length - 1] = (this.areaBytes.at(-1) ?? 0) + bytes;
     }
-    return this.walk.report(event.context.sources.length, () => ({
+    return this.report(node, event, event.state.ctm);
+  }
+
+  // Gives the event of a clip node made where `event` happened, under `ctm`.
+  private report(clip: PaintClip, event: PaintEvent | Extract<DrawEvent, { readonly kind: 'clip' }>, ctm: GraphicsState['ctm']): InterpretControl {
+    const { context, markedContent, optionalContentValues, hidden } = event;
+    const { sources } = context;
+    const transform = this.walk.transform(sources, ctm);
+    if (transform === undefined && (clip.path !== undefined || clip.glyphs !== undefined)) {
+      this.walk.damaged(`clip ${String(clip.id)} is reported without its transform: ${this.walk.notFinite(sources)} is not finite`);
+    }
+    return this.walk.report(sources.length, () => ({
       operation: 'clip',
-      clip: node,
-      sources: this.walk.sources(event.context.sources),
-      markedContent: this.walk.markedContent(event.markedContent),
-      hidden: event.hidden,
+      clip,
+      sources: this.walk.sources(sources),
+      markedContent: this.walk.markedContent(markedContent),
+      optionalContentGroups: this.walk.optionalContentGroups(markedContent, optionalContentValues),
+      transform,
+      hidden,
     }));
   }
 
@@ -388,14 +403,7 @@ class GeometryProjection implements PaintFields<Geometry> {
       case 'clip': {
         // A clip made after the latest paint, a form's BBox among them, may follow a Q that dropped the paint's clip in force.
         this.truncate(this.cellPaints.at(-1) ?? 0);
-        const node = this.nodeOf(event.clip);
-        return this.walk.report(event.context.sources.length, () => ({
-          operation: 'clip',
-          clip: node,
-          sources: this.walk.sources(event.context.sources),
-          markedContent: this.walk.markedContent(event.markedContent),
-          hidden: event.hidden,
-        }));
+        return this.report(this.nodeOf(event.clip), event, event.ctm);
       }
       // The interpreter draws a cell once, clipped by its BBox alone, and the paint's clip bounds where it is repeated; here the cell's clips intersect the paint's area or, without one, the paint's clip, so that a cell's paints carry the clip in force on the page.
       case 'begin-tiling': {
@@ -615,7 +623,7 @@ class GeometryProjection implements PaintFields<Geometry> {
  * `visit` is also given the event of each clip node (`GeometryClip`), which `paints` does not count: each path `W` or `W*` makes, each BBox of a form, tiling pattern cell, soft-mask group and annotation appearance, the glyphs of each text object in render modes 4 to 7 but those in a Type 3 font, which paint in mode 7 and add no clip (ISO 32000-1:2008, 9.3.6), and the area each path painted in a tiling pattern's colour fills or strokes, which is no paint (8.7.3.1). A cell's paints are given once for each paint that draws the pattern, at the cell's position mapped to the page, under the cell's BBox, the paint's area or, for a paint without a path such as text or an image mask, the paint's clip, and the clip in force at the paint; a soft-mask group's clips start from its BBox alone (11.6.5.2).
  * A paint whose path has a point that is not finite in page space, as products of finite `cm` operands can make it, or a glyph whose matrix is not, is given with `path: undefined` or `glyphs: undefined`, a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`; where its `transform` is undefined, the warning walkPaints gives for that stands for both. A clip node whose path has such a point, or whose glyph has such a matrix, is given without its path or glyphs, with the same warning.
  * The clip node of a text object that shows a string in render modes 4 to 7 that cannot be read, since no font is set, the font cannot be read, or its Encoding CMap or one that CMap uses is not available or cannot be read, is given without glyphs, and so without outlines, with a `font-unreadable` warning and `complete: false`, so that a paint under it is not taken for one under no text clip; `walkPaints`, which gives no clips, neither warns of it nor is incomplete for it.
- * The walk reads what renderers read to draw paths and strokes, under the bounds `renderPage` gives its content interpretation at its default `keptStateScaleBytes`, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`; the clipping paths a page keeps at once count against 8,192, and their paths, text clip glyphs and the fonts of those glyphs against 4,718,592 bytes, a path at one byte a verb and 16 a point, past either of which it throws ResourceLimitError `clip-paths`; and the glyphs text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws ResourceLimitError `clip-glyphs`. A clipping path of more than 65,536 segments, which `renderPage` keeps as its verbs alone, keeps its points here and counts them, so a page `renderPage` renders can end here with `clip-paths`.
+ * The walk reads what renderers read to draw paths and strokes, under the bounds `renderPage` gives its content interpretation at its default `keptStateScaleBytes`, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`; the clipping paths a page keeps at once count against 8,192, and their paths, text clip glyphs and the fonts of those glyphs against 4,718,592 bytes, a path at one byte a verb and 16 a point, past either of which it throws ResourceLimitError `clip-paths`; and the glyphs text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws ResourceLimitError `clip-glyphs`; and the optional content groups of a clip event, also where no paint is under them, count against the 1,000,000 entries of `optional-content-entries`. A clipping path of more than 65,536 segments, which `renderPage` keeps as its verbs alone, keeps its points here and counts them, so a page `renderPage` renders can end here with `clip-paths`.
  * Under a `maxHeldBytes`, the walk's copy of each clipping path kept is counted beside what the content interpreter counts of it, at 640 bytes and 88 for each point, a glyph of a text clip four points, until Q or the end of its stream drops it, and the area node of a tiling pattern's paint at the same figures, from the paint until the next paint or clip node after its cells, the end of the cell or soft-mask group the paint is drawn in, or the end of the walk. The glyphs of a text paint are counted at four points each, from the paint until the next paint event, before they are made.
  * Under `glyphOutlines: 'read'`, the outlines are read as `renderPage` reads them: the font programs are kept under `maxFontBytes`, `fontProvider` is asked for a font whose own program cannot be drawn, and the outline cache keeps 4 MiB counted of outlines with their public copies, the entries of 1,024 fonts, each with renderPage's charges. Under a `maxHeldBytes`, the outline cache is counted at 1.1 times what it counts, as `renderPage` counts it, the font programs as they count, each outline copy a text paint's glyphs hold once more at 320 bytes and 64 a point until the next paint event, and each copy a text clip's glyphs hold once at those figures until the walk ends, since a clip node is kept until `Q`.
  * The paths of paints and clip nodes, and the outlines of glyphs each time a glyph is given one, count against `maxPathPoints`. A `forms` option, `annotations: 'view'`, a `glyphOutlines` other than `none` and `read`, a `fontProvider` that is not a function and a `maxFontBytes` that is not a non-negative safe integer throw InvalidArgumentError, as do the arguments walkPaints refuses.

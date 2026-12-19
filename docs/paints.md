@@ -89,6 +89,7 @@ Each marked-content sequence with the tag `OC` and a named property list gives i
 
 Any other sequence gives an empty list, and so does an inline property list, which 8.11.3.2 does not make optional content.
 Each paint gives in `optionalContentGroups` the groups of the sequences open at it and of the `OC` entries of the annotation, forms and image drawing it (8.11.3.3), outermost first and each once; an annotation without an appearance gives those of its own `OC` entry.
+The [clip events](#clips) of `walkGeometry` give them in the same way, and the reads and merges below count for them as for paints.
 With `optionalContent: 'ignore'` every list is empty, since that mode reads no optional content.
 Compare the references by object number and generation, as `listOptionalContent` reports the groups.
 Collecting the groups reads each `OCGs` and visibility expression array of a membership dictionary again, after the read that decides its visibility, and both reads count against the 1,000,000 array entries of `optional-content-entries`, as does each distinct pair of lists of groups merged for a paint nested in more than one optional content value, at the groups of both lists; past them the walk throws `ResourceLimitError` with that reason.
@@ -311,14 +312,14 @@ A node's `kind` says what made it:
 
 Each glyph of a `glyphs` node gives the fields a text paint's glyph gives (see [Text glyphs](#text-glyphs)). Under `glyphOutlines: 'none'`, the default, the glyphs' outlines are not read, so a caller treats the area of a text clip as unknown; under `'read'`, where the node has `glyphs` and every glyph an outline and a known position, the clip is the area the glyphs' outlines enclose, filled as one nonzero path. Text in a Type 3 font is drawn in every render mode but 3 and adds no clip, since only mode 3 has any effect on it (9.3.6), so in mode 7 it gives the paints of its glyph procedures and no node.
 
-Each node is given to `visit` once, as an event `{ operation: 'clip', clip, sources, markedContent, hidden }`, where it is made:
+Each node is given to `visit` once, as an event `{ operation: 'clip', clip, sources, markedContent, optionalContentGroups, transform, hidden }`, where it is made:
 
 - a path `W` or `W*` made, after the paints of the operator that ends the path, since the clip is set after painting (8.5.4), and with no paint for `n`
 - a BBox, as the first event of the stream it clips
 - a text clip, at `ET`
 - the area of a tiling pattern, before the paints of its cell
 
-`sources` and `markedContent` are those a paint there would carry. `hidden` says whether optional content hides the content around the clip; the clip applies either way (8.11.3.1), so a clip set inside one layer bounds the paints of the next.
+`sources`, `markedContent`, `optionalContentGroups` and `transform` are those a paint there would carry, so the event of a BBox gives the groups of the form's `OC` entry and the matrix with the form's `Matrix`, and that of a tiling pattern's area gives those of the paint. `hidden` says whether optional content hides the content around the clip; the clip applies either way (8.11.3.1), so a clip set inside one layer bounds the paints of the next.
 
 ### Text clips that cannot be read
 
@@ -347,6 +348,7 @@ A soft-mask group is drawn in a context of its own (11.6.5.2), so the chain of i
 Products of finite `cm` operands can take the current transformation matrix, or a point it maps, past the finite numbers.
 A path with such a point is given as `path: undefined`, with a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`.
 Where the paint's `transform` is `undefined` too, the warning `walkPaints` gives for it stands for both.
+The event of a clip node has `transform: undefined` where the matrix in force is not finite, as a paint there does, with the same warning unless the node is given without its path or glyphs, whose warning stands for both.
 A text paint whose glyph's matrix is not finite under a finite `transform` is given with `glyphs: undefined` and the same warning, and a clip node with `path: undefined`, or `glyphs: undefined` where a glyph's matrix is not finite.
 
 ### What the walk adds
@@ -357,12 +359,13 @@ A text paint whose glyph's matrix is not finite under a finite `transform` is gi
 - the clipping paths a page keeps at once count against 8,192, past which it throws `clip-paths`
 - the paths, text clip glyphs and fonts of those glyphs that the clipping paths kept hold count against 4,718,592 bytes (4.5 MiB) at once, a path at one byte a verb and 16 a point, past which it throws `clip-paths`
 - the glyphs that text in render modes 4 to 7 adds to clips count against 262,144 over the page, those a `Q` has since dropped included, past which it throws `clip-glyphs`
+- the optional content groups of a clip event count against the 1,000,000 array entries of `optional-content-entries`, as those of a paint do ([Optional content](#optional-content)), also where no paint is under them
 
 These are not options. A clipping path of more than 65,536 segments, which `renderPage` keeps as its verbs alone, keeps its points here and counts them, so a page `renderPage` renders can end here with `clip-paths`.
 
 `maxPathPoints` bounds the points of the paths the walk reports over the page, those of paints and of clip nodes, 16,777,216 by default. A path in a form or another stream is counted each time it is drawn, a clip node once, when its event is given, and a path that paints and clip nodes share once, so a form of 5 points drawn 1,000 times counts 9,000 with the 4 points of its BBox at each draw. Under `glyphOutlines: 'read'`, the points of a glyph's outline count too, each time a glyph is given it ([Glyph outlines](#glyph-outlines)). Past it, the walk throws `ResourceLimitError` with reason `max-path-points` before it maps the path. One path holds at most 1,048,576 points whatever `maxPathPoints` is, past which the walk throws `path-points`, as `renderPage` does.
 
-The walk charges the processed bytes `walkPaints` charges, what the content interpreter charges for what it records for drawing, among them 16 bytes for each point of a path or clipping path, 544 for each clipping path and 48 for each glyph of a text clip, and the evaluation of each Separation space's tint transform at tint 1.0 for `fullTintAlternate`, beside the first alternate colour resolved in each colour space object under each resource chain, as [Tint transform charges](#tint-transform-charges) gives it. It charges nothing for the glyphs of text paints, whose matrices it computes from what the interpreter already holds, beyond the outlines `glyphOutlines: 'read'` reads ([Glyph outlines](#glyph-outlines)).
+The walk charges the processed bytes `walkPaints` charges, what the content interpreter charges for what it records for drawing, among them 16 bytes for each point of a path or clipping path, 544 for each clipping path and 48 for each glyph of a text clip, and the evaluation of each Separation space's tint transform at tint 1.0 for `fullTintAlternate`, beside the first alternate colour resolved in each colour space object under each resource chain, as [Tint transform charges](#tint-transform-charges) gives it. Where no paint is under the optional content of a clip event, it also charges what reading the groups' objects again charges. It charges nothing for the glyphs of text paints, whose matrices it computes from what the interpreter already holds, beyond the outlines `glyphOutlines: 'read'` reads ([Glyph outlines](#glyph-outlines)).
 
 Of each clipping path a page keeps until `Q` or the end of its stream, it holds the verbs, one byte each, and the points, 16 bytes each, and its node's copy in page space. Under a `maxHeldBytes`, the bound counts the copy beside the rest, at 640 bytes a node and 88 a point, a glyph of a text clip four points, until `Q` or the end of the stream drops the node: measured on Node 26, a node held 481 to 599 bytes beside its points, a point 49 bytes, since V8 keeps each coordinate of a frozen array that is not an integer as a number of its own, and a glyph 274 bytes with its frozen matrix and the fields that name it. The area node of a tiling pattern's paint, a page-space copy of the paint's path, is counted at the same figures from the paint until the next paint or clip node after its cells, the end of the cell or soft-mask group the paint is drawn in, or the end of the walk. The `glyphs` of a text paint are counted at four points a glyph, 352 bytes, before they are made, until the next paint event: measured as above at a text paint of 1,000 to 100,000 glyphs, a glyph held 274 bytes.
 

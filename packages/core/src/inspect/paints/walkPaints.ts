@@ -334,7 +334,7 @@ const NO_VALUES: ReadonlyArray<PdfDirectObject> = Object.freeze([]);
 const IDENTITY: NonNullable<PaintCommon['transform']> = Object.freeze([1, 0, 0, 1, 0, 0] as const);
 
 // Whether a paint is in the cell of a tiling pattern drawn by a paint with `depth` sources, or nested in one: the cell adds one source to those of the paint drawing it.
-const inUnplacedCell = (event: PaintEvent, depth: number): boolean => event.context.sources[depth]?.kind === 'tiling-pattern';
+const inUnplacedCell = (sources: ReadonlyArray<ContentSource>, depth: number): boolean => sources[depth]?.kind === 'tiling-pattern';
 
 // The paint kinds that paint in the current colour, which a d1 glyph procedure gives the fill colour of the text (Table 113).
 const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke', 'fill-stroke', 'text', 'image-mask', 'inline-image-mask']);
@@ -397,6 +397,11 @@ export interface PaintWalkHandle<E extends object> {
   /** The frozen snapshots paints carry of their sources and marked content. */
   readonly sources: (sources: ReadonlyArray<ContentSource>) => ReadonlyArray<PaintSource>;
   readonly markedContent: (sequences: ReadonlyArray<MarkedContent>) => ReadonlyArray<PaintMarkedContent>;
+  /** The optional content groups a paint with these open sequences and `PaintEvent.optionalContentValues` is under, as `PaintCommon.optionalContentGroups` gives them. */
+  readonly optionalContentGroups: (sequences: ReadonlyArray<MarkedContent>, values: ReadonlyArray<PdfDirectObject> | undefined) => ReadonlyArray<PdfReference>;
+  /** The transform a paint in these streams under `ctm` carries; `notFinite` names the matrix for want of which it has none. */
+  readonly transform: (sources: ReadonlyArray<ContentSource>, ctm: PaintEvent['state']['ctm']) => PaintCommon['transform'];
+  readonly notFinite: (sources: ReadonlyArray<ContentSource>) => string;
   /** A count named `holder` on the call's held-bytes ledger while it has a bound, counted at `multiplier`, undefined otherwise; what it holds when the walk ends, returns or throws, is given back then. */
   readonly account: (holder: string, multiplier?: HeldMultiplier) => HeldCount | undefined;
   /** With `PaintExtension.fullTints`, the alternate colour at tint 1.0 of the Separation colour the walk resolved for an event's space at `owner`, directly or as an Indexed space's base, resolved as a paint's `alternate` is; undefined where the walk resolved no alternate colour there, for any other space, for the colorants All and None, for an image and a shading, whose space the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give. It is taken from what resolving the colour kept, so it reads nothing. */
@@ -517,6 +522,9 @@ class PaintWalker<G extends object, E extends object> {
       report: (depth, make) => this.report(depth, make),
       sources: sources => this.sources(sources),
       markedContent: sequences => this.markedContent(sequences),
+      optionalContentGroups: (sequences, values = NO_VALUES) => this.groupsOfPaint(sequences, values),
+      transform: (sources, ctm) => this.transformIn(sources, ctm),
+      notFinite: sources => this.notFinite(sources),
       account: (holder, multiplier) => {
         const account = holding?.account(holder, multiplier);
         if (account !== undefined) {
@@ -688,6 +696,20 @@ class PaintWalker<G extends object, E extends object> {
       this.transforms.set(ctm, snapshot);
     }
     return snapshot;
+  }
+
+  private unplaced(sources: ReadonlyArray<ContentSource>): boolean {
+    return this.unplacedCells !== undefined && inUnplacedCell(sources, this.unplacedCells);
+  }
+
+  // The transform of a paint or clip in the streams `sources` under `ctm`; undefined in the cell of a tiling pattern that a paint under a matrix that is not finite draws, too.
+  private transformIn(sources: ReadonlyArray<ContentSource>, ctm: PaintEvent['state']['ctm']): PaintCommon['transform'] {
+    return this.unplaced(sources) ? undefined : this.transform(ctm);
+  }
+
+  // The matrix for want of which `transformIn` gives none, as a warning names it.
+  private notFinite(sources: ReadonlyArray<ContentSource>): string {
+    return this.unplaced(sources) ? 'that of the paint drawing its tiling pattern' : 'the current transformation matrix';
   }
 
   // The colour space a colour is given in, or undefined for one the walk does not describe.
@@ -904,14 +926,12 @@ class PaintWalker<G extends object, E extends object> {
     const overprint = paintOverprint(event, owner);
     const overprintMode = paintOverprintMode(event, owner);
     const { hidden } = event;
-    const unplaced = this.unplacedCells !== undefined && inUnplacedCell(event, this.unplacedCells);
-    const transform = unplaced ? undefined : this.transform(state.ctm);
+    const transform = this.transformIn(event.context.sources, state.ctm);
     const sources = this.sources(event.context.sources);
     const markedContent = this.markedContent(event.markedContent);
     const optionalContentGroups = this.groupsOfPaint(event.markedContent, event.optionalContentValues ?? NO_VALUES);
     if (transform === undefined) {
-      const matrix = unplaced ? 'that of the paint drawing its tiling pattern' : 'the current transformation matrix';
-      this.warnings.add('bad-operands', `paint ${String(sequence)} is reported without its transform: ${matrix} is not finite`);
+      this.warnings.add('bad-operands', `paint ${String(sequence)} is reported without its transform: ${this.notFinite(event.context.sources)} is not finite`);
       this.complete = false;
     }
     const extra = this.extension.fields(operation, event, shape, sequence, transform, owner);
@@ -1148,7 +1168,7 @@ class PaintWalker<G extends object, E extends object> {
     if (this.pending !== undefined && event.context.sources.length <= this.pending.context.sources.length && this.flush() === 'stop') {
       return 'stop';
     }
-    if (this.unplacedCells !== undefined && !inUnplacedCell(event, this.unplacedCells)) {
+    if (this.unplacedCells !== undefined && !inUnplacedCell(event.context.sources, this.unplacedCells)) {
       this.unplacedCells = undefined;
     }
     this.extension.paint(event);

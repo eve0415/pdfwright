@@ -318,6 +318,7 @@ const expectedInputs = {
   selectionStreamsSource: '46dc657cb82330fe053360c4023bbe269e5572fc1418c515fa6139d6e03f2907',
   selectionFormSource: '05ed3bd3387a57f1a035f3f1b787261886101e4f88a8d2abfd0fef20532b2343',
   selectionMembershipSource: '686b1897c7e325abdbf87a25a57777b9747aca984c171d40c7430c95982fbd1c',
+  clipGroupsSource: '651d692c6786d3af6176994f5b6ed005e3243a7031bdebc624e33a80cc64ee88',
   lostTextClipSource: 'd6da984ec9ac9a73ba727cdf7e6b6d67b1fccbaedc4d8fe4fc919774c9469b3d',
   paintGroupsSource: '2faed7479db7eb822dd93e3601a3be0a0281310b5dc97599a2f6ee4d8a9c9b1a',
   overprintSource: '5121d5d616ce19e44b95053800d225d623ec9937c06c79d3366882e85074b2b9',
@@ -1381,6 +1382,26 @@ const shadingOverprintSource = (): Uint8Array<ArrayBuffer> =>
         { number: 4, body: streamBody('', '/Pattern cs /P scn 0 0 10 10 re f 20 0 10 10 re f') },
         { number: 21, body: 'true' },
         { number: 22, body: '1' },
+      ],
+    },
+  ]).bytes;
+
+// A page that draws a form whose OC entry is a membership dictionary with an indirect OCGs (ISO 32000-1:2008, 8.11.3.3) and that clips and paints nothing, so that only its clips ask for its groups.
+const clipGroupsSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[20 0 R 21 0 R]/D<<>>>>>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</XObject<</Fm 30 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', '/Fm Do') },
+        { number: 20, body: '<</Type/OCG/Name(A)>>' },
+        { number: 21, body: '<</Type/OCG/Name(B)>>' },
+        { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/OC 40 0 R', '0 0 10 10 re W n') },
+        { number: 40, body: '<</Type/OCMD/OCGs 41 0 R>>' },
+        { number: 41, body: '[20 0 R 21 0 R]' },
       ],
     },
   ]).bytes;
@@ -3954,6 +3975,7 @@ const inputs = {
   selectionStreamsSource: selectionSource(['/OC /A BDC 0 0 1 rg 0 0 10 10 re f', 'EMC /OC /B BDC 1 0 0 rg 20 0 10 10 re f EMC', '0.5 g 40 0 10 10 re f']),
   selectionFormSource: selectionSource(['/Fm Do /OC /B BDC /Fm Do EMC q 1 0 0 1 20 0 cm /Fm Do Q']),
   selectionMembershipSource: selectionMembershipSource(),
+  clipGroupsSource: clipGroupsSource(),
   lostTextClipSource: lostTextClipSource(),
   paintGroupsSource: paintGroupsSource(),
   overprintSource: overprintSource(),
@@ -4920,6 +4942,16 @@ const chargeMeasurements = () => {
     'walkGeometry.glyphOutlines': () => charged(inputs.trueTypeTextSource, document => walkGeometry(document, 0, () => undefined, { glyphOutlines: 'read' })),
     // The text clip of textClipSource, A and B in render mode 7, under glyphOutlines read: the clip node's two glyphs each charged their points once.
     'walkGeometry.glyphOutlinesClip': () => charged(inputs.textClipSource, document => walkGeometry(document, 0, () => undefined, { glyphOutlines: 'read' })),
+    'walkGeometry.clipGroups': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.clipGroupsSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            walkGeometry(document, 0, () => undefined);
+          },
+        };
+      }),
     'walkGeometry.lostTextClip': () => charged(inputs.lostTextClipSource, document => walkGeometry(document, 0, () => undefined)),
     'walkPaints.optionalContentGroups': () =>
       chargedOn(() => {
