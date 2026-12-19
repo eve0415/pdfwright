@@ -1,9 +1,20 @@
-import type { DrawShape, LineStyle, PaintEvent } from '../../content/interpreter.ts';
+import type { DrawClip, DrawEvent, DrawGlyph, DrawShape, InterpretControl, LineStyle, PaintEvent } from '../../content/interpreter.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
-import type { PagePaint, PaintCommon, PaintExtension, PaintOperation, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
+import type {
+  PagePaint,
+  PaintCommon,
+  PaintExtension,
+  PaintFields,
+  PaintMarkedContent,
+  PaintOperation,
+  PaintSource,
+  PaintWalk,
+  PaintWalkHandle,
+  WalkPaintsOptions,
+} from './walkPaints.ts';
 
-import { transformPoint } from '../../content/matrix.ts';
+import { GLYPH_SPACE, multiply, transformPoint } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -16,7 +27,7 @@ const MAX_PATH_POINTS = 16_777_216;
 
 /** The options of `walkPaints` but `forms`, with the bound on the points the walk reports; an option outside its type throws InvalidArgumentError. */
 export interface WalkGeometryOptions extends Omit<WalkPaintsOptions, 'forms'> {
-  /** The points of the paths the walk reports over the page, counting a path in a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it is drawn, and the path a fill and stroke share once; past it ResourceLimitError `max-path-points` is thrown before the path is projected (CWE-770). One path holds at most 1,048,576 points whatever this is, past which ResourceLimitError `path-points` is thrown, as `renderPage` throws it. Default 16,777,216. */
+  /** The points of the paths the walk reports over the page, of paints and of clipping paths, counting a path in a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it is drawn, a clipping path once, when its event is given, and a path that paints or clipping paths share once; past it ResourceLimitError `max-path-points` is thrown before the path is projected (CWE-770). One path holds at most 1,048,576 points whatever this is, past which ResourceLimitError `path-points` is thrown, as `renderPage` throws it. Default 16,777,216. */
   readonly maxPathPoints?: number;
 }
 
@@ -44,17 +55,59 @@ export interface PaintLine {
 }
 
 /**
- * A paint with its geometry: `path` for a `fill` or `stroke`, undefined for every other operation, where a point of the path is not finite in page space, and, with no warning, where the painting operator has no current path to paint (ISO 32000-1:2008, 8.5.3); `line` for a `stroke` or `text-stroke`, undefined for every other operation.
- * The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object.
+ * A glyph of a text clip: `matrix` maps its glyph space, 1,000 units to the text space unit, to the page's default user space, the product of that scaling and the text rendering matrix Trm (ISO 32000-1:2008, 9.2.4 and 9.4.4); `font` is the key `listFonts` gives the font; `gid` is the glyph index a CIDFontType2 font's CIDToGIDMap gives the glyph's CID, undefined for every other font.
+ * The glyph's outline is not read, so a caller treats the area of a text clip as unknown.
  */
-export type GeometryPaint = PagePaint & { readonly path: PaintPath | undefined; readonly line: PaintLine | undefined };
+export interface ClipGlyph {
+  readonly font: string;
+  readonly gid: number | undefined;
+  readonly matrix: readonly [number, number, number, number, number, number];
+}
+
+/**
+ * A clipping path, linked to the clip it intersects (ISO 32000-1:2008, 8.5.4): the clip in force is the intersection of a node and its parents, read through `parent`, the outermost last.
+ * `kind` says what made it:
+ * - `path`: a path `W` or `W*` made, with `path` its points and the rule of `W` or `W*` (8.5.4);
+ * - `bbox`: the BBox of a form (8.10.1), tiling pattern cell (8.7.3.1, Table 75), soft-mask group (11.6.5.2) or annotation appearance (12.5.5), under the matrix that maps it to the page, as `path`;
+ * - `glyphs`: the glyphs a text object showed in render modes 4 to 7, at its `ET` (9.3.6), with `glyphs`; text in a Type 3 font adds none, since only mode 3 has any effect on it;
+ * - `pattern-fill` and `pattern-stroke`: the area a path painted in a tiling pattern's colour fills or strokes, with `path`, and `line` for a stroke: the area the pattern's cell is repeated over (8.7.3.1). The node of the cell's BBox takes it as its parent, so the cell's paints carry it and the clip in force at the paint.
+ * `path` is undefined for a `glyphs` node and where a point of the path is not finite in page space; `glyphs` is undefined for every other kind and where a glyph's matrix is not finite; `line` is undefined but for `pattern-stroke`.
+ * Nodes are frozen and shared: each paint under a clip carries the same object, and `id` numbers the nodes of a walk from 0 in the order they are given. A form drawn twice gives two nodes for its BBox.
+ */
+export interface PaintClip {
+  readonly id: number;
+  readonly kind: 'path' | 'bbox' | 'glyphs' | 'pattern-fill' | 'pattern-stroke';
+  readonly path: PaintPath | undefined;
+  readonly line: PaintLine | undefined;
+  readonly glyphs: ReadonlyArray<ClipGlyph> | undefined;
+  readonly parent: PaintClip | undefined;
+}
+
+/**
+ * The event of a clip node, given where the node is made: a path `W` or `W*` made after the paints of the operator ending the path, as 8.5.4 sets the clip after painting, and alone for `n`; a BBox as the first event of the stream it clips; a text clip at `ET`; and the area of a tiling pattern's paint before the paints of its cell, and before the paint of the other operation of `B`, `B*`, `b` or `b*`.
+ * `sources` and `markedContent` are those a paint there would carry, and `hidden` says whether optional content hides the content around it; the clip applies either way (ISO 32000-1:2008, 8.11.3.1).
+ */
+export interface GeometryClip {
+  readonly operation: 'clip';
+  readonly clip: PaintClip;
+  readonly sources: ReadonlyArray<PaintSource>;
+  readonly markedContent: ReadonlyArray<PaintMarkedContent>;
+  readonly hidden: boolean;
+}
+
+/**
+ * A paint with its geometry: `path` for a `fill` or `stroke`, undefined for every other operation, where a point of the path is not finite in page space, and, with no warning, where the painting operator has no current path to paint (ISO 32000-1:2008, 8.5.3); `line` for a `stroke` or `text-stroke`, undefined for every other operation; `clip`, the innermost node of the clip in force, undefined where nothing clips the paint.
+ * The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object. Where one of them is in a tiling pattern's colour, its area is given as a `pattern-fill` or `pattern-stroke` clip node with that path object in its place.
+ */
+export type GeometryPaint = PagePaint & { readonly path: PaintPath | undefined; readonly line: PaintLine | undefined; readonly clip: PaintClip | undefined };
 
 interface Geometry {
   readonly path: PaintPath | undefined;
   readonly line: PaintLine | undefined;
+  readonly clip: PaintClip | undefined;
 }
 
-const NO_GEOMETRY: Geometry = Object.freeze({ path: undefined, line: undefined });
+const finiteMatrix = (matrix: ReadonlyArray<number>): boolean => matrix.every(value => Number.isFinite(value));
 
 const CAPS = ['butt', 'round', 'projecting-square'] as const satisfies ReadonlyArray<PaintLine['cap']>;
 const JOINS = ['miter', 'round', 'bevel'] as const satisfies ReadonlyArray<PaintLine['join']>;
@@ -69,21 +122,30 @@ const ascii = new TextDecoder();
 const letter = (verb: number | undefined): number =>
   verb === PATH_LINE ? LETTER_L : verb === PATH_CURVE ? LETTER_C : verb === PATH_CLOSE ? LETTER_H : LETTER_M;
 
-// The paths and line styles of one walk's paints.
-class GeometryProjection {
+// The paths, line styles and clips of one walk's paints, and the events of its clip nodes.
+class GeometryProjection implements PaintFields<Geometry> {
   private readonly maxPathPoints: number;
-  private readonly damaged: (detail: string) => void;
+  private readonly walk: PaintWalkHandle<GeometryClip>;
   private reported = 0;
-  // The path last projected and its projection, undefined where a point is not finite, so that the fill and the stroke of one operator share it.
+  // The path last projected, its rule and its projection, undefined where a point is not finite, so that the paints and clips of one path share it.
   private lastRaw: RawPath | undefined = undefined;
+  private lastRule: PaintPath['rule'] | undefined = undefined;
   private lastPath: PaintPath | undefined = undefined;
   private readonly lines = new WeakMap<LineStyle, PaintLine>();
   // The interpreter gives each `w`, `J`, `j`, `M` and `gs` a new LineStyle holding the dash array `d` or `D` last set, which is copied once.
   private readonly dashes = new WeakMap<ReadonlyArray<number>, ReadonlyArray<number>>();
+  private readonly nodes = new WeakMap<DrawClip, PaintClip>();
+  private nextId = 0;
+  // The paint events of the streams being interpreted, one for each depth, the deepest last, with the area nodes made for their spaces in a tiling pattern's colour, so that a cell finds the paint it is drawn for.
+  private readonly paints: Array<PaintEvent> = [];
+  private readonly areas: Array<Map<number, PaintClip> | undefined> = [];
+  // For each cell or soft-mask group being drawn, the paints its paint found, and the node a clip with no parent there intersects: for a cell, its paint's area or clip; for a soft-mask group, none, as it is drawn in a context of its own (11.6.5.2).
+  private readonly cellPaints: Array<number> = [];
+  private readonly roots: Array<PaintClip | undefined> = [];
 
-  constructor(maxPathPoints: number, damaged: (detail: string) => void) {
+  constructor(maxPathPoints: number, walk: PaintWalkHandle<GeometryClip>) {
     this.maxPathPoints = maxPathPoints;
-    this.damaged = damaged;
+    this.walk = walk;
   }
 
   fields(
@@ -93,21 +155,153 @@ class GeometryProjection {
     sequence: number,
     transform: PaintCommon['transform'],
   ): Geometry {
+    const clip = event === undefined ? undefined : this.clipOf(event.state.drawClip);
     const pathed = (operation === 'fill' || operation === 'stroke') && shape?.kind === 'path';
     const lined = (operation === 'stroke' || operation === 'text-stroke') && event !== undefined;
-    if (!pathed && !lined) {
-      return NO_GEOMETRY;
-    }
     const path = pathed ? this.project(shape.path, shape.rule) : undefined;
     // A paint without a transform was reported as such already; another whose path leaves the finite numbers is reported here.
     if (pathed && path === undefined && transform !== undefined) {
-      this.damaged(`paint ${String(sequence)} is reported without its path: a point of it is not finite in page space`);
+      this.walk.damaged(`paint ${String(sequence)} is reported without its path: a point of it is not finite in page space`);
     }
-    return { path, line: lined ? this.line(event.state.line) : undefined };
+    return { path, line: lined ? this.line(event.state.line) : undefined, clip };
+  }
+
+  paint(event: PaintEvent): void {
+    const depth = event.context.sources.length;
+    while (this.paints.length > 0 && (this.paints.at(-1)?.context.sources.length ?? 0) >= depth) {
+      this.paints.pop();
+      this.areas.pop();
+    }
+    this.paints.push(event);
+    this.areas.push(undefined);
+  }
+
+  // 8.7.3.1: a tiling pattern paints by replicating its cell over the area the path encloses, or its stroke covers, which is reported as a clip node, the cell's BBox node's parent.
+  cells(event: PaintEvent, operation: PaintOperation, owner: number, shape: DrawShape | undefined): InterpretControl {
+    if ((operation !== 'fill' && operation !== 'stroke') || shape?.kind !== 'path') {
+      return undefined;
+    }
+    const node = this.node(
+      operation === 'fill' ? 'pattern-fill' : 'pattern-stroke',
+      this.project(shape.path, shape.rule),
+      operation === 'stroke' ? this.line(event.state.line) : undefined,
+      undefined,
+      this.clipOf(event.state.drawClip),
+    );
+    if (this.paints.at(-1) === event) {
+      const areas = this.areas.at(-1) ?? new Map<number, PaintClip>();
+      areas.set(owner, node);
+      this.areas[this.areas.length - 1] = areas;
+    }
+    return this.walk.report(event.context.sources.length, () => ({
+      operation: 'clip',
+      clip: node,
+      sources: this.walk.sources(event.context.sources),
+      markedContent: this.walk.markedContent(event.markedContent),
+      hidden: event.hidden,
+    }));
+  }
+
+  readonly draw = (event: DrawEvent): InterpretControl => {
+    switch (event.kind) {
+      case 'clip': {
+        const node = this.nodeOf(event.clip);
+        return this.walk.report(event.context.sources.length, () => ({
+          operation: 'clip',
+          clip: node,
+          sources: this.walk.sources(event.context.sources),
+          markedContent: this.walk.markedContent(event.markedContent),
+          hidden: event.hidden,
+        }));
+      }
+      // The interpreter draws a cell once, clipped by its BBox alone, and the paint's clip bounds where it is repeated; here the cell's clips intersect the paint's area or, without one, the paint's clip, so that a cell's paints carry the clip in force on the page.
+      case 'begin-tiling': {
+        const at = this.paints.length - 1;
+        const paint = this.paints[at];
+        this.roots.push(this.areas[at]?.get(event.space) ?? (paint === undefined ? undefined : this.clipOf(paint.state.drawClip)));
+        this.cellPaints.push(this.paints.length);
+        return undefined;
+      }
+      case 'end-tiling': {
+        this.roots.pop();
+        const length = this.cellPaints.pop() ?? 0;
+        this.paints.length = Math.min(this.paints.length, length);
+        this.areas.length = this.paints.length;
+        return undefined;
+      }
+      case 'begin-soft-mask': {
+        this.roots.push(undefined);
+        this.cellPaints.push(this.paints.length);
+        return undefined;
+      }
+      case 'end-soft-mask': {
+        this.roots.pop();
+        const length = this.cellPaints.pop() ?? 0;
+        this.paints.length = Math.min(this.paints.length, length);
+        this.areas.length = this.paints.length;
+        return undefined;
+      }
+      default: {
+        return undefined;
+      }
+    }
+  };
+
+  // The node of the clip in force, where a clip of no node is the clip a cell's or soft-mask group's paints start from.
+  private clipOf(clip: DrawClip | undefined): PaintClip | undefined {
+    return clip === undefined ? this.roots.at(-1) : this.nodeOf(clip);
+  }
+
+  // The node of an interpreter clip, made at its clip event, which comes before any paint or clip under it.
+  private nodeOf(clip: DrawClip): PaintClip {
+    let node = this.nodes.get(clip);
+    if (node === undefined) {
+      const parent = this.clipOf(clip.parent);
+      node =
+        clip.kind === 'path'
+          ? this.node(clip.origin === 'bbox' ? 'bbox' : 'path', this.project(clip.path, clip.rule), undefined, undefined, parent)
+          : this.node('glyphs', undefined, undefined, clip.glyphs, parent);
+      this.nodes.set(clip, node);
+    }
+    return node;
+  }
+
+  private node(
+    kind: PaintClip['kind'],
+    path: PaintPath | undefined,
+    line: PaintLine | undefined,
+    drawn: ReadonlyArray<DrawGlyph> | undefined,
+    parent: PaintClip | undefined,
+  ): PaintClip {
+    const id = this.nextId++;
+    if (kind !== 'glyphs' && path === undefined) {
+      this.walk.damaged(`clip ${String(id)} is reported without its path: a point of it is not finite in page space`);
+    }
+    let glyphs: ReadonlyArray<ClipGlyph> | undefined;
+    if (drawn !== undefined) {
+      glyphs = this.glyphs(drawn);
+      if (glyphs === undefined) {
+        this.walk.damaged(`clip ${String(id)} is reported without its glyphs: the matrix of one is not finite`);
+      }
+    }
+    return Object.freeze({ id, kind, path, line, glyphs, parent });
+  }
+
+  // ISO 32000-1:2008, 9.2.4 and 9.4.4: glyph space maps to text space by 1/1000, which Trm maps to the page.
+  private glyphs(drawn: ReadonlyArray<DrawGlyph>): ReadonlyArray<ClipGlyph> | undefined {
+    const glyphs: Array<ClipGlyph> = [];
+    for (const { font, glyph, matrix } of drawn) {
+      const [a, b, c, d, e, f] = multiply(GLYPH_SPACE, matrix);
+      if (!finiteMatrix([a, b, c, d, e, f])) {
+        return undefined;
+      }
+      glyphs.push(Object.freeze({ font: font.key, gid: glyph.gid, matrix: Object.freeze([a, b, c, d, e, f] as const) }));
+    }
+    return Object.freeze(glyphs);
   }
 
   private project(raw: RawPath, rule: PaintPath['rule']): PaintPath | undefined {
-    if (raw === this.lastRaw) {
+    if (raw === this.lastRaw && rule === this.lastRule) {
       return this.lastPath;
     }
     const count = raw.points.length / 2;
@@ -126,6 +320,7 @@ class GeometryProjection {
       points[at + 1] = y;
     }
     this.lastRaw = raw;
+    this.lastRule = rule;
     this.lastPath = finite ? Object.freeze({ segments: ascii.decode(verbs.map(verb => letter(verb))), points: Object.freeze(points), rule }) : undefined;
     return this.lastPath;
   }
@@ -157,15 +352,16 @@ class GeometryProjection {
 }
 
 /**
- * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, none where the painting operator has no current path, and the line parameters of each stroke and glyph stroke.
- * A paint whose path has a point that is not finite in page space, as products of finite `cm` operands can make it, is given with `path: undefined`, a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`; where its `transform` is undefined, the warning walkPaints gives for that stands for both.
+ * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, none where the painting operator has no current path, the line parameters of each stroke and glyph stroke, and the clip in force.
+ * `visit` is also given the event of each clip node (`GeometryClip`), which `paints` does not count: each path `W` or `W*` makes, each BBox of a form, tiling pattern cell, soft-mask group and annotation appearance, the glyphs of each text object in render modes 4 to 7 but those in a Type 3 font, which paint in mode 7 and add no clip (ISO 32000-1:2008, 9.3.6), and the area each path painted in a tiling pattern's colour fills or strokes, which is no paint (8.7.3.1). A cell's paints are given once for each paint that draws the pattern, at the cell's position mapped to the page, under the cell's BBox, the paint's area or, for text, the paint's clip, and the clip in force at the paint; a soft-mask group's clips start from its BBox alone (11.6.5.2).
+ * A paint whose path has a point that is not finite in page space, as products of finite `cm` operands can make it, is given with `path: undefined`, a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`; where its `transform` is undefined, the warning walkPaints gives for that stands for both. A clip node whose path has such a point, or whose glyph has such a matrix, is given without its path or glyphs, with the same warning.
  * The walk reads what renderers read to draw paths and strokes, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`, the clipping paths a page keeps at once count against 65,536, past which it throws ResourceLimitError `clip-paths`, and the glyphs text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws ResourceLimitError `clip-glyphs`.
- * The paths count against `maxPathPoints`. A `forms` option, or `annotations: 'view'`, throws InvalidArgumentError, as do the arguments walkPaints refuses.
+ * The paths of paints and clip nodes count against `maxPathPoints`. A `forms` option, or `annotations: 'view'`, throws InvalidArgumentError, as do the arguments walkPaints refuses.
  */
 export const walkGeometry = (
   document: LoadedDocument,
   pageIndex: number,
-  visit: (paint: GeometryPaint) => 'stop' | undefined,
+  visit: (item: GeometryPaint | GeometryClip) => 'stop' | undefined,
   options: WalkGeometryOptions = {},
 ): PaintWalk => {
   // The memo of form draws keys a draw apart from the transformation matrix and the clip, so a skipped draw would lose its geometry.
@@ -183,12 +379,6 @@ export const walkGeometry = (
   if (typeof maxPathPoints !== 'number' || !Number.isSafeInteger(maxPathPoints) || maxPathPoints < 0) {
     throw new InvalidArgumentError(`walkGeometry: maxPathPoints ${shownValue(maxPathPoints)} is not a non-negative safe integer`);
   }
-  const extension: PaintExtension<Geometry> = {
-    draws: true,
-    start: damaged => {
-      const projection = new GeometryProjection(maxPathPoints, damaged);
-      return (operation, event, shape, sequence, transform) => projection.fields(operation, event, shape, sequence, transform);
-    },
-  };
+  const extension: PaintExtension<Geometry, GeometryClip> = { start: walk => new GeometryProjection(maxPathPoints, walk) };
   return runPaintWalk('walkGeometry', document, pageIndex, visit, options, extension, undefined, () => 'every-draw');
 };

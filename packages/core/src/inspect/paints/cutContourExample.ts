@@ -10,6 +10,10 @@ export interface CutLines {
 export const cutLines = (input: Uint8Array, pageIndex: number): CutLines => {
   const paths: Array<PaintPath> = [];
   const walk = walkGeometry(loadDocument(input), pageIndex, paint => {
+    // Clip nodes come as events of their own, beside the paints.
+    if (paint.operation === 'clip') {
+      return undefined;
+    }
     const space = paint.mark === 'none' ? undefined : paint.colour?.space;
     if (paint.operation === 'stroke' && paint.path !== undefined && space?.family === 'Separation' && space.colorant === 'CutContour') {
       paths.push(paint.path);

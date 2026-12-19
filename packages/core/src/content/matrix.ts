@@ -3,6 +3,9 @@ export type Matrix = readonly [number, number, number, number, number, number];
 
 export const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
 
+/** The matrix from the glyph space of a font other than Type 3 to text space: 1,000 glyph space units to the text space unit (ISO 32000-1:2008, 9.2.4). */
+export const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
+
 /**
  * The product left × right: the transformation `left` followed by `right`.
  * ISO 32000-1:2008, 8.3.4: "when a new transformation is concatenated with an existing one, the matrix representing it shall be multiplied before (premultiplied with) the existing transformation matrix", so `cm` sets the CTM to multiply(operand, ctm).

@@ -719,8 +719,10 @@ describe('@pdfwright/core', () => {
       content.stroke();
     });
     const paints: Array<unknown> = [];
-    const walk = walkGeometry(loadDocument(document.save().toBytes()), 0, ({ operation, path, line }) => {
-      paints.push({ operation, path, line });
+    const walk = walkGeometry(loadDocument(document.save().toBytes()), 0, item => {
+      paints.push(
+        item.operation === 'clip' ? { operation: item.operation, kind: item.clip.kind } : { operation: item.operation, path: item.path, line: item.line },
+      );
       return undefined;
     });
     expect([paints, walk.complete]).toStrictEqual([

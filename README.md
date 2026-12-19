@@ -234,7 +234,7 @@ These functions read a loaded document without changing it. Damaged content neve
 - `listColorants` lists each page's colorants as painted, selected or only declared.
 - `listOptionalContent` lists the optional content groups, with each group's default state and lock, the pages that name and paint each group, and the tree in which the default configuration presents them.
 - `walkPaints` calls back with each painting operation of a page and what it marks.
-- `walkGeometry` calls back with the same paints and the path and line style each paints with.
+- `walkGeometry` calls back with the same paints, the path, line style and clip each paints with, and each clipping path.
 - `extractText` returns the glyphs a page shows with their text, position and visibility.
 - `matchText` compares the text a page shows with an intended text.
 
@@ -297,6 +297,10 @@ export interface CutLines {
 export const cutLines = (input: Uint8Array, pageIndex: number): CutLines => {
   const paths: Array<PaintPath> = [];
   const walk = walkGeometry(loadDocument(input), pageIndex, paint => {
+    // Clip nodes come as events of their own, beside the paints.
+    if (paint.operation === 'clip') {
+      return undefined;
+    }
     const space = paint.mark === 'none' ? undefined : paint.colour?.space;
     if (paint.operation === 'stroke' && paint.path !== undefined && space?.family === 'Separation' && space.colorant === 'CutContour') {
       paths.push(paint.path);
