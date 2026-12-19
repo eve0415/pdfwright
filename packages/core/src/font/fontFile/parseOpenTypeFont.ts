@@ -374,7 +374,8 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
   const glyphPath = (glyph: number): GlyphPath => {
     if (cff === undefined) {
       trueTypeReader ??= readTrueTypeOutlines(tag => tables.get(tag));
-      return trueTypeReader.outline(glyph).path;
+      // Refusing every component keeps none in the reader, so the handle holds no outline between calls.
+      return trueTypeReader.outline(glyph, undefined, () => false).path;
     }
     cffReader ??= cffOutlinesOf(requiredTable(tables, 'CFF '), cff.cff);
     try {
