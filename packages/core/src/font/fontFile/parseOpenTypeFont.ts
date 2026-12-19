@@ -5,7 +5,7 @@ import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
 import type { TrueTypeGlyphHeader } from '../trueType/glyphBounds.ts';
 import type { HheaTable, OpenTypeVerticalMetrics, Os2Table } from './fontMetrics.ts';
 import type { CffOutlineInternals, OpenTypeInternals } from './openTypeInternals.ts';
-import type { TextOptions } from './textOptions.ts';
+import type { TextGlyphsOptions, TextOptions } from './textOptions.ts';
 import type { VerticalAlternateOptions } from './verticalAlternates.ts';
 
 import { allocateBytes } from '../../error/allocation.ts';
@@ -33,7 +33,7 @@ import {
   requiredTable,
 } from './fontMetrics.ts';
 import { fontFileLimits, readFontTables } from './fontTables.ts';
-import { drawnGlyphs } from './horizontalRun.ts';
+import { drawnGlyphs, missingGlyphMode } from './horizontalRun.ts';
 import { isVariationSelector, registerOpenTypeInternals } from './openTypeInternals.ts';
 import { shouldPlaceMarks } from './textOptions.ts';
 import { baseGlyph, hasMarkCodePoints, isUnmappedIgnorable, mapCluster, sourceClusters } from './textUnits.ts';
@@ -98,6 +98,13 @@ export interface OpenTypeEmbedding {
 export interface GlyphOutline {
   readonly segments: string;
   readonly points: ReadonlyArray<number>;
+}
+
+/** A glyph `textGlyphs` lists: its ID and its origin in the units of the font size, from the run's origin, with y positive upward. */
+export interface TextGlyph {
+  readonly glyphId: number;
+  readonly x: number;
+  readonly y: number;
 }
 
 /** An OpenType font with TrueType or CFF outlines read from an sfnt, a WOFF 1.0 file or one face of a font collection. The handle and its metadata are immutable; table(tag) returns a mutable copy of the table bytes. Lengths and positions are in font units unless a member says otherwise. */
@@ -203,6 +210,15 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
    * Throws as `textWidth` does for fontSize, marks and a combining cluster over 256 UTF-16 code units, and as `glyphBounds` does for a glyph drawn, so a CFF glyph whose walk the library refuses or that uses random throws even where `show` still draws it, and a CFF font whose FontMatrix does not scale by unitsPerEm throws for any glyph.
    */
   readonly inkBounds: (text: string, fontSize: number, options?: TextOptions) => readonly [xMin: number, yMin: number, xMax: number, yMax: number] | undefined;
+  /**
+   * The glyphs `show` draws for a string with a horizontal handle, in the order it draws them, each with its origin in the units of the size from the run's origin, y positive upward, returned as a frozen array of frozen objects.
+   * It lays the string out as `show` and `inkBounds` do: the same clusters, compositions and variation sequences, and attached marks placed over their base with marks: 'place' (the default), each drawn before its base at the base's origin moved by the offset `show` writes for it, or drawn after the base at their nominal advances with marks: 'leave'. A glyph that is not a placed mark is at the sum of the advance widths before it, divided by unitsPerEm and multiplied by fontSize. A space is listed, though it has no outline.
+   * missingGlyph is 'throw' by default, as for `show`, so an unmapped character throws MissingGlyphError; with 'notdef' it gives glyph 0 (.notdef), and an unmapped character with the Default_Ignorable_Code_Point property gives no entry.
+   * Character spacing, word spacing, horizontal scaling and rise are taken as 0, 0, 100 and 0, as `textWidth` takes them, and the positions are exact, before the rounding to the document's fractionDigits that content applies. At fontSize 0 every glyph is at (0, 0).
+   * To draw the run, place each glyph's `glyphOutline`, multiplied by fontSize divided by unitsPerEm, at its origin. Text shaped separately and drawn with `drawGlyphs` needs no layout: its caller holds the glyph IDs and positions already.
+   * Throws as `textWidth` does for fontSize, marks and a combining cluster over 256 UTF-16 code units, and InvalidArgumentError with reason `text-missing-glyph` for a missingGlyph value other than 'throw' and 'notdef'.
+   */
+  readonly textGlyphs: (text: string, fontSize: number, options?: TextGlyphsOptions) => ReadonlyArray<TextGlyph>;
 }
 
 // OpenType 1.9.1, OS/2, fsType: bits 0 to 3 hold one usage permission, bit 8 forbids subsetting and bit 9 allows only bitmaps to be embedded.
@@ -520,6 +536,22 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
       }
       // Adding 0 turns a negative zero, which a size of 0 gives a negative edge, into 0.
       return box === undefined ? undefined : Object.freeze([box[0] + 0, box[1] + 0, box[2] + 0, box[3] + 0] as const);
+    },
+    textGlyphs: (text: string, fontSize: number, options?: TextGlyphsOptions): ReadonlyArray<TextGlyph> => {
+      const placeMarks = shouldPlaceMarks(options?.marks);
+      if (!Number.isFinite(fontSize) || fontSize < 0) {
+        throw new InvalidArgumentError('fontSize must be a finite number of 0 or more');
+      }
+      const missingGlyph = missingGlyphMode(options?.missingGlyph);
+      const { unitsPerEm } = headValues;
+      return Object.freeze(
+        drawnGlyphs(text, font, internals, placeMarks, placementBounds, missingGlyph).map(({ glyph, pen, mark }) => {
+          // ISO 32000-1:2008, 9.4.3–9.4.4, as inkBounds places a mark.
+          const [dx, dy] = mark === undefined ? [0, 0] : [mark.x / 1000, mark.y / 1000];
+          // Adding 0 turns a negative zero, which a size of 0 gives a mark below the baseline, into 0.
+          return Object.freeze({ glyphId: glyph, x: (pen / unitsPerEm + dx) * fontSize + 0, y: dy * fontSize + 0 });
+        }),
+      );
     },
   });
   registerOpenTypeInternals(font, internals);
