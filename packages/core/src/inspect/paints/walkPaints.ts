@@ -17,7 +17,7 @@ import type { HeldAccount } from '../../document/heldBytes.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
-import type { PdfObject, PdfReference } from '../../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
 import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 
@@ -84,7 +84,7 @@ export interface WalkPaintsOptions {
   readonly cmapProvider?: CMapProvider;
   /**
    * `every-draw`, the default, walks a form XObject's paints each time Do draws it. `once-per-state` walks them once for each distinct state that can change them and skips a later draw of the form in an equal state, so a page that places one form many times costs its distinct content: the limits count a skipped draw's Do operation and nothing of the form, neither its decode nor its content.
-   * A skipped draw reports no paints and no warnings: its transforms, sources and marked content are not reported, and `paints` and `operations` count only what was walked. `visit` is called only for the paints walked, so it is called fewer times than in `every-draw`, and a callback that acts on its nth call, or returns `'stop'` after a count, sees a different paint there. The set of paints, compared without `sequence`, `transform`, `sources` and `markedContent`, `complete` and every judgement made from that set are those of `every-draw`; counts, order and positions are not. The warning codes are the same when both walks keep all warnings. The exception is a form drawn under a finite current transformation matrix whose own `cm` operators or Matrix make a paint's matrix not finite at some placements only: the state compared leaves out the matrix, so a draw where they overflow, after one in an equal state where they do not, is skipped, and its `geometry-not-finite` paints, their `bad-operands` warnings and `complete` can differ from `every-draw`.
+   * A skipped draw reports no paints and no warnings: its transforms, sources, marked content and optional content groups are not reported, and `paints` and `operations` count only what was walked. `visit` is called only for the paints walked, so it is called fewer times than in `every-draw`, and a callback that acts on its nth call, or returns `'stop'` after a count, sees a different paint there. The set of paints, compared without `sequence`, `transform`, `sources`, `markedContent` and `optionalContentGroups`, `complete` and every judgement made from that set are those of `every-draw`; counts, order and positions are not. The warning codes are the same when both walks keep all warnings. The exception is a form drawn under a finite current transformation matrix whose own `cm` operators or Matrix make a paint's matrix not finite at some placements only: the state compared leaves out the matrix, so a draw where they overflow, after one in an equal state where they do not, is skipped, and its `geometry-not-finite` paints, their `bad-operands` warnings and `complete` can differ from `every-draw`.
    * The state compared is everything a form inherits that can change a paint: the fill and stroke colour spaces and colours, the font, the text state, the alpha constants, the blend mode, whether a soft mask and a transfer function are set, the enclosing transparency groups, whether optional content hides the draw, how many marked-content sequences are open and whether optional content hides one of them, in any reading and in one renderers agree on, the streams the draw is in and those being drawn, the resource dictionaries, and the document's revision. It is compared by value, except that a pattern, a colour of more than 32 components, a colour space or ColorSpace resource name that is not a name of at most 64 bytes, the streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters, and a colour or set of streams whose description passes 1,024 characters or the bound below are compared by identity, as the resource dictionaries are; the font is compared by the identity the page's font cache gives it, so a font the cache dropped and read again is the same font while the cache keeps its record and no edit was made since the font was last selected, nor, for a font written directly in a resource dictionary, in the call, until its next selection after an edit that changed an object a load of it read, which reads it again with a new identity; after an edit made during the call that changed an object a font's load read, or the font a resource dictionary holds directly as the selecting stream's resources give it, the font's next selection reads it again with a new identity in both modes; and a font a graphics state still selects after the cache dropped it is a new font each time the 16 MiB counted of dropped fonts that graphics states keep lets it go, even when it is read again with the same identity, so the next draw in such a state is walked rather than skipped.
    * A form without an indirect reference, one an edit set or added, one whose run reads another stream an edit set or added, such as a nested form, a pattern cell, a glyph procedure, an Indexed lookup or the tint transform that a selected Separation or DeviceN colour space names directly, one whose run shows Type 3 text whose glyph paints in the colour of the text or has no procedure to run, and any form drawn under a current transformation matrix that is not finite, or in the cell of a tiling pattern that a paint under one draws, are walked at every draw. A stream an edit set or added that the run reads only as a subfunction of a stitching tint transform, through the Separation or DeviceN base of an Indexed space, or through a Separation or DeviceN Default space does not make the form walked at every draw, so past the bound on kept tint transforms, where `every-draw` builds such a transform again, the two modes can give different paints after a change made to that stream in place during the call. While Type 3 text of a glyph without a procedure to run waits for the next paint or clipping path at its depth or shallower, a draw whose first walk made one is walked again rather than skipped. A walk in which `visit` throws a ParseError or UnsupportedFeatureError, a font fails to load, or a paint is made under a current transformation matrix that is not finite, is not kept. Up to 4,096 states and 1,048,576 characters (UTF-16 code units) of keys and of the descriptions they share are kept for a page; past them, further draws are walked as in `every-draw`, and the states kept still skip.
    * A draw that is walked, in a new state or for any reason above, may read the form's content decoded earlier on the page rather than decoding it again, and then charges `maxProcessedBytes` what that decode charged for the stream's data and each filter's output. Since a skipped draw decodes nothing, a walked draw can decode the form where the same draw in `every-draw` reads kept content, and with a parsed-object cache too small to keep the objects that the form's Filter and DecodeParms name, that decode parses and charges them again, so the draw can charge more than in `every-draw`. `PaintWalk.formReuse` counts the draws skipped and the draws walked because the bounds were reached.
@@ -210,6 +210,11 @@ export interface PaintMarkedContent {
   readonly tag: string;
   readonly mcid: number | undefined;
   readonly optionalContent: 'visible' | 'hidden' | undefined;
+  /**
+   * For a sequence with the tag OC and a named property list, the optional content groups whose states decide its visibility, in the order first named: the group the list names, or a membership dictionary's groups, those of its visibility expression VE where that is valid and otherwise those of its OCGs (ISO 32000-1:2008, 8.11.2.2, Table 99), whatever their states, its policy and its Not operators. A group OCProperties OCGs does not list, or whose intents the configuration does not use, has no effect and is left out (8.11.2.3).
+   * Empty for any other sequence, for an inline property list, which 8.11.3.2 does not make optional content, and with `optionalContent: 'ignore'`, which reads no optional content. Compare references by object number and generation.
+   */
+  readonly optionalContentGroups: ReadonlyArray<PdfReference>;
 }
 
 /**
@@ -271,6 +276,8 @@ export interface PaintCommon {
   readonly sources: ReadonlyArray<PaintSource>;
   /** The marked-content sequences open at the paint, outermost first. */
   readonly markedContent: ReadonlyArray<PaintMarkedContent>;
+  /** The optional content groups the paint is under, outermost first and each once, as `PaintMarkedContent.optionalContentGroups` reads them: those of the sequences in `markedContent` and of the OC entries of the annotation, forms and image drawing the paint, each of which 8.11.3.3 applies to everything it draws. Empty with `optionalContent: 'ignore'`. */
+  readonly optionalContentGroups: ReadonlyArray<PdfReference>;
 }
 
 /**
@@ -316,6 +323,8 @@ const FORM_MODES: ReadonlySet<string> = new Set<NonNullable<WalkPaintsOptions['f
 
 const PAGE_SOURCES: ReadonlyArray<PaintSource> = Object.freeze([Object.freeze({ kind: 'page' })]);
 const NO_MARKED_CONTENT: ReadonlyArray<PaintMarkedContent> = Object.freeze([]);
+const NO_GROUPS: ReadonlyArray<PdfReference> = Object.freeze([]);
+const NO_VALUES: ReadonlyArray<PdfDirectObject> = Object.freeze([]);
 const IDENTITY: NonNullable<PaintCommon['transform']> = Object.freeze([1, 0, 0, 1, 0, 0] as const);
 
 // Whether a paint is in the cell of a tiling pattern drawn by a paint with `depth` sources, or nested in one: the cell adds one source to those of the paint drawing it.
@@ -420,6 +429,12 @@ class PaintWalker<G extends object, E extends object> {
   readonly extension: PaintFields<G>;
   private readonly sourceSnapshots = new WeakMap<ReadonlyArray<ContentSource>, ReadonlyArray<PaintSource>>();
   private readonly markedSnapshots = new WeakMap<ReadonlyArray<MarkedContent>, ReadonlyArray<PaintMarkedContent>>();
+  // The reader optional content is read with, which names the groups of each value; undefined when optional content is ignored.
+  private readonly optionalContent: OptionalContent | undefined;
+  // The frozen reference of each group named, by the key of object number and generation the reader gives it.
+  private readonly groupReferences = new Map<string, PdfReference>();
+  // The groups of each pair of open sequences and OC entries of the annotation, forms and image a paint is under, both as the interpreter shares them between paints.
+  private readonly paintGroups = new WeakMap<ReadonlyArray<MarkedContent>, WeakMap<ReadonlyArray<PdfDirectObject>, ReadonlyArray<PdfReference>>>();
   private readonly transforms = new WeakMap<PaintEvent['state']['ctm'], NonNullable<PaintCommon['transform']>>();
   // Keyed weakly by the chain as well, so that a chain no stream or paint holds any longer is dropped with its resolutions.
   private readonly resolutions = new WeakMap<ColorSpaceUse, WeakMap<ResourceChain, Outcome | typeof CELLS>>();
@@ -446,8 +461,10 @@ class PaintWalker<G extends object, E extends object> {
     parts: NonNullable<ReturnType<typeof internalsOf>>,
     visit: (item: (PagePaint & G) | E) => 'stop' | undefined,
     extension: PaintExtension<G, E>,
+    optionalContent: OptionalContent | undefined,
     holding?: HeldBytes,
   ) {
+    this.optionalContent = optionalContent;
     this.read = value => {
       if (value?.kind === 'reference') {
         this.indirectReads++;
@@ -534,14 +551,75 @@ class PaintWalker<G extends object, E extends object> {
     let snapshot = this.markedSnapshots.get(sequences);
     if (snapshot === undefined) {
       snapshot = Object.freeze(
-        sequences.map(({ tag, properties, optionalContent }) => {
+        sequences.map(({ tag, properties, optionalContent, optionalContentValue }) => {
           const mcid = numberOf(properties?.get(MCID));
-          return Object.freeze({ tag: latin1(tag), mcid: mcid !== undefined && Number.isInteger(mcid) ? mcid : undefined, optionalContent });
+          return Object.freeze({
+            tag: latin1(tag),
+            mcid: mcid !== undefined && Number.isInteger(mcid) ? mcid : undefined,
+            optionalContent,
+            optionalContentGroups: this.groupsOf(optionalContentValue),
+          });
         }),
       );
       this.markedSnapshots.set(sequences, snapshot);
     }
     return snapshot;
+  }
+
+  private reference(key: string): PdfReference {
+    let reference = this.groupReferences.get(key);
+    if (reference === undefined) {
+      const space = key.indexOf(' ');
+      reference = Object.freeze({ kind: 'reference', objectNumber: Number(key.slice(0, space)), generation: Number(key.slice(space + 1)) });
+      this.groupReferences.set(key, reference);
+    }
+    return reference;
+  }
+
+  // The groups one optional content value names; a value is read only where the interpreter recorded one, so that content without optional content reads no OCProperties.
+  private groupsOf(value: PdfDirectObject | undefined): ReadonlyArray<PdfReference> {
+    const keys = value === undefined ? undefined : this.optionalContent?.groupsOf(value);
+    return keys === undefined || keys.length === 0 ? NO_GROUPS : Object.freeze(keys.map(key => this.reference(key)));
+  }
+
+  // The groups a paint is under, outermost first and each once. A sequence lies inside the first `optionalContentDepth` OC entries of the chain and outside the rest, since a stream continues the sequences of the stream drawing it and the chain grows by one entry for each annotation, form or image with an OC entry drawn.
+  private groupsOfPaint(sequences: ReadonlyArray<MarkedContent>, values: ReadonlyArray<PdfDirectObject>): ReadonlyArray<PdfReference> {
+    const reader = this.optionalContent;
+    if (reader === undefined || (sequences.length === 0 && values.length === 0)) {
+      return NO_GROUPS;
+    }
+    let byValues = this.paintGroups.get(sequences);
+    const known = byValues?.get(values);
+    if (known !== undefined) {
+      return known;
+    }
+    const keys = new Set<string>();
+    const add = (value: PdfDirectObject | undefined): void => {
+      if (value !== undefined) {
+        for (const key of reader.groupsOf(value)) {
+          keys.add(key);
+        }
+      }
+    };
+    let next = 0;
+    for (const { optionalContentValue, optionalContentDepth = 0 } of sequences) {
+      if (optionalContentValue !== undefined) {
+        while (next < Math.min(optionalContentDepth, values.length)) {
+          add(values[next++]);
+        }
+        add(optionalContentValue);
+      }
+    }
+    while (next < values.length) {
+      add(values[next++]);
+    }
+    const groups = keys.size === 0 ? NO_GROUPS : Object.freeze([...keys].map(key => this.reference(key)));
+    if (byValues === undefined) {
+      byValues = new WeakMap();
+      this.paintGroups.set(sequences, byValues);
+    }
+    byValues.set(values, groups);
+    return groups;
   }
 
   // Undefined for a matrix that is not finite, so that no NaN or infinity reaches `visit`.
@@ -754,6 +832,7 @@ class PaintWalker<G extends object, E extends object> {
     const transform = unplaced ? undefined : this.transform(state.ctm);
     const sources = this.sources(event.context.sources);
     const markedContent = this.markedContent(event.markedContent);
+    const optionalContentGroups = this.groupsOfPaint(event.markedContent, event.optionalContentValues ?? NO_VALUES);
     if (transform === undefined) {
       const matrix = unplaced ? 'that of the paint drawing its tiling pattern' : 'the current transformation matrix';
       this.warnings.add('bad-operands', `paint ${String(sequence)} is reported without its transform: ${matrix} is not finite`);
@@ -774,6 +853,7 @@ class PaintWalker<G extends object, E extends object> {
         transform,
         sources,
         markedContent,
+        optionalContentGroups,
         mark: 'unknown',
         unknownBecause: 'geometry-not-finite',
         colour,
@@ -782,7 +862,23 @@ class PaintWalker<G extends object, E extends object> {
     }
     if (outcome.mark === 'none') {
       const { mark, noMarkBecause } = outcome;
-      return { sequence, operation, inline, alpha, blendMode, softMasked, transfer, hidden, transform, sources, markedContent, mark, noMarkBecause, ...extra };
+      return {
+        sequence,
+        operation,
+        inline,
+        alpha,
+        blendMode,
+        softMasked,
+        transfer,
+        hidden,
+        transform,
+        sources,
+        markedContent,
+        optionalContentGroups,
+        mark,
+        noMarkBecause,
+        ...extra,
+      };
     }
     if (outcome.mark === 'unknown') {
       const { mark, unknownBecause, colour } = outcome;
@@ -798,6 +894,7 @@ class PaintWalker<G extends object, E extends object> {
         transform,
         sources,
         markedContent,
+        optionalContentGroups,
         mark,
         unknownBecause,
         colour,
@@ -805,7 +902,23 @@ class PaintWalker<G extends object, E extends object> {
       };
     }
     const { mark, colour } = outcome;
-    return { sequence, operation, inline, alpha, blendMode, softMasked, transfer, hidden, transform, sources, markedContent, mark, colour, ...extra };
+    return {
+      sequence,
+      operation,
+      inline,
+      alpha,
+      blendMode,
+      softMasked,
+      transfer,
+      hidden,
+      transform,
+      sources,
+      markedContent,
+      optionalContentGroups,
+      mark,
+      colour,
+      ...extra,
+    };
   }
 
   // Why a paint leaves no mark, before its colour is considered; see `markBeforeColour`.
@@ -988,6 +1101,7 @@ class PaintWalker<G extends object, E extends object> {
       transform: IDENTITY,
       sources: Object.freeze([Object.freeze({ kind: 'annotation', index: event.index, printable: event.printable })]),
       markedContent: NO_MARKED_CONTENT,
+      optionalContentGroups: this.groupsOf(event.optionalContentValue),
     } as const;
     const extra = this.extension.fields('annotation', undefined, undefined, common.sequence, common.transform);
     if (event.hidden && !event.contested) {
@@ -1140,7 +1254,7 @@ const walk = <G extends object, E extends object>(
     holding?.account('The font programs'),
   );
   const reader = mode === 'ignore' ? 'ignore' : new OptionalContent(parts, mode, holding?.account('The optional content'));
-  const walker = new PaintWalker(parts, visit, extension, holding);
+  const walker = new PaintWalker(parts, visit, extension, reader === 'ignore' ? undefined : reader, holding);
   const { draw } = walker.extension;
   const { clips } = extension;
   const readHeld = holding?.account('The objects read');
@@ -1163,6 +1277,8 @@ const walk = <G extends object, E extends object>(
           maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
           annotations: options.annotations ?? 'none',
           optionalContent: reader,
+          // The groups each paint is under, which optional content ignored does not read.
+          optionalContentRecording: reader === 'ignore' ? 'off' : 'record',
           forms,
           // A form walked once for each state keys its state by the resource chain's identity.
           resourceChains: forms === 'once-per-state' ? 'all' : 'bounded',

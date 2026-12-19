@@ -15,6 +15,7 @@ import { HeldBytes } from '../../document/heldBytes.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../../testing/textPdf.ts';
@@ -772,6 +773,40 @@ const tiling = (cell: string): ReadonlyArray<TestObject> => [
   { number: 110, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', cell) },
 ];
 const PATTERN = '/Pattern<</P1 110 0 R>>';
+
+describe('optional content groups', () => {
+  it('names the groups of each paint and of the sequences open at a clip as walkPaints does', () => {
+    // Form 120 is under group Off (101) and opens On (100) again, which the page opened around it.
+    const objects: ReadonlyArray<TestObject> = [
+      ...LAYER_OBJECTS,
+      {
+        number: 120,
+        body: streamBody(
+          '/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 101 0 R/Resources<</Properties<</On 100 0 R>>>>',
+          '/OC /On BDC 0 0 10 10 re f EMC 0 0 5 5 re S',
+        ),
+      },
+    ];
+    const page: TestPage = { content: '/OC /On BDC 0 0 50 50 re W n /F Do EMC', resources: '/Properties<</On 100 0 R>>/XObject<</F 120 0 R>>' };
+    const bytes = bytesOf(page, objects, LAYERS);
+    const [on, off] = [pdfReference(100, 0), pdfReference(101, 0)];
+    const { items } = walked(bytes);
+    expect(
+      items.map(item => [
+        item.operation,
+        item.operation === 'clip' ? undefined : item.optionalContentGroups,
+        item.markedContent.map(sequence => sequence.optionalContentGroups),
+      ]),
+    ).toStrictEqual([
+      ['clip', undefined, [[on]]],
+      ['clip', undefined, [[on]]],
+      ['fill', [on, off], [[on], [on]]],
+      ['stroke', [on, off], [[on]]],
+    ]);
+    const [painted, geometry] = both(bytes, {});
+    expect(geometry).toStrictEqual(painted);
+  });
+});
 
 describe('clips', () => {
   it('gives a clip set before a layer to the paints of the next layer, and the parent clip after Q', () => {
