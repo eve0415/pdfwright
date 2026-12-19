@@ -802,8 +802,8 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
   const root: Array<Item> = [];
   const inner: Array<Item> = box === undefined ? root : [];
   const open: Array<{ readonly container: Container; readonly items: Array<Item> }> = [];
-  // The levels the path, the placement's own clip and the box spend.
-  const base = PAGE_NESTING.path + PAGE_NESTING.clipGroup * (box === undefined ? 1 : 2);
+  // The levels the placement's own clip and the box spend.
+  const base = PAGE_NESTING.clipGroup * (box === undefined ? 1 : 2);
   // Each clip node's area under the placement, mapped once, and whether it lies on the canvas.
   const areas = new Map<PaintClip, { readonly clip: PathGeometry; readonly onCanvas: boolean }>();
   const areaOfNode = (node: PaintClip): { readonly clip: PathGeometry; readonly onCanvas: boolean } => {
@@ -818,8 +818,8 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
   const placedOnCanvas = onCanvas(placement.clip) && (box === undefined || onCanvas(box));
   // Adds the item inside its containers, or gives the construct that keeps the writer from writing it there.
   const emit = ({ containers, levels }: Chain, item: PathItem | RasterItem, alpha: number): 'nesting-depth' | 'off-canvas' | undefined => {
-    // A raster, like a path, is drawn inside one q of its own.
-    if (base + levels + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
+    // A path is drawn inside one q of its own, and a raster inside two, its own and the image operator's.
+    if (base + levels + PAGE_NESTING[item.kind === 'raster' ? 'raster' : 'path'] + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
       return 'nesting-depth';
     }
     if (

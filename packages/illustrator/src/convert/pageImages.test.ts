@@ -349,6 +349,11 @@ const defaulted = (onPage: boolean, onForm: boolean, space = '/DeviceCMYK', colo
 const IN_FORM = (items: ReadonlyArray<Item>): Item => ({ kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items });
 const BLACK_SQUARE: Item = { kind: 'path', geometry: rectangle(0, 0, 5, 5), fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } };
 
+// The item inside `clips` clipping groups of the page, and the page of `BLACK_PAGE`'s image painting `paint` under as many clips.
+const nested = (clips: number, item: Item): Item =>
+  Array.from({ length: clips }).reduce<Item>(inner => ({ kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items: [inner] }), item);
+const under = (clips: number, paint: string): SourcePage => ({ ...BLACK_PAGE, content: `${'0 0 200 100 re W n '.repeat(clips)}${paint}` });
+
 describe('convertPageToItems images', () => {
   it.each(ROWS)('converts or refuses as $construct: $case', ({ construct, converts, kept, refuses }) => {
     expect(convert(converts).placements).toStrictEqual(placed([kept]));
@@ -600,6 +605,14 @@ describe('convertPageToItems images', () => {
       expect(convert(drawn(CMYK_IMAGE, cmykOf(PIXELS), { ...withState(state), objects: [group] })).placements).toStrictEqual(refusedAs(construct));
     },
   );
+
+  it('converts an image under 24 nested clips and refuses one under 25 as nesting-depth, where a fill under 25 converts', () => {
+    // A raster spends two levels, its q and the image operator's, and a path one; with the placement's clipping group they fill the page's 27.
+    const image = 'q 20 0 0 30 10 40 cm /I Do Q';
+    expect(convert(under(24, image)).placements).toStrictEqual(placed([nested(24, BLACK_RASTER)]));
+    expect(convert(under(25, image)).placements).toStrictEqual(refusedAs('nesting-depth'));
+    expect(convert(under(25, '0 0 0 1 k 0 0 5 5 re f')).placements).toStrictEqual(placed([nested(25, BLACK_SQUARE)]));
+  });
 
   it('puts an image at alpha constant 0.5 alone in a group of that opacity inside its clip, and drops one at alpha constant 0', () => {
     expect(convert(clipped('0.5')).placements).toStrictEqual(
