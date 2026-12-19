@@ -149,6 +149,22 @@ describe('paths', () => {
     ]);
   });
 
+  it('gives no path, and no warning, to a painting operator with no current path', () => {
+    const { paints, walk } = walked(bytesOf({ content: `S f f* B 0 0 m n 2 w S` }));
+    expect([paints.map(({ operation, path, line }) => ({ operation, path, line })), walk.complete, walk.warnings]).toStrictEqual([
+      [
+        { operation: 'stroke', path: undefined, line: DEFAULT_LINE },
+        { operation: 'fill', path: undefined, line: undefined },
+        { operation: 'fill', path: undefined, line: undefined },
+        { operation: 'fill', path: undefined, line: undefined },
+        { operation: 'stroke', path: undefined, line: DEFAULT_LINE },
+        { operation: 'stroke', path: undefined, line: { ...DEFAULT_LINE, width: 2 } },
+      ],
+      true,
+      [],
+    ]);
+  });
+
   it('gives frozen paths and lines', () => {
     const [paint] = walked(bytesOf({ content: `[2 1] 0 d ${TRIANGLE} S` })).paints;
     expect([

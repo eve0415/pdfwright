@@ -195,6 +195,8 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 
 Every other paint has both fields, set to `undefined`.
 
+A painting operator with no current path, such as `S` at the start of a stream or after `n`, still gives its paints, with `path: undefined`, no warning and `complete` unchanged.
+
 ### Paths
 
 A path is given in a compact form, since a page can paint millions of points:
