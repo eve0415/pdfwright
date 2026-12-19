@@ -1,6 +1,6 @@
 import { ParseError } from '../../error/parseError.ts';
-import { format12, format4 } from '../../font/trueType/cmapTable.ts';
-import { sfntReader } from '../../font/trueType/sfnt.ts';
+import { format12, format4 } from '../trueType/cmapTable.ts';
+import { sfntReader } from '../trueType/sfnt.ts';
 
 // OpenType 1.9.1, cmap, Format 0: Byte encoding table, a glyph index byte for each of the codes 0 to 255 after the format, length and language fields.
 const format0 = (table: Uint8Array): ((code: number) => number | undefined) => {

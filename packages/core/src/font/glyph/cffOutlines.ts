@@ -1,14 +1,14 @@
 import type { Matrix } from '../../content/matrix.ts';
-import type { CffCharset, CffEncoding, CffPredefinedExpert } from '../../font/cff/cffCharset.ts';
-import type { CffLayout, CffOperator } from '../../font/cff/cffTable.ts';
+import type { CffCharset, CffEncoding, CffPredefinedExpert } from '../cff/cffCharset.ts';
+import type { CffLayout, CffOperator } from '../cff/cffTable.ts';
 import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
 import { multiply } from '../../content/matrix.ts';
 import { ParseError } from '../../error/parseError.ts';
-import { readCffCharset, readCffEncoding } from '../../font/cff/cffCharset.ts';
-import { checkCffTable, fdIndexOf } from '../../font/cff/cffTable.ts';
-import { CharstringRefusalError, walkGlyph } from '../../font/cff/charstring.ts';
-import { STANDARD_ENCODING } from '../../font/encoding/simpleEncodings.ts';
+import { readCffCharset, readCffEncoding } from '../cff/cffCharset.ts';
+import { checkCffTable, fdIndexOf } from '../cff/cffTable.ts';
+import { CharstringRefusalError, walkGlyph } from '../cff/charstring.ts';
+import { STANDARD_ENCODING } from '../encoding/simpleEncodings.ts';
 
 import { GlyphPathBuilder } from './glyphPath.ts';
 

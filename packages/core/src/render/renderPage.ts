@@ -37,13 +37,13 @@ import { shownValue } from '../error/shownValue.ts';
 import { FONT_CACHE_HELD } from '../font/boundedFonts.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { dictionaryOf } from '../font/fontValues.ts';
+import { GLYPH_OUTLINE_HELD } from '../font/glyph/glyphOutlineCache.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { MAX_COLORANT_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
 import { KEPT_SPACES_HELD, RenderColours } from './colour/renderColour.ts';
 import { compositeOntoPaper } from './composite.ts';
-import { GLYPH_OUTLINE_HELD } from './glyph/glyphOutlineCache.ts';
 import { ImageReads } from './image/imageReads.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from './keptStateScale.ts';
 import { ClipChain } from './page/clipChain.ts';

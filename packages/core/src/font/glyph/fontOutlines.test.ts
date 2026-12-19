@@ -1,10 +1,10 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadOptions } from '../../document/loadDocument.ts';
-import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SyntheticCffGlyph, SyntheticCffOptions } from '../../testing/syntheticCff.ts';
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
+import type { FontGlyph, FontModel } from '../fontModel.ts';
 import type { CannotDrawErrorReason, CannotDrawReason, FontOutlines, GlyphOutlineResult, ProgramCannotDrawReason, ProgramStatus } from './fontOutlines.ts';
 import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
@@ -13,15 +13,15 @@ import { describe, expect, it } from 'vitest';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { outlineFont } from '../../font/drawFont.ts';
-import { FontCache } from '../../font/fontCache.ts';
-import { fontDocument } from '../../font/testing/fontDocument.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
 import { loadMisplaced } from '../../testing/unreadableContent.ts';
+import { outlineFont } from '../drawFont.ts';
+import { FontCache } from '../fontCache.ts';
+import { fontDocument } from '../testing/fontDocument.ts';
 
 import { fontOutlines } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
