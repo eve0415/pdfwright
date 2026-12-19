@@ -397,17 +397,20 @@ export interface PaintWalkHandle<E extends object> {
   readonly markedContent: (sequences: ReadonlyArray<MarkedContent>) => ReadonlyArray<PaintMarkedContent>;
   /** A count named `holder` on the call's held-bytes ledger while it has a bound, undefined otherwise; what it holds when the walk ends, returns or throws, is given back then. */
   readonly account: (holder: string) => HeldCount | undefined;
+  /** The alternate colour at tint 1.0 of the Separation space an event's space at `owner` paints in, directly or as an Indexed space's base, resolved as a paint's `alternate` is; undefined for any other space and for the colorants All and None. Evaluated once for each space object and resource chain, and charged then. */
+  readonly fullTintAlternate: (event: PaintEvent, owner: number) => PaintColour | undefined;
 }
 
 /** What an extension does in a walk. */
 export interface PaintFields<G extends object> {
-  /** The fields of a paint from its operation, its event and shape where it has them, its sequence and its transform. */
+  /** The fields of a paint from its operation, its event and shape where it has them, its sequence, its transform and the index of the event's own space it paints, 0 for a paint without an event. */
   readonly fields: (
     operation: PaintOperation,
     event: PaintEvent | undefined,
     shape: DrawShape | undefined,
     sequence: number,
     transform: PaintCommon['transform'],
+    owner: number,
   ) => G;
   /** Called with every paint event, before its paints are given. */
   readonly paint: (event: PaintEvent) => void;
@@ -459,6 +462,9 @@ class PaintWalker<G extends object, E extends object> {
   private readonly blended = new WeakMap<Outcome, Outcome>();
   private readonly transferred = new WeakMap<Outcome, Outcome>();
   private readonly contested = new WeakMap<Outcome, Outcome>();
+  // The alternate colour at full tint of each Separation space object under each resource chain, dropped at an edit, which can change the tint transform a kept one read.
+  private fullTints = new WeakMap<PdfObject, WeakMap<ResourceChain, PaintColour | undefined>>();
+  private fullTintRevision = 0;
   // A Type 3 text paint in the fill colour, which a d1 glyph procedure's paints follow; when no procedure runs for it, it is reported once the walk is past it.
   private pending: PaintEvent | undefined = undefined;
   // The number of sources of a paint that draws a tiling pattern under a current transformation matrix that is not finite, while its cell's paints, one source deeper, follow: the area the cell is replicated over has no position (ISO 32000-1:2008, 8.7.3.1), so they are reported without a transform.
@@ -513,6 +519,7 @@ class PaintWalker<G extends object, E extends object> {
         }
         return account;
       },
+      fullTintAlternate: (event, owner) => this.fullTintAlternate(event, owner),
     });
   }
 
@@ -883,7 +890,7 @@ class PaintWalker<G extends object, E extends object> {
       this.warnings.add('bad-operands', `paint ${String(sequence)} is reported without its transform: ${matrix} is not finite`);
       this.complete = false;
     }
-    const extra = this.extension.fields(operation, event, shape, sequence, transform);
+    const extra = this.extension.fields(operation, event, shape, sequence, transform, owner);
     if (transform === undefined && outcome.mark !== 'none') {
       const { colour } = outcome;
       return {
@@ -1037,6 +1044,46 @@ class PaintWalker<G extends object, E extends object> {
     return outcome;
   }
 
+  // The colour space use an event's own space at `owner` paints in: a d1 glyph procedure's paints in the current colour are in the fill colour of the text (Table 113).
+  private useOf(event: PaintEvent, owner: number): ColorSpaceUse | undefined {
+    return event.context.colour === 'd1-glyph' && CURRENT_COLOUR.has(event.kind) ? event.state.fill : event.colorSpaces[owner];
+  }
+
+  // ISO 32000-1:2008, 8.6.6.4: the alternate colour a Separation space's tint transform gives at tint 1.0, for a use of the space or of an Indexed space over it (8.6.6.3), resolved by `colourIn` as the alternate of a painted colour is.
+  private fullTintAlternate(event: PaintEvent, owner: number): PaintColour | undefined {
+    const use = this.useOf(event, owner);
+    let space = use?.space;
+    let reference = use?.revision === this.objects.objectRevision ? use.reference : undefined;
+    if (space?.kind === 'array' && colorSpaceFamily(this.read, space) === 'Indexed') {
+      const base = space.items[1];
+      space = this.read(base);
+      reference = base?.kind === 'reference' ? base : undefined;
+    }
+    if (space?.kind !== 'array' || colorSpaceFamily(this.read, space) !== 'Separation') {
+      return undefined;
+    }
+    if (this.fullTintRevision !== this.objects.objectRevision) {
+      this.fullTintRevision = this.objects.objectRevision;
+      this.fullTints = new WeakMap();
+    }
+    const chain = event.resourceChain;
+    let byChain = this.fullTints.get(space);
+    if (byChain?.has(chain) === true) {
+      return byChain.get(chain);
+    }
+    const outcome = this.colourIn(space, [1], chain, false, reference);
+    const colour = outcome.mark === 'none' ? undefined : outcome.colour;
+    // 8.6.6.4: All and None name no colorant that an alternate stands in for.
+    const colorant = colour?.space.family === 'Separation' ? colour.space.colorant : undefined;
+    const alternate = colorant === 'All' || colorant === 'None' ? undefined : colour?.alternate;
+    if (byChain === undefined) {
+      byChain = new WeakMap();
+      this.fullTints.set(space, byChain);
+    }
+    byChain.set(chain, alternate);
+    return alternate;
+  }
+
   // The operation each of an event's own spaces paints: fill, then stroke, for B and text that fills and strokes.
   private operationOf(event: PaintEvent, owner: number): PaintOperation {
     switch (event.kind) {
@@ -1102,7 +1149,7 @@ class PaintWalker<G extends object, E extends object> {
     const d1 = event.context.colour === 'd1-glyph' && CURRENT_COLOUR.has(event.kind);
     for (let owner = 0; owner < Math.max(own, 1); owner++) {
       const operation = this.operationOf(event, owner);
-      let outcome = this.outcomeOf(event, operation, owner, d1 ? event.state.fill : event.colorSpaces[owner]);
+      let outcome = this.outcomeOf(event, operation, owner, this.useOf(event, owner));
       // 9.3.6 has a d1 glyph painted in the fill colour in every mode, but MuPDF 1.25.1 strokes it in the stroke colour where the mode strokes; where the two differ, the colour is unknown.
       if (d1 && outcome?.mark === 'colour' && STROKING_MODES.has(event.state.renderMode)) {
         const stroked = this.outcomeOf(event, operation, owner, event.state.stroke);
@@ -1158,7 +1205,7 @@ class PaintWalker<G extends object, E extends object> {
       markedContent: NO_MARKED_CONTENT,
       optionalContentGroups: this.groupsOf(event.optionalContentValue),
     } as const;
-    const extra = this.extension.fields('annotation', undefined, undefined, common.sequence, common.transform);
+    const extra = this.extension.fields('annotation', undefined, undefined, common.sequence, common.transform, 0);
     if (event.hidden && !event.contested) {
       return this.deliver({ ...common, ...NONE['optional-content'], ...extra });
     }

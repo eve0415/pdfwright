@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { interpretPage } from '../../content/interpreter.ts';
 import { IDENTITY, multiply, transformPoint } from '../../content/matrix.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
+import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { HeldBytes } from '../../document/heldBytes.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
@@ -589,7 +590,16 @@ describe('options', () => {
 });
 
 // The paints of walkPaints that walkGeometry gives, without their geometry.
-const withoutGeometry = ({ path: _path, line: _line, clip: _clip, image: _image, transparencyGroups: _groups, ...paint }: GeometryPaint): PagePaint => paint;
+const withoutGeometry = ({
+  path: _path,
+  line: _line,
+  clip: _clip,
+  image: _image,
+  transparencyGroups: _groups,
+  fullTintAlternate: _fullTint,
+  alphaConstant: _alphaConstant,
+  ...paint
+}: GeometryPaint): PagePaint => paint;
 
 const both = (bytes: Uint8Array, options: WalkPaintsOptions): ReadonlyArray<unknown> => {
   const painted: Array<PagePaint> = [];
@@ -643,6 +653,12 @@ const IMAGE_OBJECTS: ReadonlyArray<TestObject> = [
   { number: 141, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 1', '\u0080') },
 ];
 
+// A Separation whose Type 4 tint transform gives 0.75 t², 0.5 t, 0 and 0.25 in DeviceCMYK, so that the alternate at one tint is no multiple of that at another.
+const SPOT_RESOURCES = '/ColorSpace<</S[/Separation/Spot/DeviceCMYK 100 0 R]>>';
+const SPOT_OBJECTS: ReadonlyArray<TestObject> = [
+  { number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1 0 1]', '{ dup dup mul 0.75 mul exch 0.5 mul 0 0.25 }') },
+];
+
 const PARITY_PAGES: ReadonlyArray<ParityPage> = [
   [
     'a soft mask',
@@ -689,6 +705,7 @@ const PARITY_PAGES: ReadonlyArray<ParityPage> = [
   ],
   ['nested transparency groups', NESTED_GROUPS, NESTED_GROUP_OBJECTS, {}],
   ['images', IMAGES, IMAGE_OBJECTS, {}],
+  ['a Separation colour at two tints', { content: '/S cs 0.5 scn 0 0 1 1 re f 0.25 scn 0 0 2 2 re f', resources: SPOT_RESOURCES }, SPOT_OBJECTS, {}],
   [
     'clips',
     {
@@ -1023,6 +1040,122 @@ describe('images and transparency groups', () => {
     expect(paints.map(paint => [paint.operation, groupNumbers(paint)])).toStrictEqual([
       ['text-fill', [180]],
       ['fill', []],
+    ]);
+  });
+});
+
+const cmyk = (components: ReadonlyArray<number>) => ({ space: { family: 'DeviceCMYK' }, components, substituted: false, alternate: undefined });
+
+// What walkGeometry charges beyond walkPaints on a page with the spot space of SPOT_RESOURCES, which its paths add to in any space.
+const chargedBeyondWalkPaints = (content: string): number => {
+  const spent = (walk: typeof walkGeometry | typeof walkPaints): number => {
+    const document = loadDocument(bytesOf({ content, resources: SPOT_RESOURCES }, SPOT_OBJECTS));
+    const budget = createBudget([document]);
+    budget.run(() => walk(document, 0, () => undefined));
+    return budget.processedBytes.spent;
+  };
+  return spent(walkGeometry) - spent(walkPaints);
+};
+
+// Fills of a square in `space` at each of `tints`.
+const tintedFills = (space: string, tints: ReadonlyArray<string>): string => `${space} cs ${tints.map(tint => `${tint} scn 0 0 1 1 re f`).join(' ')}`;
+
+describe('full-tint alternates and alpha constants', () => {
+  it('gives a Separation painted at tint 0.5 the alternate its tint transform gives at 1.0 (ISO 32000-1:2008, 8.6.6.4), one frozen object for the space', () => {
+    const { paints } = walked(bytesOf({ content: '/S cs 0.5 scn 0 0 1 1 re f 0 0 2 2 re f', resources: SPOT_RESOURCES }, SPOT_OBJECTS));
+    // The program gives 0.75 t², 0.5 t, 0 and 0.25: at 0.5 that is not half of what it gives at 1.0.
+    expect(paints.map(paint => [paint.mark === 'none' ? undefined : paint.colour?.alternate, paint.fullTintAlternate])).toStrictEqual([
+      [cmyk([0.1875, 0.25, 0, 0.25]), cmyk([0.75, 0.5, 0, 0.25])],
+      [cmyk([0.1875, 0.25, 0, 0.25]), cmyk([0.75, 0.5, 0, 0.25])],
+    ]);
+    const [first, second] = paints;
+    expect(second?.fullTintAlternate).toBe(first?.fullTintAlternate);
+    expect(Object.isFrozen(first?.fullTintAlternate)).toBe(true);
+  });
+
+  it('gives a Type 2 tint transform its C1, and an image and an Indexed space over a Separation that of the Separation (8.6.6.3)', () => {
+    const page = {
+      content: '/S cs 0.5 scn 0 0 1 1 re f /I cs 1 sc 0 0 1 1 re f /Im Do',
+      resources: '/ColorSpace<</S 101 0 R/I[/Indexed 101 0 R 1<00FF>]>>/XObject<</Im 102 0 R>>',
+    };
+    const objects = [
+      { number: 101, body: '[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0.25 0 0 0]/C1[0.5 0.75 0.125 1]/N 2>>]' },
+      { number: 102, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace 101 0 R', '\u0080') },
+    ];
+    const { paints } = walked(bytesOf(page, objects));
+    expect(paints.map(({ operation, fullTintAlternate }) => [operation, fullTintAlternate])).toStrictEqual([
+      ['fill', cmyk([0.5, 0.75, 0.125, 1])],
+      ['fill', cmyk([0.5, 0.75, 0.125, 1])],
+      ['image', cmyk([0.5, 0.75, 0.125, 1])],
+    ]);
+  });
+
+  it('gives no full-tint alternate to DeviceN, DeviceCMYK and the colorants All and None', () => {
+    const tint = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.5 0.25 0 0]/N 1>>';
+    const page = {
+      content: '/N cs 1 1 scn 0 0 1 1 re f 0.5 0 0 0 k 0 0 1 1 re f /A cs 1 scn 0 0 1 1 re f /O cs 1 scn 0 0 1 1 re f /S cs 1 scn 0 0 1 1 re f',
+      resources: `/ColorSpace<</N[/DeviceN[/A /B]/DeviceCMYK<</FunctionType 2/Domain[0 1 0 1]/C0[0 0 0 0]/C1[0.5 0.25 0 0]/N 1>>]/A[/Separation/All/DeviceCMYK ${tint}]/O[/Separation/None/DeviceCMYK ${tint}]/S[/Separation/Spot/DeviceCMYK ${tint}]>>`,
+    };
+    const { paints } = walked(bytesOf(page));
+    expect(paints.map(({ fullTintAlternate }) => fullTintAlternate)).toStrictEqual([undefined, undefined, undefined, undefined, cmyk([0.5, 0.25, 0, 0])]);
+  });
+
+  it('evaluates the full tint once for a space however many paints and tints it has', () => {
+    const spot = [chargedBeyondWalkPaints(tintedFills('/S', ['0.5'])), chargedBeyondWalkPaints(tintedFills('/S', ['0.5', '0.25', '0.125']))];
+    const process = [
+      chargedBeyondWalkPaints(tintedFills('/DeviceGray', ['0.5'])),
+      chargedBeyondWalkPaints(tintedFills('/DeviceGray', ['0.5', '0.25', '0.125'])),
+    ];
+    expect(spot[0]).toBeGreaterThan(process[0] ?? Number.NaN);
+    expect((spot[1] ?? 0) - (spot[0] ?? 0)).toBe((process[1] ?? 0) - (process[0] ?? 0));
+  });
+
+  it("gives each paint its own alpha constant, ca for a fill and CA for a stroke, without its groups' alphas (11.6.4.4)", () => {
+    const objects = [
+      {
+        number: 103,
+        body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency>>/Resources<</ExtGState<</F<</ca 0.3>>>>>>', '/F gs 0 0 1 1 re f'),
+      },
+      {
+        number: 104,
+        body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency>>/Resources<</ExtGState<</F<</ca 0.4>>>>>>', '/F gs 0 0 1 1 re f'),
+      },
+    ];
+    const page = {
+      content: 'q /G gs /A Do Q /B gs 0 0 1 1 re B q /Z gs /Zero Do Q',
+      resources: '/XObject<</A 103 0 R/Zero 104 0 R>>/ExtGState<</G<</ca 0.7>>/B<</ca 0.5/CA 0.25>>/Z<</ca 0>>>>',
+    };
+    const { paints } = walked(bytesOf(page, objects));
+    expect(
+      paints.map(paint => [paint.operation, paint.alphaConstant, paint.alpha, paint.transparencyGroups.map(({ alpha }) => alpha), paint.mark]),
+    ).toStrictEqual([
+      ['fill', 0.3, 0.21, [0.7], 'colour'],
+      ['fill', 0.5, 0.5, [], 'colour'],
+      ['stroke', 0.25, 0.25, [], 'colour'],
+      ['fill', 0.4, 0, [0], 'none'],
+    ]);
+  });
+
+  it("gives a tiling cell's paint its own alpha constant, without that of the paint drawing the cell, and an annotation without an appearance 1", () => {
+    const objects = [
+      {
+        number: 105,
+        body: streamBody(
+          '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<</ExtGState<</C<</ca 0.25>>>>>>',
+          '/C gs 0 0 5 5 re f',
+        ),
+      },
+      { number: 106, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4>>' },
+    ];
+    const page = {
+      content: '/A gs /Pattern cs /P scn 0 0 4 4 re f',
+      resources: '/Pattern<</P 105 0 R>>/ExtGState<</A<</ca 0.5>>>>',
+      entries: '/Annots[106 0 R]',
+    };
+    const { paints } = walked(bytesOf(page, objects), { annotations: 'printable' });
+    expect(paints.map(paint => [paint.operation, paint.alphaConstant, paint.alpha, paint.transparencyGroups])).toStrictEqual([
+      ['fill', 0.25, 0.125, []],
+      ['annotation', 1, 1, []],
     ]);
   });
 });
