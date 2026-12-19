@@ -290,7 +290,7 @@ describe('outlineText', () => {
   it('draws the same pixels on the visible page as show draws the same text, for TrueType and CFF glyphs, a composite, placed marks and a glyph whose left side bearing is not its xMin', () => {
     const [width, height] = [300, 140];
     const size = 64;
-    // At 171 60 rather than 170 60, where the corner of the CFF glyph's counter lands half a pixel across and two thirds of a pixel down, and the two pages, which reach it through different products of the same matrices, round its coverage one level apart.
+    // The CFF run is at 171 60, not 170 60: there the upper right corner of its counter, at 198 84, falls exactly half a pixel across at 150 dpi, which the show page reaches as 412.5 through glyph space × Trm × the device matrix and the label page as 412.50000000000006 through 198 × the device matrix, and that one ulp rounds the coverage of the pixel at the corner one level apart.
     const runs = [
       { font: TRUE_TYPE, text: 'o=x̣́', x: 20, y: 60 },
       { font: CFF, text: 'あ', x: 171, y: 60 },
