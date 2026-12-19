@@ -88,5 +88,6 @@
  * They include `writeGtsPdfxOutputIntent` on a page whose ColorSpace resources name three ICCBased streams, one of them twice, of which it decodes the two whose N is 4, each once, and shares the second, which holds the profile.
  * They include `placePage` of a document into itself whose reached optional content group is named by a string marked as UTF-8 and whose catalog Version is an indirect object the load left unread, which the placement reads to decode the name it reports.
  * They include the same placement of a group named by a string not marked as UTF-8, which leaves the catalog Version unread.
+ * They include `walkGeometry` of the page whose `walkPaints` walks they pin, which also charges the points of each path and clipping path the content interpreter records for drawing.
  */
 export const CHARGE_REVISION: number = 82;
