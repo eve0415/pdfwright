@@ -236,7 +236,7 @@ describe('public API', () => {
       ],
       '@pdfwright/core/render': ['RENDER_REVISION', 'encodePng', 'renderPage', 'resampleRows', 'subsampleRows'],
       '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
-      '@pdfwright/illustrator': ['IllustratorContainerError', 'OUTPUT_REVISION', 'readIllustratorPdf', 'writeIllustratorPdf'],
+      '@pdfwright/illustrator': ['IllustratorContainerError', 'OUTPUT_REVISION', 'readIllustratorPdf', 'saveIllustratorPdf', 'writeIllustratorPdf'],
     });
   });
 });

@@ -4,10 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { thumbnailBlock } from './thumbnailBlock.ts';
 
 const encoder = new TextEncoder();
-const block = (header: ReadonlyArray<string>, rest = ''): string => {
-  const prefix = header.map(line => `${line}\r`).join('');
-  return new TextDecoder().decode(thumbnailBlock({ bytes: encoder.encode(prefix + rest), metaDataLength: encoder.encode(prefix).length }));
-};
+const block = (header: ReadonlyArray<string>): string => new TextDecoder().decode(thumbnailBlock(encoder.encode(header.map(line => `${line}\r`).join(''))));
 const boxes = (box: string): ReadonlyArray<string> => [
   '%!PS-Adobe-3.0 ',
   '%%Title: (題)',
@@ -37,7 +34,7 @@ describe('block 1 of the compatibility 17 container', () => {
     { box: '0 0 2000 1', width: 128, height: 4 },
     { box: '7 7 7 7', width: 4, height: 4 },
   ])('holds the boxes and a blank $width × $height thumbnail for the box $box', ({ box, width, height }) => {
-    const lines = block(boxes(box), '%%BoundingBox: 9 9 9 9\r').split('\r');
+    const lines = block(boxes(box)).split('\r');
     expect(lines.slice(0, 3)).toStrictEqual([
       `%%BoundingBox: ${box}`,
       '%%HiResBoundingBox: 0.25 0 1 2',

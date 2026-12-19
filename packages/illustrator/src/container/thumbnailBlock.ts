@@ -1,5 +1,3 @@
-import type { NativeData } from './privateData.ts';
-
 import { ValidationError } from '@pdfwright/core';
 
 const HEX_DIGITS_PER_LINE = 60;
@@ -28,8 +26,8 @@ const thumbnailSize = (boundingBox: string): readonly [width: number, height: nu
  * Private-data block 1 of a file saved by Illustrator at compatibility 17: the native header's two bounding boxes and an `%AI7_Thumbnail`, as text with CR line ends.
  * The thumbnail is blank, since the native copy holds the artwork; whether Illustrator needs the block to hold one is not known.
  */
-export const thumbnailBlock = ({ bytes, metaDataLength }: NativeData): Uint8Array<ArrayBuffer> => {
-  const header = new TextDecoder().decode(bytes.subarray(0, metaDataLength)).split('\r');
+export const thumbnailBlock = (metaData: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const header = new TextDecoder().decode(metaData).split('\r');
   const boundingBox = header.find(line => line.startsWith('%%BoundingBox: '));
   const hiRes = header.find(line => line.startsWith('%%HiResBoundingBox: '));
   if (boundingBox === undefined || hiRes === undefined) {

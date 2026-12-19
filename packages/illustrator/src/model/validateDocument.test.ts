@@ -1,6 +1,7 @@
 import type { Artboard, Coordinate, Fill, IllustratorDocument, Item, Layer, PathItem, RasterItem, SpotColor, Subpath } from './illustratorDocument.ts';
+import type { ImagePlane } from '@pdfwright/core';
 
-import { UnsupportedFeatureError, ValidationError, mm, pdfDate } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
@@ -66,6 +67,12 @@ const withStart = (x: unknown, y: unknown, artboard: Artboard = board): Illustra
   ]);
 const bled = (width: number, height: number, bleed: unknown): IllustratorDocument => corrupt({ ...document, artboards: [{ width, height }] }, 'bleed', bleed);
 const placed = (width: number, height: number): RasterItem => ({ ...raster, bounds: { x: 8232, y: 8282, width, height } });
+
+const planeOf = (width: number, height: number, components: 1 | 3 | 4): ImagePlane => {
+  const encoder = createImagePlaneEncoder({ width, height, components });
+  encoder.push(new Uint8Array(width * height * components));
+  return encoder.finish();
+};
 
 const tinted = (name: string, cmyk: readonly [number, number, number, number], length = 2): RasterItem => ({
   ...raster,
@@ -815,6 +822,25 @@ describe('illustrator document validation', () => {
         candidate: withItems([tinted('K', [0, 0, 0, 1]), spotPath({ name: 'Black', alternate: { space: 'cmyk', components: [0.5, 0, 0, 1] } })]),
         outcome: 'spot-identity',
       },
+      {
+        case: 'compressed planes of its size',
+        candidate: withItems([{ ...raster, color: { space: 'cmyk', samples: planeOf(2, 1, 4) }, alpha: planeOf(2, 1, 1) }]),
+        outcome: 'accepted',
+      },
+      { case: 'a compressed plane of its pixel count in another shape', candidate: withItems([{ ...raster, alpha: planeOf(1, 2, 1) }]), outcome: 'model' },
+      { case: 'a compressed plane of one pixel more', candidate: withItems([{ ...raster, alpha: planeOf(3, 1, 1) }]), outcome: 'model' },
+      {
+        case: 'a compressed plane of three components',
+        candidate: withItems([{ ...raster, color: { space: 'cmyk', samples: planeOf(2, 1, 3) } }]),
+        outcome: 'model',
+      },
+      {
+        // Only the size says that the plane fills the raster: its run holds three samples.
+        case: 'a copy of a compressed plane with another size',
+        candidate: withItems([{ ...raster, alpha: { ...planeOf(3, 1, 1), width: 2 } }]),
+        outcome: 'model',
+      },
+      { case: 'samples that are neither', candidate: withUntypedItems([{ ...raster, alpha: [255, 0] }]), outcome: 'model' },
     ] as const)('gives a raster with $case the outcome $outcome', ({ candidate, outcome }) => {
       expect(outcomeOf(candidate)).toBe(outcome);
     });

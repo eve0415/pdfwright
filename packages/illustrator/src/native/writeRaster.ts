@@ -1,12 +1,13 @@
-import type { RasterItem } from '../model/illustratorDocument.ts';
+import type { RasterItem, RasterSamples } from '../model/illustratorDocument.ts';
+import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
 import type { NativeCompatibility } from './nativeCompatibility.ts';
-import type { NativeWriter } from './nativeWriter.ts';
+import type { NativePlane, NativeWriter } from './nativeWriter.ts';
 
-import { UnsupportedFeatureError, md5 } from '@pdfwright/core';
+import { UnsupportedFeatureError } from '@pdfwright/core';
 
-import { allocateBytes } from '../allocateBytes.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
+import { createRasterPlaneStore, sampleBytes, sampleDigest } from '../model/rasterPlanes.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { nameBasedUuidOfDigest } from './nameBasedUuid.ts';
@@ -18,6 +19,8 @@ export interface NativeRasterOptions {
   readonly itemPath: string;
   readonly yOffset?: number;
   readonly compatibility?: NativeCompatibility;
+  /** The compressed planes of the write; a fresh store is used when omitted. */
+  readonly planes?: RasterPlaneStore;
 }
 
 const encoder = new TextEncoder();
@@ -41,29 +44,23 @@ export const rasterMatrix = (item: RasterItem, yOffset: number): readonly [strin
 
 /** How the native copy holds a raster's colour plane. */
 interface NativeColorPlane {
-  /** The bytes stored, one for each component of each pixel. */
-  readonly stored: Uint8Array;
-  /** The bytes the plane's identifier is derived from. */
-  readonly identified: Uint8Array;
-  readonly components: '1' | '4';
+  readonly samples: RasterSamples;
+  readonly components: 1 | 4;
   /** The placement line's kind: 0 for CMYK, 3 for a one-component plate whose ink amounts are stored as given, and 2 for one stored as 255 less each ink amount. */
   readonly kind: '0' | '2' | '3';
 }
 
-const colorPlane = (item: RasterItem, compatibility: NativeCompatibility): NativeColorPlane => {
+const colorPlane = (item: RasterItem, planes: RasterPlaneStore, compatibility: NativeCompatibility): NativeColorPlane => {
   const { color } = item;
   switch (color.space) {
     case 'cmyk': {
-      return { stored: color.samples, identified: color.samples, components: '4', kind: '0' };
+      return { samples: color.samples, components: 4, kind: '0' };
     }
     case 'spot': {
-      const samples = color.samples ?? allocateBytes(item.width * item.height, 'opaque spot raster samples').fill(255);
-      return compatibility === 'illustrator-17'
-        ? { stored: invertedSamples(samples), identified: samples, components: '1', kind: '2' }
-        : { stored: samples, identified: samples, components: '1', kind: '3' };
+      return { samples: color.samples ?? planes.fullTint(item.width, item.height), components: 1, kind: compatibility === 'illustrator-17' ? '2' : '3' };
     }
     case 'process': {
-      return { stored: invertedSamples(color.samples), identified: color.samples, components: '1', kind: '2' };
+      return { samples: color.samples, components: 1, kind: '2' };
     }
     default: {
       throw new UnsupportedFeatureError('unknown Illustrator raster colour space');
@@ -97,10 +94,21 @@ const writeColorDeclaration = (writer: NativeWriter, { color }: RasterItem): voi
 /** Writes one CMYK, spot or process-swatch raster with raw colour bytes and a separate alpha plane. A process-swatch raster takes the form of files saved by Illustrator at compatibility 17. */
 export const writeRaster = (writer: NativeWriter, item: RasterItem, options: NativeRasterOptions): void => {
   const compatibility = options.compatibility ?? 'pdf';
-  const { stored, identified, components, kind } = colorPlane(item, compatibility);
-  const colorIdentity = md5(identified);
-  const alphaIdentity = md5(item.alpha);
-  const oneComponent = components === '1';
+  const planes = options.planes ?? createRasterPlaneStore();
+  const { samples, components, kind } = colorPlane(item, planes, compatibility);
+  const oneComponent = components === 1;
+  // The form of compatibility 17 is written from compressed planes, so its identifiers come from the digests made as those were compressed.
+  const nativePlane = (values: RasterSamples, count: 1 | 4, inverted: boolean): NativePlane => {
+    const compressed = () => planes.plane(values, { width: item.width, height: item.height, components: count });
+    return {
+      byteLength: item.width * item.height * count,
+      identity: compatibility === 'illustrator-17' ? compressed().run.md5() : sampleDigest(values),
+      bytes: () => (inverted ? invertedSamples(sampleBytes(values)) : sampleBytes(values)),
+      run: () => (inverted ? planes.inverted(compressed()) : compressed().run),
+    };
+  };
+  const color = nativePlane(samples, components, kind === '2');
+  const alpha = nativePlane(item.alpha, 1, false);
   const tokens = rasterMatrix(item, options.yOffset ?? 0);
   const matrix = `[ ${tokens.join(' ')} ]`;
   writeRasterFill(writer, item);
@@ -114,11 +122,11 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   writeColorDeclaration(writer, item);
   const size = `${String(item.width)} ${String(item.height)}`;
   writer.line(`${matrix} ${size} ${kind} Xh`);
-  writer.line(`${matrix} 0 0 ${size} ${size} 8 ${components} 1 ${oneComponent ? '16' : '18'} 1 ${kind} 4 4 0 0`);
-  writer.line(`%%BeginData: ${String(3 + stored.length)}`);
+  writer.line(`${matrix} 0 0 ${size} ${size} 8 ${String(components)} 1 ${oneComponent ? '16' : '18'} 1 ${kind} 4 4 0 0`);
+  writer.line(`%%BeginData: ${String(3 + color.byteLength)}`);
   writer.raw(encoder.encode('XI\n'));
-  writer.plane(stored, colorIdentity);
-  writer.plane(item.alpha, alphaIdentity);
+  writer.plane(color);
+  writer.plane(alpha);
   writer.line('%%EndData');
   writer.line('XH');
   if (compatibility === 'pdf') {
@@ -130,8 +138,8 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   writer.line(oneComponent ? 'F' : 'N');
   writer.line('%_/ArtDictionary :');
   writer.line(`%_${tokens[0]} /Real (Raster Art Original Scale) ,`);
-  writeUuid(writer, 'AI24 ImageRawDataUUID', nameBasedUuidOfDigest('raster-color', colorIdentity, options.itemPath));
-  writeUuid(writer, 'AI24 ImageAlphaRawDataUUID', nameBasedUuidOfDigest('raster-alpha', alphaIdentity, options.itemPath));
+  writeUuid(writer, 'AI24 ImageRawDataUUID', nameBasedUuidOfDigest('raster-color', color.identity, options.itemPath));
+  writeUuid(writer, 'AI24 ImageAlphaRawDataUUID', nameBasedUuidOfDigest('raster-alpha', alpha.identity, options.itemPath));
   writer.line('%_;');
   writer.line('%_');
 };

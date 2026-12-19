@@ -118,7 +118,7 @@ const roundedDie = (): PathGeometry => {
 };
 
 /** Builds the synthetic six-layer artwork used for Illustrator 30.8.2 manual checks. */
-export const manualCheckModel = (): IllustratorDocument => {
+export const manualCheckModel = (): IllustratorDocument<Uint8Array> => {
   const cut: SpotColor = { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
   const legacyCut: SpotColor = {
     name: 'ＣＵＴ',
@@ -237,12 +237,12 @@ const nested = (left: number): ReadonlyArray<Subpath> => [
 ];
 
 /** Builds compound paths and clips under both fill rules for the Illustrator compound-path check. */
-export const compoundManualCheckModel = (): IllustratorDocument => {
+export const compoundManualCheckModel = (): IllustratorDocument<Uint8Array> => {
   const cut: SpotColor = { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
   const outlineWithHole = [...roundedDie().subpaths, ...circle(50, 35, 12).subpaths];
   const arch: Subpath = { start: point(10, 25), segments: [{ kind: 'quadratic', control: point(15, 38), to: point(20, 25) }] };
   const black = { paint: { kind: 'process', cmyk: [0, 0, 0, 0.6] } } as const;
-  const paleCyan: RasterItem = {
+  const paleCyan: RasterItem<Uint8Array> = {
     kind: 'raster',
     width: 2,
     height: 2,
@@ -270,7 +270,7 @@ export const compoundManualCheckModel = (): IllustratorDocument => {
 };
 
 /** Adds lock states to the standard artwork for the Illustrator Layers panel check. */
-export const lockedManualCheckModel = (): IllustratorDocument => {
+export const lockedManualCheckModel = (): IllustratorDocument<Uint8Array> => {
   const standard = manualCheckModel();
   return {
     ...standard,
@@ -299,9 +299,9 @@ export const lockedManualCheckModel = (): IllustratorDocument => {
  * Builds closed paths with each stroke style for the Illustrator stroke-style check, written only through the internal path that admits them.
  * The triangles' apexes join at about 53° and their base corners at about 63°, miter ratios of about 2.24 and 1.90 (ISO 32000-1:2008, 8.4.3.5), so a miter limit of 2 bevels the apex and miters the base.
  */
-export const strokeManualCheckModel = (): IllustratorDocument => {
+export const strokeManualCheckModel = (): IllustratorDocument<Uint8Array> => {
   const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
-  const triangle = (left: number, style: Partial<Stroke>): Item => ({
+  const triangle = (left: number, style: Partial<Stroke>): Item<Uint8Array> => ({
     kind: 'path',
     geometry: {
       subpaths: [
@@ -316,7 +316,7 @@ export const strokeManualCheckModel = (): IllustratorDocument => {
     },
     stroke: { paint: black, width: mm(3), ...style },
   });
-  const dashed = (left: number, cap: LineCap): Item => ({
+  const dashed = (left: number, cap: LineCap): Item<Uint8Array> => ({
     kind: 'path',
     geometry: rectangle([left, 10, left + 26, 24]),
     stroke: { paint: black, width: mm(2), cap, dash: { array: [mm(4), mm(3)], phase: mm(2) } },
@@ -337,9 +337,9 @@ export const strokeManualCheckModel = (): IllustratorDocument => {
  * Builds open subpaths for the Illustrator open-path check, written only through the internal path that admits them.
  * Each stroked chevron pairs one line cap with one line join (ISO 32000-1:2008, 8.4.3.3 and 8.4.3.4), the two filled paths leave their closing side open, and the clipping path leaves out the left side of its rectangle, which encloses the same area as the closed rectangle (8.5.4).
  */
-export const openPathManualCheckModel = (): IllustratorDocument => {
+export const openPathManualCheckModel = (): IllustratorDocument<Uint8Array> => {
   const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
-  const chevron = (left: number, cap: LineCap, join: LineJoin): Item => ({
+  const chevron = (left: number, cap: LineCap, join: LineJoin): Item<Uint8Array> => ({
     kind: 'path',
     geometry: {
       subpaths: [
@@ -411,7 +411,7 @@ export const openPathManualCheckModel = (): IllustratorDocument => {
 /**
  * Three artboards of different sizes at different positions for the Illustrator 30.8.2 manual check of several artboards, which `writeIllustratorPdf` refuses: Front, 100 × 70 mm, at the origin; Back, 60 × 50 mm, 20 mm right of Front and 30 mm lower; and 帯 ラベル, 80 × 30 mm, 20 mm above Front and 10 mm left of it. Each layer draws on every artboard, so a page that misplaces an artboard shows another artboard's artwork.
  */
-export const artboardManualCheckModel = (): IllustratorDocument => {
+export const artboardManualCheckModel = (): IllustratorDocument<Uint8Array> => {
   const artboards = [
     { left: 0, bottom: 0, width: 100, height: 70, name: 'Front' },
     { left: 120, bottom: -30, width: 60, height: 50, name: 'Back' },
@@ -446,7 +446,7 @@ export const artboardManualCheckModel = (): IllustratorDocument => {
 /**
  * Rasters that tint the black process swatch for the Illustrator 30.8.2 manual check, which `writeIllustratorPdf` refuses: a ramp from no ink on the left to black on the right, and a disc with a soft edge on three layers, as a CMYK design, the plate under it and the same plate at 30 %.
  */
-export const processRasterManualCheckModel = (): IllustratorDocument => {
+export const processRasterManualCheckModel = (): IllustratorDocument<Uint8Array> => {
   const swatch = { name: 'C=0 M=0 Y=0 K=100', cmyk: [0, 0, 0, 1] } as const;
   const cut: SpotColor = {
     name: 'Ｃｕｔ',
@@ -469,9 +469,9 @@ export const processRasterManualCheckModel = (): IllustratorDocument => {
   }
   const bounds = { x: mm(10), y: mm(10), width: mm(40), height: mm(40) };
   const disc: PathGeometry = circle(30, 30, 22);
-  const plate: RasterItem = { kind: 'raster', width: size, height: size, bounds, color: { space: 'process', swatch, samples: alpha }, alpha };
+  const plate: RasterItem<Uint8Array> = { kind: 'raster', width: size, height: size, bounds, color: { space: 'process', swatch, samples: alpha }, alpha };
   const steps = 16;
-  const ramp: RasterItem = {
+  const ramp: RasterItem<Uint8Array> = {
     kind: 'raster',
     width: steps,
     height: 1,
@@ -479,7 +479,7 @@ export const processRasterManualCheckModel = (): IllustratorDocument => {
     color: { space: 'process', swatch, samples: Uint8Array.from({ length: steps }, (_, step) => step * 17) },
     alpha: new Uint8Array(steps).fill(255),
   };
-  const clipped = (item: RasterItem): ReadonlyArray<Item> => [{ kind: 'clipGroup', clip: disc, items: [item] }];
+  const clipped = (item: RasterItem<Uint8Array>): ReadonlyArray<Item<Uint8Array>> => [{ kind: 'clipGroup', clip: disc, items: [item] }];
   return {
     artboards: [{ width: mm(60), height: mm(72) }],
     layers: [

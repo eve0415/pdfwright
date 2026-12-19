@@ -2,13 +2,14 @@ import type { IllustratorDocument } from './model/illustratorDocument.ts';
 import type { AdmittedFeature } from './model/unwrittenFeatures.ts';
 import type { WriteNativeOptions } from './native/writeNative.ts';
 import type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
-import type { DocumentOptions } from '@pdfwright/core';
+import type { BufferedSavedPdf, DocumentOptions } from '@pdfwright/core';
 
 import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, createDocument } from '@pdfwright/core';
 
 import { attachCompatibility17Data, attachPrivateData } from './container/privateData.ts';
 import { prepareDocument } from './model/prepareDocument.ts';
-import { writeNative } from './native/writeNative.ts';
+import { createRasterPlaneStore } from './model/rasterPlanes.ts';
+import { writeNative, writeNativeRuns } from './native/writeNative.ts';
 import { drawPage } from './page/drawPage.ts';
 
 const checkFractionDigits = (fractionDigits: number | undefined): void => {
@@ -57,12 +58,12 @@ const checkCompatibility = ({ compatibility, compression }: WriteIllustratorPdfO
   }
 };
 
-/** Writes the PDF `writeIllustratorPdf` writes, refusing every value the writer does not write except the `admitted` ones. */
-export const writeIllustratorFile = (
+/** Saves the PDF `saveIllustratorPdf` saves, refusing every value the writer does not write except the `admitted` ones. */
+export const saveIllustratorFile = (
   model: IllustratorDocument,
   options: WriteIllustratorPdfOptions,
   admitted: ReadonlyArray<AdmittedFeature>,
-): Uint8Array<ArrayBuffer> => {
+): BufferedSavedPdf => {
   const { compression, fractionDigits } = options;
   const supplied: unknown = compression;
   if (
@@ -76,14 +77,16 @@ export const writeIllustratorFile = (
   checkCompatibility(options, admitted);
   checkFractionDigits(fractionDigits);
   const prepared = prepareDocument(model, fractionDigits, admitted);
-  const native = writeNative(model, nativeOptions(options), prepared);
+  const compatibility = options.compatibility ?? 'pdf';
+  const planes = createRasterPlaneStore();
   const document = createDocument(documentOptions(model, options));
-  const page = drawPage(document, model, prepared);
+  const page = drawPage(document, model, prepared, { planes, compatibility });
+  const native = { ...nativeOptions(options), planes };
   const { lastModified } = model;
-  if (options.compatibility === 'illustrator-17') {
-    attachCompatibility17Data(document, page, { native, lastModified });
+  if (compatibility === 'illustrator-17') {
+    attachCompatibility17Data(document, page, { native: writeNativeRuns(model, native, prepared), lastModified });
   } else {
-    attachPrivateData(document, page, { native, lastModified, options: { compression: compression ?? 'zstandard' } });
+    attachPrivateData(document, page, { native: writeNative(model, native, prepared), lastModified, options: { compression: compression ?? 'zstandard' } });
   }
-  return document.save().toBytes();
+  return document.save();
 };

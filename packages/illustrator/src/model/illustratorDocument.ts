@@ -1,4 +1,4 @@
-import type { Length, PdfDate } from '@pdfwright/core';
+import type { ImagePlane, Length, PdfDate } from '@pdfwright/core';
 
 /** A distance in points, as a number or an exact rational length. */
 export type Coordinate = number | Length;
@@ -8,14 +8,14 @@ export type Point = readonly [x: Coordinate, y: Coordinate];
 /** Bleed around an artboard, the same on every side or per side, in points. */
 export type Bleed = Coordinate | { readonly top: Coordinate; readonly right: Coordinate; readonly bottom: Coordinate; readonly left: Coordinate };
 
-/** Print-production artwork on one or more artboards, written as one visible PDF page per artboard and an Illustrator-native layer copy. The writer writes one artboard and refuses more. */
-export interface IllustratorDocument {
+/** Print-production artwork on one or more artboards, written as one visible PDF page per artboard and an Illustrator-native layer copy. The writer writes one artboard and refuses more. `Samples` is how its rasters hold their samples: in arrays, as the reader gives them, or also as compressed planes, as the writer takes them. */
+export interface IllustratorDocument<Samples extends RasterSamples = RasterSamples> {
   /** At least one artboard; artboard i is PDF page i. Every point in the layers is measured from the first artboard's lower-left corner, with y increasing upward. */
   readonly artboards: ReadonlyArray<Artboard>;
   /** Bleed around every artboard; none by default. */
   readonly bleed?: Bleed;
   /** Paint order, bottom layer first. */
-  readonly layers: ReadonlyArray<Layer>;
+  readonly layers: ReadonlyArray<Layer<Samples>>;
   readonly lastModified: PdfDate;
   /** The native header's `%%Title`, written as UTF-8; any text without C0 controls, U+007F or lone surrogates; defaults to empty. */
   readonly title?: string;
@@ -31,18 +31,18 @@ export interface Artboard {
 }
 
 /** A top-level layer, visible, unlocked and opaque by default, with an RGB Layers-panel colour that defaults by position. */
-export interface Layer {
+export interface Layer<Samples extends RasterSamples = RasterSamples> {
   readonly name: string;
   readonly visible?: boolean;
   readonly locked?: boolean;
   readonly opacity?: number;
   readonly color?: readonly [red: number, green: number, blue: number];
   /** Paint order, bottom item first. */
-  readonly items: ReadonlyArray<Item>;
+  readonly items: ReadonlyArray<Item<Samples>>;
 }
 
 /** One object on a layer or in a group. */
-export type Item = PathItem | RasterItem | ClipGroup | Group;
+export type Item<Samples extends RasterSamples = RasterSamples> = PathItem | RasterItem<Samples> | ClipGroup<Samples> | Group<Samples>;
 
 /**
  * One or more subpaths filled, stroked or clipped as a single path.
@@ -151,38 +151,41 @@ export interface PathItem {
   readonly stroke?: Stroke;
 }
 
+/** One plane of 8-bit raster samples, from the top row down and interleaved by pixel: an array, or an `ImagePlane` that `createImagePlaneEncoder` of `@pdfwright/core` compressed from bands, so that no array has to hold the plane. */
+export type RasterSamples = Uint8Array | ImagePlane;
+
 /**
  * An 8-bit CMYK, spot or process-swatch raster of `width` by `height` pixels placed in `bounds`, with an alpha plane.
  *
  * Spot and process-swatch samples are ink amounts, one byte per pixel with 255 the full tint of the spot or swatch. A process swatch must be one plate at full tint, such as `[0, 0, 0, 1]`: the page paints it as the Separation of that process colorant (ISO 32000-1:2008, 8.6.6.4), and the native copy as a tint of the swatch, so it adds no spot colour. The writer refuses process-swatch rasters.
  */
-export interface RasterItem {
+export interface RasterItem<Samples extends RasterSamples = RasterSamples> {
   readonly kind: 'raster';
   readonly locked?: boolean;
   readonly width: number;
   readonly height: number;
   readonly bounds: { readonly x: Coordinate; readonly y: Coordinate; readonly width: Coordinate; readonly height: Coordinate };
   readonly color:
-    | { readonly space: 'cmyk'; readonly samples: Uint8Array }
-    | { readonly space: 'spot'; readonly spot: SpotColor; readonly samples?: Uint8Array }
-    | { readonly space: 'process'; readonly swatch: ProcessSwatch; readonly samples: Uint8Array };
+    | { readonly space: 'cmyk'; readonly samples: Samples }
+    | { readonly space: 'spot'; readonly spot: SpotColor; readonly samples?: Samples }
+    | { readonly space: 'process'; readonly swatch: ProcessSwatch; readonly samples: Samples };
   /** Unassociated alpha, one byte per pixel, with 255 opaque. */
-  readonly alpha: Uint8Array;
+  readonly alpha: Samples;
 }
 
 /** Items clipped by a path geometry. */
-export interface ClipGroup {
+export interface ClipGroup<Samples extends RasterSamples = RasterSamples> {
   readonly kind: 'clipGroup';
   readonly locked?: boolean;
   readonly clip: PathGeometry;
-  readonly items: ReadonlyArray<Item>;
+  readonly items: ReadonlyArray<Item<Samples>>;
 }
 
 /** Items grouped under one opacity, opaque and non-isolated by default. */
-export interface Group {
+export interface Group<Samples extends RasterSamples = RasterSamples> {
   readonly kind: 'group';
   readonly locked?: boolean;
   readonly opacity?: number;
   readonly isolated?: boolean;
-  readonly items: ReadonlyArray<Item>;
+  readonly items: ReadonlyArray<Item<Samples>>;
 }

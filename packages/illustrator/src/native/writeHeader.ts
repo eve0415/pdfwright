@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Item, Paint, ProcessSwatch, SpotColor } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Item, Paint, ProcessSwatch, RasterSamples, SpotColor } from '../model/illustratorDocument.ts';
 import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
@@ -8,6 +8,7 @@ import type { NativePointFormatter } from './writePath.ts';
 import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from '@pdfwright/core';
 
 import { integerBounds } from '../geometry/bounds.ts';
+import { isUint8Array } from '../isUint8Array.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 import { PROCESS_PLATES, swatchNameKey, swatchPlate } from '../model/processSwatch.ts';
@@ -56,7 +57,15 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
     }
   };
   // Sample `index` belongs to plate `index % 4`, and only whether each plate has a nonzero sample is read, so the scan ends once all four have.
-  const scanRaster = (samples: Uint8Array): void => {
+  const scanRaster = (samples: RasterSamples): void => {
+    if (!isUint8Array(samples)) {
+      for (const [index, plate] of PROCESS_PLATES.entries()) {
+        if (samples.nonzero[index] === true) {
+          used.add(plate);
+        }
+      }
+      return;
+    }
     let seen = 0;
     for (const [bit, plate] of PROCESS_PLATES.entries()) {
       if (used.has(plate)) {
@@ -93,7 +102,7 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
             const { swatch, samples } = item.color;
             swatches.set(swatchNameKey(swatch.name), swatch);
             const plate = swatchPlate(swatch.cmyk);
-            if (visible && plate !== undefined && samples.some(sample => sample > 0)) {
+            if (visible && plate !== undefined && (isUint8Array(samples) ? samples.some(sample => sample > 0) : samples.nonzero[0] === true)) {
               used.add(plate);
             }
           } else if (visible) {
