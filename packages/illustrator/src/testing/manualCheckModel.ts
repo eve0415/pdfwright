@@ -15,12 +15,12 @@ import type { OutlineTextOptions } from '../text/outlineText.ts';
 import type { OpenTypeFont } from '@pdfwright/core';
 
 import { loadDocument, mm, pdfDate } from '@pdfwright/core';
-import { buildPdf, streamBody } from '@pdfwright/core/testing';
+import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 
 import { convertPageToItems } from '../convert/convertPageToItems.ts';
 import { outlineText } from '../text/outlineText.ts';
 
-import { labelCff, labelTrueType } from './labelFonts.ts';
+import { labelCff, labelCffProgram, labelTrueType, labelTrueTypeProgram } from './labelFonts.ts';
 
 const point = (x: number, y: number): Point => [mm(x), mm(y)];
 const CURVE = 0.5522847498;
@@ -586,12 +586,79 @@ const label = (font: OpenTypeFont, text: string, options: OutlineTextOptions): I
   return group;
 };
 
-/** Four labels outlined with `outlineText` at 36 points in the synthetic label fonts: TrueType `o` with its counter, the composite `=`, `x` with a mark below and one above and the shifted `l`, in black; CFF `あ` with its counter, in black; `o=` stroked in magenta with no fill; and `ol` in cyan, turned a quarter anticlockwise. */
+// The widths of the label TrueType font's l, o and =, in glyph space, 1,000 units to the em.
+const TEXT_WIDTHS = Array.from({ length: 0x6f - 0x3d + 1 }, (_, at) =>
+  String(
+    new Map([
+      [0x3d, 500],
+      [0x6c, 375],
+      [0x6f, 437.5],
+    ]).get(at + 0x3d) ?? 0,
+  ),
+).join(' ');
+
+// A generated page of 180 by 90 points with the label fonts embedded: TrueType l, o and = in render mode 2, filled black and stroked cyan; CFF あ in magenta; and a yellow rectangle clipped by TrueType o in render mode 7.
+const textDesign = (): Uint8Array => {
+  const content = [
+    '0 0 0 1 k 1 0 0 0 K BT /T 36 Tf 2 Tr 10 50 Td (lo=) Tj ET',
+    '0 1 0 0 k BT /C 36 Tf 0 Tr 80 50 Td <0001> Tj ET',
+    'q BT /T 48 Tf 7 Tr 130 10 Td (o) Tj ET 0 0 1 0 k 120 5 50 40 re f Q',
+  ].join('\n');
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 180 90]/Contents 4 0 R/Resources<</Font<</T 5 0 R/C 8 0 R>>>>>>' },
+        { number: 4, body: streamBody('', content) },
+        {
+          number: 5,
+          body: `<</Type/Font/Subtype/TrueType/BaseFont/Label/Encoding/WinAnsiEncoding/FirstChar 61/LastChar 111/Widths[${TEXT_WIDTHS}]/FontDescriptor 6 0 R>>`,
+        },
+        { number: 6, body: '<</Type/FontDescriptor/FontName/Label/Flags 32/Ascent 800/Descent -200/FontFile2 7 0 R>>' },
+        { number: 7, body: streamBody('', latin1Text(labelTrueTypeProgram())) },
+        { number: 8, body: '<</Type/Font/Subtype/Type0/BaseFont/LabelCff/Encoding/Identity-H/DescendantFonts[9 0 R]>>' },
+        {
+          number: 9,
+          body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/LabelCff/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 10 0 R/DW 625>>',
+        },
+        { number: 10, body: '<</Type/FontDescriptor/FontName/LabelCff/Flags 4/Ascent 800/Descent -200/FontFile3 11 0 R>>' },
+        { number: 11, body: streamBody('/Subtype/OpenType', latin1Text(labelCffProgram())) },
+      ],
+    },
+  ]).bytes;
+};
+
+/** Four labels outlined with `outlineText` at 36 points in the synthetic label fonts: TrueType `o` with its counter, the composite `=`, `x` with a mark below and one above and the shifted `l`, in black; CFF `あ` with its counter, in black; `o=` stroked in magenta with no fill; and `ol` in cyan, turned a quarter anticlockwise; and, on a layer of its own above them, a generated page of TrueType text in render mode 2, CFF text and a text clip in render mode 7 converted with `convertPageToItems`, which throws if the converter refuses or approximates anything. */
 export const outlinedTextManualCheckModel = (): IllustratorDocument => {
   const trueType = labelTrueType();
   const black = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
+  const [placed] = convertPageToItems(loadDocument(textDesign()), 0, {
+    placements: [
+      {
+        matrix: [1, 0, 0, 1, 10, 145],
+        clip: {
+          subpaths: [
+            {
+              start: [10, 145],
+              segments: [
+                { kind: 'line', to: [190, 145] },
+                { kind: 'line', to: [190, 235] },
+                { kind: 'line', to: [10, 235] },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  }).placements;
+  if (placed?.item === undefined || placed.refused.length > 0 || placed.approximated.length > 0) {
+    throw new Error('the text design must convert whole');
+  }
   return {
-    artboards: [{ width: 200, height: 140 }],
+    artboards: [{ width: 200, height: 240 }],
     layers: [
       {
         name: 'Outlined text',
@@ -602,6 +669,7 @@ export const outlinedTextManualCheckModel = (): IllustratorDocument => {
           label(trueType, 'ol', { fontSize: 36, matrix: [0, 1, -1, 0, 180, 20], fill: { paint: { kind: 'process', cmyk: [1, 0, 0, 0] } } }),
         ],
       },
+      { name: 'Converted text', items: [placed.item] },
     ],
     lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 12, minute: 0, second: 0, offset: 'Z' }),
     title: 'Illustrator outlined text check',
