@@ -538,9 +538,9 @@ const TOLERANCE = 0.5 / 100_000;
 // K = 2t at tint 0.5 or K = t, with K's range 0 to 2.
 const scaledTint = (program: string): SourcePage =>
   spotFill(separation('Gold', '/DeviceCMYK 5 0 R'), '0.5', [{ number: 5, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1 0 2]', program) }]);
-// Gold, then a colorant of the same name whose alternate at 1.0 is `second`.
-const twice = (second: string): SourcePage => ({
-  content: `/A cs 1 sc ${SQUARE} /B cs 1 sc 20 0 10 10 re f`,
+// Gold as A, then B, a colorant of the same name whose alternate at 1.0 is `second`, painted by `content`.
+const twice = (second: string, content = `/A cs 1 sc ${SQUARE} /B cs 1 sc 20 0 10 10 re f`): SourcePage => ({
+  content,
   resources: `/ColorSpace<</A ${separation('Gold')}/B ${separation('Gold', `/DeviceCMYK <</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[${second}]/N 1>>`)}>>`,
 });
 
@@ -1079,6 +1079,16 @@ describe('convertPageToItems', () => {
         { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [GOLD_SQUARE] }, refused: [{ construct: 'spot-identity', count: 1 }], approximated: [] },
       ]);
       expect(convert(twice('0 0.25 0.75 0.125')).placements).toStrictEqual(placed([GOLD_SQUARE, { ...GOLD_SQUARE, geometry: rectangle(20, 0, 30, 10) }]));
+    });
+
+    it('refuses a stroke of a colorant whose full-tint alternate differs from an earlier stroke or fill of its name', () => {
+      const goldStroke: PathItem = { kind: 'path', geometry: rectangle(0, 0, 10, 10), stroke: { paint: { kind: 'spot', spot: GOLD, tint: 1 }, width: 1 } };
+      expect(convert(twice('0 0.25 0.75 0.5', '/A CS 1 SC 0 0 10 10 re S /B CS 1 SC 20 0 10 10 re S')).placements).toStrictEqual([
+        { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [goldStroke] }, refused: [{ construct: 'spot-identity', count: 1 }], approximated: [] },
+      ]);
+      expect(convert(twice('0 0.25 0.75 0.5', `/A cs 1 sc ${SQUARE} /B CS 1 SC 20 0 10 10 re S`)).placements).toStrictEqual([
+        { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [GOLD_SQUARE] }, refused: [{ construct: 'spot-identity', count: 1 }], approximated: [] },
+      ]);
     });
 
     it('refuses a Shift_JIS colorant whose name reads as the text of an earlier UTF-8 one', () => {
