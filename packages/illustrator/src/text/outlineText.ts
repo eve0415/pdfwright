@@ -31,7 +31,7 @@ const pointOf = ([a, b, c, d, e, f]: AffineMatrix, glyph: TextGlyph, scale: numb
   return [a * u + c * v + e, b * u + d * v + f];
 };
 
-// The subpaths of a glyph's outline, every one closed by `h` (`GlyphOutline`); one without a segment encloses nothing and is left out.
+// The subpaths of a glyph's outline, every one closed by `h` (`GlyphOutline`).
 const subpathsOf = (outline: GlyphOutline, glyph: TextGlyph, scale: number, matrix: AffineMatrix): ReadonlyArray<Subpath> => {
   const subpaths: Array<Subpath> = [];
   const { points } = outline;
@@ -56,7 +56,7 @@ const subpathsOf = (outline: GlyphOutline, glyph: TextGlyph, scale: number, matr
       const control1 = next();
       const control2 = next();
       segments.push({ kind: 'curve', control1, control2, to: next() });
-    } else if (segments.length > 0) {
+    } else {
       subpaths.push({ start, segments });
       segments = [];
     }
@@ -98,11 +98,10 @@ export const outlineText = (font: OpenTypeFont, text: string, options: OutlineTe
   for (const glyph of glyphs) {
     const outline = outlines.has(glyph.glyphId) ? outlines.get(glyph.glyphId) : font.glyphOutline(glyph.glyphId);
     outlines.set(glyph.glyphId, outline);
-    const subpaths = outline === undefined ? [] : subpathsOf(outline, glyph, scale, matrix);
-    if (subpaths.length > 0) {
+    if (outline !== undefined) {
       items.push({
         kind: 'path',
-        geometry: { subpaths, fillRule: 'nonzero' },
+        geometry: { subpaths: subpathsOf(outline, glyph, scale, matrix), fillRule: 'nonzero' },
         ...(fill === undefined ? null : { fill }),
         ...(pen === undefined ? null : { stroke: pen }),
       });
