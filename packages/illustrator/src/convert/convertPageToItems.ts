@@ -372,9 +372,12 @@ class PageReader {
     }
     const { paint: colour, approximation } = converted;
     if (paint.operation === 'fill') {
-      // A path without a segment fills nothing (8.5.3.1), under any placement.
+      // A path without a segment fills nothing (8.5.3.1), under any placement, so its colorant is not checked against the others.
+      if (!path.segments.includes('l') && !path.segments.includes('c')) {
+        return undefined;
+      }
       if (chain === 'deep') {
-        return path.segments.includes('l') || path.segments.includes('c') ? DEEP_REFUSAL : undefined;
+        return DEEP_REFUSAL;
       }
       return this.identified(colour) ? { kind: 'fill', chain, path, paint: colour, approximation, overprint: paint.overprint, alpha } : SPOT_IDENTITY;
     }
@@ -389,8 +392,11 @@ class PageReader {
     if (hasUnwrittenStrokeStyle(strokeStyle(line))) {
       return { kind: 'refused', construct: 'stroke-style' };
     }
+    if (geometry === undefined) {
+      return undefined;
+    }
     if (chain === 'deep') {
-      return geometry === undefined ? undefined : DEEP_REFUSAL;
+      return DEEP_REFUSAL;
     }
     const { previous } = this;
     const last = previous?.paint;
@@ -657,32 +663,31 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     if (pair !== undefined) {
       at++;
     }
+    // Every draw has a segment, which keeps a geometry under any matrix.
+    const geometry = draw.kind === 'stroke' ? strokeGeometryOf(draw.path, matrix) : areaOf(draw.path, matrix);
+    if (geometry === undefined) {
+      continue;
+    }
     if (draw.kind === 'stroke') {
       const width = penWidth(draw);
-      const geometry = strokeGeometryOf(draw.path, matrix);
-      const outcome =
-        typeof width === 'string' || geometry === undefined ? width : emit(draw.chain, { kind: 'path', geometry, stroke: strokeOf(draw, width) }, draw.alpha);
+      const outcome = typeof width === 'string' ? width : emit(draw.chain, { kind: 'path', geometry, stroke: strokeOf(draw, width) }, draw.alpha);
       if (typeof outcome === 'string') {
         refuse(outcome);
-      } else if (geometry !== undefined) {
+      } else {
         approximate(draw);
       }
       continue;
     }
-    const geometry = areaOf(draw.path, matrix);
     const fill = draw.overprint ? { paint: draw.paint, overprint: true } : { paint: draw.paint };
     const width = pair === undefined ? undefined : penWidth(pair);
     if (typeof width === 'string') {
       refuse(width);
     }
     const stroke = pair !== undefined && typeof width === 'number' ? strokeOf(pair, width) : undefined;
-    const outcome =
-      geometry === undefined
-        ? undefined
-        : emit(draw.chain, stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke }, draw.alpha);
+    const outcome = emit(draw.chain, stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke }, draw.alpha);
     if (outcome !== undefined) {
       refuse(outcome, stroke === undefined ? 1 : 2);
-    } else if (geometry !== undefined) {
+    } else {
       approximate(draw, stroke === undefined ? undefined : pair);
     }
   }

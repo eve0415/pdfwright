@@ -1091,6 +1091,15 @@ describe('convertPageToItems', () => {
       ]);
     });
 
+    it('takes no colorant or approximation from a fill or stroke of a path without a segment, which paints nothing', () => {
+      const halfK = paintedSquare({ kind: 'spot', spot: { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.25, 0.75, 0.5] } }, tint: 1 });
+      expect(convert(twice('0 0.25 0.75 0.5', `/A cs 1 sc 0 0 m f /B cs 1 sc ${SQUARE}`)).placements).toStrictEqual(placed([halfK]));
+      expect(convert(twice('0 0.25 0.75 0.5', `/A CS 1 SC 0 0 m S /B cs 1 sc ${SQUARE}`)).placements).toStrictEqual(placed([halfK]));
+      expect(convert({ ...ICC_FILL, content: '/S cs 0 0.25 0.75 0.125 sc 0 0 m f' }).placements).toStrictEqual([
+        { item: undefined, refused: [], approximated: [] },
+      ]);
+    });
+
     it('refuses a Shift_JIS colorant whose name reads as the text of an earlier UTF-8 one', () => {
       // 金 as UTF-8, E9 87 91, and as Shift_JIS, 8B E0.
       const page: SourcePage = {
