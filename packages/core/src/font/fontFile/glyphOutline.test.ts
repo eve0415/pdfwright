@@ -103,6 +103,20 @@ describe('glyph outlines of TrueType outlines', () => {
     const font = trueTypeOf([{ advance: 500, box: [0, 0, 10, 10] }, { advance: 300 }, { advance: 300, contours: [], box: [10, 20, 30, 40] }]);
     expect([1, 2].map(glyph => font.glyphOutline(glyph))).toStrictEqual([undefined, undefined]);
   });
+
+  it('returns undefined for a glyph whose contours and components draw no segment, where glyphBounds gives its stored box', () => {
+    const font = trueTypeOf([
+      { advance: 500, box: [0, 0, 10, 10] },
+      { advance: 300 },
+      { advance: 300, components: [{ glyph: 1, offset: [5, 5] }], box: [5, 6, 70, 80] },
+      // Two contours of one on-curve point each.
+      { advance: 300, contours: [[[10, 20, true]], [[30, 40, true]]], box: [10, 20, 30, 40] },
+    ]);
+    expect([2, 3].map(glyph => [font.glyphBounds(glyph), font.glyphOutline(glyph)])).toStrictEqual([
+      [[5, 6, 70, 80], undefined],
+      [[10, 20, 30, 40], undefined],
+    ]);
+  });
 });
 
 describe('glyph outlines of CFF outlines', () => {
