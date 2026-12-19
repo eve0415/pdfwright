@@ -168,6 +168,8 @@ export type {
   UnknownReason,
   WalkPaintsOptions,
 } from './inspect/paints/walkPaints.ts';
+export { walkGeometry } from './inspect/paints/walkGeometry.ts';
+export type { GeometryPaint, PaintLine, PaintPath, WalkGeometryOptions } from './inspect/paints/walkGeometry.ts';
 export { extractText } from './inspect/text/extractText.ts';
 export type {
   ExtractTextOptions,

@@ -1464,6 +1464,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `max-operations` — Content operations executed per page by the interpreter, or read by `readContentOperations`, bounded by maxOperations.
 - `max-output-bytes` — Bytes emitted by the flate inflater, bounded by maxOutputBytes.
 - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
+- `max-path-points` — Points of the paths `walkGeometry` reports over a page, a form's each time it is drawn, bounded by maxPathPoints.
 - `max-processed-bytes` — Stream bytes decoded, file syntax parsed and clip tests made by one operation, bounded by maxProcessedBytes, or by maxLoadProcessedBytes while loading.
 - `max-read-bytes` — Bytes one read of a loaded document's RandomAccessSource asks for, bounded by the source's maxReadBytes; `offset` and `length` say what was asked for.
 - `max-recovered-objects` — Readable copies of objects that a reconstruction of a damaged file finds, bounded by maxRecoveredObjects.

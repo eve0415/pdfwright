@@ -1,0 +1,181 @@
+import type { DrawShape, LineStyle, PaintEvent } from '../../content/interpreter.ts';
+import type { RawPath } from '../../content/rawPath.ts';
+import type { LoadedDocument } from '../../document/loadDocument.ts';
+import type { PagePaint, PaintCommon, PaintExtension, PaintOperation, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
+
+import { transformPoint } from '../../content/matrix.ts';
+import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { shownValue } from '../../error/shownValue.ts';
+
+import { runPaintWalk } from './walkPaints.ts';
+
+/** The default for `WalkGeometryOptions.maxPathPoints`: 16,777,216 points, 16 times the points one path may hold. */
+const MAX_PATH_POINTS = 16_777_216;
+
+/** The options of `walkPaints` but `forms`, with the bound on the points the walk reports; an option outside its type throws InvalidArgumentError. */
+export interface WalkGeometryOptions extends Omit<WalkPaintsOptions, 'forms'> {
+  /** The points of the paths the walk reports over the page, counting a path in a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it is drawn, and the path a fill and stroke share once; past it ResourceLimitError `max-path-points` is thrown before the path is projected (CWE-770). One path holds at most 1,048,576 points whatever this is, past which ResourceLimitError `path-points` is thrown, as `renderPage` throws it. Default 16,777,216. */
+  readonly maxPathPoints?: number;
+}
+
+/**
+ * A path a fill or stroke paints, in the page's default user space (ISO 32000-1:2008, 8.5.2.1, Table 59).
+ * `segments` holds one letter for each segment: `m` begins a subpath at one point, `l` draws a line to one point, `c` a cubic Bézier curve through two control points to an end point, three points in all, and `h` closes the subpath, taking no point. `v` and `y` are given as `c` with the control point they omit written out, and `re` as `m l l l h`. A subpath is closed exactly when it ends in `h`, as `h`, `re`, `s`, `b` and `b*` close it; a fill closes an open subpath without marking it.
+ * `points` holds the segments' points in order, x then y, mapped from user space by the transformation matrix at the path's first segment (8.3.4).
+ */
+export interface PaintPath {
+  readonly segments: string;
+  readonly points: ReadonlyArray<number>;
+  /** The fill rule of the painting operator (8.5.3.3, Table 60): `even-odd` for `f*`, `B*` and `b*`, and `nonzero` for every other, strokes among them. */
+  readonly rule: 'nonzero' | 'even-odd';
+}
+
+/** The line parameters a stroke is painted with (ISO 32000-1:2008, 8.4.3, Tables 52, 54 and 55), in user space, which the paint's `transform` maps to the page: as `w`, `J`, `j`, `M` and `d`, or a graphics state parameter dictionary's `LW`, `LC`, `LJ`, `ML` and `D`, last set them. */
+export interface PaintLine {
+  readonly width: number;
+  readonly cap: 'butt' | 'round' | 'projecting-square';
+  readonly join: 'miter' | 'round' | 'bevel';
+  readonly miterLimit: number;
+  /** The lengths of the dashes and gaps, empty for a solid line (8.4.3.6). */
+  readonly dash: ReadonlyArray<number>;
+  readonly dashPhase: number;
+}
+
+/**
+ * A paint with its geometry: `path` for a `fill` or `stroke`, undefined for every other operation and where a point of the path is not finite in page space; `line` for a `stroke` or `text-stroke`, undefined for every other operation.
+ * The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object.
+ */
+export type GeometryPaint = PagePaint & { readonly path: PaintPath | undefined; readonly line: PaintLine | undefined };
+
+interface Geometry {
+  readonly path: PaintPath | undefined;
+  readonly line: PaintLine | undefined;
+}
+
+const NO_GEOMETRY: Geometry = Object.freeze({ path: undefined, line: undefined });
+
+const CAPS = ['butt', 'round', 'projecting-square'] as const satisfies ReadonlyArray<PaintLine['cap']>;
+const JOINS = ['miter', 'round', 'bevel'] as const satisfies ReadonlyArray<PaintLine['join']>;
+
+// The letter of each segment code, as ASCII.
+const LETTER_M = 0x6d;
+const LETTER_L = 0x6c;
+const LETTER_C = 0x63;
+const LETTER_H = 0x68;
+const ascii = new TextDecoder();
+
+const letter = (verb: number | undefined): number =>
+  verb === PATH_LINE ? LETTER_L : verb === PATH_CURVE ? LETTER_C : verb === PATH_CLOSE ? LETTER_H : LETTER_M;
+
+// The paths and line styles of one walk's paints.
+class GeometryProjection {
+  private readonly maxPathPoints: number;
+  private readonly damaged: (detail: string) => void;
+  private reported = 0;
+  // The path last projected and its projection, undefined where a point is not finite, so that the fill and the stroke of one operator share it.
+  private lastRaw: RawPath | undefined = undefined;
+  private lastPath: PaintPath | undefined = undefined;
+  private readonly lines = new WeakMap<LineStyle, PaintLine>();
+
+  constructor(maxPathPoints: number, damaged: (detail: string) => void) {
+    this.maxPathPoints = maxPathPoints;
+    this.damaged = damaged;
+  }
+
+  fields(
+    operation: PaintOperation,
+    event: PaintEvent | undefined,
+    shape: DrawShape | undefined,
+    sequence: number,
+    transform: PaintCommon['transform'],
+  ): Geometry {
+    const pathed = (operation === 'fill' || operation === 'stroke') && shape?.kind === 'path';
+    const lined = (operation === 'stroke' || operation === 'text-stroke') && event !== undefined;
+    if (!pathed && !lined) {
+      return NO_GEOMETRY;
+    }
+    const path = pathed ? this.project(shape.path, shape.rule) : undefined;
+    // A paint without a transform was reported as such already; another whose path leaves the finite numbers is reported here.
+    if (pathed && path === undefined && transform !== undefined) {
+      this.damaged(`paint ${String(sequence)} is reported without its path: a point of it is not finite in page space`);
+    }
+    return { path, line: lined ? this.line(event.state.line) : undefined };
+  }
+
+  private project(raw: RawPath, rule: PaintPath['rule']): PaintPath | undefined {
+    if (raw === this.lastRaw) {
+      return this.lastPath;
+    }
+    const count = raw.points.length / 2;
+    if (this.reported + count > this.maxPathPoints) {
+      throw new ResourceLimitError('max-path-points', `the paths of the page have more than maxPathPoints (${String(this.maxPathPoints)}) points`);
+    }
+    this.reported += count;
+    const { matrix, verbs } = raw;
+    const points: Array<number> = Array.from({ length: raw.points.length }, () => 0);
+    let finite = true;
+    for (let at = 0; at < raw.points.length && finite; at += 2) {
+      // ISO 32000-1:2008, 8.3.4: each point is mapped by the matrix at the path's first segment, which cm cannot change inside a path object (8.2).
+      const [x, y] = transformPoint(matrix, raw.points[at] ?? Number.NaN, raw.points[at + 1] ?? Number.NaN);
+      finite = Number.isFinite(x) && Number.isFinite(y);
+      points[at] = x;
+      points[at + 1] = y;
+    }
+    this.lastRaw = raw;
+    this.lastPath = finite ? Object.freeze({ segments: ascii.decode(verbs.map(verb => letter(verb))), points: Object.freeze(points), rule }) : undefined;
+    return this.lastPath;
+  }
+
+  private line(style: LineStyle): PaintLine {
+    let line = this.lines.get(style);
+    if (line === undefined) {
+      line = Object.freeze({
+        width: style.width,
+        cap: CAPS[style.cap] ?? 'butt',
+        join: JOINS[style.join] ?? 'miter',
+        miterLimit: style.miterLimit,
+        dash: Object.freeze([...style.dash]),
+        dashPhase: style.dashPhase,
+      });
+      this.lines.set(style, line);
+    }
+    return line;
+  }
+}
+
+/**
+ * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, and the line parameters of each stroke and glyph stroke.
+ * A paint whose path has a point that is not finite in page space, as products of finite `cm` operands can make it, is given with `path: undefined`, a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`; where its `transform` is undefined, the warning walkPaints gives for that stands for both.
+ * The walk reads what renderers read to draw paths and strokes, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`, and the clipping paths a page keeps at once count against 65,536, past which it throws ResourceLimitError `clip-paths`.
+ * The paths count against `maxPathPoints`. A `forms` option, or `annotations: 'view'`, throws InvalidArgumentError, as do the arguments walkPaints refuses.
+ */
+export const walkGeometry = (
+  document: LoadedDocument,
+  pageIndex: number,
+  visit: (paint: GeometryPaint) => 'stop' | undefined,
+  options: WalkGeometryOptions = {},
+): PaintWalk => {
+  // The memo of form draws keys a draw apart from the transformation matrix and the clip, so a skipped draw would lose its geometry.
+  if ('forms' in options && options.forms !== undefined) {
+    throw new InvalidArgumentError(`walkGeometry: forms ${shownValue(options.forms)} is not taken; every draw of a form is walked`);
+  }
+  // The interpreter takes `view` from a caller with a draw handler, as this walk is.
+  const annotations: unknown = options.annotations;
+  if (annotations === 'view') {
+    throw new InvalidArgumentError('walkGeometry: annotations view is not one of printable, none, all');
+  }
+  const maxPathPoints: unknown = options.maxPathPoints ?? MAX_PATH_POINTS;
+  if (typeof maxPathPoints !== 'number' || !Number.isSafeInteger(maxPathPoints) || maxPathPoints < 0) {
+    throw new InvalidArgumentError(`walkGeometry: maxPathPoints ${shownValue(maxPathPoints)} is not a non-negative safe integer`);
+  }
+  const extension: PaintExtension<Geometry> = {
+    draws: true,
+    start: damaged => {
+      const projection = new GeometryProjection(maxPathPoints, damaged);
+      return (operation, event, shape, sequence, transform) => projection.fields(operation, event, shape, sequence, transform);
+    },
+  };
+  return runPaintWalk('walkGeometry', document, pageIndex, visit, options, extension, undefined, () => 'every-draw');
+};
