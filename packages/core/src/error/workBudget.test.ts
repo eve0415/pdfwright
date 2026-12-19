@@ -338,6 +338,7 @@ const propagatedLimits = {
   'max-held-bytes': true,
   'max-icc-profile-bytes': false,
   'max-image-bytes': true,
+  'max-item-points': false,
   'max-native-bytes': false,
   'max-nesting': false,
   'max-object-bytes': false,
