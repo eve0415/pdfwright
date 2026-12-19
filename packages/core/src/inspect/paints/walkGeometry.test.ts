@@ -433,24 +433,24 @@ describe('held bytes', () => {
   const group = 'q 0.5 0.5 9 9 re W n 1.5 1.5 7 7 re W n BT /F1 1 Tf 7 Tr 2 2 Td (AB) Tj ET Q ';
   const nested = bytesOf({ content: `${group}${group}0 0 1 1 re f`, resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' });
 
-  // The clipping paths of one group take 4,799 bytes, which the ledger counts at 1.1 times: the interpreter's 69 bytes for each rectangle, 164 for each glyph and 1,181 for Helvetica, and the copies' 640 bytes a node and 88 a point, a glyph three points.
+  // The clipping paths of one group take 4,975 bytes, which the ledger counts at 1.1 times: the interpreter's 69 bytes for each rectangle, 164 for each glyph and 1,181 for Helvetica, and the copies' 640 bytes a node and 88 a point, a glyph four points.
   it("counts the walk's copies of the clipping paths kept beside the interpreter's, and gives them back at Q", () => {
     const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
     const walk = walkGeometryHeld(uncached(nested), 0, () => undefined, {}, held);
     expect([walk.complete, held.usedBytes, held.peakBytes, held.accounts.find(({ holder }) => holder === 'The clipping paths')?.peakBytes]).toStrictEqual([
       true,
       0,
-      12_629,
-      4799,
+      12_823,
+      4975,
     ]);
   });
 
   it('walks the page under a maxHeldBytes of its peak and refuses it one byte below with max-held-bytes', () => {
-    const atPeak = walkGeometry(uncached(nested), 0, () => undefined, { maxHeldBytes: 12_629 });
+    const atPeak = walkGeometry(uncached(nested), 0, () => undefined, { maxHeldBytes: 12_823 });
     expect(atPeak.complete).toBe(true);
     let refused: unknown;
     try {
-      walkGeometry(uncached(nested), 0, () => undefined, { maxHeldBytes: 12_628 });
+      walkGeometry(uncached(nested), 0, () => undefined, { maxHeldBytes: 12_822 });
     } catch (error: unknown) {
       refused = error;
     }
