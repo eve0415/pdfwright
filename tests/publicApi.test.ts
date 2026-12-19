@@ -19,7 +19,7 @@ import type { DecodedPng, FontInventory, PdfName, PdfString, PngIccProfile } fro
 import type { ReadonlyPdfDictionary, ReadonlyPdfDirectObject, ReadonlyPdfObject } from '@pdfwright/core';
 import type { FontProvider as MainFontProvider, MissingFont as MainMissingFont, MissingFontReason as MainMissingFontReason } from '@pdfwright/core';
 import type { ColorantName, FontProvider, MissingFont, MissingFontReason, RenderPageOptions } from '@pdfwright/core/render';
-import type { SpotColor } from '@pdfwright/illustrator';
+import type { PathGeometry, SpotColor } from '@pdfwright/illustrator';
 
 import {
   InvalidArgumentError,
@@ -69,7 +69,7 @@ import {
 } from '@pdfwright/core';
 import { encodePng, renderPage, resampleRows, subsampleRows } from '@pdfwright/core/render';
 import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
-import { readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
+import { convertPageToItems, readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
 import { decompress } from 'fzstd';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
@@ -236,7 +236,14 @@ describe('public API', () => {
       ],
       '@pdfwright/core/render': ['RENDER_REVISION', 'encodePng', 'renderPage', 'resampleRows', 'subsampleRows'],
       '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
-      '@pdfwright/illustrator': ['IllustratorContainerError', 'OUTPUT_REVISION', 'readIllustratorPdf', 'saveIllustratorPdf', 'writeIllustratorPdf'],
+      '@pdfwright/illustrator': [
+        'IllustratorContainerError',
+        'OUTPUT_REVISION',
+        'convertPageToItems',
+        'readIllustratorPdf',
+        'saveIllustratorPdf',
+        'writeIllustratorPdf',
+      ],
     });
   });
 });
@@ -1085,6 +1092,23 @@ describe('@pdfwright/core/testing', () => {
   });
 });
 
+// The outline `re` draws, from the lower-left corner anticlockwise (ISO 32000-1:2008, 8.5.2.1, Table 59), as the reader gives it back, with the line the writer closes it with.
+const rectangle = (left: number, bottom: number, right: number, top: number): PathGeometry => ({
+  subpaths: [
+    {
+      start: [left, bottom],
+      segments: [
+        { kind: 'line', to: [right, bottom], anchor: 'corner' },
+        { kind: 'line', to: [right, top], anchor: 'corner' },
+        { kind: 'line', to: [left, top], anchor: 'corner' },
+        { kind: 'line', to: [left, bottom], anchor: 'corner' },
+      ],
+      closed: true,
+    },
+  ],
+  fillRule: 'nonzero',
+});
+
 describe('@pdfwright/illustrator', () => {
   it('reads back the layers, artboard and RGB spot paint it wrote', () => {
     const lastModified = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
@@ -1131,6 +1155,52 @@ describe('@pdfwright/illustrator', () => {
     ]);
     expect([read.document.artboards, read.document.lastModified]).toStrictEqual([[{ x: 0, y: 0, width: 100, height: 70 }], lastModified]);
     expect(loadDocument(bytes).page(0).boxes().MediaBox.rect).toStrictEqual([0, 0, 100, 70]);
+  });
+
+  it('converts a PDF page to items that it writes and reads back at the placement', () => {
+    const page = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('', '0.5 0 0.25 0 k 0 0 10 10 re f 0 0 0 1 k 20 5 10 20 re f') },
+        ],
+      },
+    ]).bytes;
+    const converted = convertPageToItems(loadDocument(page), 0, { placements: [{ matrix: [1, 0, 0, 1, 50, 60], clip: rectangle(50, 60, 90, 90) }] });
+    expect(converted.placements.map(({ refused, approximated }) => ({ refused, approximated }))).toStrictEqual([{ refused: [], approximated: [] }]);
+    const item = converted.placements[0]?.item;
+    const bytes = writeIllustratorPdf({
+      artboards: [{ width: 100, height: 100 }],
+      layers: [{ name: 'Placed', items: item === undefined ? [] : [item] }],
+      lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+    });
+
+    const read = readIllustratorPdf(bytes, { zstandard: decompress });
+    expect([read.skipped, read.document.layers.map(({ items }) => items)]).toStrictEqual([
+      [],
+      [
+        [
+          {
+            kind: 'clipGroup',
+            locked: false,
+            clip: rectangle(50, 60, 90, 90),
+            items: [
+              {
+                kind: 'path',
+                locked: false,
+                geometry: rectangle(50, 60, 60, 70),
+                fill: { paint: { kind: 'process', cmyk: [0.5, 0, 0.25, 0] }, overprint: false },
+              },
+              { kind: 'path', locked: false, geometry: rectangle(70, 65, 80, 85), fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, overprint: false } },
+            ],
+          },
+        ],
+      ],
+    ]);
   });
 });
 
