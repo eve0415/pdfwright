@@ -348,6 +348,9 @@ const clipped = (font: string, shown: string): SourcePage => ({
   resources: HELVETICA,
 });
 
+// A Separation space of the colorant Spot whose alternate at tint 1.0 is the DeviceCMYK colour `alternate`.
+const spot = (alternate: string): string => `[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[${alternate}]/N 1>>]`;
+
 describe('text clips', () => {
   it('clips what follows text in mode 7 by every glyph of the text object as one compound path', () => {
     const result = convert({ content: 'q BT /T 16 Tf 7 Tr 10 20 Td (l) Tj (o) Tj ET 0 0 0 1 k 0 0 100 50 re f Q' });
@@ -358,6 +361,24 @@ describe('text clips', () => {
           kind: 'clipGroup',
           clip: { subpaths: [...letterL(10, 20).subpaths, ...letterO(16, 20).subpaths] },
           items: [{ kind: 'path', geometry: rectangle(0, 0, 100, 50), fill: BLACK }],
+        },
+      ],
+    ]);
+  });
+
+  it('counts each text clip toward the nesting depth, so that a fill under 30 of them is refused before its spot is taken', () => {
+    // The fill under the clips is in the colorant Spot with a magenta alternate at tint 1.0, and the fill after them in Spot with a cyan alternate, which the writer refuses beside the first in one document.
+    const result = convert({
+      content: `q ${'BT /T 16 Tf 7 Tr 10 20 Td (l) Tj ET '.repeat(30)}/M cs 1 sc 0 0 100 50 re f Q /C cs 1 sc 0 0 100 50 re f`,
+      resources: `${FONTS}/ColorSpace<</M ${spot('0 1 0 0')}/C ${spot('1 0 0 0')}>>`,
+    });
+    expect([refused(result), rounded(items(result))]).toStrictEqual([
+      [{ construct: 'nesting-depth', count: 1 }],
+      [
+        {
+          kind: 'path',
+          geometry: rectangle(0, 0, 100, 50),
+          fill: { paint: { kind: 'spot', spot: { name: 'Spot', alternate: { space: 'cmyk', components: [1, 0, 0, 0] } }, tint: 1 } },
         },
       ],
     ]);
