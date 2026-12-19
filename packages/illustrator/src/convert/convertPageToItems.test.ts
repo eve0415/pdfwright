@@ -406,6 +406,19 @@ describe('convertPageToItems', () => {
     expect(convert(page, { annotations: 'none' }).placements).toStrictEqual(annotated([]));
   });
 
+  it('counts each construct over the page in the order first met', () => {
+    expect(convert({ content: `1 g ${SQUARE} /S sh ${SQUARE} /S sh 1 g ${SQUARE}`, resources: `/Shading<</S ${AXIAL}>>` }).placements).toStrictEqual([
+      {
+        item: undefined,
+        refused: [
+          { construct: 'colour-space', count: 3 },
+          { construct: 'shading', count: 2 },
+        ],
+        approximated: [],
+      },
+    ]);
+  });
+
   it('refuses a paint two rows refuse under the earlier, blend mode before colour space', () => {
     expect(convert({ content: `/G gs 1 g ${SQUARE}`, resources: '/ExtGState<</G<</BM/Multiply>>>>' }).placements[0]?.refused).toStrictEqual([
       { construct: 'blend-mode', count: 1 },
