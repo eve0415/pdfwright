@@ -115,7 +115,7 @@ export interface ConvertPageToItemsOptions {
  * - `shading`: a shading or a shading pattern (8.7.4).
  * - `transfer-function`: a transfer function applies (10.4).
  * - `soft-mask`: a soft mask applies to the paint or a group it is in (11.6.5).
- * - `colour-unresolved`, `none-colorant`, `default-colour-space`, `optional-content`: renderers disagree on what the paint shows, as `UnknownReason` describes; `colour-unresolved` includes the paints of a d1 Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text (Table 113).
+ * - `colour-unresolved`, `none-colorant`, `default-colour-space`, `optional-content`, `type3-stroke-colour`: renderers disagree on what the paint shows, as `UnknownReason` describes; `type3-stroke-colour` is a paint of a d1 Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text (Table 113).
  * - `blend-mode`: a blend mode other than Normal (11.3.5).
  * - `knockout`: the paint is in a knockout group (11.4.6).
  * - `geometry-not-finite`: the paint's matrix, a glyph's matrix, or a point of a clip around it, is not finite.
@@ -149,6 +149,7 @@ export type RefusedConstruct =
   | 'none-colorant'
   | 'default-colour-space'
   | 'optional-content'
+  | 'type3-stroke-colour'
   | 'blend-mode'
   | 'knockout'
   | 'geometry-not-finite'
@@ -272,7 +273,7 @@ const UNKNOWN_CONSTRUCT = {
   'blend-mode': 'blend-mode',
   'transfer-function': 'transfer-function',
   'geometry-not-finite': 'geometry-not-finite',
-  'type3-stroke-colour': 'colour-unresolved',
+  'type3-stroke-colour': 'type3-stroke-colour',
 } as const satisfies Record<Exclude<UnknownReason, 'image-samples'>, RefusedConstruct>;
 
 const IDENTITY: AffineMatrix = [1, 0, 0, 1, 0, 0];
