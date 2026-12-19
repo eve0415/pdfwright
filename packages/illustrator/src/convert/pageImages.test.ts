@@ -476,11 +476,15 @@ describe('convertPageToItems images', () => {
       expect(convert(curved([0b1000_0000])).placements).toStrictEqual(
         placed([raster({ space: 'spot', spot: GOLD, samples: new Uint8Array([255]) }, opaque(1), AT_10_40, [1, 1])]),
       );
-      expect(
-        convert(drawn(`/Width 1/Height 1/BitsPerComponent 2/ColorSpace${separation('Gold', '/DeviceCMYK 7 0 R')}`, [0], { objects: [squared] })).placements,
-      ).toStrictEqual(
+      const twoBit = (data: ReadonlyArray<number>): SourcePage =>
+        drawn(`/Width 2/Height 1/BitsPerComponent 2/ColorSpace${separation('Gold', '/DeviceCMYK 7 0 R')}`, data, { objects: [squared] });
+      // A 2-bit image holding only codes 0 and 3 is judged at tints 0 and 1 alone, though codes 1 and 2 would read tints where the transforms differ.
+      expect(convert(twoBit([0b0011_0000])).placements).toStrictEqual(
+        placed([raster({ space: 'spot', spot: GOLD, samples: new Uint8Array([0, 255]) }, opaque(2), AT_10_40, [2, 1])]),
+      );
+      expect(convert(twoBit([0b0001_0000])).placements).toStrictEqual(
         placed(
-          [raster({ space: 'spot', spot: GOLD, samples: new Uint8Array([0]) }, opaque(1), AT_10_40, [1, 1])],
+          [raster({ space: 'spot', spot: GOLD, samples: new Uint8Array([0, 85]) }, opaque(2), AT_10_40, [2, 1])],
           [],
           [{ approximation: 'tint-transform-linearized', count: 1 }],
         ),
@@ -691,6 +695,32 @@ describe('convertPageToItems images', () => {
       return budget.processedBytes.spent;
     };
     expect([processed(1), processed(200)]).toStrictEqual([6035, 6035]);
+  });
+
+  it('builds a tint transform once for every image whose Separation space reads it from one object, so that 200 such images charge the reads of their own data alone', () => {
+    // A Type 4 transform of about 2,000 operators that gives Gold's alternate: t ↦ (0, 0.25t, 0.75t, 0.125t), after adding and taking away 1 a thousand times.
+    const transform = {
+      number: 7,
+      body: streamBody(
+        '/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1 0 1]',
+        `{ ${'1 add 1 sub '.repeat(1000)}dup 0.25 mul exch dup 0.75 mul exch 0.125 mul 0 4 1 roll }`,
+      ),
+    };
+    const processed = (count: number): number => {
+      const images = Array.from({ length: count }, (_, at) =>
+        imageObject(10 + at, `${ONE_BY_ONE}/ColorSpace${separation('Gold', '/DeviceCMYK 7 0 R')}`, [at % 256]),
+      );
+      const page: SourcePage = {
+        content: images.map(({ number }) => `q 20 0 0 30 10 40 cm /I${String(number)} Do Q`).join(' '),
+        resources: `/XObject<<${images.map(({ number }) => `/I${String(number)} ${String(number)} 0 R`).join('')}>>`,
+        objects: [transform, ...images],
+      };
+      const document = loadDocument(sourcePdf(page));
+      const budget = createBudget([document]);
+      budget.run(() => convertPageToItems(document, 0, { placements: [AT_ORIGIN] }));
+      return budget.processedBytes.spent;
+    };
+    expect([processed(1), processed(200)]).toStrictEqual([42_442, 650_234]);
   });
 
   describe('maxRasterBytes', () => {

@@ -45,10 +45,38 @@ export interface ImagePlanes {
 
 const NO_SAMPLES = new Uint8Array();
 
-/** What the reads of one call share: the bytes of the planes it allocates, counted against `maxRasterBytes` before each allocation. */
+// A Separation's tint transform with its alternate at tint 1.0, and whether the transform is linear at each of the 256 levels, judged once.
+class TintTransform {
+  readonly family: 'DeviceCMYK' | 'DeviceGray';
+  readonly tint: PdfFunction;
+  readonly full: Cmyk;
+  private readonly linear = new Map<number, boolean>();
+
+  constructor(family: 'DeviceCMYK' | 'DeviceGray', tint: PdfFunction, full: Cmyk) {
+    this.family = family;
+    this.tint = tint;
+    this.full = full;
+  }
+
+  // ISO 32000-1:2008, 8.6.6.4: whether the alternate the transform gives at the level's tint is that tint times the alternate at 1.0, as the model holds it.
+  linearAt(level: number): boolean {
+    let linear = this.linear.get(level);
+    if (linear === undefined) {
+      const painted = alternateAt(this, level / 255);
+      linear = painted === undefined || linearTint(painted, this.full, level / 255);
+      this.linear.set(level, linear);
+    }
+    return linear;
+  }
+}
+
+/**
+ * What the reads of one call share: the bytes of the planes it allocates, counted against `maxRasterBytes` before each allocation, and each tint transform read from an object, built and evaluated once however many images use it.
+ */
 export class ImageReads {
   private readonly maxRasterBytes: number;
   private spent = 0;
+  private readonly tints = new Map<string, TintTransform | 'colour-space'>();
 
   constructor(maxRasterBytes: number) {
     this.maxRasterBytes = maxRasterBytes;
@@ -61,6 +89,19 @@ export class ImageReads {
     }
     this.spent += length;
     return allocateBytes(length, what);
+  }
+
+  // The tint transform `value` in the alternate space `family`, kept by its object where it is one.
+  tintTransform(document: LoadedDocument, family: 'DeviceCMYK' | 'DeviceGray', value: ReadonlyPdfDirectObject): TintTransform | 'colour-space' {
+    const key = value.kind === 'reference' ? `${family} ${String(value.objectNumber)} ${String(value.generation)}` : undefined;
+    let known = key === undefined ? undefined : this.tints.get(key);
+    if (known === undefined) {
+      known = readTintTransform(document, family, value);
+      if (key !== undefined) {
+        this.tints.set(key, known);
+      }
+    }
+    return known;
   }
 }
 
@@ -117,7 +158,7 @@ const refusedFilter = (document: LoadedDocument, dictionary: ReadonlyPdfDictiona
 type Model =
   | { readonly kind: 'cmyk'; readonly icc: boolean }
   | { readonly kind: 'indexed'; readonly icc: boolean; readonly hival: number; readonly lookup: Uint8Array }
-  | { readonly kind: 'spot'; readonly spot: SpotColor; readonly full: Cmyk; readonly family: 'DeviceCMYK' | 'DeviceGray'; readonly tint: PdfFunction };
+  | { readonly kind: 'spot'; readonly spot: SpotColor; readonly transform: TintTransform };
 
 // A four-component ICCBased space whose Range, if any, is 0 to 1 for every component (ISO 32000-1:2008, 8.6.5.5, Table 66), whose components the model holds as they are; undefined for any other space.
 const cmykSpace = (document: LoadedDocument, space: ReadonlyPdfObjectWithoutData | undefined): Extract<Model, { kind: 'cmyk' }> | undefined => {
@@ -150,7 +191,22 @@ const alternateAt = ({ family, tint: transform }: { readonly family: string; rea
     transform([tint]).map(component => Math.min(1, Math.max(0, component))),
   );
 
-const modelOf = (document: LoadedDocument, space: ReadonlyPdfObjectWithoutData | undefined): Model | ImageRefusal => {
+// The tint transform built, with its alternate at tint 1.0, or `colour-space` where it cannot be read or does not give the alternate space's components.
+const readTintTransform = (document: LoadedDocument, family: 'DeviceCMYK' | 'DeviceGray', value: ReadonlyPdfDirectObject): TintTransform | 'colour-space' => {
+  let tint: PdfFunction;
+  try {
+    tint = tintFunction(document, value);
+  } catch (error: unknown) {
+    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+      return 'colour-space';
+    }
+    throw error;
+  }
+  const full = tint([1]).length === (family === 'DeviceCMYK' ? 4 : 1) ? alternateAt({ family, tint }, 1) : undefined;
+  return full === undefined ? 'colour-space' : new TintTransform(family, tint, full);
+};
+
+const modelOf = (document: LoadedDocument, reads: ImageReads, space: ReadonlyPdfObjectWithoutData | undefined): Model | ImageRefusal => {
   const cmyk = cmykSpace(document, space);
   if (cmyk !== undefined) {
     return cmyk;
@@ -190,21 +246,12 @@ const modelOf = (document: LoadedDocument, space: ReadonlyPdfObjectWithoutData |
       if (name === 'All' || name === 'None') {
         return 'colour-space';
       }
-      let tint: PdfFunction;
-      try {
-        tint = tintFunction(document, transform);
-      } catch (error: unknown) {
-        if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
-          return 'colour-space';
-        }
-        throw error;
+      const tint = reads.tintTransform(document, familyName, transform);
+      if (tint === 'colour-space') {
+        return tint;
       }
-      const full = tint([1]).length === (familyName === 'DeviceCMYK' ? 4 : 1) ? alternateAt({ family: familyName, tint }, 1) : undefined;
-      if (full === undefined) {
-        return 'colour-space';
-      }
-      const spot = spotColour(colorant.bytes.slice(), full);
-      return spot === undefined ? 'spot-name' : { kind: 'spot', spot, full, family: familyName, tint };
+      const spot = spotColour(colorant.bytes.slice(), tint.full);
+      return spot === undefined ? 'spot-name' : { kind: 'spot', spot, transform: tint };
     }
     default: {
       return 'colour-space';
@@ -419,7 +466,7 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
     });
     return alpha === undefined ? 'image-data' : pageImage(reads, rows.width, rows.height, { kind: 'mask' }, undefined, undefined, NO_SAMPLES, alpha, false);
   }
-  const model = modelOf(document, resolve(document, dictionary.get(COLOR_SPACE)));
+  const model = modelOf(document, reads, resolve(document, dictionary.get(COLOR_SPACE)));
   if (typeof model === 'string') {
     return model;
   }
@@ -436,16 +483,6 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
     return 'image-samples';
   }
   const tables = pairs.map(pair => (model.kind === 'indexed' ? levels(bitsPerComponent, pair, 1, model.hival) : levels(bitsPerComponent, pair, 255, 255)));
-  let approximation: PageImage['approximation'] = model.kind === 'spot' ? undefined : model.icc ? 'icc-profile-dropped' : undefined;
-  if (model.kind === 'spot') {
-    const [table = []] = tables;
-    for (const level of table) {
-      const painted = level === undefined ? undefined : alternateAt(model, level / 255);
-      if (level !== undefined && painted !== undefined && !linearTint(painted, model.full, level / 255)) {
-        approximation = 'tint-transform-linearized';
-      }
-    }
-  }
   const alpha = softMaskAlpha(document, reads, dictionary, width, height);
   if (typeof alpha === 'string') {
     return alpha;
@@ -477,13 +514,21 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   if (samples === undefined) {
     return 'image-samples';
   }
+  // A spot image is linearized where the tint transform is not linear at a level its samples hold, each level judged once.
+  let approximation: PageImage['approximation'] = model.kind !== 'spot' && model.icc ? 'icc-profile-dropped' : undefined;
+  if (model.kind === 'spot') {
+    const held = new Set(samples);
+    if ([...held].some(level => !model.transform.linearAt(level))) {
+      approximation = 'tint-transform-linearized';
+    }
+  }
   return pageImage(
     reads,
     width,
     height,
     model.kind === 'spot' ? { kind: 'spot', spot: model.spot } : { kind: 'cmyk' },
     approximation,
-    model.kind === 'spot' ? model.family : model.icc ? undefined : 'DeviceCMYK',
+    model.kind === 'spot' ? model.transform.family : model.icc ? undefined : 'DeviceCMYK',
     samples,
     alpha.alpha,
     alpha.opaque,
