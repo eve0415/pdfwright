@@ -1,0 +1,476 @@
+import type { SpotColor } from '../model/illustratorDocument.ts';
+import type { Cmyk } from './colours.ts';
+import type {
+  ImageRows,
+  LoadedDocument,
+  PdfFunction,
+  PdfObject,
+  PdfReference,
+  ReadonlyPdfDictionary,
+  ReadonlyPdfDirectObject,
+  ReadonlyPdfObjectWithoutData,
+} from '@pdfwright/core';
+
+import { ParseError, UnsupportedFeatureError, createPdfFunction, ownedCopy, pdfName } from '@pdfwright/core';
+
+import { allocateBytes } from '../allocateBytes.ts';
+
+import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
+
+/**
+ * Why an image is refused, whatever placement draws it.
+ *
+ * - `image-data`: data the image reader does not decode, JPXDecode, JBIG2Decode or CCITTFaxDecode (ISO 32000-1:2008, 7.4), or data that is damaged or ends before its last row, of the image or its soft mask.
+ * - `image-samples`: samples the model's 8-bit planes cannot hold exactly: 16 bits per component, or a Decode array that maps a code off the 256 levels from 0 to 1, or an Indexed code off the lookup table (8.9.5.2, 8.6.6.3).
+ * - `image-alpha`: a Mask entry (8.9.6.3, 8.9.6.4), or a soft mask with a Matte, of another size than the image's or in another space than DeviceGray (11.6.5.3).
+ * - `colour-space`: a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation whose alternate is DeviceCMYK or DeviceGray and whose tint transform can be evaluated.
+ * - `spot-name`: a Separation whose colorant name the writer cannot hold.
+ */
+export type ImageRefusal = 'image-data' | 'image-samples' | 'image-alpha' | 'colour-space' | 'spot-name';
+
+/**
+ * Which of the eight quarter turns and mirrors an image is drawn in, as the samples of the raster the writer draws upright: `swap` makes the image's rows its columns, `flipColumns` reverses its columns and `flipRows` its rows, after the swap.
+ * Encoded as a number from 0 to 7, 0 drawing the samples as they are.
+ */
+export type Orientation = number;
+
+export const orientation = (swap: boolean, flipColumns: boolean, flipRows: boolean): Orientation => (swap ? 4 : 0) + (flipColumns ? 2 : 0) + (flipRows ? 1 : 0);
+
+/** The 8-bit planes of an image in one orientation, the top row first: the samples, none for an image mask, whose paint gives its colour, and the unassociated alpha. */
+export interface ImagePlanes {
+  readonly samples: Uint8Array;
+  readonly alpha: Uint8Array;
+}
+
+const NO_SAMPLES = new Uint8Array();
+
+/** An image XObject read once, with the colour the model holds its samples in. */
+export interface PageImage {
+  /** Its samples across and down, as the image reader gives them. */
+  readonly width: number;
+  readonly height: number;
+  /** Process CMYK samples, a spot's ink amounts with 255 its full tint, or an image mask, whose paint's colour is painted where its alpha is 255. */
+  readonly colour: { readonly kind: 'cmyk' } | { readonly kind: 'spot'; readonly spot: SpotColor } | { readonly kind: 'mask' };
+  readonly approximation: 'icc-profile-dropped' | 'tint-transform-linearized' | undefined;
+  /** Its planes in an orientation, permuted once for each orientation and shared by every placement drawing it so. */
+  readonly oriented: (orientation: Orientation) => ImagePlanes;
+}
+
+const key = (name: string): Uint8Array => pdfName(name).bytes;
+const FILTER = key('Filter');
+const IMAGE_MASK = key('ImageMask');
+const COLOR_SPACE = key('ColorSpace');
+const DECODE = key('Decode');
+const SMASK = key('SMask');
+const MASK = key('Mask');
+const MATTE = key('Matte');
+const N = key('N');
+const RANGE = key('Range');
+
+// ISO 32000-1:2008, 7.4.1, Table 6: the filters that decode only to images that the image reader does not decode.
+const REFUSED_FILTERS: ReadonlySet<string> = new Set(['JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode']);
+
+const decoder = new TextDecoder();
+const text = (bytes: Uint8Array): string => decoder.decode(bytes);
+
+const resolve = (document: LoadedDocument, value: ReadonlyPdfDirectObject | undefined): ReadonlyPdfObjectWithoutData | undefined =>
+  value?.kind === 'reference' ? document.read(value, { streamData: 'omit' }) : value;
+
+const numberOf = (value: ReadonlyPdfObjectWithoutData | undefined): number | undefined =>
+  value?.kind === 'integer' ? value.value : value?.kind === 'real' && typeof value.value === 'number' ? value.value : undefined;
+
+const nameOf = (value: ReadonlyPdfObjectWithoutData | undefined): string | undefined => (value?.kind === 'name' ? text(value.bytes) : undefined);
+
+const itemsOf = (document: LoadedDocument, value: ReadonlyPdfObjectWithoutData | undefined): ReadonlyArray<ReadonlyPdfObjectWithoutData | undefined> =>
+  value?.kind === 'array' ? value.items.map(item => resolve(document, item)) : [];
+
+const refusedFilter = (document: LoadedDocument, dictionary: ReadonlyPdfDictionary): boolean => {
+  const filter = resolve(document, dictionary.get(FILTER));
+  const names = filter?.kind === 'array' ? itemsOf(document, filter).map(nameOf) : [nameOf(filter)];
+  return names.some(name => name !== undefined && REFUSED_FILTERS.has(name));
+};
+
+// How the components of a colour space become the model's samples, read from the image dictionary before any sample is.
+type Model =
+  | { readonly kind: 'cmyk'; readonly icc: boolean }
+  | { readonly kind: 'indexed'; readonly icc: boolean; readonly hival: number; readonly lookup: Uint8Array }
+  | { readonly kind: 'spot'; readonly spot: SpotColor; readonly full: Cmyk; readonly family: string; readonly tint: PdfFunction };
+
+// A four-component ICCBased space whose Range, if any, is 0 to 1 for every component (ISO 32000-1:2008, 8.6.5.5, Table 66), whose components the model holds as they are; undefined for any other space.
+const cmykSpace = (document: LoadedDocument, space: ReadonlyPdfObjectWithoutData | undefined): Extract<Model, { kind: 'cmyk' }> | undefined => {
+  if (nameOf(space) === 'DeviceCMYK') {
+    return { kind: 'cmyk', icc: false };
+  }
+  const [family, stream] = itemsOf(document, space);
+  if (nameOf(family) !== 'ICCBased' || stream?.kind !== 'stream' || numberOf(resolve(document, stream.dictionary.get(N))) !== 4) {
+    return undefined;
+  }
+  const range = resolve(document, stream.dictionary.get(RANGE));
+  const bounds = itemsOf(document, range).map(numberOf);
+  return range === undefined || (bounds.length === 8 && bounds.every((bound, at) => bound === at % 2)) ? { kind: 'cmyk', icc: true } : undefined;
+};
+
+// The function a Separation's tint transform is, its streams decoded.
+const tintFunction = (document: LoadedDocument, value: ReadonlyPdfDirectObject): PdfFunction =>
+  createPdfFunction(ownedCopy(value), item => {
+    if (item.kind !== 'reference') {
+      return item;
+    }
+    const object: PdfObject = document.get(item);
+    return object.kind === 'stream' ? { kind: 'stream', dictionary: object.dictionary, data: document.decodeStream(item).data } : object;
+  });
+
+// The colour in the alternate space the tint transform gives at `tint`, clamped to 0 to 1 as the walk clamps a resolved colour, as the model holds it.
+const alternateAt = ({ family, tint: transform }: { readonly family: string; readonly tint: PdfFunction }, tint: number): Cmyk | undefined =>
+  deviceCmyk(
+    family,
+    transform([tint]).map(component => Math.min(1, Math.max(0, component))),
+  );
+
+const modelOf = (document: LoadedDocument, space: ReadonlyPdfObjectWithoutData | undefined): Model | ImageRefusal => {
+  const cmyk = cmykSpace(document, space);
+  if (cmyk !== undefined) {
+    return cmyk;
+  }
+  const items = space?.kind === 'array' ? space.items : [];
+  const [family, ...rest] = items.map(item => resolve(document, item));
+  switch (nameOf(family)) {
+    case 'Indexed': {
+      // ISO 32000-1:2008, 8.6.6.3: [/Indexed base hival lookup], the lookup holding (hival + 1) × m bytes, one per component of the base.
+      const [base, hival, table] = rest;
+      const baseModel = cmykSpace(document, base);
+      const high = numberOf(hival);
+      const lookup =
+        table?.kind === 'string' ? table.bytes : table?.kind === 'stream' && items[3]?.kind === 'reference' ? document.decodeStream(items[3]).data : undefined;
+      if (
+        baseModel === undefined ||
+        high === undefined ||
+        !Number.isInteger(high) ||
+        high < 0 ||
+        high > 255 ||
+        lookup === undefined ||
+        lookup.length < (high + 1) * 4
+      ) {
+        return 'colour-space';
+      }
+      return { kind: 'indexed', icc: baseModel.icc, hival: high, lookup };
+    }
+    case 'Separation': {
+      // ISO 32000-1:2008, 8.6.6.4: [/Separation name alternateSpace tintTransform]; the colorants All and None mean something else.
+      const [colorant, alternate] = rest;
+      const transform = items[3];
+      const familyName = nameOf(alternate);
+      if (colorant?.kind !== 'name' || transform === undefined || (familyName !== 'DeviceCMYK' && familyName !== 'DeviceGray')) {
+        return 'colour-space';
+      }
+      const name = text(colorant.bytes);
+      if (name === 'All' || name === 'None') {
+        return 'colour-space';
+      }
+      let tint: PdfFunction;
+      try {
+        tint = tintFunction(document, transform);
+      } catch (error: unknown) {
+        if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+          return 'colour-space';
+        }
+        throw error;
+      }
+      const full = tint([1]).length === (familyName === 'DeviceCMYK' ? 4 : 1) ? alternateAt({ family: familyName, tint }, 1) : undefined;
+      if (full === undefined) {
+        return 'colour-space';
+      }
+      const spot = spotColour(colorant.bytes.slice(), full);
+      return spot === undefined ? 'spot-name' : { kind: 'spot', spot, full, family: familyName, tint };
+    }
+    default: {
+      return 'colour-space';
+    }
+  }
+};
+
+// What each code of `bits` bits decodes to through the pair `low` `high` of a Decode array (ISO 32000-1:2008, 8.9.5.2), times `scale`: 255 for the 8-bit sample of a component from 0 to 1, 1 for an Indexed index; undefined for a code that gives no whole number from 0 to `top`, a component further than `TINT_TOLERANCE` from one of the 256 levels or an index further than that from a whole number.
+const levels = (bits: number, [low, high]: readonly [number, number], scale: number, top: number): ReadonlyArray<number | undefined> => {
+  const maximum = (1 << bits) - 1;
+  return Array.from({ length: maximum + 1 }, (_, code) => {
+    const value = low + (code * (high - low)) / maximum;
+    const level = Math.round(value * scale);
+    return Math.abs(value - level / scale) <= TINT_TOLERANCE && level >= 0 && level <= top ? level : undefined;
+  });
+};
+
+// The Decode array's pairs, `components` of them, or the default pairs where it is absent; undefined where it is not as many numbers.
+const decodePairs = (
+  document: LoadedDocument,
+  dictionary: ReadonlyPdfDictionary,
+  defaults: ReadonlyArray<readonly [number, number]>,
+): ReadonlyArray<readonly [number, number]> | undefined => {
+  const decode = resolve(document, dictionary.get(DECODE));
+  if (decode === undefined) {
+    return defaults;
+  }
+  const values = itemsOf(document, decode).map(numberOf);
+  if (values.length !== defaults.length * 2) {
+    return undefined;
+  }
+  return defaults.map((_, at) => [values[at * 2] ?? Number.NaN, values[at * 2 + 1] ?? Number.NaN] as const);
+};
+
+// The code of sample `index` in a row of `bits`-bit samples (ISO 32000-1:2008, 8.9.3).
+const codeAt = (row: Uint8Array, index: number, bits: number): number => {
+  if (bits === 8) {
+    return row[index] ?? 0;
+  }
+  const bit = index * bits;
+  return ((row[bit >> 3] ?? 0) >> (8 - bits - (bit & 7))) & ((1 << bits) - 1);
+};
+
+// Every row of the image, or undefined where the data ends before its last row.
+const allRows = (rows: ImageRows): ReadonlyArray<Uint8Array> | undefined => {
+  const kept: Array<Uint8Array> = [];
+  for (const row of rows) {
+    kept.push(row);
+  }
+  return kept.length < rows.height ? undefined : kept;
+};
+
+// A plane of `components` bytes a sample, each from the code of one component of the rows through `expand`, which writes the bytes of a sample at `at`, or undefined where a code has no byte.
+const plane = (
+  rows: ReadonlyArray<Uint8Array>,
+  layout: { readonly width: number; readonly height: number; readonly components: number; readonly bitsPerComponent: number },
+  outputs: number,
+  what: string,
+  expand: (codes: (component: number) => number, output: Uint8Array, at: number) => boolean,
+): Uint8Array | undefined => {
+  const { width, height, components, bitsPerComponent } = layout;
+  const output = allocateBytes(width * height * outputs, what);
+  for (let y = 0; y < height; y++) {
+    const row = rows[y];
+    if (row === undefined) {
+      return undefined;
+    }
+    for (let x = 0; x < width; x++) {
+      if (!expand(component => codeAt(row, x * components + component, bitsPerComponent), output, (y * width + x) * outputs)) {
+        return undefined;
+      }
+    }
+  }
+  return output;
+};
+
+// The samples of `source`, `components` bytes a sample, `width` across and `height` down, permuted into `orientation`.
+const permute = (source: Uint8Array, components: number, width: number, height: number, turn: Orientation, what: string): Uint8Array => {
+  const swap = turn >= 4;
+  const flipColumns = (turn & 2) !== 0;
+  const flipRows = (turn & 1) !== 0;
+  const across = swap ? height : width;
+  const down = swap ? width : height;
+  const output = allocateBytes(source.length, what);
+  for (let y = 0; y < down; y++) {
+    for (let x = 0; x < across; x++) {
+      const column = flipColumns ? across - 1 - x : x;
+      const row = flipRows ? down - 1 - y : y;
+      // Swapped, the raster's columns are the image's rows and its rows the image's columns.
+      const from = (swap ? column * width + row : row * width + column) * components;
+      const to = (y * across + x) * components;
+      for (let component = 0; component < components; component++) {
+        output[to + component] = source[from + component] ?? 0;
+      }
+    }
+  }
+  return output;
+};
+
+const pageImage = (
+  width: number,
+  height: number,
+  colour: PageImage['colour'],
+  approximation: PageImage['approximation'],
+  samples: Uint8Array,
+  alpha: Uint8Array,
+  opaque: boolean,
+): PageImage => {
+  const planes = new Map<Orientation, ImagePlanes>([[0, { samples, alpha }]]);
+  const components = colour.kind === 'cmyk' ? 4 : 1;
+  return {
+    width,
+    height,
+    colour,
+    approximation,
+    oriented: turn => {
+      let known = planes.get(turn);
+      if (known === undefined) {
+        known = {
+          samples: samples.length === 0 ? samples : permute(samples, components, width, height, turn, 'permuted raster samples'),
+          // A plane of one value is the same in every orientation.
+          alpha: opaque ? alpha : permute(alpha, 1, width, height, turn, 'permuted raster alpha'),
+        };
+        planes.set(turn, known);
+      }
+      return known;
+    },
+  };
+};
+
+// The alpha plane of the soft mask, or why it is refused; a plane of 255 where there is none.
+const softMaskAlpha = (
+  document: LoadedDocument,
+  dictionary: ReadonlyPdfDictionary,
+  width: number,
+  height: number,
+): { readonly alpha: Uint8Array; readonly opaque: boolean } | ImageRefusal => {
+  if (dictionary.has(MASK)) {
+    return 'image-alpha';
+  }
+  const reference = dictionary.get(SMASK);
+  if (reference === undefined) {
+    return { alpha: allocateBytes(width * height, 'raster alpha').fill(255), opaque: true };
+  }
+  if (reference.kind !== 'reference') {
+    return 'image-data';
+  }
+  const mask = document.read(reference, { streamData: 'omit' });
+  if (mask.kind !== 'stream') {
+    return 'image-data';
+  }
+  if (refusedFilter(document, mask.dictionary)) {
+    return 'image-data';
+  }
+  if (mask.dictionary.has(MATTE) || nameOf(resolve(document, mask.dictionary.get(COLOR_SPACE))) !== 'DeviceGray') {
+    return 'image-alpha';
+  }
+  const rows = document.imageRows(reference);
+  if (rows.width !== width || rows.height !== height) {
+    return 'image-alpha';
+  }
+  if (rows.bitsPerComponent === 16) {
+    return 'image-samples';
+  }
+  const [pair] = decodePairs(document, mask.dictionary, [[0, 1]]) ?? [];
+  if (pair === undefined) {
+    return 'image-samples';
+  }
+  const table = levels(rows.bitsPerComponent, pair, 255, 255);
+  const read = allRows(rows);
+  if (read === undefined) {
+    return 'image-data';
+  }
+  const alpha = plane(read, rows, 1, 'raster alpha', (codes, output, at) => {
+    const level = table[codes(0)];
+    output[at] = level ?? 0;
+    return level !== undefined;
+  });
+  return alpha === undefined ? 'image-samples' : { alpha, opaque: false };
+};
+
+const readImage = (document: LoadedDocument, reference: PdfReference): PageImage | ImageRefusal => {
+  const image = document.read(reference, { streamData: 'omit' });
+  if (image.kind !== 'stream') {
+    return 'image-data';
+  }
+  const { dictionary } = image;
+  if (refusedFilter(document, dictionary)) {
+    return 'image-data';
+  }
+  const imageMask = resolve(document, dictionary.get(IMAGE_MASK));
+  if (imageMask?.kind === 'boolean' && imageMask.value) {
+    // ISO 32000-1:2008, 8.9.6.2: a sample of 0 paints, or of 1 under Decode [1 0].
+    const [pair] = decodePairs(document, dictionary, [[0, 1]]) ?? [];
+    const painting = pair?.[0] === 0 && pair[1] === 1 ? 0 : pair?.[0] === 1 && pair[1] === 0 ? 1 : undefined;
+    if (painting === undefined) {
+      return 'image-samples';
+    }
+    const rows = document.imageRows(reference);
+    const read = allRows(rows);
+    if (read === undefined) {
+      return 'image-data';
+    }
+    const alpha = plane(read, rows, 1, 'raster alpha', (codes, output, at) => {
+      output[at] = codes(0) === painting ? 255 : 0;
+      return true;
+    });
+    return alpha === undefined ? 'image-data' : pageImage(rows.width, rows.height, { kind: 'mask' }, undefined, NO_SAMPLES, alpha, false);
+  }
+  const model = modelOf(document, resolve(document, dictionary.get(COLOR_SPACE)));
+  if (typeof model === 'string') {
+    return model;
+  }
+  const rows = document.imageRows(reference);
+  const { width, height, bitsPerComponent } = rows;
+  if (bitsPerComponent === 16) {
+    return 'image-samples';
+  }
+  const maximum = (1 << bitsPerComponent) - 1;
+  const components = model.kind === 'cmyk' ? 4 : 1;
+  // ISO 32000-1:2008, 8.9.5.2, Table 90: Decode maps a code to a component from 0 to 1, or to an index from 0 to 2^n − 1.
+  const pairs = decodePairs(document, dictionary, model.kind === 'indexed' ? [[0, maximum]] : Array.from({ length: components }, () => [0, 1] as const));
+  if (pairs === undefined) {
+    return 'image-samples';
+  }
+  const tables = pairs.map(pair => (model.kind === 'indexed' ? levels(bitsPerComponent, pair, 1, model.hival) : levels(bitsPerComponent, pair, 255, 255)));
+  let approximation: PageImage['approximation'] = model.kind === 'spot' ? undefined : model.icc ? 'icc-profile-dropped' : undefined;
+  if (model.kind === 'spot') {
+    const [table = []] = tables;
+    for (const level of table) {
+      const painted = level === undefined ? undefined : alternateAt(model, level / 255);
+      if (level !== undefined && painted !== undefined && !linearTint(painted, model.full, level / 255)) {
+        approximation = 'tint-transform-linearized';
+      }
+    }
+  }
+  const alpha = softMaskAlpha(document, dictionary, width, height);
+  if (typeof alpha === 'string') {
+    return alpha;
+  }
+  const read = allRows(rows);
+  if (read === undefined) {
+    return 'image-data';
+  }
+  const samples =
+    model.kind === 'indexed'
+      ? plane(read, rows, 4, 'raster samples', (codes, output, at) => {
+          const index = tables[0]?.[codes(0)];
+          if (index === undefined) {
+            return false;
+          }
+          output.set(model.lookup.subarray(index * 4, index * 4 + 4), at);
+          return true;
+        })
+      : plane(read, rows, components, 'raster samples', (codes, output, at) => {
+          for (let component = 0; component < components; component++) {
+            const level = tables[component]?.[codes(component)];
+            if (level === undefined) {
+              return false;
+            }
+            output[at + component] = level;
+          }
+          return true;
+        });
+  if (samples === undefined) {
+    return 'image-samples';
+  }
+  return pageImage(
+    width,
+    height,
+    model.kind === 'spot' ? { kind: 'spot', spot: model.spot } : { kind: 'cmyk' },
+    approximation,
+    samples,
+    alpha.alpha,
+    alpha.opaque,
+  );
+};
+
+/**
+ * Reads an image XObject and its soft mask once and unpacks them to 8-bit planes, or gives why the image is refused.
+ * Data that is damaged or that the reader does not decode is refused, not thrown; a limit the reads reach throws, as the reads throw it.
+ */
+export const readPageImage = (document: LoadedDocument, reference: PdfReference): PageImage | ImageRefusal => {
+  try {
+    return readImage(document, reference);
+  } catch (error: unknown) {
+    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+      return 'image-data';
+    }
+    throw error;
+  }
+};

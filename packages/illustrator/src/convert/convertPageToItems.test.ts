@@ -170,28 +170,6 @@ const ROWS: ReadonlyArray<{
     },
   },
   {
-    case: 'an image, against a fill over its area',
-    construct: 'image',
-    converts: { content: `${CMYK} ${SQUARE}` },
-    refuses: {
-      content: 'q 10 0 0 10 0 0 cm /I Do Q',
-      resources: '/XObject<</I 5 0 R>>',
-      objects: [
-        { number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceCMYK/BitsPerComponent 8', '\u0000\u0000\u0000ÿ') },
-      ],
-    },
-  },
-  {
-    case: 'an image mask, against a fill over its area',
-    construct: 'image',
-    converts: { content: `${CMYK} ${SQUARE}` },
-    refuses: {
-      content: `q ${CMYK} 10 0 0 10 0 0 cm /I Do Q`,
-      resources: '/XObject<</I 5 0 R>>',
-      objects: [{ number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 1', '\u0000') }],
-    },
-  },
-  {
     case: 'a shading, against a fill',
     construct: 'shading',
     converts: { content: `${CMYK} ${SQUARE}` },
@@ -613,7 +591,7 @@ describe('convertPageToItems', () => {
   it('takes the walk complete flag and warnings', () => {
     // MuPDF, Ghostscript and Poppler end the inline image's data at AEI, which the walk reads as data, so that the rest of the stream is not read.
     expect(convert({ content: `BI /IM true /W 8 /H 1 ID AEI ${CMYK} ${SQUARE}` })).toStrictEqual({
-      placements: [{ item: undefined, refused: [{ construct: 'image', count: 1 }], approximated: [] }],
+      placements: [{ item: undefined, refused: [{ construct: 'inline-image', count: 1 }], approximated: [] }],
       complete: false,
       warnings: [expect.objectContaining({ code: 'renderers-differ' })],
     });
