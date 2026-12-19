@@ -61,6 +61,7 @@ import {
   rect,
   ResourceLimitError,
   UnsupportedFeatureError,
+  walkGeometry,
   walkPaints,
   wrapText,
   writeContentOperations,
@@ -220,6 +221,7 @@ describe('public API', () => {
         'srgbColorSource',
         'srgbProfileBytes',
         'subtract',
+        'walkGeometry',
         'walkPaints',
         'wrapText',
         'writeContentOperations',
@@ -706,6 +708,31 @@ describe('@pdfwright/core', () => {
       return undefined;
     });
     expect([paints, walk.complete, walk.paints]).toStrictEqual([['fill DeviceCMYK 0 0 0 0', 'stroke Separation 0.375 0 0.375 0 0'], true, 2]);
+  });
+
+  it('walks the path and line style of a stroke it saved, in page space', () => {
+    const document = createDocument();
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+      content.lineWidth(0.25);
+      content.dash([3, 1], 0);
+      content.path(path => path.rect(10, 20, 30, 40));
+      content.stroke();
+    });
+    const paints: Array<unknown> = [];
+    const walk = walkGeometry(loadDocument(document.save().toBytes()), 0, ({ operation, path, line }) => {
+      paints.push({ operation, path, line });
+      return undefined;
+    });
+    expect([paints, walk.complete]).toStrictEqual([
+      [
+        {
+          operation: 'stroke',
+          path: { segments: 'mlllh', points: [10, 20, 40, 20, 40, 60, 10, 60], rule: 'nonzero' },
+          line: { width: 0.25, cap: 'butt', join: 'miter', miterLimit: 10, dash: [3, 1], dashPhase: 0 },
+        },
+      ],
+      true,
+    ]);
   });
 
   it('embeds a font once per document and refuses one whose fsType restricts embedding', () => {
