@@ -508,6 +508,30 @@ const sheet = writeIllustratorPdf({
 });
 ```
 
+## Outlined text labels
+
+`outlineText` sets a text label in an OpenType font as outlined glyphs: a `Group` holding one path for each glyph with an outline that `show` of `@pdfwright/core` would draw for the string, so that a plate name or a note beside a die line goes into the artwork as editable paths, since the model holds no text.
+
+The following API summary lists the exported function and type; it is not an executable example.
+
+```ts-signature
+outlineText(font: OpenTypeFont, text: string, options: OutlineTextOptions): Group | undefined
+
+interface OutlineTextOptions {
+  readonly fontSize: number;
+  readonly matrix: readonly [a: number, b: number, c: number, d: number, e: number, f: number];
+  readonly fill?: Fill;
+  readonly stroke?: Stroke;
+  readonly marks?: 'place' | 'leave';
+  readonly missingGlyph?: 'throw' | 'notdef';
+}
+```
+
+- `font.textGlyphs` lays the string out as `show` does, with its `marks` and `missingGlyph` options, and each glyph's `font.glyphOutline` is scaled by `fontSize` divided by unitsPerEm, placed at the glyph's origin and mapped by `matrix` from the run's space, in points with y up and the run's origin at 0 0, to model coordinates. The paths come in the order `show` draws the glyphs, a placed mark before its base. A label none of whose glyphs has an outline, such as one of spaces, gives `undefined`, since the writer refuses an empty group.
+- Each path holds one closed subpath for each contour of its glyph, filled by the nonzero winding number rule as glyph outlines are filled (ISO 32000-1:2008, 9.2.3), and keeps TrueType's quadratic curves, which the writer writes as the cubic curves through the same points. The coordinates are exact until the writer rounds them to its `fractionDigits`.
+- Every path takes `fill`, `stroke` or both, and one of them is required. The stroke's width is in the run's space and is written at that width times the mean of the two scales of `matrix`; a matrix that would move the edge of the pen by more than 0.01 pt between its axes raises `UnsupportedFeatureError` with reason `illustrator-stroke-transform`, as `convertPageToItems` refuses such a stroke (ISO 32000-1:2008, 8.4.3.2). The writer's other refusals apply when the group is written, so a stroke style other than the default stays refused there.
+- A glyph of two or more contours, such as `o` with its counter, is one path of several subpaths, which the writer writes as a compound path. No package-generated compound path has been opened in Illustrator yet, so this form is unconfirmed. Manual-check file `16-outlined-text.pdf`, written by `scripts/writeIllustratorManualCheckSet.ts`, holds labels in a TrueType and a CFF font, with counters, placed marks, a stroked label and a turned one; the outcome of opening it in Illustrator is not recorded yet.
+
 ## Checked structure
 
 The reference structure was recorded from PDFs saved by Illustrator 30.8.2 with "Preserve Illustrator Editing Capabilities" at Acrobat 4 and Acrobat 8 compatibility. Local structural comparisons cover private-data key sets and versions, 65,536-byte chunking, equal page and application dates, the Zstandard frame header and window, cropmarks, layer and raster counts, path and group operator counts, and layer and object lock fields. `readIllustratorPdf` also reconstructs supported layer artwork from three 30.8.2 saves; writing and reading that artwork again preserves its normalized structure and raster color and alpha bytes. Package-generated PDFs are checked for those container fields, artboard declarations under both native origins, native layer/path/clip/raster round trips, fixed-point numbers without exponent form, and visible separations rendered at 72 dpi. A 10 MB mixed raster payload was decoded byte-for-byte by two independent Zstandard decoders.
