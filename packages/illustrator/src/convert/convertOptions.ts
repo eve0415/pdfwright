@@ -18,9 +18,9 @@ export interface ConvertSettings {
   readonly maxTintEvaluationBytes: number;
 }
 
-export const DEFAULT_MAX_ITEM_POINTS: number = 2 ** 21;
-export const DEFAULT_MAX_RASTER_BYTES: number = 2 ** 28;
-export const DEFAULT_MAX_TINT_EVALUATION_BYTES: number = 2 ** 28;
+const DEFAULT_MAX_ITEM_POINTS = 2 ** 21;
+const DEFAULT_MAX_RASTER_BYTES = 2 ** 28;
+const DEFAULT_MAX_TINT_EVALUATION_BYTES = 2 ** 28;
 
 const refuse = (argument: string, message: string): never => {
   throw new InvalidArgumentError(`convertPageToItems: ${argument} ${message}`, undefined, argument);
