@@ -303,6 +303,24 @@ const PARTIAL_CMAP: TestObject = {
   body: streamBody('/Type/CMap', '/UniJIS-UTF16-H usecmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidchar <0041> 1 endcidchar'),
 };
 
+// A TrueType program whose glyphs 1 and 2, for A and B, are each one contour from 32,770 stored points: 1 + 1 + 2 × 32,766 + 2 = 65,536 points for glyph 1, with the on-curve points implied between consecutive off-curve ones, and 1 + 2 × 32,767 + 2 = 65,537 for glyph 2.
+const LARGE_PROGRAM = syntheticTrueType({
+  name: 'Outlines',
+  unitsPerEm: 1000,
+  glyphs: [
+    { advance: 500 },
+    {
+      advance: 500,
+      contours: [[point(0, 0), point(1, 0), ...Array.from({ length: 32_767 }, (_, index) => point(index + 2, 10, false)), point(32_770, 0)]],
+    },
+    { advance: 500, contours: [[point(0, 0), ...Array.from({ length: 32_768 }, (_, index) => point(index + 1, 10, false)), point(32_770, 0)]] },
+  ],
+  characters: [
+    [0x41, 1],
+    [0x42, 2],
+  ],
+});
+
 describe('unavailable outlines', () => {
   it('gives each reason the renderer draws a box for, adding no warning and leaving the walk complete', () => {
     const cases: ReadonlyArray<readonly [string, ReadonlyArray<TestObject>]> = [
@@ -336,24 +354,7 @@ describe('unavailable outlines', () => {
   });
 
   it('gives an outline of 65,536 points, and outline-limit for one of 65,537', () => {
-    // Each glyph is one contour from 32,770 stored points: 1 + 1 + 2 × 32,766 + 2 = 65,536 points for glyph 1, with the on-curve points implied between consecutive off-curve ones, and 1 + 2 × 32,767 + 2 = 65,537 for glyph 2.
-    const program = syntheticTrueType({
-      name: 'Outlines',
-      unitsPerEm: 1000,
-      glyphs: [
-        { advance: 500 },
-        {
-          advance: 500,
-          contours: [[point(0, 0), point(1, 0), ...Array.from({ length: 32_767 }, (_, index) => point(index + 2, 10, false)), point(32_770, 0)]],
-        },
-        { advance: 500, contours: [[point(0, 0), ...Array.from({ length: 32_768 }, (_, index) => point(index + 1, 10, false)), point(32_770, 0)]] },
-      ],
-      characters: [
-        [0x41, 1],
-        [0x42, 2],
-      ],
-    });
-    const { glyphs } = walked(pageOf('BT /F1 10 Tf (AB) Tj ET', simpleObjects('TrueType', { file: 'FontFile2', bytes: program })));
+    const { glyphs } = walked(pageOf('BT /F1 10 Tf (AB) Tj ET', simpleObjects('TrueType', { file: 'FontFile2', bytes: LARGE_PROGRAM })));
     expect(glyphs.map(({ outline }) => (outline?.kind === 'outline' ? outline.path.points.length / 2 : outline))).toStrictEqual([
       65_536,
       { kind: 'unavailable', reason: 'outline-limit' },
@@ -555,6 +556,32 @@ describe('held bytes', () => {
       { 'The glyph outline cache': 4484, 'The glyph outline programs': 3328, 'The text glyphs': 3232 },
       'walked',
       ['max-held-bytes', 'The text glyphs'],
+    ]);
+  });
+
+  // Glyph 1 of LARGE_PROGRAM, of 65,536 points: one copy, 320 bytes and 64 for each point, passes the 4 MiB the outline cache keeps, so every use reads another copy that is counted on its own. The paint holds 2 × 352 for its glyphs and 2 × (320 + 65,536 × 64) for its two copies, 8,389,952 bytes, and the clip its two copies, 8,389,248.
+  it('counts an outline copy the cache cannot keep at each use, and gives each use another object', () => {
+    const held = ledger();
+    const seen: Array<readonly [string, number | undefined, number | undefined]> = [];
+    const outlines: Array<PaintGlyphOutline | undefined> = [];
+    walkGeometryHeld(
+      uncached(pageOf('BT /F1 10 Tf (AA) Tj 7 Tr (AA) Tj ET 0 0 1 1 re f', simpleObjects('TrueType', { file: 'FontFile2', bytes: LARGE_PROGRAM }))),
+      0,
+      item => {
+        seen.push([item.operation, heldBy(held, 'The text glyphs'), heldBy(held, 'The text clip outlines')]);
+        outlines.push(...(item.operation === 'clip' ? [] : (item.glyphs ?? [])).map(({ outline }) => outline));
+      },
+      READ,
+      held,
+    );
+    expect([seen, outlines.length, outlines[0] !== outlines[1]]).toStrictEqual([
+      [
+        ['text-fill', 8_389_952, 0],
+        ['clip', 8_389_952, 8_389_248],
+        ['fill', 0, 8_389_248],
+      ],
+      2,
+      true,
     ]);
   });
 });
