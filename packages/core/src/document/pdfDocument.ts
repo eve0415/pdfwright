@@ -48,7 +48,13 @@ import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOpera
 import { pieceInfoRecord } from './pieceInfo.ts';
 import { rect } from './rect.ts';
 import { createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
-import { optionalContentGroupObject, optionalContentGroupState, optionalContentOrderRecord, optionalContentProperties } from './writeOptionalContent.ts';
+import {
+  optionalContentGroupObject,
+  optionalContentGroupState,
+  optionalContentOrderRecord,
+  optionalContentProperties,
+  orderPlacedGroups,
+} from './writeOptionalContent.ts';
 
 /** Settings for a new PDF: five fractional digits by default, XMP with Info by default, and no ASCII-only colourant policy unless selected; XMP without modificationDate raises ValidationError reason `metadata-date-required` under ISO 32000-1:2008, 14.3–14.4. */
 export interface DocumentOptions {
@@ -112,9 +118,10 @@ export interface PdfDocument {
   optionalContentGroup: (name: string, options?: OptionalContentGroupOptions) => PdfOptionalContentGroup;
   /**
    * Sets the order of the groups in a viewer's layers panel, written as the default configuration's Order (ISO 32000-1:2008, 8.11.4.3, Table 101): a group, a group followed by the array of its `children`, and a label as the first element of the array of its `children`. A group whose `children` are empty is written alone.
-   * The groups the order does not name, whether created before or after the call, follow it in creation order, since Table 101 does not present a group that Order leaves out; the groups `placePage` adds follow those.
+   * The order can name a group `placePage` carries into this document by the `target` handle its report gives. Placed groups are written when the document saves, after their placements are registered: a placed group whose placement is not drawn, by its form or by content under one of its groups, is not written, so the order leaves it out, and the items of its `children` take its place.
+   * The created groups the order does not name, whether created before or after the call, follow it in creation order, since Table 101 does not present a group that Order leaves out. The Order items the placements add follow those: their groups flat, or under `optionalContent: 'merge-all'` the source's projected Order tree, without the groups the order names, the children of such a group taking its place and a labelled collection left with no group dropped.
    * A later call replaces the order of an earlier one. The call converts the tree at once, so changing its arrays afterwards changes nothing.
-   * A group named twice, a node reached twice, which includes a cycle, an `order` or `children` that is not an array, and a node with `children` and either both or neither of `group` and `label` throw ValidationError with reason `optional-content-order`; a group not created by this document throws ValidationError with reason `foreign-optional-content-group`, and a label that is not a valid group name throws ValidationError with reason `optional-content-name`. The earlier order stays when the call throws.
+   * A group named twice, a node reached twice, which includes a cycle, an `order` or `children` that is not an array, and a node with `children` and either both or neither of `group` and `label` throw ValidationError with reason `optional-content-order`; a group neither created by nor placed into this document throws ValidationError with reason `foreign-optional-content-group`, and a label that is not a valid group name throws ValidationError with reason `optional-content-name`. The earlier order stays when the call throws.
    */
   optionalContentOrder: (order: OptionalContentOrder) => void;
   /**
@@ -349,7 +356,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       return handle;
     },
     optionalContentOrder: (order): void => {
-      optionalContentOrder = optionalContentOrderRecord(order, records.optionalContentGroups);
+      optionalContentOrder = optionalContentOrderRecord(order, records);
     },
     iccBased: (iccOptions): IccBased => {
       const { components, data, object } = iccSpaceStream(iccOptions);
@@ -529,6 +536,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
           });
         }
       });
+      orderPlacedGroups(catalog, optionalContentGroups, optionalContentOrder, resourceNumbers.copiedNumbers);
       let nextContentNumber = contentStart;
       for (let index = 0; index < pages.length; index++) {
         const record = pages[index];
