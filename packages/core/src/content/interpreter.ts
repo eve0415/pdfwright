@@ -128,6 +128,15 @@ export const CLIP_PATHS_HELD: HeldMultiplier = { numerator: 11, denominator: 10 
 export const MAX_CLIP_PATHS = 65_536;
 
 /**
+ * The bytes the paths, text clip glyphs and the fonts of those glyphs may count at once, `maxClipPathBytes` of the interpretation `renderPage` gives at its default keptStateScaleBytes, which scales it, and `walkGeometry` gives: 4.5 MiB, past which ResourceLimitError `clip-paths` ends the page.
+ * It exceeds the largest clipping path the renderer draws, 4,325,393 bytes: MAX_PATH_SEGMENTS curves, each in a subpath of its own, two verb bytes and four points of 16 bytes each, and a last move of 17 bytes, so that no clipping path that can be drawn ends a page alone; text clips count 164 bytes a glyph and each font of their glyphs at least 768 bytes once for each text object (DrawFont `counted`), so that more than 28,771 glyphs kept in clips at once end the page, and fewer beside their fonts: 28,765 glyphs in one Helvetica written directly in the page's resources, which counts 1,181 bytes.
+ */
+export const DRAWN_CLIP_PATH_BYTES = 4_718_592;
+
+/** The clipping paths a page keeps at once, `maxClipPaths` of the interpretation `renderPage` gives at its default keptStateScaleBytes, which scales it, and `walkGeometry` gives: 8,192: measured on Node 26, the clipping paths kept hold up to about 10.2 MiB of records between the interpreter's nodes and the renderer's records, as 8,191 triangle clips do, and 8,191 clipping rectangles about 7.5 MiB with their paths, about 960 bytes each, beside a mask for a node that is not a rectangle, which maxRenderBytes reserves; past it ResourceLimitError `clip-paths` ends the page. */
+export const DRAWN_CLIP_PATHS = 8192;
+
+/**
  * The processed bytes a clipping path kept for a draw handler is charged as a node of the clip, beside the PATH_POINT_BYTES of each point of its path: the heap the node, its path and the path's two typed arrays hold.
  * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, with 200,000 nodes kept against the same content keeping none: 560, 576 and 608 bytes a node for paths of one, two and four points, which is 544 beside the 16 charged for each point. A text clip holds about 240 bytes beside CLIP_GLYPH_HEAP_BYTES for each glyph, against this and CLIP_GLYPH_BYTES for each glyph.
  */
