@@ -20,6 +20,7 @@ import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../../testing/textPdf.ts';
+import { loadMisplaced } from '../../testing/unreadableContent.ts';
 
 import { walkGeometry, walkGeometryHeld } from './walkGeometry.ts';
 import { walkPaints } from './walkPaints.ts';
@@ -733,6 +734,65 @@ const PARITY_PAGES: ReadonlyArray<ParityPage> = [
   ['a string as the operand of w', { content: `(x) w ${TRIANGLE} S` }, [], {}],
 ];
 
+const cmyk = (components: ReadonlyArray<number>) => ({ space: { family: 'DeviceCMYK' }, components, substituted: false, alternate: undefined });
+
+const SPOT_TINT = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.5 0.25 0 0]/N 1>>';
+
+// A page drawing `content` with `resources`, image 12 and shading 13 in the Indexed space over object 11, a Separation, which `loadMisplaced` makes fail where it is read.
+const misplacedSpacePage = (content: string, resources: string): ReturnType<typeof loadMisplaced> =>
+  loadMisplaced(
+    [
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          {
+            number: 3,
+            body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<${resources}/XObject<</Im 12 0 R>>/Shading<</Sh 13 0 R>>>>/Contents 4 0 R>>`,
+          },
+          { number: 4, body: streamBody('', content) },
+          { number: 11, body: `[/Separation/Spot/DeviceCMYK ${SPOT_TINT}]` },
+          { number: 12, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/Indexed 11 0 R 0<00>]', '\u0000') },
+          { number: 13, body: '<</ShadingType 2/ColorSpace[/Indexed 11 0 R 0<00>]/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[0]/N 1>>>>' },
+          { number: 14, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/S', '\u0080') },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ],
+    [11],
+  );
+
+// The name of what cannot be read, the content and resources, and the `complete`, warning codes and full-tint alternates walkGeometry gives.
+const MISPLACED_SPACES: ReadonlyArray<readonly [string, string, string, readonly [boolean, ReadonlyArray<string>, ReadonlyArray<unknown>]]> = [
+  ["an image's Indexed base", '/Im Do', '', [true, [], [undefined]]],
+  ["a shading's Indexed base", '/Sh sh', '', [true, [], [undefined]]],
+  [
+    "the alternate space of an image's Separation",
+    '/Im Do',
+    `/ColorSpace<</S[/Separation/Spot 11 0 R ${SPOT_TINT}]>>/XObject<</Im 14 0 R>>`,
+    [false, ['renderers-differ'], [undefined]],
+  ],
+  [
+    'the Default space of the alternate space of an image',
+    '/Im Do',
+    `/ColorSpace<</S[/Separation/Spot/DeviceCMYK ${SPOT_TINT}]/DefaultCMYK 11 0 R>>/XObject<</Im 14 0 R>>`,
+    [false, ['renderers-differ'], [undefined]],
+  ],
+  [
+    'the Default space of the alternate space of a fill',
+    '/S cs 0.5 scn 0 0 1 1 re f 0 0 2 2 re f',
+    `/ColorSpace<</S[/Separation/Spot/DeviceCMYK ${SPOT_TINT}]/DefaultCMYK 11 0 R>>`,
+    [false, ['content-unreadable', 'content-unreadable', 'renderers-differ'], [cmyk([0.5, 0.25, 0, 0]), cmyk([0.5, 0.25, 0, 0])]],
+  ],
+  [
+    'the Indexed base of a fill given two components',
+    '/I cs 0 0 sc 0 0 1 1 re f',
+    '/ColorSpace<</I[/Indexed 11 0 R 0<00>]>>',
+    [false, ['content-unreadable', 'renderers-differ', 'renderers-differ'], [undefined]],
+  ],
+];
+
 describe('parity with walkPaints', () => {
   it.each(PARITY_PAGES)('gives the paints, warnings and result of walkPaints on a page with %s', (_name, page, objects, { catalog, ...options }) => {
     const [painted, geometry] = both(bytesOf(page, objects, catalog), options);
@@ -750,6 +810,27 @@ describe('parity with walkPaints', () => {
       [false, ['content-unreadable']],
       [false, ['bad-operands']],
     ]);
+  });
+
+  // Each page meets object 11, misplaced so that it fails where it is read, only through a colour space; the space names in its resources are S, I and the Default space, and the image Im and shading Sh.
+  it.each(MISPLACED_SPACES)('gives the paints, warnings and result of walkPaints where %s cannot be read', (_name, content, resources, expected) => {
+    const load = () => misplacedSpacePage(content, resources);
+    const painted: Array<PagePaint> = [];
+    const paintWalk = walkPaints(load(), 0, paint => {
+      painted.push(paint);
+      return undefined;
+    });
+    const geometry: Array<GeometryPaint> = [];
+    const geometryWalk = walkGeometry(load(), 0, item => {
+      if (isPaint(item)) {
+        geometry.push(item);
+      }
+      return undefined;
+    });
+    expect([geometry.map(paint => withoutGeometry(paint)), geometryWalk]).toStrictEqual([painted, paintWalk]);
+    expect([geometryWalk.complete, geometryWalk.warnings.map(({ code }) => code), geometry.map(({ fullTintAlternate }) => fullTintAlternate)]).toStrictEqual(
+      expected,
+    );
   });
 
   // The interpreter's clip events, with each path mapped by its matrix, as walkGeometry should give them; the areas of tiling patterns are walkGeometry's own.
@@ -1044,8 +1125,6 @@ describe('images and transparency groups', () => {
   });
 });
 
-const cmyk = (components: ReadonlyArray<number>) => ({ space: { family: 'DeviceCMYK' }, components, substituted: false, alternate: undefined });
-
 // What walkGeometry charges beyond walkPaints on a page with the spot space of SPOT_RESOURCES, which its paths add to in any space.
 const chargedBeyondWalkPaints = (content: string): number => {
   const spent = (walk: typeof walkGeometry | typeof walkPaints): number => {
@@ -1073,7 +1152,7 @@ describe('full-tint alternates and alpha constants', () => {
     expect(Object.isFrozen(first?.fullTintAlternate)).toBe(true);
   });
 
-  it('gives a Type 2 tint transform its C1, and an image and an Indexed space over a Separation that of the Separation (8.6.6.3)', () => {
+  it('gives a Type 2 tint transform its C1, an Indexed space over a Separation that of the Separation (8.6.6.3), and an image none', () => {
     const page = {
       content: '/S cs 0.5 scn 0 0 1 1 re f /I cs 1 sc 0 0 1 1 re f /Im Do',
       resources: '/ColorSpace<</S 101 0 R/I[/Indexed 101 0 R 1<00FF>]>>/XObject<</Im 102 0 R>>',
@@ -1086,7 +1165,7 @@ describe('full-tint alternates and alpha constants', () => {
     expect(paints.map(({ operation, fullTintAlternate }) => [operation, fullTintAlternate])).toStrictEqual([
       ['fill', cmyk([0.5, 0.75, 0.125, 1])],
       ['fill', cmyk([0.5, 0.75, 0.125, 1])],
-      ['image', cmyk([0.5, 0.75, 0.125, 1])],
+      ['image', undefined],
     ]);
   });
 
@@ -1098,6 +1177,22 @@ describe('full-tint alternates and alpha constants', () => {
     };
     const { paints } = walked(bytesOf(page));
     expect(paints.map(({ fullTintAlternate }) => fullTintAlternate)).toStrictEqual([undefined, undefined, undefined, undefined, cmyk([0.5, 0.25, 0, 0])]);
+  });
+
+  it('gives text in a Type 3 font none, whose glyph procedures give its colour (9.6.5)', () => {
+    // Glyph b has no procedure, so the text paint is given in the fill colour with no glyph paints after it.
+    const page = { content: '/S cs 0.5 scn 0 0 1 1 re f BT /T3 12 Tf (b) Tj ET', resources: `${SPOT_RESOURCES}/Font<</T3 110 0 R>>` };
+    const font = [
+      {
+        number: 110,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<<>>/Encoding<</Differences[98/b]>>/FirstChar 98/LastChar 98/Widths[1000]/Resources<<>>>>',
+      },
+    ];
+    const { paints } = walked(bytesOf(page, [...SPOT_OBJECTS, ...font]));
+    expect(paints.map(({ operation, fullTintAlternate }) => [operation, fullTintAlternate])).toStrictEqual([
+      ['fill', cmyk([0.75, 0.5, 0, 0.25])],
+      ['text-fill', undefined],
+    ]);
   });
 
   it('evaluates the full tint once for a space however many paints and tints it has', () => {

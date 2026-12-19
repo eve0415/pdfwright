@@ -384,6 +384,8 @@ export interface PaintExtension<G extends object, E extends object> {
   readonly clips?: Required<Pick<InterpretOptions, 'maxClipPaths' | 'maxClipPathBytes'>> & {
     readonly copies: { readonly node: number; readonly point: number };
   };
+  /** Whether the walk also evaluates each Separation space's tint transform at tint 1.0 as it resolves a colour in the space, for `PaintWalkHandle.fullTintAlternate`; absent, it does not. */
+  readonly fullTints?: boolean;
 }
 
 /** What a walker lends its extension. */
@@ -397,7 +399,7 @@ export interface PaintWalkHandle<E extends object> {
   readonly markedContent: (sequences: ReadonlyArray<MarkedContent>) => ReadonlyArray<PaintMarkedContent>;
   /** A count named `holder` on the call's held-bytes ledger while it has a bound, undefined otherwise; what it holds when the walk ends, returns or throws, is given back then. */
   readonly account: (holder: string) => HeldCount | undefined;
-  /** The alternate colour at tint 1.0 of the Separation space an event's space at `owner` paints in, directly or as an Indexed space's base, resolved as a paint's `alternate` is; undefined for any other space and for the colorants All and None. Evaluated once for each space object and resource chain, and charged then. */
+  /** With `PaintExtension.fullTints`, the alternate colour at tint 1.0 of the Separation colour the walk resolved for an event's space at `owner`, directly or as an Indexed space's base, resolved as a paint's `alternate` is; undefined where the walk resolved no alternate colour there, for any other space, for the colorants All and None, for an image and a shading, whose space the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give. It is taken from what resolving the colour kept, so it reads nothing. */
   readonly fullTintAlternate: (event: PaintEvent, owner: number) => PaintColour | undefined;
 }
 
@@ -462,7 +464,9 @@ class PaintWalker<G extends object, E extends object> {
   private readonly blended = new WeakMap<Outcome, Outcome>();
   private readonly transferred = new WeakMap<Outcome, Outcome>();
   private readonly contested = new WeakMap<Outcome, Outcome>();
-  // The alternate colour at full tint of each Separation space object under each resource chain, dropped at an edit, which can change the tint transform a kept one read.
+  // With `PaintExtension.fullTints`, the colour at tint 1.0 that goes with each colour `colourIn` resolved in a Separation space, the alternate the space's tint transform gives at 1.0, and with each alternate colour resolved beside one, the alternate space's colour at 1.0.
+  private readonly fullTintOf: WeakMap<PaintColour, PaintColour | undefined> | undefined;
+  // The alternate colour at tint 1.0 of each Separation space object under each resource chain, dropped at an edit, which can change the tint transform a kept one read.
   private fullTints = new WeakMap<PdfObject, WeakMap<ResourceChain, PaintColour | undefined>>();
   private fullTintRevision = 0;
   // A Type 3 text paint in the fill colour, which a d1 glyph procedure's paints follow; when no procedure runs for it, it is reported once the walk is past it.
@@ -483,6 +487,7 @@ class PaintWalker<G extends object, E extends object> {
     holding?: HeldBytes,
   ) {
     this.optionalContent = optionalContent;
+    this.fullTintOf = extension.fullTints === true ? new WeakMap() : undefined;
     this.read = value => {
       if (value?.kind === 'reference') {
         this.indirectReads++;
@@ -737,6 +742,7 @@ class PaintWalker<G extends object, E extends object> {
     chain: ResourceChain,
     alternateSpace = false,
     reference?: PdfReference,
+    fullTint?: ReadonlyArray<number>,
   ): Outcome {
     // 8.6.5.6: the Default space of "the current resource dictionary", which renderers read from other streams drawing the content too.
     const space = this.defaults.device(given, chain.at(-1));
@@ -753,27 +759,45 @@ class PaintWalker<G extends object, E extends object> {
     if (described === undefined || ranges === undefined || ranges.length !== components.length * 2) {
       return UNRESOLVED;
     }
-    const clamped = Object.freeze(components.map((value, index) => Math.min(Math.max(value, ranges[index * 2] ?? 0), ranges[index * 2 + 1] ?? 1)));
+    const clamp = (values: ReadonlyArray<number>): ReadonlyArray<number> =>
+      Object.freeze(values.map((value, index) => Math.min(Math.max(value, ranges[index * 2] ?? 0), ranges[index * 2 + 1] ?? 1)));
+    const clamped = clamp(components);
     const substituted = space !== given;
     let doubted = !agreed || (substituted && described.family !== 'ICCBased');
     if (described.family !== 'Separation' && described.family !== 'DeviceN') {
       const colour: PaintColour = Object.freeze({ space: described, components: clamped, substituted, alternate: undefined });
+      // `fullTint` holds the components the tint transform gives at 1.0 in this alternate space, read with the space and resources the colour at the painted tint read.
+      if (fullTint !== undefined && fullTint.length === components.length) {
+        this.fullTintOf?.set(colour, Object.freeze({ space: described, components: clamp(fullTint), substituted, alternate: undefined }));
+      }
       return Object.freeze(doubted ? { mark: 'unknown', unknownBecause: 'default-colour-space', colour } : { mark: 'colour', colour });
     }
     if (alternateSpace) {
       return UNRESOLVED;
     }
     const evaluated = this.tints.alternate(space, clamped, space === given ? reference : undefined);
+    // 8.6.6.4: the alternate at tint 1.0, evaluated beside the first colour resolved in the space under the chain, so that it reads only what that colour reads. All and None name no colorant an alternate stands in for.
+    const fullTints =
+      this.fullTintOf !== undefined && space !== undefined && described.family === 'Separation' && described.colorant !== 'All' && described.colorant !== 'None'
+        ? this.fullTintsUnder(space)
+        : undefined;
+    const known = fullTints?.has(chain) === true;
     let alternate: PaintColour | undefined;
     if (evaluated !== undefined) {
+      const full = fullTints === undefined || known ? undefined : this.tints.alternate(space, [1], space === given ? reference : undefined);
       // 8.6.5.6 replaces the alternate space by a Default space "only if the alternate colour space is actually selected", as it is where the alternate is painted.
-      const resolved = this.colourIn(evaluated.space, evaluated.components, chain, true);
+      const resolved = this.colourIn(evaluated.space, evaluated.components, chain, true, undefined, full?.components);
       if (resolved.mark === 'colour' || (resolved.mark === 'unknown' && resolved.unknownBecause === 'default-colour-space')) {
         alternate = resolved.colour;
         doubted ||= resolved.mark === 'unknown';
       }
     }
     const colour: PaintColour = Object.freeze({ space: described, components: clamped, substituted, alternate });
+    if (fullTints !== undefined && alternate !== undefined) {
+      const fullAlternate = known ? fullTints.get(chain) : this.fullTintOf?.get(alternate);
+      fullTints.set(chain, fullAlternate);
+      this.fullTintOf?.set(colour, fullAlternate);
+    }
     // 8.6.6.4: "The special colorant name None shall not produce any visible output", which renderers do not all follow.
     if (
       (described.family === 'Separation' && described.colorant === 'None') ||
@@ -1049,39 +1073,36 @@ class PaintWalker<G extends object, E extends object> {
     return event.context.colour === 'd1-glyph' && CURRENT_COLOUR.has(event.kind) ? event.state.fill : event.colorSpaces[owner];
   }
 
-  // ISO 32000-1:2008, 8.6.6.4: the alternate colour a Separation space's tint transform gives at tint 1.0, for a use of the space or of an Indexed space over it (8.6.6.3), resolved by `colourIn` as the alternate of a painted colour is.
-  private fullTintAlternate(event: PaintEvent, owner: number): PaintColour | undefined {
-    const use = this.useOf(event, owner);
-    let space = use?.space;
-    let reference = use?.revision === this.objects.objectRevision ? use.reference : undefined;
-    if (space?.kind === 'array' && colorSpaceFamily(this.read, space) === 'Indexed') {
-      const base = space.items[1];
-      space = this.read(base);
-      reference = base?.kind === 'reference' ? base : undefined;
-    }
-    if (space?.kind !== 'array' || colorSpaceFamily(this.read, space) !== 'Separation') {
-      return undefined;
-    }
+  // The alternate colours at tint 1.0 kept for a Separation space object, by resource chain; an edit drops them all.
+  private fullTintsUnder(space: PdfObject): WeakMap<ResourceChain, PaintColour | undefined> {
     if (this.fullTintRevision !== this.objects.objectRevision) {
       this.fullTintRevision = this.objects.objectRevision;
       this.fullTints = new WeakMap();
     }
-    const chain = event.resourceChain;
     let byChain = this.fullTints.get(space);
-    if (byChain?.has(chain) === true) {
-      return byChain.get(chain);
-    }
-    const outcome = this.colourIn(space, [1], chain, false, reference);
-    const colour = outcome.mark === 'none' ? undefined : outcome.colour;
-    // 8.6.6.4: All and None name no colorant that an alternate stands in for.
-    const colorant = colour?.space.family === 'Separation' ? colour.space.colorant : undefined;
-    const alternate = colorant === 'All' || colorant === 'None' ? undefined : colour?.alternate;
     if (byChain === undefined) {
       byChain = new WeakMap();
       this.fullTints.set(space, byChain);
     }
-    byChain.set(chain, alternate);
-    return alternate;
+    return byChain;
+  }
+
+  // See `PaintWalkHandle.fullTintAlternate`. Only a space `outcomeOf` resolved is looked up, from the resolution it kept: the walk builds an image or shading paint without resolving its space, and a Type 3 text paint in `flush`.
+  private fullTintAlternate(event: PaintEvent, owner: number): PaintColour | undefined {
+    const operation = this.operationOf(event, owner);
+    const use = this.useOf(event, owner);
+    if (
+      this.fullTintOf === undefined ||
+      use === undefined ||
+      operation === 'image' ||
+      operation === 'shading' ||
+      (event.kind === 'text' && event.state.font?.selection.isType3 === true)
+    ) {
+      return undefined;
+    }
+    const resolution = this.resolutions.get(use)?.get(event.resourceChain);
+    const colour = resolution === undefined || resolution === CELLS || resolution.mark === 'none' ? undefined : resolution.colour;
+    return colour === undefined ? undefined : this.fullTintOf.get(colour);
   }
 
   // The operation each of an event's own spaces paints: fill, then stroke, for B and text that fills and strokes.
