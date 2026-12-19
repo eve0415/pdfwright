@@ -213,7 +213,7 @@ const meets = (item: Item, [left, bottom, right, top]: Box): boolean => {
 };
 
 /**
- * Draws one PDF 1.7 CMYK page for each artboard, in the order of the artboards, with the visible layers as optional content, and returns the first page, which carries the private data.
+ * Draws one CMYK page for each artboard, in the order of the artboards, with the visible layers as optional content, and returns the first page, which carries the private data.
  *
  * Each page's MediaBox is its artboard with the bleed around it and its TrimBox the artboard (ISO 32000-1:2008, 14.11.2), and its content is the layers moved by minus the artboard's corner. Each layer is one optional content group for the whole document, which every page's content names. With several artboards, each page draws only the items whose bounds meet its MediaBox, and its ArtBox encloses those items; a single artboard's page draws every item.
  */

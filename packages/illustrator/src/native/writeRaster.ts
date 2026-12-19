@@ -1,14 +1,15 @@
 import type { RasterItem } from '../model/illustratorDocument.ts';
+import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 
-import { UnsupportedFeatureError } from '@pdfwright/core';
+import { UnsupportedFeatureError, md5 } from '@pdfwright/core';
 
 import { allocateBytes } from '../allocateBytes.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
-import { nameBasedUuid } from './nameBasedUuid.ts';
+import { nameBasedUuidOfDigest } from './nameBasedUuid.ts';
 import { escapeNativeString } from './nativeString.ts';
 import { writeSpotPaint } from './writeSpotPaint.ts';
 import { writeSwatchFill } from './writeSwatchFill.ts';
@@ -16,6 +17,7 @@ import { writeSwatchFill } from './writeSwatchFill.ts';
 export interface NativeRasterOptions {
   readonly itemPath: string;
   readonly yOffset?: number;
+  readonly compatibility?: NativeCompatibility;
 }
 
 const encoder = new TextEncoder();
@@ -44,11 +46,11 @@ interface NativeColorPlane {
   /** The bytes the plane's identifier is derived from. */
   readonly identified: Uint8Array;
   readonly components: '1' | '4';
-  /** The placement line's kind: 0 for CMYK, 3 for a spot plate whose ink amounts are stored as given, and 2 for a process plate stored as 255 less each ink amount. */
+  /** The placement line's kind: 0 for CMYK, 3 for a one-component plate whose ink amounts are stored as given, and 2 for one stored as 255 less each ink amount. */
   readonly kind: '0' | '2' | '3';
 }
 
-const colorPlane = (item: RasterItem): NativeColorPlane => {
+const colorPlane = (item: RasterItem, compatibility: NativeCompatibility): NativeColorPlane => {
   const { color } = item;
   switch (color.space) {
     case 'cmyk': {
@@ -56,7 +58,9 @@ const colorPlane = (item: RasterItem): NativeColorPlane => {
     }
     case 'spot': {
       const samples = color.samples ?? allocateBytes(item.width * item.height, 'opaque spot raster samples').fill(255);
-      return { stored: samples, identified: samples, components: '1', kind: '3' };
+      return compatibility === 'illustrator-17'
+        ? { stored: invertedSamples(samples), identified: samples, components: '1', kind: '2' }
+        : { stored: samples, identified: samples, components: '1', kind: '3' };
     }
     case 'process': {
       return { stored: invertedSamples(color.samples), identified: color.samples, components: '1', kind: '2' };
@@ -92,7 +96,10 @@ const writeColorDeclaration = (writer: NativeWriter, { color }: RasterItem): voi
 
 /** Writes one CMYK, spot or process-swatch raster with raw colour bytes and a separate alpha plane. A process-swatch raster takes the form of files saved by Illustrator at compatibility 17. */
 export const writeRaster = (writer: NativeWriter, item: RasterItem, options: NativeRasterOptions): void => {
-  const { stored, identified, components, kind } = colorPlane(item);
+  const compatibility = options.compatibility ?? 'pdf';
+  const { stored, identified, components, kind } = colorPlane(item, compatibility);
+  const colorIdentity = md5(identified);
+  const alphaIdentity = md5(item.alpha);
   const oneComponent = components === '1';
   const tokens = rasterMatrix(item, options.yOffset ?? 0);
   const matrix = `[ ${tokens.join(' ')} ]`;
@@ -102,26 +109,29 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   writer.line('0 XR');
   writer.line('%AI5_File:');
   writer.line('%AI5_BeginRaster');
-  writer.line(oneComponent ? '() 1 XG' : '() 0 XG');
+  // Files saved at compatibility 17 give every embedded raster with an alpha plane the flag 1.
+  writer.line(oneComponent || compatibility === 'illustrator-17' ? '() 1 XG' : '() 0 XG');
   writeColorDeclaration(writer, item);
   const size = `${String(item.width)} ${String(item.height)}`;
   writer.line(`${matrix} ${size} ${kind} Xh`);
   writer.line(`${matrix} 0 0 ${size} ${size} 8 ${components} 1 ${oneComponent ? '16' : '18'} 1 ${kind} 4 4 0 0`);
   writer.line(`%%BeginData: ${String(3 + stored.length)}`);
   writer.raw(encoder.encode('XI\n'));
-  writer.raw(stored);
-  writer.raw(item.alpha);
+  writer.plane(stored, colorIdentity);
+  writer.plane(item.alpha, alphaIdentity);
   writer.line('%%EndData');
   writer.line('XH');
-  writer.line('%AI17_Begin_Content_if_version_gt:24 17');
-  writer.line('72 72 Xr');
-  writer.line('%AI17_End_Versioned_Content');
+  if (compatibility === 'pdf') {
+    writer.line('%AI17_Begin_Content_if_version_gt:24 17');
+    writer.line('72 72 Xr');
+    writer.line('%AI17_End_Versioned_Content');
+  }
   writer.line('%AI5_EndRaster');
   writer.line(oneComponent ? 'F' : 'N');
   writer.line('%_/ArtDictionary :');
   writer.line(`%_${tokens[0]} /Real (Raster Art Original Scale) ,`);
-  writeUuid(writer, 'AI24 ImageRawDataUUID', nameBasedUuid('raster-color', identified, options.itemPath));
-  writeUuid(writer, 'AI24 ImageAlphaRawDataUUID', nameBasedUuid('raster-alpha', item.alpha, options.itemPath));
+  writeUuid(writer, 'AI24 ImageRawDataUUID', nameBasedUuidOfDigest('raster-color', colorIdentity, options.itemPath));
+  writeUuid(writer, 'AI24 ImageAlphaRawDataUUID', nameBasedUuidOfDigest('raster-alpha', alphaIdentity, options.itemPath));
   writer.line('%_;');
   writer.line('%_');
 };

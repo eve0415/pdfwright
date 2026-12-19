@@ -38,6 +38,8 @@ const FILENAMES = [
   '10-open-paths.pdf',
   '11-artboards.pdf',
   '12-process-raster.pdf',
+  '13-compatibility-17.ai',
+  '14-compatibility-17-spots.ai',
 ] as const;
 const CHECKLIST = `# Illustrator 30.8.2 manual check
 
@@ -54,6 +56,8 @@ Every file must open with the artboard in view. For each file, record the initia
 - \`10-open-paths.pdf\`: This file has its own artwork, written with open subpaths that \`writeIllustratorPdf\` refuses. Check three layers in panel order: Open clip, Open fills, Open strokes. In Open strokes, check that each chevron is an open path with two ends, and that the Stroke panel shows, from left to right, butt caps with a miter join, round caps with a round join, and projecting caps with a bevel join. In Open fills, check that both paths are open, each a bottom and a right side with no segment along the diagonal from its upper right corner back to its lower left one, that the orange fill still covers the triangle that diagonal closes, and that the right path's black stroke runs along the bottom and right sides only. In Open clip, check that the clipping path is open, missing its left side, and that the cyan rectangle shows only inside the clipping path's rectangle. Then save the file as a PDF with Preserve Illustrator Editing Capabilities and name that save as \`openPathSample\` in the export manifest.
 - \`11-artboards.pdf\`: This file has its own artwork, written with three artboards that \`writeIllustratorPdf\` refuses. Check that the Artboards panel lists Front, Back and 帯 ラベル in that order, at 100 × 70 mm, 60 × 50 mm and 80 × 30 mm, with Back 120 mm right of Front's left edge and 30 mm below its bottom edge and 帯 ラベル 10 mm left of Front's left edge and 90 mm above its bottom edge, and that Front is the active artboard. Check two layers in panel order: Frames, Fills. On each artboard, check a black frame 5 mm inside its edges and one filled rectangle in its lower left: cyan on Front, magenta on Back and yellow on 帯 ラベル, each 15, 25 and 35 mm wide. Record each artboard's ruler origin. Then save the file as a PDF with Preserve Illustrator Editing Capabilities and name that save as \`artboardSample\` in the export manifest.
 - \`12-process-raster.pdf\`: This file has its own artwork, written with rasters that tint a process swatch, which \`writeIllustratorPdf\` refuses. Check five layers in panel order: Cut line, Ramp, デザイン, 白, プライマー. The ramp runs from no ink on the left to full black on the right. With デザイン hidden, 白 is a solid black disc with a soft edge on a transparent background, not a white one, and プライマー is the same disc at 30%. The Swatches panel holds C=0 M=0 Y=0 K=100 as a process colour and no spot called Black. Save a copy with Preserve Illustrator Editing Capabilities and reopen it: all of this stays the same.
+- \`13-compatibility-17.ai\`: The artwork of 12 in the native form of compatibility 17, which \`writeIllustratorPdf\` refuses. It must open as editable layers without the dialog that offers to import the visible page. Make every check of 12, then save a copy as an Illustrator file at Illustrator CC compatibility and reopen it: all of this stays the same. If only the visible page opens, the container or the header is refused; if the plates are inverted, the sample polarity is wrong.
+- \`14-compatibility-17-spots.ai\`: The artwork of 01 in the native form of compatibility 17. Make every check of 01, and check that the White and Primer plates are full tint inside their soft edges and empty outside.
 `;
 
 /** Re-encodes the native data as a single-segment Zstandard frame that declares its 4-byte content size (RFC 8878, 3.1.1.1.1 and 3.1.1.1.4). */
@@ -145,6 +149,8 @@ export const writeManualCheckSet = async (directory: string): Promise<ReadonlyAr
     writeUnchecked(openPathManualCheckModel()),
     writeUnchecked(artboardManualCheckModel()),
     writeUnchecked(processRasterManualCheckModel()),
+    writeUnchecked(processRasterManualCheckModel(), { compatibility: 'illustrator-17' }),
+    writeUnchecked(model, { compatibility: 'illustrator-17' }),
   ];
   await Promise.all(
     FILENAMES.map(async (filename, index) => {

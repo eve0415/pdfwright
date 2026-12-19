@@ -72,6 +72,16 @@ describe('fields the writer reads but does not write', () => {
     expect(write).toThrow(expect.objectContaining({ reason }));
   });
 
+  it('refuses the native form of compatibility 17 with illustrator-compatibility, and writes the other form', () => {
+    const document = board([stroked({})]);
+    const write = (): void => {
+      writeIllustratorPdf(document, { compatibility: 'illustrator-17' });
+    };
+    expect(write).toThrow(UnsupportedFeatureError);
+    expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-compatibility' }));
+    expect(writeIllustratorPdf(document, { compatibility: 'pdf' })).toStrictEqual(writeIllustratorPdf(document));
+  });
+
   // Admitting one feature leaves the other refused, so a document with both is refused for the one not admitted.
   it.each([
     { admitted: 'illustrator-open-path', reason: 'illustrator-stroke-style' },

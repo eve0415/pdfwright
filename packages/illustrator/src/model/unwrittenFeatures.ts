@@ -29,8 +29,13 @@ const refuseStyle = (stroke: Stroke): void => {
   }
 };
 
-/** A refused value the writer can write, named by the reason its refusal carries, which only the package's own tests and checks admit. */
-export type AdmittedFeature = 'illustrator-artboards' | 'illustrator-open-path' | 'illustrator-process-raster' | 'illustrator-stroke-style';
+/** A refused model value or option the writer can write, named by the reason its refusal carries, which only the package's own tests and checks admit. */
+export type AdmittedFeature =
+  | 'illustrator-artboards'
+  | 'illustrator-compatibility'
+  | 'illustrator-open-path'
+  | 'illustrator-process-raster'
+  | 'illustrator-stroke-style';
 
 /** Refuses a document with more than one artboard unless `admitted` names `illustrator-artboards`; the native writer and the page drawer ask it again of the document they are given, so a document prepared with one artboard does not let them write several. */
 export const refuseArtboards = (document: IllustratorDocument, admitted: ReadonlyArray<AdmittedFeature>): void => {

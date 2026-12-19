@@ -23,6 +23,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `icc-mpet` — The ICC profile uses multi-process element tags.
  * - `icc-version-5` — The ICC profile uses version 5.
  * - `illustrator-artboards` — The Illustrator artwork has more than one artboard.
+ * - `illustrator-compatibility` — An Illustrator write option asks for the native form of compatibility 17.
  * - `illustrator-open-path` — The Illustrator artwork has an open subpath.
  * - `illustrator-process-raster` — The Illustrator artwork has a raster that tints a process swatch.
  * - `illustrator-raster-process-swatch` — An Illustrator raster tints a process swatch that is not one process colorant at full tint.
@@ -80,6 +81,7 @@ export type UnsupportedFeatureReason =
   | 'icc-mpet'
   | 'icc-version-5'
   | 'illustrator-artboards'
+  | 'illustrator-compatibility'
   | 'illustrator-open-path'
   | 'illustrator-process-raster'
   | 'illustrator-raster-process-swatch'

@@ -1,5 +1,6 @@
 import type { IllustratorDocument, Item, Paint, ProcessSwatch, SpotColor } from '../model/illustratorDocument.ts';
 import type { PreparedDocument } from '../model/prepareDocument.ts';
+import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 import type { NativePointFormatter } from './writePath.ts';
@@ -18,6 +19,7 @@ import { escapeNativeString } from './nativeString.ts';
 export interface HeaderOptions {
   readonly creator?: string;
   readonly nativeOrigin?: NativeOrigin;
+  readonly compatibility?: NativeCompatibility;
   readonly prepared?: PreparedDocument;
   /** Shared with the layers of the same write so that a point is formatted once. */
   readonly formatPoint?: NativePointFormatter;
@@ -173,7 +175,9 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   const artboard = firstArtboard(document);
   const width = number(artboard.width);
   const height = number(artboard.height);
-  const creator = options.creator ?? '@pdfwright/illustrator';
+  const current = options.compatibility !== 'illustrator-17';
+  // Files saved by Illustrator at compatibility 17 name version 17.0 of the format here, whichever version saved them, and name that one in %%AI8_CreatorVersion.
+  const creator = options.creator ?? (current ? '@pdfwright/illustrator' : 'Adobe Illustrator(R) 17.0');
   for (const character of creator) {
     const code = character.codePointAt(0);
     if (code === undefined || code < 32 || code > 126) {
@@ -218,7 +222,7 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   if (process.length > 0) {
     writer.line(`%%DocumentProcessColors: ${process.join(' ')}`);
   }
-  writer.line('%AI5_FileFormat 14.0');
+  writer.line(current ? '%AI5_FileFormat 14.0' : '%AI5_FileFormat 13.0');
   writer.line('%AI12_BuildNumber: 7');
   writer.line('%AI3_ColorUsage: Color');
   writer.line('%AI7_ImageSettings: 0');
@@ -246,7 +250,9 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   writer.line('%AI3_DocumentPreview: None');
   writer.line('%AI5_ArtSize: 14400 14400');
   writer.line('%AI5_RulerUnits: 1');
-  writer.line('%AI24_LargeCanvasScale: 1');
+  if (current) {
+    writer.line('%AI24_LargeCanvasScale: 1');
+  }
   writer.line('%AI9_ColorModel: 2');
   writer.line('%AI5_ArtFlags: 0 0 0 1 0 0 1 0 0');
   writer.line('%AI5_TargetResolution: 800');
@@ -254,20 +260,27 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   const viewLeft = Math.round(width / 2 - 954);
   const viewTop = Math.round((topLeft ? -height : height) / 2 + 474);
   const viewPrefix = `${String(viewLeft)} ${String(viewTop)} 1`;
-  writer.line('%AI17_Begin_Content_if_version_gt:24 4');
-  writer.line(`%AI10_OpenToVie: ${viewPrefix} 0 0 0 1908 1024 26 0 0 1926 50 0 0 0 1 1 0 1 1 0 1`);
-  writer.line('%AI17_Alternate_Content');
-  writer.line(`%AI9_OpenToView: ${viewPrefix} 1908 1024 26 0 0 1926 50 0 0 0 1 1 0 1 1 0 1`);
-  writer.line('%AI17_End_Versioned_Content');
+  const openToView = `%AI9_OpenToView: ${viewPrefix} 1908 1024 26 0 0 1926 50 0 0 0 1 1 0 1 1 0 1`;
+  if (current) {
+    writer.line('%AI17_Begin_Content_if_version_gt:24 4');
+    writer.line(`%AI10_OpenToVie: ${viewPrefix} 0 0 0 1908 1024 26 0 0 1926 50 0 0 0 1 1 0 1 1 0 1`);
+    writer.line('%AI17_Alternate_Content');
+    writer.line(openToView);
+    writer.line('%AI17_End_Versioned_Content');
+  } else {
+    writer.line(openToView);
+  }
   writer.line(
     `%AI5_OpenViewLayers: ${document.layers
       .toReversed()
       .map(layer => String((layer.visible === false ? 6 : 7) - (layer.locked === true ? 4 : 0)))
       .join('')}`,
   );
-  writer.line('%AI17_Begin_Content_if_version_gt:24 4');
-  writer.line('%AI17_Alternate_Content');
-  writer.line('%AI17_End_Versioned_Content');
+  if (current) {
+    writer.line('%AI17_Begin_Content_if_version_gt:24 4');
+    writer.line('%AI17_Alternate_Content');
+    writer.line('%AI17_End_Versioned_Content');
+  }
   writer.line(`%%PageOrigin:0 ${topLeft ? '0' : formatNativeNumber(height)}`);
   writer.line('%AI7_GridSettings: 72 8 72 8 0 0 0.8 0.8 0.8 0.9 0.9 0.9');
   writer.line('%AI9_Flatten: 1');

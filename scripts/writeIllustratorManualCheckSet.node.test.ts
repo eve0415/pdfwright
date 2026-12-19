@@ -167,6 +167,23 @@ describe('illustrator manual-check file set', () => {
     });
   });
 
+  it('writes the compatibility 17 variants with the artwork of the files they name', async () => {
+    await withManualCheckSet(async directory => {
+      const read = async (name: string) => readIllustratorPdf(await readFile(path.join(directory, name)));
+      const [tints, standard, tints17, standard17] = await Promise.all([
+        read('12-process-raster.pdf'),
+        read('01-standard.pdf'),
+        read('13-compatibility-17.ai'),
+        read('14-compatibility-17-spots.ai'),
+      ]);
+      expect([tints17.document, standard17.document]).toStrictEqual([tints.document, standard.document]);
+      expect([tints17, standard17].map(({ compression, header }) => [compression.kind, header.get('%AI5_FileFormat')])).toStrictEqual([
+        ['zlib', '13.0'],
+        ['zlib', '13.0'],
+      ]);
+    });
+  });
+
   it('writes the open-path variant with every open subpath, cap and join it lists', async () => {
     await withManualCheckSet(async directory => {
       const open = readIllustratorPdf(await readFile(path.join(directory, '10-open-paths.pdf')));
