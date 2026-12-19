@@ -328,6 +328,27 @@ const clipped = (alpha: string): SourcePage => ({
   content: `5 5 50 50 re W n q /G gs 20 0 0 30 10 40 cm /I Do Q`,
 });
 
+// An ICCBased space of four components, object 8, as DefaultCMYK of the dictionaries `onPage` and `onForm` say, and a page drawing a square and the 1 by 1 image, object 5, inside form 6. ISO 32000-1:2008, 8.6.5.6 takes the Default space of the current resource dictionary, the form's, and renderers disagree where the page's differs, so both name one object.
+const DEFAULT_CMYK = '/ColorSpace<</DefaultCMYK 8 0 R>>';
+const defaulted = (onPage: boolean, onForm: boolean, space = '/DeviceCMYK', colour = '0 0 0 1 k'): SourcePage => ({
+  content: '/F Do',
+  resources: `/XObject<</F 6 0 R>>${onPage ? DEFAULT_CMYK : ''}`,
+  objects: [
+    imageObject(5, `${ONE_BY_ONE}/ColorSpace${space}`, space === '/DeviceCMYK' ? [0, 0, 0, 255] : [255]),
+    {
+      number: 6,
+      body: streamBody(
+        `/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<</XObject<</I 5 0 R>>/ColorSpace<<${onForm ? '/DefaultCMYK 8 0 R' : ''}/S ${separation()}>>>>`,
+        `${colour} 0 0 5 5 re f q 20 0 0 30 10 40 cm /I Do Q`,
+      ),
+    },
+    { number: 7, body: streamBody('/N 4', '') },
+    { number: 8, body: '[/ICCBased 7 0 R]' },
+  ],
+});
+const IN_FORM = (items: ReadonlyArray<Item>): Item => ({ kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items });
+const BLACK_SQUARE: Item = { kind: 'path', geometry: rectangle(0, 0, 5, 5), fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } };
+
 describe('convertPageToItems images', () => {
   it.each(ROWS)('converts or refuses as $construct: $case', ({ construct, converts, kept, refuses }) => {
     expect(convert(converts).placements).toStrictEqual(placed([kept]));
@@ -384,6 +405,21 @@ describe('convertPageToItems images', () => {
         ]),
       );
       expect(convert(dct(1)).placements).toStrictEqual(refusedAs('image-data'));
+    });
+
+    it('converts a Separation image with a DeviceGray alternate as a spot of 0 0 0 1−g at tint 1.0', () => {
+      // g = 1 − 0.75t, so the black is 0.75t, linear from no ink.
+      const grey = separation('Grey', '/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0.25]/N 1>>');
+      expect(convert(drawn(`/Width 2/Height 1/BitsPerComponent 8/ColorSpace${grey}`, [255, 64])).placements).toStrictEqual(
+        placed([
+          raster(
+            { space: 'spot', spot: { name: 'Grey', alternate: { space: 'cmyk', components: [0, 0, 0, 0.75] } }, samples: new Uint8Array([255, 64]) },
+            opaque(2),
+            AT_10_40,
+            [2, 1],
+          ),
+        ]),
+      );
     });
 
     it('converts a Separation image through a linear tint transform exactly and lists one through a non-linear transform, against the full-tint alternate', () => {
@@ -597,5 +633,25 @@ describe('convertPageToItems images', () => {
       return budget.processedBytes.spent;
     };
     expect([processed(1), processed(200)]).toStrictEqual([6035, 6035]);
+  });
+
+  describe('Default colour spaces', () => {
+    it('lists a DeviceCMYK image under an ICCBased DefaultCMYK as icc-profile-dropped, as it does a fill', () => {
+      expect(convert(defaulted(true, true)).placements).toStrictEqual(
+        placed([IN_FORM([BLACK_SQUARE, BLACK_RASTER])], [], [{ approximation: 'icc-profile-dropped', count: 2 }]),
+      );
+    });
+
+    it('refuses a DeviceCMYK image and a fill as default-colour-space where the form gives a DefaultCMYK the page does not', () => {
+      expect(convert(defaulted(false, true)).placements).toStrictEqual([
+        { item: undefined, refused: [{ construct: 'default-colour-space', count: 2 }], approximated: [] },
+      ]);
+    });
+
+    it('refuses a Separation image and fill whose DeviceCMYK alternate a DefaultCMYK replaces as colour-space', () => {
+      expect(convert(defaulted(true, true, separation(), '/S cs 1 scn')).placements).toStrictEqual([
+        { item: undefined, refused: [{ construct: 'colour-space', count: 2 }], approximated: [] },
+      ]);
+    });
   });
 });

@@ -1,6 +1,6 @@
 import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, RasterItem, SpotColor, Stroke } from '../model/illustratorDocument.ts';
 import type { Cmyk } from './colours.ts';
-import type { ImageRefusal, PageImage } from './pageImages.ts';
+import type { DefaultSpace, ImageRefusal, PageImage } from './pageImages.ts';
 import type {
   BoxName,
   GeometryPaint,
@@ -10,6 +10,7 @@ import type {
   PaintColour,
   PaintLine,
   PaintPath,
+  PaintSource,
   PaintTransparencyGroup,
   UnknownReason,
   WalkGeometryOptions,
@@ -27,7 +28,7 @@ import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
 
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
-import { orientation, readPageImage } from './pageImages.ts';
+import { defaultSpace, orientation, readPageImage } from './pageImages.ts';
 import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
 
 /** An affine matrix `[a, b, c, d, e, f]`, mapping x y to a·x + c·y + e, b·x + d·y + f (ISO 32000-1:2008, 8.3.4). */
@@ -73,7 +74,7 @@ export interface ConvertPageToItemsOptions {
  * - `blend-mode`: a blend mode other than Normal (11.3.5).
  * - `knockout`: the paint is in a knockout group (11.4.6).
  * - `geometry-not-finite`: the paint's matrix, or a point of a clip around it, is not finite.
- * - `colour-space`: an image in a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation of a colorant but All and None whose alternate space is DeviceCMYK or DeviceGray and whose tint transform can be read and gives that space's components, for which `convertToCmyk` is the route for RGB, grey and Lab images; a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray, Lab, an ICCBased space of other than four components or DeviceN, for which `convertToCmyk` of `@pdfwright/core` is the route, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
+ * - `colour-space`: an image in a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation of a colorant but All and None whose alternate space is DeviceCMYK or DeviceGray and whose tint transform can be read and gives that space's components, for which `convertToCmyk` is the route for RGB, grey and Lab images, and an image whose DeviceCMYK space a Default space replaces with an ICCBased space of other than four components, or whose Separation alternate a Default space replaces (8.6.5.6); a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray, Lab, an ICCBased space of other than four components or DeviceN, for which `convertToCmyk` of `@pdfwright/core` is the route, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
  * - `spot-name`: a Separation, of a paint or an image, whose colorant name `readColorantName` cannot read, or whose text or bytes the writer refuses: an empty name, a name with a C0 control, U+007F or a lone surrogate, or bytes that are more than 127 or hold a NUL (7.3.5; Annex C, Table C.1).
  * - `spot-identity`: a Separation whose colorant has another alternate at tint 1.0 than an earlier converted paint's, or whose name reads as the same text as that of another earlier colorant, which the writer refuses in one document.
  * - `overprint-mode`: a process paint that overprints where the writer's overprint mode 1 would change the plates it leaves (8.6.7): a DeviceCMYK or four-component ICCBased paint under mode 0, or a DeviceGray paint, to which mode 1 does not apply, so that it paints the cyan, magenta and yellow plates at 0 under either mode.
@@ -119,7 +120,7 @@ export type RefusedConstruct =
 /**
  * A conversion that keeps every plate but changes a colour definition.
  *
- * - `icc-profile-dropped`: a colour, or an image's samples, in a four-component ICCBased space, or in an Indexed space over one, written as the process colour of its components without the profile (ISO 32000-1:2008, 8.6.5.5).
+ * - `icc-profile-dropped`: a colour, or an image's samples, in a four-component ICCBased space, an Indexed space over one, or DeviceCMYK where a four-component ICCBased DefaultCMYK replaces it (8.6.5.6), written as the process colour of its components without the profile (ISO 32000-1:2008, 8.6.5.5).
  * - `tint-transform-linearized`: a Separation colour written as a spot whose alternate is linear in the tint from no ink to the alternate at tint 1.0, as the writer writes every spot, where a component of the alternate the paint's tint transform gives differs from the tint times that component at tint 1.0 by more than half a unit in the last decimal place `DEFAULT_FRACTION_DIGITS` keeps (8.6.6.4); for a Separation image, where that holds at the tint any code of its samples decodes to (8.9.5.2).
  */
 export type Approximation = 'icc-profile-dropped' | 'tint-transform-linearized';
@@ -305,6 +306,9 @@ const samePath = (first: PaintPath, second: PaintPath): boolean =>
 class PageReader {
   readonly draws: Array<PageDraw> = [];
   private readonly document: LoadedDocument;
+  private readonly pageIndex: number;
+  // How the Default colour spaces around each list of sources a walk shares between paints replace each device space.
+  private readonly defaults = new WeakMap<ReadonlyArray<PaintSource>, Map<'DeviceCMYK' | 'DeviceGray', DefaultSpace>>();
   // Each image XObject read, by its object number and generation, and the samples of each colour an image mask is painted in.
   private readonly images = new Map<string, PageImage | ImageRefusal>();
   private readonly maskColours = new WeakMap<PageImage, Map<string, Uint8Array>>();
@@ -317,8 +321,9 @@ class PageReader {
   private readonly spots = new Map<string, SpotColor>();
   private readonly spotNames = new Map<string, string>();
 
-  constructor(document: LoadedDocument) {
+  constructor(document: LoadedDocument, pageIndex: number) {
     this.document = document;
+    this.pageIndex = pageIndex;
   }
 
   read(paint: GeometryPaint): void {
@@ -482,7 +487,15 @@ class PageReader {
     if (typeof image === 'string') {
       return { kind: 'refused', construct: image };
     }
-    const colour = this.colourOf(paint, image);
+    // ISO 32000-1:2008, 8.6.5.6: a Default space replaces the device space of an image as it does a paint's, which the walk resolves for a paint and not for an image, whose colour it does not read. Replaced, a Separation's alternate is no device space the model holds.
+    const replaced = image.device === undefined ? 'none' : this.defaultSpace(paint.sources, image.device);
+    if (replaced === 'default-colour-space') {
+      return { kind: 'refused', construct: 'default-colour-space' };
+    }
+    if (replaced === 'colour-space' || (replaced === 'icc' && image.colour.kind === 'spot')) {
+      return { kind: 'refused', construct: 'colour-space' };
+    }
+    const colour = this.colourOf(paint, image, replaced === 'icc' ? 'icc-profile-dropped' : image.approximation);
     if ('construct' in colour) {
       return { kind: 'refused', construct: colour.construct };
     }
@@ -499,9 +512,10 @@ class PageReader {
   private colourOf(
     paint: GeometryPaint,
     image: PageImage,
+    approximation: Approximation | undefined,
   ): { readonly mask: MaskColour | undefined; readonly approximation: Approximation | undefined } | { readonly construct: RefusedConstruct } {
     if (image.colour.kind !== 'mask') {
-      return { mask: undefined, approximation: image.approximation };
+      return { mask: undefined, approximation };
     }
     if (paint.mark !== 'colour') {
       return { construct: 'colour-unresolved' };
@@ -510,7 +524,7 @@ class PageReader {
     if ('construct' in converted) {
       return converted;
     }
-    const { paint: fill, approximation } = converted;
+    const { paint: fill } = converted;
     const levels: Array<number> = [];
     for (const component of fill.kind === 'process' ? fill.cmyk : [fill.tint ?? 1]) {
       const level = sampleOf(component);
@@ -521,10 +535,24 @@ class PageReader {
     }
     // A spot at full tint is a raster with no samples, which the writer draws at full tint.
     if (fill.kind === 'spot' && levels[0] === 255) {
-      return { mask: { space: 'spot', spot: fill.spot, samples: undefined }, approximation };
+      return { mask: { space: 'spot', spot: fill.spot, samples: undefined }, approximation: converted.approximation };
     }
     const samples = this.constantSamples(image, `${fill.kind} ${levels.join(' ')}`, levels);
-    return { mask: fill.kind === 'spot' ? { space: 'spot', spot: fill.spot, samples } : { space: 'cmyk', samples }, approximation };
+    return { mask: fill.kind === 'spot' ? { space: 'spot', spot: fill.spot, samples } : { space: 'cmyk', samples }, approximation: converted.approximation };
+  }
+
+  private defaultSpace(sources: ReadonlyArray<PaintSource>, device: 'DeviceCMYK' | 'DeviceGray'): DefaultSpace {
+    let known = this.defaults.get(sources);
+    if (known === undefined) {
+      known = new Map();
+      this.defaults.set(sources, known);
+    }
+    let outcome = known.get(device);
+    if (outcome === undefined) {
+      outcome = defaultSpace(this.document, this.pageIndex, sources, device);
+      known.set(device, outcome);
+    }
+    return outcome;
   }
 
   // A plane of the image's size repeating `levels`, made once for each image mask and colour.
@@ -903,7 +931,7 @@ export const convertPageToItems = (document: LoadedDocument, pageIndex: number, 
   placements.forEach((placement, at) => {
     checkMatrix(placement.matrix, at);
   });
-  const page = new PageReader(document);
+  const page = new PageReader(document, pageIndex);
   const walk = walkGeometry(
     document,
     pageIndex,
