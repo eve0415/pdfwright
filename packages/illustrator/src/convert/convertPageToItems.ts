@@ -17,7 +17,7 @@ import { DEFAULT_FRACTION_DIGITS, InvalidArgumentError, readColorantName, walkGe
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
-import { isWritableSpotName, spotNameKey } from '../model/spotName.ts';
+import { isWritableSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { hasOpenSubpath, hasUnwrittenStrokeStyle } from '../model/unwrittenFeatures.ts';
 import { ARTBOARD_SIZE_LIMIT, canvasRange, exceedsStrokeWidthLimit } from '../model/validateDocument.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
@@ -237,8 +237,6 @@ const processCmyk = ({ space, components }: PaintColour): Cmyk | undefined => {
 // Half a unit in the last decimal place the writer's default `fractionDigits` keeps, below which a visible page written at the default cannot show a difference.
 const TINT_TOLERANCE = 0.5 / Array.from({ length: DEFAULT_FRACTION_DIGITS }).reduce<number>(scale => scale * 10, 1);
 
-const encoder = new TextEncoder();
-
 // A paint's colour as the model holds it, with the approximation made, or the construct that refuses it.
 type Converted = { readonly paint: Paint; readonly approximation: Approximation | undefined } | { readonly construct: RefusedConstruct };
 
@@ -416,7 +414,7 @@ class PageReader {
       return true;
     }
     const { spot } = paint;
-    const key = spotNameKey(spot.nameBytes ?? encoder.encode(spot.name));
+    const key = spotNameKey(pageColorantBytes(spot));
     const earlier = this.spots.get(key);
     const earlierKey = this.spotNames.get(spot.name);
     if ((earlierKey !== undefined && earlierKey !== key) || (earlier !== undefined && !sameAlternate(earlier.alternate, spot.alternate))) {
