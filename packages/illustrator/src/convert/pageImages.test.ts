@@ -193,6 +193,20 @@ const ROWS: ReadonlyArray<{
     refuses: drawn(`${ONE_BY_ONE}/ColorSpace[/Indexed/DeviceCMYK 1<00000000000000ff>]`, [2]),
   },
   {
+    case: 'an Indexed table one byte short of (hival + 1) × 4, against one that holds it',
+    construct: 'colour-space',
+    converts: drawn(`${ONE_BY_ONE}/ColorSpace[/Indexed/DeviceCMYK 1<00000000000000ff>]`, [1]),
+    kept: BLACK_RASTER,
+    refuses: drawn(`${ONE_BY_ONE}/ColorSpace[/Indexed/DeviceCMYK 1<00000000000000>]`, [1]),
+  },
+  {
+    case: 'an Indexed space of hival 256, against one of hival 255, each with a full table',
+    construct: 'colour-space',
+    converts: drawn(`${ONE_BY_ONE}/ColorSpace[/Indexed/DeviceCMYK 255<${'00'.repeat(1023)}ff>]`, [255]),
+    kept: BLACK_RASTER,
+    refuses: drawn(`${ONE_BY_ONE}/ColorSpace[/Indexed/DeviceCMYK 256<${'00'.repeat(1027)}ff>]`, [255]),
+  },
+  {
     case: 'an image mask painted at K 0.3, which is no whole number of 255ths, against K 0.2, 51 of them',
     construct: 'image-samples',
     converts: drawn('/Width 1/Height 1/ImageMask true', [0], { before: '0 0 0 0.2 k' }),
@@ -205,6 +219,19 @@ const ROWS: ReadonlyArray<{
     converts: drawn('/Width 2/Height 1/ImageMask true/Decode[1 0]', [0x80], { before: '0 0 0 1 k' }),
     kept: cmykRaster([0, 0, 0, 255, 0, 0, 0, 255], [255, 0], AT_10_40, [2, 1]),
     refuses: drawn('/Width 2/Height 1/ImageMask true/Decode[0 0.5]', [0x80], { before: '0 0 0 1 k' }),
+  },
+  {
+    case: 'a 16-bit soft mask, against an 8-bit one',
+    construct: 'image-samples',
+    converts: CMYK_PAGE,
+    kept: cmykRaster(cmykOf(PIXELS), alphaOf(PIXELS)),
+    refuses: softMasked(
+      imageObject(
+        6,
+        '/Width 2/Height 3/ColorSpace/DeviceGray/BitsPerComponent 16',
+        alphaOf(PIXELS).flatMap(alpha => [alpha, 0]),
+      ),
+    ),
   },
   {
     case: 'an image with a colour-key Mask, against one with a soft mask',
@@ -282,6 +309,13 @@ const ROWS: ReadonlyArray<{
     converts: GOLD_PAGE,
     kept: GOLD_RASTER,
     refuses: drawn(`${ONE_BY_ONE}/ColorSpace${separation('All')}`, [255]),
+  },
+  {
+    case: 'a Separation image of the colorant None, against one of Gold',
+    construct: 'colour-space',
+    converts: GOLD_PAGE,
+    kept: GOLD_RASTER,
+    refuses: drawn(`${ONE_BY_ONE}/ColorSpace${separation('None')}`, [255]),
   },
   {
     case: 'a Separation image whose colorant name holds a C0 control, against one that does not',
@@ -501,9 +535,13 @@ describe('convertPageToItems images', () => {
       );
     });
 
-    it('converts an image whose off-axis terms move a corner by exactly 0.01 pt and refuses one just over', () => {
-      expect(convert(drawn(CMYK_IMAGE, cmykOf(PIXELS), { matrix: '20 0.006 0.008 30 10 40' })).placements).toStrictEqual(placed([CMYK_RASTER]));
-      expect(convert(drawn(CMYK_IMAGE, cmykOf(PIXELS), { matrix: '20 0.006 0.00801 30 10 40' })).placements).toStrictEqual(refusedAs('image-transform'));
+    it('converts an image whose off-axis terms move a corner by exactly 0.01 pt and refuses one just over, upright and turned a quarter', () => {
+      expect(convert(drawn(CMYK_IMAGE, cmykOf(PIXELS), { matrix: '20 0.01 0 30 10 40' })).placements).toStrictEqual(placed([CMYK_RASTER]));
+      expect(convert(drawn(CMYK_IMAGE, cmykOf(PIXELS), { matrix: '20 0.0100001 0 30 10 40' })).placements).toStrictEqual(refusedAs('image-transform'));
+      expect(convert(drawn(CMYK_IMAGE, cmykOf(PIXELS), { matrix: '0.01 20 -30 0 50 10' })).placements).toStrictEqual(
+        placed([cmykRaster(cmykOf([1, 3, 5, 0, 2, 4]), undefined, { x: 20, y: 10, width: 30, height: 20 }, [3, 2])]),
+      );
+      expect(convert(drawn(CMYK_IMAGE, cmykOf(PIXELS), { matrix: '0.0100001 20 -30 0 50 10' })).placements).toStrictEqual(refusedAs('image-transform'));
       // Turned a quarter as Math.cos and Math.sin give it.
       const [a, b, c, d] = [Math.cos(Math.PI / 2), Math.sin(Math.PI / 2), -Math.sin(Math.PI / 2), Math.cos(Math.PI / 2)];
       expect(
@@ -513,11 +551,11 @@ describe('convertPageToItems images', () => {
       ).toStrictEqual([cmykRaster(cmykOf([1, 3, 5, 0, 2, 4]), undefined, { x: 70, y: 0, width: 30, height: 20 }, [3, 2])]);
     });
 
-    it('refuses an image drawn so small that the native copy writes its scale as 0, against one drawn 1e-9 wide', () => {
-      expect(convert(drawn(`${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255], { matrix: '0.000000001 0 0 30 10 40' })).placements).toStrictEqual(
-        placed([cmykRaster([0, 0, 0, 255], [255], { x: 10, y: 40, width: 1e-9, height: 30 }, [1, 1])]),
+    it('refuses an image drawn so small that the native copy writes its scale as 0, 5e-11 wide, against one drawn 5.000001e-11 wide', () => {
+      expect(convert(drawn(`${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255], { matrix: '0.00000000005000001 0 0 30 10 40' })).placements).toStrictEqual(
+        placed([cmykRaster([0, 0, 0, 255], [255], { x: 10, y: 40, width: 5.000001e-11, height: 30 }, [1, 1])]),
       );
-      expect(convert(drawn(`${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255], { matrix: '0.00000000001 0 0 30 10 40' })).placements).toStrictEqual(
+      expect(convert(drawn(`${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255], { matrix: '0.00000000005 0 0 30 10 40' })).placements).toStrictEqual(
         refusedAs('image-transform'),
       );
     });
