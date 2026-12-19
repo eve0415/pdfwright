@@ -27,6 +27,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `illustrator-raster-process-swatch` — An Illustrator raster tints a process swatch that is not one process colorant at full tint.
  * - `illustrator-raster-spot-alternate` — The Illustrator artwork has a spot raster with an RGB alternate.
  * - `illustrator-stroke-style` — The Illustrator artwork uses a stroke style other than butt caps, miter joins, a miter limit of 10 and a solid line.
+ * - `illustrator-stroke-transform` — A stroke drawn under a matrix would be an ellipse whose edge moves by more than 0.01 pt between its axes, which an Illustrator stroke of one width cannot draw.
  * - `jpeg-12-bit` — The JPEG uses 12-bit samples.
  * - `jpeg-arithmetic` — The JPEG uses arithmetic coding.
  * - `jpeg-color-transform` — An Adobe APP14 transform flag is above 2, or is 2 on an image with fewer than four components.
@@ -83,6 +84,7 @@ export type UnsupportedFeatureReason =
   | 'illustrator-raster-process-swatch'
   | 'illustrator-raster-spot-alternate'
   | 'illustrator-stroke-style'
+  | 'illustrator-stroke-transform'
   | 'jpeg-12-bit'
   | 'jpeg-arithmetic'
   | 'jpeg-color-transform'

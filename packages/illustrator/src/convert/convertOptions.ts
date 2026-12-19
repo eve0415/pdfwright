@@ -22,9 +22,11 @@ const DEFAULT_MAX_ITEM_POINTS = 2 ** 21;
 const DEFAULT_MAX_RASTER_BYTES = 2 ** 28;
 const DEFAULT_MAX_TINT_EVALUATION_BYTES = 2 ** 28;
 
-const refuse = (argument: string, message: string): never => {
-  throw new InvalidArgumentError(`convertPageToItems: ${argument} ${message}`, undefined, argument);
+const refuseIn = (caller: string, argument: string, message: string): never => {
+  throw new InvalidArgumentError(`${caller}: ${argument} ${message}`, undefined, argument);
 };
+
+const refuse = (argument: string, message: string): never => refuseIn('convertPageToItems', argument, message);
 
 const isObject = (value: unknown): value is object => typeof value === 'object' && value !== null;
 
@@ -122,10 +124,10 @@ const clipOf = (value: unknown, argument: string): PathGeometry => {
   return rule === undefined ? { subpaths: read } : { subpaths: read, fillRule: rule };
 };
 
-// A matrix copied, with six finite entries and a finite determinant other than 0, so that one whose determinant overflows is refused as well.
-const matrixOf = (value: unknown, argument: string): AffineMatrix => {
+/** A matrix copied, with six finite entries and a finite determinant other than 0, so that one whose determinant overflows is refused as well; otherwise InvalidArgumentError naming `caller` and `argument`. */
+export const matrixOf = (value: unknown, argument: string, caller = 'convertPageToItems'): AffineMatrix => {
   if (!Array.isArray(value) || value.length !== 6) {
-    return refuse(argument, 'must be an array of six numbers');
+    return refuseIn(caller, argument, 'must be an array of six numbers');
   }
   const entries: ReadonlyArray<unknown> = value;
   const [a, b, c, d, e, f] = entries.map(entry => (typeof entry === 'number' && Number.isFinite(entry) ? entry : Number.NaN));
@@ -138,11 +140,11 @@ const matrixOf = (value: unknown, argument: string): AffineMatrix => {
     f === undefined ||
     ![a, b, c, d, e, f].every(entry => Number.isFinite(entry))
   ) {
-    return refuse(argument, 'must be six finite numbers');
+    return refuseIn(caller, argument, 'must be six finite numbers');
   }
   const determinant = a * d - b * c;
   if (!Number.isFinite(determinant) || determinant === 0) {
-    return refuse(argument, 'must have a finite determinant other than 0');
+    return refuseIn(caller, argument, 'must have a finite determinant other than 0');
   }
   return [a, b, c, d, e, f];
 };

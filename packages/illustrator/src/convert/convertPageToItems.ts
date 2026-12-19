@@ -32,6 +32,7 @@ import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts
 import { ItemPoints, convertSettings } from './convertOptions.ts';
 import { ImageReads, defaultSpace, orientation, readPageImage } from './pageImages.ts';
 import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
+import { ACCURACY, compose, penWidth, singularValues } from './transform.ts';
 
 /** An affine matrix `[a, b, c, d, e, f]`, mapping x y to a·x + c·y + e, b·x + d·y + f (ISO 32000-1:2008, 8.3.4). */
 export type AffineMatrix = readonly [a: number, b: number, c: number, d: number, e: number, f: number];
@@ -180,9 +181,6 @@ export interface PageItems {
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-/** The accuracy every conversion keeps at the output, in points. */
-const ACCURACY = 0.01;
-
 // What a paint is drawn in, outermost first: a clip node, or a transparency group drawn at an alpha below 1.
 type Container = PaintClip | PaintTransparencyGroup;
 
@@ -262,20 +260,6 @@ const UNKNOWN_CONSTRUCT = {
   'transfer-function': 'transfer-function',
   'geometry-not-finite': 'geometry-not-finite',
 } as const satisfies Record<Exclude<UnknownReason, 'image-samples'>, RefusedConstruct>;
-
-// ISO 32000-1:2008, 8.3.4: the product of two matrices, `first` applied first.
-const compose = (first: AffineMatrix, second: AffineMatrix): AffineMatrix => {
-  const [a, b, c, d, e, f] = first;
-  const [p, q, r, s, t, u] = second;
-  return [a * p + b * r, a * q + b * s, c * p + d * r, c * q + d * s, e * p + f * r + t, e * q + f * s + u];
-};
-
-// The sum and the difference of the singular values of the matrix's linear part, from (σ1 ± σ2)² = σ1² + σ2² ± 2σ1σ2, where σ1² + σ2² is the sum of the squares of its entries and σ1σ2 the absolute value of its determinant.
-const singularValues = ([a, b, c, d]: AffineMatrix): { readonly sum: number; readonly difference: number } => {
-  const squares = a * a + b * b + c * c + d * d;
-  const determinant = Math.abs(a * d - b * c);
-  return { sum: Math.sqrt(squares + 2 * determinant), difference: Math.sqrt(Math.max(0, squares - 2 * determinant)) };
-};
 
 const IDENTITY: AffineMatrix = [1, 0, 0, 1, 0, 0];
 
@@ -895,12 +879,11 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     return undefined;
   };
   // The width the stroke is written at, or why it is not: the placement makes its pen an ellipse whose edge moves by more than 0.01 pt between its axes (ISO 32000-1:2008, 8.4.3.2), or the width passes the writer's.
-  const penWidth = (stroke: PageStroke): number | 'stroke-transform' | 'stroke-width' => {
-    const { sum, difference } = singularValues(compose(stroke.transform, matrix));
-    if ((stroke.width * difference) / 4 > ACCURACY) {
+  const strokeWidth = (stroke: PageStroke): number | 'stroke-transform' | 'stroke-width' => {
+    const width = penWidth(stroke.width, compose(stroke.transform, matrix));
+    if (width === undefined) {
       return 'stroke-transform';
     }
-    const width = (stroke.width * sum) / 2;
     return exceedsStrokeWidthLimit(width) ? 'stroke-width' : width;
   };
   for (let at = 0; at < draws.length; at++) {
@@ -933,7 +916,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       continue;
     }
     if (draw.kind === 'stroke') {
-      const width = penWidth(draw);
+      const width = strokeWidth(draw);
       const outcome = typeof width === 'string' ? width : emit(draw.chain, { kind: 'path', geometry, stroke: strokeOf(draw, width) }, draw.alpha);
       if (typeof outcome === 'string') {
         refuse(outcome);
@@ -943,7 +926,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       continue;
     }
     const fill = draw.overprint ? { paint: draw.paint, overprint: true } : { paint: draw.paint };
-    const width = pair === undefined ? undefined : penWidth(pair);
+    const width = pair === undefined ? undefined : strokeWidth(pair);
     if (typeof width === 'string') {
       refuse(width);
     }

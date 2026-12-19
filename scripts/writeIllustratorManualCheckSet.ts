@@ -18,6 +18,7 @@ import {
   lockedManualCheckModel,
   manualCheckModel,
   openPathManualCheckModel,
+  outlinedTextManualCheckModel,
   placedArtworkManualCheckModel,
   processRasterManualCheckModel,
   strokeManualCheckModel,
@@ -42,6 +43,7 @@ const FILENAMES = [
   '13-compatibility-17.ai',
   '14-compatibility-17-spots.ai',
   '15-placed-artwork.pdf',
+  '16-outlined-text.pdf',
 ] as const;
 const CHECKLIST = `# Illustrator 30.8.2 manual check
 
@@ -61,6 +63,7 @@ Every file must open with the artboard in view. For each file, record the initia
 - \`13-compatibility-17.ai\`: The artwork of 12 in the native form of compatibility 17. It must open as editable layers without the dialog that offers to import the visible page. Make every check of 12, then save a copy as an Illustrator file at Illustrator CC compatibility and reopen it: all of this stays the same. If only the visible page opens, the container or the header is refused; if the plates are inverted, the sample polarity is wrong.
 - \`14-compatibility-17-spots.ai\`: The artwork of 01 in the native form of compatibility 17. Make every check of 01, and check that the White and Primer plates are full tint inside their soft edges and empty outside.
 - \`15-placed-artwork.pdf\`: This file has its own artwork, four copies of one generated PDF page converted to editable items and written with \`writeIllustratorPdf\`. Check one layer, Placed artwork, holding four clip groups in the Layers panel, each clipped by an octagon, the lower right copy turned a quarter anticlockwise. In each copy, check a raster whose cyan rises to the right and whose magenta rises downward in the upright copies, shown only inside its square clipping path; a square filled with the spot swatch 特色, which the Swatches panel lists once as a spot colour; a group at 50% opacity in the Transparency panel holding a magenta square and an overlapping yellow square, which show through each other; and a black bar whose Attributes panel shows Overprint Fill. In the turned copy, check that the raster and the clipping path turn with the rest of the artwork.
+- \`16-outlined-text.pdf\`: This file has its own artwork, four text labels outlined with \`outlineText\` from two generated fonts, one TrueType and one CFF, and written with \`writeIllustratorPdf\`. Check one layer, Outlined text, holding four groups in the Layers panel, each holding one path for each glyph. In the upper left group, in black, check from left to right a ring whose hole shows the artboard through it, an equals sign of two bars, a tall bar with a small square below it and another above it, and after a gap a narrow bar; the two small squares are listed below the tall bar in the Layers panel, since they are drawn before it. The upper right group is a black square with a square hole whose bottom side bows downward. The lower left group is the ring and the equals sign stroked in magenta at 1 pt with no fill, each contour of the ring stroked. The lower right group is the ring and the narrow bar in cyan, turned a quarter anticlockwise so that they read upward. Check that the Layers panel names each ring, each square with a hole and each equals sign Compound Path, that the Attributes panel shows the non-zero winding fill rule for them, and that each hole stays empty.
 `;
 
 /** Re-encodes the native data as a single-segment Zstandard frame that declares its 4-byte content size (RFC 8878, 3.1.1.1.1 and 3.1.1.1.4). */
@@ -155,6 +158,7 @@ export const writeManualCheckSet = async (directory: string): Promise<ReadonlyAr
     writeIllustratorPdf(processRasterManualCheckModel(), { compatibility: 'illustrator-17' }),
     writeIllustratorPdf(model, { compatibility: 'illustrator-17' }),
     writeIllustratorPdf(placedArtworkManualCheckModel()),
+    writeIllustratorPdf(outlinedTextManualCheckModel()),
   ];
   await Promise.all(
     FILENAMES.map(async (filename, index) => {
