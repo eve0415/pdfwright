@@ -414,7 +414,8 @@ class PageReader {
     if ((text || sources.has('type3-glyph')) && paint.alphaConstant < 1) {
       return { kind: 'refused', construct: 'text-transparency' };
     }
-    const glyphs = text ? glyphRefusal(paint.glyphs) : undefined;
+    // A text paint the walk could not resolve, as a Type 3 glyph whose procedure cannot be read, has no glyphs and is refused below for the walk's reason.
+    const glyphs = text && paint.mark !== 'unknown' ? glyphRefusal(paint.glyphs) : undefined;
     if (glyphs !== undefined) {
       return { kind: 'refused', construct: glyphs };
     }

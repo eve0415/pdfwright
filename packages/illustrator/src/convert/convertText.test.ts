@@ -81,6 +81,14 @@ const TYPE3: ReadonlyArray<TestObject> = [
   { number: 14, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f') },
 ];
 const TEXT_OBJECTS = [...TRUE_TYPE, ...CFF, ...TYPE3];
+// The font D with a glyph c, code 67, that its CharProcs lacks, so that no procedure paints it.
+const TYPE3_WITHOUT_C: ReadonlyArray<TestObject> = [
+  {
+    number: 12,
+    body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 13 0 R/b 14 0 R>>/Encoding<</Differences[65/a/b/c]>>/FirstChar 65/LastChar 67/Widths[1000 1000 1000]/Resources<<>>>>',
+  },
+  ...TYPE3.slice(1),
+];
 const FONTS = '/Font<</T 5 0 R/C 8 0 R/D 12 0 R>>';
 const HELVETICA = '/Font<</H<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>/T 5 0 R>>';
 
@@ -481,6 +489,12 @@ const ROWS: ReadonlyArray<{
     construct: 'text-transparency',
     converts: [{ content: '/G gs BT /T 16 Tf (l) Tj ET', resources: `${FONTS}/ExtGState<</G<</ca 1>>>>` }],
     refuses: [{ content: '/G gs BT /T 16 Tf (l) Tj ET', resources: `${FONTS}/ExtGState<</G<</ca 0.5>>>>` }],
+  },
+  {
+    case: 'a Type 3 glyph without a procedure, against one with a procedure in the same font',
+    construct: 'colour-unresolved',
+    converts: [{ content: '0 0 0 1 k BT /D 10 Tf 20 20 Td (A) Tj ET', objects: [...TRUE_TYPE, ...CFF, ...TYPE3_WITHOUT_C] }],
+    refuses: [{ content: '0 0 0 1 k BT /D 10 Tf 20 20 Td (C) Tj ET', objects: [...TRUE_TYPE, ...CFF, ...TYPE3_WITHOUT_C] }],
   },
   {
     case: 'a text stroke with round joins, against miter joins',
