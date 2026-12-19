@@ -49,8 +49,10 @@ export interface CffOutlines {
  * A glyph's FontMatrix is the Top DICT's in a name-keyed font and, in a CID-keyed one, its Font DICT's followed by the Top DICT's (Adobe Technical Note #5176, 18), or whichever of the two is present; [0.001 0 0 0.001 0 0] when neither is.
  * Throws what checkCffTable and readCffCharset throw for a damaged table.
  */
-export const readCffOutlines = (table: Uint8Array, maxpGlyphs?: number): CffOutlines => {
-  const layout = checkCffTable(table, maxpGlyphs);
+export const readCffOutlines = (table: Uint8Array, maxpGlyphs?: number): CffOutlines => cffOutlinesOf(table, checkCffTable(table, maxpGlyphs));
+
+/** The outlines of a CFF font program whose structure checkCffTable has already checked into `layout`, as readCffOutlines reads them; throws what readCffCharset throws for a damaged charset. */
+export const cffOutlinesOf = (table: Uint8Array, layout: CffLayout): CffOutlines => {
   const glyphCount = layout.charStrings.count;
   const charset = readCffCharset(table, layout);
   const top = matrixOf(layout.topDict);
