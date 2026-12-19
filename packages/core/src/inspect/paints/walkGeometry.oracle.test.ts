@@ -91,7 +91,6 @@ const KINDS = new Map<string, 'fill' | 'stroke' | 'clip' | 'text-clip'>([
 const IGNORED = new Set(['document', 'page', 'set_default_colorspaces', 'layer']);
 
 // MuPDF holds coordinates and matrices in single precision, which is within a ten-thousandth of a unit for the values here below 1,000; a swapped axis or a lost translation is off by far more.
-// The arithmetic below is written out rather than taken from content/matrix.ts, which walkGeometry uses, so that a defect there cannot move both sides of the comparison alike.
 const TOLERANCE = 0.001;
 
 // A number of walkGeometry's within the tolerance of MuPDF's counts as equal to it and is replaced by it, so that the comparison shows only the differences past the tolerance.
@@ -117,6 +116,7 @@ const numbers = (text: string): Array<number> =>
 const capOf = (caps: ReadonlyArray<number>): string | undefined =>
   caps.length === 3 && new Set(caps).size === 1 ? CAPS[caps[0] ?? -1] : `caps ${caps.join(',')}`;
 
+// The trace's matrix arithmetic is written out rather than taken from content/matrix.ts, which walkGeometry uses, so that a defect there cannot move both sides of the comparison alike.
 // ISO 32000-1:2008, 8.3.4: x′ = a × x + c × y + e and y′ = b × x + d × y + f.
 const mapPoint = ([a, b, c, d, e, f]: Matrix, x: number, y: number): [number, number] => [a * x + c * y + e, b * x + d * y + f];
 
