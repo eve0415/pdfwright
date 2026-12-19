@@ -292,6 +292,7 @@ describe('the glyph outlines a text clip reserves', () => {
       chain.clipFor({
         kind: 'glyphs',
         glyphs: fonts.map(font => ({ font: drawn[font], glyph, matrix: [4, 0, 0, 4, 1, 1], positionKnown: true })),
+        lost: false,
         parent: undefined,
       });
     });

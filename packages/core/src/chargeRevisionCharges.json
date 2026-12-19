@@ -1,5 +1,5 @@
 {
-  "revision": 85,
+  "revision": 86,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -99,6 +99,7 @@
     "walkGeometry.everyDraw": 42110,
     "walkGeometry.glyphOutlines": 7141,
     "walkGeometry.glyphOutlinesClip": 7800,
+    "walkGeometry.lostTextClip": 1882,
     "walkPaints.optionalContentGroups": 32226,
     "walkPaints.overprint": 16874,
     "walkPaints.shadingOverprint": 27110,
@@ -137,6 +138,7 @@
     "extractText.unsharedFontNames": 36068559,
     "extractText.writtenFontForm": 35202129,
     "extractText.cidWidths": 10599,
+    "extractText.lostTextClip": 489,
     "extractText.useCMapChain": 8389,
     "extractText.largeCollectionCid": 5318,
     "extractText.pagedStringSourceReadBytes": 40022,

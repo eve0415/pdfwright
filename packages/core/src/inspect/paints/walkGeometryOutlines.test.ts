@@ -374,6 +374,58 @@ describe('unavailable outlines', () => {
   });
 });
 
+// The glyphs of each text paint and text clip of a walk, as the outcome of each glyph's outline, or undefined where it gives no glyphs, with whether the walk is complete, its warnings' codes, how often it asked fontProvider for a program and what it was charged.
+const clipWalk = (bytes: Uint8Array, options: WalkGeometryOptions = READ) => {
+  const document = loadDocument(bytes);
+  const budget = createBudget([document]);
+  const shown: Array<readonly [string, ReadonlyArray<string | undefined> | undefined]> = [];
+  let asked = 0;
+  const fontProvider = (): Uint8Array => {
+    asked++;
+    return PROGRAM;
+  };
+  const result = budget.run(() =>
+    walkGeometry(
+      document,
+      0,
+      item => {
+        const glyphs = item.operation === 'clip' ? item.clip.glyphs : item.glyphs;
+        shown.push([item.operation, glyphs?.map(({ outline }) => (outline?.kind === 'unavailable' ? outline.reason : outline?.kind))]);
+        return undefined;
+      },
+      { ...options, fontProvider },
+    ),
+  );
+  return { shown, complete: result.complete, warnings: result.warnings.map(({ code }) => code), asked, charged: budget.processedBytes.spent };
+};
+
+// ISO 32000-1:2008, 9.3.6: the outlines of every string shown in modes 4 to 7 are in the clip, so those of the strings that can be read alone are not its area.
+describe('outlines of text clips with a string that cannot be read', () => {
+  it('reads, asks for and charges no outline for such a clip, where the string before it can be read, and does for one without such a string', () => {
+    const lost = pageOf('BT 7 Tr (A) Tj /F1 10 Tf (A) Tj ET', simpleObjects('Type1'));
+    const { charged, ...walkedLost } = clipWalk(lost);
+    expect(walkedLost).toStrictEqual({ shown: [['clip', undefined]], complete: false, warnings: ['resource-missing', 'font-unreadable'], asked: 0 });
+    expect(charged).toBe(clipWalk(lost, {}).charged);
+    // The string with no font set is in mode 3, which adds nothing to the clip.
+    const read = pageOf('BT 3 Tr (A) Tj 7 Tr /F1 10 Tf (A) Tj ET', simpleObjects('Type1'));
+    const { charged: readCharged, ...walkedRead } = clipWalk(read);
+    expect(walkedRead).toStrictEqual({ shown: [['clip', ['outline']]], complete: false, warnings: ['resource-missing'], asked: 1 });
+    expect(readCharged).toBeGreaterThan(clipWalk(read, {}).charged);
+  });
+
+  it('gives a code whose CID is not known its reason in the text paint, and the clip of the same string no glyphs', () => {
+    const { shown, complete, warnings } = clipWalk(pageOf('BT /F1 10 Tf 4 Tr <00410042> Tj ET', [...type0Objects(PROGRAM, ' 124 0 R'), PARTIAL_CMAP]));
+    expect([shown, complete, warnings]).toStrictEqual([
+      [
+        ['text-fill', ['outline', 'cid-unknown']],
+        ['clip', undefined],
+      ],
+      false,
+      ['cmap-unavailable', 'font-unreadable'],
+    ]);
+  });
+});
+
 describe('fontProvider', () => {
   it('reads the program it gives for a font that embeds none, asking once for the font across shows', () => {
     const asked: Array<unknown> = [];

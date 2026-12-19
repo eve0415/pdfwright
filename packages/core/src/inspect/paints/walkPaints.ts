@@ -1,5 +1,5 @@
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
-import type { InspectWarning } from '../../content/inspectWarning.ts';
+import type { InspectWarning, InspectWarningCode } from '../../content/inspectWarning.ts';
 import type {
   ColorSpaceUse,
   ContentSource,
@@ -380,7 +380,7 @@ const freezeSource = (source: ContentSource): PaintSource => {
  */
 export interface PaintExtension<G extends object, E extends object> {
   readonly start: (walk: PaintWalkHandle<E>) => PaintFields<G>;
-  /** The bounds on the clipping paths kept that the walk gives the content interpretation in place of its defaults, and what `kept.clips` takes for the walk's copy of each clipping path kept while a held-bytes ledger with a bound counts it (InterpretOptions `kept.clipCopies`); absent, the interpretation's defaults and no copies. */
+  /** The bounds on the clipping paths kept that the walk gives the content interpretation in place of its defaults, with a clip node for each text clip whose glyphs are all lost (InterpretOptions `lostTextClips`), and what `kept.clips` takes for the walk's copy of each clipping path kept while a held-bytes ledger with a bound counts it (InterpretOptions `kept.clipCopies`); absent, the interpretation's defaults and no copies. */
   readonly clips?: Required<Pick<InterpretOptions, 'maxClipPaths' | 'maxClipPathBytes'>> & {
     readonly copies: { readonly node: number; readonly point: number };
   };
@@ -390,8 +390,8 @@ export interface PaintExtension<G extends object, E extends object> {
 
 /** What a walker lends its extension. */
 export interface PaintWalkHandle<E extends object> {
-  /** Reports a `bad-operands` warning and leaves the walk incomplete. */
-  readonly damaged: (detail: string) => void;
+  /** Reports a warning, `bad-operands` unless `code` is given, and leaves the walk incomplete. */
+  readonly damaged: (detail: string, code?: InspectWarningCode) => void;
   /** Gives `visit` an event that is not a paint, made `depth` content streams deep, first giving the Type 3 text paint waiting for its glyph procedure where a paint that deep would show the procedure did not run; the event is not counted among the paints. */
   readonly report: (depth: number, make: () => E) => InterpretControl;
   /** The frozen snapshots paints carry of their sources and marked content. */
@@ -510,8 +510,8 @@ class PaintWalker<G extends object, E extends object> {
     // A callback without type checking can return anything; only `stop` stops.
     this.visit = item => (visit(item) === 'stop' ? 'stop' : undefined);
     this.extension = extension.start({
-      damaged: detail => {
-        this.warnings.add('bad-operands', detail);
+      damaged: (detail, code = 'bad-operands') => {
+        this.warnings.add(code, detail);
         this.complete = false;
       },
       report: (depth, make) => this.report(depth, make),
@@ -1396,7 +1396,7 @@ const walk = <G extends object, E extends object>(
           fonts,
           ...limits,
           ...INSPECTION_KEPT_CONTENT_LIMITS,
-          ...(clips === undefined ? null : { maxClipPaths: clips.maxClipPaths, maxClipPathBytes: clips.maxClipPathBytes }),
+          ...(clips === undefined ? null : { maxClipPaths: clips.maxClipPaths, maxClipPathBytes: clips.maxClipPathBytes, lostTextClips: 'keep' }),
           maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
           annotations: options.annotations ?? 'none',
           optionalContent: reader,

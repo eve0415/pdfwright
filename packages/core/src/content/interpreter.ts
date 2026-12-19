@@ -439,11 +439,12 @@ export const drawGlyphAt = ({ font, shown, textScale, ctm, writingMode }: DrawGl
 /**
  * One clipping path the current clip is the intersection of, linked to the clip it intersects (ISO 32000-1:2008, 8.5.4): a path W or W* made, a form's BBox under the form's matrix (8.10.1), or the glyphs a text object showed in render modes 4 to 7, whose outlines are combined into one path at ET (9.3.6).
  * A path node's `origin` is `content` for a path W or W* made and `bbox` for the BBox of a form, transparency group, soft mask group or annotation appearance (8.10.1, Table 95; 11.6.5.2; 12.5.5) or of a tiling cell (8.7.3.1, Table 75); a renderer clips by both alike.
+ * A glyphs node's `lost` says that the text object also showed a string in a clipping mode that could not be read, so that its clip can be larger than that of `glyphs`, which holds those that were read.
  * Nodes are shared, so a consumer can key what it computes for a clip by the node.
  */
 export type DrawClip =
   | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule; readonly origin: 'content' | 'bbox'; readonly parent: DrawClip | undefined }
-  | { readonly kind: 'glyphs'; readonly glyphs: ReadonlyArray<DrawGlyph>; readonly parent: DrawClip | undefined };
+  | { readonly kind: 'glyphs'; readonly glyphs: ReadonlyArray<DrawGlyph>; readonly lost: boolean; readonly parent: DrawClip | undefined };
 
 /** The compositing of enclosing transparency group XObjects (ISO 32000-1:2008, 11.6.6), which Table 52 says reset the blend mode, soft mask and alpha constants inside them. */
 export interface GroupCompositing {
@@ -739,6 +740,8 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly maxPathPoints?: number;
   /** The glyphs text in render modes 4 to 7 adds to clips for a draw handler over a page, counting text in Type 3 glyph procedures, forms and patterns each time it is drawn, MAX_CLIP_GLYPHS by default; past it ResourceLimitError `clip-glyphs` is thrown. */
   readonly maxClipGlyphs?: number;
+  /** Whether a draw handler is given a clip node with no glyphs for a text object whose every string in render modes 4 to 7 could not be read, kept, counted and charged as any clipping path; `omit`, the default, leaves the clip as it is there, as for a text object that shows no glyph (ISO 32000-1:2008, 9.3.6). */
+  readonly lostTextClips?: 'keep' | 'omit';
   /** The clipping paths a draw handler is given that the page keeps at once, every path and text clip and every form's and tiling cell's BBox, counting those of every stream drawing the current one, MAX_CLIP_PATHS by default; past it ResourceLimitError `clip-paths` is thrown. A clipping path is kept until Q or the end of its stream. */
   readonly maxClipPaths?: number;
   /**
@@ -1442,6 +1445,8 @@ class Interpreter {
   private positionKnown = true;
   // Whether the text object shows text in a render mode that adds to the clip (4 to 7), which ET applies.
   private textClip = false;
+  // Whether a string the text object showed in a clipping mode could not be read, so that the glyphs it adds to the clip are not all known.
+  private textClipLost = false;
   private path: PathBuilder | undefined = undefined;
   private pendingClip: FillRule | undefined = undefined;
   // For a draw handler: the path as content builds it, what it recorded up to the paint, and the glyphs a text object adds to the clip.
@@ -1451,6 +1456,7 @@ class Interpreter {
   // The glyphs added to clips so far on the page, in every stream, which nothing resets.
   private clipGlyphCount = 0;
   private readonly maxClipPaths: number;
+  private readonly keepsLostTextClips: boolean;
   // The clip nodes kept on the page, in the current state, the states q saved and the states of the streams drawing the current one; and, for each state q saved, the count when it was saved, which Q restores.
   private clipNodes = 0;
   private clipMarks: Array<number> = [];
@@ -1590,6 +1596,7 @@ class Interpreter {
       throw refusedLimit('interpretPage', 'maxClipPaths', maxClipPaths);
     }
     this.maxClipPaths = maxClipPaths;
+    this.keepsLostTextClips = options.lostTextClips === 'keep';
     this.maxClipPathBytes = optionalLimit('maxClipPathBytes', options.maxClipPathBytes);
     this.maxDrawnClipSegments = optionalLimit('maxDrawnClipSegments', options.maxDrawnClipSegments);
     this.maxDrawnPathSegments = optionalLimit('maxDrawnPathSegments', options.maxDrawnPathSegments);
@@ -2737,6 +2744,7 @@ class Interpreter {
       lineMatrix: this.lineMatrix,
       positionKnown: this.positionKnown,
       textClip: this.textClip,
+      textClipLost: this.textClipLost,
       path: this.path,
       pendingClip: this.pendingClip,
       compatibility: this.compatibility,
@@ -2753,6 +2761,7 @@ class Interpreter {
     this.enclosing = this.state;
     this.rawPath = undefined;
     this.recorded = undefined;
+    this.textClipLost = false;
     this.clipGlyphs = undefined;
     this.clipFonts = undefined;
     this.ignored = {};
@@ -2799,6 +2808,7 @@ class Interpreter {
         lineMatrix: this.lineMatrix,
         positionKnown: this.positionKnown,
         textClip: this.textClip,
+        textClipLost: this.textClipLost,
       } = saved);
       ({
         path: this.path,
@@ -3117,6 +3127,7 @@ class Interpreter {
     else if (operator === 'BT') {
       this.setLine(IDENTITY);
       this.textClip = false;
+      this.textClipLost = false;
       this.pendingClipGlyphs -= this.clipGlyphs?.length ?? 0;
       this.pendingClipFontBytes -= this.clipFonts?.bytes ?? 0;
       this.holdClips();
@@ -3146,17 +3157,21 @@ class Interpreter {
 
   // 9.3.6: "At the end of the text object, the accumulated glyph outlines, if any, shall be combined into a single path", and the clip becomes its intersection with the previous one; glyph outlines are not read, so the clip's shape becomes unknown.
   // For a draw handler the glyphs are kept, and become one clipping path; Type 3 glyphs are not among them, since "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font".
+  // A string that could not be read adds no glyph that is known, though its outlines would clip, so the clip is marked `lost`.
   private endText(scope: Scope): void {
     this.positionKnown = true;
     if (this.textClip) {
       this.state = { ...this.state, clip: this.state.clip.intersectUnknown() };
     }
+    const lost = this.textClipLost;
     this.textClip = false;
-    if (this.clipGlyphs !== undefined) {
+    this.textClipLost = false;
+    if (this.clipGlyphs !== undefined || (lost && this.keepsLostTextClips)) {
+      const glyphs = this.clipGlyphs ?? [];
       const fontBytes = this.clipFonts?.bytes ?? 0;
-      this.pendingClipGlyphs -= this.clipGlyphs.length;
+      this.pendingClipGlyphs -= glyphs.length;
       this.pendingClipFontBytes -= fontBytes;
-      this.addDrawClip({ kind: 'glyphs', glyphs: this.clipGlyphs, parent: this.state.drawClip }, scope, fontBytes);
+      this.addDrawClip({ kind: 'glyphs', glyphs, lost, parent: this.state.drawClip }, scope, fontBytes);
       this.clipGlyphs = undefined;
       this.clipFonts = undefined;
     }
@@ -3595,18 +3610,28 @@ class Interpreter {
     this.shownGlyphs += count;
   }
 
+  // Notes that the glyphs of a string shown in a clipping render mode are not known, so that the clip at ET has an unknown shape (9.3.6).
+  private loseTextClip(string: Uint8Array): void {
+    if (CLIPPING_MODES.has(this.state.renderMode) && string.length > 0) {
+      this.textClip = true;
+      this.textClipLost = true;
+    }
+  }
+
   private show(step: Step, value: PdfDirectObject | undefined, adjustment?: number): void {
     const use = this.state.font;
+    const string = value?.kind === 'string' ? value.bytes : new Uint8Array();
     if (use === undefined) {
       this.warn('resource-missing', `${step.where}: no font is set`, true);
       this.positionKnown = false;
+      this.loseTextClip(string);
       return;
     }
     // The bytes taken for the glyphs the font made for this string alone, given back once the string and its glyph procedures are done.
     // `shown`, the bytes taken for the string's own arrays, which a text clip does not keep.
     const taken = this.held === undefined ? undefined : { bytes: 0, shown: 0 };
     try {
-      const procedures = this.showString(step, use, value, adjustment, taken);
+      const procedures = this.showString(step, use, string, adjustment, taken);
       // The procedures run with the selection held, not the model, which each glyph takes again, so that no frame keeps a model while a procedure runs.
       if (procedures !== undefined) {
         const { shown } = procedures;
@@ -3629,15 +3654,18 @@ class Interpreter {
   private showString(
     step: Step,
     use: FontUse,
-    value: PdfDirectObject | undefined,
+    string: Uint8Array,
     adjustment: number | undefined,
     taken: { bytes: number; shown: number } | undefined,
   ): { readonly shown: ShownGlyphs; readonly hidden: Hiding; readonly page: number | undefined } | undefined {
     const { scope } = step;
-    const string = value?.kind === 'string' ? value.bytes : new Uint8Array();
     const font = this.fontModel(use);
     if (font === undefined) {
       this.positionKnown = false;
+      // A Type 3 font, as the one selected was, adds nothing to the clip.
+      if (!use.selection.isType3) {
+        this.loseTextClip(string);
+      }
       return undefined;
     }
     this.reportFont(font);
@@ -3685,9 +3713,14 @@ class Interpreter {
     } else {
       this.positionKnown = false;
     }
-    this.textClip ||= CLIPPING_MODES.has(renderMode) && string.length > 0;
+    const clips = CLIPPING_MODES.has(renderMode) && string.length > 0;
+    this.textClip ||= clips;
+    // 9.7.6.2: a string is split by the codespace ranges of its CMap, those of a CMap it uses among them, so where that one is not available the string may hold other codes than those read.
+    if (clips && font.type3 === undefined && (split.kind !== 'glyphs' || (font.encoding.kind === 'cmap' && !font.encoding.available))) {
+      this.loseTextClip(string);
+    }
     const clipGlyphs = this.clipGlyphCount;
-    const shape = drawn && glyphs !== undefined ? this.glyphShape(font, glyphs, CLIPPING_MODES.has(renderMode) && string.length > 0) : undefined;
+    const shape = drawn && glyphs !== undefined ? this.glyphShape(font, glyphs, clips) : undefined;
     // A text clip keeps the glyphs it adds until Q or the end of its stream, so the bytes of those made for this string alone stay taken until the interpretation ends.
     if (taken !== undefined && this.clipGlyphCount > clipGlyphs) {
       this.heldClipGlyphs += taken.bytes;

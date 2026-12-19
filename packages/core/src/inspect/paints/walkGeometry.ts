@@ -113,7 +113,7 @@ export interface PaintGlyph {
 /**
  * A glyph's outline as `walkGeometry` reads it under `glyphOutlines: 'read'`, from the program `renderPage` draws the glyph from:
  * - `outline`: `path`, the outline in glyph space, 1,000 units to the text space unit (ISO 32000-1:2008, 9.2.4), which the glyph's `matrix` maps to the page, filled with the nonzero winding number rule (9.2.3), in the encoding `GlyphOutline` gives: TrueType outlines keep their quadratic curves (`q`), and a glyph with no contour, such as a space, has empty `segments` and `points`; `glyph`, the glyph's index in the program; and `program`, `embedded` for the program the font embeds, `provided` for the one `fontProvider` gave.
- * - `unavailable`: where `renderPage` draws a box in place of the glyph, with `reason`: a MissingFontReason the font's program cannot be drawn for, with no program from `fontProvider` that can, `cid-unknown` for a code whose CID depends on a predefined CMap that was not supplied, `not-kept` for a program that does not fit `maxFontBytes`, or `outline-limit` for an outline past 65,536 points, 16,384 contours or a TrueType composite's limits on components and depth.
+ * - `unavailable`: where `renderPage` draws a box in place of the glyph, with `reason`: a MissingFontReason the font's program cannot be drawn for, with no program from `fontProvider` that can, `cid-unknown` for a code of a text paint whose CID depends on a predefined CMap that was not supplied, which leaves a text clip without glyphs, `not-kept` for a program that does not fit `maxFontBytes`, or `outline-limit` for an outline past 65,536 points, 16,384 contours or a TrueType composite's limits on components and depth.
  * A glyph whose outline is unavailable adds no warning and leaves the walk `complete`: the paints are those of `walkPaints`, and the reason is on the glyph.
  * Values are frozen. The outline cache keeps each outline with its `path` while it holds it, at most 4 MiB counted, outlines and copies together, under the font and its glyph index, so the glyphs one font gives the same glyph share one value and one `path` (`toBe`) while the cache keeps it; one read again after the cache dropped it, or in another font that embeds the same program, is another value, and one that does not fit the cache with its copy, of more than about 51,000 points, is read again, charged again, at each use.
  */
@@ -128,7 +128,7 @@ export type PaintGlyphOutline =
  * - `bbox`: the BBox of a form (8.10.1), tiling pattern cell (8.7.3.1, Table 75), soft-mask group (11.6.5.2) or annotation appearance (12.5.5), under the matrix that maps it to the page, as `path`;
  * - `glyphs`: the glyphs a text object showed in render modes 4 to 7, at its `ET` (9.3.6), with `glyphs`; text in a Type 3 font adds none, since only mode 3 has any effect on it;
  * - `pattern-fill` and `pattern-stroke`: the area a path painted in a tiling pattern's colour fills or strokes, with `path`, and `line` for a stroke: the area the pattern's cell is repeated over (8.7.3.1). The node of the cell's BBox takes it as its parent, so the cell's paints carry it and the clip in force at the paint.
- * `path` is undefined for a `glyphs` node and where a point of the path is not finite in page space; `glyphs` is undefined for every other kind and where a glyph's matrix is not finite; `line` is undefined but for `pattern-stroke`.
+ * `path` is undefined for a `glyphs` node and where a point of the path is not finite in page space; `glyphs` is undefined for every other kind, where a glyph's matrix is not finite, and where the text object showed a string in those modes whose glyphs are not known, for want of a font, or of an Encoding CMap that splits it into codes, so that the glyphs of its other strings would give a smaller clip than the page's; `line` is undefined but for `pattern-stroke`.
  * Nodes are frozen and shared: each paint under a clip carries the same object, and `id` numbers the nodes of a walk from 0 in the order they are given. A form drawn twice gives two nodes for its BBox.
  */
 export interface PaintClip {
@@ -464,7 +464,7 @@ class GeometryProjection implements PaintFields<Geometry> {
       node =
         clip.kind === 'path'
           ? this.node(clip.origin === 'bbox' ? 'bbox' : 'path', this.project(clip.path, clip.rule), undefined, undefined, parent)
-          : this.node('glyphs', undefined, undefined, clip.glyphs, parent);
+          : this.node('glyphs', undefined, undefined, clip, parent);
       this.nodes.set(clip, node);
     }
     return node;
@@ -474,7 +474,7 @@ class GeometryProjection implements PaintFields<Geometry> {
     kind: PaintClip['kind'],
     path: PaintPath | undefined,
     line: PaintLine | undefined,
-    drawn: ReadonlyArray<DrawGlyph> | undefined,
+    text: Extract<DrawClip, { readonly kind: 'glyphs' }> | undefined,
     parent: PaintClip | undefined,
   ): PaintClip {
     const id = this.nextId++;
@@ -482,11 +482,14 @@ class GeometryProjection implements PaintFields<Geometry> {
       this.walk.damaged(`clip ${String(id)} is reported without its path: a point of it is not finite in page space`);
     }
     let glyphs: ReadonlyArray<PaintGlyph> | undefined;
-    if (drawn !== undefined) {
+    if (text?.lost === true) {
+      // 9.3.6: the outlines of the strings not read are in the clip too, so the glyphs read, or their outlines, would give a clip smaller than the page's.
+      this.walk.damaged(`clip ${String(id)} is reported without its glyphs: its text object shows a string that cannot be read`, 'font-unreadable');
+    } else if (text !== undefined) {
       // A node is kept until Q drops it, which the walk is not told of, so each outline copy a node holds is counted from the first node given it until the walk ends.
       glyphs = this.glyphs(
-        drawn.length,
-        index => drawn[index],
+        text.glyphs.length,
+        index => text.glyphs[index],
         (kept, bytes) => {
           if (kept === undefined || !this.clipOutlines.has(kept)) {
             if (kept !== undefined) {
@@ -608,9 +611,10 @@ class GeometryProjection implements PaintFields<Geometry> {
 }
 
 /**
- * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, none where the painting operator has no current path, the line parameters of each stroke and glyph stroke, the clip in force, the image XObject each image and image mask draws, the transparency groups the paint is drawn in, the alternate colour at full tint of a Separation space, the paint's own alpha constant, and the glyphs each text paint draws, each with its matrix to the page, which the walk computes for every glyph of a text paint and does not charge, and, under `glyphOutlines: 'read'`, its outline.
+ * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result but for what it gives without its geometry, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, none where the painting operator has no current path, the line parameters of each stroke and glyph stroke, the clip in force, the image XObject each image and image mask draws, the transparency groups the paint is drawn in, the alternate colour at full tint of a Separation space, the paint's own alpha constant, and the glyphs each text paint draws, each with its matrix to the page, which the walk computes for every glyph of a text paint and does not charge, and, under `glyphOutlines: 'read'`, its outline.
  * `visit` is also given the event of each clip node (`GeometryClip`), which `paints` does not count: each path `W` or `W*` makes, each BBox of a form, tiling pattern cell, soft-mask group and annotation appearance, the glyphs of each text object in render modes 4 to 7 but those in a Type 3 font, which paint in mode 7 and add no clip (ISO 32000-1:2008, 9.3.6), and the area each path painted in a tiling pattern's colour fills or strokes, which is no paint (8.7.3.1). A cell's paints are given once for each paint that draws the pattern, at the cell's position mapped to the page, under the cell's BBox, the paint's area or, for a paint without a path such as text or an image mask, the paint's clip, and the clip in force at the paint; a soft-mask group's clips start from its BBox alone (11.6.5.2).
  * A paint whose path has a point that is not finite in page space, as products of finite `cm` operands can make it, or a glyph whose matrix is not, is given with `path: undefined` or `glyphs: undefined`, a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`; where its `transform` is undefined, the warning walkPaints gives for that stands for both. A clip node whose path has such a point, or whose glyph has such a matrix, is given without its path or glyphs, with the same warning.
+ * The clip node of a text object that shows a string in render modes 4 to 7 that cannot be read, since no font is set, the font cannot be read, or its Encoding CMap or one that CMap uses is not available or cannot be read, is given without glyphs, and so without outlines, with a `font-unreadable` warning and `complete: false`, so that a paint under it is not taken for one under no text clip; `walkPaints`, which gives no clips, neither warns of it nor is incomplete for it.
  * The walk reads what renderers read to draw paths and strokes, under the bounds `renderPage` gives its content interpretation at its default `keptStateScaleBytes`, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`; the clipping paths a page keeps at once count against 8,192, and their paths, text clip glyphs and the fonts of those glyphs against 4,718,592 bytes, a path at one byte a verb and 16 a point, past either of which it throws ResourceLimitError `clip-paths`; and the glyphs text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws ResourceLimitError `clip-glyphs`. A clipping path of more than 65,536 segments, which `renderPage` keeps as its verbs alone, keeps its points here and counts them, so a page `renderPage` renders can end here with `clip-paths`.
  * Under a `maxHeldBytes`, the walk's copy of each clipping path kept is counted beside what the content interpreter counts of it, at 640 bytes and 88 for each point, a glyph of a text clip four points, until Q or the end of its stream drops it, and the area node of a tiling pattern's paint at the same figures, from the paint until the next paint or clip node after its cells, the end of the cell or soft-mask group the paint is drawn in, or the end of the walk. The glyphs of a text paint are counted at four points each, from the paint until the next paint event, before they are made.
  * Under `glyphOutlines: 'read'`, the outlines are read as `renderPage` reads them: the font programs are kept under `maxFontBytes`, `fontProvider` is asked for a font whose own program cannot be drawn, and the outline cache keeps 4 MiB counted of outlines with their public copies, the entries of 1,024 fonts, each with renderPage's charges. Under a `maxHeldBytes`, the outline cache is counted at 1.1 times what it counts, as `renderPage` counts it, the font programs as they count, each outline copy a text paint's glyphs hold once more at 320 bytes and 64 a point until the next paint event, and each copy a text clip's glyphs hold once at those figures until the walk ends, since a clip node is kept until `Q`.

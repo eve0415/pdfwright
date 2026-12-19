@@ -203,7 +203,7 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 
 ## Walking geometry
 
-`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same warnings, `complete` and counts, and gives each paint eight more fields:
+`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same counts, warnings and `complete`, but for what it gives without its geometry ([Points that are not finite](#points-that-are-not-finite), [Text clips that cannot be read](#text-clips-that-cannot-be-read)), and gives each paint eight more fields:
 
 - `path`, for a `fill` or a `stroke`: the path it paints, in the page's default user space
 - `line`, for a `stroke` or a `text-stroke`: the line parameters it is stroked with
@@ -287,7 +287,7 @@ A string the font could not split draws no glyph, so its paint has an empty `gly
 With `glyphOutlines: 'read'`, the walk reads each glyph's outline from its font's program as `renderPage` reads it to draw the glyph, for the glyphs of text paints and of `glyphs` clip nodes, and gives it as `outline`:
 
 - `{ kind: 'outline', path, glyph, program }`: `path` is the outline in glyph space, 1,000 units to the text space unit (9.2.4), which the glyph's `matrix` maps to the page, filled with the nonzero winding number rule (9.2.3). It has the `segments` and `points` that `OpenTypeFont.glyphOutline` gives, so TrueType outlines keep their quadratic curves as `q`, and a glyph with no contour, such as a space, has empty `segments` and `points`. `glyph` is the glyph's index in the program, and `program` is `embedded` for the program the font embeds or `provided` for the one `fontProvider` gave.
-- `{ kind: 'unavailable', reason }`, where `renderPage` draws a box in place of the glyph: `not-embedded`, `type1`, `cff2`, `unsupported-program` or `damaged` for a font whose own program cannot be drawn and for which `fontProvider` gave no program that can, `cid-unknown` for a code whose CID depends on a predefined CMap that was not supplied, `not-kept` for a program that does not fit `maxFontBytes`, and `outline-limit` for an outline past 65,536 points, 16,384 contours or the limits on a TrueType composite's components and depth.
+- `{ kind: 'unavailable', reason }`, where `renderPage` draws a box in place of the glyph: `not-embedded`, `type1`, `cff2`, `unsupported-program` or `damaged` for a font whose own program cannot be drawn and for which `fontProvider` gave no program that can, `cid-unknown` for a code of a text paint whose CID depends on a predefined CMap that was not supplied, which leaves a text clip without glyphs ([Text clips that cannot be read](#text-clips-that-cannot-be-read)), `not-kept` for a program that does not fit `maxFontBytes`, and `outline-limit` for an outline past 65,536 points, 16,384 contours or the limits on a TrueType composite's components and depth.
 
 An unavailable outline adds no warning and leaves `complete` as it is, since the paints are those of `walkPaints`; the reason is on the glyph.
 
@@ -309,7 +309,7 @@ A node's `kind` says what made it:
 - `glyphs`: the glyphs a text object showed in render modes 4 to 7, at its `ET` (9.3.6), with `glyphs`
 - `pattern-fill` and `pattern-stroke`: the area a path painted in a tiling pattern's colour fills or strokes, with `path`, and `line` for a stroke
 
-Each glyph of a `glyphs` node gives the fields a text paint's glyph gives (see [Text glyphs](#text-glyphs)). Under `glyphOutlines: 'none'`, the default, the glyphs' outlines are not read, so a caller treats the area of a text clip as unknown; under `'read'`, where every glyph has an outline and a known position, the clip is the area the glyphs' outlines enclose, filled as one nonzero path. Text in a Type 3 font is drawn in every render mode but 3 and adds no clip, since only mode 3 has any effect on it (9.3.6), so in mode 7 it gives the paints of its glyph procedures and no node.
+Each glyph of a `glyphs` node gives the fields a text paint's glyph gives (see [Text glyphs](#text-glyphs)). Under `glyphOutlines: 'none'`, the default, the glyphs' outlines are not read, so a caller treats the area of a text clip as unknown; under `'read'`, where the node has `glyphs` and every glyph an outline and a known position, the clip is the area the glyphs' outlines enclose, filled as one nonzero path. Text in a Type 3 font is drawn in every render mode but 3 and adds no clip, since only mode 3 has any effect on it (9.3.6), so in mode 7 it gives the paints of its glyph procedures and no node.
 
 Each node is given to `visit` once, as an event `{ operation: 'clip', clip, sources, markedContent, hidden }`, where it is made:
 
@@ -319,6 +319,20 @@ Each node is given to `visit` once, as an event `{ operation: 'clip', clip, sour
 - the area of a tiling pattern, before the paints of its cell
 
 `sources` and `markedContent` are those a paint there would carry. `hidden` says whether optional content hides the content around the clip; the clip applies either way (8.11.3.1), so a clip set inside one layer bounds the paints of the next.
+
+### Text clips that cannot be read
+
+A string shown in render modes 4 to 7 in a font other than a Type 3 font adds its outlines to the clip (9.3.6), also where its glyphs are not known:
+
+- no font is set, or the font cannot be read
+- the font's Encoding CMap cannot be read, or is a predefined one that no `cmapProvider` gives
+- the Encoding CMap uses a CMap that is not available, whose codespace ranges could split the string into other codes (9.7.6.2)
+
+The clip node of a text object that shows such a string is given with `glyphs: undefined`, also where its other strings can be read, since the glyphs of those alone would be a smaller clip than the page's, with a `font-unreadable` warning and `complete: false`.
+Under `glyphOutlines: 'read'` such a node gives no outlines either: the walk reads and charges none for it and does not ask `fontProvider` for it, while a text paint of the same string gives what it can read.
+It differs from a node whose glyphs are known and whose outlines are `unavailable`, which leaves the walk complete.
+A text object that shows no string, or only empty ones, in those modes adds no clip.
+`walkPaints` reports no clips, so its `complete` does not change for such a string, and `renderPage` draws what follows under as much of the clip as it can read ([Rendering pages](rendering.md#what-is-drawn)).
 
 ### Tiling patterns
 

@@ -281,6 +281,35 @@ const clipsAt = (content: string, bytes: number): number | string => {
   return clips;
 };
 
+// For each text clip of a page that shows A in mode 7 in a released font, whether it is lost and how many glyphs it has. Font A is object 10 with the body `a`, set to null before it is read again when `edited` says.
+const clipsOfReleased = (a: string, edited: boolean): ReadonlyArray<readonly [boolean, number]> => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [{ content: `${NESTED} BT 7 Tr 0 0 Td (AA) Tj ET`, resources: `/Font<<${FONT_RESOURCES}>>${OTHER_RESOURCES}` }],
+      objects: [...fontObjects({ B: BIG, C: BIG, D: BIG }).filter(object => object.number !== 10), { number: 10, body: a }, ...FIXED_OBJECTS, CID_FONT],
+    }),
+  );
+  const parts = internalsOf(document);
+  const clips: Array<readonly [boolean, number]> = [];
+  const edit = editAtFirstPaint(document, 'null');
+  if (parts !== undefined) {
+    interpretPage(parts, 0, {
+      lostTextClips: 'keep',
+      paint: () => {
+        if (edited) {
+          edit();
+        }
+      },
+      draw: event => {
+        if (event.kind === 'clip' && event.clip.kind === 'glyphs') {
+          clips.push([event.clip.lost, event.clip.glyphs.length]);
+        }
+      },
+    });
+  }
+  return clips;
+};
+
 describe('fonts that saved graphics states select', () => {
   it('draws a font the cache dropped from the reserve with no read, however often states alternate with another font', () => {
     const content = `BT /A 1 Tf ET ${'q BT /B 1 Tf 0 0 Td (A) Tj ET Q BT 0 0 Td (A) Tj ET '.repeat(20)}`;
@@ -478,6 +507,18 @@ describe('fonts that saved graphics states select', () => {
       });
     }
     expect(known).toStrictEqual([true, false]);
+  });
+
+  // ISO 32000-1:2008, 9.3.6: a mode other than 3 has no effect on a Type 3 font, so its text adds nothing to the clip whether the font can be read or not.
+  it('marks the clip of a string whose released font cannot be read again as lost, but for a font that was a Type 3 font', () => {
+    const type0 = type0A('Identity-H', BIG);
+    const type3 = type3Font(50, 500, BIG);
+    expect([clipsOfReleased(type0, true), clipsOfReleased(type0, false), clipsOfReleased(type3, true), clipsOfReleased(type3, false)]).toStrictEqual([
+      [[true, 0]],
+      [[false, 1]],
+      [],
+      [],
+    ]);
   });
 
   it('warns that a released font written directly is no longer named where it was found when an edit sets its resource to null', () => {
