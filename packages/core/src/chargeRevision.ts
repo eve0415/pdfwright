@@ -88,9 +88,9 @@
  * They include `writeGtsPdfxOutputIntent` on a page whose ColorSpace resources name three ICCBased streams, one of them twice, of which it decodes the two whose N is 4, each once, and shares the second, which holds the profile.
  * They include `placePage` of a document into itself whose reached optional content group is named by a string marked as UTF-8 and whose catalog Version is an indirect object the load left unread, which the placement reads to decode the name it reports.
  * They include the same placement of a group named by a string not marked as UTF-8, which leaves the catalog Version unread.
- * They include `walkGeometry` of the page whose `walkPaints` walks they pin, which also charges the points of each path and clipping path the content interpreter records for drawing.
+ * They include `walkGeometry` of the page whose `walkPaints` walks they pin, which also charges the points of each path and clipping path the content interpreter records for drawing, and the evaluation at tint 1.0 of each Separation space's tint transform.
  * They include a walk with no parsed-object cache of a page that opens a membership dictionary whose OCGs is an indirect array and one whose visibility expression is reached through a reference, whose groups the walk reads again for each paint's optional content groups.
  * They include a walk with no parsed-object cache of a page that selects twice a graphics state parameter dictionary written directly in its resources, whose OP, op and OPM entries are indirect objects, which the walk reads at each gs for the overprint of each paint.
  * They include a walk with no parsed-object cache of a page that fills twice in a shading pattern written directly in its resources, whose ExtGState has op and OPM entries that are indirect objects, which the walk reads at each paint for the overprint of the pattern's space.
  */
-export const CHARGE_REVISION: number = 84;
+export const CHARGE_REVISION: number = 85;

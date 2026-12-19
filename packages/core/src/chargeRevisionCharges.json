@@ -1,5 +1,5 @@
 {
-  "revision": 84,
+  "revision": 85,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -96,7 +96,7 @@
     "walkPaints.addedPastListed": 8006,
     "walkPaints.everyDraw": 36008,
     "walkPaints.oncePerState": 35796,
-    "walkGeometry.everyDraw": 41528,
+    "walkGeometry.everyDraw": 42110,
     "walkPaints.optionalContentGroups": 32226,
     "walkPaints.overprint": 16874,
     "walkPaints.shadingOverprint": 27110,

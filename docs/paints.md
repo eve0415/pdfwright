@@ -203,15 +203,17 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 
 ## Walking geometry
 
-`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same warnings, `complete` and counts, and gives each paint five more fields:
+`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same warnings, `complete` and counts, and gives each paint seven more fields:
 
 - `path`, for a `fill` or a `stroke`: the path it paints, in the page's default user space
 - `line`, for a `stroke` or a `text-stroke`: the line parameters it is stroked with
 - `clip`: the innermost node of the clip in force, `undefined` where nothing clips the paint
 - `image`, for an `image` or an `image-mask`: the image XObject it draws, `undefined` for an inline image
 - `transparencyGroups`: the transparency groups it is drawn in, outermost first, empty outside any group
+- `fullTintAlternate`, for a paint in a Separation space other than an `image` or a `shading`: the alternate colour its tint transform gives at tint 1.0, whatever tint the paint is painted at
+- `alphaConstant`: the paint's own alpha constant, without those of its transparency groups
 
-Every other paint has `path`, `line` and `image`, set to `undefined`.
+Every other paint has `path`, `line` and `image`, set to `undefined`, and a paint in any other space has `fullTintAlternate: undefined`.
 
 Between the paints, `visit` is also given an event for each clip node, whose `operation` is `clip`; [Clips](#clips) describes them. They are not paints, and `paints` does not count them.
 
@@ -256,6 +258,16 @@ A transparency group XObject composites what it draws as a unit before compositi
 Each draw of a group makes one frozen entry, shared by every paint of that draw, so `entry === other` tells the paints of one draw apart from those of another draw of the same form. The arrays are frozen and shared by the paints of the same draws, and an inner group's array holds the same entries as its outer group's.
 
 A soft mask's group is drawn in a context of its own (11.6.5.2), so its paints, and those of the groups it draws, start with no group around them. A tiling pattern's cell carries the groups of the paint that draws it, and its paints' `alpha` also carries that paint's alpha constant, and their `blendMode` that paint's blend mode where it is not Normal and none of the groups the cell is drawn in has one other than Normal, even where a group the cell draws has one, since the cell is composited with them as an implicit non-isolated group (11.6.7) that `transparencyGroups` does not list. A Type 3 text paint carries the groups it is shown in, even when the walk gives it after the group ends.
+
+### Full-tint alternates and alpha constants
+
+A paint's `colour.alternate` is the colour a Separation space's tint transform gives at the tint the paint is painted at ([ISO 32000-1:2008, 8.6.6.4](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and a transform need not be linear, so the colour at full tint cannot be recovered from it. `fullTintAlternate` is the colour the transform gives at tint 1.0, resolved as `alternate` is, with a Default space replacing the alternate space where one applies (8.6.5.6):
+
+- It is given for a paint whose colour space is Separation, or Indexed over a Separation base (8.6.6.3), where the walk resolves the alternate colour at the painted tint.
+- It is `undefined` for every other space, DeviceN among them, for the colorants `All` and `None`, which name no colorant an alternate stands in for, where the walk resolves no alternate colour at the painted tint or the transform cannot be evaluated at 1.0, for an `image` and a `shading`, whose colour the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give.
+- It is evaluated beside the first alternate colour the walk resolves in the space under each resource chain, so that it reads no object the walk does not and gives the same warnings, and the paints in that space share one frozen object.
+
+`alphaConstant` is the paint's own alpha constant (11.6.4.4), `CA` for a `stroke` or `text-stroke` and `ca` for every other operation, as `gs` last set it (8.4.5, Table 58), and 1 for an annotation without an appearance. It leaves out the alphas of `transparencyGroups`, so a paint in a group drawn at alpha 0 still gives its own constant where `alpha` is 0. A tiling cell's paint gives its own constant too, and its `alpha` also carries the alpha constant of the paint that draws the cell, which no entry of `transparencyGroups` gives.
 
 ### Clips
 
@@ -308,7 +320,7 @@ These are not options. A clipping path of more than 65,536 segments, which `rend
 
 `maxPathPoints` bounds the points of the paths the walk reports over the page, those of paints and of clip nodes, 16,777,216 by default. A path in a form or another stream is counted each time it is drawn, a clip node once, when its event is given, and a path that paints and clip nodes share once, so a form of 5 points drawn 1,000 times counts 9,000 with the 4 points of its BBox at each draw. Past it, the walk throws `ResourceLimitError` with reason `max-path-points` before it maps the path. One path holds at most 1,048,576 points whatever `maxPathPoints` is, past which the walk throws `path-points`, as `renderPage` does.
 
-The walk charges the processed bytes `walkPaints` charges, and what the content interpreter charges for what it records for drawing, among them 16 bytes for each point of a path or clipping path, 544 for each clipping path and 48 for each glyph of a text clip.
+The walk charges the processed bytes `walkPaints` charges, what the content interpreter charges for what it records for drawing, among them 16 bytes for each point of a path or clipping path, 544 for each clipping path and 48 for each glyph of a text clip, and the evaluation of each Separation space's tint transform at tint 1.0 for `fullTintAlternate`, beside the first alternate colour resolved in each colour space object under each resource chain, as [Tint transform charges](#tint-transform-charges) gives it.
 
 Of each clipping path a page keeps until `Q` or the end of its stream, it holds the verbs, one byte each, and the points, 16 bytes each, and its node's copy in page space. Under a `maxHeldBytes`, the bound counts the copy beside the rest, at 640 bytes a node and 88 a point, a glyph of a text clip three points, until `Q` or the end of the stream drops the node: measured on Node 26, a node held 481 to 599 bytes beside its points, a point 49 bytes, since V8 keeps each coordinate of a frozen array that is not an integer as a number of its own, and a glyph 254 bytes. The area node of a tiling pattern's paint, a page-space copy of the paint's path, is counted at the same figures from the paint until the next paint or clip node after its cells, the end of the cell or soft-mask group the paint is drawn in, or the end of the walk.
 

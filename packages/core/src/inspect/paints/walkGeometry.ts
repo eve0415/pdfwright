@@ -6,6 +6,7 @@ import type { HeldCount } from '../../error/heldCount.ts';
 import type { PdfReference } from '../../object/pdfObject.ts';
 import type {
   PagePaint,
+  PaintColour,
   PaintCommon,
   PaintExtension,
   PaintFields,
@@ -17,7 +18,7 @@ import type {
   WalkPaintsOptions,
 } from './walkPaints.ts';
 
-import { DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS } from '../../content/interpreter.ts';
+import { DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS, ownPaintAlpha } from '../../content/interpreter.ts';
 import { GLYPH_SPACE, multiply, transformPoint } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -123,6 +124,8 @@ export interface PaintTransparencyGroup {
  * A paint with its geometry: `path` for a `fill` or `stroke`, undefined for every other operation, where a point of the path is not finite in page space, and, with no warning, where the painting operator has no current path to paint (ISO 32000-1:2008, 8.5.3); `line` for a `stroke` or `text-stroke`, undefined for every other operation; `clip`, the innermost node of the clip in force, undefined where nothing clips the paint.
  * `image`, for an `image` or `image-mask` paint, is the image XObject it draws, whose samples `LoadedDocument.imageRows` reads; undefined for an inline image (8.9.7) and for every other operation.
  * `transparencyGroups` holds the transparency groups the paint is drawn in, outermost first, empty outside any group; the paint's `alpha` is the product of its own alpha constant and theirs. A soft mask's group is drawn in a context of its own (11.6.5.2), so its paints start with none. A tiling pattern's cell carries those of the paint that draws it, and its paints' `alpha` also carries that paint's alpha constant, and their `blendMode` that paint's blend mode where it is not Normal and none of the groups the cell is drawn in has one other than Normal, even where a group the cell draws has one, since the cell is composited with them as an implicit non-isolated group that no entry gives (11.6.7). The arrays are frozen and shared by the paints drawn in the same draws.
+ * `fullTintAlternate`, for a paint whose colour space is Separation, or Indexed over a Separation base (ISO 32000-1:2008, 8.6.6.3), is the colour the space's tint transform gives in its alternate space at tint 1.0 (8.6.6.4), resolved as `PaintColour.alternate` is, whatever tint the paint is painted at; undefined for every other space, for the colorants All and None, where the walk resolves no alternate colour at the painted tint or the transform cannot be evaluated at 1.0, for an image and a shading, whose colour the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give. It is evaluated beside the first alternate colour resolved in the space under each resource chain, so that it reads nothing the walk does not, and the paints in that space share the frozen object.
+ * `alphaConstant` is the paint's own alpha constant (11.6.4.4), `CA` for a `stroke` or `text-stroke` and `ca` for every other operation, as gs last set it (8.4.5, Table 58), 1 for an annotation without an appearance: `alpha` without the alphas of `transparencyGroups`. A tiling cell's paint's `alpha` also carries the alpha constant of the paint that draws the cell, which neither gives.
  * The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object. Where one of them is in a tiling pattern's colour, its area is given as a `pattern-fill` or `pattern-stroke` clip node with that path object in its place.
  */
 export type GeometryPaint = PagePaint & {
@@ -131,6 +134,8 @@ export type GeometryPaint = PagePaint & {
   readonly clip: PaintClip | undefined;
   readonly image: PdfReference | undefined;
   readonly transparencyGroups: ReadonlyArray<PaintTransparencyGroup>;
+  readonly fullTintAlternate: PaintColour | undefined;
+  readonly alphaConstant: number;
 };
 
 interface Geometry {
@@ -139,6 +144,8 @@ interface Geometry {
   readonly clip: PaintClip | undefined;
   readonly image: PdfReference | undefined;
   readonly transparencyGroups: ReadonlyArray<PaintTransparencyGroup>;
+  readonly fullTintAlternate: PaintColour | undefined;
+  readonly alphaConstant: number;
 }
 
 const NO_TRANSPARENCY_GROUPS: ReadonlyArray<PaintTransparencyGroup> = Object.freeze([]);
@@ -195,6 +202,7 @@ class GeometryProjection implements PaintFields<Geometry> {
     shape: DrawShape | undefined,
     sequence: number,
     transform: PaintCommon['transform'],
+    owner: number,
   ): Geometry {
     const clip = event === undefined ? undefined : this.clipOf(event.state.drawClip);
     const pathed = (operation === 'fill' || operation === 'stroke') && shape?.kind === 'path';
@@ -207,7 +215,15 @@ class GeometryProjection implements PaintFields<Geometry> {
     const image = (operation === 'image' || operation === 'image-mask') && shape?.kind === 'image' ? this.reference(shape.reference) : undefined;
     const transparencyGroups =
       event === undefined ? (this.chains.at(-1) ?? NO_TRANSPARENCY_GROUPS) : (this.groupChains.get(event.state.group) ?? NO_TRANSPARENCY_GROUPS);
-    return { path, line: lined ? this.line(event.state.line) : undefined, clip, image, transparencyGroups };
+    return {
+      path,
+      line: lined ? this.line(event.state.line) : undefined,
+      clip,
+      image,
+      transparencyGroups,
+      fullTintAlternate: event === undefined ? undefined : this.walk.fullTintAlternate(event, owner),
+      alphaConstant: event === undefined ? 1 : ownPaintAlpha(event, owner),
+    };
   }
 
   // A frozen copy of a reference the interpreter read, made once for each.
@@ -445,7 +461,7 @@ class GeometryProjection implements PaintFields<Geometry> {
 }
 
 /**
- * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, none where the painting operator has no current path, the line parameters of each stroke and glyph stroke, the clip in force, the image XObject each image and image mask draws, and the transparency groups the paint is drawn in.
+ * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, none where the painting operator has no current path, the line parameters of each stroke and glyph stroke, the clip in force, the image XObject each image and image mask draws, the transparency groups the paint is drawn in, the alternate colour at full tint of a Separation space, and the paint's own alpha constant.
  * `visit` is also given the event of each clip node (`GeometryClip`), which `paints` does not count: each path `W` or `W*` makes, each BBox of a form, tiling pattern cell, soft-mask group and annotation appearance, the glyphs of each text object in render modes 4 to 7 but those in a Type 3 font, which paint in mode 7 and add no clip (ISO 32000-1:2008, 9.3.6), and the area each path painted in a tiling pattern's colour fills or strokes, which is no paint (8.7.3.1). A cell's paints are given once for each paint that draws the pattern, at the cell's position mapped to the page, under the cell's BBox, the paint's area or, for a paint without a path such as text or an image mask, the paint's clip, and the clip in force at the paint; a soft-mask group's clips start from its BBox alone (11.6.5.2).
  * A paint whose path has a point that is not finite in page space, as products of finite `cm` operands can make it, is given with `path: undefined`, a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`; where its `transform` is undefined, the warning walkPaints gives for that stands for both. A clip node whose path has such a point, or whose glyph has such a matrix, is given without its path or glyphs, with the same warning.
  * The walk reads what renderers read to draw paths and strokes, under the bounds `renderPage` gives its content interpretation at its default `keptStateScaleBytes`, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`; the clipping paths a page keeps at once count against 8,192, and their paths, text clip glyphs and the fonts of those glyphs against 4,718,592 bytes, a path at one byte a verb and 16 a point, past either of which it throws ResourceLimitError `clip-paths`; and the glyphs text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws ResourceLimitError `clip-glyphs`. A clipping path of more than 65,536 segments, which `renderPage` keeps as its verbs alone, keeps its points here and counts them, so a page `renderPage` renders can end here with `clip-paths`.
@@ -488,6 +504,7 @@ export const walkGeometryHeld = (
   const extension: PaintExtension<Geometry, GeometryClip> = {
     start: walk => new GeometryProjection(maxPathPoints, walk),
     clips: { maxClipPaths: DRAWN_CLIP_PATHS, maxClipPathBytes: DRAWN_CLIP_PATH_BYTES, copies: CLIP_COPY },
+    fullTints: true,
   };
   return runPaintWalk('walkGeometry', document, pageIndex, visit, options, extension, ledger, () => 'every-draw');
 };
