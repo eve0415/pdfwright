@@ -234,7 +234,7 @@ Where the paint's `transform` is `undefined` too, the warning `walkPaints` gives
 
 `maxPathPoints` bounds the points of the paths the walk reports over the page, 16,777,216 by default. A path in a form or another stream is counted each time it is drawn, and the path a fill and stroke share is counted once. Past it, the walk throws `ResourceLimitError` with reason `max-path-points` before it maps the path. One path holds at most 1,048,576 points whatever `maxPathPoints` is, past which the walk throws `path-points`, as `renderPage` does.
 
-The walk charges the processed bytes `walkPaints` charges, and what the content interpreter charges for the paths and clipping paths it records: 16 bytes for each point, 544 for each clipping path and 48 for each glyph of a text clip.
+The walk charges the processed bytes `walkPaints` charges, and what the content interpreter charges for what it records for drawing, among them 16 bytes for each point of a path or clipping path, 544 for each clipping path and 48 for each glyph of a text clip.
 
 It takes no `forms` option, since a form draw that `once-per-state` skips would lose its geometry: the state it compares leaves out the transformation matrix and the clip. A `forms` option, or `annotations: 'view'`, throws `InvalidArgumentError`.
 
