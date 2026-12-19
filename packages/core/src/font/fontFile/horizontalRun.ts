@@ -4,6 +4,8 @@ import type { MarkPlacement } from './markPlacement.ts';
 import type { OpenTypeInternals } from './openTypeInternals.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { shownValue } from '../../error/shownValue.ts';
 import { MissingGlyphError } from '../../error/validationError.ts';
 
 import { markPlacer } from './markPlacement.ts';
@@ -30,6 +32,17 @@ export interface TextRun {
 
 /** What `show` does with a character its font maps to no glyph. */
 export type MissingGlyph = NonNullable<ShowTextOptions['missingGlyph']>;
+
+/** The `missingGlyph` option of `show` and `textGlyphs`, `throw` when it is undefined. Any other value throws InvalidArgumentError with reason `text-missing-glyph`. */
+export const missingGlyphMode = (value: unknown): MissingGlyph => {
+  if (value === undefined || value === 'throw') {
+    return 'throw';
+  }
+  if (value === 'notdef') {
+    return 'notdef';
+  }
+  throw new InvalidArgumentError(`missingGlyph ${shownValue(value)} is neither 'throw' nor 'notdef'`, 'text-missing-glyph');
+};
 
 export const codePointLabel = (codePoint: number): string => `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
 
@@ -62,7 +75,8 @@ export const clusterSource = (units: ReadonlyArray<{ readonly text: string }>): 
     .toWellFormed();
 
 /**
- * The glyphs and mark placements `show` records for a string with a horizontal handle, which `inkBounds` measures too.
+ * The glyphs and mark placements `show` records for a string with a horizontal handle.
+ * A span's marks are its units after the first, in order, one for each placement.
  * An unmapped character throws MissingGlyphError with `missingGlyph: 'throw'`; with `'notdef'` it is drawn as `drawnUnits` describes.
  */
 export const horizontalRun = (
@@ -115,4 +129,48 @@ export const horizontalRun = (
     spans.push({ start, end: units.length, text: source, marks });
   }
   return { units, spans };
+};
+
+/** A glyph `show` draws: its ID, the pen position in font units where its base starts, which is its own for a glyph that is not a placed mark, and a placed mark's offset from there. */
+export interface DrawnGlyph {
+  readonly glyph: number;
+  readonly pen: number;
+  readonly mark: MarkPlacement | undefined;
+}
+
+/**
+ * The glyphs `show` draws for a string with a horizontal handle, which `inkBounds` and `textGlyphs` read, in the order `show` draws them (`showCommands` in document/textObject.ts): a base's placed marks before the base, each from the base's origin, and then the base and the rest of its cluster.
+ * The pen starts at 0 and moves by each glyph's advance width, except a placed mark's, as `textWidth` measures it with character spacing 0.
+ */
+export const drawnGlyphs = (
+  text: string,
+  font: OpenTypeFont,
+  internals: OpenTypeInternals,
+  placeMarks: boolean,
+  bounds: TrueTypeGlyphBounds['bounds'] | undefined,
+  missingGlyph: MissingGlyph,
+): ReadonlyArray<DrawnGlyph> => {
+  const run = horizontalRun(text, font, internals, placeMarks, bounds, missingGlyph);
+  const glyphs: Array<DrawnGlyph> = [];
+  let pen = 0;
+  const draw = (units: ReadonlyArray<EncodedTextUnit>): void => {
+    for (const { glyph } of units) {
+      glyphs.push({ glyph, pen, mark: undefined });
+      pen += font.advanceWidth(glyph);
+    }
+  };
+  let next = 0;
+  for (const span of run.spans) {
+    draw(run.units.slice(next, span.start));
+    const marksEnd = span.start + 1 + span.marks.length;
+    // ISO 32000-1:2008, 9.4.3–9.4.4: TJ moves each mark from its base's origin and back, and Ts raises or lowers it, so a mark leaves the pen where it found it.
+    for (const [index, { glyph }] of run.units.slice(span.start + 1, marksEnd).entries()) {
+      glyphs.push({ glyph, pen, mark: span.marks[index] });
+    }
+    draw(run.units.slice(span.start, span.start + 1));
+    draw(run.units.slice(marksEnd, span.end));
+    next = span.end;
+  }
+  draw(run.units.slice(next));
+  return glyphs;
 };

@@ -33,7 +33,7 @@ import {
   requiredTable,
 } from './fontMetrics.ts';
 import { fontFileLimits, readFontTables } from './fontTables.ts';
-import { horizontalRun } from './horizontalRun.ts';
+import { drawnGlyphs } from './horizontalRun.ts';
 import { isVariationSelector, registerOpenTypeInternals } from './openTypeInternals.ts';
 import { shouldPlaceMarks } from './textOptions.ts';
 import { baseGlyph, hasMarkCodePoints, isUnmappedIgnorable, mapCluster, sourceClusters } from './textUnits.ts';
@@ -503,39 +503,19 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
         throw new InvalidArgumentError('fontSize must be a finite number of 0 or more');
       }
       const { unitsPerEm } = headValues;
-      const run = horizontalRun(text, font, internals, placeMarks, placementBounds, 'notdef');
-      // Positioned units follow their base in the order of their spans' placements (horizontalRun.ts).
-      const placements = run.spans.flatMap(span => span.marks);
-      let placement = 0;
-      let pen = 0;
-      let basePen = 0;
       let box: [number, number, number, number] | undefined;
-      for (const unit of run.units) {
-        // ISO 32000-1:2008, 9.4.3–9.4.4: a mark is shown at its base's origin moved by thousandths of an em, as showCommands writes it with TJ and Ts.
-        const mark = unit.positioned === true ? placements[placement++] : undefined;
-        const ink = font.glyphBounds(unit.glyph);
-        if (mark === undefined) {
-          basePen = pen;
-        }
+      for (const { glyph, pen, mark } of drawnGlyphs(text, font, internals, placeMarks, placementBounds, 'notdef')) {
+        const ink = font.glyphBounds(glyph);
         if (ink !== undefined) {
-          const [xMin, yMin, xMax, yMax] =
-            mark === undefined
-              ? [
-                  ((pen + ink[0]) / unitsPerEm) * fontSize,
-                  (ink[1] / unitsPerEm) * fontSize,
-                  ((pen + ink[2]) / unitsPerEm) * fontSize,
-                  (ink[3] / unitsPerEm) * fontSize,
-                ]
-              : [
-                  ((basePen + ink[0]) / unitsPerEm + mark.x / 1000) * fontSize,
-                  (ink[1] / unitsPerEm + mark.y / 1000) * fontSize,
-                  ((basePen + ink[2]) / unitsPerEm + mark.x / 1000) * fontSize,
-                  (ink[3] / unitsPerEm + mark.y / 1000) * fontSize,
-                ];
+          // ISO 32000-1:2008, 9.4.3–9.4.4: a mark is shown at its base's origin moved by thousandths of an em, as showCommands writes it with TJ and Ts.
+          const [dx, dy] = mark === undefined ? [0, 0] : [mark.x / 1000, mark.y / 1000];
+          const [xMin, yMin, xMax, yMax] = [
+            ((pen + ink[0]) / unitsPerEm + dx) * fontSize,
+            (ink[1] / unitsPerEm + dy) * fontSize,
+            ((pen + ink[2]) / unitsPerEm + dx) * fontSize,
+            (ink[3] / unitsPerEm + dy) * fontSize,
+          ];
           box = box === undefined ? [xMin, yMin, xMax, yMax] : [Math.min(box[0], xMin), Math.min(box[1], yMin), Math.max(box[2], xMax), Math.max(box[3], yMax)];
-        }
-        if (mark === undefined) {
-          pen += advance(unit.glyph);
         }
       }
       // Adding 0 turns a negative zero, which a size of 0 gives a negative edge, into 0.
