@@ -548,7 +548,7 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
         drawnGlyphs(text, font, internals, placeMarks, placementBounds, missingGlyph).map(({ glyph, pen, mark }) => {
           // ISO 32000-1:2008, 9.4.3–9.4.4, as inkBounds places a mark.
           const [dx, dy] = mark === undefined ? [0, 0] : [mark.x / 1000, mark.y / 1000];
-          // Adding 0 turns a negative zero, which a size of 0 gives a mark below the baseline, into 0.
+          // Adding 0 turns a negative zero, which a size of 0 gives a mark placed left of or below its base's origin, into 0.
           return Object.freeze({ glyphId: glyph, x: (pen / unitsPerEm + dx) * fontSize + 0, y: dy * fontSize + 0 });
         }),
       );

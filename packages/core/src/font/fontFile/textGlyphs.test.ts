@@ -29,6 +29,8 @@ const GLYPHS = [
   // Two marks below (canonical combining class 220) that lie left of their own origins; the first advances, so that a placed mark that moved the pen would move the glyph after it.
   { advance: 64, box: [-192, 0, -64, 128] },
   { advance: 0, box: [-256, 32, -32, 96] },
+  // A mark below whose ink lies right of A's ink centre, so that placing it under A moves it left of A's origin.
+  { advance: 0, box: [608, -192, 800, -128] },
 ] as const satisfies Array<SyntheticGlyph & SyntheticCffGlyph>;
 const CHARACTERS = [
   [0x41, 1],
@@ -36,6 +38,7 @@ const CHARACTERS = [
   [0x20, 3],
   [0x3_23, 4],
   [0x3_24, 5],
+  [0x3_25, 6],
 ] as const;
 
 const TRUE_TYPE = parseOpenTypeFont(syntheticTrueType({ name: 'Glyphs-TrueType', unitsPerEm: UNITS_PER_EM, glyphs: GLYPHS, characters: CHARACTERS }));
@@ -89,6 +92,11 @@ describe('the glyphs show draws for a string', () => {
       { glyphId: 4, x: 1024, y: -256 },
       { glyphId: 1, x: 576, y: 0 },
     ]);
+    // A's ink centre is 312.5 thousandths of an em and the mark's 687.5, so the mark moves 375 thousandths left of A's origin.
+    expect(font.textGlyphs('A\u0325', 12)).toStrictEqual([
+      { glyphId: 6, x: -4.5, y: 0 },
+      { glyphId: 1, x: 0, y: 0 },
+    ]);
   });
 
   it.each(FONTS)('draws %s marks after their base at their nominal advances with marks: leave', (_, font) => {
@@ -129,6 +137,11 @@ describe('the glyphs show draws for a string', () => {
       expect(font.textGlyphs('BẠ', 0)).toStrictEqual([
         { glyphId: 2, x: 0, y: 0 },
         { glyphId: 4, x: 0, y: 0 },
+        { glyphId: 1, x: 0, y: 0 },
+      ]);
+      // A mark placed left of its base's origin, whose x would be −0 at size 0.
+      expect(font.textGlyphs('A\u0325', 0)).toStrictEqual([
+        { glyphId: 6, x: 0, y: 0 },
         { glyphId: 1, x: 0, y: 0 },
       ]);
       for (const size of [-0.000001, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
