@@ -301,9 +301,11 @@ class GeometryProjection implements PaintFields<Geometry> {
       const glyphs = this.glyphs(
         of.shown.glyphs.length,
         index => drawGlyphAt(of, index),
-        (copy, copyBytes) => {
-          if (!copies.has(copy)) {
-            copies.add(copy);
+        (kept, copyBytes) => {
+          if (kept === undefined || !copies.has(kept)) {
+            if (kept !== undefined) {
+              copies.add(kept);
+            }
             this.glyphsHeld?.reserve(copyBytes);
             bytes += copyBytes;
           }
@@ -485,9 +487,11 @@ class GeometryProjection implements PaintFields<Geometry> {
       glyphs = this.glyphs(
         drawn.length,
         index => drawn[index],
-        (copy, bytes) => {
-          if (!this.clipOutlines.has(copy)) {
-            this.clipOutlines.add(copy);
+        (kept, bytes) => {
+          if (kept === undefined || !this.clipOutlines.has(kept)) {
+            if (kept !== undefined) {
+              this.clipOutlines.add(kept);
+            }
             this.clipOutlinesHeld?.reserve(bytes);
           }
         },
@@ -500,11 +504,11 @@ class GeometryProjection implements PaintFields<Geometry> {
   }
 
   // ISO 32000-1:2008, 9.2.4 and 9.4.4: glyph space maps to text space by 1/1000, which Trm maps to the page.
-  // Each glyph `at` gives is copied as it is read, so that the glyphs it gives are not all kept beside their copies; under glyphOutlines `read`, with its outline, whose public copy `hold` is given.
+  // Each glyph `at` gives is copied as it is read, so that the glyphs it gives are not all kept beside their copies; under glyphOutlines `read`, with its outline, whose public copy `hold` is given the bytes of before it is made (PaintGlyphOutlines `outline`).
   private glyphs(
     count: number,
     at: (index: number) => DrawGlyph | undefined,
-    hold: (copy: GlyphOutline, bytes: number) => void,
+    hold: (kept: GlyphOutline | undefined, bytes: number) => void,
   ): ReadonlyArray<PaintGlyph> | undefined {
     const { outlines } = this;
     outlines?.refresh();

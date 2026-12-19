@@ -49,18 +49,19 @@ export class PaintGlyphOutlines {
   }
 
   /**
-   * The outline of a glyph, or why it has none: for an outline, `count` is given its points, which may throw, before they are charged at OUTLINE_POINT_BYTES each, and `hold` its public copy with the bytes it is counted at, the copy the outline cache keeps with it while it does, and a copy of its own otherwise.
+   * The outline of a glyph, or why it has none: for an outline, `count` is given its points, which may throw, before they are charged at OUTLINE_POINT_BYTES each, and then `hold` the bytes its public copy is counted at, which may throw, before any copy is made, with `kept`, the copy the outline cache keeps with it while it does, which every use shares, or undefined when the cache does not keep it and a copy of its own is made for this use.
    * Its value is shared by every glyph given the same copy; a reason's is shared by every glyph given that reason.
    */
-  outline(drawn: DrawGlyph, count: (points: number) => void, hold: (copy: GlyphOutline, bytes: number) => void): PaintGlyphOutline {
+  outline(drawn: DrawGlyph, count: (points: number) => void, hold: (kept: GlyphOutline | undefined, bytes: number) => void): PaintGlyphOutline {
     const entry = this.reader.entry(drawn.font);
     const result = entry.outlines.outline(drawn.glyph);
     if (result.kind === 'outline') {
       const { path } = result;
       count(path.points.length / 2);
       chargeOutlinePoints(path);
-      const copy = this.reader.copy(path) ?? glyphOutlineOf(path);
-      hold(copy, copyBytes(path));
+      const kept = this.reader.copy(path);
+      hold(kept, copyBytes(path));
+      const copy = kept ?? glyphOutlineOf(path);
       let given = this.given.get(copy);
       if (given === undefined) {
         given = Object.freeze({ kind: 'outline', path: copy, glyph: result.glyph, program: entry.program });
