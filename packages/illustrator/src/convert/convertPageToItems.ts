@@ -373,7 +373,7 @@ class PageReader {
     const { paint: colour, approximation } = converted;
     if (paint.operation === 'fill') {
       // A path without a segment fills nothing (8.5.3.1), under any placement, so its colorant is not checked against the others.
-      if (!path.segments.includes('l') && !path.segments.includes('c')) {
+      if (!enclosesArea(path)) {
         return undefined;
       }
       if (chain === 'deep') {
