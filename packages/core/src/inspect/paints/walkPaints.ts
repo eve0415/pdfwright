@@ -15,7 +15,7 @@ import type {
 import type { OptionalContentSelection } from '../../content/optionalContent.ts';
 import type { HeldAccount } from '../../document/heldBytes.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
-import type { HeldCount } from '../../error/heldCount.ts';
+import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
@@ -397,8 +397,8 @@ export interface PaintWalkHandle<E extends object> {
   /** The frozen snapshots paints carry of their sources and marked content. */
   readonly sources: (sources: ReadonlyArray<ContentSource>) => ReadonlyArray<PaintSource>;
   readonly markedContent: (sequences: ReadonlyArray<MarkedContent>) => ReadonlyArray<PaintMarkedContent>;
-  /** A count named `holder` on the call's held-bytes ledger while it has a bound, undefined otherwise; what it holds when the walk ends, returns or throws, is given back then. */
-  readonly account: (holder: string) => HeldCount | undefined;
+  /** A count named `holder` on the call's held-bytes ledger while it has a bound, counted at `multiplier`, undefined otherwise; what it holds when the walk ends, returns or throws, is given back then. */
+  readonly account: (holder: string, multiplier?: HeldMultiplier) => HeldCount | undefined;
   /** With `PaintExtension.fullTints`, the alternate colour at tint 1.0 of the Separation colour the walk resolved for an event's space at `owner`, directly or as an Indexed space's base, resolved as a paint's `alternate` is; undefined where the walk resolved no alternate colour there, for any other space, for the colorants All and None, for an image and a shading, whose space the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give. It is taken from what resolving the colour kept, so it reads nothing. */
   readonly fullTintAlternate: (event: PaintEvent, owner: number) => PaintColour | undefined;
 }
@@ -517,8 +517,8 @@ class PaintWalker<G extends object, E extends object> {
       report: (depth, make) => this.report(depth, make),
       sources: sources => this.sources(sources),
       markedContent: sequences => this.markedContent(sequences),
-      account: holder => {
-        const account = holding?.account(holder);
+      account: (holder, multiplier) => {
+        const account = holding?.account(holder, multiplier);
         if (account !== undefined) {
           this.accounts.push(account);
         }

@@ -97,6 +97,8 @@
     "walkPaints.everyDraw": 36008,
     "walkPaints.oncePerState": 35796,
     "walkGeometry.everyDraw": 42110,
+    "walkGeometry.glyphOutlines": 7141,
+    "walkGeometry.glyphOutlinesClip": 7800,
     "walkPaints.optionalContentGroups": 32226,
     "walkPaints.overprint": 16874,
     "walkPaints.shadingOverprint": 27110,
