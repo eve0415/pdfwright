@@ -1197,9 +1197,21 @@ describe('grammar of files saved by Illustrator', () => {
       expect(readNative(edited(nativeBytes, '\r72 72 Xr\r', '\r350 350 Xr\r'), date).document).toStrictEqual(normalizeModel(document));
     });
 
-    it('reads a spot raster whose placement and size lines give kind 2', () => {
-      const kindTwo = edited(edited(nativeBytes, '] 1 1 3 Xh', '] 1 1 2 Xh'), '8 1 1 16 1 3 4 4 0 0', '8 1 1 16 1 2 4 4 0 0');
-      expect(readNative(kindTwo, date).document).toStrictEqual(normalizeModel(document));
+    it('reads the samples of a kind 2 spot raster as ink amounts, 255 less the bytes stored', () => {
+      const raster = {
+        kind: 'raster',
+        width: 4,
+        height: 1,
+        bounds: { x: 5, y: 6, width: 8, height: 2 },
+        color: { space: 'spot', spot: white, samples: Uint8Array.of(0, 41, 203, 255) },
+        alpha: Uint8Array.of(0, 41, 203, 255),
+      } as const satisfies RasterItem;
+      const model: IllustratorDocument = { artboards: [{ width: 100, height: 70 }], layers: [{ name: 'White', items: [raster] }], lastModified: date };
+      const bytes = writeNative(model).bytes;
+      const kindTwo = edited(edited(bytes, '] 4 1 3 Xh', '] 4 1 2 Xh'), '8 1 1 16 1 3 4 4 0 0', '8 1 1 16 1 2 4 4 0 0');
+      const rasterOf = (native: Uint8Array): Item | undefined => readNative(native, date).document.layers[0]?.items[0];
+      expect(rasterOf(bytes)).toStrictEqual({ ...raster, locked: false, color: { ...raster.color, spot: white } });
+      expect(rasterOf(kindTwo)).toStrictEqual({ ...raster, locked: false, color: { ...raster.color, samples: Uint8Array.of(255, 214, 52, 0) } });
     });
 
     it('refuses a spot raster whose name bytes differ from the fill even when both decode to the same text', () => {
