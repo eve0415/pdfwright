@@ -639,6 +639,66 @@ describe('recording the optional content each paint is under', () => {
       expect([result.named, result.paints.map(paint => paint.kind)]).toStrictEqual([['10 0 R', '11 0 R', '13 0 R', '41 0 R', '42 0 R'], ['image']]);
     });
 
+    it('records how many OC entries of the streams drawing a sequence enclose it, only those of the streams around the one it opened in', () => {
+      // Form F, under Off, opens Off and draws form G, which has no OC entry and opens On: On on the page lies outside F's entry, Off and the On in G inside it.
+      const outer: TestObject = {
+        number: 20,
+        body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 11 0 R/Resources<<${NAMED}/XObject<</G 23 0 R>>>>`, '/OC /Off BDC /G Do EMC'),
+      };
+      const inner = form(23, '', `/OC /On BDC ${FILL} EMC`);
+      const { paints } = recording(mode, `/OC /On BDC ${FILL} /F Do EMC`, [outer, inner], { resources: '/XObject<</F 20 0 R>>' });
+      expect(
+        paints.map(paint => [
+          paint.optionalContentValues?.map(shown),
+          paint.markedContent.map(sequence => [shown(sequence.optionalContentValue), sequence.optionalContentDepth]),
+        ]),
+      ).toStrictEqual([
+        [[], [['10 0 R', 0]]],
+        [
+          ['11 0 R'],
+          [
+            ['10 0 R', 0],
+            ['11 0 R', 1],
+            ['10 0 R', 1],
+          ],
+        ],
+      ]);
+    });
+
+    it('records the OC entry of an annotation whose appearance is missing on its report, and nothing unless recording', () => {
+      const document = textPdf({
+        pages: [{ content: '', resources: NAMED, entries: '/Annots[22 0 R 24 0 R]' }],
+        objects: [
+          ...GROUPS,
+          { number: 22, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 11 0 R>>' },
+          { number: 24, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4>>' },
+        ],
+        catalog: RECORDED_CATALOG,
+      });
+      const reports = (recordingMode: 'off' | 'record'): Array<[number, boolean, string]> => {
+        const seen: Array<[number, boolean, string]> = [];
+        interpretPage(document, 0, {
+          optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(document),
+          optionalContentRecording: recordingMode,
+          annotations: 'printable',
+          missingAppearance: event => {
+            seen.push([event.index, 'optionalContentValue' in event, shown(event.optionalContentValue)]);
+          },
+        });
+        return seen;
+      };
+      expect([reports('record'), reports('off')]).toStrictEqual([
+        [
+          [0, true, '11 0 R'],
+          [1, false, 'absent'],
+        ],
+        [
+          [0, false, 'absent'],
+          [1, false, 'absent'],
+        ],
+      ]);
+    });
+
     it('records nothing for an inline property list, which is not optional content', () => {
       // 8.11.3.2: the property list "shall be a named resource listed in the Properties subdictionary".
       expect(recorded(mode, `/OC <</Type/OCG/Name(Inline)>> BDC ${FILL} EMC /Span /On BDC ${FILL} EMC`)).toStrictEqual([
@@ -674,26 +734,65 @@ describe('recording the optional content each paint is under', () => {
     const runs = [runWith({}), runWith({ optionalContentRecording: 'off' }), runWith({ optionalContentRecording: 'record' })];
     expect(
       runs.map(result =>
-        result.paints.map(paint => ['optionalContentValues' in paint, paint.markedContent.map(sequence => 'optionalContentValue' in sequence)]),
+        result.paints.map(paint => [
+          'optionalContentValues' in paint,
+          paint.markedContent.map(sequence => ['optionalContentValue' in sequence, 'optionalContentDepth' in sequence]),
+        ]),
       ),
     ).toStrictEqual([
       [
-        [false, [false, false]],
-        [false, [false, false]],
+        [
+          false,
+          [
+            [false, false],
+            [false, false],
+          ],
+        ],
+        [
+          false,
+          [
+            [false, false],
+            [false, false],
+          ],
+        ],
         [false, []],
-        [false, [false]],
+        [false, [[false, false]]],
       ],
       [
-        [false, [false, false]],
-        [false, [false, false]],
+        [
+          false,
+          [
+            [false, false],
+            [false, false],
+          ],
+        ],
+        [
+          false,
+          [
+            [false, false],
+            [false, false],
+          ],
+        ],
         [false, []],
-        [false, [false]],
+        [false, [[false, false]]],
       ],
       [
-        [true, [true, true]],
-        [true, [true, true]],
+        [
+          true,
+          [
+            [true, true],
+            [true, true],
+          ],
+        ],
+        [
+          true,
+          [
+            [true, true],
+            [true, true],
+          ],
+        ],
         [true, []],
-        [true, [true]],
+        [true, [[true, true]]],
       ],
     ]);
     expect(runs.map(plain)).toStrictEqual([plain(runWith({})), plain(runWith({})), plain(runWith({}))]);

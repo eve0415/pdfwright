@@ -89,5 +89,6 @@
  * They include `placePage` of a document into itself whose reached optional content group is named by a string marked as UTF-8 and whose catalog Version is an indirect object the load left unread, which the placement reads to decode the name it reports.
  * They include the same placement of a group named by a string not marked as UTF-8, which leaves the catalog Version unread.
  * They include `walkGeometry` of the page whose `walkPaints` walks they pin, which also charges the points of each path and clipping path the content interpreter records for drawing.
+ * They include a walk with no parsed-object cache of a page that opens a membership dictionary whose OCGs is an indirect array and one whose visibility expression is reached through a reference, whose groups the walk reads again for each paint's optional content groups.
  */
-export const CHARGE_REVISION: number = 82;
+export const CHARGE_REVISION: number = 83;
