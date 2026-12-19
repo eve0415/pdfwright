@@ -28,7 +28,7 @@ import type {
   WalkPaintsOptions,
 } from './walkPaints.ts';
 
-import { DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS, drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
+import { CLIP_COPY_GLYPH_POINTS, DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS, drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
 import { GLYPH_SPACE, multiply, transformPoint } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -46,6 +46,9 @@ const MAX_PATH_POINTS = 16_777_216;
  * Measured on Node 26 as heap used plus ArrayBuffers after a forced collection, at a fill under 100 to 4,000 nested clips of 1 to 256 points or glyphs each, under a matrix of fractional entries, less what the content interpretation alone held there.
  */
 const CLIP_COPY = { node: 640, point: 88 } as const;
+
+/** What a held-bytes ledger with a bound counts, under `The text glyphs`, for each glyph of a text paint the walk copies, from the paint until the next paint event: the figure of a glyph of a text clip, four points of 88 bytes, 352, above the 274 bytes such a glyph held beyond what the content interpreter counts of it, measured on Node 26 as heap used plus ArrayBuffers after a forced collection, at a text paint of 1,000 to 100,000 glyphs under a matrix of fractional entries. */
+const TEXT_GLYPH_BYTES = CLIP_COPY.point * CLIP_COPY_GLYPH_POINTS;
 
 /** The options of `walkPaints` but `forms`, with the bound on the points the walk reports; an option outside its type throws InvalidArgumentError. */
 export interface WalkGeometryOptions extends Omit<WalkPaintsOptions, 'forms'> {
@@ -207,13 +210,15 @@ class GeometryProjection implements PaintFields<Geometry> {
   private readonly chains: Array<ReadonlyArray<PaintTransparencyGroup>> = [];
   private readonly groupChains = new WeakMap<GraphicsState['group'], ReadonlyArray<PaintTransparencyGroup>>();
   private readonly references = new WeakMap<PdfReference, PdfReference>();
-  // The glyphs of the current paint event's show, which the fill and the stroke of render modes 2 and 6 share, given one after the other, dropped at the next paint event.
-  private shown: { readonly of: DrawGlyphs; readonly glyphs: ReadonlyArray<PaintGlyph> | undefined } | undefined;
+  // The glyphs of the current paint event's show, which the fill and the stroke of render modes 2 and 6 share, given one after the other, dropped at the next paint event, and the bytes held for them.
+  private shown: { readonly of: DrawGlyphs; readonly glyphs: ReadonlyArray<PaintGlyph> | undefined; readonly bytes: number } | undefined;
+  private readonly glyphsHeld: HeldCount | undefined;
 
   constructor(maxPathPoints: number, walk: PaintWalkHandle<GeometryClip>) {
     this.maxPathPoints = maxPathPoints;
     this.walk = walk;
     this.areasHeld = walk.account('The tiling areas');
+    this.glyphsHeld = walk.account('The text glyphs');
   }
 
   fields(
@@ -255,16 +260,22 @@ class GeometryProjection implements PaintFields<Geometry> {
   // The glyphs a text paint draws, each placed as drawGlyphAt places it for the renderer, made once for the fill and the stroke of one show.
   private shownGlyphs(of: DrawGlyphs): ReadonlyArray<PaintGlyph> | undefined {
     if (this.shown?.of !== of) {
-      const drawn: Array<DrawGlyph> = [];
-      for (let index = 0; index < of.shown.glyphs.length; index++) {
-        const glyph = drawGlyphAt(of, index);
-        if (glyph !== undefined) {
-          drawn.push(glyph);
-        }
+      this.dropShown();
+      // Counted before the copies are made, and given back at once where a glyph's matrix is not finite.
+      const bytes = of.shown.glyphs.length * TEXT_GLYPH_BYTES;
+      this.glyphsHeld?.reserve(bytes);
+      const glyphs = this.glyphs(of.shown.glyphs.length, index => drawGlyphAt(of, index));
+      if (glyphs === undefined) {
+        this.glyphsHeld?.release(bytes);
       }
-      this.shown = { of, glyphs: this.glyphs(drawn) };
+      this.shown = { of, glyphs, bytes: glyphs === undefined ? 0 : bytes };
     }
     return this.shown.glyphs;
+  }
+
+  private dropShown(): void {
+    this.glyphsHeld?.release(this.shown?.bytes ?? 0);
+    this.shown = undefined;
   }
 
   // A frozen copy of a reference the interpreter read, made once for each.
@@ -281,7 +292,7 @@ class GeometryProjection implements PaintFields<Geometry> {
   }
 
   paint(event: PaintEvent): void {
-    this.shown = undefined;
+    this.dropShown();
     this.truncate(this.cellPaints.at(-1) ?? 0);
     this.paints.push(event);
     this.areas.push(undefined);
@@ -426,7 +437,7 @@ class GeometryProjection implements PaintFields<Geometry> {
     }
     let glyphs: ReadonlyArray<PaintGlyph> | undefined;
     if (drawn !== undefined) {
-      glyphs = this.glyphs(drawn);
+      glyphs = this.glyphs(drawn.length, index => drawn[index]);
       if (glyphs === undefined) {
         this.walk.damaged(`clip ${String(id)} is reported without its glyphs: the matrix of one is not finite`);
       }
@@ -435,9 +446,15 @@ class GeometryProjection implements PaintFields<Geometry> {
   }
 
   // ISO 32000-1:2008, 9.2.4 and 9.4.4: glyph space maps to text space by 1/1000, which Trm maps to the page.
-  private glyphs(drawn: ReadonlyArray<DrawGlyph>): ReadonlyArray<PaintGlyph> | undefined {
+  // Each glyph `at` gives is copied as it is read, so that the glyphs it gives are not all kept beside their copies.
+  private glyphs(count: number, at: (index: number) => DrawGlyph | undefined): ReadonlyArray<PaintGlyph> | undefined {
     const glyphs: Array<PaintGlyph> = [];
-    for (const { font, glyph, matrix, positionKnown } of drawn) {
+    for (let index = 0; index < count; index++) {
+      const drawn = at(index);
+      if (drawn === undefined) {
+        continue;
+      }
+      const { font, glyph, matrix, positionKnown } = drawn;
       const [a, b, c, d, e, f] = multiply(GLYPH_SPACE, matrix);
       if (!finiteMatrix([a, b, c, d, e, f])) {
         return undefined;
@@ -509,7 +526,7 @@ class GeometryProjection implements PaintFields<Geometry> {
  * `visit` is also given the event of each clip node (`GeometryClip`), which `paints` does not count: each path `W` or `W*` makes, each BBox of a form, tiling pattern cell, soft-mask group and annotation appearance, the glyphs of each text object in render modes 4 to 7 but those in a Type 3 font, which paint in mode 7 and add no clip (ISO 32000-1:2008, 9.3.6), and the area each path painted in a tiling pattern's colour fills or strokes, which is no paint (8.7.3.1). A cell's paints are given once for each paint that draws the pattern, at the cell's position mapped to the page, under the cell's BBox, the paint's area or, for a paint without a path such as text or an image mask, the paint's clip, and the clip in force at the paint; a soft-mask group's clips start from its BBox alone (11.6.5.2).
  * A paint whose path has a point that is not finite in page space, as products of finite `cm` operands can make it, or a glyph whose matrix is not, is given with `path: undefined` or `glyphs: undefined`, a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`; where its `transform` is undefined, the warning walkPaints gives for that stands for both. A clip node whose path has such a point, or whose glyph has such a matrix, is given without its path or glyphs, with the same warning.
  * The walk reads what renderers read to draw paths and strokes, under the bounds `renderPage` gives its content interpretation at its default `keptStateScaleBytes`, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`; the clipping paths a page keeps at once count against 8,192, and their paths, text clip glyphs and the fonts of those glyphs against 4,718,592 bytes, a path at one byte a verb and 16 a point, past either of which it throws ResourceLimitError `clip-paths`; and the glyphs text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws ResourceLimitError `clip-glyphs`. A clipping path of more than 65,536 segments, which `renderPage` keeps as its verbs alone, keeps its points here and counts them, so a page `renderPage` renders can end here with `clip-paths`.
- * Under a `maxHeldBytes`, the walk's copy of each clipping path kept is counted beside what the content interpreter counts of it, at 640 bytes and 88 for each point, a glyph of a text clip four points, until Q or the end of its stream drops it, and the area node of a tiling pattern's paint at the same figures, from the paint until the next paint or clip node after its cells, the end of the cell or soft-mask group the paint is drawn in, or the end of the walk.
+ * Under a `maxHeldBytes`, the walk's copy of each clipping path kept is counted beside what the content interpreter counts of it, at 640 bytes and 88 for each point, a glyph of a text clip four points, until Q or the end of its stream drops it, and the area node of a tiling pattern's paint at the same figures, from the paint until the next paint or clip node after its cells, the end of the cell or soft-mask group the paint is drawn in, or the end of the walk. The glyphs of a text paint are counted at four points each, from the paint until the next paint event, before they are made.
  * The paths of paints and clip nodes count against `maxPathPoints`. A `forms` option, or `annotations: 'view'`, throws InvalidArgumentError, as do the arguments walkPaints refuses.
  */
 export const walkGeometry = (

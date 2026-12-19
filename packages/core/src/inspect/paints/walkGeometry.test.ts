@@ -428,6 +428,9 @@ describe('limits of the draw handler', () => {
 // With no parsed object kept between reads, the document's caches count nothing, so the counted peak is where the call refuses.
 const uncached = (bytes: Uint8Array): ReturnType<typeof loadDocument> => loadDocument(bytes, { parsedObjectCacheBytes: 0 });
 
+// What the walk's copies of the glyphs of text paints hold as the ledger counts them.
+const textGlyphsHeld = (held: HeldBytes): number | undefined => held.accounts.find(({ holder }) => holder === 'The text glyphs')?.rawBytes;
+
 describe('held bytes', () => {
   // Two rectangles and a text clip of two glyphs, nested, twice between q and Q: what Q drops is given back, so the clips of one group are counted at once and those of two would count twice.
   const group = 'q 0.5 0.5 9 9 re W n 1.5 1.5 7 7 re W n BT /F1 1 Tf 7 Tr 2 2 Td (AB) Tj ET Q ';
@@ -556,6 +559,58 @@ describe('held bytes', () => {
       ['max-held-bytes', 'The clipping paths'],
       ['max-held-bytes', 'The tiling areas'],
     ]);
+  });
+
+  // 352 bytes a glyph, four points of 88: the fill and the stroke of a mode 2 show of three glyphs share 1,056, the next show of one glyph holds 352 alone, and the fill after it none.
+  it('counts the glyphs of each text paint and gives them back at the next paint', () => {
+    const bytes = bytesOf({
+      content: 'BT /F1 1 Tf 2 Tr (ABC) Tj 0 Tr (D) Tj ET 0 0 1 1 re f',
+      resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>',
+    });
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    const seen: Array<readonly [string, number | undefined]> = [];
+    const walk = walkGeometryHeld(uncached(bytes), 0, item => void seen.push([item.operation, textGlyphsHeld(held)]), {}, held);
+    expect([seen, walk.complete, textGlyphsHeld(held)]).toStrictEqual([
+      [
+        ['text-fill', 1056],
+        ['text-stroke', 1056],
+        ['text-fill', 352],
+        ['fill', 0],
+      ],
+      true,
+      0,
+    ]);
+  });
+
+  // The CTM of about 8.6e306 is finite, and Trm at size 1000 is not, so the paint keeps no glyphs and holds none.
+  it('gives back at once what the glyphs of a text paint took where the matrix of one is not finite', () => {
+    const bytes = bytesOf({ content: `${overflowing(33)}BT /F1 1000 Tf (A) Tj ET`, resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' });
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    const seen: Array<readonly [string, number | undefined]> = [];
+    walkGeometryHeld(uncached(bytes), 0, item => void seen.push([item.operation, textGlyphsHeld(held)]), {}, held);
+    expect(seen).toStrictEqual([['text-fill', 0]]);
+  });
+
+  // A show of 1,000 glyphs in mode 0 takes 352,000 bytes for its glyphs, before they are made.
+  const longShow = (): Uint8Array =>
+    bytesOf({ content: `BT /F1 1 Tf (${'A'.repeat(1000)}) Tj ET`, resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' });
+
+  const textRefusal = (maxHeldBytes: number): readonly [string, string | undefined] | undefined => {
+    try {
+      walkGeometry(uncached(longShow()), 0, () => undefined, { maxHeldBytes });
+    } catch (error: unknown) {
+      if (error instanceof ResourceLimitError) {
+        return [error.reason, /^(.+?) would hold more than /u.exec(error.message)?.[1]];
+      }
+      throw error;
+    }
+    return undefined;
+  };
+
+  it('walks a text paint under a maxHeldBytes of its peak and refuses it one byte below, at its glyphs', () => {
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    walkGeometryHeld(uncached(longShow()), 0, () => undefined, {}, held);
+    expect([held.peakBytes, textRefusal(425_427), textRefusal(425_426)]).toStrictEqual([425_427, undefined, ['max-held-bytes', 'The text glyphs']]);
   });
 });
 
