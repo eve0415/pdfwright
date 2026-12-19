@@ -252,12 +252,22 @@ describe('maxPathPoints', () => {
     const shared = bytesOf({ content: '0 0 m 1 0 l 1 1 l 0 1 l 0 0 l B' });
     expect(walked(shared, { maxPathPoints: 5 }).walk.paints).toBe(2);
     expect(() => walked(shared, { maxPathPoints: 4 })).toThrow(expect.objectContaining({ reason: 'max-path-points' }));
+    expect(() => walked(shared, { maxPathPoints: 4 })).toThrow(ResourceLimitError);
+  });
+
+  it('takes 0, which walks a page without a path and refuses any path', () => {
+    const resources = '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
+    const text = walked(bytesOf({ content: 'BT /F1 12 Tf (A) Tj ET', resources }), { maxPathPoints: 0 });
+    expect([text.paints.map(({ operation }) => operation), text.walk.complete]).toStrictEqual([['text-fill'], true]);
+    expect(() => walked(bytesOf({ content: `${TRIANGLE} f` }), { maxPathPoints: 0 })).toThrow(expect.objectContaining({ reason: 'max-path-points' }));
+    expect(() => walked(bytesOf({ content: `${TRIANGLE} f` }), { maxPathPoints: 0 })).toThrow(ResourceLimitError);
   });
 
   it('keeps the bound of 1,048,576 points on one path, whatever maxPathPoints is', () => {
     const atBound = walked(longPath(262_144, false), { maxPathPoints: 2_000_000 });
     expect(atBound.paints.map(({ path }) => path?.points.length)).toStrictEqual([2_097_152]);
     expect(() => walked(longPath(262_144, true), { maxPathPoints: 2_000_000 })).toThrow(expect.objectContaining({ reason: 'path-points' }));
+    expect(() => walked(longPath(262_144, true), { maxPathPoints: 2_000_000 })).toThrow(ResourceLimitError);
   });
 });
 
