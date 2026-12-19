@@ -104,6 +104,11 @@ A soft mask is a plane of one component with its own dimensions.
 `isImagePlane(value)` tells a plane an encoder made from a copy or any other value.
 `ImagePlane.nonzero` tells for each component whether any of its samples is above 0.
 `ImagePlane.run` is a `FlateRun`: `joinFlateRuns(runs)` returns one zlib stream of any runs in order, sharing their arrays, so a caller that writes the same samples in a second stream does not compress them twice, and `createFlateRunEncoder()` makes runs of other bytes. `FlateRun.md5()` is the digest of the bytes before compression.
+`createFlateRunEncoder({ level, md5 })` takes a compression level from 0 to 9, by default 6, and `md5: false` skips the digest, which can take as long as the compression on data that compresses well.
+`FlateRun.md5()` of a run made without its digest throws `InvalidArgumentError`, and so does `createFlateRunEncoder` for another level or an `md5` that is not a boolean.
+Level 0 stores the bytes as they are, for data that does not compress.
+Runs of different levels join into one stream, whose zlib header always names the default algorithm, because its FLEVEL field is a hint that decompression does not need (RFC 1950, 2.2).
+An image plane's run is always made at level 6 and with its digest.
 
 Encoded data goes through `prepareFlateImage` for a zlib stream and `prepareJpegImage` for a JPEG, each returning the same `PreparedImage`, with `bytes` below holding the complete zlib stream:
 

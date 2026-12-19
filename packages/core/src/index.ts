@@ -24,7 +24,7 @@ export { adler32 } from './flate/adler32.ts';
 export { createDeflateStream, deflateRaw, deflateZlib } from './flate/deflate.ts';
 export type { DeflateOptions, DeflateStream } from './flate/deflate.ts';
 export { createFlateRunEncoder, joinFlateRuns } from './flate/flateRun.ts';
-export type { FlateRun, FlateRunEncoder } from './flate/flateRun.ts';
+export type { FlateRun, FlateRunEncoder, FlateRunOptions } from './flate/flateRun.ts';
 export { inflateChunks, inflateRaw, inflateZlib } from './flate/inflate.ts';
 export type { FlateWarning, InflateOptions } from './flate/inflate.ts';
 export { decodeJpeg } from './jpeg/decodeJpeg.ts';
