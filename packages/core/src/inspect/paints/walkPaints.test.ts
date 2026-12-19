@@ -740,6 +740,8 @@ describe('transformation matrices that are not finite', () => {
     blendMode: 'Normal',
     softMasked: false,
     transfer: false,
+    overprint: false,
+    overprintMode: 0,
     sources: [{ kind: 'page' }],
     optionalContentGroups: [],
   } as const;
@@ -992,6 +994,8 @@ describe('alpha constants whose product is not finite', () => {
       blendMode: 'Normal',
       softMasked: false,
       transfer: false,
+      overprint: false,
+      overprintMode: 0,
       hidden: false,
       transform: [1, 0, 0, 1, 0, 0],
       sources: [{ kind: 'page' }, { kind: 'form', objectNumber: 100 }],
@@ -1004,6 +1008,80 @@ describe('alpha constants whose product is not finite', () => {
       [[{ ...paint, alpha: 1e308 }], false, ['renderers-differ', 'renderers-differ', 'renderers-differ']],
       [[{ ...paint, alpha: undefined }], false, ['bad-operands', 'renderers-differ', 'renderers-differ', 'renderers-differ']],
     ]);
+  });
+});
+
+// Each paint of the page as its operation, its overprint flag and its overprint mode.
+const overprints = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: WalkPaintsOptions = {}): Array<string> =>
+  walk(page, objects, options).paints.map(({ operation, overprint, overprintMode }) => `${operation} ${String(overprint)} ${String(overprintMode)}`);
+
+describe('overprint', () => {
+  const BOTH = '0 0 10 10 re B';
+
+  // ISO 32000-1:2008, 8.4.5, Table 58: OP sets both flags unless op is in the same dictionary, which sets the nonstroking one; Table 52: both start false.
+  it.each<[string, string, ReadonlyArray<string>]>([
+    ['nothing', '', ['fill false 0', 'stroke false 0']],
+    ['OP alone', '/OP true', ['fill true 0', 'stroke true 0']],
+    ['op alone', '/op true', ['fill true 0', 'stroke false 0']],
+    ['OP false and op true', '/OP false/op true', ['fill true 0', 'stroke false 0']],
+    ['OP true and op false', '/OP true/op false', ['fill false 0', 'stroke true 0']],
+  ])('reports the flags of a fill and stroke where the graphics state sets %s', (_name, entries, expected) => {
+    expect(overprints({ content: `/S gs ${BOTH}`, resources: `/ExtGState<</S<<${entries}>>>>` })).toStrictEqual(expected);
+  });
+
+  it('reports the overprint mode OPM sets, 0 at the start (Table 52)', () => {
+    const page: TestPage = { content: `${FILL} /M1 gs ${FILL} /M0 gs ${FILL}`, resources: '/ExtGState<</M1<</OPM 1>>/M0<</OPM 0>>>>' };
+    expect(overprints(page)).toStrictEqual(['fill false 0', 'fill false 1', 'fill false 0']);
+  });
+
+  it('keeps a flag op leaves unset where OP is absent, and an OPM that a later dictionary leaves out', () => {
+    const page: TestPage = { content: `/A gs /B gs ${BOTH}`, resources: '/ExtGState<</A<</OP true/OPM 1>>/B<</op false>>>>' };
+    expect(overprints(page)).toStrictEqual(['fill false 1', 'stroke true 1']);
+  });
+
+  it('ignores an OP or op that is not a boolean and an OPM other than 0 or 1, keeping what was set before', () => {
+    const page: TestPage = { content: `/A gs /B gs ${BOTH}`, resources: '/ExtGState<</A<</OP true/OPM 1>>/B<</OP 0/op 0/OPM 2>>>>' };
+    expect(overprints(page)).toStrictEqual(['fill true 1', 'stroke true 1']);
+  });
+
+  it('restores the flags and mode at Q', () => {
+    const page: TestPage = { content: `q /S gs ${BOTH} Q ${BOTH}`, resources: '/ExtGState<</S<</OP true/OPM 1>>>>' };
+    expect(overprints(page)).toStrictEqual(['fill true 1', 'stroke true 1', 'fill false 0', 'stroke false 0']);
+  });
+
+  it('applies the flags of a graphics state read before when gs selects it again', () => {
+    const page: TestPage = { content: `/A gs ${FILL} /Z gs ${FILL} /A gs ${FILL}`, resources: '/ExtGState<</A 101 0 R/Z<</op false/OPM 0>>>>' };
+    expect(overprints(page, [{ number: 101, body: '<</Type/ExtGState/op true/OPM 1>>' }])).toStrictEqual(['fill true 1', 'fill false 0', 'fill true 1']);
+  });
+
+  it('gives a form, an image, a shading and text the flags of the state they are drawn in, the stroking one to a text stroke', () => {
+    const page: TestPage = {
+      content: '/S gs /F Do /Im Do /Sh sh BT /F1 10 Tf 2 Tr (A) Tj ET',
+      resources: '/ExtGState<</S<</OP false/op true/OPM 1>>>>/XObject<</F 100 0 R/Im 101 0 R>>/Shading<</Sh 102 0 R>>/Font<</F1 103 0 R>>',
+    };
+    const objects: ReadonlyArray<TestObject> = [
+      form(100, `0 0 1 RG ${BOTH}`),
+      { number: 101, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', '\u0000') },
+      { number: 102, body: '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>' },
+      { number: 103, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    ];
+    expect(overprints(page, objects)).toStrictEqual([
+      'fill true 1',
+      'stroke false 1',
+      'image true 1',
+      'shading true 1',
+      'text-fill true 1',
+      'text-stroke false 1',
+    ]);
+  });
+
+  it('walks both draws of a form whose states differ only in op under once-per-state', () => {
+    const page: TestPage = {
+      content: '/On gs /F Do /Off gs /F Do /On gs /F Do',
+      resources: '/ExtGState<</On<</op true>>/Off<</op false>>>>/XObject<</F 100 0 R>>',
+    };
+    const { paints, walk: result } = walk(page, [form(100, `1 g ${FILL}`)], { forms: 'once-per-state' });
+    expect([paints.map(({ overprint }) => overprint), result.formReuse]).toStrictEqual([[true, false], { skipped: 1, pastBounds: 0 }]);
   });
 });
 
@@ -2425,10 +2503,10 @@ const greyState = (index: number): string => `${grey(index)} g`;
 
 const spotDraw = (name: string): string => `/${name} cs 0.7 sc /F Do`;
 
-// Text state numbers of 21 characters and a colour of four components of 8 to 17 characters, which make a state's key and colour description long.
+// Text state numbers of 21 characters and a colour of four components of 8 to 15 characters, which make a state's key and colour description long.
 const LONG_NUMBER = '-0.000001234567890123';
 const LONG_TEXT_STATE = `${LONG_NUMBER} Tc ${LONG_NUMBER} Tw ${LONG_NUMBER} Tz ${LONG_NUMBER} TL 9999999999999 Ts`;
-const cmykState = (index: number): string => `0.${String(index).padStart(6, '0')} 0.123456789012345 0.223456789012345 0.323456789012345 k`;
+const cmykState = (index: number): string => `0.${String(index).padStart(6, '0')} 0.1234567890123 0.2234567890123 0.3234567890123 k`;
 
 const drawingPage = (draws: number): TestPage => ({ content: '/F Do '.repeat(draws), resources: '/XObject<</F 100 0 R>>' });
 

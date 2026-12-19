@@ -170,6 +170,8 @@ describe('results kept after the next content operation', () => {
       blendMode: 'Normal',
       softMasked: false,
       transfer: false,
+      overprint: false,
+      overprintMode: 0,
       hidden: false,
       transform: [1, 0, 0, 1, 12, 8],
       sources: [{ kind: 'page' }],

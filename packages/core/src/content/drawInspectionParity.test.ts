@@ -15,7 +15,7 @@ import { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-// The inspection entries interpret content without a draw handler, so what a draw handler alone is given must leave their output, warnings and charges as they are. Each figure below was recorded before the soft mask events were extended, on pages with transparency groups and soft masks set in every kind of stream. The undecodable group's digests were recorded again when its warning gained the reason of the error behind it, and its charges are those first recorded. The walkPaints digests were recorded again when each paint and marked-content sequence gained its optional content groups, with the charges unchanged.
+// The inspection entries interpret content without a draw handler, so what a draw handler alone is given must leave their output, warnings and charges as they are. Each figure below was recorded before the soft mask events were extended, on pages with transparency groups and soft masks set in every kind of stream. The undecodable group's digests were recorded again when its warning gained the reason of the error behind it, and its charges are those first recorded. The walkPaints digests were recorded again when each paint and marked-content sequence gained its optional content groups, and when each paint gained its overprint flag and mode, with the charges unchanged.
 
 const isDictionaryEntries = (entry: unknown): entry is PdfDictionaryEntries =>
   typeof entry === 'object' && entry !== null && Reflect.getPrototypeOf(entry) === PdfDictionaryEntries.prototype;
@@ -155,8 +155,8 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'set in a group at alpha 0.5',
     [
-      'walkPaints 083cbe8ee4b1f041 8275 []',
-      'walkPaints once-per-state 2a2333e76f28f0d1 8275 []',
+      'walkPaints ed6d062d3d391d9e 8275 []',
+      'walkPaints once-per-state c6b2f59c3383e720 8275 []',
       'extractText 56fc39fd3a2925d9 7473 []',
       'listColorants d2bedfdc9404b29d 30268 []',
       'listFonts ba5560a2606995b9 31653 []',
@@ -165,8 +165,8 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'set in a mask group',
     [
-      'walkPaints 281cfb9c51b2f3ac 8003 []',
-      'walkPaints once-per-state f3609adb12fc2b07 8003 []',
+      'walkPaints da105232f8e37236 8003 []',
+      'walkPaints once-per-state 8569db8b690b9f54 8003 []',
       'extractText 56fc39fd3a2925d9 7197 []',
       'listColorants d2bedfdc9404b29d 30244 []',
       'listFonts ba5560a2606995b9 31629 []',
@@ -175,8 +175,8 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'undecodable group',
     [
-      'walkPaints 03d78a767f30af4b 5012 [content-unreadable]',
-      'walkPaints once-per-state 57b7671b835a0175 5012 [content-unreadable]',
+      'walkPaints da74846fcc1a3cfd 5012 [content-unreadable]',
+      'walkPaints once-per-state 9320816349d5098a 5012 [content-unreadable]',
       'extractText 41b02166e0a3b3a8 4290 [content-unreadable]',
       'listColorants 2e6c7c310a5a5275 30244 [content-unreadable]',
       'listFonts 569c48edb21887ec 31629 []',
@@ -185,8 +185,8 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'stream soft mask',
     [
-      'walkPaints 95b61ea6f6737ca3 4674 []',
-      'walkPaints once-per-state 11e02f2c3894389f 4674 []',
+      'walkPaints dc500d9101948174 4674 []',
+      'walkPaints once-per-state ef3acfab480942c1 4674 []',
       'extractText 56fc39fd3a2925d9 3993 []',
       'listColorants d2bedfdc9404b29d 30237 []',
       'listFonts ba5560a2606995b9 31622 []',
@@ -195,8 +195,8 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'unbalanced Q',
     [
-      'walkPaints cdb8a1da47902534 5042 [renderers-differ,renderers-differ]',
-      'walkPaints once-per-state edc3a5d79a19b90d 5042 [renderers-differ,renderers-differ]',
+      'walkPaints 66e8606939794437 5042 [renderers-differ,renderers-differ]',
+      'walkPaints once-per-state fad904260f5afc33 5042 [renderers-differ,renderers-differ]',
       'extractText 0d415eb5eb9998f2 4325 []',
       'listColorants d2bedfdc9404b29d 30284 []',
       'listFonts f5fd3677a152fae7 31669 []',
@@ -205,8 +205,8 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'set in a glyph procedure',
     [
-      'walkPaints f97149cfe9d97206 11820 []',
-      'walkPaints once-per-state cdfd10ee6ee819f2 11820 []',
+      'walkPaints 0fb75f014fec7ea5 11820 []',
+      'walkPaints once-per-state 1316c286517628ce 11820 []',
       'extractText e141ec379cd89fcc 10910 []',
       'listColorants d2bedfdc9404b29d 31705 []',
       'listFonts 794b81475c6480ab 32665 []',
@@ -215,8 +215,8 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'set in a tiling cell',
     [
-      'walkPaints 12e5123f4edff9a5 7978 []',
-      'walkPaints once-per-state 4bd475404a4cbdc0 7978 []',
+      'walkPaints 25307d5beb8630aa 7978 []',
+      'walkPaints once-per-state b387090ab7fca3e4 7978 []',
       'extractText 56fc39fd3a2925d9 7188 []',
       'listColorants d2bedfdc9404b29d 30251 []',
       'listFonts ba5560a2606995b9 31636 []',
@@ -225,8 +225,8 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'set in a form',
     [
-      'walkPaints a65cffd276c40563 8529 []',
-      'walkPaints once-per-state 22f239b4e44e4464 8529 []',
+      'walkPaints e03c3e219efa5e7e 8529 []',
+      'walkPaints once-per-state 93687a46beb335e3 8529 []',
       'extractText 3631e0cbd2451f6b 7682 []',
       'listColorants d2bedfdc9404b29d 30294 []',
       'listFonts f5fd3677a152fae7 31679 []',
@@ -235,8 +235,8 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'group not a stream',
     [
-      'walkPaints 0cac5e2c417e52a3 976 []',
-      'walkPaints once-per-state 0481b62053b41f24 976 []',
+      'walkPaints dccc8adc827057ba 976 []',
+      'walkPaints once-per-state bb08eb8adfb69b5c 976 []',
       'extractText 56fc39fd3a2925d9 440 []',
       'listColorants d2bedfdc9404b29d 30191 []',
       'listFonts ba5560a2606995b9 31576 []',
@@ -245,8 +245,8 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'replaced and removed',
     [
-      'walkPaints 2b161da5de5b1209 5068 []',
-      'walkPaints once-per-state c555aa046584acbb 5068 []',
+      'walkPaints 305e7c39768c302c 5068 []',
+      'walkPaints once-per-state 2d8b97af58661a99 5068 []',
       'extractText 0d415eb5eb9998f2 4351 []',
       'listColorants d2bedfdc9404b29d 30310 []',
       'listFonts f5fd3677a152fae7 31695 []',
@@ -255,8 +255,8 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'inline image keys past a name',
     [
-      'walkPaints c4531ae574c78646 3841 [renderers-differ]',
-      'walkPaints once-per-state 7848505265aadc2b 3841 [renderers-differ]',
+      'walkPaints e6d46b81cfff8dee 3841 [renderers-differ]',
+      'walkPaints once-per-state 826054e94dea2b01 3841 [renderers-differ]',
       'extractText 56fc39fd3a2925d9 3199 []',
       'listColorants d2bedfdc9404b29d 30399 []',
       'listFonts ba5560a2606995b9 31784 []',
@@ -265,8 +265,8 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'set inside q and restored past',
     [
-      'walkPaints 18e73c42da1c3e4c 5076 []',
-      'walkPaints once-per-state dc50b40bb8773f64 5076 []',
+      'walkPaints 67df7548249caf44 5076 []',
+      'walkPaints once-per-state ef48e573de1cc3b1 5076 []',
       'extractText 3631e0cbd2451f6b 4358 []',
       'listColorants d2bedfdc9404b29d 30317 []',
       'listFonts f5fd3677a152fae7 31702 []',
@@ -275,8 +275,8 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'set in an annotation appearance',
     [
-      'walkPaints 3bc472e21c169fd9 10887 []',
-      'walkPaints once-per-state 7c0a7034b95d0d9b 5015 []',
+      'walkPaints 80d809863d45c8a3 10887 []',
+      'walkPaints once-per-state 6ba8950e947e7e56 5015 []',
       'extractText 3631e0cbd2451f6b 4282 []',
       'listColorants d2bedfdc9404b29d 35903 []',
       'listFonts f5fd3677a152fae7 37288 []',

@@ -67,10 +67,12 @@ Compare defined text with `===`, since `trim()` can remove a leading U+00A0 (`#C
 
 ## What a paint carries
 
-Each paint also carries its operation, alpha, blend mode, soft mask, transform, the content streams it is in, its open marked content and the optional content groups it is under ([Optional content](#optional-content)).
+Each paint also carries its operation, alpha, blend mode, soft mask, overprint, transform, the content streams it is in, its open marked content and the optional content groups it is under ([Optional content](#optional-content)).
 A paint whose current transformation matrix is not finite has `transform: undefined`, with a `bad-operands` warning and `complete: false`, so no `transform` holds NaN or infinity; it still says `none` where it leaves no mark. The paints of a tiling pattern's cell that a paint under such a matrix draws are reported the same way, since the area the cell fills has no position, though the pattern matrix that places the cell is finite.
 A paint whose alpha, the product of its alpha constants and those of its groups, is not finite has `alpha: undefined`, with a `bad-operands` warning and `complete: false`; what it marks is judged from that product as for any other paint.
 What it shares with other paints is frozen, so the walk allocates one object a paint.
+
+`overprint` says whether the paint overprints ([ISO 32000-1:2008, 8.6.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)): a stroke or text stroke gives the stroking flag `OP`, and a fill, image, image mask, shading or text fill the nonstroking flag `op`, as the graphics state parameter dictionaries that `gs` selects set them (8.4.5, Table 58). An `OP` entry with no `op` entry beside it sets both flags, and an `op` entry alone sets only the nonstroking one. `overprintMode` is the `OPM` in force, 0 or 1, whether or not the paint overprints. Both flags start false and the mode 0, `q` and `Q` save and restore them, and a form starts with those of the content that draws it. An entry that is not a boolean, or an `OPM` other than 0 or 1, is ignored. An annotation without an appearance gives `overprint: false` and `overprintMode: 0`.
 
 ## Optional content
 
@@ -132,6 +134,7 @@ The state holds everything a form inherits that can change a paint it reports:
 - the alpha constants
 - the blend mode
 - whether a soft mask and a transfer function are set
+- the overprint flags and overprint mode
 - the enclosing transparency groups
 - whether optional content hides the draw
 - how many marked-content sequences are open and whether optional content hides one of them, in any reading and in one renderers agree on

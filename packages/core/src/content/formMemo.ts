@@ -123,6 +123,9 @@ const STATE = {
   blendMode: state => text(state.blendMode),
   // Paints read only whether a soft mask or a transfer function is set; a soft mask's own group is drawn where gs sets it.
   softMask: state => flag(state.softMask !== undefined),
+  strokeOverprint: state => flag(state.strokeOverprint),
+  fillOverprint: state => flag(state.fillOverprint),
+  overprintMode: state => num(state.overprintMode),
   transfer: state => flag(state.transfer !== undefined),
   // Kept only for a draw handler, which a memoised interpretation refuses.
   line: undefined,
