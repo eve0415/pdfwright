@@ -16,7 +16,14 @@ import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { srgbColorSource } from '../color/srgbSource.ts';
 import { HELD_FONTS_HELD } from '../content/fontSelections.ts';
-import { CLIP_PATHS_HELD, DEFAULT_KEPT_CONTENT_BYTES, interpretPage, KEPT_GRAPHICS_STATES } from '../content/interpreter.ts';
+import {
+  CLIP_PATHS_HELD,
+  DEFAULT_KEPT_CONTENT_BYTES,
+  DRAWN_CLIP_PATH_BYTES,
+  DRAWN_CLIP_PATHS,
+  interpretPage,
+  KEPT_GRAPHICS_STATES,
+} from '../content/interpreter.ts';
 import { OptionalContent, selectedGroups } from '../content/optionalContent.ts';
 import { holdDocument, nestHeld } from '../document/documentHeld.ts';
 import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../document/documentInternals.ts';
@@ -135,15 +142,6 @@ export interface RenderedPage {
   readonly warnings: ReadonlyArray<RenderWarning>;
 }
 
-/**
- * The bytes the paths, text clip glyphs and the fonts of those glyphs may count at once, `maxClipPathBytes` of the interpretation, at the default keptStateScaleBytes, which scales it: 4.5 MiB, past which ResourceLimitError `clip-paths` ends the page.
- * It exceeds the largest clipping path the renderer draws, 4,325,393 bytes: MAX_PATH_SEGMENTS curves, each in a subpath of its own, two verb bytes and four points of 16 bytes each, and a last move of 17 bytes, so that no clipping path that can be drawn ends a page alone; text clips count 164 bytes a glyph and each font of their glyphs at least 768 bytes once for each text object (DrawFont `counted`), so that more than 28,771 glyphs kept in clips at once end the page, and fewer beside their fonts: 28,765 glyphs in one Helvetica written directly in the page's resources, which counts 1,181 bytes.
- */
-const RENDER_CLIP_PATH_BYTES = 4_718_592;
-
-/** The clipping paths a page keeps at once, `maxClipPaths` of the interpretation, at the default keptStateScaleBytes, which scales it: 8,192: measured on Node 26, the clipping paths kept hold up to about 10.2 MiB of records between the interpreter's nodes and the renderer's records, as 8,191 triangle clips do, and 8,191 clipping rectangles about 7.5 MiB with their paths, about 960 bytes each, beside a mask for a node that is not a rectangle, which maxRenderBytes reserves; past it ResourceLimitError `clip-paths` ends the page. */
-const RENDER_CLIP_PATHS = 8192;
-
 /** The limits a render gives the content interpretation beside the document's own. */
 export type RenderInterpretation = Pick<
   InterpretOptions,
@@ -152,8 +150,8 @@ export type RenderInterpretation = Pick<
 
 // The limits renderPage gives the content interpretation under `keptStateScaleBytes`, which scales the clipping paths kept, their bytes, the content kept and the graphics states kept.
 const renderInterpretation = (keptStateScaleBytes: number): RenderInterpretation => ({
-  maxClipPaths: scaledCount(RENDER_CLIP_PATHS, keptStateScaleBytes),
-  maxClipPathBytes: scaledBound(RENDER_CLIP_PATH_BYTES, keptStateScaleBytes),
+  maxClipPaths: scaledCount(DRAWN_CLIP_PATHS, keptStateScaleBytes),
+  maxClipPathBytes: scaledBound(DRAWN_CLIP_PATH_BYTES, keptStateScaleBytes),
   maxDrawnClipSegments: MAX_PATH_SEGMENTS,
   maxDrawnPathSegments: MAX_PATH_SEGMENTS,
   maxKeptContentBytes: scaledBound(DEFAULT_KEPT_CONTENT_BYTES, keptStateScaleBytes),

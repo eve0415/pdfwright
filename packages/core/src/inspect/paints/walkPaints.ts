@@ -7,11 +7,13 @@ import type {
   DrawnEvent,
   DrawShape,
   InterpretControl,
+  InterpretOptions,
   MarkedContent,
   MissingAppearanceEvent,
   PaintEvent,
 } from '../../content/interpreter.ts';
 import type { OptionalContentSelection } from '../../content/optionalContent.ts';
+import type { HeldAccount } from '../../document/heldBytes.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
@@ -363,6 +365,10 @@ const freezeSource = (source: ContentSource): PaintSource => {
  */
 export interface PaintExtension<G extends object, E extends object> {
   readonly start: (walk: PaintWalkHandle<E>) => PaintFields<G>;
+  /** The bounds on the clipping paths kept that the walk gives the content interpretation in place of its defaults, and what `kept.clips` takes for the walk's copy of each clipping path kept while a held-bytes ledger with a bound counts it (InterpretOptions `kept.clipCopies`); absent, the interpretation's defaults and no copies. */
+  readonly clips?: Required<Pick<InterpretOptions, 'maxClipPaths' | 'maxClipPathBytes'>> & {
+    readonly copies: { readonly node: number; readonly point: number };
+  };
 }
 
 /** What a walker lends its extension. */
@@ -374,6 +380,8 @@ export interface PaintWalkHandle<E extends object> {
   /** The frozen snapshots paints carry of their sources and marked content. */
   readonly sources: (sources: ReadonlyArray<ContentSource>) => ReadonlyArray<PaintSource>;
   readonly markedContent: (sequences: ReadonlyArray<MarkedContent>) => ReadonlyArray<PaintMarkedContent>;
+  /** A count named `holder` on the call's held-bytes ledger while it has a bound, undefined otherwise; what it holds when the walk ends, returns or throws, is given back then. */
+  readonly account: (holder: string) => HeldCount | undefined;
 }
 
 /** What an extension does in a walk. */
@@ -406,6 +414,8 @@ class PaintWalker<G extends object, E extends object> {
   private readonly defaults: DefaultColorSpaces;
   private readonly palettes: IndexedPalettes;
   private readonly tints: TintTransforms;
+  // The counts the extension made, given back when the call ends.
+  private readonly accounts: Array<HeldAccount> = [];
   private readonly visit: (item: (PagePaint & G) | E) => InterpretControl;
   readonly extension: PaintFields<G>;
   private readonly sourceSnapshots = new WeakMap<ReadonlyArray<ContentSource>, ReadonlyArray<PaintSource>>();
@@ -436,7 +446,7 @@ class PaintWalker<G extends object, E extends object> {
     parts: NonNullable<ReturnType<typeof internalsOf>>,
     visit: (item: (PagePaint & G) | E) => 'stop' | undefined,
     extension: PaintExtension<G, E>,
-    tintsHeld?: HeldCount,
+    holding?: HeldBytes,
   ) {
     this.read = value => {
       if (value?.kind === 'reference') {
@@ -456,7 +466,7 @@ class PaintWalker<G extends object, E extends object> {
     this.objects = parts.objects;
     this.defaults = new DefaultColorSpaces(this.read);
     this.palettes = new IndexedPalettes(parts, this.read);
-    this.tints = new TintTransforms(parts, this.read, undefined, tintsHeld);
+    this.tints = new TintTransforms(parts, this.read, undefined, holding?.account('The tint transforms'));
     // A callback without type checking can return anything; only `stop` stops.
     this.visit = item => (visit(item) === 'stop' ? 'stop' : undefined);
     this.extension = extension.start({
@@ -467,12 +477,22 @@ class PaintWalker<G extends object, E extends object> {
       report: (depth, make) => this.report(depth, make),
       sources: sources => this.sources(sources),
       markedContent: sequences => this.markedContent(sequences),
+      account: holder => {
+        const account = holding?.account(holder);
+        if (account !== undefined) {
+          this.accounts.push(account);
+        }
+        return account;
+      },
     });
   }
 
   /** Gives back what the walker took through its counts, when the call ends. */
   releaseHeld(): void {
     this.tints.releaseHeld();
+    for (const account of this.accounts) {
+      account.release(account.rawBytes);
+    }
   }
 
   private deliver(paint: PagePaint & G): InterpretControl {
@@ -1120,8 +1140,9 @@ const walk = <G extends object, E extends object>(
     holding?.account('The font programs'),
   );
   const reader = mode === 'ignore' ? 'ignore' : new OptionalContent(parts, mode, holding?.account('The optional content'));
-  const walker = new PaintWalker(parts, visit, extension, holding?.account('The tint transforms'));
+  const walker = new PaintWalker(parts, visit, extension, holding);
   const { draw } = walker.extension;
+  const { clips } = extension;
   const readHeld = holding?.account('The objects read');
   // Every object the walk reads from the source is one a renderer reads too, and a renderer that fails to read one draws the page otherwise.
   const read = new Set<number>();
@@ -1138,6 +1159,7 @@ const walk = <G extends object, E extends object>(
           fonts,
           ...limits,
           ...INSPECTION_KEPT_CONTENT_LIMITS,
+          ...(clips === undefined ? null : { maxClipPaths: clips.maxClipPaths, maxClipPathBytes: clips.maxClipPathBytes }),
           maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
           annotations: options.annotations ?? 'none',
           optionalContent: reader,
@@ -1153,6 +1175,7 @@ const walk = <G extends object, E extends object>(
                   content: holding.account('The kept content'),
                   fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
                   forms: holding.account('The form states'),
+                  ...(clips === undefined ? null : { clipCopies: clips.copies }),
                 },
           paint: (event, _font, shape) => walker.paint(event, shape),
           ...(draw === undefined ? null : { draw }),

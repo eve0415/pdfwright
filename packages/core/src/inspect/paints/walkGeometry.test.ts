@@ -11,6 +11,7 @@ import { interpretPage } from '../../content/interpreter.ts';
 import { IDENTITY, multiply, transformPoint } from '../../content/matrix.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
+import { HeldBytes } from '../../document/heldBytes.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -18,7 +19,7 @@ import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../../testing/textPdf.ts';
 
-import { walkGeometry } from './walkGeometry.ts';
+import { walkGeometry, walkGeometryHeld } from './walkGeometry.ts';
 import { walkPaints } from './walkPaints.ts';
 
 interface Walked {
@@ -331,6 +332,220 @@ describe('maxPathPoints', () => {
   });
 });
 
+// Whether walkPaints reads the first page of `bytes` without refusing it.
+const readByWalkPaints = (bytes: Uint8Array): boolean => walkPaints(loadDocument(bytes), 0, () => undefined).complete;
+
+// One clipping path of `points` points in `subpaths` closed subpaths, each a move, lines and h, then a fill under it.
+const subpathsClip = (points: number, subpaths: number): Uint8Array =>
+  bytesOf({
+    content: `${Array.from({ length: subpaths }, (_, at) => {
+      const lines = Math.floor(points / subpaths) + (at < points % subpaths ? 1 : 0) - 1;
+      return `0 0 m${' 1 0 l 0 1 l'.repeat(lines >> 1)}${lines % 2 === 1 ? ' 1 1 l' : ''} h`;
+    }).join(' ')} W n 0 0 1 1 re f`,
+  });
+
+// `count` text objects in render mode 7, each between q and Q and showing `glyphs` glyphs of Helvetica, then `extra` glyphs in one more.
+const textClips = (count: number, glyphs: number, extra: number): Uint8Array =>
+  bytesOf({
+    content: `${`q BT /F1 1 Tf 7 Tr (${'A'.repeat(glyphs)}) Tj ET Q `.repeat(count)}${extra > 0 ? `q BT /F1 1 Tf 7 Tr (${'A'.repeat(extra)}) Tj ET Q ` : ''}0 0 1 1 re f`,
+    resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>',
+  });
+
+// Four dash arrays of 16,000 values and one of `last`, each set after a q so that the saved states hold the ones before it, and a stroke under them.
+const heldDashes = (last: number): Uint8Array =>
+  bytesOf({
+    content: `${[16_000, 16_000, 16_000, 16_000, last].map(length => `q [${'1 '.repeat(length)}] 0 d `).join('')}0 0 m 10 0 l S${' Q'.repeat(5)}`,
+  });
+
+// The reason of the ResourceLimitError walking the first page of `bytes` throws, undefined when it returns; any other error is thrown on.
+const refusedReason = (bytes: Uint8Array): string | undefined => {
+  try {
+    walked(bytes);
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return error.reason;
+    }
+    throw error;
+  }
+  return undefined;
+};
+
+describe('limits of the draw handler', () => {
+  it('keeps 8,192 clipping paths at once and throws clip-paths at one more, which walkPaints reads', () => {
+    const nested = (clips: number): Uint8Array => bytesOf({ content: `${'0 0 1 1 re W n '.repeat(clips)}0 0 1 1 re f` });
+    const atLimit = walked(nested(8192));
+    expect([atLimit.walk.paints, atLimit.items.length - atLimit.paints.length, atLimit.walk.complete]).toStrictEqual([1, 8192, true]);
+    expect(refusedReason(nested(8193))).toBe('clip-paths');
+    expect(readByWalkPaints(nested(8193))).toBe(true);
+    // A clipping path Q drops is no longer kept, so more than 8,192 over the page pass.
+    const dropped = walked(bytesOf({ content: `${'q 0 0 1 1 re W n Q '.repeat(8193)}0 0 1 1 re f` }));
+    expect([dropped.items.length - dropped.paints.length, dropped.walk.complete]).toStrictEqual([8193, true]);
+  });
+
+  // 277,564 points and as many verbs and 4 closes, at one byte a verb and 16 a point, are 4,718,592 bytes; a fifth subpath closes once more.
+  it('keeps clipping paths of 4,718,592 bytes at once and throws clip-paths at one byte more, which walkPaints reads', () => {
+    const atLimit = walked(subpathsClip(277_564, 4));
+    expect([atLimit.items.flatMap(item => (item.operation === 'clip' ? [item.clip.path?.segments.length] : [])), atLimit.walk.complete]).toStrictEqual([
+      [277_568],
+      true,
+    ]);
+    expect(refusedReason(subpathsClip(277_564, 5))).toBe('clip-paths');
+    expect(readByWalkPaints(subpathsClip(277_564, 5))).toBe(true);
+  });
+
+  // 256 text objects of 1,024 glyphs: each text clip Q drops counts against the page's glyphs, but only one is kept at a time.
+  it('adds 262,144 glyphs to clips over the page and throws clip-glyphs at one more, which walkPaints reads', () => {
+    const atLimit = walked(textClips(256, 1024, 0));
+    expect([atLimit.items.length - atLimit.paints.length, atLimit.walk.complete]).toStrictEqual([256, true]);
+    expect(refusedReason(textClips(256, 1024, 1))).toBe('clip-glyphs');
+    expect(readByWalkPaints(textClips(256, 1024, 1))).toBe(true);
+  });
+
+  it('holds 65,536 values in the dash arrays of the saved graphics states and throws graphics-state-operands at one more, which walkPaints reads', () => {
+    const atLimit = walked(heldDashes(1536));
+    expect([atLimit.paints.map(({ line }) => line?.dash.length), atLimit.walk.complete]).toStrictEqual([[1536], true]);
+    expect(refusedReason(heldDashes(1537))).toBe('graphics-state-operands');
+    expect(readByWalkPaints(heldDashes(1537))).toBe(true);
+    // Five arrays of 16,000 values, 80,000 in all.
+    expect(refusedReason(heldDashes(16_000))).toBe('graphics-state-operands');
+    expect(readByWalkPaints(heldDashes(16_000))).toBe(true);
+  });
+});
+
+// With no parsed object kept between reads, the document's caches count nothing, so the counted peak is where the call refuses.
+const uncached = (bytes: Uint8Array): ReturnType<typeof loadDocument> => loadDocument(bytes, { parsedObjectCacheBytes: 0 });
+
+describe('held bytes', () => {
+  // Two rectangles and a text clip of two glyphs, nested, twice between q and Q: what Q drops is given back, so the clips of one group are counted at once and those of two would count twice.
+  const group = 'q 0.5 0.5 9 9 re W n 1.5 1.5 7 7 re W n BT /F1 1 Tf 7 Tr 2 2 Td (AB) Tj ET Q ';
+  const nested = bytesOf({ content: `${group}${group}0 0 1 1 re f`, resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' });
+
+  // The clipping paths of one group take 4,799 bytes, which the ledger counts at 1.1 times: the interpreter's 69 bytes for each rectangle, 164 for each glyph and 1,181 for Helvetica, and the copies' 640 bytes a node and 88 a point, a glyph three points.
+  it("counts the walk's copies of the clipping paths kept beside the interpreter's, and gives them back at Q", () => {
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    const walk = walkGeometryHeld(uncached(nested), 0, () => undefined, {}, held);
+    expect([walk.complete, held.usedBytes, held.peakBytes, held.accounts.find(({ holder }) => holder === 'The clipping paths')?.peakBytes]).toStrictEqual([
+      true,
+      0,
+      12_629,
+      4799,
+    ]);
+  });
+
+  it('walks the page under a maxHeldBytes of its peak and refuses it one byte below with max-held-bytes', () => {
+    const atPeak = walkGeometry(uncached(nested), 0, () => undefined, { maxHeldBytes: 12_629 });
+    expect(atPeak.complete).toBe(true);
+    let refused: unknown;
+    try {
+      walkGeometry(uncached(nested), 0, () => undefined, { maxHeldBytes: 12_628 });
+    } catch (error: unknown) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(ResourceLimitError);
+    // The refusal's detail names the holder, here the clipping paths with the copies.
+    expect(refused).toStrictEqual(expect.objectContaining({ reason: 'max-held-bytes' }));
+    expect(refused instanceof Error ? /^(.+?) would hold more than /u.exec(refused.message)?.[1] : undefined).toBe('The clipping paths');
+  });
+
+  // Two fills of 1,000 points in a tiling pattern's colour, each giving an area node, a copy of its path in page space; the second paint gives back what the first's node holds.
+  const tiledFills = (): Uint8Array => {
+    const fill = `0 0 m${' 1 0 l 0 1 l'.repeat(499)} 1 1 l f `;
+    return bytesOf({ content: `/Pattern cs /P1 scn ${fill}${fill}`, resources: PATTERN }, tiling('0 1 0 rg 0 0 5 5 re f'));
+  };
+
+  // An area node of 1,000 points takes 640 bytes and 88 a point, 88,640, held once at a time.
+  it("counts the walk's copy of each tiling pattern's area and gives it back at the next paint", () => {
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    const items: Array<GeometryPaint | GeometryClip> = [];
+    const walk = walkGeometryHeld(uncached(tiledFills()), 0, item => void items.push(item), {}, held);
+    expect(items.flatMap(item => (item.operation === 'clip' && item.clip.kind === 'pattern-fill' ? [item.clip.path?.points.length] : []))).toStrictEqual([
+      2000, 2000,
+    ]);
+    expect([walk.complete, held.usedBytes, held.peakBytes, held.accounts.find(({ holder }) => holder === 'The tiling areas')?.peakBytes]).toStrictEqual([
+      true,
+      0,
+      92_368,
+      88_640,
+    ]);
+  });
+
+  // A paint in a deeper stream, and a clip, a form's BBox among them, end the hold of the area before them: it is held while its cell is drawn, and no longer once the form F begins.
+  it("gives back a tiling pattern's area at the first clip or paint after its cell, in a deeper stream too", () => {
+    const fill = `0 0 m${' 1 0 l 0 1 l'.repeat(499)} 1 1 l f`;
+    const bytes = bytesOf({ content: `q /Pattern cs /P1 scn ${fill} Q /F Do`, resources: `${PATTERN}/XObject<</F 100 0 R>>` }, [
+      { number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 1 1 re f') },
+      ...tiling('0 1 0 rg 0 0 5 5 re f'),
+    ]);
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    const seen: Array<readonly [string | undefined, number | undefined]> = [];
+    walkGeometryHeld(
+      uncached(bytes),
+      0,
+      item => void seen.push([summary([item])[0], held.accounts.find(({ holder }) => holder === 'The tiling areas')?.rawBytes]),
+      {},
+      held,
+    );
+    expect(seen).toStrictEqual([
+      ['clip 0 pattern-fill', 88_640],
+      ['clip 1 bbox < 0', 88_640],
+      ['fill @ 1 0', 88_640],
+      ['clip 2 bbox', 0],
+      ['fill @ 2', 0],
+    ]);
+  });
+
+  // A soft mask's group, drawn at gs (11.6.5.2), ends the hold of the area before it too, before its BBox is clipped.
+  it("gives back a tiling pattern's area when a soft mask's group begins", () => {
+    const fill = `0 0 m${' 1 0 l 0 1 l'.repeat(499)} 1 1 l f`;
+    const bytes = bytesOf(
+      { content: `q /Pattern cs /P1 scn ${fill} Q /SM gs`, resources: `${PATTERN}/ExtGState<</SM<</SMask<</S/Luminosity/G 100 0 R>>>>>>` },
+      [
+        { number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceGray>>', '1 g 0 0 1 1 re f') },
+        ...tiling('0 1 0 rg 0 0 5 5 re f'),
+      ],
+    );
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    const seen: Array<readonly [string | undefined, number | undefined]> = [];
+    walkGeometryHeld(
+      uncached(bytes),
+      0,
+      item => void seen.push([summary([item])[0], held.accounts.find(({ holder }) => holder === 'The tiling areas')?.rawBytes]),
+      {},
+      held,
+    );
+    expect(seen).toStrictEqual([
+      ['clip 0 pattern-fill', 88_640],
+      ['clip 1 bbox < 0', 88_640],
+      ['fill @ 1 0', 88_640],
+      ['clip 2 bbox', 0],
+      ['fill @ 2', 0],
+    ]);
+  });
+
+  // The reason and holder of the ResourceLimitError walking tiledFills under `maxHeldBytes` throws, undefined when it returns; any other error is thrown on.
+  const refusal = (maxHeldBytes: number): readonly [string, string | undefined] | undefined => {
+    try {
+      walkGeometry(uncached(tiledFills()), 0, () => undefined, { maxHeldBytes });
+    } catch (error: unknown) {
+      if (error instanceof ResourceLimitError) {
+        return [error.reason, /^(.+?) would hold more than /u.exec(error.message)?.[1]];
+      }
+      throw error;
+    }
+    return undefined;
+  };
+
+  // The ledger holds 2,176 bytes when the first area is reserved, so a bound of 90,815 refuses the area itself, where one without its 88 bytes a point would pass it.
+  it("walks the page under a maxHeldBytes of its peak, refuses it one byte below, and refuses a tiling pattern's area one byte below what it needs", () => {
+    expect([refusal(92_368), refusal(92_367), refusal(90_816), refusal(90_815)]).toStrictEqual([
+      undefined,
+      ['max-held-bytes', 'The content interpretation'],
+      ['max-held-bytes', 'The clipping paths'],
+      ['max-held-bytes', 'The tiling areas'],
+    ]);
+  });
+});
+
 describe('options', () => {
   const page = bytesOf({ content: `${TRIANGLE} f` });
   const refused = (options: unknown): string => {
@@ -447,12 +662,41 @@ const PARITY_PAGES: ReadonlyArray<ParityPage> = [
     [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Matrix[2 0 0 2 5 5]', '1 1 3 3 re W n 0 0 5 5 re f') }],
     {},
   ],
+  [
+    'a form whose data does not inflate',
+    { content: `/F Do ${TRIANGLE} f`, resources: '/XObject<</F 100 0 R>>' },
+    [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Filter/FlateDecode', 'not deflated') }],
+    {},
+  ],
+  [
+    'an annotation appearance whose data does not inflate',
+    { content: `${TRIANGLE} f`, entries: '/Annots[100 0 R]' },
+    [
+      { number: 100, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 101 0 R>>>>' },
+      { number: 101, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Filter/FlateDecode', 'not deflated') },
+    ],
+    { annotations: 'printable' },
+  ],
+  ['a string as the operand of w', { content: `(x) w ${TRIANGLE} S` }, [], {}],
 ];
 
 describe('parity with walkPaints', () => {
   it.each(PARITY_PAGES)('gives the paints, warnings and result of walkPaints on a page with %s', (_name, page, objects, { catalog, ...options }) => {
     const [painted, geometry] = both(bytesOf(page, objects, catalog), options);
     expect(geometry).toStrictEqual(painted);
+  });
+
+  // The pages of damaged content above, which a draw handler interprets otherwise than walkPaints does, so that their parity is not that of two walks without a warning.
+  it('warns of damaged content as walkPaints does, and is incomplete', () => {
+    const damaged = PARITY_PAGES.slice(-3).map(([_name, page, objects, { catalog, ...options }]) => {
+      const { walk } = walked(bytesOf(page, objects, catalog), options);
+      return [walk.complete, walk.warnings.map(({ code }) => code)];
+    });
+    expect(damaged).toStrictEqual([
+      [false, ['content-unreadable']],
+      [false, ['content-unreadable']],
+      [false, ['bad-operands']],
+    ]);
   });
 
   // The interpreter's clip events, with each path mapped by its matrix, as walkGeometry should give them; the areas of tiling patterns are walkGeometry's own.
