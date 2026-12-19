@@ -78,6 +78,8 @@ class GeometryProjection {
   private lastRaw: RawPath | undefined = undefined;
   private lastPath: PaintPath | undefined = undefined;
   private readonly lines = new WeakMap<LineStyle, PaintLine>();
+  // The interpreter gives each `w`, `J`, `j`, `M` and `gs` a new LineStyle holding the dash array `d` or `D` last set, which is copied once.
+  private readonly dashes = new WeakMap<ReadonlyArray<number>, ReadonlyArray<number>>();
 
   constructor(maxPathPoints: number, damaged: (detail: string) => void) {
     this.maxPathPoints = maxPathPoints;
@@ -136,12 +138,21 @@ class GeometryProjection {
         cap: CAPS[style.cap] ?? 'butt',
         join: JOINS[style.join] ?? 'miter',
         miterLimit: style.miterLimit,
-        dash: Object.freeze([...style.dash]),
+        dash: this.dash(style.dash),
         dashPhase: style.dashPhase,
       });
       this.lines.set(style, line);
     }
     return line;
+  }
+
+  private dash(lengths: ReadonlyArray<number>): ReadonlyArray<number> {
+    let dash = this.dashes.get(lengths);
+    if (dash === undefined) {
+      dash = Object.freeze([...lengths]);
+      this.dashes.set(lengths, dash);
+    }
+    return dash;
   }
 }
 

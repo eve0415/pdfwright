@@ -185,6 +185,13 @@ describe('line style', () => {
     ]);
   });
 
+  it('gives the strokes under one dash array one dash object, whatever else of the line changes', () => {
+    const lines = walked(bytesOf({ content: `[3 1 2] 0.5 d ${STROKE} 2 w ${STROKE}` })).paints.map(({ line }) => line);
+    expect(lines.map(line => line?.width)).toStrictEqual([1, 2]);
+    expect(lines[0]?.dash).toBe(lines[1]?.dash);
+    expect(lines[0]?.dash).toStrictEqual([3, 1, 2]);
+  });
+
   it('gives a glyph stroke its line and no path', () => {
     const resources = '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
     expect(geometryOf({ content: '0.5 w 1 j BT /F1 12 Tf 2 Tr 10 10 Td (A) Tj ET', resources })).toStrictEqual([
