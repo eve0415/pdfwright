@@ -733,7 +733,7 @@ describe('convertPageToItems', () => {
       expect(boxed(rectangle(-5, 0, 200, 100))).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items: [SQUARE_ITEM] }]);
       expect(boxed(rectangle(0, 0, 200, 100.02))).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items: [SQUARE_ITEM] }]);
       expect(boxed(rectangle(1, 1, 199, 99))).toStrictEqual([SQUARE_ITEM]);
-      // The tolerance is 0.01 / (σ1 + σ2) in the box's space: 0.005 at the identity, and 0.0025 under x 2, y 1, whose two axes differ.
+      // The tolerance is 0.01 / (2·σ1) in the box's space: 0.005 at the identity, and 0.0025 under x 2, y 1.
       expect(boxed(rectangle(0, 0, 200, 100.005))).toStrictEqual([SQUARE_ITEM]);
       expect(boxed(rectangle(0, 0, 200, 100.0051))).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items: [SQUARE_ITEM] }]);
       const stretched = filled([0, 0, 0, 1], 0, 0, 20, 10);
