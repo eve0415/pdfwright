@@ -26,6 +26,7 @@ import type { Length, PdfDate } from '@pdfwright/core';
 
 import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
 
+import { allocateBytes } from '../allocateBytes.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
@@ -969,6 +970,15 @@ const SEPARATION_DECLARATION = [/^1 \[(\S+) (\S+) (\S+) (\S+) \/DeviceCMYK /u, /
 // One component tinting a named process colour, which the model has no raster colour for.
 const PROCESS_DECLARATION = [/^1 \[(\S+) (\S+) (\S+) (\S+) \/DeviceCMYK /u, /^ \/Process\] XC$/u] as const;
 
+// A new array of 255 less each sample, at most as long as the native data that holds the samples.
+const invertedSamples = (samples: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const inverted = allocateBytes(samples.length, 'the inverted raster samples');
+  for (let index = 0; index < samples.length; index++) {
+    inverted[index] = 255 - (samples[index] ?? 0);
+  }
+  return inverted;
+};
+
 const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable => {
   const transparency = used(state, 'transparency', cursor.at()).value;
   // A raster has no opacity, blending or knockout in the model; the alpha-is-shape line paints as the neutral one does outside a knockout group (ISO 32000-1:2008, 11.6.4.3).
@@ -1076,7 +1086,9 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
   if (fill?.kind !== 'spot') {
     return { kind: 'raster', locked, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha };
   }
-  return { kind: 'raster', locked, width, height, bounds, color: { space: 'spot', spot: fill.spot, samples: data.color }, alpha };
+  // Files saved by Illustrator at compatibility 17 store a one-component raster of kind 2 as 255 less the Separation samples the page draws, which are ink amounts (ISO 32000-1:2008, 8.6.6.4, NOTE 5); this package writes kind 3 with the page's samples.
+  const samples = matrix[9] === '2' ? invertedSamples(data.color) : data.color;
+  return { kind: 'raster', locked, width, height, bounds, color: { space: 'spot', spot: fill.spot, samples }, alpha };
 };
 
 const isWriterLayerTrailer = (cursor: Cursor): boolean => {
