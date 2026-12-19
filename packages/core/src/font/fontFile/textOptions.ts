@@ -15,3 +15,9 @@ export const shouldPlaceMarks = (marks: unknown): boolean => {
   }
   throw new InvalidArgumentError("marks must be 'place' or 'leave'", 'text-marks');
 };
+
+/** Options for `font.textGlyphs`: the mark placement `show` takes, and what it does with a character the font maps to no glyph. */
+export interface TextGlyphsOptions extends TextOptions {
+  /** As `show`'s option of that name: `throw`, the default, throws MissingGlyphError for a character the font maps to no glyph, and `notdef` gives glyph 0 (.notdef) for it, or no entry for an unmapped character with the Default_Ignorable_Code_Point property. Any other value throws InvalidArgumentError with reason `text-missing-glyph`. */
+  readonly missingGlyph?: 'throw' | 'notdef';
+}

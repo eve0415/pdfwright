@@ -34,7 +34,14 @@ export { createPdfFunction, createPdfFunctionReader } from './function/pdfFuncti
 export type { PdfFunction } from './function/pdfFunction.ts';
 export type { FunctionResolver, PdfFunctionReader } from './function/publicFunction.ts';
 export { parseOpenTypeFont } from './font/fontFile/parseOpenTypeFont.ts';
-export type { GlyphOutline, OpenTypeEmbedding, OpenTypeFont, OpenTypeLineMetrics, ParseOpenTypeFontOptions } from './font/fontFile/parseOpenTypeFont.ts';
+export type {
+  GlyphOutline,
+  OpenTypeEmbedding,
+  OpenTypeFont,
+  OpenTypeLineMetrics,
+  ParseOpenTypeFontOptions,
+  TextGlyph,
+} from './font/fontFile/parseOpenTypeFont.ts';
 export type { OpenTypeVerticalMetrics } from './font/fontFile/fontMetrics.ts';
 export type { VerticalAlternateOptions } from './font/fontFile/verticalAlternates.ts';
 export { listFontFaces } from './font/fontFile/listFontFaces.ts';
@@ -228,7 +235,7 @@ export type { GlyphCluster, PositionedGlyph } from './font/embed/glyphRun.ts';
 export { glyphClustersFromShaping } from './font/embed/shapedClusters.ts';
 export type { ShapedGlyph, ShapingDirection, ShapingOptions } from './font/embed/shapedClusters.ts';
 export type { ShowTextOptions, TextBuilder } from './document/textObject.ts';
-export type { TextOptions } from './font/fontFile/textOptions.ts';
+export type { TextGlyphsOptions, TextOptions } from './font/fontFile/textOptions.ts';
 export { cmyk, gray, rgb } from './document/color.ts';
 export type { DeviceColor } from './document/color.ts';
 export type { GraphicsStateOptions, PaintOptions } from './document/contentBuilder.ts';
