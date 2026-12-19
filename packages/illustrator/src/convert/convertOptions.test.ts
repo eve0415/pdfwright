@@ -382,6 +382,9 @@ describe('option validation', () => {
       [1, 0, 0, 1, '0', 0],
       [1, 0, 0, 1, Number.NaN, 0],
       [1, 2, 2, 4, 0, 0],
+      // Singular, with a determinant of Infinity - Infinity, and one whose determinant is Infinity.
+      [1e200, 1e200, 1e200, 1e200, 0, 0],
+      [1e200, 0, 0, 1e200, 0, 0],
       { 0: 1, 1: 0, 2: 0, 3: 1, 4: 0, 5: 0, length: 6 },
     ];
     expect(matrices.map(matrix => refusal({ placements: [AT_ORIGIN, { matrix, clip: AT_ORIGIN.clip }] }))).toStrictEqual(

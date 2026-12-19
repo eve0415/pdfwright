@@ -122,7 +122,7 @@ const clipOf = (value: unknown, argument: string): PathGeometry => {
   return rule === undefined ? { subpaths: read } : { subpaths: read, fillRule: rule };
 };
 
-// A matrix copied, with six finite entries and a determinant other than 0.
+// A matrix copied, with six finite entries and a finite determinant other than 0, so that one whose determinant overflows is refused as well.
 const matrixOf = (value: unknown, argument: string): AffineMatrix => {
   if (!Array.isArray(value) || value.length !== 6) {
     return refuse(argument, 'must be an array of six numbers');
@@ -136,10 +136,13 @@ const matrixOf = (value: unknown, argument: string): AffineMatrix => {
     d === undefined ||
     e === undefined ||
     f === undefined ||
-    ![a, b, c, d, e, f].every(entry => Number.isFinite(entry)) ||
-    a * d - b * c === 0
+    ![a, b, c, d, e, f].every(entry => Number.isFinite(entry))
   ) {
-    return refuse(argument, 'must be finite with a determinant other than 0');
+    return refuse(argument, 'must be six finite numbers');
+  }
+  const determinant = a * d - b * c;
+  if (!Number.isFinite(determinant) || determinant === 0) {
+    return refuse(argument, 'must have a finite determinant other than 0');
   }
   return [a, b, c, d, e, f];
 };
