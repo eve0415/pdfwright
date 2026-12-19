@@ -12,7 +12,7 @@ import { readIllustratorPdf } from '../read/readIllustratorPdf.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { convertPageToItems } from './convertPageToItems.ts';
-import { enclosesArea } from './pathGeometry.ts';
+import { areaOf, enclosesArea } from './pathGeometry.ts';
 
 vi.mock(import('./pathGeometry.ts'), { spy: true });
 
@@ -570,6 +570,19 @@ describe('convertPageToItems', () => {
       { construct: 'nesting-depth', count: 40 },
     ]);
     expect(vi.mocked(enclosesArea)).toHaveBeenCalledTimes(30);
+  });
+
+  // Two fills, B as a fill and a stroke, and a fill and a stroke of a path without a segment, which paint nothing.
+  it.each([
+    { count: 25, held: true, refused: [[], [{ construct: 'nesting-depth', count: 4 }]] },
+    { count: 26, held: false, refused: [[{ construct: 'nesting-depth', count: 4 }], [{ construct: 'nesting-depth', count: 4 }]] },
+  ])('holds the paints under $count clips only where a placement can write them', ({ count, held, refused }) => {
+    const document = loadDocument(sourcePdf(nested(count, '', `${SQUARE} ${SQUARE} 0 0 10 10 re B 0 0 m f 0 0 m S`)));
+    vi.mocked(areaOf).mockClear();
+    const result = convertPageToItems(document, 0, { placements: [AT_ORIGIN, PAST_BOX] });
+    // The placements map the area of each fill they hold; a paint refused for the page is never mapped.
+    expect(vi.mocked(areaOf).mock.calls.length > 0).toBe(held);
+    expect(result.placements.map(placement => placement.refused)).toStrictEqual(refused);
   });
 
   describe('alpha and transparency groups', () => {

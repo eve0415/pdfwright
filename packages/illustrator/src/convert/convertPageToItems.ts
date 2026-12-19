@@ -121,7 +121,7 @@ const ACCURACY = 0.01;
 // What a paint is drawn in, outermost first: a clip node, or a transparency group drawn at an alpha below 1.
 type Container = PaintClip | PaintTransparencyGroup;
 
-// The containers around the paints of one clip and one draw of the transparency groups, with the levels they spend; levels is infinite where the clips alone pass every placement's.
+// The containers around the paints of one clip and one draw of the transparency groups, with the levels they spend.
 interface Chain {
   readonly containers: ReadonlyArray<Container>;
   readonly levels: number;
@@ -132,8 +132,6 @@ type ClipOutcome = 'empty' | { readonly construct: RefusedConstruct } | { readon
 
 // The fewest clip nodes no placement can write: with the path and the placement's own clipping group, they pass the page's levels.
 const DEEP = PAGE_NESTING.levels - PAGE_NESTING.path - PAGE_NESTING.clipGroup + 1;
-
-const DEEP_CHAIN: Chain = Object.freeze({ containers: Object.freeze([]), levels: Number.POSITIVE_INFINITY });
 
 interface PageFill {
   readonly kind: 'fill';
@@ -164,6 +162,9 @@ interface PageRefusal {
 }
 
 type PageDraw = PageFill | PageStroke | PageRefusal;
+
+// A paint under DEEP clip nodes or more, which every placement refuses, so that the page holds it once with its other refusals.
+const DEEP_REFUSAL: PageRefusal = { kind: 'refused', construct: 'nesting-depth' };
 
 const UNKNOWN_CONSTRUCT = {
   'image-samples': 'image',
@@ -282,7 +283,7 @@ class PageReader {
     if (chain === 'empty') {
       return undefined;
     }
-    if ('construct' in chain) {
+    if (chain !== 'deep' && 'construct' in chain) {
       return { kind: 'refused', construct: chain.construct };
     }
     if (paint.colour.space.family !== 'DeviceCMYK') {
@@ -294,6 +295,10 @@ class PageReader {
     const [c = 0, m = 0, y = 0, k = 0] = paint.colour.components;
     const colour: Paint = { kind: 'process', cmyk: [c, m, y, k] };
     if (paint.operation === 'fill') {
+      // A path without a segment fills nothing (8.5.3.1), under any placement.
+      if (chain === 'deep') {
+        return path.segments.includes('l') || path.segments.includes('c') ? DEEP_REFUSAL : undefined;
+      }
       return { kind: 'fill', chain, path, paint: colour, overprint: paint.overprint, alpha };
     }
     const { line } = paint;
@@ -306,6 +311,9 @@ class PageReader {
     }
     if (hasUnwrittenStrokeStyle(strokeStyle(line))) {
       return { kind: 'refused', construct: 'stroke-style' };
+    }
+    if (chain === 'deep') {
+      return geometry === undefined ? undefined : DEEP_REFUSAL;
     }
     const { previous } = this;
     const last = previous?.paint;
@@ -340,14 +348,17 @@ class PageReader {
     return outcome;
   }
 
-  // The containers of a paint's clip chain and transparency groups, each transparency group drawn at an alpha below 1 placed after the node of the clip it is drawn under (ISO 32000-1:2008, 11.6.6).
-  private chain(clip: PaintClip | undefined, groups: ReadonlyArray<PaintTransparencyGroup>): Chain | { readonly construct: RefusedConstruct } | 'empty' {
+  // The containers of a paint's clip chain and transparency groups, each transparency group drawn at an alpha below 1 placed after the node of the clip it is drawn under (ISO 32000-1:2008, 11.6.6), or `deep` for a clip chain of DEEP nodes or more.
+  private chain(
+    clip: PaintClip | undefined,
+    groups: ReadonlyArray<PaintTransparencyGroup>,
+  ): Chain | { readonly construct: RefusedConstruct } | 'empty' | 'deep' {
     const outcome = clip === undefined ? { count: 0 } : this.clip(clip);
     if (outcome === 'empty' || 'construct' in outcome) {
       return outcome;
     }
     if (outcome.count >= DEEP) {
-      return DEEP_CHAIN;
+      return 'deep';
     }
     let byGroups = clip === undefined ? this.unclipped : this.chains.get(clip);
     if (byGroups === undefined) {
