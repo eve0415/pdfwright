@@ -2,6 +2,7 @@ import type { SpotColor } from '../model/illustratorDocument.ts';
 import type { Cmyk } from './colours.ts';
 import type {
   ImageRows,
+  ImageRowsOptions,
   LoadedDocument,
   PaintSource,
   PdfDirectObject,
@@ -84,12 +85,13 @@ const FUNCTION_WEIGHT = 64;
 const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)}`;
 
 /**
- * What the reads of one call share: the bytes of the planes it allocates, counted against `maxRasterBytes` before each allocation; the evaluations of tint transforms, each counted against `maxTintEvaluationBytes` before it runs; one function reader, through which each object a tint transform reads is fetched and decoded once and each indirect function built once; and each tint transform read from an object, or from a direct value in a colour space read from one, built once and evaluated once at each level however many images use it.
+ * What the reads of one call share: the options each read of an image's rows takes; the bytes of the planes it allocates, counted against `maxRasterBytes` before each allocation; the evaluations of tint transforms, each counted against `maxTintEvaluationBytes` before it runs; one function reader, through which each object a tint transform reads is fetched and decoded once and each indirect function built once; and each tint transform read from an object, or from a direct value in a colour space read from one, built once and evaluated once at each level however many images use it.
  */
 export class ImageReads {
   private readonly document: LoadedDocument;
   private readonly maxRasterBytes: number;
   private readonly maxTintEvaluationBytes: number;
+  private readonly rowOptions: ImageRowsOptions;
   private spent = 0;
   private evaluated = 0;
   private readonly tints = new Map<string, TintTransform | 'colour-space'>();
@@ -97,11 +99,24 @@ export class ImageReads {
   private readonly weights = new Map<string, number>();
   private readonly reader: PdfFunctionReader;
 
-  constructor(document: LoadedDocument, maxRasterBytes: number, maxTintEvaluationBytes: number) {
+  constructor(
+    document: LoadedDocument,
+    {
+      maxRasterBytes,
+      maxTintEvaluationBytes,
+      rows,
+    }: { readonly maxRasterBytes: number; readonly maxTintEvaluationBytes: number; readonly rows: ImageRowsOptions },
+  ) {
     this.document = document;
     this.maxRasterBytes = maxRasterBytes;
     this.maxTintEvaluationBytes = maxTintEvaluationBytes;
+    this.rowOptions = rows;
     this.reader = createPdfFunctionReader(item => this.object(item));
+  }
+
+  /** The rows of the image or soft mask `reference`, read with the call's options. */
+  rows(reference: PdfReference): ImageRows {
+    return this.document.imageRows(reference, this.rowOptions);
   }
 
   /** A plane of `length` bytes, or ResourceLimitError `max-raster-bytes` where it would take the call past `maxRasterBytes`. */
@@ -491,7 +506,7 @@ const softMaskAlpha = (
   if (mask.dictionary.has(MATTE) || nameOf(resolve(document, mask.dictionary.get(COLOR_SPACE))) !== 'DeviceGray') {
     return 'image-alpha';
   }
-  const rows = document.imageRows(reference);
+  const rows = reads.rows(reference);
   if (rows.width !== width || rows.height !== height) {
     return 'image-alpha';
   }
@@ -532,7 +547,7 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
     if (painting === undefined) {
       return 'image-samples';
     }
-    const rows = document.imageRows(reference);
+    const rows = reads.rows(reference);
     const read = allRows(rows);
     if (read === undefined) {
       return 'image-data';
@@ -547,7 +562,7 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   if (typeof model === 'string') {
     return model;
   }
-  const rows = document.imageRows(reference);
+  const rows = reads.rows(reference);
   const { width, height, bitsPerComponent } = rows;
   if (bitsPerComponent === 16) {
     return 'image-samples';

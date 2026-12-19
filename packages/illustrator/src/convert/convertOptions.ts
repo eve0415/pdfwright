@@ -1,0 +1,261 @@
+import type { Anchor, Coordinate, PathGeometry, Point, Segment, Subpath } from '../model/illustratorDocument.ts';
+import type { AffineMatrix, ConvertPageToItemsOptions, PagePlacement } from './convertPageToItems.ts';
+import type { BoxName, ImageRowsOptions, WalkGeometryOptions } from '@pdfwright/core';
+
+import { InvalidArgumentError, ResourceLimitError } from '@pdfwright/core';
+
+import { coordinateNumber } from '../model/coordinateNumber.ts';
+
+/** The options of a conversion, checked and copied before the document is read. */
+export interface ConvertSettings {
+  readonly placements: ReadonlyArray<PagePlacement>;
+  readonly box: BoxName;
+  readonly walk: WalkGeometryOptions;
+  readonly rows: ImageRowsOptions;
+  readonly maxProcessedBytes: number | undefined;
+  readonly maxItemPoints: number;
+  readonly maxRasterBytes: number;
+  readonly maxTintEvaluationBytes: number;
+}
+
+export const DEFAULT_MAX_ITEM_POINTS: number = 2 ** 21;
+export const DEFAULT_MAX_RASTER_BYTES: number = 2 ** 28;
+export const DEFAULT_MAX_TINT_EVALUATION_BYTES: number = 2 ** 28;
+
+const refuse = (argument: string, message: string): never => {
+  throw new InvalidArgumentError(`convertPageToItems: ${argument} ${message}`, undefined, argument);
+};
+
+const isObject = (value: unknown): value is object => typeof value === 'object' && value !== null;
+
+// A limit given, or undefined; anything but a positive safe integer is refused.
+const limit = (value: unknown, name: string): number | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    return refuse(`options.${name}`, 'must be a positive safe integer');
+  }
+  return value;
+};
+
+// A finite number or an exact length with a positive denominator and a finite value, copied.
+const coordinate = (value: unknown, argument: string): Coordinate => {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : refuse(argument, 'has a coordinate that is not finite');
+  }
+  if (isObject(value) && 'numerator' in value && 'denominator' in value) {
+    const { numerator, denominator } = value;
+    if (typeof numerator === 'bigint' && typeof denominator === 'bigint' && denominator > 0n) {
+      const length = { numerator, denominator };
+      return Number.isFinite(coordinateNumber(length)) ? length : refuse(argument, 'has a coordinate that is not finite');
+    }
+  }
+  return refuse(argument, 'has a coordinate that is neither a number nor a rational length');
+};
+
+const point = (value: unknown, argument: string): Point => {
+  if (!Array.isArray(value) || value.length !== 2) {
+    return refuse(argument, 'has a point that is not two coordinates');
+  }
+  const coordinates: ReadonlyArray<unknown> = value;
+  const [x, y] = coordinates;
+  return [coordinate(x, argument), coordinate(y, argument)];
+};
+
+const anchorOf = (value: unknown, argument: string): Anchor | undefined =>
+  value === undefined || value === 'corner' || value === 'smooth' ? value : refuse(argument, 'has an anchor that is neither corner nor smooth');
+
+const segment = (value: unknown, argument: string): Segment => {
+  if (!isObject(value) || !('kind' in value) || !('to' in value)) {
+    return refuse(argument, 'has a segment without a kind and an end point');
+  }
+  const to = point(value.to, argument);
+  const anchor = anchorOf('anchor' in value ? value.anchor : undefined, argument);
+  const anchored = anchor === undefined ? null : { anchor };
+  if (value.kind === 'line') {
+    return { kind: 'line', to, ...anchored };
+  }
+  if (value.kind === 'curve' && 'control1' in value && 'control2' in value) {
+    return { kind: 'curve', control1: point(value.control1, argument), control2: point(value.control2, argument), to, ...anchored };
+  }
+  if (value.kind === 'quadratic' && 'control' in value) {
+    return { kind: 'quadratic', control: point(value.control, argument), to, ...anchored };
+  }
+  return refuse(argument, 'has a segment that is not a line, a curve or a quadratic segment with its points');
+};
+
+// A subpath copied, closed as the writer writes every subpath of a clip.
+const subpath = (value: unknown, argument: string): Subpath => {
+  if (!isObject(value) || !('start' in value) || !('segments' in value)) {
+    return refuse(argument, 'has a subpath without a start and segments');
+  }
+  const closed = 'closed' in value ? value.closed : undefined;
+  if (closed !== undefined && closed !== true) {
+    return refuse(argument, 'has a subpath that is not closed, which the writer refuses');
+  }
+  const start = point(value.start, argument);
+  const { segments } = value;
+  if (!Array.isArray(segments) || segments.length === 0) {
+    return refuse(argument, 'has a subpath without a segment');
+  }
+  const copied: ReadonlyArray<unknown> = segments;
+  return { start, segments: copied.map(entry => segment(entry, argument)) };
+};
+
+// A clip copied as a PathGeometry the writer accepts.
+const clipOf = (value: unknown, argument: string): PathGeometry => {
+  if (!isObject(value) || !('subpaths' in value)) {
+    return refuse(argument, 'must be a path geometry');
+  }
+  const rule = 'fillRule' in value ? value.fillRule : undefined;
+  if (rule !== undefined && rule !== 'nonzero' && rule !== 'evenodd') {
+    return refuse(argument, 'has a fill rule that is neither nonzero nor evenodd');
+  }
+  const { subpaths } = value;
+  if (!Array.isArray(subpaths) || subpaths.length === 0) {
+    return refuse(argument, 'requires at least one subpath');
+  }
+  const copied: ReadonlyArray<unknown> = subpaths;
+  const read = copied.map(entry => subpath(entry, argument));
+  return rule === undefined ? { subpaths: read } : { subpaths: read, fillRule: rule };
+};
+
+// A matrix copied, with six finite entries and a determinant other than 0.
+const matrixOf = (value: unknown, argument: string): AffineMatrix => {
+  if (!Array.isArray(value) || value.length !== 6) {
+    return refuse(argument, 'must be an array of six numbers');
+  }
+  const entries: ReadonlyArray<unknown> = value;
+  const [a, b, c, d, e, f] = entries.map(entry => (typeof entry === 'number' && Number.isFinite(entry) ? entry : Number.NaN));
+  if (
+    a === undefined ||
+    b === undefined ||
+    c === undefined ||
+    d === undefined ||
+    e === undefined ||
+    f === undefined ||
+    ![a, b, c, d, e, f].every(entry => Number.isFinite(entry)) ||
+    a * d - b * c === 0
+  ) {
+    return refuse(argument, 'must be finite with a determinant other than 0');
+  }
+  return [a, b, c, d, e, f];
+};
+
+// Each placement read once, in order, with its matrix and clip read once and copied, so that nothing the caller changes or a getter gives later reaches the conversion.
+const placementsOf = (value: unknown): ReadonlyArray<PagePlacement> => {
+  if (!Array.isArray(value)) {
+    return refuse('options.placements', 'must be an array');
+  }
+  const given: ReadonlyArray<unknown> = value;
+  const { length } = given;
+  const placements: Array<PagePlacement> = [];
+  for (let at = 0; at < length; at++) {
+    const argument = `options.placements[${String(at)}]`;
+    const placement = given[at];
+    if (!isObject(placement) || !('matrix' in placement) || !('clip' in placement)) {
+      return refuse(argument, 'must be an object with a matrix and a clip');
+    }
+    const matrix = matrixOf(placement.matrix, `${argument}.matrix`);
+    placements.push({ matrix, clip: clipOf(placement.clip, `${argument}.clip`) });
+  }
+  return placements;
+};
+
+/** Checks the options and copies what the conversion reads of them, before it reads the document: InvalidArgumentError, naming the option, for any that is refused. */
+export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSettings => {
+  const given: unknown = options;
+  if (!isObject(given)) {
+    return refuse('options', 'must be an object');
+  }
+  const placements = placementsOf(options.placements);
+  const read = (name: keyof ConvertPageToItemsOptions): number | undefined => limit(options[name], name);
+  const maxItemPoints = read('maxItemPoints') ?? DEFAULT_MAX_ITEM_POINTS;
+  const maxRasterBytes = read('maxRasterBytes') ?? DEFAULT_MAX_RASTER_BYTES;
+  const maxTintEvaluationBytes = read('maxTintEvaluationBytes') ?? DEFAULT_MAX_TINT_EVALUATION_BYTES;
+  const maxProcessedBytes = read('maxProcessedBytes');
+  const maxOperations = read('maxOperations');
+  const maxContentBytes = read('maxContentBytes');
+  const maxGlyphs = read('maxGlyphs');
+  const maxPathPoints = read('maxPathPoints');
+  const maxHeldBytes = read('maxHeldBytes');
+  const maxRowBytes = read('maxRowBytes');
+  const maxFilterOutputBytes = read('maxFilterOutputBytes');
+  const maxCoefficientBytes = read('maxCoefficientBytes');
+  const maxScans = read('maxScans');
+  const { predictorRows, cmapProvider, optionalContent, annotations = 'printable', box = 'CropBox' } = options;
+  const boxName: unknown = box;
+  if (boxName !== 'MediaBox' && boxName !== 'CropBox' && boxName !== 'BleedBox' && boxName !== 'TrimBox' && boxName !== 'ArtBox') {
+    return refuse('options.box', 'must name a page boundary');
+  }
+  const appearances: unknown = annotations;
+  if (appearances !== 'printable' && appearances !== 'none' && appearances !== 'all') {
+    return refuse('options.annotations', 'must be printable, none or all');
+  }
+  const rows: unknown = predictorRows;
+  if (rows !== undefined && rows !== 'within-image-row' && rows !== 'any') {
+    return refuse('options.predictorRows', 'must be within-image-row or any');
+  }
+  const provider: unknown = cmapProvider;
+  if (provider !== undefined && !(isObject(provider) && 'cmap' in provider && typeof provider.cmap === 'function')) {
+    return refuse('options.cmapProvider', 'must be an object with a cmap function');
+  }
+  const held = maxHeldBytes === undefined ? null : { maxHeldBytes };
+  return {
+    placements,
+    box,
+    walk: {
+      annotations,
+      ...held,
+      ...(optionalContent === undefined ? null : { optionalContent }),
+      ...(cmapProvider === undefined ? null : { cmapProvider }),
+      ...(maxOperations === undefined ? null : { maxOperations }),
+      ...(maxContentBytes === undefined ? null : { maxContentBytes }),
+      ...(maxGlyphs === undefined ? null : { maxGlyphs }),
+      ...(maxPathPoints === undefined ? null : { maxPathPoints }),
+    },
+    rows: {
+      ...held,
+      ...(predictorRows === undefined ? null : { predictorRows }),
+      ...(maxRowBytes === undefined ? null : { maxRowBytes }),
+      ...(maxFilterOutputBytes === undefined ? null : { maxFilterOutputBytes }),
+      ...(maxCoefficientBytes === undefined ? null : { maxCoefficientBytes }),
+      ...(maxScans === undefined ? null : { maxScans }),
+    },
+    maxProcessedBytes,
+    maxItemPoints,
+    maxRasterBytes,
+    maxTintEvaluationBytes,
+  };
+};
+
+/** The points of the items of a conversion, counted across its placements against `maxItemPoints` before each item is added (CWE-770). */
+export class ItemPoints {
+  private readonly maxItemPoints: number;
+  private counted = 0;
+
+  constructor(maxItemPoints: number) {
+    this.maxItemPoints = maxItemPoints;
+  }
+
+  /** Counts `points` more, or throws ResourceLimitError `max-item-points` where they would take the call past `maxItemPoints`. */
+  count(points: number): void {
+    if (points > this.maxItemPoints - this.counted) {
+      throw new ResourceLimitError('max-item-points', `convertPageToItems: the items' points exceed maxItemPoints (${String(this.maxItemPoints)})`);
+    }
+    this.counted += points;
+  }
+
+  /** Counts the control points of a geometry: a subpath's start, and the end point and control points of each of its segments. */
+  countGeometry(geometry: PathGeometry): void {
+    let points = 0;
+    for (const { segments } of geometry.subpaths) {
+      points++;
+      for (const { kind } of segments) {
+        points += kind === 'curve' ? 3 : kind === 'quadratic' ? 2 : 1;
+      }
+    }
+    this.count(points);
+  }
+}
