@@ -1824,7 +1824,7 @@ Why `readXmp` cannot read a packet (XMP Part 1, 7.4).
 
 ### `MissingFontReason`
 
-Why `renderPage` cannot draw a font from its own program, as `MissingFont.reason` gives it to `fontProvider`; `@pdfwright/core/render` exports the type.
+Why `renderPage` cannot draw a font from its own program, as `MissingFont.reason` gives it to `fontProvider`; `@pdfwright/core` and `@pdfwright/core/render` export the type.
 
 - `not-embedded` — The font descriptor holds no font program, as for the standard 14 fonts.
 - `type1` — The program is a Type 1 program (FontFile), which is not read.
