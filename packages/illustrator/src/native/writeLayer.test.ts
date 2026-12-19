@@ -16,7 +16,7 @@ const square: Subpath = {
   ],
 };
 const path: PathItem = { kind: 'path', geometry: { subpaths: [square] }, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } };
-const raster: RasterItem = {
+const raster: RasterItem<Uint8Array> = {
   kind: 'raster',
   width: 1,
   height: 1,

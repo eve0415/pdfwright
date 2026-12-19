@@ -1,6 +1,7 @@
 import type { IllustratorDocument, Paint, PathItem, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
+import type { DocumentColors } from './writeHeader.ts';
 
-import { InvalidArgumentError, ValidationError, mm, pdfDate } from '@pdfwright/core';
+import { InvalidArgumentError, ValidationError, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -379,6 +380,8 @@ describe('document colours', () => {
   });
 });
 
+const colorsOf = (item: RasterItem): DocumentColors => documentColors({ ...document, layers: [{ name: 'L', items: [item] }] });
+
 describe('properties', () => {
   const pool: ReadonlyArray<SpotColor> = ['White', 'cut', 'Ａ', '😀', 'Cut', 'Cutter', 'ＣＵＴ'].map((name, index) => ({
     name,
@@ -408,6 +411,21 @@ describe('properties', () => {
           (_name, index) => cmyk[index] !== 0 || rasters.some(values => values.some((value, at) => value > 0 && at % 4 === index)),
         );
         expect(documentColors({ ...document, layers: [{ name: 'L', items }] }).process).toStrictEqual(expected);
+      }),
+    );
+  });
+
+  it('takes the same plates from compressed samples as from the array', () => {
+    const samples = fc.array(fc.oneof({ weight: 6, arbitrary: fc.constant(0) }, { weight: 1, arbitrary: fc.integer({ min: 1, max: 255 }) }), {
+      minLength: 8,
+      maxLength: 8,
+    });
+    fc.assert(
+      fc.property(samples, values => {
+        const encoder = createImagePlaneEncoder({ width: 2, height: 1, components: 4 });
+        encoder.push(Uint8Array.from(values));
+        const item = { ...raster(values), color: { space: 'cmyk', samples: encoder.finish() } } satisfies RasterItem;
+        expect(colorsOf(item)).toStrictEqual(colorsOf(raster(values)));
       }),
     );
   });

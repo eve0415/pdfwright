@@ -1,6 +1,7 @@
-import type { IllustratorDocument } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Item, RasterItem } from '../model/illustratorDocument.ts';
+import type { ImagePlane } from '@pdfwright/core';
 
-import { InvalidArgumentError, ValidationError, loadDocument, md5, pdfName } from '@pdfwright/core';
+import { InvalidArgumentError, ValidationError, createImagePlaneEncoder, loadDocument, md5, pdfName, pdfReference } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { nameBasedUuidOfDigest } from '../native/nameBasedUuid.ts';
@@ -8,12 +9,59 @@ import { nameBasedUuidOfDigest } from '../native/nameBasedUuid.ts';
 import { manualCheckModel, processRasterManualCheckModel } from './manualCheckModel.ts';
 import { normalizeModel } from './normalizeModel.ts';
 import { readIllustratorPdf } from './readIllustratorPdf.ts';
-import { writeUnchecked } from './writeUnchecked.ts';
+import { saveUnchecked, writeUnchecked } from './writeUnchecked.ts';
 
 // The decoder maps every byte to one character, so string offsets equal byte offsets.
 const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 const hex = (bytes: Uint8Array): string => md5(bytes).toHex();
 const compatibility = 'illustrator-17';
+
+// The document with every raster plane compressed from bands of `rows` rows. One array gives one plane, as it does when the writer compresses it.
+const withPlanes = (document: IllustratorDocument<Uint8Array>, rows: number): IllustratorDocument => {
+  const planes = new Map<Uint8Array, ImagePlane>();
+  const plane = (samples: Uint8Array, { width, height }: { readonly width: number; readonly height: number }, components: 1 | 4): ImagePlane => {
+    const earlier = planes.get(samples);
+    if (earlier !== undefined) {
+      return earlier;
+    }
+    const encoder = createImagePlaneEncoder({ width, height, components });
+    const band = width * components * rows;
+    for (let offset = 0; offset < samples.length; offset += band) {
+      encoder.push(samples.subarray(offset, offset + band));
+    }
+    const made = encoder.finish();
+    planes.set(samples, made);
+    return made;
+  };
+  const color = (item: RasterItem<Uint8Array>): RasterItem['color'] => {
+    switch (item.color.space) {
+      case 'cmyk': {
+        return { space: 'cmyk', samples: plane(item.color.samples, item, 4) };
+      }
+      case 'process': {
+        return { ...item.color, samples: plane(item.color.samples, item, 1) };
+      }
+      default: {
+        return item.color.samples === undefined ? { space: 'spot', spot: item.color.spot } : { ...item.color, samples: plane(item.color.samples, item, 1) };
+      }
+    }
+  };
+  const compressed = (item: Item<Uint8Array>): Item => {
+    switch (item.kind) {
+      case 'raster': {
+        return { ...item, color: color(item), alpha: plane(item.alpha, item, 1) };
+      }
+      case 'clipGroup':
+      case 'group': {
+        return { ...item, items: item.items.map(compressed) };
+      }
+      default: {
+        return item;
+      }
+    }
+  };
+  return { ...document, layers: document.layers.map(layer => ({ ...layer, items: layer.items.map(compressed) })) };
+};
 
 // Each raster's placement kind, source flag and the first colour bytes stored, in native order.
 const rasters = (native: Uint8Array) =>
@@ -118,6 +166,36 @@ describe('the native form of compatibility 17', () => {
     expect(unknown).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
   });
 
+  // Bands of 7 rows end inside neither raster's height alike: one holds 64 rows and the other 1.
+  it.each([1, 7, 1000])('writes the same file from planes pushed %i rows at a time as from arrays', rows => {
+    const document = processRasterManualCheckModel();
+    const banded = withPlanes(document, rows);
+    const saved = saveUnchecked(banded, { compatibility });
+    expect(saved.toBytes()).toStrictEqual(writeUnchecked(document, { compatibility }));
+  });
+
+  it('streams the saved file in chunks that share the planes, so no chunk holds the native copy', async () => {
+    const saved = saveUnchecked(withPlanes(processRasterManualCheckModel(), 3), { compatibility });
+    const chunks: Array<Uint8Array> = [];
+    for await (const chunk of saved.toStream()) {
+      chunks.push(chunk);
+    }
+    expect(chunks).toStrictEqual([...saved.chunks]);
+    expect(Math.max(...chunks.map(chunk => chunk.length))).toBeLessThan(readIllustratorPdf(saved.toBytes()).native.length / 2);
+  });
+
+  it('draws the plate and its 30 % copy from one image object', () => {
+    const loaded = loadDocument(writeUnchecked(processRasterManualCheckModel(), { compatibility }));
+    const images = Array.from({ length: 40 }, (_, index) => loaded.get(pdfReference(index + 1, 0))).flatMap(value =>
+      value.kind === 'stream' && value.dictionary.get(pdfName('Height').bytes) !== undefined
+        ? [value.dictionary.get(pdfName('SMask').bytes) !== undefined]
+        : [],
+    );
+    // Two soft masks, then the plate, the design and the ramp.
+    expect(images.filter(Boolean)).toHaveLength(3);
+    expect(images.filter(masked => !masked)).toHaveLength(2);
+  });
+
   it('keeps a creator the caller gives', () => {
     const { header } = readIllustratorPdf(writeUnchecked(manualCheckModel(), { compatibility, creator: 'Proof maker' }));
     expect(header.get('%%Creator')).toBe('Proof maker');
@@ -126,12 +204,32 @@ describe('the native form of compatibility 17', () => {
 
   // The same digest in every runtime the suite runs in. The form has no pinned output revision while writeIllustratorPdf refuses it.
   it.each([
-    { name: 'spot plates', model: manualCheckModel, digest: '99176e0076cac16addebea604f211cbb' },
-    { name: 'tints of a process swatch', model: processRasterManualCheckModel, digest: '3ee7536e1d6717ab9d309cb899ad13f6' },
+    { name: 'spot plates', model: manualCheckModel, digest: 'b3ea0297c8b0701bc8d403ab1187f7e9' },
+    { name: 'tints of a process swatch', model: processRasterManualCheckModel, digest: '58fe1e7dea4da03424a6f17b625fffcd' },
   ] as const satisfies Array<{ name: string; model: () => IllustratorDocument; digest: string }>)(
     'writes the same bytes for $name in every runtime',
     ({ model, digest }) => {
       expect(hex(writeUnchecked(model(), { compatibility }))).toBe(digest);
     },
   );
+});
+
+// The decoded samples of each image object of a file, in object order.
+const samplesOf = (bytes: Uint8Array) => {
+  const loaded = loadDocument(bytes);
+  return Array.from({ length: 40 }, (_, index) => pdfReference(index + 1, 0)).flatMap(reference => {
+    const value = loaded.get(reference);
+    return value.kind === 'stream' && value.dictionary.get(pdfName('Height').bytes) !== undefined ? [loaded.decodeStream(reference).data] : [];
+  });
+};
+
+describe('compressed planes in the other form', () => {
+  it('write the native copy that arrays write, and a page with the same samples', () => {
+    const document = manualCheckModel();
+    const planes = saveUnchecked(withPlanes(document, 5)).toBytes();
+    const arrays = writeUnchecked(document);
+    expect(readIllustratorPdf(planes).native).toStrictEqual(readIllustratorPdf(arrays).native);
+    expect(samplesOf(planes)).toStrictEqual(samplesOf(arrays));
+    expect(samplesOf(arrays).length).toBeGreaterThan(4);
+  });
 });

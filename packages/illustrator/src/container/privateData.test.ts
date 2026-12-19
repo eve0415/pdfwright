@@ -1,6 +1,17 @@
 import type { LoadedDocument, PdfDictionaryEntries, PdfObject, PdfReference } from '@pdfwright/core';
 
-import { contiguousStreamBytes, InvalidArgumentError, createDocument, inflateZlib, loadDocument, pdfDate, pdfName, pt, rect } from '@pdfwright/core';
+import {
+  contiguousStreamBytes,
+  InvalidArgumentError,
+  createDocument,
+  createFlateRunEncoder,
+  inflateZlib,
+  loadDocument,
+  pdfDate,
+  pdfName,
+  pt,
+  rect,
+} from '@pdfwright/core';
 import fc from 'fast-check';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
@@ -77,15 +88,18 @@ describe('illustrator private-data container', () => {
     const header = new TextEncoder().encode('%%BoundingBox: 0 0 10 10\r%%HiResBoundingBox: 0 0 10 10\r%%EndComments\r');
     // Noise from a linear congruential generator, which deflate cannot shorten, so the data spans more than two blocks.
     let state = 1;
-    const noise = Uint8Array.from({ length: 140_000 }, () => {
+    const noise = Uint8Array.from({ length: 70_000 }, () => {
       state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
       return state >>> 16;
     });
     const bytes = Uint8Array.from([...header, ...noise]);
-    const native = { bytes, metaDataLength: header.length };
+    const encoder = createFlateRunEncoder();
+    encoder.push(bytes);
     const document = createDocument();
     const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
-    attachCompatibility17Data(document, page, { native, lastModified: date });
+    // The run is joined twice, so the data holds the bytes twice over, and the blocks are cut from both.
+    const run = encoder.finish();
+    attachCompatibility17Data(document, page, { native: { metaData: header, runs: [run, run] }, lastModified: date });
     const loaded = loadDocument(document.save().toBytes());
     const { illustrator, entries } = privateData(loaded);
     expect(loaded.page(0).lastModified()).toStrictEqual(illustrator.get(key('LastModified')));
@@ -105,14 +119,14 @@ describe('illustrator private-data container', () => {
       [11, 30, 4, 1, 17].map(value => ({ kind: 'integer', value })),
     );
     expect(streamData(loaded, entries, 'AIMetaData')).toStrictEqual(header);
-    expect(streamData(loaded, entries, 'AIPrivateData1')).toStrictEqual(thumbnailBlock(native));
+    expect(streamData(loaded, entries, 'AIPrivateData1')).toStrictEqual(thumbnailBlock(header));
     const blocks = [2, 3, 4].map(index => streamData(loaded, entries, `AIPrivateData${String(index)}`));
     expect(blocks.map(block => block.length)).toStrictEqual([65_536, 65_536, expect.any(Number)]);
     const data = Uint8Array.from(blocks.flatMap(block => [...block]));
     expect(new TextDecoder().decode(data.subarray(0, 20))).toBe('%AI12_CompressedData');
     // RFC 1950, 2.2: 78 9C is a 32 KiB window at the default compression level.
     expect(data.subarray(20, 22)).toStrictEqual(Uint8Array.of(0x78, 0x9c));
-    expect(inflateZlib(data.subarray(20))).toStrictEqual({ data: bytes, warnings: [] });
+    expect(inflateZlib(data.subarray(20))).toStrictEqual({ data: Uint8Array.from([...bytes, ...bytes]), warnings: [] });
   });
 
   it('splits wrapped data every 65536 bytes and sets NumBlock only for multiple streams', () => {

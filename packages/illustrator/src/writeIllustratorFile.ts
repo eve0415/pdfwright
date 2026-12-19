@@ -8,7 +8,8 @@ import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, createD
 
 import { attachCompatibility17Data, attachPrivateData } from './container/privateData.ts';
 import { prepareDocument } from './model/prepareDocument.ts';
-import { writeNative } from './native/writeNative.ts';
+import { createRasterPlaneStore } from './model/rasterPlanes.ts';
+import { writeNative, writeNativeRuns } from './native/writeNative.ts';
 import { drawPage } from './page/drawPage.ts';
 
 const checkFractionDigits = (fractionDigits: number | undefined): void => {
@@ -76,14 +77,16 @@ export const saveIllustratorFile = (
   checkCompatibility(options, admitted);
   checkFractionDigits(fractionDigits);
   const prepared = prepareDocument(model, fractionDigits, admitted);
-  const native = writeNative(model, nativeOptions(options), prepared);
+  const compatibility = options.compatibility ?? 'pdf';
+  const planes = createRasterPlaneStore();
   const document = createDocument(documentOptions(model, options));
-  const page = drawPage(document, model, prepared);
+  const page = drawPage(document, model, prepared, { planes, compatibility });
+  const native = { ...nativeOptions(options), planes };
   const { lastModified } = model;
-  if (options.compatibility === 'illustrator-17') {
-    attachCompatibility17Data(document, page, { native, lastModified });
+  if (compatibility === 'illustrator-17') {
+    attachCompatibility17Data(document, page, { native: writeNativeRuns(model, native, prepared), lastModified });
   } else {
-    attachPrivateData(document, page, { native, lastModified, options: { compression: compression ?? 'zstandard' } });
+    attachPrivateData(document, page, { native: writeNative(model, native, prepared), lastModified, options: { compression: compression ?? 'zstandard' } });
   }
   return document.save();
 };

@@ -30,6 +30,7 @@ export type {
   Point,
   ProcessSwatch,
   RasterItem,
+  RasterSamples,
   Segment,
   SpotColor,
   Stroke,

@@ -1,7 +1,7 @@
 import type { NativeCompression } from '../zstd/frame.ts';
-import type { PdfDate, PdfDocument, PdfPage, PdfReference } from '@pdfwright/core';
+import type { FlateRun, PdfDate, PdfDocument, PdfPage, PdfReference, StreamBytes } from '@pdfwright/core';
 
-import { InvalidArgumentError, PdfDictionaryEntries, deflateZlib, pdfDictionary, pdfInteger, pdfName } from '@pdfwright/core';
+import { InvalidArgumentError, PdfDictionaryEntries, joinFlateRuns, pdfDictionary, pdfInteger, pdfName } from '@pdfwright/core';
 
 import { allocateBytes } from '../allocateBytes.ts';
 import { isUint8Array } from '../isUint8Array.ts';
@@ -13,6 +13,13 @@ export interface NativeData {
   readonly bytes: Uint8Array;
   /** Offset after the CR that closes %%EndComments. */
   readonly metaDataLength: number;
+}
+
+/** Native data as compressed runs whose bytes joined are the native copy. */
+export interface NativeRuns {
+  /** The native copy through the CR that closes %%EndComments. */
+  readonly metaData: Uint8Array;
+  readonly runs: ReadonlyArray<FlateRun>;
 }
 
 export interface PrivateDataOptions {
@@ -49,16 +56,33 @@ const compress = (bytes: Uint8Array, compression: NativeCompression): Uint8Array
   return normalizeZstandardFrame(frame);
 };
 
-// Data behind a 20-byte wrapper that names its compression.
-const wrap = (wrapper: Uint8Array, data: Uint8Array, what: string): Uint8Array<ArrayBuffer> => {
-  const wrapped = allocateBytes(wrapper.length + data.length, what);
-  wrapped.set(wrapper);
-  wrapped.set(data, wrapper.length);
-  return wrapped;
+// Data divided into blocks of CHUNK_SIZE bytes and a last one of at most as many, each block views of the spans given.
+const chunked = (spans: ReadonlyArray<Uint8Array>): Array<StreamBytes> => {
+  const blocks: Array<StreamBytes> = [];
+  let views: Array<Uint8Array> = [];
+  let byteLength = 0;
+  const close = (): void => {
+    const [only] = views;
+    if (only !== undefined) {
+      blocks.push(views.length === 1 ? only : { byteLength, spans: views });
+    }
+    views = [];
+    byteLength = 0;
+  };
+  for (const span of spans) {
+    for (let offset = 0; offset < span.length;) {
+      const view = span.subarray(offset, offset + CHUNK_SIZE - byteLength);
+      views.push(view);
+      byteLength += view.length;
+      offset += view.length;
+      if (byteLength === CHUNK_SIZE) {
+        close();
+      }
+    }
+  }
+  close();
+  return blocks;
 };
-
-const chunked = (data: Uint8Array): Array<Uint8Array> =>
-  Array.from({ length: Math.ceil(data.length / CHUNK_SIZE) }, (_, index) => data.slice(index * CHUNK_SIZE, (index + 1) * CHUNK_SIZE));
 
 /** The keys that tell one form of the container from another. */
 interface ContainerForm {
@@ -90,16 +114,16 @@ const COMPATIBILITY_17_FORM = {
 } as const satisfies ContainerForm;
 
 interface Container {
-  readonly native: NativeData;
+  readonly metaData: Uint8Array;
   readonly lastModified: PdfDate;
   readonly form: ContainerForm;
-  readonly blocks: ReadonlyArray<Uint8Array>;
+  readonly blocks: ReadonlyArray<StreamBytes>;
 }
 
-const attachContainer = (document: PdfDocument, page: PdfPage, { native, lastModified, form, blocks }: Container): ReadonlyArray<number> => {
-  const stream = (data: Uint8Array): PdfReference => document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data });
+const attachContainer = (document: PdfDocument, page: PdfPage, { metaData, lastModified, form, blocks }: Container): ReadonlyArray<number> => {
+  const stream = (data: StreamBytes): PdfReference => document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data });
   const entries = new PdfDictionaryEntries();
-  entries.set(pdfName('AIMetaData').bytes, stream(native.bytes.slice(0, native.metaDataLength)));
+  entries.set(pdfName('AIMetaData').bytes, stream(metaData));
   for (const [index, block] of blocks.entries()) {
     entries.set(pdfName(`${form.blockKey}${String(index + 1)}`).bytes, stream(block));
   }
@@ -114,28 +138,32 @@ const attachContainer = (document: PdfDocument, page: PdfPage, { native, lastMod
   // ISO 32000-1:2008, 14.5: the page and application entry share one LastModified value for equality comparison.
   const privateReference = document.object(pdfDictionary(entries));
   page.pieceInfo({ lastModified, data: { Illustrator: { private: privateReference } } });
-  return blocks.map(block => block.length);
-};
-
-const checkMetaData = ({ bytes, metaDataLength }: NativeData): void => {
-  if (!Number.isInteger(metaDataLength) || metaDataLength < 0 || metaDataLength > bytes.length) {
-    throw new InvalidArgumentError('metadata length must be within native data');
-  }
+  return blocks.map(block => block.byteLength);
 };
 
 /** Adds Illustrator page-piece data, including one unfiltered metadata stream and 65536-byte private chunks. */
 export const attachPrivateData = (document: PdfDocument, page: PdfPage, input: PrivateDataInput): PrivateDataLayout => {
   const { native, lastModified, options } = input;
-  checkMetaData(native);
+  if (!Number.isInteger(native.metaDataLength) || native.metaDataLength < 0 || native.metaDataLength > native.bytes.length) {
+    throw new InvalidArgumentError('metadata length must be within native data');
+  }
   const frame = options.frameOverride ?? compress(native.bytes, options.compression);
-  const blocks = chunked(wrap(ZSTANDARD_WRAPPER, frame, 'the wrapped Zstandard frame'));
-  const blockLengths = attachContainer(document, page, { native, lastModified, form: PDF_FORM, blocks });
+  const wrapped = allocateBytes(ZSTANDARD_WRAPPER.length + frame.length, 'the wrapped Zstandard frame');
+  wrapped.set(ZSTANDARD_WRAPPER);
+  wrapped.set(frame, ZSTANDARD_WRAPPER.length);
+  const metaData = native.bytes.slice(0, native.metaDataLength);
+  const blockLengths = attachContainer(document, page, { metaData, lastModified, form: PDF_FORM, blocks: chunked([wrapped]) });
   return { blockLengths, frame: { headerDescriptor: frame[4] ?? 0, windowDescriptor: frame[5] ?? 0 } };
 };
 
-/** Adds the page-piece data of a file saved by Illustrator at compatibility 17: a block of header text with a thumbnail, then zlib data behind `%AI12_CompressedData` in 65536-byte chunks, all unfiltered. */
-export const attachCompatibility17Data = (document: PdfDocument, page: PdfPage, { native, lastModified }: Omit<PrivateDataInput, 'options'>): void => {
-  checkMetaData(native);
-  const data = chunked(wrap(ZLIB_WRAPPER, deflateZlib(native.bytes), 'the wrapped zlib data'));
-  attachContainer(document, page, { native, lastModified, form: COMPATIBILITY_17_FORM, blocks: [thumbnailBlock(native), ...data] });
+/** Adds the page-piece data of a file saved by Illustrator at compatibility 17: a block of header text with a thumbnail, then zlib data behind `%AI12_CompressedData` in 65536-byte chunks, all unfiltered. The chunks are views of the runs. */
+export const attachCompatibility17Data = (
+  document: PdfDocument,
+  page: PdfPage,
+  { native, lastModified }: { readonly native: NativeRuns; readonly lastModified: PdfDate },
+): void => {
+  const { metaData, runs } = native;
+  const zlib = joinFlateRuns(runs);
+  const data = chunked([ZLIB_WRAPPER, ...('spans' in zlib ? zlib.spans : [zlib])]);
+  attachContainer(document, page, { metaData, lastModified, form: COMPATIBILITY_17_FORM, blocks: [thumbnailBlock(metaData), ...data] });
 };

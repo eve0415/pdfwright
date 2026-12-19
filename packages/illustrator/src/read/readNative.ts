@@ -38,7 +38,7 @@ import { matchLiteralLine, parseNativeLiteral, parseNativeLiteralBytes, tokenize
 import { skipLog } from './skippedNativeContent.ts';
 
 export interface NativeReadResult {
-  readonly document: IllustratorDocument;
+  readonly document: IllustratorDocument<Uint8Array>;
   readonly nativeOrigin: NativeOrigin | undefined;
   readonly header: ReadonlyMap<string, string>;
   readonly unknownBlocks: ReadonlyArray<string>;
@@ -406,7 +406,7 @@ interface LayerState {
   /** A clipping group with opacity adds an ordinary group to the model, so the layer needs a second depth check. */
   wrapsClip: boolean;
   /** The native opening offset of each group kept in the layer. */
-  readonly groupOffsets: WeakMap<Item, number>;
+  readonly groupOffsets: WeakMap<Item<Uint8Array>, number>;
 }
 
 const initialLayerState = (lock: boolean): LayerState => ({
@@ -986,7 +986,7 @@ const tintedSwatch = (process: ReadonlyArray<string>, state: LayerState, offset:
   return painted && name !== '' && nameBytes === undefined && swatchPlate(cmyk) !== undefined ? { name, cmyk } : undefined;
 };
 
-const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable => {
+const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> | Unholdable => {
   const transparency = used(state, 'transparency', cursor.at()).value;
   // A raster has no opacity, blending or knockout in the model; the alpha-is-shape line paints as the neutral one does outside a knockout group (ISO 32000-1:2008, 11.6.4.3).
   let unholdable: Unholdable | undefined =
@@ -1233,7 +1233,7 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
 type ClipRead = { readonly geometry: PathGeometry } | Unholdable;
 
 interface ScopeItems {
-  readonly items: Array<Item>;
+  readonly items: Array<Item<Uint8Array>>;
   readonly clip: ClipRead | undefined;
 }
 
@@ -1294,7 +1294,7 @@ const isPluginSource = (cursor: Cursor): boolean => {
 };
 
 /** One object as read: an item, a clipping path with the offset a misplaced one is refused at, or a construct the model cannot hold. */
-type ObjectRead = { readonly item: Item } | { readonly clip: ClipRead; readonly at: number } | Unholdable;
+type ObjectRead = { readonly item: Item<Uint8Array> } | { readonly clip: ClipRead; readonly at: number } | Unholdable;
 
 // Reads the object that starts at the cursor, whole, with every state line in it; `first` tells whether no object precedes it in its run of items.
 const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerState, log: SkipLog, first: boolean): ObjectRead => {
@@ -1401,7 +1401,7 @@ interface Previous {
 const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: SkipLog): ScopeItems => {
   const { ending, depth } = scope;
   checkDepth(cursor.at(), depth);
-  const items: Array<Item> = [];
+  const items: Array<Item<Uint8Array>> = [];
   let previous: Previous | undefined;
   // Whether a line other than an art dictionary stands between the previous object and the cursor.
   let apart = false;
@@ -1535,7 +1535,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
 };
 
 // A clipping group's opacity can add a model level after its native items have been read.
-const checkModelDepth = (items: ReadonlyArray<Item>, offsets: WeakMap<Item, number>, depth: number): void => {
+const checkModelDepth = (items: ReadonlyArray<Item<Uint8Array>>, offsets: WeakMap<Item<Uint8Array>, number>, depth: number): void => {
   for (const item of items) {
     if (item.kind === 'group' || item.kind === 'clipGroup') {
       if (depth === GROUP_NESTING_LIMIT) {
@@ -1546,7 +1546,7 @@ const checkModelDepth = (items: ReadonlyArray<Item>, offsets: WeakMap<Item, numb
   }
 };
 
-const collectKeptSpots = (items: ReadonlyArray<Item>, kept: Set<SpotColor>): void => {
+const collectKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, kept: Set<SpotColor>): void => {
   for (const item of items) {
     if (item.kind === 'path') {
       const fill = item.fill?.paint;
@@ -1570,7 +1570,7 @@ const collectKeptSpots = (items: ReadonlyArray<Item>, kept: Set<SpotColor>): voi
 // Each retained spot name with the bytes of its native literal, which give the page colorant for a name that is not UTF-8, and its alternate.
 type SpotAlternates = Map<string, { readonly bytes: string; readonly alternate: SpotColor['alternate'] }>;
 
-const checkKeptSpots = (items: ReadonlyArray<Item>, offsets: ReadonlyMap<SpotColor, number>, spots: SpotAlternates): void => {
+const checkKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, offsets: ReadonlyMap<SpotColor, number>, spots: SpotAlternates): void => {
   if (offsets.size === 0) {
     return;
   }
@@ -1604,7 +1604,7 @@ const checkKeptSpots = (items: ReadonlyArray<Item>, offsets: ReadonlyMap<SpotCol
   }
 };
 
-const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: SkipLog, spots: SpotAlternates): Layer => {
+const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: SkipLog, spots: SpotAlternates): Layer<Uint8Array> => {
   const cursor = cursorFrom(records, axes);
   expectLine(cursor, '%AI5_BeginLayer');
   const lbLine = cursor.takeRecord();
@@ -2054,7 +2054,7 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupporte
   const spots: SpotAlternates = new Map();
   const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log, spots));
   const title = header.get('%%Title');
-  const document: IllustratorDocument = {
+  const document: IllustratorDocument<Uint8Array> = {
     artboards,
     bleed,
     layers,

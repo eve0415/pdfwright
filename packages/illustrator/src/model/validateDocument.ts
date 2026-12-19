@@ -13,7 +13,7 @@ import type {
   Subpath,
 } from './illustratorDocument.ts';
 
-import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, formatLength, formatNumber } from '@pdfwright/core';
+import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, formatLength, formatNumber, isImagePlane } from '@pdfwright/core';
 
 import { isUint8Array } from '../isUint8Array.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
@@ -223,6 +223,15 @@ const nativeNumber = (value: Coordinate, name: string): void => {
     }
     throw error;
   }
+};
+
+// Whether samples are as many bytes as their plane needs, or a compressed plane of its size and components.
+const fills = (samples: unknown, { width, height }: RasterItem, components: 1 | 4): boolean => {
+  if (isUint8Array(samples)) {
+    return samples.length === width * height * components;
+  }
+  // A copy of a plane is no ImagePlane, so a plane's size is the size of the samples its run holds.
+  return isImagePlane(samples) && samples.width === width && samples.height === height && samples.components === components;
 };
 
 /** Validates every model value before any output is emitted, with the page's reals written with `fractionDigits` fractional digits, 5 by default. */
@@ -459,19 +468,19 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
     point([x, y]);
     point([x + rasterWidth, y + rasterHeight]);
-    if (item.alpha.length !== pixels) {
+    if (!fills(item.alpha, item, 1)) {
       throw new ValidationError('raster alpha length does not match dimensions', 'illustrator-model');
     }
     knownVariant(item.color.space, ['cmyk', 'spot', 'process'], 'raster color space');
     if (item.color.space === 'cmyk') {
       knownFields(item.color, ['space', 'samples'], 'CMYK raster');
-      if (item.color.samples.length !== pixels * 4) {
+      if (!fills(item.color.samples, item, 4)) {
         throw new ValidationError('CMYK sample length does not match dimensions', 'illustrator-model');
       }
     } else if (item.color.space === 'process') {
       knownFields(item.color, ['space', 'swatch', 'samples'], 'process raster');
       checkSwatch(item.color.swatch);
-      if (item.color.samples.length !== pixels) {
+      if (!fills(item.color.samples, item, 1)) {
         throw new ValidationError('process sample length does not match dimensions', 'illustrator-model');
       }
     } else {
@@ -480,7 +489,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       if (item.color.spot.alternate.space === 'rgb') {
         throw new UnsupportedFeatureError('spot rasters require a CMYK alternate', 'illustrator-raster-spot-alternate');
       }
-      if (item.color.samples !== undefined && item.color.samples.length !== pixels) {
+      if (item.color.samples !== undefined && !fills(item.color.samples, item, 1)) {
         throw new ValidationError('spot sample length does not match dimensions', 'illustrator-model');
       }
     }

@@ -7,30 +7,40 @@ import type {
   PathGeometry,
   PathItem,
   RasterItem,
+  RasterSamples,
   SpotColor,
   Stroke,
 } from '../model/illustratorDocument.ts';
 import type { PreparedDocument } from '../model/prepareDocument.ts';
-import type { ImageRegistry } from './imageRegistry.ts';
+import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
+import type { NativeCompatibility } from '../native/nativeCompatibility.ts';
 import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfOptionalContentGroup, PdfPage, PdfRect, Separation } from '@pdfwright/core';
 
 import { UnsupportedFeatureError, ValidationError, add, cmyk, pt, rect, rgb, subtract } from '@pdfwright/core';
 
 import { artBounds, itemBounds, visibleBounds } from '../geometry/bounds.ts';
+import { isUint8Array } from '../isUint8Array.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { plateSpot, swatchPlate } from '../model/processSwatch.ts';
+import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 import { roundSpotComponent } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { refuseArtboards, refuseUnwrittenFeatures } from '../model/unwrittenFeatures.ts';
 import { validateDocument } from '../model/validateDocument.ts';
 
-import { createImageRegistry } from './imageRegistry.ts';
+export interface DrawPageOptions {
+  /** The compressed planes of the write, shared with the native copy; a fresh store is used when omitted. */
+  readonly planes?: RasterPlaneStore;
+  /** `'pdf'` by default. */
+  readonly compatibility?: NativeCompatibility;
+}
 
 interface PageResources {
   readonly document: PdfDocument;
   readonly separation: (spot: SpotColor) => Separation;
-  readonly images: ImageRegistry;
+  readonly planes: RasterPlaneStore;
+  readonly compatibility: NativeCompatibility;
   readonly bbox: PdfRect;
 }
 
@@ -117,14 +127,14 @@ const drawPath = (content: ContentBuilder, item: PathItem, separation: (spot: Sp
 };
 
 // The colour space and samples of a raster's image XObject: DeviceCMYK, or one component of ink amounts in a Separation.
-const rasterColor = (item: RasterItem, resources: PageResources): { readonly colorSpace: 'DeviceCMYK' | Separation; readonly samples: Uint8Array } => {
+const rasterColor = (item: RasterItem, resources: PageResources): { readonly colorSpace: 'DeviceCMYK' | Separation; readonly samples: RasterSamples } => {
   const { color } = item;
   switch (color.space) {
     case 'cmyk': {
       return { colorSpace: 'DeviceCMYK', samples: color.samples };
     }
     case 'spot': {
-      return { colorSpace: resources.separation(color.spot), samples: color.samples ?? resources.images.fullTint(item.width, item.height) };
+      return { colorSpace: resources.separation(color.spot), samples: color.samples ?? resources.planes.fullTint(item.width, item.height) };
     }
     case 'process': {
       const plate = swatchPlate(color.swatch.cmyk);
@@ -139,14 +149,17 @@ const rasterColor = (item: RasterItem, resources: PageResources): { readonly col
   }
 };
 
-const rasterImage = (item: RasterItem, resources: PageResources): PdfImage =>
-  resources.document.image({
-    width: item.width,
-    height: item.height,
-    bitsPerComponent: 8,
-    ...rasterColor(item, resources),
-    softMask: { width: item.width, height: item.height, samples: item.alpha },
-  });
+// The form of compatibility 17 shares each compressed plane with the native copy, and rasters of the same planes share one image. The other form compresses arrays for the page alone, and takes a plane as it is.
+const rasterImage = (item: RasterItem, resources: PageResources): PdfImage => {
+  const { document, planes, compatibility } = resources;
+  const { width, height, alpha } = item;
+  const { colorSpace, samples } = rasterColor(item, resources);
+  if (compatibility === 'pdf' && isUint8Array(samples) && isUint8Array(alpha)) {
+    return document.image({ width, height, bitsPerComponent: 8, colorSpace, samples, softMask: { width, height, samples: alpha } });
+  }
+  const color = planes.plane(samples, { width, height, components: colorSpace === 'DeviceCMYK' ? 4 : 1 });
+  return document.image({ source: planes.image(color, planes.plane(alpha, { width, height, components: 1 })), colorSpace });
+};
 
 const drawRaster = (content: ContentBuilder, item: RasterItem, resources: PageResources): void => {
   content.save();
@@ -217,7 +230,12 @@ const meets = (item: Item, [left, bottom, right, top]: Box): boolean => {
  *
  * Each page's MediaBox is its artboard with the bleed around it and its TrimBox the artboard (ISO 32000-1:2008, 14.11.2), and its content is the layers moved by minus the artboard's corner. Each layer is one optional content group for the whole document, which every page's content names. With several artboards, each page draws only the items whose bounds meet its MediaBox, and its ArtBox encloses those items; a single artboard's page draws every item.
  */
-export const drawPage = (document: PdfDocument, model: IllustratorDocument, prepared?: PreparedDocument): PdfPage => {
+export const drawPage = (
+  document: PdfDocument,
+  model: IllustratorDocument,
+  prepared?: PreparedDocument,
+  { planes = createRasterPlaneStore(), compatibility = 'pdf' }: DrawPageOptions = {},
+): PdfPage => {
   if (prepared === undefined) {
     validateDocument(model);
     refuseUnwrittenFeatures(model);
@@ -242,7 +260,6 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
     }
     return value;
   };
-  const images = createImageRegistry();
   // core creates a new group on each call, so each layer's group is created where the first page names it and named again by every later page.
   const groups = new Map<number, PdfOptionalContentGroup>();
   const optionalContentGroup = (index: number, layer: Layer): PdfOptionalContentGroup => {
@@ -290,7 +307,7 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
     const page = document.addPage(options);
     // ISO 32000-1:2008, 8.10.2, Table 95: a form's BBox is in form space, the user space its content is drawn in, which is the model's, so it is the MediaBox moved by the artboard's corner.
     const bbox = rect(subtract(x, length(left)), subtract(y, length(bottom)), add(add(x, width), length(right)), add(add(y, height), length(top)));
-    const resources: PageResources = { document, separation, images, bbox };
+    const resources: PageResources = { document, separation, planes, compatibility, bbox };
     page.draw(content => {
       // The first artboard lies at 0 0, so its page is moved by the bleed alone, written as given.
       if (artboardIndex === 0) {
