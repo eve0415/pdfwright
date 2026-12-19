@@ -242,6 +242,7 @@ export type NoMarkReason = 'optional-content' | 'alpha' | 'soft-mask-group' | 'e
  * - `blend-mode` — A blend mode other than Normal, which composites the colour with what is below.
  * - `transfer-function` — A transfer function, which changes the colour a device receives (10.4).
  * - `geometry-not-finite` — The current transformation matrix at the paint, or at the paint that draws the tiling pattern whose cell it is in, is not finite, as products of finite `cm` operands can make it (ISO 32000-1:2008, 8.3.4), so the paint has no position and `renderPage` does not draw it; it is given in place of any other reason the colour is unknown.
+ * - `type3-stroke-colour` — A paint of a `d1` Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text. ISO 32000-1:2008, 9.3.6 and Table 113 paint the glyph in the fill colour in every mode, but MuPDF 1.25.1 strokes it in the stroke colour.
  */
 export type UnknownReason =
   | 'image-samples'
@@ -253,7 +254,8 @@ export type UnknownReason =
   | 'optional-content'
   | 'blend-mode'
   | 'transfer-function'
-  | 'geometry-not-finite';
+  | 'geometry-not-finite'
+  | 'type3-stroke-colour';
 
 /** What every paint carries. */
 export interface PaintCommon {
@@ -314,6 +316,7 @@ const NONE = {
 } as const satisfies Record<NoMarkReason, Outcome>;
 
 const UNRESOLVED = Object.freeze({ mark: 'unknown', unknownBecause: 'colour-unresolved', colour: undefined } as const);
+const TYPE3_STROKE_COLOUR = unknown('type3-stroke-colour');
 const IMAGE_SAMPLES = unknown('image-samples');
 const SHADING = unknown('shading');
 const NO_APPEARANCE = unknown('no-appearance');
@@ -1194,8 +1197,10 @@ class PaintWalker<G extends object, E extends object> {
       // 9.3.6 has a d1 glyph painted in the fill colour in every mode, but MuPDF 1.25.1 strokes it in the stroke colour where the mode strokes; where the two differ, the colour is unknown.
       if (d1 && outcome?.mark === 'colour' && STROKING_MODES.has(event.state.renderMode)) {
         const stroked = this.outcomeOf(event, operation, owner, event.state.stroke);
-        if (stroked?.mark !== 'colour' || !sameColour(stroked.colour, outcome.colour)) {
+        if (stroked?.mark !== 'colour') {
           outcome = UNRESOLVED;
+        } else if (!sameColour(stroked.colour, outcome.colour)) {
+          outcome = TYPE3_STROKE_COLOUR;
         }
       }
       // A tiling pattern's cell paints follow; under a matrix that is not finite, they are reported as `build` reports a paint there. A cell already reported so keeps the depth of the outermost.

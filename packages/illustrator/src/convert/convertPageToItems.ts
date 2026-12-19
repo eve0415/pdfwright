@@ -272,6 +272,7 @@ const UNKNOWN_CONSTRUCT = {
   'blend-mode': 'blend-mode',
   'transfer-function': 'transfer-function',
   'geometry-not-finite': 'geometry-not-finite',
+  'type3-stroke-colour': 'colour-unresolved',
 } as const satisfies Record<Exclude<UnknownReason, 'image-samples'>, RefusedConstruct>;
 
 const IDENTITY: AffineMatrix = [1, 0, 0, 1, 0, 0];

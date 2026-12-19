@@ -1153,7 +1153,7 @@ describe('patterns and Type 3 glyphs', () => {
     ]);
   });
 
-  it('paints the procedure of a d1 glyph in the fill colour of the text, unknown where a stroking mode has another stroke colour, and unmarked only where both alphas are 0', () => {
+  it('paints the procedure of a d1 glyph in the fill colour of the text, unknown where a stroking mode has another stroke colour or one that cannot be read, and unmarked only where both alphas are 0', () => {
     // Table 113: a d1 glyph's colour "shall be determined by the graphics state in effect each time this glyph is painted"; a renderer strokes it at the stroke alpha in a stroking mode, and MuPDF 1.25.1 in the stroke colour.
     const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1000 0 0 0 750 750 d1 0 0 1 rg 0 0 750 750 re f 0 0 10 10 re S') }];
     const resources = '/Font<</T3 100 0 R>>/ExtGState<</Fill0<</ca 0/CA 1>>/Both0<</ca 0/CA 0>>>>';
@@ -1161,12 +1161,17 @@ describe('patterns and Type 3 glyphs', () => {
     expect(described({ content, resources }, objects)).toStrictEqual([
       'fill DeviceRGB 1 0 0',
       'stroke DeviceRGB 1 0 0',
-      'fill unknown colour-unresolved',
-      'stroke unknown colour-unresolved',
+      'fill unknown type3-stroke-colour',
+      'stroke unknown type3-stroke-colour',
       'fill DeviceRGB 1 0 0',
       'stroke DeviceRGB 1 0 0',
       'fill none alpha',
       'stroke none alpha',
+    ]);
+    // A stroke colour in a space the resources lack cannot be compared with the fill colour.
+    expect(described({ content: 'BT /T3 10 Tf 1 0 0 rg /Missing CS 1 SC 1 Tr (a) Tj ET', resources }, objects)).toStrictEqual([
+      'fill unknown colour-unresolved',
+      'stroke unknown colour-unresolved',
     ]);
   });
 
@@ -3283,7 +3288,7 @@ describe('forms walked once for each state', () => {
       'the stroke colour of stroked text, set beside a fill of grey 1',
       '1 g /I CS 0 SC BT /T 10 Tf 1 Tr (a) Tj ET /I CS 0 SC BT (a) Tj ET',
       FILL,
-      ['fill DeviceGray 1', 'fill unknown colour-unresolved'],
+      ['fill DeviceGray 1', 'fill unknown type3-stroke-colour'],
     ],
     [
       'the fill colour, for a form that strokes',

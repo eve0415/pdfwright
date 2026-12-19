@@ -1836,6 +1836,7 @@ Why the colour a paint deposits is not known.
 - `blend-mode` — A blend mode other than Normal, which composites the colour with what is below.
 - `transfer-function` — A transfer function, which changes the colour a device receives (10.4).
 - `geometry-not-finite` — The current transformation matrix at the paint, or at the paint that draws the tiling pattern whose cell it is in, is not finite, as products of finite `cm` operands can make it (ISO 32000-1:2008, 8.3.4), so the paint has no position and `renderPage` does not draw it; it is given in place of any other reason the colour is unknown.
+- `type3-stroke-colour` — A paint of a `d1` Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text. ISO 32000-1:2008, 9.3.6 and Table 113 paint the glyph in the fill colour in every mode, but MuPDF 1.25.1 strokes it in the stroke colour.
 
 ### `GlyphTextReason`
 
