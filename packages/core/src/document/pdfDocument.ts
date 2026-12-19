@@ -2,6 +2,7 @@ import type { CreatedMetadataOptions } from '../metadata/createdMetadata.ts';
 import type { DocumentInfo } from '../metadata/documentInfo.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { BufferedSavedPdf } from '../write/savedPdf.ts';
 import type { IndirectObject, PdfVersion } from '../write/writeDocument.ts';
@@ -27,14 +28,14 @@ import { pdfDateObject } from '../date/pdfDate.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { md5 } from '../hash/md5.ts';
+import { streamMd5 } from '../hash/streamMd5.ts';
 import { formatLength } from '../length/length.ts';
 import { createdPacket, validateCreatedMetadata } from '../metadata/createdMetadata.ts';
 import { documentInfoDictionary } from '../metadata/documentInfo.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
-import { retainStreamBytes } from '../object/streamBytes.ts';
+import { retainStreamBytes, sameStreamBytes } from '../object/streamBytes.ts';
 import { readObjectStreamMode } from '../save/objectStreamWriter.ts';
 import { writeDocument } from '../write/writeDocument.ts';
 
@@ -189,19 +190,15 @@ const validateBox = (box: PdfRect, mediaBox: PdfRect, fractionDigits: number): v
 const allocateImageNumbers = (images: ReadonlyArray<ImageRecord>, firstNumber: number) => {
   let nextNumber = firstNumber;
   const numbersByImage = new Map<ImageRecord, ImageObjectNumbers>();
-  const masks = new Map<string, Array<{ readonly width: number; readonly height: number; readonly data: Uint8Array; readonly number: number }>>();
+  const masks = new Map<string, Array<{ readonly width: number; readonly height: number; readonly data: StreamBytes; readonly number: number }>>();
   for (const image of images) {
     const numbers: ImageObjectNumbers = { parent: nextNumber };
     if (image.softMask !== undefined) {
       const mask = image.softMask;
-      const key = [...md5(mask.data)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+      const key = [...streamMd5(mask.data)].map(byte => byte.toString(16).padStart(2, '0')).join('');
       const candidates = masks.get(key) ?? [];
       const shared = candidates.find(
-        candidate =>
-          candidate.width === mask.width &&
-          candidate.height === mask.height &&
-          candidate.data.length === mask.data.length &&
-          candidate.data.every((sample, index) => sample === mask.data[index]),
+        candidate => candidate.width === mask.width && candidate.height === mask.height && sameStreamBytes(candidate.data, mask.data),
       );
       if (shared === undefined) {
         numbers.mask = nextNumber++;

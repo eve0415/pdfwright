@@ -37,6 +37,7 @@ it('type-checks every TypeScript example in the READMEs and writing guide throug
       'declare const sourceBytes: Uint8Array;',
       'declare const bytes: Uint8Array;',
       'declare const slices: ReadonlyArray<Uint8Array>;',
+      'declare const bands: ReadonlyArray<{ readonly cmyk: Uint8Array; readonly alpha: Uint8Array }>;',
       "declare const mediaBox: import('@pdfwright/core').PdfRect;",
       'declare const pdfBytes: Uint8Array;',
     ].join('\n'),
