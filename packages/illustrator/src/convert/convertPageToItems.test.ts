@@ -550,6 +550,13 @@ const plainDecimal = (value: number): string => {
   return `0.${'0'.repeat(-Number(exponent) - 1)}${mantissa.replace('.', '')}`;
 };
 
+// A cyan in an ICCBased CMYK space whose Range runs to 2.
+const ranged = (cyan: number): SourcePage => ({
+  content: `/I cs ${String(cyan)} 0 0 0 sc ${SQUARE}`,
+  resources: '/ColorSpace<</I[/ICCBased 5 0 R]>>',
+  objects: [{ number: 5, body: streamBody('/N 4/Range[0 2 0 2 0 2 0 2]', '') }],
+});
+
 describe('convertPageToItems', () => {
   it.each(ROWS)('converts or refuses as $construct: $case', ({ construct, converts, kept = SQUARE_ITEM, refuses }) => {
     expect(convert(converts).placements).toStrictEqual([{ item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [kept] }, refused: [], approximated: [] }]);
@@ -996,6 +1003,15 @@ describe('convertPageToItems', () => {
 
     it('converts a four-component ICCBased colour as process components, listed as icc-profile-dropped', () => {
       expect(convert(ICC_FILL).placements).toStrictEqual(placed([ICC_SQUARE], [{ approximation: 'icc-profile-dropped', count: 1 }]));
+    });
+
+    it('converts an ICCBased CMYK component of 1 under a Range to 2 and refuses the next double past it', () => {
+      expect(convert(ranged(1)).placements).toStrictEqual(
+        placed([paintedSquare({ kind: 'process', cmyk: [1, 0, 0, 0] })], [{ approximation: 'icc-profile-dropped', count: 1 }]),
+      );
+      expect(convert(ranged(nextAbove(1))).placements).toStrictEqual([
+        { item: undefined, refused: [{ construct: 'colour-space', count: 1 }], approximated: [] },
+      ]);
     });
 
     it('refuses an overprinting ICCBased CMYK fill under OPM 0 and carries its overprint under OPM 1', () => {

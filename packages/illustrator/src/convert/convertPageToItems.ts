@@ -62,7 +62,7 @@ export interface ConvertPageToItemsOptions {
  * - `blend-mode`: a blend mode other than Normal (11.3.5).
  * - `knockout`: the paint is in a knockout group (11.4.6).
  * - `geometry-not-finite`: the paint's matrix, or a point of a clip around it, is not finite.
- * - `colour-space`: a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray, Lab, an ICCBased space of other than four components or DeviceN, for which `convertToCmyk` of `@pdfwright/core` is the route, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4).
+ * - `colour-space`: a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray, Lab, an ICCBased space of other than four components or DeviceN, for which `convertToCmyk` of `@pdfwright/core` is the route, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
  * - `spot-name`: a Separation whose colorant name `readColorantName` cannot read, or whose text or bytes the writer refuses: an empty name, a name with a C0 control, U+007F or a lone surrogate, or bytes that are more than 127 or hold a NUL (7.3.5; Annex C, Table C.1).
  * - `spot-identity`: a Separation whose colorant has another alternate at tint 1.0 than an earlier converted paint's, or whose name reads as the same text as that of another earlier colorant, which the writer refuses in one document.
  * - `overprint-mode`: a process paint that overprints where the writer's overprint mode 1 would change the plates it leaves (8.6.7): a DeviceCMYK or four-component ICCBased paint under mode 0, or a DeviceGray paint, to which mode 1 does not apply, so that it paints the cyan, magenta and yellow plates at 0 under either mode.
@@ -247,6 +247,10 @@ const convertColour = (paint: GeometryPaint & { readonly mark: 'colour' }): Conv
   const { space } = colour;
   const icc = space.family === 'ICCBased' && space.components === 4;
   const process = icc ? [...colour.components] : processCmyk(colour);
+  // An ICCBased space's Range can admit components outside 0 to 1 (ISO 32000-1:2008, 8.6.5.5, Table 66), which no process colour holds.
+  if (process?.some(component => component < 0 || component > 1)) {
+    return { construct: 'colour-space' };
+  }
   if (process !== undefined) {
     // ISO 32000-1:2008, 8.6.7 applies overprint mode 1 to DeviceCMYK and, through 8.6.5.7, to a CIE-based space converted to it, not to DeviceGray.
     if (overprint && (space.family === 'DeviceGray' || overprintMode === 0)) {
