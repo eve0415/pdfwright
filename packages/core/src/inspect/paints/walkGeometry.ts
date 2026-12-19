@@ -127,10 +127,8 @@ class GeometryProjection implements PaintFields<Geometry> {
   private readonly maxPathPoints: number;
   private readonly walk: PaintWalkHandle<GeometryClip>;
   private reported = 0;
-  // The path last projected, its rule and its projection, undefined where a point is not finite, so that the paints and clips of one path share it.
-  private lastRaw: RawPath | undefined = undefined;
-  private lastRule: PaintPath['rule'] | undefined = undefined;
-  private lastPath: PaintPath | undefined = undefined;
+  // The projection of each path the interpreter keeps under each rule, undefined where a point is not finite, so that the paints and clips of one path share it and count it once, whatever paths come between them.
+  private readonly projections = new WeakMap<RawPath, Map<PaintPath['rule'], PaintPath | undefined>>();
   private readonly lines = new WeakMap<LineStyle, PaintLine>();
   // The interpreter gives each `w`, `J`, `j`, `M` and `gs` a new LineStyle holding the dash array `d` or `D` last set, which is copied once.
   private readonly dashes = new WeakMap<ReadonlyArray<number>, ReadonlyArray<number>>();
@@ -301,8 +299,9 @@ class GeometryProjection implements PaintFields<Geometry> {
   }
 
   private project(raw: RawPath, rule: PaintPath['rule']): PaintPath | undefined {
-    if (raw === this.lastRaw && rule === this.lastRule) {
-      return this.lastPath;
+    let projected = this.projections.get(raw);
+    if (projected?.has(rule) === true) {
+      return projected.get(rule);
     }
     const count = raw.points.length / 2;
     if (this.reported + count > this.maxPathPoints) {
@@ -319,10 +318,13 @@ class GeometryProjection implements PaintFields<Geometry> {
       points[at] = x;
       points[at + 1] = y;
     }
-    this.lastRaw = raw;
-    this.lastRule = rule;
-    this.lastPath = finite ? Object.freeze({ segments: ascii.decode(verbs.map(verb => letter(verb))), points: Object.freeze(points), rule }) : undefined;
-    return this.lastPath;
+    const path = finite ? Object.freeze({ segments: ascii.decode(verbs.map(verb => letter(verb))), points: Object.freeze(points), rule }) : undefined;
+    if (projected === undefined) {
+      projected = new Map();
+      this.projections.set(raw, projected);
+    }
+    projected.set(rule, path);
+    return path;
   }
 
   private line(style: LineStyle): PaintLine {

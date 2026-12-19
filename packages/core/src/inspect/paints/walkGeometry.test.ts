@@ -735,6 +735,18 @@ describe('tiling patterns', () => {
     ]);
   });
 
+  it('counts the path a pattern fill and its W clip share once, and gives both one object, though the cell BBox comes between them', () => {
+    // The area's 4 points and the BBox's 4: 12 would pass a walk that projected the W clip's path again.
+    const bytes = bytesOf({ content: '/Pattern cs /P1 scn 0 0 100 100 re W f', resources: PATTERN }, tiling('0 0 m n'));
+    const { items } = walked(bytes, { maxPathPoints: 8 });
+    expect(summary(items)).toStrictEqual(['clip 0 pattern-fill', 'clip 1 bbox < 0', 'clip 2 path']);
+    const [area, , clip] = items;
+    expect(area?.operation === 'clip' && area.clip.path).toStrictEqual({ segments: 'mlllh', points: [0, 0, 100, 0, 100, 100, 0, 100], rule: 'nonzero' });
+    expect(clip?.operation === 'clip' && clip.clip.path).toBe(area?.operation === 'clip' && area.clip.path);
+    expect(() => walked(bytes, { maxPathPoints: 7 })).toThrow(expect.objectContaining({ reason: 'max-path-points' }));
+    expect(() => walked(bytes, { maxPathPoints: 7 })).toThrow(ResourceLimitError);
+  });
+
   it('gives the area event the marked content and visibility of the content around it', () => {
     const content = '/OC /Off BDC /Pattern cs /P1 scn 0 0 100 100 re f EMC 0 0 10 10 re f';
     const resources = `${PATTERN}/Properties<</Off 101 0 R>>`;
