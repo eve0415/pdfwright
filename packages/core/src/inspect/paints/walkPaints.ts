@@ -4,6 +4,7 @@ import type {
   ColorSpaceUse,
   ContentSource,
   DrawnEvent,
+  DrawShape,
   InterpretControl,
   MarkedContent,
   MissingAppearanceEvent,
@@ -355,14 +356,30 @@ const freezeSource = (source: ContentSource): PaintSource => {
   }
 };
 
+/**
+ * What a walk adds to each paint beside the fields `walkPaints` gives: whether the interpreter is given a draw handler, which gives each path paint its shape and keeps the line parameters, and, made once when the walk starts with a function that reports a `bad-operands` warning and leaves the walk incomplete, the fields of each paint from its operation, its event and shape where it has them, its sequence and its transform.
+ * The fields are spread into the paint's own object, so a walk still makes one object a paint.
+ */
+export interface PaintExtension<G extends object> {
+  readonly draws: boolean;
+  readonly start: (
+    damaged: (detail: string) => void,
+  ) => (operation: PaintOperation, event: PaintEvent | undefined, shape: DrawShape | undefined, sequence: number, transform: PaintCommon['transform']) => G;
+}
+
+const NO_FIELDS: object = Object.freeze({});
+const NO_EXTENSION: PaintExtension<object> = { draws: false, start: () => () => NO_FIELDS };
+const DRAW_NOTHING = (): InterpretControl => undefined;
+
 /** Walks one page's paints for one call, keeping frozen snapshots of what paints share. */
-class PaintWalker {
+class PaintWalker<G extends object> {
   private readonly read: ObjectReader;
   private readonly objects: NonNullable<ReturnType<typeof internalsOf>>['objects'];
   private readonly defaults: DefaultColorSpaces;
   private readonly palettes: IndexedPalettes;
   private readonly tints: TintTransforms;
-  private readonly visit: (paint: PagePaint) => InterpretControl;
+  private readonly visit: (paint: PagePaint & G) => InterpretControl;
+  private readonly extras: ReturnType<PaintExtension<G>['start']>;
   private readonly sourceSnapshots = new WeakMap<ReadonlyArray<ContentSource>, ReadonlyArray<PaintSource>>();
   private readonly markedSnapshots = new WeakMap<ReadonlyArray<MarkedContent>, ReadonlyArray<PaintMarkedContent>>();
   private readonly transforms = new WeakMap<PaintEvent['state']['ctm'], NonNullable<PaintCommon['transform']>>();
@@ -387,7 +404,12 @@ class PaintWalker {
   count = 0;
   stopped = false;
 
-  constructor(parts: NonNullable<ReturnType<typeof internalsOf>>, visit: (paint: PagePaint) => 'stop' | undefined, tintsHeld?: HeldCount) {
+  constructor(
+    parts: NonNullable<ReturnType<typeof internalsOf>>,
+    visit: (paint: PagePaint & G) => 'stop' | undefined,
+    extension: PaintExtension<G>,
+    tintsHeld?: HeldCount,
+  ) {
     this.read = value => {
       if (value?.kind === 'reference') {
         this.indirectReads++;
@@ -409,6 +431,10 @@ class PaintWalker {
     this.tints = new TintTransforms(parts, this.read, undefined, tintsHeld);
     // A callback without type checking can return anything; only `stop` stops.
     this.visit = paint => (visit(paint) === 'stop' ? 'stop' : undefined);
+    this.extras = extension.start(detail => {
+      this.warnings.add('bad-operands', detail);
+      this.complete = false;
+    });
   }
 
   /** Gives back what the walker took through its counts, when the call ends. */
@@ -416,7 +442,7 @@ class PaintWalker {
     this.tints.releaseHeld();
   }
 
-  private deliver(paint: PagePaint): InterpretControl {
+  private deliver(paint: PagePaint & G): InterpretControl {
     this.count++;
     const control = this.visit(paint);
     if (control === 'stop') {
@@ -644,8 +670,8 @@ class PaintWalker {
     return resolution;
   }
 
-  // A paint of an event: the one object made for each paint.
-  private build(event: PaintEvent, operation: PaintOperation, owner: number, outcome: Outcome): PagePaint {
+  // A paint of an event, with the shape its draw event gives where the walk has a draw handler: the one object made for each paint.
+  private build(event: PaintEvent, operation: PaintOperation, owner: number, outcome: Outcome, shape?: DrawShape): PagePaint & G {
     const { state } = event;
     const sequence = this.count;
     const inline = event.kind === 'inline-image' || event.kind === 'inline-image-mask';
@@ -668,36 +694,54 @@ class PaintWalker {
       const matrix = unplaced ? 'that of the paint drawing its tiling pattern' : 'the current transformation matrix';
       this.warnings.add('bad-operands', `paint ${String(sequence)} is reported without its transform: ${matrix} is not finite`);
       this.complete = false;
-      if (outcome.mark !== 'none') {
-        const { colour } = outcome;
-        return {
-          sequence,
-          operation,
-          inline,
-          alpha,
-          blendMode,
-          softMasked,
-          transfer,
-          hidden,
-          transform,
-          sources,
-          markedContent,
-          mark: 'unknown',
-          unknownBecause: 'geometry-not-finite',
-          colour,
-        };
-      }
+    }
+    const extra = this.extras(operation, event, shape, sequence, transform);
+    if (transform === undefined && outcome.mark !== 'none') {
+      const { colour } = outcome;
+      return {
+        sequence,
+        operation,
+        inline,
+        alpha,
+        blendMode,
+        softMasked,
+        transfer,
+        hidden,
+        transform,
+        sources,
+        markedContent,
+        mark: 'unknown',
+        unknownBecause: 'geometry-not-finite',
+        colour,
+        ...extra,
+      };
     }
     if (outcome.mark === 'none') {
       const { mark, noMarkBecause } = outcome;
-      return { sequence, operation, inline, alpha, blendMode, softMasked, transfer, hidden, transform, sources, markedContent, mark, noMarkBecause };
+      return { sequence, operation, inline, alpha, blendMode, softMasked, transfer, hidden, transform, sources, markedContent, mark, noMarkBecause, ...extra };
     }
     if (outcome.mark === 'unknown') {
       const { mark, unknownBecause, colour } = outcome;
-      return { sequence, operation, inline, alpha, blendMode, softMasked, transfer, hidden, transform, sources, markedContent, mark, unknownBecause, colour };
+      return {
+        sequence,
+        operation,
+        inline,
+        alpha,
+        blendMode,
+        softMasked,
+        transfer,
+        hidden,
+        transform,
+        sources,
+        markedContent,
+        mark,
+        unknownBecause,
+        colour,
+        ...extra,
+      };
     }
     const { mark, colour } = outcome;
-    return { sequence, operation, inline, alpha, blendMode, softMasked, transfer, hidden, transform, sources, markedContent, mark, colour };
+    return { sequence, operation, inline, alpha, blendMode, softMasked, transfer, hidden, transform, sources, markedContent, mark, colour, ...extra };
   }
 
   // Why a paint leaves no mark, before its colour is considered; see `markBeforeColour`.
@@ -801,7 +845,7 @@ class PaintWalker {
     return this.deliver(this.build(pending, 'text-fill', 0, this.hiddenByContested(pending, this.noMark(pending, 0) ?? UNRESOLVED)));
   }
 
-  paint(event: PaintEvent): InterpretControl {
+  paint(event: PaintEvent, shape: DrawShape | undefined): InterpretControl {
     // A paint inside the glyph procedure of the pending paint, nested deeper, shows that the procedure ran; any other means it did not.
     if (this.pending !== undefined && event.context.sources.length <= this.pending.context.sources.length && this.flush() === 'stop') {
       return 'stop';
@@ -841,7 +885,7 @@ class PaintWalker {
         this.complete = false;
         this.unplacedCells = event.context.sources.length;
       }
-      if (outcome !== undefined && this.deliver(this.build(event, operation, owner, this.hiddenByContested(event, outcome))) === 'stop') {
+      if (outcome !== undefined && this.deliver(this.build(event, operation, owner, this.hiddenByContested(event, outcome), shape)) === 'stop') {
         return 'stop';
       }
     }
@@ -877,10 +921,11 @@ class PaintWalker {
       sources: Object.freeze([Object.freeze({ kind: 'annotation', index: event.index, printable: event.printable })]),
       markedContent: NO_MARKED_CONTENT,
     } as const;
+    const extra = this.extras('annotation', undefined, undefined, common.sequence, common.transform);
     if (event.hidden && !event.contested) {
-      return this.deliver({ ...common, ...NONE['optional-content'] });
+      return this.deliver({ ...common, ...NONE['optional-content'], ...extra });
     }
-    return this.deliver({ ...common, ...(event.hidden ? CONTESTED : NO_APPEARANCE) });
+    return this.deliver({ ...common, ...(event.hidden ? CONTESTED : NO_APPEARANCE), ...extra });
   }
 
   ambiguous(detail: string): InterpretControl {
@@ -949,7 +994,28 @@ export const walkPaintsHeld = (
   options: WalkPaintsOptions,
   ledger: HeldBytes | undefined,
 ): PaintWalk =>
-  withCappedDocumentOperation(document, processedBytesCap('walkPaints', options), () => {
+  runPaintWalk('walkPaints', document, pageIndex, visit, options, NO_EXTENSION, ledger, () => {
+    const forms = options.forms ?? 'every-draw';
+    if (!FORM_MODES.has(forms)) {
+      throw new InvalidArgumentError(`walkPaints: forms ${shownValue(forms)} is not one of every-draw, once-per-state`);
+    }
+    return forms;
+  });
+
+/**
+ * Runs a walk of a page's paints for `call`, which names the call in the errors it throws: checks the document, `visit` and the options walkPaints takes but `forms`, which `formsOf` reads and checks after the content limits, and walks with `extension`'s fields on each paint, under `ledger` in place of the ledger `maxHeldBytes` makes when it is given.
+ */
+export const runPaintWalk = <G extends object>(
+  call: 'walkPaints' | 'walkGeometry',
+  document: LoadedDocument,
+  pageIndex: number,
+  visit: (paint: PagePaint & G) => 'stop' | undefined,
+  options: Omit<WalkPaintsOptions, 'forms'>,
+  extension: PaintExtension<G>,
+  ledger: HeldBytes | undefined,
+  formsOf: () => NonNullable<WalkPaintsOptions['forms']>,
+): PaintWalk =>
+  withCappedDocumentOperation(document, processedBytesCap(call, options), () => {
     const parts = internalsOf(document);
     if (parts === undefined) {
       throw new InvalidArgumentError('the document was not loaded by loadDocument');
@@ -957,23 +1023,20 @@ export const walkPaintsHeld = (
     // A callback without type checking can be anything.
     const callback: unknown = visit;
     if (typeof callback !== 'function') {
-      throw new InvalidArgumentError('walkPaints: visit is not a function');
+      throw new InvalidArgumentError(`${call}: visit is not a function`);
     }
-    const limits = interpreterLimits('walkPaints', options);
-    const mode = optionalContentMode('walkPaints', options.optionalContent);
-    const forms = options.forms ?? 'every-draw';
-    if (!FORM_MODES.has(forms)) {
-      throw new InvalidArgumentError(`walkPaints: forms ${shownValue(forms)} is not one of every-draw, once-per-state`);
-    }
-    const maxHeldBytes = heldBytesCap('walkPaints', options, parts);
-    const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'walkPaints' });
+    const limits = interpreterLimits(call, options);
+    const mode = optionalContentMode(call, options.optionalContent);
+    const forms = formsOf();
+    const maxHeldBytes = heldBytesCap(call, options, parts);
+    const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call });
     const unnest = nestHeld(parts, held);
     try {
       // The holders take through the ledger only while it has a bound, its own or that of a call it runs inside, so that without one they do no counting work and nothing they decide depends on it.
       const holding = held.limited ? held : undefined;
       const release = holding === undefined ? undefined : holdDocument(parts, holding);
       try {
-        return walk(parts, pageIndex, visit, options, { limits, mode, forms }, holding);
+        return walk(parts, pageIndex, visit, options, { limits, mode, forms }, extension, holding);
       } finally {
         release?.();
       }
@@ -989,12 +1052,13 @@ interface WalkSettings {
 }
 
 // Walks the page's paints, with the holders taking through `holding` when it is given and giving everything back before it returns or throws.
-const walk = (
+const walk = <G extends object>(
   parts: NonNullable<ReturnType<typeof internalsOf>>,
   pageIndex: number,
-  visit: (paint: PagePaint) => 'stop' | undefined,
-  options: WalkPaintsOptions,
+  visit: (paint: PagePaint & G) => 'stop' | undefined,
+  options: Omit<WalkPaintsOptions, 'forms'>,
   settings: WalkSettings,
+  extension: PaintExtension<G>,
   holding: HeldBytes | undefined,
 ): PaintWalk => {
   const { limits, mode, forms } = settings;
@@ -1008,7 +1072,7 @@ const walk = (
     holding?.account('The font programs'),
   );
   const reader = mode === 'ignore' ? 'ignore' : new OptionalContent(parts, mode, holding?.account('The optional content'));
-  const walker = new PaintWalker(parts, visit, holding?.account('The tint transforms'));
+  const walker = new PaintWalker(parts, visit, extension, holding?.account('The tint transforms'));
   const readHeld = holding?.account('The objects read');
   // Every object the walk reads from the source is one a renderer reads too, and a renderer that fails to read one draws the page otherwise.
   const read = new Set<number>();
@@ -1041,7 +1105,9 @@ const walk = (
                   fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
                   forms: holding.account('The form states'),
                 },
-          paint: event => walker.paint(event),
+          paint: (event, _font, shape) => walker.paint(event, shape),
+          // A draw handler makes the interpreter give each paint its shape and keep the line parameters; the walk reads both from the paint.
+          ...(extension.draws ? { draw: DRAW_NOTHING } : null),
           drawn: event => walker.drawn(event),
           endsWait: shallowest => walker.endsWait(shallowest),
           missingAppearance: event => walker.missingAppearance(event),
