@@ -318,6 +318,7 @@ const expectedInputs = {
   selectionStreamsSource: '46dc657cb82330fe053360c4023bbe269e5572fc1418c515fa6139d6e03f2907',
   selectionFormSource: '05ed3bd3387a57f1a035f3f1b787261886101e4f88a8d2abfd0fef20532b2343',
   selectionMembershipSource: '686b1897c7e325abdbf87a25a57777b9747aca984c171d40c7430c95982fbd1c',
+  lostTextClipSource: 'd6da984ec9ac9a73ba727cdf7e6b6d67b1fccbaedc4d8fe4fc919774c9469b3d',
   paintGroupsSource: '2faed7479db7eb822dd93e3601a3be0a0281310b5dc97599a2f6ee4d8a9c9b1a',
   overprintSource: '5121d5d616ce19e44b95053800d225d623ec9937c06c79d3366882e85074b2b9',
   shadingOverprintSource: '15047ebaa543ae32cd57d57cbbca651d58b8af09d1906043c79edc3fc2fb1d49',
@@ -1898,6 +1899,10 @@ const textClipSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
 // A shown eight times at 20 points: its outline is read once and taken from the cache seven times, and each of the eight draws charges its 4 points.
 const repeatedGlyphSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf -10 Tc 2 6 Td (AAAAAAAA) Tj ET', trueTypeFontObjects(program));
+
+// A rectangular clip, a string in render mode 7 with no font set, whose glyphs are not known, and an A under both.
+const lostTextClipSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>', '0 0 30 20 re W n BT 7 Tr (A) Tj ET BT /F1 10 Tf 0 Tr 3 5 Td (A) Tj ET');
 
 // C, the composite of 7 points, shown six times on itself in render mode 7: each copy's points are charged as the union of the boxes is measured and again as it is flattened, and the copies are scanned together as one nonzero path into the mask, which is small; then a fill of a corner within the clip.
 const textClipGlyphsSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
@@ -3949,6 +3954,7 @@ const inputs = {
   selectionStreamsSource: selectionSource(['/OC /A BDC 0 0 1 rg 0 0 10 10 re f', 'EMC /OC /B BDC 1 0 0 rg 20 0 10 10 re f EMC', '0.5 g 40 0 10 10 re f']),
   selectionFormSource: selectionSource(['/Fm Do /OC /B BDC /Fm Do EMC q 1 0 0 1 20 0 cm /Fm Do Q']),
   selectionMembershipSource: selectionMembershipSource(),
+  lostTextClipSource: lostTextClipSource(),
   paintGroupsSource: paintGroupsSource(),
   overprintSource: overprintSource(),
   shadingOverprintSource: shadingOverprintSource(),
@@ -4914,6 +4920,7 @@ const chargeMeasurements = () => {
     'walkGeometry.glyphOutlines': () => charged(inputs.trueTypeTextSource, document => walkGeometry(document, 0, () => undefined, { glyphOutlines: 'read' })),
     // The text clip of textClipSource, A and B in render mode 7, under glyphOutlines read: the clip node's two glyphs each charged their points once.
     'walkGeometry.glyphOutlinesClip': () => charged(inputs.textClipSource, document => walkGeometry(document, 0, () => undefined, { glyphOutlines: 'read' })),
+    'walkGeometry.lostTextClip': () => charged(inputs.lostTextClipSource, document => walkGeometry(document, 0, () => undefined)),
     'walkPaints.optionalContentGroups': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.paintGroupsSource, { parsedObjectCacheBytes: 0 });
@@ -5112,6 +5119,7 @@ const chargeMeasurements = () => {
     'extractText.unsharedFontNames': () => charged(inputs.unsharedNamesSource, document => extractText(document, 0)),
     'extractText.writtenFontForm': () => charged(inputs.writtenFontFormSource, document => extractText(document, 0)),
     'extractText.cidWidths': () => charged(inputs.cidWidthsSource, document => extractText(document, 0)),
+    'extractText.lostTextClip': () => charged(inputs.lostTextClipSource, document => extractText(document, 0)),
     'extractText.useCMapChain': () =>
       charged(inputs.useCMapChainSource, document => {
         const { glyphs } = extractText(document, 0);

@@ -547,6 +547,19 @@ describe('content the interpreter leaves out', () => {
     expect([ink(page), warnedOf(page)]).toStrictEqual([AROUND, [containing('font-not-drawn', 'the predefined CMap 90ms-RKSJ-H is not available')]]);
   });
 
+  // ISO 32000-1:2008, 9.3.6 combines the glyph outlines a text object accumulated, "if any", and these are not known.
+  it('leaves the clip as it was after a text object in render mode 7 whose string cannot be read, with font-not-drawn', () => {
+    const page = render({
+      content: `BT /F1 10 Tf 7 Tr <82a0> Tj ET ${RED} ${GREEN}`,
+      resources: '/Font<</F1 100 0 R>>',
+      objects: [
+        { number: 100, body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/90ms-RKSJ-H/DescendantFonts[101 0 R]>>' },
+        { number: 101, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 2>>/DW 1000>>' },
+      ],
+    });
+    expect([ink(page), warnedOf(page)]).toStrictEqual([AROUND, [containing('font-not-drawn', 'the predefined CMap 90ms-RKSJ-H is not available')]]);
+  });
+
   it('says nothing of an operator it does not know or of marked content left open, which leave nothing out', () => {
     const page = render({ content: `${RED} unknownOperator EMC /Tag BMC ${GREEN}` });
     expect([ink(page), page.warnings]).toStrictEqual([AROUND, []]);

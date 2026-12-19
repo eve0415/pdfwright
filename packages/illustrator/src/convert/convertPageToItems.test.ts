@@ -159,6 +159,12 @@ const ROWS: ReadonlyArray<{
     refuses: { content: `BT 7 Tr /F 12 Tf (A) Tj ET ${CMYK} ${SQUARE}`, resources: HELVETICA },
   },
   {
+    case: 'a fill under a text clip shown with no font set, whose glyphs are not known, against mode 3',
+    construct: 'text-clip',
+    converts: { content: `BT 3 Tr (A) Tj ET ${CMYK} ${SQUARE}` },
+    refuses: { content: `BT 7 Tr (A) Tj ET ${CMYK} ${SQUARE}` },
+  },
+  {
     case: 'a fill in a tiling pattern, against the cell drawn as a form',
     construct: 'tiling-pattern',
     converts: { content: '/X Do', resources: '/XObject<</X 5 0 R>>', objects: [form('', `${CMYK} ${SQUARE}`)] },

@@ -1286,6 +1286,19 @@ describe('text extraction', () => {
       ]);
     });
 
+    it('classifies a glyph under a text clip as unknown, also where the clip text has no font or one that cannot split it', () => {
+      const rksj = type0('/90ms-RKSJ-H', 'Japan1');
+      const under = (clip: string): string | undefined =>
+        glyphs(`${clip} BT /F1 10 Tf 0 Tr 100 200 Td (A) Tj ET`, rksj, `/Font<</F1 101 0 R/T 105 0 R>>`).at(-1)?.clip;
+      expect([
+        under('BT 7 Tr (A) Tj ET'),
+        under('BT /T 10 Tf 7 Tr <8E52> Tj ET'),
+        under('BT /F1 10 Tf 7 Tr (A) Tj ET'),
+        under('BT 3 Tr (A) Tj ET'),
+        under('BT 7 Tr () Tj ET'),
+      ]).toStrictEqual(['unknown', 'unknown', 'unknown', 'inside', 'inside']);
+    });
+
     it('marks glyphs that adjacent opaque rectangles cover together, or that one covers where the clip lets them show', () => {
       // The glyph's box spans 100–106 by 198–208.
       expect([

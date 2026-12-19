@@ -162,10 +162,10 @@ describe('clip nodes kept on a page', () => {
 });
 
 // The processed bytes the page charges, with or without a draw handler.
-const charged = (content: string, draw: boolean): number => {
+const charged = (content: string, draw: boolean, options: InterpretOptions = {}): number => {
   const document = textPdf({ pages: [{ content, resources: '/Font<</F1 101 0 R>>' }], objects: [SIMPLE_FONT] });
   return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
-    interpretPage(document, 0, draw ? { draw: () => undefined } : {});
+    interpretPage(document, 0, draw ? { ...options, draw: () => undefined } : options);
     return currentMeter().used;
   });
 };
@@ -180,5 +180,16 @@ describe('clip node charges', () => {
 
   it('charges a text clip CLIP_PATH_BYTES as a node, beside its glyphs', () => {
     expect(charged('BT /F1 10 Tf 7 Tr (AA) Tj ET', true) - charged('BT /F1 10 Tf 3 Tr (AA) Tj ET', true)).toBe(CLIP_PATH_BYTES + 2 * 48);
+  });
+
+  // 9.3.6: a string shown with no font set has outlines that are not known, so the clip has a shape that is not known either.
+  it('makes a node with no glyphs for a text clip that cannot be read only where lostTextClips keeps it, charged as any node', () => {
+    const lost = 'BT 7 Tr (AA) Tj ET';
+    const hidden = 'BT 3 Tr (AA) Tj ET';
+    expect([clipEvents({ content: lost }, [], {}), clipEvents({ content: lost }, [], { lostTextClips: 'keep' })]).toStrictEqual([0, 1]);
+    expect([charged(lost, true) - charged(hidden, true), charged(lost, true, { lostTextClips: 'keep' }) - charged(hidden, true)]).toStrictEqual([
+      0,
+      CLIP_PATH_BYTES,
+    ]);
   });
 });

@@ -1614,6 +1614,159 @@ describe('clips', () => {
   });
 });
 
+// Helvetica as F1; T and U, Type 0 fonts whose Encodings are the predefined 90ms-RKSJ-H and the CMap 132, which maps the codes 0000 to 00FF itself and takes the others from 90ms-RKSJ-H; V, a Type 0 font without an Encoding; and the Type 3 fonts T3 and N, whose procedure e shows a string in T in mode 7 and leaves its text object open and whose procedure f has an ET alone.
+const CLIP_FONTS: ReadonlyArray<TestObject> = [
+  ...HELVETICA,
+  ...TYPE3,
+  { number: 130, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/90ms-RKSJ-H/DescendantFonts[133 0 R]>>' },
+  { number: 131, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding 132 0 R/DescendantFonts[133 0 R]>>' },
+  {
+    number: 132,
+    body: streamBody(
+      '/Type/CMap/CMapName/Embedded',
+      '/90ms-RKSJ-H usecmap begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <00FF> 0 endcidrange endcmap',
+    ),
+  },
+  { number: 133, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 0>>/DW 1000>>' },
+  { number: 134, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/DescendantFonts[133 0 R]>>' },
+  {
+    number: 135,
+    body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</e 136 0 R/f 137 0 R>>/Encoding<</Differences[101/e/f]>>/FirstChar 101/LastChar 102/Widths[1000 1000]/Resources<</Font<</T 130 0 R>>>>>>',
+  },
+  { number: 136, body: streamBody('', '1000 0 d0 BT /T 40 Tf 7 Tr <82A0> Tj') },
+  { number: 137, body: streamBody('', '1000 0 d0 ET') },
+];
+const CLIP_FONT_RESOURCES = '/Font<</F1 120 0 R/T3 110 0 R/T 130 0 R/U 131 0 R/V 134 0 R/N 135 0 R>>';
+
+// A 90ms-RKSJ-H that maps the two codes of <82A082A2>.
+const RKSJ = new TextEncoder().encode(
+  '/CMapName /90ms-RKSJ-H def begincmap 1 begincodespacerange <8140> <9FFC> endcodespacerange 1 begincidrange <82A0> <82A2> 843 endcidrange endcmap',
+);
+
+// What the walk of `content` and a stroke after it reports: each item as `summary` gives it, the codes of each text clip's glyphs, whether the walk is complete, and its warnings that a clip is reported without something.
+const textClipsOf = (content: string, options: WalkGeometryOptions = {}): ReadonlyArray<unknown> => {
+  const { items, walk } = walked(bytesOf({ content: `${content} 5 5 50 50 re S`, resources: CLIP_FONT_RESOURCES }, CLIP_FONTS), options);
+  return [
+    summary(items),
+    items.flatMap(item => (item.operation === 'clip' && item.clip.kind === 'glyphs' ? [item.clip.glyphs?.map(({ code }) => code)] : [])),
+    walk.complete,
+    warned(walk).filter(([, field]) => field !== undefined),
+  ];
+};
+
+// `clips` text clips without glyphs, each inside the ones before it, and a fill under them.
+const lostClips = (clips: number): Uint8Array =>
+  bytesOf({ content: `${'BT /T 1 Tf 7 Tr <82A0> Tj ET '.repeat(clips)}0 0 1 1 re f`, resources: CLIP_FONT_RESOURCES }, CLIP_FONTS);
+
+const LOST: ReadonlyArray<unknown> = [['clip 0 glyphs', 'stroke @ 0'], [undefined], false, [['font-unreadable', 'glyphs']]];
+
+// ISO 32000-1:2008, 9.3.6: the outlines of every glyph shown in modes 4 to 7 are in the clip, so one with a string that cannot be read is not the clip of the strings that can.
+describe('text clips with a string that cannot be read', () => {
+  it.each([
+    ['a predefined Encoding CMap no provider gives', 'BT /T 40 Tf 7 Tr 10 10 Td <82A082A2> Tj ET'],
+    ['no Encoding CMap', 'BT /V 40 Tf 7 Tr 10 10 Td <82A0> Tj ET'],
+    ['a code left to a CMap that the Encoding CMap uses and that is not available', 'BT /U 40 Tf 7 Tr 10 10 Td <82A0> Tj ET'],
+    ['codes the Encoding CMap maps itself, which those of such a CMap could split otherwise', 'BT /U 40 Tf 7 Tr 10 10 Td <0001> Tj ET'],
+    ['no font set', 'BT 7 Tr 10 10 Td (A) Tj ET'],
+    ['a string before it that can be read', 'BT /F1 40 Tf 7 Tr 10 10 Td (A) Tj /T 40 Tf <82A0> Tj ET'],
+    ['a string after it that can be read', 'BT /T 40 Tf 7 Tr 10 10 Td <82A0> Tj /F1 40 Tf (A) Tj ET'],
+    ['a string in a TJ array', 'BT /T 40 Tf 7 Tr 10 10 Td [-100 <82A0>] TJ ET'],
+  ])('gives the clip node of a text object with %s no glyphs, with a warning, and is not complete', (_name, content) => {
+    expect(textClipsOf(content)).toStrictEqual(LOST);
+  });
+
+  it.each([
+    [4, ['text-fill @']],
+    [5, ['text-stroke @']],
+    [6, ['text-fill @', 'text-stroke @']],
+    [7, []],
+  ])('gives the clip node of render mode %i no glyphs, after the paints of the text', (mode, painted) => {
+    expect(textClipsOf(`BT /T 40 Tf ${String(mode)} Tr 10 10 Td <82A0> Tj ET`)).toStrictEqual([[...painted, 'clip 0 glyphs', 'stroke @ 0'], ...LOST.slice(1)]);
+  });
+
+  it.each([
+    [0, ['text-fill @']],
+    [3, []],
+  ])('gives no clip node for a string shown in render mode %i, and is complete', (mode, painted) => {
+    expect(textClipsOf(`BT /T 40 Tf ${String(mode)} Tr 10 10 Td <82A0> Tj ET`)).toStrictEqual([[...painted, 'stroke @'], [], true, []]);
+  });
+
+  it('gives the glyphs of the clipping strings where only one shown in another mode cannot be read', () => {
+    expect(textClipsOf('BT /T 40 Tf 3 Tr 10 10 Td <82A0> Tj /F1 40 Tf 7 Tr (A) Tj ET')).toStrictEqual([['clip 0 glyphs', 'stroke @ 0'], [[65]], true, []]);
+  });
+
+  it.each([
+    ['the Encoding CMap', 'T'],
+    ['a CMap that the Encoding CMap uses', 'U'],
+  ])('gives the glyphs of a string where the provider gives %s', (_name, font) => {
+    const cmapProvider = { cmap: (name: string): Uint8Array | undefined => (name === '90ms-RKSJ-H' ? RKSJ : undefined) };
+    expect(textClipsOf(`BT /${font} 40 Tf 7 Tr 10 10 Td <82A082A2> Tj ET`, { cmapProvider })).toStrictEqual([
+      ['clip 0 glyphs', 'stroke @ 0'],
+      [[33_440, 33_442]],
+      true,
+      [],
+    ]);
+  });
+
+  // "If no glyphs are shown … no clipping shall occur"; a mode other than 3 has no effect on a Type 3 font.
+  it.each([
+    ['an empty string', 'BT /T 40 Tf 7 Tr 10 10 Td <> Tj ET', ['stroke @']],
+    ['text in a Type 3 font alone', 'BT /T3 12 Tf 7 Tr 10 10 Td (a) Tj ET', ['fill @', 'stroke @']],
+    ['a string before a second BT', 'BT /T 40 Tf 7 Tr 10 10 Td <82A0> Tj BT ET', ['stroke @']],
+  ])('gives no clip node for a text object with %s, and is complete', (_name, content, items) => {
+    expect(textClipsOf(content)).toStrictEqual([items, [], true, []]);
+  });
+
+  it('gives no clip node for text in a Type 3 font whose glyph procedure does not parse, which the font warns of', () => {
+    const font =
+      '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</e 101 0 R>>/Encoding<</Differences[101/e]>>/FirstChar 101/LastChar 101/Widths[1]>>';
+    const { items, walk } = walked(
+      bytesOf({ content: 'BT /N 12 Tf 7 Tr (e) Tj ET 5 5 50 50 re S', resources: '/Font<</N 100 0 R>>' }, [
+        { number: 100, body: font },
+        { number: 101, body: '<<<<' },
+      ]),
+    );
+    expect([summary(items), walk.complete, walk.warnings.map(({ code }) => code)]).toStrictEqual([
+      ['stroke @'],
+      false,
+      ['font-unreadable', 'renderers-differ'],
+    ]);
+  });
+
+  it('says it of the text object that shows the string alone, and gives the next its glyphs', () => {
+    const lost = 'BT /T 40 Tf 7 Tr 10 10 Td <82A0> Tj ET';
+    const read = 'BT /F1 40 Tf 10 10 Td (A) Tj ET';
+    expect(textClipsOf(`${lost} ${read}`)).toStrictEqual([
+      ['clip 0 glyphs', 'clip 1 glyphs < 0', 'stroke @ 1 0'],
+      [undefined, [65]],
+      false,
+      [['font-unreadable', 'glyphs']],
+    ]);
+    // ET without a BT ends no text object of its own.
+    expect(textClipsOf(`${lost} ET`)).toStrictEqual(LOST);
+  });
+
+  it('says it of the stream that shows the string alone, whether its text object shows the glyph of that stream or is in its procedure', () => {
+    expect(textClipsOf('BT /F1 40 Tf 7 Tr 10 10 Td (A) Tj /N 12 Tf (e) Tj ET')).toStrictEqual([['clip 0 glyphs', 'stroke @ 0'], [[65]], true, []]);
+    expect(textClipsOf('BT /T 40 Tf 7 Tr 10 10 Td <82A0> Tj /N 12 Tf (f) Tj ET')).toStrictEqual(LOST);
+  });
+
+  it('keeps 8,192 clipping paths at once, those without glyphs among them, and throws clip-paths at one more, which walkPaints reads', () => {
+    const atLimit = walked(lostClips(8192));
+    expect([atLimit.walk.paints, atLimit.items.length - atLimit.paints.length]).toStrictEqual([1, 8192]);
+    expect(refusedReason(lostClips(8193))).toBe('clip-paths');
+    expect(readByWalkPaints(lostClips(8193))).toBe(true);
+  });
+
+  // Each node holds the 640 bytes of its copy and no glyph; the second q … Q holds its own after the first's is given back.
+  it('counts a clip node without glyphs as held until Q', () => {
+    const group = 'q BT /T 1 Tf 7 Tr <82A0> Tj ET BT <82A0> Tj ET Q ';
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    walkGeometryHeld(uncached(bytesOf({ content: `${group}${group}0 0 1 1 re f`, resources: CLIP_FONT_RESOURCES }, CLIP_FONTS)), 0, () => undefined, {}, held);
+    expect([held.usedBytes, held.accounts.find(({ holder }) => holder === 'The clipping paths')?.peakBytes]).toStrictEqual([0, 1280]);
+  });
+});
+
 describe('tiling patterns', () => {
   it('gives the area of a pattern fill before the stroke of B, which shares its path, and the cell its BBox under that area', () => {
     const { items, walk } = walked(bytesOf({ content: '/Pattern cs /P1 scn 0 0 1 RG 0 0 100 100 re B', resources: PATTERN }, tiling('0 1 0 rg 0 0 5 5 re f')));
