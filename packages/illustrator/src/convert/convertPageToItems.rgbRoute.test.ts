@@ -58,7 +58,7 @@ const cmykRoute = (document: LoadedDocument, pressProfile: Uint8Array): ConvertT
     : { ...common, outputProfile: own, outputIntent: { outputConditionIdentifier: 'Source', info: 'Printing condition of the source' } };
 };
 
-// The page's items, converted again after convertToCmyk only when some placement refuses a colour space, so that a source with no RGB skips the pass, which refuses PieceInfo.
+// The page's items, converted again after convertToCmyk only when some placement refuses a colour space, so that a source whose placements refuse none skips the pass, which refuses PieceInfo.
 const convertPage = (document: LoadedDocument, page: number, placements: ReadonlyArray<PagePlacement>, pressProfile: Uint8Array): PageItems => {
   const direct = convertPageToItems(document, page, { placements });
   if (!direct.placements.some(({ refused }) => refused.some(({ construct }) => construct === 'colour-space'))) {
@@ -275,6 +275,24 @@ describe('the RGB route of convertPageToItems', () => {
 
   it('refuses the pass for a source with RGB and PieceInfo', () => {
     const source = page('0.2 0.4 0.6 rg 0 0 10 10 re f', '', PIECE_INFO, [PRIVATE_DATA]);
+    expect(() => convertPage(loadDocument(source), 0, [AT_ORIGIN], fograBytes)).toThrow(ValidationError);
+    expect(() => convertPage(loadDocument(source), 0, [AT_ORIGIN], fograBytes)).toThrow(expect.objectContaining({ reason: 'application-data' }));
+  });
+
+  it('refuses the pass that a Lab colour starts on a source with PieceInfo and no RGB', () => {
+    const source = page(
+      `${CMYK_FILL.join(' ')} k 150 0 10 10 re f /L cs 50 20 -10 sc 40 0 10 10 re f`,
+      '/ColorSpace<</L[/Lab<</WhitePoint[0.9505 1 1.089]/Range[-100 100 -100 100]>>]>>',
+      PIECE_INFO,
+      [PRIVATE_DATA],
+    );
+    expect(convertPageToItems(loadDocument(source), 0, { placements: [AT_ORIGIN] }).placements).toStrictEqual([
+      {
+        item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [placed(INTO_PRESS).items[1]] },
+        refused: [{ construct: 'colour-space', count: 1 }],
+        approximated: [],
+      },
+    ]);
     expect(() => convertPage(loadDocument(source), 0, [AT_ORIGIN], fograBytes)).toThrow(ValidationError);
     expect(() => convertPage(loadDocument(source), 0, [AT_ORIGIN], fograBytes)).toThrow(expect.objectContaining({ reason: 'application-data' }));
   });
