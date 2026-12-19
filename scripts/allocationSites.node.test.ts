@@ -237,6 +237,26 @@ const ALLOWED = {
   },
   'font/fontFile/woffFile.ts: Uint8Array.from(padding(offset))': { sites: 1, why: 'A: at most three bytes of padding to a four-byte boundary' },
   'font/fontFile/woffFile.ts: Uint8Array.from(padding(table.stored.length))': { sites: 1, why: 'A: at most three bytes of padding to a four-byte boundary' },
+  'font/glyph/fontOutlines.ts: new Uint8Array(glyphCount)': {
+    sites: 1,
+    why: 'D: one mark for each glyph, at most 65,535, counted against the kept bytes first',
+  },
+  'font/glyph/glyphPath.ts: new Float64Array(path.points.length)': {
+    sites: 1,
+    why: 'D: the coordinates of a glyph outline of at most MAX_OUTLINE_POINTS (65,536) points',
+  },
+  'font/glyph/glyphPath.ts: new Float64Array(this.points.length * 2)': {
+    sites: 1,
+    why: 'D: twice the coordinates of a glyph outline below MAX_OUTLINE_POINTS (65,536) points, checked just before',
+  },
+  'font/glyph/glyphPath.ts: new Uint8Array(this.verbs.length * 2)': {
+    sites: 1,
+    why: 'D: twice the verbs of a glyph outline of at most MAX_OUTLINE_POINTS (65,536) points and MAX_OUTLINE_CONTOURS contours',
+  },
+  'font/glyph/trueTypeOutlines.ts: new Uint8Array(count)': {
+    sites: 1,
+    why: 'D: one flag for each point of a simple glyph of at most MAX_OUTLINE_POINTS (65,536) points, checked just before',
+  },
   'font/lineBreak/lineBreaks.ts: new Int32Array(lines.length)': { sites: 2, why: 'A: one entry for each line of a generated Unicode table' },
   'font/loadFont.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
     sites: 1,
@@ -351,26 +371,6 @@ const ALLOWED = {
     why: 'D: one byte for each base component of each of at most 256 Indexed entries (ISO 32000-1:2008, 8.6.6.3), counted against the ledger first',
   },
   'render/encodePng.ts: new Uint8Array(values.length * 4)': { sites: 1, why: 'A: the few fixed fields of an IHDR, gAMA or cHRM chunk' },
-  'render/glyph/fontOutlines.ts: new Uint8Array(glyphCount)': {
-    sites: 1,
-    why: 'D: one mark for each glyph, at most 65,535, counted against the kept bytes first',
-  },
-  'render/glyph/glyphPath.ts: new Float64Array(path.points.length)': {
-    sites: 1,
-    why: 'D: the coordinates of a glyph outline of at most MAX_OUTLINE_POINTS (65,536) points',
-  },
-  'render/glyph/glyphPath.ts: new Float64Array(this.points.length * 2)': {
-    sites: 1,
-    why: 'D: twice the coordinates of a glyph outline below MAX_OUTLINE_POINTS (65,536) points, checked just before',
-  },
-  'render/glyph/glyphPath.ts: new Uint8Array(this.verbs.length * 2)': {
-    sites: 1,
-    why: 'D: twice the verbs of a glyph outline of at most MAX_OUTLINE_POINTS (65,536) points and MAX_OUTLINE_CONTOURS contours',
-  },
-  'render/glyph/trueTypeOutlines.ts: new Uint8Array(count)': {
-    sites: 1,
-    why: 'D: one flag for each point of a simple glyph of at most MAX_OUTLINE_POINTS (65,536) points, checked just before',
-  },
   'render/page/warningSubject.ts: Uint8Array.from({ length: hex.length / 2 }, (_, index) => Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16))': {
     sites: 1,
     why: 'D: one byte for each two hex digits of a JS string already held',

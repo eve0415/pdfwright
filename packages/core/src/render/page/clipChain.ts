@@ -1,8 +1,8 @@
 import type { DrawClip, DrawGlyph } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { DrawFont } from '../../font/drawFont.ts';
+import type { GlyphPath } from '../../font/glyph/glyphPath.ts';
 import type { Clip, Mask } from '../clip.ts';
-import type { GlyphPath } from '../glyph/glyphPath.ts';
 import type { Bounds, DevicePath, FlatPath, FlatSubpath, PathSubpath } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
 import type { GlyphShape, TextDrawer } from './drawText.ts';
@@ -14,9 +14,9 @@ import { allocate } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { pathBytes } from '../../font/glyph/glyphPath.ts';
 import { intersectMask, rectangle } from '../clip.ts';
 import { coverageModeOf } from '../coverageMode.ts';
-import { pathBytes } from '../glyph/glyphPath.ts';
 import { guardBandPath } from '../guardBand.ts';
 import { HeldTally, MAX_PATH_SEGMENTS, bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
 

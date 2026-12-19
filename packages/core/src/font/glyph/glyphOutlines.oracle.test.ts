@@ -1,9 +1,9 @@
 import type { Matrix } from '../../content/matrix.ts';
-import type { OpenTypeFont } from '../../font/fontFile/parseOpenTypeFont.ts';
-import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
-import type { FontSource } from '../../font/fontValues.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
+import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
+import type { FontGlyph, FontModel } from '../fontModel.ts';
+import type { FontSource } from '../fontValues.ts';
 import type { GlyphOutlineResult } from './fontOutlines.ts';
 import type { GlyphPath } from './glyphPath.ts';
 
@@ -20,18 +20,18 @@ import { internalsOf, withDocumentOperation } from '../../document/documentInter
 import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
-import { CFF_STANDARD_STRINGS } from '../../font/cff/cffStandardStrings.ts';
-import { descendantOf } from '../../font/compositeFont.ts';
-import { outlineFont } from '../../font/drawFont.ts';
-import { embedFont } from '../../font/embed/embedFont.ts';
-import { readDescriptor } from '../../font/fontDescriptor.ts';
-import { fontFileLimits, readFontFaces } from '../../font/fontFile/fontTables.ts';
-import { parseOpenTypeFont } from '../../font/fontFile/parseOpenTypeFont.ts';
-import { decodedData } from '../../font/fontValues.ts';
-import { MAC_GLYPH_NAMES } from '../../font/trueType/postNames.ts';
-import { sfntReader } from '../../font/trueType/sfnt.ts';
 import { pt } from '../../length/length.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { CFF_STANDARD_STRINGS } from '../cff/cffStandardStrings.ts';
+import { descendantOf } from '../compositeFont.ts';
+import { outlineFont } from '../drawFont.ts';
+import { embedFont } from '../embed/embedFont.ts';
+import { readDescriptor } from '../fontDescriptor.ts';
+import { fontFileLimits, readFontFaces } from '../fontFile/fontTables.ts';
+import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
+import { decodedData } from '../fontValues.ts';
+import { MAC_GLYPH_NAMES } from '../trueType/postNames.ts';
+import { sfntReader } from '../trueType/sfnt.ts';
 
 import { readCffOutlines } from './cffOutlines.ts';
 import { fontOutlines } from './fontOutlines.ts';
