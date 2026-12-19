@@ -25,6 +25,18 @@ import { pageColorantBytes, spotNameKey } from './spotName.ts';
 /** The deepest group and clipping-group nesting a document may have, counted from a layer's own items; the reader holds native data to the same limit. */
 export const GROUP_NESTING_LIMIT = 128;
 
+/** The largest artboard width or height, in points. */
+export const ARTBOARD_SIZE_LIMIT = 14_400;
+
+/** Whether a stroke width, in points, is wider than the writer writes. */
+export const exceedsStrokeWidthLimit = (width: number): boolean => width > 14_400;
+
+/** The lowest and highest native coordinate on one axis of the Illustrator canvas, whose 16383 points the first artboard's size along that axis centres it in; a coordinate outside them is refused. */
+export const canvasRange = (artboardSize: number): readonly [number, number] => {
+  const ruler = Math.floor(8191.5 - artboardSize / 2);
+  return [-ruler, 16_383 - ruler];
+};
+
 // A number or exact length that is finite; `name` names the field in the error.
 const coordinate = (value: unknown, name = 'coordinate'): number => {
   if (typeof value === 'number') {
@@ -175,7 +187,7 @@ const validateArtboards = (document: IllustratorDocument): void => {
     knownFields(artboard, ['x', 'y', 'width', 'height', 'name'], 'artboard');
     const width = coordinate(artboard.width, 'artboard width');
     const height = coordinate(artboard.height, 'artboard height');
-    if (width <= 0 || height <= 0 || width > 14_400 || height > 14_400) {
+    if (width <= 0 || height <= 0 || width > ARTBOARD_SIZE_LIMIT || height > ARTBOARD_SIZE_LIMIT) {
       throw new ValidationError('artboard dimensions must be in (0, 14400] points', 'illustrator-model');
     }
     const x = artboard.x === undefined ? 0 : coordinate(artboard.x, 'artboard x');
@@ -222,12 +234,12 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
   const width = coordinate(firstArtboard(document).width);
   const height = coordinate(firstArtboard(document).height);
 
-  const rulerX = Math.floor(8191.5 - width / 2);
-  const rulerY = Math.floor(8191.5 - height / 2);
+  const [lowestX, highestX] = canvasRange(width);
+  const [lowestY, highestY] = canvasRange(height);
   const point = (value: Point): void => {
     const x = coordinate(value[0]);
     const y = coordinate(value[1]);
-    if (x < -rulerX || x > 16_383 - rulerX || y < -rulerY || y > 16_383 - rulerY) {
+    if (x < lowestX || x > highestX || y < lowestY || y > highestY) {
       throw new ValidationError('native coordinate lies outside the Illustrator canvas', 'illustrator-model');
     }
   };
@@ -343,7 +355,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       knownFields(item.stroke, ['paint', 'width', 'overprint', 'cap', 'join', 'miterLimit', 'dash'], 'stroke');
       optionalBoolean(item.stroke.overprint, 'stroke overprint');
       checkPaint(item.stroke.paint);
-      if (positive(item.stroke.width, 'stroke width') > 14_400) {
+      if (exceedsStrokeWidthLimit(positive(item.stroke.width, 'stroke width'))) {
         throw new ValidationError('stroke width cannot exceed 14400 points', 'illustrator-model');
       }
       checkStrokeStyle(item.stroke);

@@ -1,0 +1,859 @@
+import type { ClipGroup, Item, PathGeometry, PathItem, Point } from '../model/illustratorDocument.ts';
+import type { ConvertPageToItemsOptions, PageItems, PagePlacement, RefusedConstruct } from './convertPageToItems.ts';
+import type { GeometryClip, GeometryPaint, LoadedDocument } from '@pdfwright/core';
+import type { TestObject } from '@pdfwright/core/testing';
+
+import { InvalidArgumentError, createDocument, loadDocument, pdfDate, placePage, pt, rect, walkGeometry } from '@pdfwright/core';
+import { buildPdf, streamBody } from '@pdfwright/core/testing';
+import { decompress } from 'fzstd';
+import { describe, expect, it, vi } from 'vitest';
+
+import { readIllustratorPdf } from '../read/readIllustratorPdf.ts';
+import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
+
+import { convertPageToItems } from './convertPageToItems.ts';
+import { areaOf, enclosesArea } from './pathGeometry.ts';
+
+vi.mock(import('./pathGeometry.ts'), { spy: true });
+
+interface SourcePage {
+  readonly content: string;
+  readonly resources?: string;
+  readonly objects?: ReadonlyArray<TestObject>;
+  readonly catalog?: string;
+  /** Further page dictionary entries. */
+  readonly entries?: string;
+  /** 0 0 200 100 by default. */
+  readonly mediaBox?: string;
+}
+
+// A one-page PDF: the catalog is object 1, the page tree 2, the page 3 and its content 4, so the page's own objects are numbered from 5.
+const sourcePdf = ({ content, resources = '', objects = [], catalog = '', entries = '', mediaBox = '0 0 200 100' }: SourcePage): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalog}>>` },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[${mediaBox}]/Contents 4 0 R/Resources<<${resources}>>${entries}>>` },
+        { number: 4, body: streamBody('', content) },
+        ...objects,
+      ],
+    },
+  ]).bytes;
+
+// The outline `re` draws: from the lower-left corner along the bottom edge, anticlockwise (ISO 32000-1:2008, 8.5.2.1, Table 59).
+const rectangle = (left: number, bottom: number, right: number, top: number): PathGeometry => ({
+  subpaths: [
+    {
+      start: [left, bottom],
+      segments: [
+        { kind: 'line', to: [right, bottom] },
+        { kind: 'line', to: [right, top] },
+        { kind: 'line', to: [left, top] },
+      ],
+    },
+  ],
+});
+
+const date = pdfDate({ year: 2026, month: 12, day: 19, hour: 12, minute: 0, second: 0, offset: 'Z' });
+const write = (item: ClipGroup | undefined, size: readonly [number, number] = [600, 800]): Uint8Array =>
+  writeIllustratorPdf({
+    artboards: [{ width: size[0], height: size[1] }],
+    layers: [{ name: 'Art', items: item === undefined ? [] : [item] }],
+    lastModified: date,
+  });
+
+const AT_ORIGIN: PagePlacement = { matrix: [1, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 200, 100) };
+
+// Converts the page and writes every placement through the public writer, so that a test fails where a write throws.
+const converted = (document: LoadedDocument, options: ConvertPageToItemsOptions): { readonly result: PageItems; readonly files: ReadonlyArray<Uint8Array> } => {
+  const result = convertPageToItems(document, 0, options);
+  return { result, files: result.placements.map(({ item }) => write(item)) };
+};
+
+const convert = (page: SourcePage, options: Partial<ConvertPageToItemsOptions> = {}): PageItems =>
+  converted(loadDocument(sourcePdf(page)), { placements: [AT_ORIGIN], ...options }).result;
+
+const CMYK = '0 0 0 1 k';
+const SQUARE = '0 0 10 10 re f';
+const SQUARE_ITEM: PathItem = { kind: 'path', geometry: rectangle(0, 0, 10, 10), fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } };
+const HELVETICA = '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
+const TYPE3: SourcePage = {
+  content: '',
+  resources: '/Font<</F 5 0 R>>',
+  objects: [
+    {
+      number: 5,
+      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 6 0 R>>/Encoding<</Differences[65/a]>>/FirstChar 65/LastChar 65/Widths[1]/Resources<<>>>>',
+    },
+    { number: 6, body: streamBody('', `1 0 0 1 0 0 d1 ${CMYK} 0 0 1 1 re f`) },
+  ],
+};
+const CMYK_FUNCTION = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>';
+const AXIAL = `<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 10 0]/Function ${CMYK_FUNCTION}>>`;
+const form = (group: string, content: string): TestObject => ({
+  number: 5,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 50 50]${group}`, content),
+});
+const gs = (entries: string): SourcePage => ({ content: `/G gs ${CMYK} ${SQUARE}`, resources: `/ExtGState<</G<<${entries}>>>>` });
+const stroked = (style: string, path = '0 0 10 10 re'): SourcePage => ({ content: `0 0 0 1 K ${style} ${path} S` });
+const membership = (dictionary: string): SourcePage => ({
+  content: `/OC /M BDC ${CMYK} ${SQUARE} EMC`,
+  resources: '/Properties<</M 6 0 R>>',
+  objects: [
+    { number: 5, body: '<</Type/OCG/Name(L)>>' },
+    { number: 6, body: dictionary },
+  ],
+  catalog: '/OCProperties<</OCGs[5 0 R]/D<<>>>>',
+});
+
+// The square drawn by a form, under the clip of its BBox.
+const IN_FORM: Item = { kind: 'clipGroup', clip: rectangle(0, 0, 50, 50), items: [SQUARE_ITEM] };
+const STROKED_SQUARE: PathItem = { kind: 'path', geometry: rectangle(0, 0, 10, 10), stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 1 } };
+
+// Each row of the mapping, as a page whose one paint converts, to `kept` or else the square, and the nearest page whose paint the row refuses.
+const ROWS: ReadonlyArray<{
+  readonly case: string;
+  readonly construct: RefusedConstruct;
+  readonly converts: SourcePage;
+  readonly kept?: Item;
+  readonly refuses: SourcePage;
+}> = [
+  {
+    case: 'text shown, against text in render mode 3, which paints nothing',
+    construct: 'text',
+    converts: { content: `BT 3 Tr /F 12 Tf (A) Tj ET ${CMYK} ${SQUARE}`, resources: HELVETICA },
+    refuses: { content: 'BT /F 12 Tf (A) Tj ET', resources: HELVETICA },
+  },
+  {
+    case: 'a Type 3 glyph shown, against one in render mode 3',
+    construct: 'text',
+    converts: { ...TYPE3, content: `BT 3 Tr /F 12 Tf (A) Tj ET ${CMYK} ${SQUARE}` },
+    refuses: { ...TYPE3, content: 'BT /F 12 Tf (A) Tj ET' },
+  },
+  {
+    case: 'a fill under a text clip of render mode 7, against mode 3, which adds none',
+    construct: 'text-clip',
+    converts: { content: `BT 3 Tr /F 12 Tf (A) Tj ET ${CMYK} ${SQUARE}`, resources: HELVETICA },
+    refuses: { content: `BT 7 Tr /F 12 Tf (A) Tj ET ${CMYK} ${SQUARE}`, resources: HELVETICA },
+  },
+  {
+    case: 'a fill in a tiling pattern, against the cell drawn as a form',
+    construct: 'tiling-pattern',
+    converts: { content: '/X Do', resources: '/XObject<</X 5 0 R>>', objects: [form('', `${CMYK} ${SQUARE}`)] },
+    kept: IN_FORM,
+    refuses: {
+      content: `/Pattern cs /P scn ${SQUARE}`,
+      resources: '/Pattern<</P 5 0 R>>',
+      objects: [{ number: 5, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', `${CMYK} 0 0 2 2 re f`) }],
+    },
+  },
+  {
+    case: 'an image, against a fill over its area',
+    construct: 'image',
+    converts: { content: `${CMYK} ${SQUARE}` },
+    refuses: {
+      content: 'q 10 0 0 10 0 0 cm /I Do Q',
+      resources: '/XObject<</I 5 0 R>>',
+      objects: [
+        { number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceCMYK/BitsPerComponent 8', '\u0000\u0000\u0000ÿ') },
+      ],
+    },
+  },
+  {
+    case: 'an image mask, against a fill over its area',
+    construct: 'image',
+    converts: { content: `${CMYK} ${SQUARE}` },
+    refuses: {
+      content: `q ${CMYK} 10 0 0 10 0 0 cm /I Do Q`,
+      resources: '/XObject<</I 5 0 R>>',
+      objects: [{ number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 1', '\u0000') }],
+    },
+  },
+  {
+    case: 'a shading, against a fill',
+    construct: 'shading',
+    converts: { content: `${CMYK} ${SQUARE}` },
+    refuses: { content: '/S sh', resources: `/Shading<</S ${AXIAL}>>` },
+  },
+  {
+    case: 'a fill in a shading pattern, against one in DeviceCMYK',
+    construct: 'shading',
+    converts: { content: `${CMYK} ${SQUARE}` },
+    refuses: { content: `/Pattern cs /P scn ${SQUARE}`, resources: `/Pattern<</P<</PatternType 2/Shading ${AXIAL}>>>>` },
+  },
+  {
+    case: 'a transfer function, against the Identity one',
+    construct: 'transfer-function',
+    converts: gs('/TR/Identity'),
+    refuses: gs('/TR<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>'),
+  },
+  {
+    case: 'a soft mask, against SMask None',
+    construct: 'soft-mask',
+    converts: gs('/SMask/None'),
+    refuses: {
+      ...gs('/SMask<</S/Luminosity/G 5 0 R>>'),
+      objects: [{ number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceGray>>', '0.5 g 0 0 10 10 re f') }],
+    },
+  },
+  {
+    case: 'a colour space the resources lack, against DeviceCMYK named as a colour space',
+    construct: 'colour-unresolved',
+    converts: { content: `/DeviceCMYK cs 0 0 0 1 sc ${SQUARE}` },
+    refuses: { content: `/Missing cs 1 sc ${SQUARE}` },
+  },
+  {
+    case: 'a Separation of the colorant None, against DeviceCMYK',
+    construct: 'none-colorant',
+    converts: { content: `${CMYK} ${SQUARE}` },
+    refuses: { content: `/S cs 1 sc ${SQUARE}`, resources: `/ColorSpace<</S[/Separation/None/DeviceCMYK ${CMYK_FUNCTION}]>>` },
+  },
+  {
+    case: 'a DefaultCMYK that is not ICCBased, against none',
+    construct: 'default-colour-space',
+    converts: { content: `${CMYK} ${SQUARE}` },
+    refuses: { content: `${CMYK} ${SQUARE}`, resources: '/ColorSpace<</DefaultCMYK/DeviceCMYK>>' },
+  },
+  {
+    case: 'a visibility expression, against the groups of the same membership dictionary',
+    construct: 'optional-content',
+    converts: membership('<</Type/OCMD/OCGs[5 0 R]>>'),
+    refuses: membership('<</Type/OCMD/VE[/Not 5 0 R]>>'),
+  },
+  { case: 'blend mode Multiply, against Compatible', construct: 'blend-mode', converts: gs('/BM/Compatible'), refuses: gs('/BM/Multiply') },
+  {
+    case: 'a knockout group, against a non-knockout one',
+    construct: 'knockout',
+    converts: { content: '/X Do', resources: '/XObject<</X 5 0 R>>', objects: [form('/Group<</S/Transparency/K false>>', `${CMYK} ${SQUARE}`)] },
+    kept: IN_FORM,
+    refuses: { content: '/X Do', resources: '/XObject<</X 5 0 R>>', objects: [form('/Group<</S/Transparency/K true>>', `${CMYK} ${SQUARE}`)] },
+  },
+  {
+    case: 'a transformation matrix that overflows, against one that does not',
+    construct: 'geometry-not-finite',
+    converts: { content: `${CMYK} ${SQUARE}` },
+    refuses: { content: `${'2000000000 0 0 2000000000 0 0 cm '.repeat(40)}${CMYK} ${SQUARE}` },
+  },
+  {
+    case: 'a DeviceGray fill, against a DeviceCMYK one',
+    construct: 'colour-space',
+    converts: { content: `${CMYK} ${SQUARE}` },
+    refuses: { content: `1 g ${SQUARE}` },
+  },
+  {
+    case: 'overprint under OPM 0, against OPM 1',
+    construct: 'overprint-mode',
+    converts: gs('/op true/OPM 1'),
+    kept: { ...SQUARE_ITEM, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, overprint: true } },
+    refuses: gs('/op true/OPM 0'),
+  },
+  {
+    case: 'a stroke of an open subpath, against the subpath closed',
+    construct: 'open-path',
+    converts: stroked('', '0 0 m 10 10 l h'),
+    kept: { ...STROKED_SQUARE, geometry: { subpaths: [{ start: [0, 0], segments: [{ kind: 'line', to: [10, 10] }] }] } },
+    refuses: stroked('', '0 0 m 10 10 l'),
+  },
+  { case: 'round caps, against butt caps', construct: 'stroke-style', converts: stroked('0 J'), kept: STROKED_SQUARE, refuses: stroked('1 J') },
+  { case: 'bevel joins, against miter joins', construct: 'stroke-style', converts: stroked('0 j'), kept: STROKED_SQUARE, refuses: stroked('2 j') },
+  { case: 'a miter limit of 9, against 10', construct: 'stroke-style', converts: stroked('10 M'), kept: STROKED_SQUARE, refuses: stroked('9 M') },
+  {
+    case: 'a dash, against an empty dash array with a phase',
+    construct: 'stroke-style',
+    converts: stroked('[] 3 d'),
+    kept: STROKED_SQUARE,
+    refuses: stroked('[3] 0 d'),
+  },
+];
+
+const annotated = (refused: PageItems['placements'][number]['refused']): PageItems['placements'] => [
+  { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [SQUARE_ITEM] }, refused, approximated: [] },
+];
+
+// Clip A on the page; clip B set inside layer L1 and kept after its EMC, so that it also clips the fill of layer L2 (ISO 32000-1:2008, 8.11.3.1).
+const layered = (catalog: string): SourcePage => ({
+  content: `q 0 0 150 80 re W n /OC /L1 BDC 10 10 100 60 re W n 1 0 0 0 k 20 20 30 30 re f EMC /OC /L2 BDC 0 1 0 0 k 60 20 30 30 re f EMC Q 0 0 1 0 k ${SQUARE}`,
+  resources: '/Properties<</L1 5 0 R/L2 6 0 R>>',
+  objects: [
+    { number: 5, body: '<</Type/OCG/Name(L1)>>' },
+    { number: 6, body: '<</Type/OCG/Name(L2)>>' },
+  ],
+  catalog: `/OCProperties<</OCGs[5 0 R 6 0 R]/D<<${catalog}>>>>`,
+});
+// Scaled by 2 and moved by 10 20, so that the page box maps to the outline 10 20 410 220 exactly.
+const scaled: PagePlacement = { matrix: [2, 0, 0, 2, 10, 20], clip: rectangle(10, 20, 410, 220) };
+const filled = (cmyk: readonly [number, number, number, number], left: number, bottom: number, right: number, top: number): PathItem => ({
+  kind: 'path',
+  geometry: rectangle(left, bottom, right, top),
+  fill: { paint: { kind: 'process', cmyk } },
+});
+
+// Each W n intersects the clip in force, a node whose parent is the one before; ca 0.5 puts the fill in a group of its own.
+const nested = (count: number, alpha = '', paint = SQUARE): SourcePage => ({
+  content: `${'0 0 200 100 re W n '.repeat(count)}${alpha}${CMYK} 0 1 0 0 K ${paint}`,
+  resources: '/ExtGState<</A<</ca 0.5>>>>',
+});
+// The clips inside a transparency group drawn at ca 0.5, which spends three levels, under the clip of its BBox.
+const nestedInGroup = (count: number): SourcePage => ({
+  content: '/A gs /X Do',
+  resources: '/ExtGState<</A<</ca 0.5>>>>/XObject<</X 5 0 R>>',
+  objects: [form('/Group<</S/Transparency>>', `${'0 0 50 50 re W n '.repeat(count)}${CMYK} ${SQUARE}`)],
+});
+// An outline that leaves the page box, so that the box spends a level of its own.
+const PAST_BOX: PagePlacement = { matrix: [1, 0, 0, 1, 0, 0], clip: rectangle(-5, 0, 200, 100) };
+const depth = (items: ReadonlyArray<Item>): number => {
+  const [first] = items;
+  return first === undefined || first.kind === 'path' || first.kind === 'raster' ? 0 : 1 + depth(first.items);
+};
+
+const filledAndStroked = (alphas: string): ReadonlyArray<Item> | undefined =>
+  convert({ content: `q /G gs ${CMYK} 0 1 0 0 K 0 0 10 10 re B Q`, resources: `/ExtGState<</G<<${alphas}>>>>` }).placements[0]?.item?.items;
+const SQUARE_GEOMETRY = rectangle(0, 0, 10, 10);
+const BLACK_FILL = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
+const MAGENTA_STROKE = { paint: { kind: 'process', cmyk: [0, 1, 0, 0] }, width: 1 } as const;
+
+// A transparency group drawn at alpha 0.5 under a W n clip: two overlapping fills, the second under a clip set inside the group.
+const grouped = (draws: number, attributes = ''): ReadonlyArray<Item> | undefined =>
+  convert({
+    content: `q 0 0 120 90 re W n /A gs ${'/F Do '.repeat(draws)}Q`,
+    resources: '/ExtGState<</A<</ca 0.5>>>>/XObject<</F 5 0 R>>',
+    objects: [
+      {
+        number: 5,
+        body: streamBody(
+          `/Type/XObject/Subtype/Form/BBox[0 0 100 80]/Group<</S/Transparency${attributes}>>`,
+          `${CMYK} 10 10 40 40 re f q 30 30 50 40 re W n 1 0 0 0 k 30 30 40 40 re f Q`,
+        ),
+      },
+    ],
+  }).placements[0]?.item?.items;
+const GROUP_ITEM: Item = {
+  kind: 'group',
+  opacity: 0.5,
+  isolated: false,
+  items: [
+    {
+      kind: 'clipGroup',
+      clip: rectangle(0, 0, 100, 80),
+      items: [
+        { kind: 'path', geometry: rectangle(10, 10, 50, 50), fill: BLACK_FILL },
+        {
+          kind: 'clipGroup',
+          clip: rectangle(30, 30, 80, 70),
+          items: [{ kind: 'path', geometry: rectangle(30, 30, 70, 70), fill: { paint: { kind: 'process', cmyk: [1, 0, 0, 0] } } }],
+        },
+      ],
+    },
+  ],
+};
+
+const boxed = (clip: PathGeometry, matrix: PagePlacement['matrix'] = [1, 0, 0, 1, 0, 0]): ReadonlyArray<Item> | undefined =>
+  convert({ content: `${CMYK} ${SQUARE}` }, { placements: [{ matrix, clip }] }).placements[0]?.item?.items;
+
+// The paths of the placements test; `turned` is the outline `re` draws under its quarter turn, the last corner at height `last`.
+const blackFill = (geometry: PathGeometry): PathItem => ({ kind: 'path', geometry, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } });
+const magentaStroke = (geometry: PathGeometry): PathItem => ({ kind: 'path', geometry, stroke: { paint: { kind: 'process', cmyk: [0, 1, 0, 0] }, width: 1 } });
+const turned = (left: number, bottom: number, right: number, top: number, last: number): PathGeometry => ({
+  subpaths: [
+    {
+      start: [right, bottom],
+      segments: [
+        { kind: 'line', to: [right, top] },
+        { kind: 'line', to: [left, top] },
+        { kind: 'line', to: [left, last] },
+      ],
+    },
+  ],
+});
+
+// A transparency group drawn at ca -0.5, holding `content`.
+const negative = (content: string, objects: ReadonlyArray<TestObject> = []): SourcePage => ({
+  content: '/A gs /X Do',
+  resources: '/ExtGState<</A<</ca -0.5>>>>/XObject<</X 5 0 R>>',
+  objects: [
+    {
+      number: 5,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Group<</S/Transparency>>/Resources<</ExtGState<</B<</ca -1>>>>/XObject<</Y 6 0 R>>>>',
+        content,
+      ),
+    },
+    ...objects,
+  ],
+});
+// A square stroked, or filled and stroked, at `width`.
+const wide = (width: string, operator: string): PageItems => convert({ content: `${CMYK} 0 0 0 1 K ${width} w 0 0 10 10 re ${operator}` });
+
+describe('convertPageToItems', () => {
+  it.each(ROWS)('converts or refuses as $construct: $case', ({ construct, converts, kept = SQUARE_ITEM, refuses }) => {
+    expect(convert(converts).placements).toStrictEqual([{ item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [kept] }, refused: [], approximated: [] }]);
+    expect(convert(refuses).placements).toStrictEqual([{ item: undefined, refused: [{ construct, count: 1 }], approximated: [] }]);
+  });
+
+  it('refuses the paints of a printable annotation by default and converts the page content alone with annotations none', () => {
+    const page: SourcePage = {
+      content: `${CMYK} ${SQUARE}`,
+      entries: '/Annots[5 0 R]',
+      objects: [
+        { number: 5, body: '<</Type/Annot/Subtype/Square/Rect[0 0 50 50]/F 4/AP<</N 6 0 R>>>>' },
+        { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]', `${CMYK} 0 0 50 50 re f`) },
+      ],
+    };
+    expect(convert(page).placements).toStrictEqual(annotated([{ construct: 'annotation', count: 1 }]));
+    expect(convert(page, { annotations: 'none' }).placements).toStrictEqual(annotated([]));
+  });
+
+  it('counts each construct over the page in the order first met', () => {
+    expect(convert({ content: `1 g ${SQUARE} /S sh ${SQUARE} /S sh 1 g ${SQUARE}`, resources: `/Shading<</S ${AXIAL}>>` }).placements).toStrictEqual([
+      {
+        item: undefined,
+        refused: [
+          { construct: 'colour-space', count: 3 },
+          { construct: 'shading', count: 2 },
+        ],
+        approximated: [],
+      },
+    ]);
+  });
+
+  it('refuses a paint two rows refuse under the earlier, blend mode before colour space', () => {
+    expect(convert({ content: `/G gs 1 g ${SQUARE}`, resources: '/ExtGState<</G<</BM/Multiply>>>>' }).placements[0]?.refused).toStrictEqual([
+      { construct: 'blend-mode', count: 1 },
+    ]);
+  });
+
+  it.each([
+    { op: true, OP: false },
+    { op: false, OP: true },
+  ])('carries overprint under OPM 1 on fills and strokes, op $op and OP $OP', ({ op, OP }) => {
+    const page: SourcePage = {
+      content: `/G gs ${CMYK} 0 1 0 0 K 0 0 10 10 re B`,
+      resources: `/ExtGState<</G<</op ${String(op)}/OP ${String(OP)}/OPM 1>>>>`,
+    };
+    const fill = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
+    const stroke = { paint: { kind: 'process', cmyk: [0, 1, 0, 0] }, width: 1 } as const;
+    expect(convert(page).placements[0]?.item?.items).toStrictEqual([
+      { ...SQUARE_ITEM, fill: op ? { ...fill, overprint: true } : fill, stroke: OP ? { ...stroke, overprint: true } : stroke },
+    ]);
+  });
+
+  it('takes the walk complete flag and warnings', () => {
+    // MuPDF, Ghostscript and Poppler end the inline image's data at AEI, which the walk reads as data, so that the rest of the stream is not read.
+    expect(convert({ content: `BI /IM true /W 8 /H 1 ID AEI ${CMYK} ${SQUARE}` })).toStrictEqual({
+      placements: [{ item: undefined, refused: [{ construct: 'image', count: 1 }], approximated: [] }],
+      complete: false,
+      warnings: [expect.objectContaining({ code: 'renderers-differ' })],
+    });
+    expect(convert({ content: `${CMYK} ${SQUARE}` })).toStrictEqual({ placements: annotated([]), complete: true, warnings: [] });
+  });
+
+  it('reads the box and the optional content the options name', () => {
+    const cropped: SourcePage = { content: `${CMYK} 30 40 10 10 re f`, entries: '/CropBox[10 20 110 70]' };
+    expect(convert(cropped, { placements: [{ matrix: [1, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 100, 50) }] }).placements[0]?.item?.items).toStrictEqual([
+      filled([0, 0, 0, 1], 20, 20, 30, 30),
+    ]);
+    expect(convert(cropped, { box: 'MediaBox' }).placements[0]?.item?.items).toStrictEqual([filled([0, 0, 0, 1], 30, 40, 40, 50)]);
+    // The catalog turns L1 off, and the selection turns L1 on and L2 off.
+    expect(
+      convert(layered('/OFF[5 0 R]'), { placements: [scaled], optionalContent: { on: [{ kind: 'reference', objectNumber: 5, generation: 0 }] } }).placements[0]
+        ?.item?.items,
+    ).toStrictEqual([
+      {
+        kind: 'clipGroup',
+        clip: rectangle(10, 20, 310, 180),
+        items: [{ kind: 'clipGroup', clip: rectangle(30, 40, 230, 160), items: [filled([1, 0, 0, 0], 50, 60, 110, 120)] }],
+      },
+      filled([0, 0, 1, 0], 10, 20, 30, 40),
+    ]);
+  });
+
+  it('refuses an annotation that is not printed only when annotations is all', () => {
+    const page: SourcePage = {
+      content: `${CMYK} ${SQUARE}`,
+      entries: '/Annots[5 0 R]',
+      objects: [
+        { number: 5, body: '<</Type/Annot/Subtype/Square/Rect[0 0 50 50]/AP<</N 6 0 R>>>>' },
+        { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]', `${CMYK} 0 0 50 50 re f`) },
+      ],
+    };
+    expect(convert(page).placements).toStrictEqual(annotated([]));
+    expect(convert(page, { annotations: 'all' }).placements).toStrictEqual(annotated([{ construct: 'annotation', count: 1 }]));
+  });
+
+  describe('clips and optional content', () => {
+    it('nests the clip chain outermost first across an optional content boundary', () => {
+      expect(convert(layered(''), { placements: [scaled] }).placements).toStrictEqual([
+        {
+          item: {
+            kind: 'clipGroup',
+            clip: scaled.clip,
+            items: [
+              {
+                kind: 'clipGroup',
+                clip: rectangle(10, 20, 310, 180),
+                items: [
+                  {
+                    kind: 'clipGroup',
+                    clip: rectangle(30, 40, 230, 160),
+                    items: [filled([1, 0, 0, 0], 50, 60, 110, 120), filled([0, 1, 0, 0], 130, 60, 190, 120)],
+                  },
+                ],
+              },
+              filled([0, 0, 1, 0], 10, 20, 30, 40),
+            ],
+          },
+          refused: [],
+          approximated: [],
+        },
+      ]);
+    });
+
+    it('gives no item for a paint under a clip of subpaths without a segment, which encloses no area', () => {
+      expect(convert({ content: `0 0 m 5 5 m W n ${CMYK} ${SQUARE}` }).placements).toStrictEqual([{ item: undefined, refused: [], approximated: [] }]);
+    });
+
+    it('gives no item for a paint optional content hides while the clip set in its layer still clips the next layer', () => {
+      expect(convert(layered('/OFF[5 0 R]'), { placements: [scaled] }).placements[0]?.item?.items).toStrictEqual([
+        {
+          kind: 'clipGroup',
+          clip: rectangle(10, 20, 310, 180),
+          items: [{ kind: 'clipGroup', clip: rectangle(30, 40, 230, 160), items: [filled([0, 1, 0, 0], 130, 60, 190, 120)] }],
+        },
+        filled([0, 0, 1, 0], 10, 20, 30, 40),
+      ]);
+    });
+
+    it('drops a clip with nothing painted under it and gives no item for a paint at alpha 0', () => {
+      expect(convert({ content: `q 0 0 50 50 re W n Q /G gs ${CMYK} ${SQUARE}`, resources: '/ExtGState<</G<</ca 0>>>>' }).placements).toStrictEqual([
+        { item: undefined, refused: [], approximated: [] },
+      ]);
+    });
+
+    // `depth` counts the placement's clip, the box, the clips and the groups around the item.
+    it.each([
+      { case: 'a fill', page: (count: number) => nested(count), placement: AT_ORIGIN, deepest: 25, depth: 26, count: 1 },
+      {
+        case: 'a fill in a group of its alpha, which spends three levels',
+        page: (count: number) => nested(count, '/A gs '),
+        placement: AT_ORIGIN,
+        deepest: 22,
+        depth: 24,
+        count: 1,
+      },
+      { case: 'a fill inside the page box clip', page: (count: number) => nested(count), placement: PAST_BOX, deepest: 24, depth: 26, count: 1 },
+      {
+        case: 'B, its fill and stroke one item, inside the page box clip',
+        page: (count: number) => nested(count, '', '0 0 10 10 re B'),
+        placement: PAST_BOX,
+        deepest: 24,
+        depth: 26,
+        count: 2,
+      },
+      { case: 'a fill inside a transparency group of alpha 0.5 and its BBox', page: nestedInGroup, placement: AT_ORIGIN, deepest: 21, depth: 24, count: 1 },
+    ])('writes $case under the most clips the page nests and refuses it under one more', ({ page, placement, deepest, depth: levels, count }) => {
+      const kept = convert(page(deepest), { placements: [placement] }).placements[0];
+      expect([kept?.refused, depth(kept?.item === undefined ? [] : [kept.item])]).toStrictEqual([[], levels]);
+      expect(convert(page(deepest + 1), { placements: [placement] }).placements).toStrictEqual([
+        { item: undefined, refused: [{ construct: 'nesting-depth', count }], approximated: [] },
+      ]);
+    });
+  });
+
+  it('reads each node of a clip chain the walk shares between paints once', () => {
+    const document = loadDocument(sourcePdf({ content: `${'0 0 200 100 re W n '.repeat(30)}${CMYK} ${`${SQUARE} `.repeat(40)}` }));
+    vi.mocked(enclosesArea).mockClear();
+    // 30 nodes under 40 fills: each node once, where reading the chain for each paint reads 1,200.
+    expect(converted(document, { placements: [AT_ORIGIN, AT_ORIGIN] }).result.placements[0]?.refused).toStrictEqual([
+      { construct: 'nesting-depth', count: 40 },
+    ]);
+    expect(vi.mocked(enclosesArea)).toHaveBeenCalledTimes(30);
+  });
+
+  // Two fills, B as a fill and a stroke, and a fill and a stroke of a path without a segment, which paint nothing.
+  it.each([
+    { count: 25, held: true, refused: [[], [{ construct: 'nesting-depth', count: 4 }]] },
+    { count: 26, held: false, refused: [[{ construct: 'nesting-depth', count: 4 }], [{ construct: 'nesting-depth', count: 4 }]] },
+  ])('holds the paints under $count clips only where a placement can write them', ({ count, held, refused }) => {
+    const document = loadDocument(sourcePdf(nested(count, '', `${SQUARE} ${SQUARE} 0 0 10 10 re B 0 0 m f 0 0 m S`)));
+    vi.mocked(areaOf).mockClear();
+    const result = convertPageToItems(document, 0, { placements: [AT_ORIGIN, PAST_BOX] });
+    // The placements map the area of each fill they hold; a paint refused for the page is never mapped.
+    expect(vi.mocked(areaOf).mock.calls.length > 0).toBe(held);
+    expect(result.placements.map(placement => placement.refused)).toStrictEqual(refused);
+  });
+
+  describe('alpha and transparency groups', () => {
+    it('writes B at alpha constants 1 as one item', () => {
+      expect(filledAndStroked('/ca 1/CA 1')).toStrictEqual([{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL, stroke: MAGENTA_STROKE }]);
+    });
+
+    it('keeps a fill and a stroke of the same path apart when a clip is set between them', () => {
+      expect(convert({ content: `${CMYK} 0 1 0 0 K 0 0 10 10 re f 0 0 5 5 re W n 0 0 10 10 re S` }).placements[0]?.item?.items).toStrictEqual([
+        { kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL },
+        { kind: 'clipGroup', clip: rectangle(0, 0, 5, 5), items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, stroke: MAGENTA_STROKE }] },
+      ]);
+    });
+
+    it('writes B* at alpha constants 1 as one item under the even-odd rule, though its fill and stroke differ in rule', () => {
+      expect(convert({ content: `${CMYK} 0 1 0 0 K 0 0 10 10 re B*` }).placements[0]?.item?.items).toStrictEqual([
+        { kind: 'path', geometry: { ...SQUARE_GEOMETRY, fillRule: 'evenodd' }, fill: BLACK_FILL, stroke: MAGENTA_STROKE },
+      ]);
+    });
+
+    it.each([
+      { ca: 0.5, CA: 0.25 },
+      { ca: 0.5, CA: 0.5 },
+    ])('splits B at ca $ca and CA $CA into a fill and a stroke, each in a group of its alpha', ({ ca, CA }) => {
+      expect(filledAndStroked(`/ca ${String(ca)}/CA ${String(CA)}`)).toStrictEqual([
+        { kind: 'group', opacity: ca, items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL }] },
+        { kind: 'group', opacity: CA, items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, stroke: MAGENTA_STROKE }] },
+      ]);
+    });
+
+    it('splits B at ca 0.5 and CA 1, the stroke outside any group', () => {
+      expect(filledAndStroked('/ca 0.5')).toStrictEqual([
+        { kind: 'group', opacity: 0.5, items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL }] },
+        { kind: 'path', geometry: SQUARE_GEOMETRY, stroke: MAGENTA_STROKE },
+      ]);
+    });
+
+    it.each([
+      { case: 'a paint at ca -1', page: negative(`/B gs ${CMYK} ${SQUARE}`) },
+      {
+        case: 'a paint at ca 1 in a second group drawn at ca -1',
+        page: negative('/B gs /Y Do', [
+          { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Group<</S/Transparency>>', `${CMYK} ${SQUARE}`) },
+        ]),
+      },
+    ])('gives no item for $case in a group drawn at ca -0.5, though the product of the alphas is positive', ({ page }) => {
+      expect(convert(page).placements).toStrictEqual([{ item: undefined, refused: [], approximated: [] }]);
+    });
+
+    it('writes B at alpha constants above 1 as one item, as at 1', () => {
+      expect(filledAndStroked('/ca 2/CA 2')).toStrictEqual([{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL, stroke: MAGENTA_STROKE }]);
+    });
+
+    it('puts the paints of one draw of a group in one group inside the clip it is drawn under, holding its BBox and inner clips', () => {
+      expect(grouped(1)).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 120, 90), items: [GROUP_ITEM] }]);
+    });
+
+    it('carries the isolated attribute of a group', () => {
+      expect(grouped(1, '/I true')).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 120, 90), items: [{ ...GROUP_ITEM, isolated: true }] }]);
+    });
+
+    it('gives each draw of a group a group of its own', () => {
+      expect(grouped(2)).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 120, 90), items: [GROUP_ITEM, GROUP_ITEM] }]);
+    });
+  });
+
+  describe('placements', () => {
+    // A closed stroke of width 1 beside a fill.
+    const page: SourcePage = { content: `${CMYK} 0 1 0 0 K 10 10 30 20 re f 50 10 30 20 re S` };
+    const QUARTER = 6.123233995736766e-17;
+
+    it('converts each placement and refuses a stroke where the placement scales it unevenly', () => {
+      const { placements } = convert(page, {
+        placements: [
+          { matrix: [1, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 200, 100) },
+          // A quarter turn as Math.cos and Math.sin give it, whose box the outline meets to within 1e-14.
+          { matrix: [QUARTER, 1, -1, QUARTER, 300, 0], clip: rectangle(200, 0, 300, 200) },
+          { matrix: [2, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 400, 100) },
+        ],
+      });
+      // x' = 300 − y + 6.1e-17·x, y' = x + 6.1e-17·y: the off-axis terms leave 2e-15 in one corner of the fill.
+      expect(placements).toStrictEqual([
+        {
+          item: { kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items: [blackFill(rectangle(10, 10, 40, 30)), magentaStroke(rectangle(50, 10, 80, 30))] },
+          refused: [],
+          approximated: [],
+        },
+        {
+          item: {
+            kind: 'clipGroup',
+            clip: rectangle(200, 0, 300, 200),
+            items: [blackFill(turned(270, 10, 290, 40, 10.000000000000002)), magentaStroke(turned(270, 50, 290, 80, 50))],
+          },
+          refused: [],
+          approximated: [],
+        },
+        {
+          item: { kind: 'clipGroup', clip: rectangle(0, 0, 400, 100), items: [blackFill(rectangle(20, 10, 80, 30))] },
+          refused: [{ construct: 'stroke-transform', count: 1 }],
+          approximated: [],
+        },
+      ]);
+    });
+
+    it('converts a stroke whose pen edge moves by exactly 0.01 pt at the mean width and refuses one just over', () => {
+      // Under x 1.5, y 1 the axes of a pen of width w differ by w × 0.5, so its edge moves by w × 0.5 / 4.
+      const stretched = (width: string): PageItems =>
+        convert({ content: `0 0 0 1 K ${width} w 10 10 30 20 re S` }, { placements: [{ matrix: [1.5, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 300, 100) }] });
+      expect(stretched('0.08').placements[0]?.item?.items).toStrictEqual([
+        { kind: 'path', geometry: rectangle(15, 10, 60, 30), stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 0.1 } },
+      ]);
+      expect(stretched('0.0800001').placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'stroke-transform', count: 1 }], approximated: [] }]);
+    });
+
+    it('converts a stroke written 14400 pt wide and refuses one wider, keeping the fill B paints with it', () => {
+      expect(wide('14400', 'S').placements[0]?.item?.items).toStrictEqual([
+        { kind: 'path', geometry: SQUARE_GEOMETRY, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 14_400 } },
+      ]);
+      expect(wide('14400.001', 'S').placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'stroke-width', count: 1 }], approximated: [] }]);
+      expect(wide('14400.001', 'B').placements).toStrictEqual([
+        { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [SQUARE_ITEM] }, refused: [{ construct: 'stroke-width', count: 1 }], approximated: [] },
+      ]);
+    });
+
+    it.each([
+      { case: 'a fill under a clip far outside the page', content: `-20000 -20000 40000 40000 re W n ${CMYK} ${SQUARE}`, placement: AT_ORIGIN },
+      { case: 'a fill far outside the page', content: `${CMYK} -100000 -100000 200000 200000 re f`, placement: AT_ORIGIN },
+      { case: 'a fill under an outline past 8192', content: `${CMYK} ${SQUARE}`, placement: { matrix: [1, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 9000, 100) } },
+      // The outline leaves the box at its left edge, so the box, which ends past 8192, clips the fill.
+      { case: 'a fill under a box past 8192', content: `${CMYK} ${SQUARE}`, placement: { matrix: [1, 0, 0, 1, 8000, 0], clip: rectangle(7990, 0, 8100, 100) } },
+    ] satisfies ReadonlyArray<{ readonly case: string; readonly content: string; readonly placement: PagePlacement }>)(
+      'refuses $case as off the canvas',
+      ({ content, placement }) => {
+        expect(convert({ content }, { placements: [placement] }).placements).toStrictEqual([
+          { item: undefined, refused: [{ construct: 'off-canvas', count: 1 }], approximated: [] },
+        ]);
+      },
+    );
+
+    it.each([
+      // An artboard 1 pt wide puts the highest coordinate at 8192, and one 14400 pt wide the lowest at -991.
+      { edge: 'highest', at: 7992, past: 7992.01, artboard: [1, 1] as const },
+      { edge: 'lowest', at: -991, past: -991.01, artboard: [14_400, 14_400] as const },
+    ])('writes a fill at the $edge coordinate every artboard admits and refuses one past it', ({ at, past, artboard }) => {
+      const page = sourcePdf({ content: `${CMYK} 0 0 200 100 re f` });
+      // An outline inside the page box, so that no box clip is added.
+      const placed = (offset: number): PagePlacement => ({ matrix: [1, 0, 0, 1, offset, offset], clip: rectangle(at + 1, at + 1, at + 199, at + 99) });
+      const kept = convertPageToItems(loadDocument(page), 0, { placements: [placed(at)] }).placements[0];
+      expect(kept).toStrictEqual({
+        item: { kind: 'clipGroup', clip: placed(at).clip, items: [filled([0, 0, 0, 1], at, at, at + 200, at + 100)] },
+        refused: [],
+        approximated: [],
+      });
+      expect(write(kept?.item, artboard)).toBeInstanceOf(Uint8Array);
+      expect(convert({ content: `${CMYK} 0 0 200 100 re f` }, { placements: [placed(past)] }).placements).toStrictEqual([
+        { item: undefined, refused: [{ construct: 'off-canvas', count: 1 }], approximated: [] },
+      ]);
+    });
+
+    it('adds the page box as a clipping group only where the outline leaves it', () => {
+      expect(boxed(rectangle(-5, 0, 200, 100))).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items: [SQUARE_ITEM] }]);
+      expect(boxed(rectangle(0, 0, 200, 100.02))).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items: [SQUARE_ITEM] }]);
+      expect(boxed(rectangle(1, 1, 199, 99))).toStrictEqual([SQUARE_ITEM]);
+      // The tolerance is 0.01 / (2·σ1) in the box's space: 0.005 at the identity, and 0.0025 under x 2, y 1.
+      expect(boxed(rectangle(0, 0, 200, 100.005))).toStrictEqual([SQUARE_ITEM]);
+      expect(boxed(rectangle(0, 0, 200, 100.0051))).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items: [SQUARE_ITEM] }]);
+      const stretched = filled([0, 0, 0, 1], 0, 0, 20, 10);
+      expect(boxed(rectangle(1, 1, 399, 100.0025), [2, 0, 0, 1, 0, 0])).toStrictEqual([stretched]);
+      expect(boxed(rectangle(1, 1, 399, 100.0026), [2, 0, 0, 1, 0, 0])).toStrictEqual([
+        { kind: 'clipGroup', clip: rectangle(0, 0, 400, 100), items: [stretched] },
+      ]);
+      // 10.3 + 200 is 210.3 only to the nearest double, which the box's own edge then misses by 2.8e-14.
+      expect(boxed(rectangle(10.3, 0.7, 210.3, 100.7), [1, 0, 0, 1, 10.3, 0.7])).toStrictEqual([
+        { kind: 'path', geometry: rectangle(10.3, 0.7, 20.3, 10.7), fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } },
+      ]);
+    });
+
+    it('places a page with Rotate 90, UserUnit 2 and an offset CropBox where placePage and content.form draw it', () => {
+      const rotated: SourcePage = { content: `${CMYK} 50 60 40 20 re f`, mediaBox: '0 0 300 200', entries: '/CropBox[20 30 220 180]/Rotate 90/UserUnit 2' };
+      const matrix = [1, 0, 0, 1, 10, 20] satisfies [number, number, number, number, number, number];
+      // The page's lower-left corner 20 30 lands at the top-left of the rotated box, 300 by 400 after UserUnit 2, which the matrix moves by 10 20.
+      const expected = [70, 360, 70, 280, 110, 280, 110, 360];
+      const source = loadDocument(sourcePdf(rotated));
+      const target = createDocument();
+      const placed = placePage(target, source, 0);
+      target.addPage({ mediaBox: rect(pt(0), pt(0), pt(400), pt(500)) }).draw(content => {
+        content.form(placed, matrix);
+      });
+      const drawn: Array<GeometryPaint | GeometryClip> = [];
+      walkGeometry(loadDocument(target.save().toBytes()), 0, paint => {
+        drawn.push(paint);
+        return undefined;
+      });
+      const paths = drawn.flatMap(paint => (paint.operation === 'fill' ? [paint.path?.points] : []));
+      const { result, files } = converted(source, { placements: [{ matrix, clip: rectangle(10, 20, 310, 420) }] });
+      expect([paths, result.placements[0]?.item?.items]).toStrictEqual([
+        [expected],
+        [
+          {
+            kind: 'path',
+            geometry: {
+              subpaths: [
+                {
+                  start: [70, 360],
+                  segments: [
+                    { kind: 'line', to: [70, 280] },
+                    { kind: 'line', to: [110, 280] },
+                    { kind: 'line', to: [110, 360] },
+                  ],
+                },
+              ],
+            },
+            fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+          },
+        ],
+      ]);
+      // The reader gives each closed subpath the line back to its start that the writer adds.
+      expect(pointsOf(readBack(files[0])).map(thousandths)).toStrictEqual([10, 20, 310, 20, 310, 420, 10, 420, 10, 20, ...expected, 70, 360]);
+    });
+
+    it('writes coordinates that read back within 0.01 pt of the page-space ones under the placement', () => {
+      // A curve and a line under x' = 400 − 1.5y, y' = 30 + 2x, so that swapping the axes or a sign moves every point by far more than 0.01.
+      const { result, files } = converted(loadDocument(sourcePdf({ content: `${CMYK} 10.25 20.5 m 30.125 20 40 30.75 45.5 55 c 12 60 l h f` })), {
+        placements: [{ matrix: [0, 2, -1.5, 0, 400, 30], clip: rectangle(250, 30, 400, 430) }],
+      });
+      expect(result.placements[0]?.refused).toStrictEqual([]);
+      expect(pointsOf(readBack(files[0])).map(thousandths)).toStrictEqual([
+        250, 30, 400, 30, 400, 430, 250, 430, 250, 30, 369.25, 50.5, 370, 90.25, 353.875, 110, 317.5, 121, 310, 54, 369.25, 50.5,
+      ]);
+    });
+
+    it.each([
+      { case: 'an entry that is not finite', matrix: [1, 0, 0, Number.NaN, 0, 0] },
+      { case: 'a determinant of 0', matrix: [1, 2, 2, 4, 0, 0] },
+    ] as const)('throws InvalidArgumentError for a matrix with $case', ({ matrix }) => {
+      const call = (): PageItems => convert({ content: SQUARE }, { placements: [AT_ORIGIN, { matrix, clip: AT_ORIGIN.clip }] });
+      expect(call).toThrow(InvalidArgumentError);
+      expect(call).toThrow(expect.objectContaining({ argument: 'options.placements[1].matrix' }));
+    });
+  });
+});
+
+// The layer items of a file the package wrote, read back.
+const readBack = (file: Uint8Array | undefined): ReadonlyArray<Item> =>
+  file === undefined ? [] : (readIllustratorPdf(file, { zstandard: decompress }).document.layers[0]?.items ?? []);
+
+const geometryPoints = (geometry: PathGeometry): Array<number> =>
+  geometry.subpaths.flatMap(({ start, segments }) => [
+    ...numbers(start),
+    ...segments.flatMap(segment =>
+      segment.kind === 'line'
+        ? numbers(segment.to)
+        : segment.kind === 'curve'
+          ? [...numbers(segment.control1), ...numbers(segment.control2), ...numbers(segment.to)]
+          : [...numbers(segment.control), ...numbers(segment.to)],
+    ),
+  ]);
+
+const numbers = ([x, y]: Point): Array<number> => [Number(x), Number(y)];
+
+// A coordinate to the nearest 0.001, so that literals check what was written to well within 0.01.
+const thousandths = (value: number): number => Math.round(value * 1000) / 1000;
+
+// Every coordinate of the items in paint order, each clip before what it clips.
+const pointsOf = (items: ReadonlyArray<Item>): Array<number> =>
+  items.flatMap(item =>
+    item.kind === 'path'
+      ? geometryPoints(item.geometry)
+      : item.kind === 'clipGroup'
+        ? [...geometryPoints(item.clip), ...pointsOf(item.items)]
+        : item.kind === 'group'
+          ? pointsOf(item.items)
+          : [],
+  );

@@ -1,0 +1,635 @@
+import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, Stroke } from '../model/illustratorDocument.ts';
+import type {
+  BoxName,
+  GeometryPaint,
+  InspectWarning,
+  LoadedDocument,
+  PaintClip,
+  PaintLine,
+  PaintPath,
+  PaintTransparencyGroup,
+  UnknownReason,
+  WalkGeometryOptions,
+} from '@pdfwright/core';
+
+import { InvalidArgumentError, walkGeometry } from '@pdfwright/core';
+
+import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { hasOpenSubpath, hasUnwrittenStrokeStyle } from '../model/unwrittenFeatures.ts';
+import { ARTBOARD_SIZE_LIMIT, canvasRange, exceedsStrokeWidthLimit } from '../model/validateDocument.ts';
+import { PAGE_NESTING } from '../page/drawPage.ts';
+
+import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
+
+/** An affine matrix `[a, b, c, d, e, f]`, mapping x y to a·x + c·y + e, b·x + d·y + f (ISO 32000-1:2008, 8.3.4). */
+export type AffineMatrix = readonly [a: number, b: number, c: number, d: number, e: number, f: number];
+
+/** One placement of the page: where its artwork goes in model coordinates and the outline that clips it there. */
+export interface PagePlacement {
+  /** Maps the space `placePage`'s form occupies, `[0, 0, width, height]` of `LoadedPage.geometry(box)` after the page's Rotate and UserUnit, to model coordinates. Its entries must be finite and its determinant not zero. */
+  readonly matrix: AffineMatrix;
+  /** The piece's outline in model coordinates, which clips everything the placement holds. */
+  readonly clip: PathGeometry;
+}
+
+/** What `convertPageToItems` converts and how it reads the page. */
+export interface ConvertPageToItemsOptions {
+  /** The placements, each converted to one entry of the result, in order. */
+  readonly placements: ReadonlyArray<PagePlacement>;
+  /** The page boundary the placements are measured from and clipped to, intersected with the MediaBox as `placePage` intersects it (ISO 32000-1:2008, 14.11.2); `CropBox` by default. */
+  readonly box?: BoxName;
+  /** The optional content reading `walkGeometry` takes. */
+  readonly optionalContent?: WalkGeometryOptions['optionalContent'];
+  /** Whose appearances are walked: `printable` by default, so that every annotation a printed sheet would show is listed as refused rather than lost; `none` converts the page content alone. */
+  readonly annotations?: 'printable' | 'none' | 'all';
+}
+
+/**
+ * Why a paint of the page is not converted.
+ *
+ * - `annotation`: an annotation's appearance, or an annotation without one.
+ * - `text`: a glyph of text, or a paint of a Type 3 glyph procedure.
+ * - `text-clip`: a paint under the clip text in render modes 4 to 7 adds (ISO 32000-1:2008, 9.3.6).
+ * - `tiling-pattern`: a paint of a tiling pattern's cell, or under the area such a pattern paints (8.7.3).
+ * - `image`: an image or image mask.
+ * - `shading`: a shading or a shading pattern (8.7.4).
+ * - `transfer-function`: a transfer function applies (10.4).
+ * - `soft-mask`: a soft mask applies to the paint or a group it is in (11.6.5).
+ * - `colour-unresolved`, `none-colorant`, `default-colour-space`, `optional-content`: renderers disagree on what the paint shows, as `UnknownReason` describes.
+ * - `blend-mode`: a blend mode other than Normal (11.3.5).
+ * - `knockout`: the paint is in a knockout group (11.4.6).
+ * - `geometry-not-finite`: the paint's matrix, or a point of a clip around it, is not finite.
+ * - `colour-space`: a colour space other than DeviceCMYK.
+ * - `overprint-mode`: a DeviceCMYK paint that overprints under overprint mode 0, where the writer writes mode 1 (8.6.7).
+ * - `open-path`: a stroke of an open subpath, which the writer refuses.
+ * - `stroke-style`: a stroke whose cap, join, miter limit or dash is not the default the writer draws.
+ * - `stroke-transform`: a stroke whose pen, under the paint's matrix and the placement, is an ellipse whose edge lies more than 0.01 pt from that of the circle of its mean width, which it is written as (8.4.3.2).
+ * - `stroke-width`: a stroke written wider than the 14400 points the writer writes.
+ * - `off-canvas`: a paint with a control point, or under a clip or the placement's clip or box with one, outside -991 to 8192 points on either axis, the part of the Illustrator canvas the writer accepts on every artboard size.
+ * - `nesting-depth`: the groups and clipping groups around the item would nest it deeper than the visible page's 28 graphics state levels (ISO 32000-1:2008, Annex C, Table C.1), as the writer draws it on a layer at opacity 1.
+ */
+export type RefusedConstruct =
+  | 'annotation'
+  | 'text'
+  | 'text-clip'
+  | 'tiling-pattern'
+  | 'image'
+  | 'shading'
+  | 'transfer-function'
+  | 'soft-mask'
+  | 'colour-unresolved'
+  | 'none-colorant'
+  | 'default-colour-space'
+  | 'optional-content'
+  | 'blend-mode'
+  | 'knockout'
+  | 'geometry-not-finite'
+  | 'colour-space'
+  | 'overprint-mode'
+  | 'open-path'
+  | 'stroke-style'
+  | 'stroke-transform'
+  | 'stroke-width'
+  | 'off-canvas'
+  | 'nesting-depth';
+
+/** A conversion that keeps every plate but changes a colour definition; none is made yet. */
+export type Approximation = never;
+
+/** The items of one placement. */
+export interface PlacedItems {
+  /** The clipping group of the placement's `clip`, holding the converted items; undefined when nothing it would hold is painted. */
+  readonly item: ClipGroup | undefined;
+  /** Each construct not converted, with how many paints of the placement it would have drawn, in the order first met. */
+  readonly refused: ReadonlyArray<{ readonly construct: RefusedConstruct; readonly count: number }>;
+  readonly approximated: ReadonlyArray<{ readonly approximation: Approximation; readonly count: number }>;
+}
+
+/** The converted placements of a page. */
+export interface PageItems {
+  /** One entry for each placement, in order. */
+  readonly placements: ReadonlyArray<PlacedItems>;
+  /** The walk's `complete`: false when some content could not be read. */
+  readonly complete: boolean;
+  /** The walk's warnings. */
+  readonly warnings: ReadonlyArray<InspectWarning>;
+}
+
+/** The accuracy every conversion keeps at the output, in points. */
+const ACCURACY = 0.01;
+
+// What a paint is drawn in, outermost first: a clip node, or a transparency group drawn at an alpha below 1.
+type Container = PaintClip | PaintTransparencyGroup;
+
+// The containers around the paints of one clip and one draw of the transparency groups, with the levels they spend.
+interface Chain {
+  readonly containers: ReadonlyArray<Container>;
+  readonly levels: number;
+}
+
+// A clip chain resolved: its clips enclose no area, a node of it cannot be written, or it holds `count` nodes, counted up to DEEP.
+type ClipOutcome = 'empty' | { readonly construct: RefusedConstruct } | { readonly count: number };
+
+// The fewest clip nodes no placement can write: with the path and the placement's own clipping group, they pass the page's levels.
+const DEEP = PAGE_NESTING.levels - PAGE_NESTING.path - PAGE_NESTING.clipGroup + 1;
+
+interface PageFill {
+  readonly kind: 'fill';
+  readonly chain: Chain;
+  readonly path: PaintPath;
+  readonly paint: Paint;
+  readonly overprint: boolean;
+  readonly alpha: number;
+}
+
+interface PageStroke {
+  readonly kind: 'stroke';
+  readonly chain: Chain;
+  readonly path: PaintPath;
+  readonly paint: Paint;
+  readonly overprint: boolean;
+  readonly alpha: number;
+  readonly width: number;
+  readonly transform: AffineMatrix;
+  // Whether it is the stroke of the fill before it, as `B`, `B*`, `b` and `b*` paint, both at alpha constant 1.
+  readonly paired: boolean;
+}
+
+// The first paint the page refuses under a construct, standing in the paint order for every paint it refuses under that construct.
+interface PageRefusal {
+  readonly kind: 'refused';
+  readonly construct: RefusedConstruct;
+}
+
+type PageDraw = PageFill | PageStroke | PageRefusal;
+
+// A paint under DEEP clip nodes or more, which every placement refuses, so that the page holds it once with its other refusals.
+const DEEP_REFUSAL: PageRefusal = { kind: 'refused', construct: 'nesting-depth' };
+
+const UNKNOWN_CONSTRUCT = {
+  'image-samples': 'image',
+  shading: 'shading',
+  'colour-unresolved': 'colour-unresolved',
+  'none-colorant': 'none-colorant',
+  'no-appearance': 'annotation',
+  'default-colour-space': 'default-colour-space',
+  'optional-content': 'optional-content',
+  'blend-mode': 'blend-mode',
+  'transfer-function': 'transfer-function',
+  'geometry-not-finite': 'geometry-not-finite',
+} as const satisfies Record<UnknownReason, RefusedConstruct>;
+
+// ISO 32000-1:2008, 8.3.4: the product of two matrices, `first` applied first.
+const compose = (first: AffineMatrix, second: AffineMatrix): AffineMatrix => {
+  const [a, b, c, d, e, f] = first;
+  const [p, q, r, s, t, u] = second;
+  return [a * p + b * r, a * q + b * s, c * p + d * r, c * q + d * s, e * p + f * r + t, e * q + f * s + u];
+};
+
+// The sum and the difference of the singular values of the matrix's linear part, from (σ1 ± σ2)² = σ1² + σ2² ± 2σ1σ2, where σ1² + σ2² is the sum of the squares of its entries and σ1σ2 the absolute value of its determinant.
+const singularValues = ([a, b, c, d]: AffineMatrix): { readonly sum: number; readonly difference: number } => {
+  const squares = a * a + b * b + c * c + d * d;
+  const determinant = Math.abs(a * d - b * c);
+  return { sum: Math.sqrt(squares + 2 * determinant), difference: Math.sqrt(Math.max(0, squares - 2 * determinant)) };
+};
+
+const IDENTITY: AffineMatrix = [1, 0, 0, 1, 0, 0];
+
+// The cap, join, miter limit and dash of a stroke as the model holds them; an empty dash array is a solid line whatever its phase (ISO 32000-1:2008, 8.4.3.6).
+const strokeStyle = (line: PaintLine): Pick<Stroke, 'cap' | 'join' | 'miterLimit' | 'dash'> => ({
+  cap: line.cap === 'projecting-square' ? 'projecting' : line.cap,
+  join: line.join,
+  miterLimit: line.miterLimit,
+  ...(line.dash.length === 0 ? null : { dash: { array: line.dash, phase: line.dashPhase } }),
+});
+
+const samePath = (first: PaintPath, second: PaintPath): boolean =>
+  first === second ||
+  (first.segments === second.segments && first.points.length === second.points.length && first.points.every((value, at) => value === second.points[at]));
+
+// Reads the page's paints one at a time as fills, strokes and refusals that no placement changes, in paint order. Each clip node and each pair of a clip and a draw of the transparency groups is resolved once, since the walk shares them between paints; a paint that shows nothing is dropped and a refusal kept once per construct with its count, so what is held grows only with what the placements will hold.
+class PageReader {
+  readonly draws: Array<PageDraw> = [];
+  readonly refusals = new Map<RefusedConstruct, number>();
+  private previous: { readonly paint: GeometryPaint; readonly draw: PageDraw } | undefined;
+  private readonly clips = new WeakMap<PaintClip, ClipOutcome>();
+  private readonly chains = new WeakMap<PaintClip, WeakMap<ReadonlyArray<PaintTransparencyGroup>, Chain | 'empty'>>();
+  private readonly unclipped = new WeakMap<ReadonlyArray<PaintTransparencyGroup>, Chain | 'empty'>();
+
+  read(paint: GeometryPaint): void {
+    const draw = this.draw(paint);
+    if (draw === undefined) {
+      this.previous = undefined;
+      return;
+    }
+    this.previous = { paint, draw };
+    if (draw.kind === 'refused') {
+      const count = this.refusals.get(draw.construct);
+      this.refusals.set(draw.construct, (count ?? 0) + 1);
+      if (count !== undefined) {
+        return;
+      }
+    }
+    this.draws.push(draw);
+  }
+
+  private draw(paint: GeometryPaint): PageDraw | undefined {
+    // The walk's judgement first: optional content, a soft mask's group, an alpha of 0 or an empty pattern leaves no mark, while the clips around the paint still apply (ISO 32000-1:2008, 8.11.3.1).
+    if (paint.mark === 'none') {
+      return undefined;
+    }
+    // The walk judges the product of the alpha constants, while each composites on its own (ISO 32000-1:2008, 11.6.4.4), clamped to [0, 1]: Table 58 gives them no range, and renderers paint nothing at or below 0. A product above 0 with an alpha at or below 0 has a group among them at or below 0.
+    if (paint.transparencyGroups.some(group => group.alpha <= 0)) {
+      return undefined;
+    }
+    const alpha = Math.min(1, paint.alphaConstant);
+    const sources = new Set(paint.sources.map(source => source.kind));
+    if (paint.operation === 'annotation' || sources.has('annotation')) {
+      return { kind: 'refused', construct: 'annotation' };
+    }
+    if (paint.operation === 'text-fill' || paint.operation === 'text-stroke' || sources.has('type3-glyph')) {
+      return { kind: 'refused', construct: 'text' };
+    }
+    if (sources.has('tiling-pattern')) {
+      return { kind: 'refused', construct: 'tiling-pattern' };
+    }
+    if (paint.operation === 'image' || paint.operation === 'image-mask') {
+      return { kind: 'refused', construct: 'image' };
+    }
+    if (paint.operation === 'shading') {
+      return { kind: 'refused', construct: 'shading' };
+    }
+    if (paint.transfer) {
+      return { kind: 'refused', construct: 'transfer-function' };
+    }
+    if (paint.softMasked) {
+      return { kind: 'refused', construct: 'soft-mask' };
+    }
+    if (paint.mark === 'unknown') {
+      return { kind: 'refused', construct: UNKNOWN_CONSTRUCT[paint.unknownBecause] };
+    }
+    // A fill or stroke whose operator has no current path paints nothing (8.5.3); a path not finite in page space is reported by the walk's warnings.
+    const { path, transform } = paint;
+    if (path === undefined || transform === undefined) {
+      return undefined;
+    }
+    if (paint.blendMode !== 'Normal') {
+      return { kind: 'refused', construct: 'blend-mode' };
+    }
+    if (paint.transparencyGroups.some(group => group.knockout)) {
+      return { kind: 'refused', construct: 'knockout' };
+    }
+    const chain = this.chain(paint.clip, paint.transparencyGroups);
+    if (chain === 'empty') {
+      return undefined;
+    }
+    if (chain !== 'deep' && 'construct' in chain) {
+      return { kind: 'refused', construct: chain.construct };
+    }
+    if (paint.colour.space.family !== 'DeviceCMYK') {
+      return { kind: 'refused', construct: 'colour-space' };
+    }
+    if (paint.overprint && paint.overprintMode === 0) {
+      return { kind: 'refused', construct: 'overprint-mode' };
+    }
+    const [c = 0, m = 0, y = 0, k = 0] = paint.colour.components;
+    const colour: Paint = { kind: 'process', cmyk: [c, m, y, k] };
+    if (paint.operation === 'fill') {
+      // A path without a segment fills nothing (8.5.3.1), under any placement.
+      if (chain === 'deep') {
+        return path.segments.includes('l') || path.segments.includes('c') ? DEEP_REFUSAL : undefined;
+      }
+      return { kind: 'fill', chain, path, paint: colour, overprint: paint.overprint, alpha };
+    }
+    const { line } = paint;
+    if (line === undefined) {
+      return undefined;
+    }
+    const geometry = strokeGeometryOf(path, IDENTITY);
+    if (geometry !== undefined && hasOpenSubpath(geometry)) {
+      return { kind: 'refused', construct: 'open-path' };
+    }
+    if (hasUnwrittenStrokeStyle(strokeStyle(line))) {
+      return { kind: 'refused', construct: 'stroke-style' };
+    }
+    if (chain === 'deep') {
+      return geometry === undefined ? undefined : DEEP_REFUSAL;
+    }
+    const { previous } = this;
+    const last = previous?.paint;
+    const paired =
+      previous?.draw.kind === 'fill' &&
+      last !== undefined &&
+      last.sequence + 1 === paint.sequence &&
+      last.clip === paint.clip &&
+      last.transparencyGroups === paint.transparencyGroups &&
+      previous.draw.alpha === 1 &&
+      alpha === 1 &&
+      samePath(previous.draw.path, path);
+    return { kind: 'stroke', chain, path, paint: colour, overprint: paint.overprint, alpha, width: line.width, transform, paired };
+  }
+
+  // The outcome of a clip chain, resolved from the outermost node not yet resolved inwards and kept for every node on the way: a clip enclosing no area hides everything under it wherever it is, and otherwise the outermost node that cannot be written decides the construct.
+  private clip(clip: PaintClip): ClipOutcome {
+    const pending: Array<PaintClip> = [];
+    let outcome: ClipOutcome = { count: 0 };
+    for (let node: PaintClip | undefined = clip; node !== undefined; node = node.parent) {
+      const known = this.clips.get(node);
+      if (known !== undefined) {
+        outcome = known;
+        break;
+      }
+      pending.push(node);
+    }
+    for (const node of pending.toReversed()) {
+      outcome = extend(outcome, node);
+      this.clips.set(node, outcome);
+    }
+    return outcome;
+  }
+
+  // The containers of a paint's clip chain and transparency groups, each transparency group drawn at an alpha below 1 placed after the node of the clip it is drawn under (ISO 32000-1:2008, 11.6.6), or `deep` for a clip chain of DEEP nodes or more.
+  private chain(
+    clip: PaintClip | undefined,
+    groups: ReadonlyArray<PaintTransparencyGroup>,
+  ): Chain | { readonly construct: RefusedConstruct } | 'empty' | 'deep' {
+    const outcome = clip === undefined ? { count: 0 } : this.clip(clip);
+    if (outcome === 'empty' || 'construct' in outcome) {
+      return outcome;
+    }
+    if (outcome.count >= DEEP) {
+      return 'deep';
+    }
+    let byGroups = clip === undefined ? this.unclipped : this.chains.get(clip);
+    if (byGroups === undefined) {
+      byGroups = new WeakMap();
+      if (clip !== undefined) {
+        this.chains.set(clip, byGroups);
+      }
+    }
+    const known = byGroups.get(groups);
+    if (known !== undefined) {
+      return known;
+    }
+    const chain = containersOf(clip, groups);
+    byGroups.set(groups, chain);
+    return chain;
+  }
+}
+
+const extend = (outcome: ClipOutcome, node: PaintClip): ClipOutcome => {
+  if (outcome === 'empty' || (node.path !== undefined && !enclosesArea(node.path))) {
+    return 'empty';
+  }
+  if ('construct' in outcome) {
+    return outcome;
+  }
+  if (node.kind === 'glyphs') {
+    return { construct: 'text-clip' };
+  }
+  if (node.kind === 'pattern-fill' || node.kind === 'pattern-stroke') {
+    return { construct: 'tiling-pattern' };
+  }
+  if (node.path === undefined) {
+    return { construct: 'geometry-not-finite' };
+  }
+  return { count: Math.min(outcome.count + 1, DEEP) };
+};
+
+// The containers of a clip chain fewer than DEEP nodes long and of the transparency groups around a paint, outermost first.
+const containersOf = (clip: PaintClip | undefined, groups: ReadonlyArray<PaintTransparencyGroup>): Chain => {
+  const nodes: Array<PaintClip> = [];
+  for (let node = clip; node !== undefined; node = node.parent) {
+    nodes.push(node);
+  }
+  nodes.reverse();
+  const containers: Array<Container> = [];
+  let taken = 0;
+  let drawn = 0;
+  for (const group of groups) {
+    if (group.alpha < 1) {
+      const at = group.clip === undefined ? taken : nodes.indexOf(group.clip, taken) + 1;
+      // A group whose clip is not around the paint, as no walk gives it, goes where the last one went.
+      const end = at === 0 && group.clip !== undefined ? taken : at;
+      containers.push(...nodes.slice(taken, end), group);
+      taken = end;
+      drawn++;
+    }
+  }
+  containers.push(...nodes.slice(taken));
+  return { containers, levels: nodes.length * PAGE_NESTING.clipGroup + drawn * PAGE_NESTING.group };
+};
+
+// The canvas window narrows from below as the artboard grows and from above as it shrinks, so the largest artboard gives the lowest coordinate every artboard admits and the smallest the highest; every size up to 1 point gives the same window as 0.
+const [CANVAS_LOWEST] = canvasRange(ARTBOARD_SIZE_LIMIT);
+const [, CANVAS_HIGHEST] = canvasRange(0);
+
+// Whether every control point of a geometry passes `test`.
+const everyPoint = (geometry: PathGeometry, test: (point: Point) => boolean): boolean =>
+  geometry.subpaths.every(
+    subpath =>
+      test(subpath.start) &&
+      subpath.segments.every(segment =>
+        segment.kind === 'line'
+          ? test(segment.to)
+          : segment.kind === 'curve'
+            ? test(segment.control1) && test(segment.control2) && test(segment.to)
+            : test(segment.control) && test(segment.to),
+      ),
+  );
+
+const onCanvas = (geometry: PathGeometry): boolean =>
+  everyPoint(geometry, ([x, y]) => {
+    const u = coordinateNumber(x);
+    const v = coordinateNumber(y);
+    return u >= CANVAS_LOWEST && u <= CANVAS_HIGHEST && v >= CANVAS_LOWEST && v <= CANVAS_HIGHEST;
+  });
+
+const checkMatrix = (matrix: AffineMatrix, at: number): void => {
+  const [a, b, c, d] = matrix;
+  if (!matrix.every(value => Number.isFinite(value)) || a * d - b * c === 0) {
+    throw new InvalidArgumentError(
+      `convertPageToItems: placements[${String(at)}].matrix must be finite with a determinant other than 0`,
+      undefined,
+      `options.placements[${String(at)}].matrix`,
+    );
+  }
+};
+
+// Whether a control point of the outline lies outside the box mapped by the placement by more than 0.01 pt: a step of t = 0.01 / (2·σ1) along both axes of the box's space moves a point by at most σ1·t·√2, less than 0.01, so a point within t of the box is taken as inside.
+const leavesBox = (clip: PathGeometry, [a, b, c, d, e, f]: AffineMatrix, width: number, height: number): boolean => {
+  const determinant = a * d - b * c;
+  const { sum, difference } = singularValues([a, b, c, d, e, f]);
+  const tolerance = ACCURACY / (sum + difference);
+  return !everyPoint(clip, ([x, y]) => {
+    const u = coordinateNumber(x) - e;
+    const v = coordinateNumber(y) - f;
+    const boxX = (d * u - c * v) / determinant;
+    const boxY = (a * v - b * u) / determinant;
+    return boxX >= -tolerance && boxX <= width + tolerance && boxY >= -tolerance && boxY <= height + tolerance;
+  });
+};
+
+// The area of a clip node, which a chain holds only with a path enclosing some area.
+const clipArea = (node: PaintClip, matrix: AffineMatrix): PathGeometry => (node.path === undefined ? undefined : areaOf(node.path, matrix)) ?? { subpaths: [] };
+
+const strokeOf = (stroke: PageStroke, width: number): Stroke =>
+  stroke.overprint ? { paint: stroke.paint, width, overprint: true } : { paint: stroke.paint, width };
+
+// The items of one placement, built from the page's draws by mapping their coordinates with `matrix`, the page's space to model coordinates, inside a clipping group of the box where `box` is given.
+const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix, box: PathGeometry | undefined): PlacedItems => {
+  const { draws, refusals } = page;
+  const refused = new Map<RefusedConstruct, number>();
+  const refuse = (construct: RefusedConstruct, count = 1): void => {
+    refused.set(construct, (refused.get(construct) ?? 0) + count);
+  };
+  const root: Array<Item> = [];
+  const inner: Array<Item> = box === undefined ? root : [];
+  const open: Array<{ readonly container: Container; readonly items: Array<Item> }> = [];
+  // The levels the path, the placement's own clip and the box spend.
+  const base = PAGE_NESTING.path + PAGE_NESTING.clipGroup * (box === undefined ? 1 : 2);
+  // Each clip node's area under the placement, mapped once, and whether it lies on the canvas.
+  const areas = new Map<PaintClip, { readonly clip: PathGeometry; readonly onCanvas: boolean }>();
+  const areaOfNode = (node: PaintClip): { readonly clip: PathGeometry; readonly onCanvas: boolean } => {
+    let known = areas.get(node);
+    if (known === undefined) {
+      const clip = clipArea(node, matrix);
+      known = { clip, onCanvas: onCanvas(clip) };
+      areas.set(node, known);
+    }
+    return known;
+  };
+  const placedOnCanvas = onCanvas(placement.clip) && (box === undefined || onCanvas(box));
+  // Adds the item inside its containers, or gives the construct that keeps the writer from writing it there.
+  const emit = ({ containers, levels }: Chain, item: PathItem, alpha: number): 'nesting-depth' | 'off-canvas' | undefined => {
+    if (base + levels + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
+      return 'nesting-depth';
+    }
+    if (!placedOnCanvas || !onCanvas(item.geometry) || containers.some(container => 'id' in container && !areaOfNode(container).onCanvas)) {
+      return 'off-canvas';
+    }
+    if (box !== undefined && root.length === 0) {
+      root.push({ kind: 'clipGroup', clip: box, items: inner });
+    }
+    let depth = 0;
+    while (depth < open.length && depth < containers.length && open[depth]?.container === containers[depth]) {
+      depth++;
+    }
+    open.length = depth;
+    for (const container of containers.slice(depth)) {
+      const items: Array<Item> = [];
+      const parent = open.at(-1)?.items ?? inner;
+      parent.push(
+        'id' in container
+          ? { kind: 'clipGroup', clip: areaOfNode(container).clip, items }
+          : { kind: 'group', opacity: container.alpha, isolated: container.isolated, items },
+      );
+      open.push({ container, items });
+    }
+    // ISO 32000-1:2008, 11.4 and 11.6.6: an object at alpha a composites as a group holding it alone at opacity a.
+    (open.at(-1)?.items ?? inner).push(alpha < 1 ? { kind: 'group', opacity: alpha, items: [item] } : item);
+    return undefined;
+  };
+  // The width the stroke is written at, or why it is not: the placement makes its pen an ellipse whose edge moves by more than 0.01 pt between its axes (ISO 32000-1:2008, 8.4.3.2), or the width passes the writer's.
+  const penWidth = (stroke: PageStroke): number | 'stroke-transform' | 'stroke-width' => {
+    const { sum, difference } = singularValues(compose(stroke.transform, matrix));
+    if ((stroke.width * difference) / 4 > ACCURACY) {
+      return 'stroke-transform';
+    }
+    const width = (stroke.width * sum) / 2;
+    return exceedsStrokeWidthLimit(width) ? 'stroke-width' : width;
+  };
+  for (let at = 0; at < draws.length; at++) {
+    const draw = draws[at];
+    if (draw === undefined) {
+      continue;
+    }
+    if (draw.kind === 'refused') {
+      refuse(draw.construct, refusals.get(draw.construct));
+      continue;
+    }
+    const next = draws[at + 1];
+    const pair = draw.kind === 'fill' && next?.kind === 'stroke' && next.paired ? next : undefined;
+    if (pair !== undefined) {
+      at++;
+    }
+    if (draw.kind === 'stroke') {
+      const width = penWidth(draw);
+      const geometry = strokeGeometryOf(draw.path, matrix);
+      const outcome =
+        typeof width === 'string' || geometry === undefined ? width : emit(draw.chain, { kind: 'path', geometry, stroke: strokeOf(draw, width) }, draw.alpha);
+      if (typeof outcome === 'string') {
+        refuse(outcome);
+      }
+      continue;
+    }
+    const geometry = areaOf(draw.path, matrix);
+    const fill = draw.overprint ? { paint: draw.paint, overprint: true } : { paint: draw.paint };
+    const width = pair === undefined ? undefined : penWidth(pair);
+    if (typeof width === 'string') {
+      refuse(width);
+    }
+    const stroke = pair !== undefined && typeof width === 'number' ? strokeOf(pair, width) : undefined;
+    const outcome =
+      geometry === undefined
+        ? undefined
+        : emit(draw.chain, stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke }, draw.alpha);
+    if (outcome !== undefined) {
+      refuse(outcome, stroke === undefined ? 1 : 2);
+    }
+  }
+  return {
+    item: root.length === 0 ? undefined : { kind: 'clipGroup', clip: placement.clip, items: root },
+    refused: Array.from(refused, ([construct, count]) => ({ construct, count })),
+    approximated: [],
+  };
+};
+
+/**
+ * Converts the paths and clips of a zero-based page to Illustrator items, once for each placement, reading the page once with `walkGeometry`.
+ * Each placement gives one clipping group of its `clip` holding the page's converted paints, with the page box as a clipping group inside it where the outline leaves the box; clipping paths become nested clipping groups outermost first, a transparency group drawn at an alpha below 1 a group, and a paint at an alpha constant below 1 a group holding it alone. Whatever cannot be written exactly is left out and counted in `refused`, never approximated silently.
+ * Throws what `walkGeometry` throws for a page it cannot read, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError for a placement matrix with an entry that is not finite or a determinant of 0.
+ */
+export const convertPageToItems = (document: LoadedDocument, pageIndex: number, options: ConvertPageToItemsOptions): PageItems => {
+  const { placements, box = 'CropBox', optionalContent, annotations = 'printable' } = options;
+  placements.forEach((placement, at) => {
+    checkMatrix(placement.matrix, at);
+  });
+  const page = new PageReader();
+  const walk = walkGeometry(
+    document,
+    pageIndex,
+    item => {
+      if (item.operation !== 'clip') {
+        page.read(item);
+      }
+      return undefined;
+    },
+    optionalContent === undefined ? { annotations } : { annotations, optionalContent },
+  );
+  const geometry = document.page(pageIndex).geometry(box);
+  const { width, height } = geometry;
+  return {
+    placements: placements.map(placement => {
+      const [a, b, c, d, e, f] = placement.matrix;
+      // The box, [0, 0, width, height] in the placed form's space, mapped by the placement.
+      const boxClip: PathGeometry | undefined = leavesBox(placement.clip, placement.matrix, width, height)
+        ? {
+            subpaths: [
+              {
+                start: [e, f],
+                segments: [
+                  { kind: 'line', to: [a * width + e, b * width + f] },
+                  { kind: 'line', to: [a * width + c * height + e, b * width + d * height + f] },
+                  { kind: 'line', to: [c * height + e, d * height + f] },
+                ],
+              },
+            ],
+          }
+        : undefined;
+      return place(page, placement, compose(geometry.matrix, placement.matrix), boxClip);
+    }),
+    complete: walk.complete,
+    warnings: walk.warnings,
+  };
+};
