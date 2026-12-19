@@ -610,13 +610,13 @@ const TYPE3 = [
 
 type ParityPage = readonly [string, TestPage, ReadonlyArray<TestObject>, WalkPaintsOptions & { readonly catalog?: string }];
 
-// Group 130, drawn at ca 0.5 in the Normal blend mode, non-isolated, draws group 131, isolated and knockout, at ca 0.25 in Multiply between two fills of its own; the page fills once before it.
+// Group 130, drawn at ca 0.5 in the Normal blend mode, non-isolated and knockout, draws group 131, isolated and knockout, at ca 0.25 in Multiply between two fills of its own; the page fills once before it.
 const NESTED_GROUPS: TestPage = { content: '0 0 9 9 re f /A gs /G Do', resources: '/XObject<</G 130 0 R>>/ExtGState<</A<</ca 0.5>>>>' };
 const NESTED_GROUP_OBJECTS: ReadonlyArray<TestObject> = [
   {
     number: 130,
     body: streamBody(
-      '/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency>>/Resources<</XObject<</G 131 0 R>>/ExtGState<</B<</ca 0.25/BM/Multiply>>>>>>',
+      '/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency/K true>>/Resources<</XObject<</G 131 0 R>>/ExtGState<</B<</ca 0.25/BM/Multiply>>>>>>',
       '0 0 1 1 re f q /B gs /G Do Q 0 0 3 3 re f',
     ),
   },
@@ -864,7 +864,7 @@ describe('images and transparency groups', () => {
     const outerBox = items.find(item => item.operation === 'clip' && item.clip.kind === 'bbox');
     const box = outerBox?.operation === 'clip' ? outerBox.clip : undefined;
     // ISO 32000-1:2008, 11.6.6, Table 147: I and K; the alpha constant and blend mode in force at Do composite the group (11.6.4.4).
-    const outer = { reference: pdfReference(130, 0), alpha: 0.5, isolated: false, knockout: false, blendMode: 'Normal', clip: undefined };
+    const outer = { reference: pdfReference(130, 0), alpha: 0.5, isolated: false, knockout: true, blendMode: 'Normal', clip: undefined };
     const inner = { reference: pdfReference(131, 0), alpha: 0.25, isolated: true, knockout: true, blendMode: 'Multiply', clip: box };
     expect(paints.map(({ transparencyGroups }) => transparencyGroups)).toStrictEqual([[], [outer], [outer, inner], [outer]]);
     expect(paints.map(({ alpha }) => alpha)).toStrictEqual([1, 0.5, 0.125, 0.5]);
