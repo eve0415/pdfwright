@@ -82,6 +82,29 @@ Supplying raw or encoded image fields alongside a prepared source throws `Invali
 The returned `PdfImage` belongs to the attaching document; the prepared source can be shared by created and loaded documents, including different documents' Separations.
 Attaching the same source with the same colour space in one document returns the same `PdfImage` and uses one image XObject.
 
+Samples that come in bands go through `createImagePlaneEncoder`, which compresses them as they are pushed, so no array has to hold the whole image:
+
+```ts
+import { createDocument, createImagePlaneEncoder, prepareImagePlanes } from '@pdfwright/core';
+
+const color = createImagePlaneEncoder({ width: 4096, height: 4096, components: 4 });
+const softMask = createImagePlaneEncoder({ width: 4096, height: 4096, components: 1 });
+for (const band of bands) {
+  color.push(band.cmyk);
+  softMask.push(band.alpha);
+}
+const source = prepareImagePlanes({ color: color.finish(), softMask: softMask.finish() });
+const image = createDocument().image({ source, colorSpace: 'DeviceCMYK' });
+```
+
+`push` takes samples from the top row down, interleaved by pixel, in pieces of any length, and copies what it keeps, so one array can be reused for every band; how the samples are divided does not change the file.
+Samples past the last row, and `finish` before it, throw `ValidationError` without a reason, and a call after `finish` throws `InvalidArgumentError`.
+An encoder holds at most 256 KiB of samples, up to 2.5 MiB of working memory and the compressed bytes, and the `ImagePlane` it returns holds the compressed bytes alone.
+A soft mask is a plane of one component with its own dimensions.
+`isImagePlane(value)` tells a plane an encoder made from a copy or any other value.
+`ImagePlane.nonzero` tells for each component whether any of its samples is above 0.
+`ImagePlane.run` is a `FlateRun`: `joinFlateRuns(runs)` returns one zlib stream of any runs in order, sharing their arrays, so a caller that writes the same samples in a second stream does not compress them twice, and `createFlateRunEncoder()` makes runs of other bytes. `FlateRun.md5()` is the digest of the bytes before compression.
+
 Encoded data goes through `prepareFlateImage` for a zlib stream and `prepareJpegImage` for a JPEG, each returning the same `PreparedImage`, with `bytes` below holding the complete zlib stream:
 
 ```ts
