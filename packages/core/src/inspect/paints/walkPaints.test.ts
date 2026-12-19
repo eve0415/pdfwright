@@ -503,6 +503,21 @@ const NESTED_PAGE: TestPage = {
   entries: '/Annots[102 0 R]',
 };
 
+// OCProperties OCGs, its ON array and M's OCGs, read once for its visibility and again for its groups, count 1 + on + 2 × copies; with B listed and opened inside M, OCGs counts 2, and merging M's list with B's counts both, 2 more.
+const entriesWalked = (copies: number, on: number, nested: boolean): ReadonlyArray<string> => {
+  const objects: ReadonlyArray<TestObject> = [
+    { number: 130, body: '<</Type/OCG/Name(A)>>' },
+    { number: 131, body: '<</Type/OCG/Name(B)>>' },
+    { number: 140, body: `<</Type/OCMD/OCGs[${'130 0 R '.repeat(copies)}]>>` },
+  ];
+  const page: TestPage = {
+    content: nested ? `/OC /M BDC /OC /B BDC ${FILL} EMC EMC` : `/OC /M BDC ${FILL} EMC`,
+    resources: '/Properties<</M 140 0 R/B 131 0 R>>',
+  };
+  const catalog = `/OCProperties<</OCGs[130 0 R${nested ? ' 131 0 R' : ''}]/D<</ON[${'130 0 R '.repeat(on)}]>>>>`;
+  return paintsUntilRefused(loadDocument(textPdfBytes({ pages: [page], objects, catalog }), { maxObjectValues: 1_000_000 }), {});
+};
+
 const nestedGroups = (optionalContent: NonNullable<WalkPaintsOptions['optionalContent']>): ReadonlyArray<unknown> =>
   paintGroups(layered(NESTED_PAGE, NESTED_OBJECTS, { annotations: 'printable', optionalContent }));
 
@@ -583,6 +598,48 @@ describe('the optional content groups of each paint', () => {
       Object.assign(first?.markedContent[0]?.optionalContentGroups ?? [], [GROUP_C]);
     }).toThrow(TypeError);
   });
+
+  it('builds the lists once for each value and each nesting of values, whatever sequences without optional content open inside them', () => {
+    // M names A and B; A inside M adds no group, so the nesting shares M's list.
+    const content = `/OC /M BDC /P BMC ${FILL} EMC /Q BMC ${FILL} EMC /OC /M BDC /OC /A BDC ${FILL} EMC EMC /OC /A BDC ${FILL} EMC EMC`;
+    const { paints } = layered({ content, resources: LAYER_PROPERTIES }, []);
+    const [first, second, third, fourth] = paints;
+    expect([
+      paints.map(paint => paint.optionalContentGroups),
+      first?.optionalContentGroups === second?.optionalContentGroups,
+      first?.optionalContentGroups === third?.optionalContentGroups,
+      first?.optionalContentGroups === fourth?.optionalContentGroups,
+      first?.markedContent[0] === second?.markedContent[0],
+      first?.markedContent[0]?.optionalContentGroups === third?.markedContent[1]?.optionalContentGroups,
+      third?.markedContent[2]?.optionalContentGroups === fourth?.markedContent[1]?.optionalContentGroups,
+    ]).toStrictEqual([
+      [
+        [GROUP_A, GROUP_B],
+        [GROUP_A, GROUP_B],
+        [GROUP_A, GROUP_B],
+        [GROUP_A, GROUP_B],
+      ],
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  it(
+    'counts the arrays it reads again for the groups, and the groups of each pair of lists it merges, against the 1,000,000 entries of optional-content-entries',
+    { timeout: 60_000 },
+    () => {
+      expect([
+        entriesWalked(499_999, 1, false),
+        entriesWalked(499_999, 2, false),
+        entriesWalked(499_998, 0, true),
+        entriesWalked(499_998, 1, true),
+      ]).toStrictEqual([['fill DeviceGray 0'], ['optional-content-entries'], ['fill DeviceGray 0'], ['optional-content-entries']]);
+    },
+  );
 });
 
 describe('paints whose colour is unknown', () => {

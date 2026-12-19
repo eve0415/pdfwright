@@ -431,8 +431,14 @@ class PaintWalker<G extends object, E extends object> {
   private readonly markedSnapshots = new WeakMap<ReadonlyArray<MarkedContent>, ReadonlyArray<PaintMarkedContent>>();
   // The reader optional content is read with, which names the groups of each value; undefined when optional content is ignored.
   private readonly optionalContent: OptionalContent | undefined;
-  // The frozen reference of each group named, by the key of object number and generation the reader gives it.
+  // The frozen reference of each group named, by the key of object number and generation the reader gives it, so that every list naming a group holds the same object.
   private readonly groupReferences = new Map<string, PdfReference>();
+  // The marked-content entry of each sequence, which the interpreter keeps as one object while it is open, however often the open sequences change around it.
+  private readonly markedEntries = new WeakMap<MarkedContent, PaintMarkedContent>();
+  // The groups of each value, by the list of keys the reader keeps for it, so that every sequence and paint under the value alone shares one list.
+  private readonly valueGroups = new WeakMap<ReadonlyArray<string>, ReadonlyArray<PdfReference>>();
+  // The merge of each pair of lists of groups, outer then inner, so that a paint pays only for the pairs no paint before it merged.
+  private readonly mergedGroups = new WeakMap<ReadonlyArray<PdfReference>, WeakMap<ReadonlyArray<PdfReference>, ReadonlyArray<PdfReference>>>();
   // The groups of each pair of open sequences and OC entries of the annotation, forms and image a paint is under, both as the interpreter shares them between paints.
   private readonly paintGroups = new WeakMap<ReadonlyArray<MarkedContent>, WeakMap<ReadonlyArray<PdfDirectObject>, ReadonlyArray<PdfReference>>>();
   private readonly transforms = new WeakMap<PaintEvent['state']['ctm'], NonNullable<PaintCommon['transform']>>();
@@ -550,20 +556,26 @@ class PaintWalker<G extends object, E extends object> {
     }
     let snapshot = this.markedSnapshots.get(sequences);
     if (snapshot === undefined) {
-      snapshot = Object.freeze(
-        sequences.map(({ tag, properties, optionalContent, optionalContentValue }) => {
-          const mcid = numberOf(properties?.get(MCID));
-          return Object.freeze({
-            tag: latin1(tag),
-            mcid: mcid !== undefined && Number.isInteger(mcid) ? mcid : undefined,
-            optionalContent,
-            optionalContentGroups: this.groupsOf(optionalContentValue),
-          });
-        }),
-      );
+      snapshot = Object.freeze(sequences.map(sequence => this.markedEntry(sequence)));
       this.markedSnapshots.set(sequences, snapshot);
     }
     return snapshot;
+  }
+
+  private markedEntry(sequence: MarkedContent): PaintMarkedContent {
+    let entry = this.markedEntries.get(sequence);
+    if (entry === undefined) {
+      const { tag, properties, optionalContent, optionalContentValue } = sequence;
+      const mcid = numberOf(properties?.get(MCID));
+      entry = Object.freeze({
+        tag: latin1(tag),
+        mcid: mcid !== undefined && Number.isInteger(mcid) ? mcid : undefined,
+        optionalContent,
+        optionalContentGroups: this.groupsOf(optionalContentValue),
+      });
+      this.markedEntries.set(sequence, entry);
+    }
+    return entry;
   }
 
   private reference(key: string): PdfReference {
@@ -579,7 +591,40 @@ class PaintWalker<G extends object, E extends object> {
   // The groups one optional content value names; a value is read only where the interpreter recorded one, so that content without optional content reads no OCProperties.
   private groupsOf(value: PdfDirectObject | undefined): ReadonlyArray<PdfReference> {
     const keys = value === undefined ? undefined : this.optionalContent?.groupsOf(value);
-    return keys === undefined || keys.length === 0 ? NO_GROUPS : Object.freeze(keys.map(key => this.reference(key)));
+    if (keys === undefined || keys.length === 0) {
+      return NO_GROUPS;
+    }
+    let groups = this.valueGroups.get(keys);
+    if (groups === undefined) {
+      groups = Object.freeze(keys.map(key => this.reference(key)));
+      this.valueGroups.set(keys, groups);
+    }
+    return groups;
+  }
+
+  // The groups of `outer` followed by those of `inner` it lacks. Each distinct pair is merged once, charged both lists' groups to the reader's entry budget, since the pairs a page can make grow with its operators and a merge with the groups of both; a merge that adds nothing is `outer` itself.
+  private merged(reader: OptionalContent, outer: ReadonlyArray<PdfReference>, inner: ReadonlyArray<PdfReference>): ReadonlyArray<PdfReference> {
+    if (inner.length === 0 || inner === outer) {
+      return outer;
+    }
+    if (outer.length === 0) {
+      return inner;
+    }
+    let byInner = this.mergedGroups.get(outer);
+    const known = byInner?.get(inner);
+    if (known !== undefined) {
+      return known;
+    }
+    reader.chargeEntries(outer.length + inner.length);
+    const present = new Set(outer);
+    const added = inner.filter(group => !present.has(group));
+    const groups = added.length === 0 ? outer : Object.freeze([...outer, ...added]);
+    if (byInner === undefined) {
+      byInner = new WeakMap();
+      this.mergedGroups.set(outer, byInner);
+    }
+    byInner.set(inner, groups);
+    return groups;
   }
 
   // The groups a paint is under, outermost first and each once. A sequence lies inside the first `optionalContentDepth` OC entries of the chain and outside the rest, since a stream continues the sequences of the stream drawing it and the chain grows by one entry for each annotation, form or image with an OC entry drawn.
@@ -593,27 +638,19 @@ class PaintWalker<G extends object, E extends object> {
     if (known !== undefined) {
       return known;
     }
-    const keys = new Set<string>();
-    const add = (value: PdfDirectObject | undefined): void => {
-      if (value !== undefined) {
-        for (const key of reader.groupsOf(value)) {
-          keys.add(key);
-        }
-      }
-    };
+    let groups = NO_GROUPS;
     let next = 0;
     for (const { optionalContentValue, optionalContentDepth = 0 } of sequences) {
       if (optionalContentValue !== undefined) {
         while (next < Math.min(optionalContentDepth, values.length)) {
-          add(values[next++]);
+          groups = this.merged(reader, groups, this.groupsOf(values[next++]));
         }
-        add(optionalContentValue);
+        groups = this.merged(reader, groups, this.groupsOf(optionalContentValue));
       }
     }
     while (next < values.length) {
-      add(values[next++]);
+      groups = this.merged(reader, groups, this.groupsOf(values[next++]));
     }
-    const groups = keys.size === 0 ? NO_GROUPS : Object.freeze([...keys].map(key => this.reference(key)));
     if (byValues === undefined) {
       byValues = new WeakMap();
       this.paintGroups.set(sequences, byValues);

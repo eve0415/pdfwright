@@ -89,6 +89,7 @@ Any other sequence gives an empty list, and so does an inline property list, whi
 Each paint gives in `optionalContentGroups` the groups of the sequences open at it and of the `OC` entries of the annotation, forms and image drawing it (8.11.3.3), outermost first and each once; an annotation without an appearance gives those of its own `OC` entry.
 With `optionalContent: 'ignore'` every list is empty, since that mode reads no optional content.
 Compare the references by object number and generation, as `listOptionalContent` reports the groups.
+Collecting the groups reads each `OCGs` and visibility expression array of a membership dictionary again, after the read that decides its visibility, and both reads count against the 1,000,000 array entries of `optional-content-entries`, as does each distinct pair of lists of groups merged for a paint nested in more than one optional content value, at the groups of both lists; past them the walk throws `ResourceLimitError` with that reason.
 
 ## Walking a form once for each state
 
