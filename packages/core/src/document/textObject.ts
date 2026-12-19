@@ -6,9 +6,8 @@ import type { ContentNumber, PaintOptions } from './contentBuilder.ts';
 import type { DrawGlyphsOptions } from './drawGlyphs.ts';
 import type { PdfFont } from './fontRecord.ts';
 
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { shownValue } from '../error/shownValue.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { missingGlyphMode } from '../font/fontFile/horizontalRun.ts';
 import { isVariationSelector } from '../font/fontFile/openTypeInternals.ts';
 import { shouldPlaceMarks } from '../font/fontFile/textOptions.ts';
 import { add, pt } from '../length/length.ts';
@@ -88,16 +87,6 @@ export interface TextObjectContext {
   /** Throws for a fill that is invisible white, and otherwise returns what records any requirement on inherited state, to call once the paint is written. */
   readonly checkFill: (options: PaintOptions | undefined) => () => void;
 }
-
-const missingGlyphMode = (value: unknown): MissingGlyph => {
-  if (value === undefined || value === 'throw') {
-    return 'throw';
-  }
-  if (value === 'notdef') {
-    return 'notdef';
-  }
-  throw new InvalidArgumentError(`missingGlyph ${shownValue(value)} is neither 'throw' nor 'notdef'`, 'text-missing-glyph');
-};
 
 // ISO 32000-1:2008, Annex C, Table C.1 limits a string to 32,767 bytes, which holds 16,383 two-byte codes.
 const MAX_STRING_CODES = 16_383;
