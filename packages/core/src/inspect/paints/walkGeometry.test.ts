@@ -406,6 +406,9 @@ describe('limits of the draw handler', () => {
     expect([atLimit.paints.map(({ line }) => line?.dash.length), atLimit.walk.complete]).toStrictEqual([[1536], true]);
     expect(refusedReason(heldDashes(1537))).toBe('graphics-state-operands');
     expect(readByWalkPaints(heldDashes(1537))).toBe(true);
+    // Five arrays of 16,000 values, 80,000 in all.
+    expect(refusedReason(heldDashes(16_000))).toBe('graphics-state-operands');
+    expect(readByWalkPaints(heldDashes(16_000))).toBe(true);
   });
 });
 
@@ -439,7 +442,9 @@ describe('held bytes', () => {
       refused = error;
     }
     expect(refused).toBeInstanceOf(ResourceLimitError);
+    // The refusal's detail names the holder, here the clipping paths with the copies.
     expect(refused).toStrictEqual(expect.objectContaining({ reason: 'max-held-bytes' }));
+    expect(refused instanceof Error ? /^(.+?) would hold more than /u.exec(refused.message)?.[1] : undefined).toBe('The clipping paths');
   });
 });
 
