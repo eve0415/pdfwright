@@ -1169,11 +1169,12 @@ describe('full-tint alternates and alpha constants', () => {
     ]);
   });
 
+  // The DeviceN space has one colorant and the tint transform of the Separations, so that only its family tells it apart.
   it('gives no full-tint alternate to DeviceN, DeviceCMYK and the colorants All and None', () => {
     const tint = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.5 0.25 0 0]/N 1>>';
     const page = {
-      content: '/N cs 1 1 scn 0 0 1 1 re f 0.5 0 0 0 k 0 0 1 1 re f /A cs 1 scn 0 0 1 1 re f /O cs 1 scn 0 0 1 1 re f /S cs 1 scn 0 0 1 1 re f',
-      resources: `/ColorSpace<</N[/DeviceN[/A /B]/DeviceCMYK<</FunctionType 2/Domain[0 1 0 1]/C0[0 0 0 0]/C1[0.5 0.25 0 0]/N 1>>]/A[/Separation/All/DeviceCMYK ${tint}]/O[/Separation/None/DeviceCMYK ${tint}]/S[/Separation/Spot/DeviceCMYK ${tint}]>>`,
+      content: '/N cs 1 scn 0 0 1 1 re f 0.5 0 0 0 k 0 0 1 1 re f /A cs 1 scn 0 0 1 1 re f /O cs 1 scn 0 0 1 1 re f /S cs 1 scn 0 0 1 1 re f',
+      resources: `/ColorSpace<</N[/DeviceN[/A]/DeviceCMYK ${tint}]/A[/Separation/All/DeviceCMYK ${tint}]/O[/Separation/None/DeviceCMYK ${tint}]/S[/Separation/Spot/DeviceCMYK ${tint}]>>`,
     };
     const { paints } = walked(bytesOf(page));
     expect(paints.map(({ fullTintAlternate }) => fullTintAlternate)).toStrictEqual([undefined, undefined, undefined, undefined, cmyk([0.5, 0.25, 0, 0])]);
@@ -1192,6 +1193,30 @@ describe('full-tint alternates and alpha constants', () => {
     expect(paints.map(({ operation, fullTintAlternate }) => [operation, fullTintAlternate])).toStrictEqual([
       ['fill', cmyk([0.75, 0.5, 0, 0.25])],
       ['text-fill', undefined],
+    ]);
+  });
+
+  // The transform gives the tint and the edited one 1 - 0.5 t, so that the full tint read before the edit, 1, differs from that read after it, 0.5; the second cs reads the space again.
+  it('gives a colour set again after an edit of its tint transform during the walk the full tint of the edited transform', () => {
+    const document = loadDocument(
+      bytesOf({ content: '/S cs 0.25 sc 0 0 1 1 re f /S cs 0.25 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/Spot/DeviceGray 100 0 R]>>' }, [
+        { number: 100, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+        { number: 102, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0.5]/N 1>>' },
+      ]),
+    );
+    const colours: Array<ReadonlyArray<ReadonlyArray<number> | undefined>> = [];
+    walkGeometry(document, 0, item => {
+      if (isPaint(item)) {
+        colours.push([item.mark === 'none' ? undefined : item.colour?.alternate?.components, item.fullTintAlternate?.components]);
+        if (colours.length === 1) {
+          document.set(pdfReference(100, 0), document.get(pdfReference(102, 0)));
+        }
+      }
+      return undefined;
+    });
+    expect(colours).toStrictEqual([
+      [[0.25], [1]],
+      [[0.875], [0.5]],
     ]);
   });
 
