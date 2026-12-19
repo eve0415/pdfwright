@@ -6,12 +6,15 @@ import type { TestObject } from '@pdfwright/core/testing';
 import { InvalidArgumentError, createDocument, loadDocument, pdfDate, placePage, pt, rect, walkGeometry } from '@pdfwright/core';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
 import { decompress } from 'fzstd';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { readIllustratorPdf } from '../read/readIllustratorPdf.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { convertPageToItems } from './convertPageToItems.ts';
+import { enclosesArea } from './pathGeometry.ts';
+
+vi.mock(import('./pathGeometry.ts'), { spy: true });
 
 interface SourcePage {
   readonly content: string;
@@ -446,6 +449,16 @@ describe('convertPageToItems', () => {
       expect([kept?.refused, depth(kept?.item === undefined ? [] : [kept.item])]).toStrictEqual([[], deepest + 1 + (alpha === '' ? 0 : 1)]);
       expect(nested(deepest + 1, alpha).placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'nesting-depth', count: 1 }], approximated: [] }]);
     });
+  });
+
+  it('reads each node of a clip chain the walk shares between paints once', () => {
+    const document = loadDocument(sourcePdf({ content: `${'0 0 200 100 re W n '.repeat(30)}${CMYK} ${`${SQUARE} `.repeat(40)}` }));
+    vi.mocked(enclosesArea).mockClear();
+    // 30 nodes under 40 fills: each node once, where reading the chain for each paint reads 1,200.
+    expect(converted(document, { placements: [AT_ORIGIN, AT_ORIGIN] }).result.placements[0]?.refused).toStrictEqual([
+      { construct: 'nesting-depth', count: 40 },
+    ]);
+    expect(vi.mocked(enclosesArea)).toHaveBeenCalledTimes(30);
   });
 
   describe('alpha and transparency groups', () => {

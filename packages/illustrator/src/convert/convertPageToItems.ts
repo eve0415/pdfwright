@@ -1,4 +1,4 @@
-import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, Segment, Stroke, Subpath } from '../model/illustratorDocument.ts';
+import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, Stroke } from '../model/illustratorDocument.ts';
 import type {
   BoxName,
   GeometryPaint,
@@ -17,6 +17,8 @@ import { InvalidArgumentError, walkGeometry } from '@pdfwright/core';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { hasOpenSubpath, hasUnwrittenStrokeStyle } from '../model/unwrittenFeatures.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
+
+import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
 
 /** An affine matrix `[a, b, c, d, e, f]`, mapping x y to a·x + c·y + e, b·x + d·y + f (ISO 32000-1:2008, 8.3.4). */
 export type AffineMatrix = readonly [a: number, b: number, c: number, d: number, e: number, f: number];
@@ -114,9 +116,23 @@ const ACCURACY = 0.01;
 // What a paint is drawn in, outermost first: a clip node, or a transparency group drawn at an alpha below 1.
 type Container = PaintClip | PaintTransparencyGroup;
 
+// The containers around the paints of one clip and one draw of the transparency groups, with the levels they spend; levels is infinite where the clips alone pass every placement's.
+interface Chain {
+  readonly containers: ReadonlyArray<Container>;
+  readonly levels: number;
+}
+
+// A clip chain resolved: its clips enclose no area, a node of it cannot be written, or it holds `count` nodes, counted up to DEEP.
+type ClipOutcome = 'empty' | { readonly construct: RefusedConstruct } | { readonly count: number };
+
+// The fewest clip nodes no placement can write: with the path and the placement's own clipping group, they pass the page's levels.
+const DEEP = PAGE_NESTING.levels - PAGE_NESTING.path - PAGE_NESTING.clipGroup + 1;
+
+const DEEP_CHAIN: Chain = Object.freeze({ containers: Object.freeze([]), levels: Number.POSITIVE_INFINITY });
+
 interface PageFill {
   readonly kind: 'fill';
-  readonly containers: ReadonlyArray<Container>;
+  readonly chain: Chain;
   readonly path: PaintPath;
   readonly paint: Paint;
   readonly overprint: boolean;
@@ -125,7 +141,7 @@ interface PageFill {
 
 interface PageStroke {
   readonly kind: 'stroke';
-  readonly containers: ReadonlyArray<Container>;
+  readonly chain: Chain;
   readonly path: PaintPath;
   readonly paint: Paint;
   readonly overprint: boolean;
@@ -136,7 +152,13 @@ interface PageStroke {
   readonly paired: boolean;
 }
 
-type PageDraw = PageFill | PageStroke | { readonly kind: 'refused'; readonly construct: RefusedConstruct };
+// The first paint the page refuses under a construct, standing in the paint order for every paint it refuses under that construct.
+interface PageRefusal {
+  readonly kind: 'refused';
+  readonly construct: RefusedConstruct;
+}
+
+type PageDraw = PageFill | PageStroke | PageRefusal;
 
 const UNKNOWN_CONSTRUCT = {
   'image-samples': 'image',
@@ -158,64 +180,11 @@ const compose = (first: AffineMatrix, second: AffineMatrix): AffineMatrix => {
   return [a * p + b * r, a * q + b * s, c * p + d * r, c * q + d * s, e * p + f * r + t, e * q + f * s + u];
 };
 
-const mapPoint = ([a, b, c, d, e, f]: AffineMatrix, x: number, y: number): Point => [a * x + c * y + e, b * x + d * y + f];
-
 // The sum and the difference of the singular values of the matrix's linear part, from (σ1 ± σ2)² = σ1² + σ2² ± 2σ1σ2, where σ1² + σ2² is the sum of the squares of its entries and σ1σ2 the absolute value of its determinant.
 const singularValues = ([a, b, c, d]: AffineMatrix): { readonly sum: number; readonly difference: number } => {
   const squares = a * a + b * b + c * c + d * d;
   const determinant = Math.abs(a * d - b * c);
   return { sum: Math.sqrt(squares + 2 * determinant), difference: Math.sqrt(Math.max(0, squares - 2 * determinant)) };
-};
-
-// The subpaths of a path mapped by `matrix`, with whether `h` closes each (ISO 32000-1:2008, 8.5.2.1). A segment after `h` without `m` starts a subpath at the start of the one `h` closed; a subpath without a segment encloses nothing and is left out.
-const subpathsOf = (path: PaintPath, matrix: AffineMatrix): Array<{ readonly start: Point; readonly segments: Array<Segment>; closed: boolean }> => {
-  const subpaths: Array<{ readonly start: Point; readonly segments: Array<Segment>; closed: boolean }> = [];
-  const { points } = path;
-  let at = 0;
-  const next = (): Point => {
-    const point = mapPoint(matrix, points[at] ?? Number.NaN, points[at + 1] ?? Number.NaN);
-    at += 2;
-    return point;
-  };
-  let start: Point | undefined;
-  let current: { readonly start: Point; readonly segments: Array<Segment>; closed: boolean } | undefined;
-  const open = (): { readonly start: Point; readonly segments: Array<Segment>; closed: boolean } => {
-    if (current === undefined) {
-      current = { start: start ?? [0, 0], segments: [], closed: false };
-      subpaths.push(current);
-    }
-    return current;
-  };
-  for (const letter of path.segments) {
-    if (letter === 'm') {
-      start = next();
-      current = undefined;
-    } else if (letter === 'l') {
-      open().segments.push({ kind: 'line', to: next() });
-    } else if (letter === 'c') {
-      const control1 = next();
-      const control2 = next();
-      open().segments.push({ kind: 'curve', control1, control2, to: next() });
-    } else if (current !== undefined) {
-      current.closed = true;
-      current = undefined;
-    }
-  }
-  return subpaths.filter(subpath => subpath.segments.length > 0);
-};
-
-// A fill or clip geometry, every subpath written closed, which encloses the same area (ISO 32000-1:2008, 8.5.3.1).
-const areaOf = (path: PaintPath, matrix: AffineMatrix): PathGeometry | undefined => {
-  const subpaths: Array<Subpath> = subpathsOf(path, matrix).map(({ start, segments }) => ({ start, segments }));
-  if (subpaths.length === 0) {
-    return undefined;
-  }
-  return path.rule === 'even-odd' ? { subpaths, fillRule: 'evenodd' } : { subpaths };
-};
-
-const strokeGeometryOf = (path: PaintPath, matrix: AffineMatrix): PathGeometry | undefined => {
-  const subpaths: Array<Subpath> = subpathsOf(path, matrix).map(({ start, segments, closed }) => (closed ? { start, segments } : { start, segments, closed }));
-  return subpaths.length === 0 ? undefined : { subpaths };
 };
 
 const IDENTITY: AffineMatrix = [1, 0, 0, 1, 0, 0];
@@ -228,144 +197,206 @@ const strokeStyle = (line: PaintLine): Pick<Stroke, 'cap' | 'join' | 'miterLimit
   ...(line.dash.length === 0 ? null : { dash: { array: line.dash, phase: line.dashPhase } }),
 });
 
-// The clip nodes around a paint outermost first, each transparency group drawn at an alpha below 1 placed after the node of the clip it is drawn under (ISO 32000-1:2008, 11.6.6); the construct of a clip node the writer cannot write; or undefined where a clip encloses nothing.
-const containersOf = (paint: GeometryPaint): ReadonlyArray<Container> | RefusedConstruct | undefined => {
-  const nodes: Array<PaintClip> = [];
-  for (let node = paint.clip; node !== undefined; node = node.parent) {
-    if (node.kind === 'glyphs') {
-      return 'text-clip';
+const samePath = (first: PaintPath, second: PaintPath): boolean =>
+  first === second ||
+  (first.segments === second.segments && first.points.length === second.points.length && first.points.every((value, at) => value === second.points[at]));
+
+// Reads the page's paints one at a time as fills, strokes and refusals that no placement changes, in paint order. Each clip node and each pair of a clip and a draw of the transparency groups is resolved once, since the walk shares them between paints; a paint that shows nothing is dropped and a refusal kept once per construct with its count, so what is held grows only with what the placements will hold.
+class PageReader {
+  readonly draws: Array<PageDraw> = [];
+  readonly refusals = new Map<RefusedConstruct, number>();
+  private previous: { readonly paint: GeometryPaint; readonly draw: PageDraw } | undefined;
+  private readonly clips = new WeakMap<PaintClip, ClipOutcome>();
+  private readonly chains = new WeakMap<PaintClip, WeakMap<ReadonlyArray<PaintTransparencyGroup>, Chain | 'empty'>>();
+  private readonly unclipped = new WeakMap<ReadonlyArray<PaintTransparencyGroup>, Chain | 'empty'>();
+
+  read(paint: GeometryPaint): void {
+    const draw = this.draw(paint);
+    if (draw === undefined) {
+      this.previous = undefined;
+      return;
     }
-    if (node.kind === 'pattern-fill' || node.kind === 'pattern-stroke') {
-      return 'tiling-pattern';
+    this.previous = { paint, draw };
+    if (draw.kind === 'refused') {
+      const count = this.refusals.get(draw.construct);
+      this.refusals.set(draw.construct, (count ?? 0) + 1);
+      if (count !== undefined) {
+        return;
+      }
     }
-    if (node.path === undefined) {
-      return 'geometry-not-finite';
-    }
-    // A clip that encloses no area hides everything under it.
-    if (areaOf(node.path, IDENTITY) === undefined) {
+    this.draws.push(draw);
+  }
+
+  private draw(paint: GeometryPaint): PageDraw | undefined {
+    // The walk's judgement first: optional content, a soft mask's group, an alpha of 0 or an empty pattern leaves no mark, while the clips around the paint still apply (ISO 32000-1:2008, 8.11.3.1).
+    if (paint.mark === 'none') {
       return undefined;
     }
+    const sources = new Set(paint.sources.map(source => source.kind));
+    if (paint.operation === 'annotation' || sources.has('annotation')) {
+      return { kind: 'refused', construct: 'annotation' };
+    }
+    if (paint.operation === 'text-fill' || paint.operation === 'text-stroke' || sources.has('type3-glyph')) {
+      return { kind: 'refused', construct: 'text' };
+    }
+    if (sources.has('tiling-pattern')) {
+      return { kind: 'refused', construct: 'tiling-pattern' };
+    }
+    if (paint.operation === 'image' || paint.operation === 'image-mask') {
+      return { kind: 'refused', construct: 'image' };
+    }
+    if (paint.operation === 'shading') {
+      return { kind: 'refused', construct: 'shading' };
+    }
+    if (paint.transfer) {
+      return { kind: 'refused', construct: 'transfer-function' };
+    }
+    if (paint.softMasked) {
+      return { kind: 'refused', construct: 'soft-mask' };
+    }
+    if (paint.mark === 'unknown') {
+      return { kind: 'refused', construct: UNKNOWN_CONSTRUCT[paint.unknownBecause] };
+    }
+    // A fill or stroke whose operator has no current path paints nothing (8.5.3); a path not finite in page space is reported by the walk's warnings.
+    const { path, transform } = paint;
+    if (path === undefined || transform === undefined) {
+      return undefined;
+    }
+    if (paint.blendMode !== 'Normal') {
+      return { kind: 'refused', construct: 'blend-mode' };
+    }
+    if (paint.transparencyGroups.some(group => group.knockout)) {
+      return { kind: 'refused', construct: 'knockout' };
+    }
+    const chain = this.chain(paint.clip, paint.transparencyGroups);
+    if (chain === 'empty') {
+      return undefined;
+    }
+    if ('construct' in chain) {
+      return { kind: 'refused', construct: chain.construct };
+    }
+    if (paint.colour.space.family !== 'DeviceCMYK') {
+      return { kind: 'refused', construct: 'colour-space' };
+    }
+    if (paint.overprint && paint.overprintMode === 0) {
+      return { kind: 'refused', construct: 'overprint-mode' };
+    }
+    const [c = 0, m = 0, y = 0, k = 0] = paint.colour.components;
+    const colour: Paint = { kind: 'process', cmyk: [c, m, y, k] };
+    if (paint.operation === 'fill') {
+      return { kind: 'fill', chain, path, paint: colour, overprint: paint.overprint, alpha: paint.alphaConstant };
+    }
+    const { line } = paint;
+    if (line === undefined) {
+      return undefined;
+    }
+    const geometry = strokeGeometryOf(path, IDENTITY);
+    if (geometry !== undefined && hasOpenSubpath(geometry)) {
+      return { kind: 'refused', construct: 'open-path' };
+    }
+    if (hasUnwrittenStrokeStyle(strokeStyle(line))) {
+      return { kind: 'refused', construct: 'stroke-style' };
+    }
+    const { previous } = this;
+    const last = previous?.paint;
+    const paired =
+      previous?.draw.kind === 'fill' &&
+      last !== undefined &&
+      last.sequence + 1 === paint.sequence &&
+      last.clip === paint.clip &&
+      last.transparencyGroups === paint.transparencyGroups &&
+      previous.draw.alpha === 1 &&
+      paint.alphaConstant === 1 &&
+      samePath(previous.draw.path, path);
+    return { kind: 'stroke', chain, path, paint: colour, overprint: paint.overprint, alpha: paint.alphaConstant, width: line.width, transform, paired };
+  }
+
+  // The outcome of a clip chain, resolved from the outermost node not yet resolved inwards and kept for every node on the way: a clip enclosing no area hides everything under it wherever it is, and otherwise the outermost node that cannot be written decides the construct.
+  private clip(clip: PaintClip): ClipOutcome {
+    const pending: Array<PaintClip> = [];
+    let outcome: ClipOutcome = { count: 0 };
+    for (let node: PaintClip | undefined = clip; node !== undefined; node = node.parent) {
+      const known = this.clips.get(node);
+      if (known !== undefined) {
+        outcome = known;
+        break;
+      }
+      pending.push(node);
+    }
+    for (const node of pending.toReversed()) {
+      outcome = extend(outcome, node);
+      this.clips.set(node, outcome);
+    }
+    return outcome;
+  }
+
+  // The containers of a paint's clip chain and transparency groups, each transparency group drawn at an alpha below 1 placed after the node of the clip it is drawn under (ISO 32000-1:2008, 11.6.6).
+  private chain(clip: PaintClip | undefined, groups: ReadonlyArray<PaintTransparencyGroup>): Chain | { readonly construct: RefusedConstruct } | 'empty' {
+    const outcome = clip === undefined ? { count: 0 } : this.clip(clip);
+    if (outcome === 'empty' || 'construct' in outcome) {
+      return outcome;
+    }
+    if (outcome.count >= DEEP) {
+      return DEEP_CHAIN;
+    }
+    let byGroups = clip === undefined ? this.unclipped : this.chains.get(clip);
+    if (byGroups === undefined) {
+      byGroups = new WeakMap();
+      if (clip !== undefined) {
+        this.chains.set(clip, byGroups);
+      }
+    }
+    const known = byGroups.get(groups);
+    if (known !== undefined) {
+      return known;
+    }
+    const chain = containersOf(clip, groups);
+    byGroups.set(groups, chain);
+    return chain;
+  }
+}
+
+const extend = (outcome: ClipOutcome, node: PaintClip): ClipOutcome => {
+  if (outcome === 'empty' || (node.path !== undefined && !enclosesArea(node.path))) {
+    return 'empty';
+  }
+  if ('construct' in outcome) {
+    return outcome;
+  }
+  if (node.kind === 'glyphs') {
+    return { construct: 'text-clip' };
+  }
+  if (node.kind === 'pattern-fill' || node.kind === 'pattern-stroke') {
+    return { construct: 'tiling-pattern' };
+  }
+  if (node.path === undefined) {
+    return { construct: 'geometry-not-finite' };
+  }
+  return { count: Math.min(outcome.count + 1, DEEP) };
+};
+
+// The containers of a clip chain fewer than DEEP nodes long and of the transparency groups around a paint, outermost first.
+const containersOf = (clip: PaintClip | undefined, groups: ReadonlyArray<PaintTransparencyGroup>): Chain => {
+  const nodes: Array<PaintClip> = [];
+  for (let node = clip; node !== undefined; node = node.parent) {
     nodes.push(node);
   }
   nodes.reverse();
   const containers: Array<Container> = [];
   let taken = 0;
-  for (const group of paint.transparencyGroups) {
+  let drawn = 0;
+  for (const group of groups) {
     if (group.alpha < 1) {
       const at = group.clip === undefined ? taken : nodes.indexOf(group.clip, taken) + 1;
       // A group whose clip is not around the paint, as no walk gives it, goes where the last one went.
       const end = at === 0 && group.clip !== undefined ? taken : at;
       containers.push(...nodes.slice(taken, end), group);
       taken = end;
+      drawn++;
     }
   }
   containers.push(...nodes.slice(taken));
-  return containers;
-};
-
-const samePath = (first: PaintPath, second: PaintPath): boolean =>
-  first === second ||
-  (first.segments === second.segments && first.points.length === second.points.length && first.points.every((value, at) => value === second.points[at]));
-
-// The page's paints as fills, strokes and refusals that no placement changes, in paint order.
-const pageDraws = (paints: ReadonlyArray<GeometryPaint>): Array<PageDraw> => {
-  const draws: Array<PageDraw> = [];
-  let previous: { readonly paint: GeometryPaint; readonly draw: PageDraw } | undefined;
-  for (const paint of paints) {
-    const draw = pageDraw(paint, previous);
-    if (draw !== undefined) {
-      draws.push(draw);
-      previous = { paint, draw };
-    } else {
-      previous = undefined;
-    }
-  }
-  return draws;
-};
-
-const refused = (construct: RefusedConstruct): PageDraw => ({ kind: 'refused', construct });
-
-const pageDraw = (paint: GeometryPaint, previous: { readonly paint: GeometryPaint; readonly draw: PageDraw } | undefined): PageDraw | undefined => {
-  // The walk's judgement first: optional content, a soft mask's group, an alpha of 0 or an empty pattern leaves no mark, while the clips around the paint still apply (ISO 32000-1:2008, 8.11.3.1).
-  if (paint.mark === 'none') {
-    return undefined;
-  }
-  const sources = new Set(paint.sources.map(source => source.kind));
-  if (paint.operation === 'annotation' || sources.has('annotation')) {
-    return refused('annotation');
-  }
-  if (paint.operation === 'text-fill' || paint.operation === 'text-stroke' || sources.has('type3-glyph')) {
-    return refused('text');
-  }
-  if (sources.has('tiling-pattern')) {
-    return refused('tiling-pattern');
-  }
-  if (paint.operation === 'image' || paint.operation === 'image-mask') {
-    return refused('image');
-  }
-  if (paint.operation === 'shading') {
-    return refused('shading');
-  }
-  if (paint.transfer) {
-    return refused('transfer-function');
-  }
-  if (paint.softMasked) {
-    return refused('soft-mask');
-  }
-  if (paint.mark === 'unknown') {
-    return refused(UNKNOWN_CONSTRUCT[paint.unknownBecause]);
-  }
-  // A fill or stroke whose operator has no current path paints nothing (8.5.3); a path not finite in page space is reported by the walk's warnings.
-  const { path, transform } = paint;
-  if (path === undefined || transform === undefined) {
-    return undefined;
-  }
-  if (paint.blendMode !== 'Normal') {
-    return refused('blend-mode');
-  }
-  if (paint.transparencyGroups.some(group => group.knockout)) {
-    return refused('knockout');
-  }
-  const containers = containersOf(paint);
-  if (typeof containers === 'string') {
-    return refused(containers);
-  }
-  if (containers === undefined) {
-    return undefined;
-  }
-  if (paint.colour.space.family !== 'DeviceCMYK') {
-    return refused('colour-space');
-  }
-  if (paint.overprint && paint.overprintMode === 0) {
-    return refused('overprint-mode');
-  }
-  const [c = 0, m = 0, y = 0, k = 0] = paint.colour.components;
-  const colour: Paint = { kind: 'process', cmyk: [c, m, y, k] };
-  if (paint.operation === 'fill') {
-    return { kind: 'fill', containers, path, paint: colour, overprint: paint.overprint, alpha: paint.alphaConstant };
-  }
-  const { line } = paint;
-  if (line === undefined) {
-    return undefined;
-  }
-  const geometry = strokeGeometryOf(path, IDENTITY);
-  if (geometry !== undefined && hasOpenSubpath(geometry)) {
-    return refused('open-path');
-  }
-  if (hasUnwrittenStrokeStyle(strokeStyle(line))) {
-    return refused('stroke-style');
-  }
-  const last = previous?.paint;
-  const paired =
-    previous?.draw.kind === 'fill' &&
-    last !== undefined &&
-    last.sequence + 1 === paint.sequence &&
-    last.clip === paint.clip &&
-    last.transparencyGroups === paint.transparencyGroups &&
-    previous.draw.alpha === 1 &&
-    paint.alphaConstant === 1 &&
-    samePath(previous.draw.path, path);
-  return { kind: 'stroke', containers, path, paint: colour, overprint: paint.overprint, alpha: paint.alphaConstant, width: line.width, transform, paired };
+  return { containers, levels: nodes.length * PAGE_NESTING.clipGroup + drawn * PAGE_NESTING.group };
 };
 
 const checkMatrix = (matrix: AffineMatrix, at: number): void => {
@@ -404,14 +435,15 @@ const leavesBox = (clip: PathGeometry, [a, b, c, d, e, f]: AffineMatrix, width: 
   );
 };
 
-// The area of a clip node, which `containersOf` keeps only with a path enclosing some area.
+// The area of a clip node, which a chain holds only with a path enclosing some area.
 const clipArea = (node: PaintClip, matrix: AffineMatrix): PathGeometry => (node.path === undefined ? undefined : areaOf(node.path, matrix)) ?? { subpaths: [] };
 
 const strokeOf = (stroke: PageStroke, width: number): Stroke =>
   stroke.overprint ? { paint: stroke.paint, width, overprint: true } : { paint: stroke.paint, width };
 
 // The items of one placement, built from the page's draws by mapping their coordinates with `matrix`, the page's space to model coordinates, inside a clipping group of the box where `box` is given.
-const place = (draws: ReadonlyArray<PageDraw>, placement: PagePlacement, matrix: AffineMatrix, box: PathGeometry | undefined): PlacedItems => {
+const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix, box: PathGeometry | undefined): PlacedItems => {
+  const { draws, refusals } = page;
   const refused = new Map<RefusedConstruct, number>();
   const refuse = (construct: RefusedConstruct, count = 1): void => {
     refused.set(construct, (refused.get(construct) ?? 0) + count);
@@ -421,9 +453,8 @@ const place = (draws: ReadonlyArray<PageDraw>, placement: PagePlacement, matrix:
   const open: Array<{ readonly container: Container; readonly items: Array<Item> }> = [];
   // The levels the path, the placement's own clip and the box spend.
   const base = PAGE_NESTING.path + PAGE_NESTING.clipGroup * (box === undefined ? 1 : 2);
-  const emit = (containers: ReadonlyArray<Container>, item: PathItem, alpha: number): boolean => {
-    const levels = containers.reduce((sum, container) => sum + ('id' in container ? PAGE_NESTING.clipGroup : PAGE_NESTING.group), base);
-    if (levels + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
+  const emit = ({ containers, levels }: Chain, item: PathItem, alpha: number): boolean => {
+    if (base + levels + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
       return false;
     }
     if (box !== undefined && root.length === 0) {
@@ -459,7 +490,7 @@ const place = (draws: ReadonlyArray<PageDraw>, placement: PagePlacement, matrix:
       continue;
     }
     if (draw.kind === 'refused') {
-      refuse(draw.construct);
+      refuse(draw.construct, refusals.get(draw.construct));
       continue;
     }
     const next = draws[at + 1];
@@ -472,7 +503,7 @@ const place = (draws: ReadonlyArray<PageDraw>, placement: PagePlacement, matrix:
       const geometry = strokeGeometryOf(draw.path, matrix);
       if (width === undefined) {
         refuse('stroke-transform');
-      } else if (geometry !== undefined && !emit(draw.containers, { kind: 'path', geometry, stroke: strokeOf(draw, width) }, draw.alpha)) {
+      } else if (geometry !== undefined && !emit(draw.chain, { kind: 'path', geometry, stroke: strokeOf(draw, width) }, draw.alpha)) {
         refuse('nesting-depth');
       }
       continue;
@@ -486,7 +517,7 @@ const place = (draws: ReadonlyArray<PageDraw>, placement: PagePlacement, matrix:
     const stroke = pair !== undefined && width !== undefined ? strokeOf(pair, width) : undefined;
     if (
       geometry !== undefined &&
-      !emit(draw.containers, stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke }, draw.alpha)
+      !emit(draw.chain, stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke }, draw.alpha)
     ) {
       refuse('nesting-depth', stroke === undefined ? 1 : 2);
     }
@@ -508,19 +539,18 @@ export const convertPageToItems = (document: LoadedDocument, pageIndex: number, 
   placements.forEach((placement, at) => {
     checkMatrix(placement.matrix, at);
   });
-  const paints: Array<GeometryPaint> = [];
+  const page = new PageReader();
   const walk = walkGeometry(
     document,
     pageIndex,
     item => {
       if (item.operation !== 'clip') {
-        paints.push(item);
+        page.read(item);
       }
       return undefined;
     },
     optionalContent === undefined ? { annotations } : { annotations, optionalContent },
   );
-  const draws = pageDraws(paints);
   const geometry = document.page(pageIndex).geometry(box);
   const { width, height } = geometry;
   return {
@@ -541,7 +571,7 @@ export const convertPageToItems = (document: LoadedDocument, pageIndex: number, 
             ],
           }
         : undefined;
-      return place(draws, placement, compose(geometry.matrix, placement.matrix), boxClip);
+      return place(page, placement, compose(geometry.matrix, placement.matrix), boxClip);
     }),
     complete: walk.complete,
     warnings: walk.warnings,
