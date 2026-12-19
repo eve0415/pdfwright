@@ -69,7 +69,7 @@ import {
 } from '@pdfwright/core';
 import { encodePng, renderPage, resampleRows, subsampleRows } from '@pdfwright/core/render';
 import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
-import { convertPageToItems, readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
+import { convertPageToItems, outlineText, readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
 import { decompress } from 'fzstd';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
@@ -240,6 +240,7 @@ describe('public API', () => {
         'IllustratorContainerError',
         'OUTPUT_REVISION',
         'convertPageToItems',
+        'outlineText',
         'readIllustratorPdf',
         'saveIllustratorPdf',
         'writeIllustratorPdf',
@@ -1109,6 +1110,9 @@ const rectangle = (left: number, bottom: number, right: number, top: number): Pa
   fillRule: 'nonzero',
 });
 
+// A corner a path read back with readIllustratorPdf turns at.
+const outlineCorner = (x: number, y: number) => ({ kind: 'line', to: [x, y], anchor: 'corner' });
+
 describe('@pdfwright/illustrator', () => {
   it('reads back the layers, artboard and RGB spot paint it wrote', () => {
     const lastModified = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
@@ -1196,6 +1200,48 @@ describe('@pdfwright/illustrator', () => {
                 fill: { paint: { kind: 'process', cmyk: [0.5, 0, 0.25, 0] }, overprint: false },
               },
               { kind: 'path', locked: false, geometry: rectangle(70, 65, 80, 85), fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, overprint: false } },
+            ],
+          },
+        ],
+      ],
+    ]);
+  });
+
+  it('outlines a text label that it writes and reads back as a group of paths', () => {
+    const font = parseOpenTypeFont(
+      syntheticTrueType({ name: 'PublicApi', glyphs: [{ advance: 500 }, { advance: 600, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] }),
+    );
+    const fill = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
+    // At 10 points and 1,000 units to the em, A's box from 0 0 to 500 700 is 5 by 7 points, drawn from the run's origin at 20 30.
+    const label = outlineText(font, 'A', { fontSize: 10, matrix: [1, 0, 0, 1, 20, 30], fill });
+    const bytes = writeIllustratorPdf({
+      artboards: [{ width: 100, height: 100 }],
+      layers: [{ name: 'Label', items: label === undefined ? [] : [label] }],
+      lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+    });
+
+    const read = readIllustratorPdf(bytes, { zstandard: decompress });
+    expect([read.skipped, read.document.layers.map(({ items }) => items)]).toStrictEqual([
+      [],
+      [
+        [
+          {
+            kind: 'group',
+            locked: false,
+            opacity: 1,
+            isolated: false,
+            items: [
+              {
+                kind: 'path',
+                locked: false,
+                geometry: {
+                  subpaths: [
+                    { start: [20, 30], segments: [outlineCorner(20, 37), outlineCorner(25, 37), outlineCorner(25, 30), outlineCorner(20, 30)], closed: true },
+                  ],
+                  fillRule: 'nonzero',
+                },
+                fill: { ...fill, overprint: false },
+              },
             ],
           },
         ],
