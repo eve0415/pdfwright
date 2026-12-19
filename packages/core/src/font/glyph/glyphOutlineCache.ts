@@ -1,12 +1,14 @@
 import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
+import type { GlyphOutline } from '../fontFile/parseOpenTypeFont.ts';
 import type { GlyphOutlineResult } from './fontOutlines.ts';
+import type { GlyphPath } from './glyphPath.ts';
 
 /** A result a GlyphOutlineCache keeps: any GlyphOutlineResult but `refused`, which fontOutlines keeps apart. */
 export type CachedGlyphResult = Exclude<GlyphOutlineResult, { readonly kind: 'refused' }>;
 
 import { HeldMirror } from '../../error/heldCount.ts';
 
-import { pathBytes } from './glyphPath.ts';
+import { glyphOutlineOf, pathBytes } from './glyphPath.ts';
 
 /** The bytes of outline data a GlyphOutlineCache keeps by default: 4,194,304. */
 export const DEFAULT_GLYPH_OUTLINE_CACHE_BYTES = 4_194_304;
@@ -28,6 +30,16 @@ export const cachedBytes = (key: string, result: CachedGlyphResult): number =>
   ENTRY_BYTES +
   2 * key.length +
   (result.kind === 'outline' ? OUTLINE_BYTES + pathBytes(result.path) : result.kind === 'cannot-draw' ? CANNOT_DRAW_BYTES + 2 * result.detail.length : 0);
+
+// What a public copy of an outline costs beyond its points: the frozen copy, its segments string and its array, with the object a caller wraps it in, and what each point adds: two coordinates of a frozen array, which V8 keeps as numbers of their own where they are not integers, and a letter.
+const COPY_BYTES = 320;
+const COPY_POINT_BYTES = 64;
+
+/**
+ * What a public copy of an outline (`GlyphOutline`) is counted as beside its entry: 320 bytes and 64 for each point.
+ * Measured on Node 26 as heap used plus ArrayBuffers after a forced collection, with the frozen object a caller wraps each copy in, at 2,000 copies of points of fractional coordinates: 269 bytes for a copy of one point, 526 of 4, 1,150 of 16, 3,596 of 64 and 224,773 of 4,096, 54.9 bytes a point, and 3,691,094 of 65,536, 56.3 a point, at 40 copies.
+ */
+export const copyBytes = (path: GlyphPath): number => COPY_BYTES + (path.points.length / 2) * COPY_POINT_BYTES;
 
 /** What a held-bytes ledger with a bound of its own counts the cache at: 1.1 times what it counts, the most it was measured to hold (`cachedBytes`). */
 export const GLYPH_OUTLINE_HELD: HeldMultiplier = { numerator: 11, denominator: 10 };
@@ -52,6 +64,7 @@ interface FontRecord {
  * Each font with a result kept has a number of its own, which the keys of its entries hold in place of its instance key, so that looking a glyph up or keeping one builds, hashes and compares no string as long as that key, which for a font written directly in a resource dictionary holds the resource name in hexadecimal and so can pass 100,000 characters. The number is found by the font object passed, and through the instance key only the first time that object is passed or once the font's last result was evicted, so that the objects of one instance key share their results. Numbers are not reused.
  * It holds at most `maxBytes` (DEFAULT_GLYPH_OUTLINE_CACHE_BYTES by default) as `cachedBytes` and `cachedFontBytes` count them, so up to about 1.1 times that in memory: a font is counted while any of its results is kept, a result that would pass the bound evicts the least recently used results until it fits, and a result that does not fit with its font in the bound is not kept. It is dropped with the object, which a caller makes for one document, since font keys name objects of one document only.
  * With `held`, it takes through it what a result counts once it has evicted the results that make room for it and before keeping it, giving back what it evicts, and everything at `releaseHeld`.
+ * With `copies: 'keep'`, each outline it keeps is kept with its public copy, `glyphOutlineOf` of its path, made once the outline fits with it and counted with it at `copyBytes`, and dropped with it, so that `copy` gives the same object for the path while its entry is kept.
  */
 export class GlyphOutlineCache {
   readonly maxBytes: number;
@@ -63,10 +76,22 @@ export class GlyphOutlineCache {
   private nextId = 0;
   private bytes = 0;
   private readonly held: HeldMirror;
+  private readonly copies: WeakMap<GlyphPath, GlyphOutline> | undefined;
 
-  constructor(maxBytes: number = DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, held?: HeldCount) {
+  constructor(maxBytes: number = DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, held?: HeldCount, copies: 'none' | 'keep' = 'none') {
     this.maxBytes = maxBytes;
     this.held = new HeldMirror(held);
+    this.copies = copies === 'keep' ? new WeakMap() : undefined;
+  }
+
+  /** The public copy kept with the outline `path` while its entry is kept, with `copies: 'keep'`; undefined for a path of no entry kept. */
+  copy(path: GlyphPath): GlyphOutline | undefined {
+    return this.copies?.get(path);
+  }
+
+  // What an entry counts, with its public copy when copies are kept.
+  private cost(key: string, result: CachedGlyphResult): number {
+    return cachedBytes(key, result) + (this.copies !== undefined && result.kind === 'outline' ? copyBytes(result.path) : 0);
   }
 
   /** Gives back what the cache took through `held`, when its caller drops it. */
@@ -118,7 +143,7 @@ export class GlyphOutlineCache {
     if (previous !== undefined) {
       this.remove(key, previous);
     }
-    const cost = cachedBytes(key, result);
+    const cost = this.cost(key, result);
     const fontCost = cachedFontBytes(record.instance);
     if (cost + fontCost > this.maxBytes) {
       this.held.to(this.bytes);
@@ -141,12 +166,18 @@ export class GlyphOutlineCache {
     record.entries++;
     this.entries.set(key, result);
     this.bytes += cost;
+    if (this.copies !== undefined && result.kind === 'outline') {
+      this.copies.set(result.path, glyphOutlineOf(result.path));
+    }
   }
 
   // Drops an entry, and its font, named by the number the key begins with, with the font's last entry.
   private remove(key: string, result: CachedGlyphResult): void {
     this.entries.delete(key);
-    this.bytes -= cachedBytes(key, result);
+    this.bytes -= this.cost(key, result);
+    if (result.kind === 'outline') {
+      this.copies?.delete(result.path);
+    }
     const font = this.numbered.get(Number(key.slice(0, key.indexOf('#'))));
     if (font !== undefined) {
       font.entries--;

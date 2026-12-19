@@ -182,6 +182,7 @@ export type {
   GeometryPaint,
   PaintClip,
   PaintGlyph,
+  PaintGlyphOutline,
   PaintLine,
   PaintPath,
   PaintTransparencyGroup,

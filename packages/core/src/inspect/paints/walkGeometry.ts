@@ -13,6 +13,8 @@ import type { RawPath } from '../../content/rawPath.ts';
 import type { HeldBytes } from '../../document/heldBytes.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
+import type { GlyphOutline } from '../../font/fontFile/parseOpenTypeFont.ts';
+import type { FontProvider, MissingFontReason } from '../../font/glyph/fontProvider.ts';
 import type { PdfReference } from '../../object/pdfObject.ts';
 import type {
   PagePaint,
@@ -31,10 +33,14 @@ import type {
 import { CLIP_COPY_GLYPH_POINTS, DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS, drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
 import { GLYPH_SPACE, multiply, transformPoint } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
+import { internalsOf } from '../../document/documentInternals.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { FontProviderError } from '../../font/glyph/fontProvider.ts';
+import { GLYPH_OUTLINE_HELD } from '../../font/glyph/glyphOutlineCache.ts';
 
+import { PaintGlyphOutlines } from './paintGlyphOutlines.ts';
 import { runPaintWalk } from './walkPaints.ts';
 
 /** The default for `WalkGeometryOptions.maxPathPoints`: 16,777,216 points, 16 times the points one path may hold. */
@@ -54,6 +60,15 @@ const TEXT_GLYPH_BYTES = CLIP_COPY.point * CLIP_COPY_GLYPH_POINTS;
 export interface WalkGeometryOptions extends Omit<WalkPaintsOptions, 'forms'> {
   /** The points of the paths the walk reports over the page, of paints and of clipping paths, counting a path in a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it is drawn, a clipping path once, when its event is given, and a path that paints or clipping paths share once; past it ResourceLimitError `max-path-points` is thrown before the path is projected (CWE-770). One path holds at most 1,048,576 points whatever this is, past which ResourceLimitError `path-points` is thrown, as `renderPage` throws it. Default 16,777,216. */
   readonly maxPathPoints?: number;
+  /**
+   * `none`, the default, leaves each glyph's `outline` undefined and reads no font program; `read` gives each glyph of a text paint or text clip its outline (`PaintGlyphOutline`), read from its font's program as `renderPage` reads it to draw the glyph.
+   * Each outline given counts its points against `maxPathPoints` and is charged 16 processed bytes a point, each time a glyph is given it, as `renderPage` charges each glyph it draws; reading an outline is charged as `renderPage` charges it. The fill and the stroke of text in render mode 2 or 6 share their glyphs, so they count and are charged once.
+   */
+  readonly glyphOutlines?: 'none' | 'read';
+  /** Under `glyphOutlines: 'read'`, gives a font program for a font whose own program cannot be drawn, called once per font key and request, as `renderPage`'s `fontProvider`; what it throws propagates from the walk unchanged. */
+  readonly fontProvider?: FontProvider;
+  /** Under `glyphOutlines: 'read'`, the most bytes the decoded font programs the call holds may count, as `renderPage`'s `maxFontBytes`, by default 25,165,824 (24 MiB); a program that alone counts more is not kept, and its glyphs' outlines are unavailable for `not-kept`. */
+  readonly maxFontBytes?: number;
 }
 
 /**
@@ -83,7 +98,7 @@ export interface PaintLine {
  * A glyph a text paint draws or a text clip adds: `matrix` maps its glyph space, 1,000 units to the text space unit, to the page's default user space, the product of that scaling and the text rendering matrix Trm (ISO 32000-1:2008, 9.2.4 and 9.4.4), which in vertical writing first moves the glyph's origin 0 to the text position, its origin 1, by the negative of the position vector the font gives (9.7.4.3); `font` is the key `listFonts` gives the font.
  * The glyph is named as the font dictionary names it, without reading the font program: `code` is the character code as a big-endian number; `cid` is the CID a Type 0 font's CMap selects (9.7.6), undefined for a simple font; `gid` is the glyph index a CIDFontType2 font's CIDToGIDMap gives the CID (9.7.4.2), undefined for every other font.
  * `positionKnown` is false after a glyph whose displacement is unknown or a string its font could not split, until a text-positioning operator sets the position again; `matrix` then places the glyph where the position was last known.
- * The glyph's outline is not read, so a caller treats the area of a text clip as unknown.
+ * `outline` is the glyph's outline under `WalkGeometryOptions.glyphOutlines: 'read'`, and undefined under `none`, the default, where a caller treats the area of a text clip as unknown.
  */
 export interface PaintGlyph {
   readonly font: string;
@@ -92,7 +107,19 @@ export interface PaintGlyph {
   readonly gid: number | undefined;
   readonly matrix: readonly [number, number, number, number, number, number];
   readonly positionKnown: boolean;
+  readonly outline: PaintGlyphOutline | undefined;
 }
+
+/**
+ * A glyph's outline as `walkGeometry` reads it under `glyphOutlines: 'read'`, from the program `renderPage` draws the glyph from:
+ * - `outline`: `path`, the outline in glyph space, 1,000 units to the text space unit (ISO 32000-1:2008, 9.2.4), which the glyph's `matrix` maps to the page, filled with the nonzero winding number rule (9.2.3), in the encoding `GlyphOutline` gives: TrueType outlines keep their quadratic curves (`q`), and a glyph with no contour, such as a space, has empty `segments` and `points`; `glyph`, the glyph's index in the program; and `program`, `embedded` for the program the font embeds, `provided` for the one `fontProvider` gave.
+ * - `unavailable`: where `renderPage` draws a box in place of the glyph, with `reason`: a MissingFontReason the font's program cannot be drawn for, with no program from `fontProvider` that can, `cid-unknown` for a code whose CID depends on a predefined CMap that was not supplied, `not-kept` for a program that does not fit `maxFontBytes`, or `outline-limit` for an outline past 65,536 points, 16,384 contours or a TrueType composite's limits on components and depth.
+ * A glyph whose outline is unavailable adds no warning and leaves the walk `complete`: the paints are those of `walkPaints`, and the reason is on the glyph.
+ * Values are frozen. The outline cache keeps each outline with its `path` while it holds it, at most 4 MiB counted, outlines and copies together, under the font and its glyph index, so the glyphs one font gives the same glyph share one value and one `path` (`toBe`) while the cache keeps it; one read again after the cache dropped it, or in another font that embeds the same program, is another value, and one that does not fit the cache with its copy, of more than about 51,000 points, is read again, charged again, at each use.
+ */
+export type PaintGlyphOutline =
+  | { readonly kind: 'outline'; readonly path: GlyphOutline; readonly glyph: number; readonly program: 'embedded' | 'provided' }
+  | { readonly kind: 'unavailable'; readonly reason: MissingFontReason | 'cid-unknown' | 'not-kept' | 'outline-limit' };
 
 /**
  * A clipping path, linked to the clip it intersects (ISO 32000-1:2008, 8.5.4): the clip in force is the intersection of a node and its parents, read through `parent`, the outermost last.
@@ -213,12 +240,18 @@ class GeometryProjection implements PaintFields<Geometry> {
   // The glyphs of the current paint event's show, which the fill and the stroke of render modes 2 and 6 share, given one after the other, dropped at the next paint event, and the bytes held for them.
   private shown: { readonly of: DrawGlyphs; readonly glyphs: ReadonlyArray<PaintGlyph> | undefined; readonly bytes: number } | undefined;
   private readonly glyphsHeld: HeldCount | undefined;
+  // Under glyphOutlines `read`, the reader of the glyphs' outlines, and the outline copies text clips were given, each counted once until the walk ends.
+  private readonly outlines: PaintGlyphOutlines | undefined;
+  private readonly clipOutlines = new WeakSet<GlyphOutline>();
+  private readonly clipOutlinesHeld: HeldCount | undefined;
 
-  constructor(maxPathPoints: number, walk: PaintWalkHandle<GeometryClip>) {
+  constructor(maxPathPoints: number, walk: PaintWalkHandle<GeometryClip>, outlines?: (walk: PaintWalkHandle<GeometryClip>) => PaintGlyphOutlines) {
     this.maxPathPoints = maxPathPoints;
     this.walk = walk;
     this.areasHeld = walk.account('The tiling areas');
     this.glyphsHeld = walk.account('The text glyphs');
+    this.outlines = outlines?.(walk);
+    this.clipOutlinesHeld = outlines === undefined ? undefined : walk.account('The text clip outlines');
   }
 
   fields(
@@ -261,10 +294,21 @@ class GeometryProjection implements PaintFields<Geometry> {
   private shownGlyphs(of: DrawGlyphs): ReadonlyArray<PaintGlyph> | undefined {
     if (this.shown?.of !== of) {
       this.dropShown();
-      // Counted before the copies are made, and given back at once where a glyph's matrix is not finite.
-      const bytes = of.shown.glyphs.length * TEXT_GLYPH_BYTES;
+      // Counted before the copies are made, with each outline copy they hold once as it is given, and given back at once where a glyph's matrix is not finite.
+      let bytes = of.shown.glyphs.length * TEXT_GLYPH_BYTES;
       this.glyphsHeld?.reserve(bytes);
-      const glyphs = this.glyphs(of.shown.glyphs.length, index => drawGlyphAt(of, index));
+      const copies = new Set<GlyphOutline>();
+      const glyphs = this.glyphs(
+        of.shown.glyphs.length,
+        index => drawGlyphAt(of, index),
+        (copy, copyBytes) => {
+          if (!copies.has(copy)) {
+            copies.add(copy);
+            this.glyphsHeld?.reserve(copyBytes);
+            bytes += copyBytes;
+          }
+        },
+      );
       if (glyphs === undefined) {
         this.glyphsHeld?.release(bytes);
       }
@@ -437,7 +481,17 @@ class GeometryProjection implements PaintFields<Geometry> {
     }
     let glyphs: ReadonlyArray<PaintGlyph> | undefined;
     if (drawn !== undefined) {
-      glyphs = this.glyphs(drawn.length, index => drawn[index]);
+      // A node is kept until Q drops it, which the walk is not told of, so each outline copy a node holds is counted from the first node given it until the walk ends.
+      glyphs = this.glyphs(
+        drawn.length,
+        index => drawn[index],
+        (copy, bytes) => {
+          if (!this.clipOutlines.has(copy)) {
+            this.clipOutlines.add(copy);
+            this.clipOutlinesHeld?.reserve(bytes);
+          }
+        },
+      );
       if (glyphs === undefined) {
         this.walk.damaged(`clip ${String(id)} is reported without its glyphs: the matrix of one is not finite`);
       }
@@ -446,8 +500,14 @@ class GeometryProjection implements PaintFields<Geometry> {
   }
 
   // ISO 32000-1:2008, 9.2.4 and 9.4.4: glyph space maps to text space by 1/1000, which Trm maps to the page.
-  // Each glyph `at` gives is copied as it is read, so that the glyphs it gives are not all kept beside their copies.
-  private glyphs(count: number, at: (index: number) => DrawGlyph | undefined): ReadonlyArray<PaintGlyph> | undefined {
+  // Each glyph `at` gives is copied as it is read, so that the glyphs it gives are not all kept beside their copies; under glyphOutlines `read`, with its outline, whose public copy `hold` is given.
+  private glyphs(
+    count: number,
+    at: (index: number) => DrawGlyph | undefined,
+    hold: (copy: GlyphOutline, bytes: number) => void,
+  ): ReadonlyArray<PaintGlyph> | undefined {
+    const { outlines } = this;
+    outlines?.refresh();
     const glyphs: Array<PaintGlyph> = [];
     for (let index = 0; index < count; index++) {
       const drawn = at(index);
@@ -459,8 +519,23 @@ class GeometryProjection implements PaintFields<Geometry> {
       if (!finiteMatrix([a, b, c, d, e, f])) {
         return undefined;
       }
+      const outline = outlines?.outline(
+        drawn,
+        points => {
+          this.count(points);
+        },
+        hold,
+      );
       glyphs.push(
-        Object.freeze({ font: font.key, code: glyph.code, cid: glyph.cid, gid: glyph.gid, matrix: Object.freeze([a, b, c, d, e, f] as const), positionKnown }),
+        Object.freeze({
+          font: font.key,
+          code: glyph.code,
+          cid: glyph.cid,
+          gid: glyph.gid,
+          matrix: Object.freeze([a, b, c, d, e, f] as const),
+          positionKnown,
+          outline,
+        }),
       );
     }
     return Object.freeze(glyphs);
@@ -471,11 +546,7 @@ class GeometryProjection implements PaintFields<Geometry> {
     if (projected?.has(rule) === true) {
       return projected.get(rule);
     }
-    const count = raw.points.length / 2;
-    if (this.reported + count > this.maxPathPoints) {
-      throw new ResourceLimitError('max-path-points', `the paths of the page have more than maxPathPoints (${String(this.maxPathPoints)}) points`);
-    }
-    this.reported += count;
+    this.count(raw.points.length / 2);
     const { matrix, verbs } = raw;
     const points: Array<number> = Array.from({ length: raw.points.length }, () => 0);
     let finite = true;
@@ -493,6 +564,14 @@ class GeometryProjection implements PaintFields<Geometry> {
     }
     projected.set(rule, path);
     return path;
+  }
+
+  // Counts `points` of a path or glyph outline the walk reports against maxPathPoints, before they are mapped or given.
+  private count(points: number): void {
+    if (this.reported + points > this.maxPathPoints) {
+      throw new ResourceLimitError('max-path-points', `the paths of the page have more than maxPathPoints (${String(this.maxPathPoints)}) points`);
+    }
+    this.reported += points;
   }
 
   private line(style: LineStyle): PaintLine {
@@ -522,12 +601,14 @@ class GeometryProjection implements PaintFields<Geometry> {
 }
 
 /**
- * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, none where the painting operator has no current path, the line parameters of each stroke and glyph stroke, the clip in force, the image XObject each image and image mask draws, the transparency groups the paint is drawn in, the alternate colour at full tint of a Separation space, the paint's own alpha constant, and the glyphs each text paint draws, each with its matrix to the page, which the walk computes for every glyph of a text paint and does not charge.
+ * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, none where the painting operator has no current path, the line parameters of each stroke and glyph stroke, the clip in force, the image XObject each image and image mask draws, the transparency groups the paint is drawn in, the alternate colour at full tint of a Separation space, the paint's own alpha constant, and the glyphs each text paint draws, each with its matrix to the page, which the walk computes for every glyph of a text paint and does not charge, and, under `glyphOutlines: 'read'`, its outline.
  * `visit` is also given the event of each clip node (`GeometryClip`), which `paints` does not count: each path `W` or `W*` makes, each BBox of a form, tiling pattern cell, soft-mask group and annotation appearance, the glyphs of each text object in render modes 4 to 7 but those in a Type 3 font, which paint in mode 7 and add no clip (ISO 32000-1:2008, 9.3.6), and the area each path painted in a tiling pattern's colour fills or strokes, which is no paint (8.7.3.1). A cell's paints are given once for each paint that draws the pattern, at the cell's position mapped to the page, under the cell's BBox, the paint's area or, for a paint without a path such as text or an image mask, the paint's clip, and the clip in force at the paint; a soft-mask group's clips start from its BBox alone (11.6.5.2).
  * A paint whose path has a point that is not finite in page space, as products of finite `cm` operands can make it, or a glyph whose matrix is not, is given with `path: undefined` or `glyphs: undefined`, a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`; where its `transform` is undefined, the warning walkPaints gives for that stands for both. A clip node whose path has such a point, or whose glyph has such a matrix, is given without its path or glyphs, with the same warning.
  * The walk reads what renderers read to draw paths and strokes, under the bounds `renderPage` gives its content interpretation at its default `keptStateScaleBytes`, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`; the clipping paths a page keeps at once count against 8,192, and their paths, text clip glyphs and the fonts of those glyphs against 4,718,592 bytes, a path at one byte a verb and 16 a point, past either of which it throws ResourceLimitError `clip-paths`; and the glyphs text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws ResourceLimitError `clip-glyphs`. A clipping path of more than 65,536 segments, which `renderPage` keeps as its verbs alone, keeps its points here and counts them, so a page `renderPage` renders can end here with `clip-paths`.
  * Under a `maxHeldBytes`, the walk's copy of each clipping path kept is counted beside what the content interpreter counts of it, at 640 bytes and 88 for each point, a glyph of a text clip four points, until Q or the end of its stream drops it, and the area node of a tiling pattern's paint at the same figures, from the paint until the next paint or clip node after its cells, the end of the cell or soft-mask group the paint is drawn in, or the end of the walk. The glyphs of a text paint are counted at four points each, from the paint until the next paint event, before they are made.
- * The paths of paints and clip nodes count against `maxPathPoints`. A `forms` option, or `annotations: 'view'`, throws InvalidArgumentError, as do the arguments walkPaints refuses.
+ * Under `glyphOutlines: 'read'`, the outlines are read as `renderPage` reads them: the font programs are kept under `maxFontBytes`, `fontProvider` is asked for a font whose own program cannot be drawn, and the outline cache keeps 4 MiB counted of outlines with their public copies, the entries of 1,024 fonts, each with renderPage's charges. Under a `maxHeldBytes`, the outline cache is counted at 1.1 times what it counts, as `renderPage` counts it, the font programs as they count, each outline copy a text paint's glyphs hold once more at 320 bytes and 64 a point until the next paint event, and each copy a text clip's glyphs hold once at those figures until the walk ends, since a clip node is kept until `Q`.
+ * The paths of paints and clip nodes, and the outlines of glyphs each time a glyph is given one, count against `maxPathPoints`. A `forms` option, `annotations: 'view'`, a `glyphOutlines` other than `none` and `read`, a `fontProvider` that is not a function and a `maxFontBytes` that is not a non-negative safe integer throw InvalidArgumentError, as do the arguments walkPaints refuses.
+ * What `fontProvider` throws ends the walk and propagates unchanged: the one exception to walkPaints' rule that damaged content never throws.
  */
 export const walkGeometry = (
   document: LoadedDocument,
@@ -561,11 +642,49 @@ export const walkGeometryHeld = (
   if (typeof maxPathPoints !== 'number' || !Number.isSafeInteger(maxPathPoints) || maxPathPoints < 0) {
     throw new InvalidArgumentError(`walkGeometry: maxPathPoints ${shownValue(maxPathPoints)} is not a non-negative safe integer`);
   }
+  const glyphOutlines: unknown = options.glyphOutlines ?? 'none';
+  if (glyphOutlines !== 'none' && glyphOutlines !== 'read') {
+    throw new InvalidArgumentError(`walkGeometry: glyphOutlines ${shownValue(glyphOutlines)} is not one of none, read`);
+  }
+  const fontProvider: unknown = options.fontProvider;
+  if (fontProvider !== undefined && typeof fontProvider !== 'function') {
+    throw new InvalidArgumentError(`walkGeometry: fontProvider ${shownValue(fontProvider)} is not a function`);
+  }
+  const maxFontBytes: unknown = options.maxFontBytes;
+  if (maxFontBytes !== undefined && (typeof maxFontBytes !== 'number' || !Number.isSafeInteger(maxFontBytes) || maxFontBytes < 0)) {
+    throw new InvalidArgumentError(`walkGeometry: maxFontBytes ${shownValue(maxFontBytes)} is not a non-negative safe integer`);
+  }
+  // The outlines are read as renderPage reads them, the outline cache and the font programs counted at renderPage's multiples.
+  const outlines =
+    glyphOutlines === 'read'
+      ? (walk: PaintWalkHandle<GeometryClip>): PaintGlyphOutlines => {
+          const parts = internalsOf(document);
+          if (parts === undefined) {
+            throw new InvalidArgumentError('the document was not loaded by loadDocument');
+          }
+          const cache = walk.account('The glyph outline cache', GLYPH_OUTLINE_HELD);
+          const programs = walk.account('The glyph outline programs');
+          return new PaintGlyphOutlines(
+            parts,
+            options.fontProvider,
+            options.maxFontBytes,
+            cache === undefined || programs === undefined ? undefined : { outlines: cache, programs },
+          );
+        }
+      : undefined;
   // The bounds renderPage gives its interpretation at its default keptStateScaleBytes, so that clipping paths kept hold a bounded number of bytes.
   const extension: PaintExtension<Geometry, GeometryClip> = {
-    start: walk => new GeometryProjection(maxPathPoints, walk),
+    start: walk => new GeometryProjection(maxPathPoints, walk, outlines),
     clips: { maxClipPaths: DRAWN_CLIP_PATHS, maxClipPathBytes: DRAWN_CLIP_PATH_BYTES, copies: CLIP_COPY },
     fullTints: true,
   };
-  return runPaintWalk('walkGeometry', document, pageIndex, visit, options, extension, ledger, () => 'every-draw');
+  try {
+    return runPaintWalk('walkGeometry', document, pageIndex, visit, options, extension, ledger, () => 'every-draw');
+  } catch (error: unknown) {
+    // What fontProvider threw, carried out of the interpretation, as renderPage throws it.
+    if (error instanceof FontProviderError) {
+      throw error.error;
+    }
+    throw error;
+  }
 };
