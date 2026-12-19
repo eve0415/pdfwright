@@ -236,6 +236,8 @@ Where the paint's `transform` is `undefined` too, the warning `walkPaints` gives
 
 The walk charges the processed bytes `walkPaints` charges, and what the content interpreter charges for what it records for drawing, among them 16 bytes for each point of a path or clipping path, 544 for each clipping path and 48 for each glyph of a text clip.
 
+It reports no clipping paths, so of each clipping path a page keeps until `Q` or the end of its stream it holds the verbs, one byte each, and not the points, except for a path that is a single move.
+
 It takes no `forms` option, since a form draw that `once-per-state` skips would lose its geometry: the state it compares leaves out the transformation matrix and the clip. A `forms` option, or `annotations: 'view'`, throws `InvalidArgumentError`.
 
 ## Limits and costs

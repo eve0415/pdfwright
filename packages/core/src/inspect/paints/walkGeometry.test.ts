@@ -261,6 +261,18 @@ describe('maxPathPoints', () => {
   });
 });
 
+describe('clipping paths', () => {
+  it('keeps no points of the clipping paths a page and the form it draws keep at once', () => {
+    // Each clip holds 65,536 points, 1 MiB as 16-byte points, and 81,920 verbs.
+    const clip = `${'0 0 1 1 re '.repeat(16_384)}W n `;
+    const bytes = bytesOf({ content: `${clip}/F Do`, resources: '/XObject<</F 100 0 R>>' }, [
+      { number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', `${clip}0 0 1 1 re f`) },
+    ]);
+    const { paints, walk } = walked(bytes, { maxHeldBytes: 524_288 });
+    expect([paints.map(({ path }) => path?.segments), walk.complete]).toStrictEqual([['mlllh'], true]);
+  });
+});
+
 describe('options', () => {
   const page = bytesOf({ content: `${TRIANGLE} f` });
   const refused = (options: unknown): string => {

@@ -1107,7 +1107,8 @@ const walk = <G extends object>(
                 },
           paint: (event, _font, shape) => walker.paint(event, shape),
           // A draw handler makes the interpreter give each paint its shape and keep the line parameters; the walk reads both from the paint.
-          ...(extension.draws ? { draw: DRAW_NOTHING } : null),
+          // It also makes the interpreter keep each clipping path until Q or the end of its stream, which the walk never reads, so only the verbs of one with a segment are kept.
+          ...(extension.draws ? { draw: DRAW_NOTHING, maxDrawnClipSegments: 0 } : null),
           drawn: event => walker.drawn(event),
           endsWait: shallowest => walker.endsWait(shallowest),
           missingAppearance: event => walker.missingAppearance(event),
