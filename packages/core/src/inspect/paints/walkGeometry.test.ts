@@ -551,6 +551,23 @@ describe('clips', () => {
     ]);
   });
 
+  it('gives a clip set inside a hidden layer to the paints of the next layer', () => {
+    // ISO 32000-1:2008, 8.11.3.1: hidden content still sets the clip.
+    const content = '/OC /Off BDC 0 0 50 50 re W n EMC /OC /On BDC 0 0 10 10 re f EMC';
+    const { items } = walked(bytesOf({ content, resources: '/Properties<</On 100 0 R/Off 101 0 R>>' }, LAYER_OBJECTS, LAYERS));
+    expect(summary(items)).toStrictEqual(['clip 0 path', 'fill @ 0']);
+    expect(items.map(item => (item.operation === 'clip' ? item.hidden : item.mark))).toStrictEqual([true, 'colour']);
+  });
+
+  it('stops at a clip event its callback stops at', () => {
+    const items: Array<GeometryClip | GeometryPaint> = [];
+    const walk = walkGeometry(loadDocument(bytesOf({ content: '0 0 1 1 re W n 0 0 1 1 re f' })), 0, item => {
+      items.push(item);
+      return item.operation === 'clip' ? 'stop' : undefined;
+    });
+    expect([summary(items), walk.stopped, walk.paints]).toStrictEqual([['clip 0 path'], true, 0]);
+  });
+
   it("gives a form's BBox as the first event inside the form, a new node at each draw, with the form's sources and marked content", () => {
     const objects = [...LAYER_OBJECTS, { number: 102, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 20]/Matrix[2 0 0 3 5 7]', '1 1 2 2 re f') }];
     const content = '0 0 50 50 re W n /OC /Off BDC /F Do EMC /F Do';
