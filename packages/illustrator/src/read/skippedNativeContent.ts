@@ -13,7 +13,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
  * - `'object-transparency'`: a painted path or a raster under an `Xy` transparency line other than the neutral one, a group whose transparency has a blending mode or knockout, or a clipping group with unsupported transparency.
  * - `'plugin-art'`: plugin art, `(name) a b c XP` after `0 Ae`, with its source art commented out with `%_` as a group and the group of art it draws before it when it is kept with its source art; a clipping group whose clipping path that group holds is left out whole.
  * - `'point-path'`: a path, or a compound path with a member, whose subpath is a single point, a move with no segment.
- * - `'raster-colour'`: a raster in a named process colour, `1 [c m y k /DeviceCMYK (name) /Process] XC`.
+ * - `'raster-colour'`: a raster in a named process colour, `1 [c m y k /DeviceCMYK (name) /Process] XC`, that the model cannot hold as a tint of one plate.
  * - `'raster-overprint'`: a spot raster drawn with overprint, after `1 O`.
  * - `'raster-transform'`: a raster that is mirrored, rotated or skewed.
  * - `'text'`: a text object, `/AI11Text :`.

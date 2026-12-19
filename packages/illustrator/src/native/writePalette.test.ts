@@ -1,4 +1,4 @@
-import type { IllustratorDocument, SpotColor } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, ProcessSwatch, SpotColor } from '../model/illustratorDocument.ts';
 
 import { pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
@@ -46,7 +46,11 @@ const palette = (spots: ReadonlyArray<SpotColor>): string => `%AI5_BeginPalette\
 
 const render = (document: IllustratorDocument, spots?: ReadonlyArray<SpotColor>): string => {
   const writer = createNativeWriter();
-  writePalette(writer, document, spots);
+  if (spots === undefined) {
+    writePalette(writer, document);
+  } else {
+    writePalette(writer, document, { spots, swatches: [] });
+  }
   return new TextDecoder().decode(writer.finish());
 };
 
@@ -58,6 +62,27 @@ describe('native setup', () => {
 
   it('writes an empty palette for a document without spots', () => {
     expect(render(documentWith([]))).toBe('%AI5_BeginPalette\r0 0 Pb\rPB\r%AI5_EndPalette\r');
+  });
+
+  it('writes the process swatches that rasters tint, in UTF-8 byte order, before the spots', () => {
+    // The names sort the other way than the plates and the order given.
+    const swatches: ReadonlyArray<ProcessSwatch> = [
+      { name: 'Ａ', cmyk: [0, 0, 1, 0] },
+      { name: 'b', cmyk: [0, 0, 0, 1] },
+      { name: 'B', cmyk: [0, 1, 0, 0] },
+    ];
+    const document = documentWith([cut]);
+    const tinted = swatches.map(swatch => ({
+      kind: 'raster' as const,
+      width: 1,
+      height: 1,
+      bounds: { x: 0, y: 0, width: 1, height: 1 },
+      color: { space: 'process' as const, swatch, samples: Uint8Array.of(9) },
+      alpha: Uint8Array.of(255),
+    }));
+    expect(render({ ...document, layers: [...document.layers, { name: 'Tints', items: tinted }] })).toBe(
+      `%AI5_BeginPalette\r0 0 Pb\r0 1 0 0 (B) 0 0 Xk\r(B)\rPc\r0 0 0 1 (b) 0 0 Xk\r(b)\rPc\r0 0 1 0 (Ａ) 0 0 Xk\r(Ａ)\rPc\r${swatch(cut)}PB\r%AI5_EndPalette\r`,
+    );
   });
 
   it('writes the spots it is given in place of the document’s', () => {

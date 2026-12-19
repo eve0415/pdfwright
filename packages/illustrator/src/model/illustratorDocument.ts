@@ -92,6 +92,13 @@ export interface SpotColor {
       };
 }
 
+/** A named swatch of a process CMYK colour with components from 0 to 1, such as the black Illustrator names `C=0 M=0 Y=0 K=100`. */
+export interface ProcessSwatch {
+  /** The swatch name, held in UTF-8 in the native copy only. Must be non-empty and contain no C0 controls, U+007F or lone surrogates. */
+  readonly name: string;
+  readonly cmyk: readonly [c: number, m: number, y: number, k: number];
+}
+
 /** A process CMYK colour with components from 0 to 1, or a spot colour at a tint from 0 to 1, 1 by default. */
 export type Paint =
   | { readonly kind: 'process'; readonly cmyk: readonly [c: number, m: number, y: number, k: number] }
@@ -144,7 +151,11 @@ export interface PathItem {
   readonly stroke?: Stroke;
 }
 
-/** An 8-bit CMYK or spot raster of `width` by `height` pixels placed in `bounds`, with an alpha plane. */
+/**
+ * An 8-bit CMYK, spot or process-swatch raster of `width` by `height` pixels placed in `bounds`, with an alpha plane.
+ *
+ * Spot and process-swatch samples are ink amounts, one byte per pixel with 255 the full tint of the spot or swatch. A process swatch must be one plate at full tint, such as `[0, 0, 0, 1]`: the page paints it as the Separation of that process colorant (ISO 32000-1:2008, 8.6.6.4), and the native copy as a tint of the swatch, so it adds no spot colour. The writer refuses process-swatch rasters.
+ */
 export interface RasterItem {
   readonly kind: 'raster';
   readonly locked?: boolean;
@@ -153,7 +164,8 @@ export interface RasterItem {
   readonly bounds: { readonly x: Coordinate; readonly y: Coordinate; readonly width: Coordinate; readonly height: Coordinate };
   readonly color:
     | { readonly space: 'cmyk'; readonly samples: Uint8Array }
-    | { readonly space: 'spot'; readonly spot: SpotColor; readonly samples?: Uint8Array };
+    | { readonly space: 'spot'; readonly spot: SpotColor; readonly samples?: Uint8Array }
+    | { readonly space: 'process'; readonly swatch: ProcessSwatch; readonly samples: Uint8Array };
   /** Unassociated alpha, one byte per pixel, with 255 opaque. */
   readonly alpha: Uint8Array;
 }

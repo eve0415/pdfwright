@@ -138,6 +138,35 @@ describe('illustrator manual-check file set', () => {
     });
   });
 
+  it('writes the process-raster variant with a ramp and one plate on two layers, all tints of one swatch', async () => {
+    await withManualCheckSet(async directory => {
+      const { document } = readIllustratorPdf(await readFile(path.join(directory, '12-process-raster.pdf')));
+      const tints = document.layers.map(({ name, opacity, items }) => {
+        const [item] = items.flatMap(entry => (entry.kind === 'clipGroup' ? entry.items : [entry]));
+        return {
+          name,
+          opacity,
+          tint: item?.kind === 'raster' && item.color.space === 'process' ? item.color : undefined,
+          alpha: item?.kind === 'raster' ? item.alpha : undefined,
+        };
+      });
+      const [primer, white, design, ramp, cut] = tints;
+      const swatch = { name: 'C=0 M=0 Y=0 K=100', cmyk: [0, 0, 0, 1] };
+      expect(tints.map(({ name, opacity, tint }) => [name, opacity, tint?.swatch])).toStrictEqual([
+        ['プライマー', 0.3, swatch],
+        ['白', 1, swatch],
+        ['デザイン', 1, undefined],
+        ['Ramp', 1, swatch],
+        ['Cut line', 1, undefined],
+      ]);
+      expect(ramp?.tint?.samples).toStrictEqual(Uint8Array.from({ length: 16 }, (_, step) => step * 17));
+      // The plate and its 30 % copy are the design's own soft edge.
+      expect([white?.tint?.samples, white?.alpha, primer?.tint?.samples]).toStrictEqual([design?.alpha, design?.alpha, design?.alpha]);
+      expect(new Set(design?.alpha).size).toBeGreaterThan(8);
+      expect(cut?.alpha).toBeUndefined();
+    });
+  });
+
   it('writes the open-path variant with every open subpath, cap and join it lists', async () => {
     await withManualCheckSet(async directory => {
       const open = readIllustratorPdf(await readFile(path.join(directory, '10-open-paths.pdf')));

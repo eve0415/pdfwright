@@ -27,6 +27,7 @@ export type {
   PathGeometry,
   PathItem,
   Point,
+  ProcessSwatch,
   RasterItem,
   Segment,
   SpotColor,

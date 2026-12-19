@@ -112,11 +112,13 @@ const raster = (value: RasterItem): RasterItem => {
   const color =
     value.color.space === 'cmyk'
       ? { space: 'cmyk' as const, samples: new Uint8Array(value.color.samples) }
-      : {
-          space: 'spot' as const,
-          spot: spot(value.color.spot),
-          samples: new Uint8Array(value.color.samples ?? new Uint8Array(value.width * value.height).fill(255)),
-        };
+      : value.color.space === 'process'
+        ? { space: 'process' as const, swatch: value.color.swatch, samples: new Uint8Array(value.color.samples) }
+        : {
+            space: 'spot' as const,
+            spot: spot(value.color.spot),
+            samples: new Uint8Array(value.color.samples ?? new Uint8Array(value.width * value.height).fill(255)),
+          };
   return { kind: 'raster', locked: value.locked ?? false, width: value.width, height: value.height, bounds, color, alpha: new Uint8Array(value.alpha) };
 };
 

@@ -49,7 +49,7 @@ export const writeNative = (
   writer.line('%%BeginProlog');
   writer.line('%%EndProlog');
   writer.line('%%BeginSetup');
-  writePalette(writer, document, prepared.colors.spots);
+  writePalette(writer, document, prepared.colors);
   writeDocumentData(writer, document, options.nativeOrigin === undefined ? { artboardUuids } : { artboardUuids, nativeOrigin: options.nativeOrigin });
   writer.line('%%EndSetup');
   writer.raw(layers);
