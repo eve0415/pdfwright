@@ -1,10 +1,11 @@
-import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, Stroke } from '../model/illustratorDocument.ts';
+import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, SpotColor, Stroke } from '../model/illustratorDocument.ts';
 import type {
   BoxName,
   GeometryPaint,
   InspectWarning,
   LoadedDocument,
   PaintClip,
+  PaintColour,
   PaintLine,
   PaintPath,
   PaintTransparencyGroup,
@@ -12,9 +13,11 @@ import type {
   WalkGeometryOptions,
 } from '@pdfwright/core';
 
-import { InvalidArgumentError, walkGeometry } from '@pdfwright/core';
+import { DEFAULT_FRACTION_DIGITS, InvalidArgumentError, readColorantName, walkGeometry } from '@pdfwright/core';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { sameAlternate } from '../model/spotAlternate.ts';
+import { isWritableSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { hasOpenSubpath, hasUnwrittenStrokeStyle } from '../model/unwrittenFeatures.ts';
 import { ARTBOARD_SIZE_LIMIT, canvasRange, exceedsStrokeWidthLimit } from '../model/validateDocument.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
@@ -59,8 +62,10 @@ export interface ConvertPageToItemsOptions {
  * - `blend-mode`: a blend mode other than Normal (11.3.5).
  * - `knockout`: the paint is in a knockout group (11.4.6).
  * - `geometry-not-finite`: the paint's matrix, or a point of a clip around it, is not finite.
- * - `colour-space`: a colour space other than DeviceCMYK.
- * - `overprint-mode`: a DeviceCMYK paint that overprints under overprint mode 0, where the writer writes mode 1 (8.6.7).
+ * - `colour-space`: a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray, Lab, an ICCBased space of other than four components or DeviceN, for which `convertToCmyk` of `@pdfwright/core` is the route, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
+ * - `spot-name`: a Separation whose colorant name `readColorantName` cannot read, or whose text or bytes the writer refuses: an empty name, a name with a C0 control, U+007F or a lone surrogate, or bytes that are more than 127 or hold a NUL (7.3.5; Annex C, Table C.1).
+ * - `spot-identity`: a Separation whose colorant has another alternate at tint 1.0 than an earlier converted paint's, or whose name reads as the same text as that of another earlier colorant, which the writer refuses in one document.
+ * - `overprint-mode`: a process paint that overprints where the writer's overprint mode 1 would change the plates it leaves (8.6.7): a DeviceCMYK or four-component ICCBased paint under mode 0, or a DeviceGray paint, to which mode 1 does not apply, so that it paints the cyan, magenta and yellow plates at 0 under either mode.
  * - `open-path`: a stroke of an open subpath, which the writer refuses.
  * - `stroke-style`: a stroke whose cap, join, miter limit or dash is not the default the writer draws.
  * - `stroke-transform`: a stroke whose pen, under the paint's matrix and the placement, is an ellipse whose edge lies more than 0.01 pt from that of the circle of its mean width, which it is written as (8.4.3.2).
@@ -85,6 +90,8 @@ export type RefusedConstruct =
   | 'knockout'
   | 'geometry-not-finite'
   | 'colour-space'
+  | 'spot-name'
+  | 'spot-identity'
   | 'overprint-mode'
   | 'open-path'
   | 'stroke-style'
@@ -93,8 +100,13 @@ export type RefusedConstruct =
   | 'off-canvas'
   | 'nesting-depth';
 
-/** A conversion that keeps every plate but changes a colour definition; none is made yet. */
-export type Approximation = never;
+/**
+ * A conversion that keeps every plate but changes a colour definition.
+ *
+ * - `icc-profile-dropped`: a colour in a four-component ICCBased space, written as the process colour of its components without the profile (ISO 32000-1:2008, 8.6.5.5).
+ * - `tint-transform-linearized`: a Separation colour written as a spot whose alternate is linear in the tint from no ink to the alternate at tint 1.0, as the writer writes every spot, where a component of the alternate the paint's tint transform gives differs from the tint times that component at tint 1.0 by more than half a unit in the last decimal place `DEFAULT_FRACTION_DIGITS` keeps (8.6.6.4).
+ */
+export type Approximation = 'icc-profile-dropped' | 'tint-transform-linearized';
 
 /** The items of one placement. */
 export interface PlacedItems {
@@ -102,6 +114,7 @@ export interface PlacedItems {
   readonly item: ClipGroup | undefined;
   /** Each construct not converted, with how many paints of the placement it would have drawn, in the order first met. */
   readonly refused: ReadonlyArray<{ readonly construct: RefusedConstruct; readonly count: number }>;
+  /** Each approximation made in the items, with how many paints of the placement it was made in, in the order first met. */
   readonly approximated: ReadonlyArray<{ readonly approximation: Approximation; readonly count: number }>;
 }
 
@@ -138,6 +151,7 @@ interface PageFill {
   readonly chain: Chain;
   readonly path: PaintPath;
   readonly paint: Paint;
+  readonly approximation: Approximation | undefined;
   readonly overprint: boolean;
   readonly alpha: number;
 }
@@ -147,6 +161,7 @@ interface PageStroke {
   readonly chain: Chain;
   readonly path: PaintPath;
   readonly paint: Paint;
+  readonly approximation: Approximation | undefined;
   readonly overprint: boolean;
   readonly alpha: number;
   readonly width: number;
@@ -165,6 +180,7 @@ type PageDraw = PageFill | PageStroke | PageRefusal;
 
 // A paint under DEEP clip nodes or more, which every placement refuses, so that the page holds it once with its other refusals.
 const DEEP_REFUSAL: PageRefusal = { kind: 'refused', construct: 'nesting-depth' };
+const SPOT_IDENTITY: PageRefusal = { kind: 'refused', construct: 'spot-identity' };
 
 const UNKNOWN_CONSTRUCT = {
   'image-samples': 'image',
@@ -203,6 +219,67 @@ const strokeStyle = (line: PaintLine): Pick<Stroke, 'cap' | 'join' | 'miterLimit
   ...(line.dash.length === 0 ? null : { dash: { array: line.dash, phase: line.dashPhase } }),
 });
 
+type Cmyk = readonly [c: number, m: number, y: number, k: number];
+
+// The process colour the model holds for a colour in DeviceCMYK, or in DeviceGray as the black ISO 32000-1:2008, 10.3.3 gives a grey level; undefined in any other space.
+const processCmyk = ({ space, components }: PaintColour): Cmyk | undefined => {
+  if (space.family === 'DeviceGray') {
+    const [gray = 0] = components;
+    return [0, 0, 0, 1 - gray];
+  }
+  if (space.family === 'DeviceCMYK') {
+    const [c = 0, m = 0, y = 0, k = 0] = components;
+    return [c, m, y, k];
+  }
+  return undefined;
+};
+
+// Half a unit in the last decimal place the writer's default `fractionDigits` keeps, below which a visible page written at the default cannot show a difference.
+const TINT_TOLERANCE = 0.5 / Array.from({ length: DEFAULT_FRACTION_DIGITS }).reduce<number>(scale => scale * 10, 1);
+
+// A paint's colour as the model holds it, with the approximation made, or the construct that refuses it.
+type Converted = { readonly paint: Paint; readonly approximation: Approximation | undefined } | { readonly construct: RefusedConstruct };
+
+const convertColour = (paint: GeometryPaint & { readonly mark: 'colour' }): Converted => {
+  const { colour, overprint, overprintMode } = paint;
+  const { space } = colour;
+  const icc = space.family === 'ICCBased' && space.components === 4;
+  const process = icc ? [...colour.components] : processCmyk(colour);
+  // An ICCBased space's Range can admit components outside 0 to 1 (ISO 32000-1:2008, 8.6.5.5, Table 66), which no process colour holds.
+  if (process?.some(component => component < 0 || component > 1)) {
+    return { construct: 'colour-space' };
+  }
+  if (process !== undefined) {
+    // ISO 32000-1:2008, 8.6.7 applies overprint mode 1 to DeviceCMYK and, through 8.6.5.7, to a CIE-based space converted to it, not to DeviceGray.
+    if (overprint && (space.family === 'DeviceGray' || overprintMode === 0)) {
+      return { construct: 'overprint-mode' };
+    }
+    const [c = 0, m = 0, y = 0, k = 0] = process;
+    return { paint: { kind: 'process', cmyk: [c, m, y, k] }, approximation: icc ? 'icc-profile-dropped' : undefined };
+  }
+  if (space.family !== 'Separation') {
+    return { construct: 'colour-space' };
+  }
+  // The walk gives no alternate at tint 1.0 for the colorants All and None, which 8.6.6.4 gives special meanings.
+  const full = paint.fullTintAlternate === undefined ? undefined : processCmyk(paint.fullTintAlternate);
+  const painted = colour.alternate === undefined ? undefined : processCmyk(colour.alternate);
+  if (full === undefined || painted === undefined) {
+    return { construct: 'colour-space' };
+  }
+  const bytes = space.colorantBytes;
+  const name = readColorantName(bytes);
+  if (name === undefined || !isWritableSpotName(name.text, bytes)) {
+    return { construct: 'spot-name' };
+  }
+  const alternate = { space: 'cmyk', components: full } as const;
+  // Valid UTF-8 decodes and encodes back to the same bytes.
+  const spot: SpotColor = name.encoding === 'utf8' ? { name: name.text, alternate } : { name: name.text, nameBytes: bytes, alternate };
+  const [tint = 1] = colour.components;
+  // ISO 32000-1:2008, 8.6.6.4: the writer's tint transform gives tint × the alternate at 1.0, compared in the process colour the model holds.
+  const linear = painted.every((component, index) => Math.abs(component - tint * (full[index] ?? 0)) <= TINT_TOLERANCE);
+  return { paint: { kind: 'spot', spot, tint }, approximation: linear ? undefined : 'tint-transform-linearized' };
+};
+
 const samePath = (first: PaintPath, second: PaintPath): boolean =>
   first === second ||
   (first.segments === second.segments && first.points.length === second.points.length && first.points.every((value, at) => value === second.points[at]));
@@ -215,6 +292,9 @@ class PageReader {
   private readonly clips = new WeakMap<PaintClip, ClipOutcome>();
   private readonly chains = new WeakMap<PaintClip, WeakMap<ReadonlyArray<PaintTransparencyGroup>, Chain | 'empty'>>();
   private readonly unclipped = new WeakMap<ReadonlyArray<PaintTransparencyGroup>, Chain | 'empty'>();
+  // The spot of each colorant converted so far, by its bytes, and the bytes of each spot name, which the writer holds to one each.
+  private readonly spots = new Map<string, SpotColor>();
+  private readonly spotNames = new Map<string, string>();
 
   read(paint: GeometryPaint): void {
     const draw = this.draw(paint);
@@ -286,20 +366,20 @@ class PageReader {
     if (chain !== 'deep' && 'construct' in chain) {
       return { kind: 'refused', construct: chain.construct };
     }
-    if (paint.colour.space.family !== 'DeviceCMYK') {
-      return { kind: 'refused', construct: 'colour-space' };
+    const converted = convertColour(paint);
+    if ('construct' in converted) {
+      return { kind: 'refused', construct: converted.construct };
     }
-    if (paint.overprint && paint.overprintMode === 0) {
-      return { kind: 'refused', construct: 'overprint-mode' };
-    }
-    const [c = 0, m = 0, y = 0, k = 0] = paint.colour.components;
-    const colour: Paint = { kind: 'process', cmyk: [c, m, y, k] };
+    const { paint: colour, approximation } = converted;
     if (paint.operation === 'fill') {
-      // A path without a segment fills nothing (8.5.3.1), under any placement.
-      if (chain === 'deep') {
-        return path.segments.includes('l') || path.segments.includes('c') ? DEEP_REFUSAL : undefined;
+      // A path without a segment fills nothing (8.5.3.1), under any placement, so its colorant is not checked against the others.
+      if (!enclosesArea(path)) {
+        return undefined;
       }
-      return { kind: 'fill', chain, path, paint: colour, overprint: paint.overprint, alpha };
+      if (chain === 'deep') {
+        return DEEP_REFUSAL;
+      }
+      return this.identified(colour) ? { kind: 'fill', chain, path, paint: colour, approximation, overprint: paint.overprint, alpha } : SPOT_IDENTITY;
     }
     const { line } = paint;
     if (line === undefined) {
@@ -312,8 +392,11 @@ class PageReader {
     if (hasUnwrittenStrokeStyle(strokeStyle(line))) {
       return { kind: 'refused', construct: 'stroke-style' };
     }
+    if (geometry === undefined) {
+      return undefined;
+    }
     if (chain === 'deep') {
-      return geometry === undefined ? undefined : DEEP_REFUSAL;
+      return DEEP_REFUSAL;
     }
     const { previous } = this;
     const last = previous?.paint;
@@ -326,7 +409,26 @@ class PageReader {
       previous.draw.alpha === 1 &&
       alpha === 1 &&
       samePath(previous.draw.path, path);
-    return { kind: 'stroke', chain, path, paint: colour, overprint: paint.overprint, alpha, width: line.width, transform, paired };
+    return this.identified(colour)
+      ? { kind: 'stroke', chain, path, paint: colour, approximation, overprint: paint.overprint, alpha, width: line.width, transform, paired }
+      : SPOT_IDENTITY;
+  }
+
+  // Whether the writer can hold the paint's spot beside those converted so far, which it then holds too: one alternate for each colorant's bytes, and one set of bytes for each name.
+  private identified(paint: Paint): boolean {
+    if (paint.kind === 'process') {
+      return true;
+    }
+    const { spot } = paint;
+    const key = spotNameKey(pageColorantBytes(spot));
+    const earlier = this.spots.get(key);
+    const earlierKey = this.spotNames.get(spot.name);
+    if ((earlierKey !== undefined && earlierKey !== key) || (earlier !== undefined && !sameAlternate(earlier.alternate, spot.alternate))) {
+      return false;
+    }
+    this.spots.set(key, spot);
+    this.spotNames.set(spot.name, key);
+    return true;
   }
 
   // The outcome of a clip chain, resolved from the outermost node not yet resolved inwards and kept for every node on the way: a clip enclosing no area hides everything under it wherever it is, and otherwise the outermost node that cannot be written decides the construct.
@@ -483,6 +585,14 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
   const refuse = (construct: RefusedConstruct, count = 1): void => {
     refused.set(construct, (refused.get(construct) ?? 0) + count);
   };
+  const approximated = new Map<Approximation, number>();
+  const approximate = (...draws: ReadonlyArray<PageFill | PageStroke | undefined>): void => {
+    for (const draw of draws) {
+      if (draw?.approximation !== undefined) {
+        approximated.set(draw.approximation, (approximated.get(draw.approximation) ?? 0) + 1);
+      }
+    }
+  };
   const root: Array<Item> = [];
   const inner: Array<Item> = box === undefined ? root : [];
   const open: Array<{ readonly container: Container; readonly items: Array<Item> }> = [];
@@ -553,41 +663,45 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     if (pair !== undefined) {
       at++;
     }
+    // Every draw has a segment, which keeps a geometry under any matrix.
+    const geometry = draw.kind === 'stroke' ? strokeGeometryOf(draw.path, matrix) : areaOf(draw.path, matrix);
+    if (geometry === undefined) {
+      continue;
+    }
     if (draw.kind === 'stroke') {
       const width = penWidth(draw);
-      const geometry = strokeGeometryOf(draw.path, matrix);
-      const outcome =
-        typeof width === 'string' || geometry === undefined ? width : emit(draw.chain, { kind: 'path', geometry, stroke: strokeOf(draw, width) }, draw.alpha);
+      const outcome = typeof width === 'string' ? width : emit(draw.chain, { kind: 'path', geometry, stroke: strokeOf(draw, width) }, draw.alpha);
       if (typeof outcome === 'string') {
         refuse(outcome);
+      } else {
+        approximate(draw);
       }
       continue;
     }
-    const geometry = areaOf(draw.path, matrix);
     const fill = draw.overprint ? { paint: draw.paint, overprint: true } : { paint: draw.paint };
     const width = pair === undefined ? undefined : penWidth(pair);
     if (typeof width === 'string') {
       refuse(width);
     }
     const stroke = pair !== undefined && typeof width === 'number' ? strokeOf(pair, width) : undefined;
-    const outcome =
-      geometry === undefined
-        ? undefined
-        : emit(draw.chain, stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke }, draw.alpha);
+    const outcome = emit(draw.chain, stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke }, draw.alpha);
     if (outcome !== undefined) {
       refuse(outcome, stroke === undefined ? 1 : 2);
+    } else {
+      approximate(draw, stroke === undefined ? undefined : pair);
     }
   }
   return {
     item: root.length === 0 ? undefined : { kind: 'clipGroup', clip: placement.clip, items: root },
     refused: Array.from(refused, ([construct, count]) => ({ construct, count })),
-    approximated: [],
+    approximated: Array.from(approximated, ([approximation, count]) => ({ approximation, count })),
   };
 };
 
 /**
  * Converts the paths and clips of a zero-based page to Illustrator items, once for each placement, reading the page once with `walkGeometry`.
- * Each placement gives one clipping group of its `clip` holding the page's converted paints, with the page box as a clipping group inside it where the outline leaves the box; clipping paths become nested clipping groups outermost first, a transparency group drawn at an alpha below 1 a group, and a paint at an alpha constant below 1 a group holding it alone. Whatever cannot be written exactly is left out and counted in `refused`, never approximated silently.
+ * Each placement gives one clipping group of its `clip` holding the page's converted paints, with the page box as a clipping group inside it where the outline leaves the box; clipping paths become nested clipping groups outermost first, a transparency group drawn at an alpha below 1 a group, and a paint at an alpha constant below 1 a group holding it alone.
+ * Colours in DeviceCMYK and four-component ICCBased spaces become process colours of their components, DeviceGray the process colour `0 0 0 1−g` (ISO 32000-1:2008, 10.3.3), and Separation spaces whose alternate is DeviceCMYK or DeviceGray spots named by `readColorantName`, with the colorant's bytes as `nameBytes` where they are not the name in UTF-8, and the alternate at tint 1.0 as the spot's alternate. A colour that keeps every plate but changes its definition is converted and counted in `approximated`; whatever else cannot be written exactly is left out and counted in `refused`, never approximated silently.
  * Throws what `walkGeometry` throws for a page it cannot read, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError for a placement matrix with an entry that is not finite or a determinant of 0.
  */
 export const convertPageToItems = (document: LoadedDocument, pageIndex: number, options: ConvertPageToItemsOptions): PageItems => {

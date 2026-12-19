@@ -1,5 +1,5 @@
-import type { ClipGroup, Item, PathGeometry, PathItem, Point } from '../model/illustratorDocument.ts';
-import type { ConvertPageToItemsOptions, PageItems, PagePlacement, RefusedConstruct } from './convertPageToItems.ts';
+import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, SpotColor } from '../model/illustratorDocument.ts';
+import type { Approximation, ConvertPageToItemsOptions, PageItems, PagePlacement, RefusedConstruct } from './convertPageToItems.ts';
 import type { GeometryClip, GeometryPaint, LoadedDocument } from '@pdfwright/core';
 import type { TestObject } from '@pdfwright/core/testing';
 
@@ -112,6 +112,25 @@ const membership = (dictionary: string): SourcePage => ({
 // The square drawn by a form, under the clip of its BBox.
 const IN_FORM: Item = { kind: 'clipGroup', clip: rectangle(0, 0, 50, 50), items: [SQUARE_ITEM] };
 const STROKED_SQUARE: PathItem = { kind: 'path', geometry: rectangle(0, 0, 10, 10), stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 1 } };
+
+// Gold, a spot whose components are exact in binary, so that tint × component is exact too.
+const GOLD_FUNCTION = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.25 0.75 0.125]/N 1>>';
+const GOLD: SpotColor = { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.25, 0.75, 0.125] } };
+const separation = (colorant: string, alternate = `/DeviceCMYK ${GOLD_FUNCTION}`): string => `[/Separation/${colorant}${alternate}]`;
+// A page filling the square in colour space S at `tint`.
+const spotFill = (space: string, tint = '1', objects: ReadonlyArray<TestObject> = []): SourcePage => ({
+  content: `/S cs ${tint} sc ${SQUARE}`,
+  resources: `/ColorSpace<</S ${space}>>`,
+  objects,
+});
+const paintedSquare = (paint: Paint, overprint = false): PathItem => ({
+  kind: 'path',
+  geometry: rectangle(0, 0, 10, 10),
+  fill: overprint ? { paint, overprint: true } : { paint },
+});
+const GOLD_SQUARE = paintedSquare({ kind: 'spot', spot: GOLD, tint: 1 });
+const ICC_PROFILE = (components: number): TestObject => ({ number: 5, body: streamBody(`/N ${String(components)}`, '') });
+const WHITE_POINT = '<</WhitePoint[0.9505 1 1.089]>>';
 
 // Each row of the mapping, as a page whose one paint converts, to `kept` or else the square, and the nearest page whose paint the row refuses.
 const ROWS: ReadonlyArray<{
@@ -238,10 +257,111 @@ const ROWS: ReadonlyArray<{
     refuses: { content: `${'2000000000 0 0 2000000000 0 0 cm '.repeat(40)}${CMYK} ${SQUARE}` },
   },
   {
-    case: 'a DeviceGray fill, against a DeviceCMYK one',
+    case: 'a DeviceRGB fill, against a DeviceGray one',
     construct: 'colour-space',
-    converts: { content: `${CMYK} ${SQUARE}` },
-    refuses: { content: `1 g ${SQUARE}` },
+    converts: { content: `0 g ${SQUARE}` },
+    refuses: { content: `0 0 0 rg ${SQUARE}` },
+  },
+  {
+    case: 'a CalRGB fill, against a DeviceGray one',
+    construct: 'colour-space',
+    converts: { content: `0 g ${SQUARE}` },
+    refuses: spotFill(`[/CalRGB${WHITE_POINT}]`, '0 0 0'),
+  },
+  {
+    case: 'a Lab fill, against a DeviceGray one',
+    construct: 'colour-space',
+    converts: { content: `0 g ${SQUARE}` },
+    refuses: spotFill(`[/Lab${WHITE_POINT}]`, '0 0 0'),
+  },
+  {
+    case: 'a three-component ICCBased fill, against a DeviceGray one',
+    construct: 'colour-space',
+    converts: { content: `0 g ${SQUARE}` },
+    refuses: spotFill('[/ICCBased 5 0 R]', '0 0 0', [ICC_PROFILE(3)]),
+  },
+  {
+    case: 'a Separation with a DeviceRGB alternate, against a DeviceCMYK one',
+    construct: 'colour-space',
+    converts: spotFill(separation('Gold')),
+    kept: GOLD_SQUARE,
+    refuses: spotFill(separation('Gold', '/DeviceRGB <</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0.75 0]/N 1>>')),
+  },
+  {
+    case: 'a Separation with a Lab alternate, against a DeviceCMYK one',
+    construct: 'colour-space',
+    converts: spotFill(separation('Gold')),
+    kept: GOLD_SQUARE,
+    refuses: spotFill(separation('Gold', `[/Lab${WHITE_POINT}] <</FunctionType 2/Domain[0 1]/C0[100 0 0]/C1[80 0 60]/N 1>>`)),
+  },
+  {
+    case: 'a Separation with a four-component ICCBased alternate, against a DeviceCMYK one',
+    construct: 'colour-space',
+    converts: spotFill(separation('Gold')),
+    kept: GOLD_SQUARE,
+    refuses: spotFill(separation('Gold', `[/ICCBased 5 0 R] ${GOLD_FUNCTION}`), '1', [ICC_PROFILE(4)]),
+  },
+  {
+    case: 'a Separation of the colorant All, against one named Gold',
+    construct: 'colour-space',
+    converts: spotFill(separation('Gold')),
+    kept: GOLD_SQUARE,
+    refuses: spotFill(separation('All')),
+  },
+  {
+    case: 'a DeviceN space, against a Separation of its one colorant',
+    construct: 'colour-space',
+    converts: spotFill(separation('Gold')),
+    kept: GOLD_SQUARE,
+    refuses: spotFill(`[/DeviceN[/Gold]/DeviceCMYK ${GOLD_FUNCTION}]`),
+  },
+  {
+    case: 'an NChannel space, against a Separation of its one colorant',
+    construct: 'colour-space',
+    converts: spotFill(separation('Gold')),
+    kept: GOLD_SQUARE,
+    refuses: spotFill(`[/DeviceN[/Gold]/DeviceCMYK ${GOLD_FUNCTION} <</Subtype/NChannel/Colorants<</Gold ${separation('Gold')}>>>>]`),
+  },
+  {
+    case: 'a Separation whose colorant name reads neither as UTF-8 nor as Shift_JIS, against one that reads',
+    construct: 'spot-name',
+    converts: spotFill(separation('Gold')),
+    kept: GOLD_SQUARE,
+    refuses: spotFill(separation('#FF#FF')),
+  },
+  {
+    case: 'a Separation whose colorant name holds a NUL byte, against one that does not',
+    construct: 'spot-name',
+    converts: spotFill(separation('AB')),
+    kept: paintedSquare({ kind: 'spot', spot: { ...GOLD, name: 'AB' }, tint: 1 }),
+    refuses: spotFill(separation('A#00B')),
+  },
+  {
+    case: 'a Separation whose colorant name is empty, against one of one byte',
+    construct: 'spot-name',
+    converts: spotFill(separation('A')),
+    kept: paintedSquare({ kind: 'spot', spot: { ...GOLD, name: 'A' }, tint: 1 }),
+    refuses: spotFill(separation('')),
+  },
+  {
+    case: 'a Separation whose colorant name holds U+007F, against one that does not',
+    construct: 'spot-name',
+    converts: spotFill(separation('AB')),
+    kept: paintedSquare({ kind: 'spot', spot: { ...GOLD, name: 'AB' }, tint: 1 }),
+    refuses: spotFill(separation('A#7FB')),
+  },
+  {
+    case: 'a colorant name of 128 bytes, against one of 127',
+    construct: 'spot-name',
+    converts: spotFill(separation('a'.repeat(127))),
+    kept: paintedSquare({ kind: 'spot', spot: { ...GOLD, name: 'a'.repeat(127) }, tint: 1 }),
+    refuses: spotFill(separation('a'.repeat(128))),
+  },
+  {
+    case: 'an overprinting DeviceGray fill under OPM 1, against one that knocks out',
+    construct: 'overprint-mode',
+    converts: { content: `/G gs 0 g ${SQUARE}`, resources: '/ExtGState<</G<</op false/OPM 1>>>>' },
+    refuses: { content: `/G gs 0 g ${SQUARE}`, resources: '/ExtGState<</G<</op true/OPM 1>>>>' },
   },
   {
     case: 'overprint under OPM 0, against OPM 1',
@@ -387,6 +507,56 @@ const negative = (content: string, objects: ReadonlyArray<TestObject> = []): Sou
 // A square stroked, or filled and stroked, at `width`.
 const wide = (width: string, operator: string): PageItems => convert({ content: `${CMYK} 0 0 0 1 K ${width} w 0 0 10 10 re ${operator}` });
 
+// The one placement at the origin, holding `items`, with the approximations made.
+const placed = (
+  items: ReadonlyArray<Item>,
+  approximated: ReadonlyArray<{ readonly approximation: Approximation; readonly count: number }> = [],
+): PageItems['placements'] => [{ item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items }, refused: [], approximated }];
+const ICC_FILL = spotFill('[/ICCBased 5 0 R]', '0 0.25 0.75 0.125', [ICC_PROFILE(4)]);
+const ICC_SQUARE = paintedSquare({ kind: 'process', cmyk: [0, 0.25, 0.75, 0.125] });
+// K = t², so that at 0.5 the alternate is 0.25 while the full tint gives 1 and twice the painted alternate 0.5.
+const SQUARED = (number = 5): TestObject => ({
+  number,
+  body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1 0 1]', '{ dup mul 0 exch 0 exch 0 exch }'),
+});
+const BLACK = { name: 'Black ink', alternate: { space: 'cmyk', components: [0, 0, 0, 1] } } as const satisfies SpotColor;
+
+const overprintingIcc = (mode: number): SourcePage => ({
+  ...ICC_FILL,
+  content: `/G gs ${ICC_FILL.content}`,
+  resources: `${ICC_FILL.resources ?? ''}/ExtGState<</G<</op true/OPM ${String(mode)}>>>>`,
+});
+// The bits of the double after `value`, towards positive infinity.
+const nextAbove = (value: number): number => {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, value);
+  view.setBigUint64(0, view.getBigUint64(0) + 1n);
+  return view.getFloat64(0);
+};
+const TOLERANCE = 0.5 / 100_000;
+
+// K = 2t at tint 0.5 or K = t, with K's range 0 to 2.
+const scaledTint = (program: string): SourcePage =>
+  spotFill(separation('Gold', '/DeviceCMYK 5 0 R'), '0.5', [{ number: 5, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1 0 2]', program) }]);
+// Gold as A, then B, a colorant of the same name whose alternate at 1.0 is `second`, painted by `content`.
+const twice = (second: string, content = `/A cs 1 sc ${SQUARE} /B cs 1 sc 20 0 10 10 re f`): SourcePage => ({
+  content,
+  resources: `/ColorSpace<</A ${separation('Gold')}/B ${separation('Gold', `/DeviceCMYK <</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[${second}]/N 1>>`)}>>`,
+});
+
+// A positive number below 1 as a PDF real, which has no exponent (ISO 32000-1:2008, 7.3.3), in as many digits as tell it from every other double.
+const plainDecimal = (value: number): string => {
+  const [mantissa = '', exponent = '0'] = value.toExponential().split('e');
+  return `0.${'0'.repeat(-Number(exponent) - 1)}${mantissa.replace('.', '')}`;
+};
+
+// A cyan in an ICCBased CMYK space whose Range runs to 2.
+const ranged = (cyan: number): SourcePage => ({
+  content: `/I cs ${String(cyan)} 0 0 0 sc ${SQUARE}`,
+  resources: '/ColorSpace<</I[/ICCBased 5 0 R]>>',
+  objects: [{ number: 5, body: streamBody('/N 4/Range[0 2 0 2 0 2 0 2]', '') }],
+});
+
 describe('convertPageToItems', () => {
   it.each(ROWS)('converts or refuses as $construct: $case', ({ construct, converts, kept = SQUARE_ITEM, refuses }) => {
     expect(convert(converts).placements).toStrictEqual([{ item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [kept] }, refused: [], approximated: [] }]);
@@ -407,7 +577,7 @@ describe('convertPageToItems', () => {
   });
 
   it('counts each construct over the page in the order first met', () => {
-    expect(convert({ content: `1 g ${SQUARE} /S sh ${SQUARE} /S sh 1 g ${SQUARE}`, resources: `/Shading<</S ${AXIAL}>>` }).placements).toStrictEqual([
+    expect(convert({ content: `1 0 0 rg ${SQUARE} /S sh ${SQUARE} /S sh 1 0 0 rg ${SQUARE}`, resources: `/Shading<</S ${AXIAL}>>` }).placements).toStrictEqual([
       {
         item: undefined,
         refused: [
@@ -420,7 +590,7 @@ describe('convertPageToItems', () => {
   });
 
   it('refuses a paint two rows refuse under the earlier, blend mode before colour space', () => {
-    expect(convert({ content: `/G gs 1 g ${SQUARE}`, resources: '/ExtGState<</G<</BM/Multiply>>>>' }).placements[0]?.refused).toStrictEqual([
+    expect(convert({ content: `/G gs 1 0 0 rg ${SQUARE}`, resources: '/ExtGState<</G<</BM/Multiply>>>>' }).placements[0]?.refused).toStrictEqual([
       { construct: 'blend-mode', count: 1 },
     ]);
   });
@@ -565,11 +735,11 @@ describe('convertPageToItems', () => {
   it('reads each node of a clip chain the walk shares between paints once', () => {
     const document = loadDocument(sourcePdf({ content: `${'0 0 200 100 re W n '.repeat(30)}${CMYK} ${`${SQUARE} `.repeat(40)}` }));
     vi.mocked(enclosesArea).mockClear();
-    // 30 nodes under 40 fills: each node once, where reading the chain for each paint reads 1,200.
+    // 30 nodes under 40 fills: each node once plus each fill's own path once, 70 reads, where reading the chain for each paint reads 1,240.
     expect(converted(document, { placements: [AT_ORIGIN, AT_ORIGIN] }).result.placements[0]?.refused).toStrictEqual([
       { construct: 'nesting-depth', count: 40 },
     ]);
-    expect(vi.mocked(enclosesArea)).toHaveBeenCalledTimes(30);
+    expect(vi.mocked(enclosesArea)).toHaveBeenCalledTimes(70);
   });
 
   // Two fills, B as a fill and a stroke, and a fill and a stroke of a path without a segment, which paint nothing.
@@ -821,6 +991,166 @@ describe('convertPageToItems', () => {
       const call = (): PageItems => convert({ content: SQUARE }, { placements: [AT_ORIGIN, { matrix, clip: AT_ORIGIN.clip }] });
       expect(call).toThrow(InvalidArgumentError);
       expect(call).toThrow(expect.objectContaining({ argument: 'options.placements[1].matrix' }));
+    });
+  });
+
+  describe('colours', () => {
+    it('converts DeviceGray 0.3 fills and strokes as process 0 0 0 0.7 with no approximation', () => {
+      expect(convert({ content: `0.3 g ${SQUARE} 0.3 G 0 0 10 10 re S` }).placements).toStrictEqual(
+        placed([{ ...paintedSquare({ kind: 'process', cmyk: [0, 0, 0, 0.7] }), stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 0.7] }, width: 1 } }]),
+      );
+    });
+
+    it('converts a four-component ICCBased colour as process components, listed as icc-profile-dropped', () => {
+      expect(convert(ICC_FILL).placements).toStrictEqual(placed([ICC_SQUARE], [{ approximation: 'icc-profile-dropped', count: 1 }]));
+    });
+
+    it('converts an ICCBased CMYK component of 1 under a Range to 2 and refuses the next double past it', () => {
+      expect(convert(ranged(1)).placements).toStrictEqual(
+        placed([paintedSquare({ kind: 'process', cmyk: [1, 0, 0, 0] })], [{ approximation: 'icc-profile-dropped', count: 1 }]),
+      );
+      expect(convert(ranged(nextAbove(1))).placements).toStrictEqual([
+        { item: undefined, refused: [{ construct: 'colour-space', count: 1 }], approximated: [] },
+      ]);
+    });
+
+    it('refuses an overprinting ICCBased CMYK fill under OPM 0 and carries its overprint under OPM 1', () => {
+      expect(convert(overprintingIcc(0)).placements).toStrictEqual([
+        { item: undefined, refused: [{ construct: 'overprint-mode', count: 1 }], approximated: [] },
+      ]);
+      expect(convert(overprintingIcc(1)).placements).toStrictEqual(
+        placed([paintedSquare({ kind: 'process', cmyk: [0, 0.25, 0.75, 0.125] }, true)], [{ approximation: 'icc-profile-dropped', count: 1 }]),
+      );
+    });
+
+    it('carries the overprint of a Separation fill under OPM 0, which applies only to process colours', () => {
+      const page = spotFill(separation('Gold'));
+      expect(
+        convert({ ...page, content: `/G gs ${page.content}`, resources: `${page.resources ?? ''}/ExtGState<</G<</op true/OPM 0>>>>` }).placements,
+      ).toStrictEqual(placed([paintedSquare({ kind: 'spot', spot: GOLD, tint: 1 }, true)]));
+    });
+
+    it('converts a Separation painted at 0.5 through a linear Type 2 transform exactly and through a non-linear Type 4 one with the full-tint alternate, listed', () => {
+      expect(convert(spotFill(separation('Gold'), '0.5')).placements).toStrictEqual(placed([paintedSquare({ kind: 'spot', spot: GOLD, tint: 0.5 })]));
+      expect(convert(spotFill(separation('Black#20ink', '/DeviceCMYK 5 0 R'), '0.5', [SQUARED()])).placements).toStrictEqual(
+        placed([paintedSquare({ kind: 'spot', spot: BLACK, tint: 0.5 })], [{ approximation: 'tint-transform-linearized', count: 1 }]),
+      );
+    });
+
+    it('converts a Separation with a DeviceGray alternate as 0 0 0 1−g at full tint, comparing its tints in that black', () => {
+      // At 0.5 the grey is 0.7, black 0.3, half the full tint's black 0.6, while half the full tint's grey 0.4 is 0.2.
+      expect(convert(spotFill(separation('Gold', '/DeviceGray <</FunctionType 2/Domain[0 1]/C0[1]/C1[0.4]/N 1>>'), '0.5')).placements).toStrictEqual(
+        placed([paintedSquare({ kind: 'spot', spot: { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0, 0, 0.6] } }, tint: 0.5 })]),
+      );
+    });
+
+    it.each([
+      { case: 'exactly the tolerance, converted', cyan: TOLERANCE, approximated: [] },
+      { case: 'the next double past it, listed', cyan: nextAbove(TOLERANCE), approximated: [{ approximation: 'tint-transform-linearized', count: 1 }] },
+    ] as const)('takes a cyan at 0.5 that differs from 0.5 × 0 by $case', ({ cyan, approximated }) => {
+      // C = 4·cyan·t·(1 − t) and K = t: cyan at 0.5 and 0 at 1, with every product exact.
+      const program = `{ dup dup 1 exch sub mul ${plainDecimal(4 * cyan)} mul exch 0 exch 0 exch }`;
+      const page = spotFill(separation('Gold', '/DeviceCMYK 5 0 R'), '0.5', [
+        { number: 5, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1 0 1]', program) },
+      ]);
+      const alternates: Array<ReadonlyArray<number> | undefined> = [];
+      walkGeometry(loadDocument(sourcePdf(page)), 0, paint => {
+        alternates.push(paint.operation !== 'clip' && paint.mark === 'colour' ? paint.colour.alternate?.components : undefined);
+        return undefined;
+      });
+      expect(alternates).toStrictEqual([[cyan, 0, 0, 0.5]]);
+      expect(convert(page).placements).toStrictEqual(
+        placed([paintedSquare({ kind: 'spot', spot: { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0, 0, 1] } }, tint: 0.5 })], approximated),
+      );
+    });
+
+    it('refuses a Separation whose alternate at tint 1.0 leaves the alternate space, against one that stays in it', () => {
+      // K = 2t is 1 at the painted tint 0.5 and 2 at 1.0, past DeviceCMYK's range, while K = t is 0.5 and 1.
+      expect(convert(scaledTint('{ 2 mul 0 exch 0 exch 0 exch }')).placements).toStrictEqual([
+        { item: undefined, refused: [{ construct: 'colour-space', count: 1 }], approximated: [] },
+      ]);
+      expect(convert(scaledTint('{ 0 exch 0 exch 0 exch }')).placements).toStrictEqual(
+        placed([paintedSquare({ kind: 'spot', spot: { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0, 0, 1] } }, tint: 0.5 })]),
+      );
+    });
+
+    it('refuses the later of two colorants of one name with different full-tint alternates and converts two with the same one', () => {
+      expect(convert(twice('0 0.25 0.75 0.5')).placements).toStrictEqual([
+        { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [GOLD_SQUARE] }, refused: [{ construct: 'spot-identity', count: 1 }], approximated: [] },
+      ]);
+      expect(convert(twice('0 0.25 0.75 0.125')).placements).toStrictEqual(placed([GOLD_SQUARE, { ...GOLD_SQUARE, geometry: rectangle(20, 0, 30, 10) }]));
+    });
+
+    it('refuses a stroke of a colorant whose full-tint alternate differs from an earlier stroke or fill of its name', () => {
+      const goldStroke: PathItem = { kind: 'path', geometry: rectangle(0, 0, 10, 10), stroke: { paint: { kind: 'spot', spot: GOLD, tint: 1 }, width: 1 } };
+      expect(convert(twice('0 0.25 0.75 0.5', '/A CS 1 SC 0 0 10 10 re S /B CS 1 SC 20 0 10 10 re S')).placements).toStrictEqual([
+        { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [goldStroke] }, refused: [{ construct: 'spot-identity', count: 1 }], approximated: [] },
+      ]);
+      expect(convert(twice('0 0.25 0.75 0.5', `/A cs 1 sc ${SQUARE} /B CS 1 SC 20 0 10 10 re S`)).placements).toStrictEqual([
+        { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [GOLD_SQUARE] }, refused: [{ construct: 'spot-identity', count: 1 }], approximated: [] },
+      ]);
+    });
+
+    it('takes no colorant or approximation from a fill or stroke of a path without a segment, which paints nothing', () => {
+      const halfK = paintedSquare({ kind: 'spot', spot: { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.25, 0.75, 0.5] } }, tint: 1 });
+      expect(convert(twice('0 0.25 0.75 0.5', `/A cs 1 sc 0 0 m f /B cs 1 sc ${SQUARE}`)).placements).toStrictEqual(placed([halfK]));
+      expect(convert(twice('0 0.25 0.75 0.5', `/A CS 1 SC 0 0 m S /B cs 1 sc ${SQUARE}`)).placements).toStrictEqual(placed([halfK]));
+      expect(convert({ ...ICC_FILL, content: '/S cs 0 0.25 0.75 0.125 sc 0 0 m f' }).placements).toStrictEqual([
+        { item: undefined, refused: [], approximated: [] },
+      ]);
+    });
+
+    it('refuses a Shift_JIS colorant whose name reads as the text of an earlier UTF-8 one', () => {
+      // 金 as UTF-8, E9 87 91, and as Shift_JIS, 8B E0.
+      const page: SourcePage = {
+        content: `/A cs 1 sc ${SQUARE} /B cs 1 sc 20 0 10 10 re f`,
+        resources: `/ColorSpace<</A ${separation('#E9#87#91')}/B ${separation('#8B#E0')}>>`,
+      };
+      expect(convert(page).placements).toStrictEqual([
+        {
+          item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [paintedSquare({ kind: 'spot', spot: { ...GOLD, name: '金' }, tint: 1 })] },
+          refused: [{ construct: 'spot-identity', count: 1 }],
+          approximated: [],
+        },
+      ]);
+    });
+
+    it('writes a Shift_JIS colorant name with its exact bytes, which read back', () => {
+      // 金色 in Shift_JIS.
+      const bytes = Uint8Array.of(0x8b, 0xe0, 0x90, 0x46);
+      const spot: SpotColor = { ...GOLD, name: '金色', nameBytes: bytes };
+      const { result, files } = converted(loadDocument(sourcePdf(spotFill(separation('#8B#E0#90#46'), '0.5'))), { placements: [AT_ORIGIN] });
+      expect(result.placements).toStrictEqual(placed([paintedSquare({ kind: 'spot', spot, tint: 0.5 })]));
+      const [group] = readBack(files[0]);
+      const [path] = group?.kind === 'clipGroup' ? group.items : [];
+      expect(path?.kind === 'path' ? path.fill?.paint : undefined).toStrictEqual({ kind: 'spot', spot, tint: 0.5 });
+    });
+
+    it('lists an approximation only in the placements that write its paint, once for each paint of B', () => {
+      const page: SourcePage = {
+        content: '/I cs 0 0.25 0.75 0.125 sc /T CS 0.5 SC 0 0 10 10 re B 20 0 10 10 re S',
+        resources: `/ColorSpace<</I[/ICCBased 5 0 R]/T ${separation('Black#20ink', '/DeviceCMYK 6 0 R')}>>`,
+        objects: [ICC_PROFILE(4), SQUARED(6)],
+      };
+      const offCanvas: PagePlacement = { matrix: [1, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 9000, 100) };
+      expect(convert(page, { placements: [AT_ORIGIN, offCanvas] }).placements).toStrictEqual([
+        {
+          item: {
+            kind: 'clipGroup',
+            clip: AT_ORIGIN.clip,
+            items: [
+              { ...ICC_SQUARE, stroke: { paint: { kind: 'spot', spot: BLACK, tint: 0.5 }, width: 1 } },
+              { kind: 'path', geometry: rectangle(20, 0, 30, 10), stroke: { paint: { kind: 'spot', spot: BLACK, tint: 0.5 }, width: 1 } },
+            ],
+          },
+          refused: [],
+          approximated: [
+            { approximation: 'icc-profile-dropped', count: 1 },
+            { approximation: 'tint-transform-linearized', count: 2 },
+          ],
+        },
+        { item: undefined, refused: [{ construct: 'off-canvas', count: 3 }], approximated: [] },
+      ]);
     });
   });
 });
