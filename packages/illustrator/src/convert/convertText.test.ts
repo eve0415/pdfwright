@@ -2,7 +2,7 @@ import type { ClipGroup, Coordinate, Item, PathGeometry, PathItem, Point, Segmen
 import type { ConvertPageToItemsOptions, PageItems, PagePlacement, RefusedConstruct } from './convertPageToItems.ts';
 import type { TestObject } from '@pdfwright/core/testing';
 
-import { ResourceLimitError, loadDocument, pdfDate } from '@pdfwright/core';
+import { ResourceLimitError, createBudget, loadDocument, pdfDate } from '@pdfwright/core';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
@@ -606,3 +606,31 @@ describe('maxPathPoints', () => {
     expect(below).toThrow(expect.objectContaining({ reason: 'max-path-points' }));
   });
 });
+
+describe('maxFontBytes', () => {
+  it('forwards maxFontBytes to the walk, which keeps the program at the bytes it counts for it and refuses its glyphs one byte below', () => {
+    const page: SourcePage = { content: 'BT /T 16 Tf (l) Tj ET' };
+    expect(refused(convert(page, { maxFontBytes: FONT_BYTES }))).toStrictEqual([]);
+    expect(refused(convert(page, { maxFontBytes: FONT_BYTES - 1 }))).toStrictEqual([{ construct: 'text-outline-not-kept', count: 1 }]);
+  });
+});
+
+// The bytes the walk's store of font programs counts for the label TrueType program.
+const FONT_BYTES = 2988;
+
+describe('maxProcessedBytes', () => {
+  it('bounds the walk with its reads of glyph outlines, at the figure an enclosing budget records and not one byte lower', () => {
+    const page: SourcePage = { content: 'BT /T 16 Tf 2 Tr (lo) Tj ET' };
+    const document = loadDocument(sourcePdf(page));
+    const budget = createBudget([document]);
+    budget.run(() => convertPageToItems(document, 0, { placements: [AT_ORIGIN] }));
+    expect(budget.processedBytes.spent).toBe(TEXT_PROCESSED);
+    expect(items(convert(page, { maxProcessedBytes: TEXT_PROCESSED }))).toHaveLength(2);
+    const below = (): PageItems => convert(page, { maxProcessedBytes: TEXT_PROCESSED - 1 });
+    expect(below).toThrow(ResourceLimitError);
+    expect(below).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+});
+
+// The processed bytes the conversion of the text page charges, re-recorded whenever core raises CHARGE_REVISION.
+const TEXT_PROCESSED = 19_502;
