@@ -11,6 +11,7 @@ import { interpretPage } from '../../content/interpreter.ts';
 import { IDENTITY, multiply, transformPoint } from '../../content/matrix.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
+import { HeldBytes } from '../../document/heldBytes.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -18,7 +19,7 @@ import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../../testing/textPdf.ts';
 
-import { walkGeometry } from './walkGeometry.ts';
+import { walkGeometry, walkGeometryHeld } from './walkGeometry.ts';
 import { walkPaints } from './walkPaints.ts';
 
 interface Walked {
@@ -405,6 +406,40 @@ describe('limits of the draw handler', () => {
     expect([atLimit.paints.map(({ line }) => line?.dash.length), atLimit.walk.complete]).toStrictEqual([[1536], true]);
     expect(refusedReason(heldDashes(1537))).toBe('graphics-state-operands');
     expect(readByWalkPaints(heldDashes(1537))).toBe(true);
+  });
+});
+
+// With no parsed object kept between reads, the document's caches count nothing, so the counted peak is where the call refuses.
+const uncached = (bytes: Uint8Array): ReturnType<typeof loadDocument> => loadDocument(bytes, { parsedObjectCacheBytes: 0 });
+
+describe('held bytes', () => {
+  // Two rectangles and a text clip of two glyphs, nested, twice between q and Q: what Q drops is given back, so the clips of one group are counted at once and those of two would count twice.
+  const group = 'q 0.5 0.5 9 9 re W n 1.5 1.5 7 7 re W n BT /F1 1 Tf 7 Tr 2 2 Td (AB) Tj ET Q ';
+  const nested = bytesOf({ content: `${group}${group}0 0 1 1 re f`, resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' });
+
+  // The clipping paths of one group take 4,799 bytes, which the ledger counts at 1.1 times: the interpreter's 69 bytes for each rectangle, 164 for each glyph and 1,181 for Helvetica, and the copies' 640 bytes a node and 88 a point, a glyph three points.
+  it("counts the walk's copies of the clipping paths kept beside the interpreter's, and gives them back at Q", () => {
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    const walk = walkGeometryHeld(uncached(nested), 0, () => undefined, {}, held);
+    expect([walk.complete, held.usedBytes, held.peakBytes, held.accounts.find(({ holder }) => holder === 'The clipping paths')?.peakBytes]).toStrictEqual([
+      true,
+      0,
+      12_629,
+      4799,
+    ]);
+  });
+
+  it('walks the page under a maxHeldBytes of its peak and refuses it one byte below with max-held-bytes', () => {
+    const atPeak = walkGeometry(uncached(nested), 0, () => undefined, { maxHeldBytes: 12_629 });
+    expect(atPeak.complete).toBe(true);
+    let refused: unknown;
+    try {
+      walkGeometry(uncached(nested), 0, () => undefined, { maxHeldBytes: 12_628 });
+    } catch (error: unknown) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(ResourceLimitError);
+    expect(refused).toStrictEqual(expect.objectContaining({ reason: 'max-held-bytes' }));
   });
 });
 

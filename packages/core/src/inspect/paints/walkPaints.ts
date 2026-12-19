@@ -364,8 +364,10 @@ const freezeSource = (source: ContentSource): PaintSource => {
  */
 export interface PaintExtension<G extends object, E extends object> {
   readonly start: (walk: PaintWalkHandle<E>) => PaintFields<G>;
-  /** The bounds on the clipping paths kept that the walk gives the content interpretation in place of its defaults; absent, the interpretation's defaults. */
-  readonly clips?: Required<Pick<InterpretOptions, 'maxClipPaths' | 'maxClipPathBytes'>>;
+  /** The bounds on the clipping paths kept that the walk gives the content interpretation in place of its defaults, and what `kept.clips` takes for the walk's copy of each clipping path kept while a held-bytes ledger with a bound counts it (InterpretOptions `kept.clipCopies`); absent, the interpretation's defaults and no copies. */
+  readonly clips?: Required<Pick<InterpretOptions, 'maxClipPaths' | 'maxClipPathBytes'>> & {
+    readonly copies: { readonly node: number; readonly point: number };
+  };
 }
 
 /** What a walker lends its extension. */
@@ -1158,6 +1160,7 @@ const walk = <G extends object, E extends object>(
                   content: holding.account('The kept content'),
                   fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
                   forms: holding.account('The form states'),
+                  ...(clips === undefined ? null : { clipCopies: clips.copies }),
                 },
           paint: (event, _font, shape) => walker.paint(event, shape),
           ...(draw === undefined ? null : { draw }),
