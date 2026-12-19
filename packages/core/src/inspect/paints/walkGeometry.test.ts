@@ -446,6 +446,51 @@ describe('held bytes', () => {
     expect(refused).toStrictEqual(expect.objectContaining({ reason: 'max-held-bytes' }));
     expect(refused instanceof Error ? /^(.+?) would hold more than /u.exec(refused.message)?.[1] : undefined).toBe('The clipping paths');
   });
+
+  // Two fills of 1,000 points in a tiling pattern's colour, each giving an area node, a copy of its path in page space; the second paint gives back what the first's node holds.
+  const tiledFills = (): Uint8Array => {
+    const fill = `0 0 m${' 1 0 l 0 1 l'.repeat(499)} 1 1 l f `;
+    return bytesOf({ content: `/Pattern cs /P1 scn ${fill}${fill}`, resources: PATTERN }, tiling('0 1 0 rg 0 0 5 5 re f'));
+  };
+
+  // An area node of 1,000 points takes 640 bytes and 88 a point, 88,640, held once at a time.
+  it("counts the walk's copy of each tiling pattern's area and gives it back at the next paint", () => {
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    const items: Array<GeometryPaint | GeometryClip> = [];
+    const walk = walkGeometryHeld(uncached(tiledFills()), 0, item => void items.push(item), {}, held);
+    expect(items.flatMap(item => (item.operation === 'clip' && item.clip.kind === 'pattern-fill' ? [item.clip.path?.points.length] : []))).toStrictEqual([
+      2000, 2000,
+    ]);
+    expect([walk.complete, held.usedBytes, held.peakBytes, held.accounts.find(({ holder }) => holder === 'The tiling areas')?.peakBytes]).toStrictEqual([
+      true,
+      0,
+      92_368,
+      88_640,
+    ]);
+  });
+
+  // The reason and holder of the ResourceLimitError walking tiledFills under `maxHeldBytes` throws, undefined when it returns; any other error is thrown on.
+  const refusal = (maxHeldBytes: number): readonly [string, string | undefined] | undefined => {
+    try {
+      walkGeometry(uncached(tiledFills()), 0, () => undefined, { maxHeldBytes });
+    } catch (error: unknown) {
+      if (error instanceof ResourceLimitError) {
+        return [error.reason, /^(.+?) would hold more than /u.exec(error.message)?.[1]];
+      }
+      throw error;
+    }
+    return undefined;
+  };
+
+  // The ledger holds 2,176 bytes when the first area is reserved, so a bound of 90,815 refuses the area itself, where one without its 88 bytes a point would pass it.
+  it("walks the page under a maxHeldBytes of its peak, refuses it one byte below, and refuses a tiling pattern's area one byte below what it needs", () => {
+    expect([refusal(92_368), refusal(92_367), refusal(90_816), refusal(90_815)]).toStrictEqual([
+      undefined,
+      ['max-held-bytes', 'The content interpretation'],
+      ['max-held-bytes', 'The clipping paths'],
+      ['max-held-bytes', 'The tiling areas'],
+    ]);
+  });
 });
 
 describe('options', () => {
