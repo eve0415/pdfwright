@@ -292,8 +292,18 @@ const filled = (cmyk: readonly [number, number, number, number], left: number, b
 });
 
 // Each W n intersects the clip in force, a node whose parent is the one before; ca 0.5 puts the fill in a group of its own.
-const nested = (count: number, alpha = ''): PageItems =>
-  convert({ content: `${'0 0 200 100 re W n '.repeat(count)}${alpha}${CMYK} ${SQUARE}`, resources: '/ExtGState<</A<</ca 0.5>>>>' });
+const nested = (count: number, alpha = '', paint = SQUARE): SourcePage => ({
+  content: `${'0 0 200 100 re W n '.repeat(count)}${alpha}${CMYK} 0 1 0 0 K ${paint}`,
+  resources: '/ExtGState<</A<</ca 0.5>>>>',
+});
+// The clips inside a transparency group drawn at ca 0.5, which spends three levels, under the clip of its BBox.
+const nestedInGroup = (count: number): SourcePage => ({
+  content: '/A gs /X Do',
+  resources: '/ExtGState<</A<</ca 0.5>>>>/XObject<</X 5 0 R>>',
+  objects: [form('/Group<</S/Transparency>>', `${'0 0 50 50 re W n '.repeat(count)}${CMYK} ${SQUARE}`)],
+});
+// An outline that leaves the page box, so that the box spends a level of its own.
+const PAST_BOX: PagePlacement = { matrix: [1, 0, 0, 1, 0, 0], clip: rectangle(-5, 0, 200, 100) };
 const depth = (items: ReadonlyArray<Item>): number => {
   const [first] = items;
   return first === undefined || first.kind === 'path' || first.kind === 'raster' ? 0 : 1 + depth(first.items);
@@ -306,7 +316,7 @@ const BLACK_FILL = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
 const MAGENTA_STROKE = { paint: { kind: 'process', cmyk: [0, 1, 0, 0] }, width: 1 } as const;
 
 // A transparency group drawn at alpha 0.5 under a W n clip: two overlapping fills, the second under a clip set inside the group.
-const grouped = (draws: number): ReadonlyArray<Item> | undefined =>
+const grouped = (draws: number, attributes = ''): ReadonlyArray<Item> | undefined =>
   convert({
     content: `q 0 0 120 90 re W n /A gs ${'/F Do '.repeat(draws)}Q`,
     resources: '/ExtGState<</A<</ca 0.5>>>>/XObject<</F 5 0 R>>',
@@ -314,7 +324,7 @@ const grouped = (draws: number): ReadonlyArray<Item> | undefined =>
       {
         number: 5,
         body: streamBody(
-          '/Type/XObject/Subtype/Form/BBox[0 0 100 80]/Group<</S/Transparency>>',
+          `/Type/XObject/Subtype/Form/BBox[0 0 100 80]/Group<</S/Transparency${attributes}>>`,
           `${CMYK} 10 10 40 40 re f q 30 30 50 40 re W n 1 0 0 0 k 30 30 40 40 re f Q`,
         ),
       },
@@ -402,15 +412,62 @@ describe('convertPageToItems', () => {
     ]);
   });
 
-  it('carries overprint under OPM 1 on fills and strokes', () => {
-    const page: SourcePage = { content: `/G gs ${CMYK} 0 1 0 0 K 0 0 10 10 re B`, resources: '/ExtGState<</G<</op true/OP false/OPM 1>>>>' };
+  it.each([
+    { op: true, OP: false },
+    { op: false, OP: true },
+  ])('carries overprint under OPM 1 on fills and strokes, op $op and OP $OP', ({ op, OP }) => {
+    const page: SourcePage = {
+      content: `/G gs ${CMYK} 0 1 0 0 K 0 0 10 10 re B`,
+      resources: `/ExtGState<</G<</op ${String(op)}/OP ${String(OP)}/OPM 1>>>>`,
+    };
+    const fill = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
+    const stroke = { paint: { kind: 'process', cmyk: [0, 1, 0, 0] }, width: 1 } as const;
     expect(convert(page).placements[0]?.item?.items).toStrictEqual([
-      {
-        ...SQUARE_ITEM,
-        fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, overprint: true },
-        stroke: { paint: { kind: 'process', cmyk: [0, 1, 0, 0] }, width: 1 },
-      },
+      { ...SQUARE_ITEM, fill: op ? { ...fill, overprint: true } : fill, stroke: OP ? { ...stroke, overprint: true } : stroke },
     ]);
+  });
+
+  it('takes the walk complete flag and warnings', () => {
+    // MuPDF, Ghostscript and Poppler end the inline image's data at AEI, which the walk reads as data, so that the rest of the stream is not read.
+    expect(convert({ content: `BI /IM true /W 8 /H 1 ID AEI ${CMYK} ${SQUARE}` })).toStrictEqual({
+      placements: [{ item: undefined, refused: [{ construct: 'image', count: 1 }], approximated: [] }],
+      complete: false,
+      warnings: [expect.objectContaining({ code: 'renderers-differ' })],
+    });
+    expect(convert({ content: `${CMYK} ${SQUARE}` })).toStrictEqual({ placements: annotated([]), complete: true, warnings: [] });
+  });
+
+  it('reads the box and the optional content the options name', () => {
+    const cropped: SourcePage = { content: `${CMYK} 30 40 10 10 re f`, entries: '/CropBox[10 20 110 70]' };
+    expect(convert(cropped, { placements: [{ matrix: [1, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 100, 50) }] }).placements[0]?.item?.items).toStrictEqual([
+      filled([0, 0, 0, 1], 20, 20, 30, 30),
+    ]);
+    expect(convert(cropped, { box: 'MediaBox' }).placements[0]?.item?.items).toStrictEqual([filled([0, 0, 0, 1], 30, 40, 40, 50)]);
+    // The catalog turns L1 off, and the selection turns L1 on and L2 off.
+    expect(
+      convert(layered('/OFF[5 0 R]'), { placements: [scaled], optionalContent: { on: [{ kind: 'reference', objectNumber: 5, generation: 0 }] } }).placements[0]
+        ?.item?.items,
+    ).toStrictEqual([
+      {
+        kind: 'clipGroup',
+        clip: rectangle(10, 20, 310, 180),
+        items: [{ kind: 'clipGroup', clip: rectangle(30, 40, 230, 160), items: [filled([1, 0, 0, 0], 50, 60, 110, 120)] }],
+      },
+      filled([0, 0, 1, 0], 10, 20, 30, 40),
+    ]);
+  });
+
+  it('refuses an annotation that is not printed only when annotations is all', () => {
+    const page: SourcePage = {
+      content: `${CMYK} ${SQUARE}`,
+      entries: '/Annots[5 0 R]',
+      objects: [
+        { number: 5, body: '<</Type/Annot/Subtype/Square/Rect[0 0 50 50]/AP<</N 6 0 R>>>>' },
+        { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]', `${CMYK} 0 0 50 50 re f`) },
+      ],
+    };
+    expect(convert(page).placements).toStrictEqual(annotated([]));
+    expect(convert(page, { annotations: 'all' }).placements).toStrictEqual(annotated([{ construct: 'annotation', count: 1 }]));
   });
 
   describe('clips and optional content', () => {
@@ -462,14 +519,33 @@ describe('convertPageToItems', () => {
       ]);
     });
 
+    // `depth` counts the placement's clip, the box, the clips and the groups around the item.
     it.each([
-      { case: 'a fill', alpha: '', deepest: 25 },
-      { case: 'a fill in a group of its alpha, which spends three levels', alpha: '/A gs ', deepest: 22 },
-    ])('writes $case under the most clips the page nests and refuses it under one more', ({ alpha, deepest }) => {
-      const kept = nested(deepest, alpha).placements[0];
-      // The placement's clip, the clips and, for the alpha, the group.
-      expect([kept?.refused, depth(kept?.item === undefined ? [] : [kept.item])]).toStrictEqual([[], deepest + 1 + (alpha === '' ? 0 : 1)]);
-      expect(nested(deepest + 1, alpha).placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'nesting-depth', count: 1 }], approximated: [] }]);
+      { case: 'a fill', page: (count: number) => nested(count), placement: AT_ORIGIN, deepest: 25, depth: 26, count: 1 },
+      {
+        case: 'a fill in a group of its alpha, which spends three levels',
+        page: (count: number) => nested(count, '/A gs '),
+        placement: AT_ORIGIN,
+        deepest: 22,
+        depth: 24,
+        count: 1,
+      },
+      { case: 'a fill inside the page box clip', page: (count: number) => nested(count), placement: PAST_BOX, deepest: 24, depth: 26, count: 1 },
+      {
+        case: 'B, its fill and stroke one item, inside the page box clip',
+        page: (count: number) => nested(count, '', '0 0 10 10 re B'),
+        placement: PAST_BOX,
+        deepest: 24,
+        depth: 26,
+        count: 2,
+      },
+      { case: 'a fill inside a transparency group of alpha 0.5 and its BBox', page: nestedInGroup, placement: AT_ORIGIN, deepest: 21, depth: 24, count: 1 },
+    ])('writes $case under the most clips the page nests and refuses it under one more', ({ page, placement, deepest, depth: levels, count }) => {
+      const kept = convert(page(deepest), { placements: [placement] }).placements[0];
+      expect([kept?.refused, depth(kept?.item === undefined ? [] : [kept.item])]).toStrictEqual([[], levels]);
+      expect(convert(page(deepest + 1), { placements: [placement] }).placements).toStrictEqual([
+        { item: undefined, refused: [{ construct: 'nesting-depth', count }], approximated: [] },
+      ]);
     });
   });
 
@@ -486,6 +562,13 @@ describe('convertPageToItems', () => {
   describe('alpha and transparency groups', () => {
     it('writes B at alpha constants 1 as one item', () => {
       expect(filledAndStroked('/ca 1/CA 1')).toStrictEqual([{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL, stroke: MAGENTA_STROKE }]);
+    });
+
+    it('keeps a fill and a stroke of the same path apart when a clip is set between them', () => {
+      expect(convert({ content: `${CMYK} 0 1 0 0 K 0 0 10 10 re f 0 0 5 5 re W n 0 0 10 10 re S` }).placements[0]?.item?.items).toStrictEqual([
+        { kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL },
+        { kind: 'clipGroup', clip: rectangle(0, 0, 5, 5), items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, stroke: MAGENTA_STROKE }] },
+      ]);
     });
 
     it('writes B* at alpha constants 1 as one item under the even-odd rule, though its fill and stroke differ in rule', () => {
@@ -529,6 +612,10 @@ describe('convertPageToItems', () => {
 
     it('puts the paints of one draw of a group in one group inside the clip it is drawn under, holding its BBox and inner clips', () => {
       expect(grouped(1)).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 120, 90), items: [GROUP_ITEM] }]);
+    });
+
+    it('carries the isolated attribute of a group', () => {
+      expect(grouped(1, '/I true')).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 120, 90), items: [{ ...GROUP_ITEM, isolated: true }] }]);
     });
 
     it('gives each draw of a group a group of its own', () => {
@@ -633,6 +720,14 @@ describe('convertPageToItems', () => {
       expect(boxed(rectangle(-5, 0, 200, 100))).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items: [SQUARE_ITEM] }]);
       expect(boxed(rectangle(0, 0, 200, 100.02))).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items: [SQUARE_ITEM] }]);
       expect(boxed(rectangle(1, 1, 199, 99))).toStrictEqual([SQUARE_ITEM]);
+      // The tolerance is 0.01 / (σ1 + σ2) in the box's space: 0.005 at the identity, and 0.0025 under x 2, y 1, whose two axes differ.
+      expect(boxed(rectangle(0, 0, 200, 100.005))).toStrictEqual([SQUARE_ITEM]);
+      expect(boxed(rectangle(0, 0, 200, 100.0051))).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items: [SQUARE_ITEM] }]);
+      const stretched = filled([0, 0, 0, 1], 0, 0, 20, 10);
+      expect(boxed(rectangle(1, 1, 399, 100.0025), [2, 0, 0, 1, 0, 0])).toStrictEqual([stretched]);
+      expect(boxed(rectangle(1, 1, 399, 100.0026), [2, 0, 0, 1, 0, 0])).toStrictEqual([
+        { kind: 'clipGroup', clip: rectangle(0, 0, 400, 100), items: [stretched] },
+      ]);
       // 10.3 + 200 is 210.3 only to the nearest double, which the box's own edge then misses by 2.8e-14.
       expect(boxed(rectangle(10.3, 0.7, 210.3, 100.7), [1, 0, 0, 1, 10.3, 0.7])).toStrictEqual([
         { kind: 'path', geometry: rectangle(10.3, 0.7, 20.3, 10.7), fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } },
