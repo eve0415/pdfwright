@@ -6,6 +6,9 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { dictNumber, syntheticCff } from '../../testing/syntheticCff.ts';
 import { i16, syntheticTrueType, u16 } from '../../testing/syntheticTrueType.ts';
 import { readCffOutlines } from '../glyph/cffOutlines.ts';
@@ -34,13 +37,13 @@ const trueTypeOf = (glyphs: ReadonlyArray<SyntheticGlyph>): OpenTypeFont =>
 const cffOf = (glyphs: ReadonlyArray<SyntheticCffGlyph>, options: Partial<SyntheticCffOptions> = {}): OpenTypeFont =>
   parseOpenTypeFont(syntheticCff({ name: 'Outlines', unitsPerEm: 1000, glyphs, characters: [[0x41, 1]], ...options }));
 
-// The class name and reason of the error a glyphOutline call throws; any other outcome fails the test.
-const refusal = (font: OpenTypeFont, glyph: number): readonly [string, unknown] => {
+// The class and reason of the error a glyphOutline call throws, the class compared by identity; any other outcome fails the test.
+const refusal = (font: OpenTypeFont, glyph: number): readonly [unknown, unknown] => {
   try {
     font.glyphOutline(glyph);
   } catch (error) {
     if (error instanceof Error && 'reason' in error) {
-      return [error.name, error.reason];
+      return [error.constructor, error.reason];
     }
     throw error;
   }
@@ -97,6 +100,15 @@ describe('glyph outlines of TrueType outlines', () => {
     const font = trueTypeOf([{ advance: 500 }, { advance: 300, box: [-50, 0, 150, 100], data }]);
     expect(font.glyphOutline(1)).toStrictEqual({ segments: 'mllh', points: [-50, 0, 150, 0, 150, 100] });
     expect(font.glyphBounds(1)).toStrictEqual([0, 0, 200, 100]);
+  });
+
+  it('refuses a glyph whose header minimum exceeds its maximum, as glyphBounds does, although its points draw an outline', () => {
+    // The header stores an xMin of 200 and an xMax of 100 over the points (0, 0), (200, 0) and (200, 100).
+    const data = [...i16(1, 200, 0, 100, 100), ...u16(2, 0), 0x01, 0x01, 0x01, ...i16(0, 200, 0), ...i16(0, 0, 100)];
+    const font = trueTypeOf([{ advance: 500 }, { advance: 300, box: [200, 0, 300, 100], data }]);
+    expect(() => font.glyphBounds(1)).toThrow(expect.objectContaining({ reason: 'font-invalid' }));
+    expect(() => font.glyphOutline(1)).toThrow(ParseError);
+    expect(() => font.glyphOutline(1)).toThrow(expect.objectContaining({ reason: 'font-invalid' }));
   });
 
   it('returns undefined for an empty loca entry and a glyph of no contours', () => {
@@ -169,20 +181,20 @@ describe('glyph outlines of CFF outlines', () => {
     expect([3, 5].map(glyph => readCffOutlines(table).outline(glyph).path.verbs.length > 0)).toStrictEqual([true, true]);
     expect([font.glyphBounds(6), refusal(font, 4)]).toStrictEqual([
       [0, 0, 100, 100],
-      ['ResourceLimitError', 'font-charstring-steps'],
+      [ResourceLimitError, 'font-charstring-steps'],
     ]);
     expect([3, 4, 5, 6].map(glyph => refusal(font, glyph))).toStrictEqual([
-      ['UnsupportedFeatureError', 'font-cff-seac'],
-      ['ResourceLimitError', 'font-charstring-steps'],
-      ['UnsupportedFeatureError', 'font-glyph-outline'],
-      ['ResourceLimitError', 'font-charstring-steps'],
+      [UnsupportedFeatureError, 'font-cff-seac'],
+      [ResourceLimitError, 'font-charstring-steps'],
+      [UnsupportedFeatureError, 'font-glyph-outline'],
+      [ResourceLimitError, 'font-charstring-steps'],
     ]);
     const cidKeyed = cffOf(glyphs, { globalSubrs, keying: { kind: 'cid', fontDicts: [{}] } });
     expect([3, 4, 5, 6].map(glyph => refusal(cidKeyed, glyph))).toStrictEqual([
-      ['ParseError', 'font-invalid'],
-      ['ResourceLimitError', 'font-charstring-steps'],
-      ['UnsupportedFeatureError', 'font-glyph-outline'],
-      ['ResourceLimitError', 'font-charstring-steps'],
+      [ParseError, 'font-invalid'],
+      [ResourceLimitError, 'font-charstring-steps'],
+      [UnsupportedFeatureError, 'font-glyph-outline'],
+      [ResourceLimitError, 'font-charstring-steps'],
     ]);
     expect(font.glyphOutline(1)).toStrictEqual({ segments: 'mllh', points: [0, 0, 100, 0, 100, 200] });
   });
@@ -195,7 +207,7 @@ describe('glyph outlines of CFF outlines', () => {
       ],
       { extraDict: { top: [...[1 / 2000, 0, 0, 1 / 2000, 0, 0].flatMap(dictNumber), 12, 7] } },
     );
-    expect(refusal(font, 1)).toStrictEqual(['UnsupportedFeatureError', 'font-cff-font-matrix']);
+    expect(refusal(font, 1)).toStrictEqual([UnsupportedFeatureError, 'font-cff-font-matrix']);
   });
 });
 
