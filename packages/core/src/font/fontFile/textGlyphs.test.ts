@@ -5,11 +5,17 @@ import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { loadDocument } from '../../document/loadDocument.ts';
+import { createDocument } from '../../document/pdfDocument.ts';
+import { rect } from '../../document/rect.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { MissingGlyphError } from '../../error/validationError.ts';
+import { extractText } from '../../inspect/text/extractText.ts';
+import { pt } from '../../length/length.ts';
 import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { embedFont } from '../embed/embedFont.ts';
 
 import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
 
@@ -148,6 +154,33 @@ describe('the glyphs show draws for a string', () => {
     expect(TRUE_TYPE.textGlyphs(cluster, 12)).toHaveLength(256);
     expect(() => TRUE_TYPE.textGlyphs(`${cluster}̣`, 12)).toThrow(ResourceLimitError);
     expect(() => TRUE_TYPE.textGlyphs(`${cluster}̣`, 12)).toThrow(expect.objectContaining({ reason: 'glyph-cluster-text' }));
+  });
+});
+
+describe('the glyphs show draws against what it writes', () => {
+  it.each(FONTS)('gives the %s glyph origins, in order, that extractText reads from the content show writes', (_, parsed) => {
+    // A base with two stacked marks after another glyph, and a space, so that the order, the marks' offsets and the pen all show.
+    const text = 'BA\u0323\u0324 B';
+    const document = createDocument();
+    const font = embedFont(document, parsed);
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(120)) }).draw(content => {
+      content.text(builder => {
+        builder.font(font, 12);
+        builder.matrix(1, 0, 0, 1, 0, 0);
+        builder.show(text);
+      });
+    });
+    const page = extractText(loadDocument(document.save().toBytes()), 0);
+    const origins = [
+      [0, 0],
+      [12, -3],
+      [12.1875, -4.875],
+      [6.75, 0],
+      [15, 0],
+      [18, 0],
+    ];
+    expect(page.glyphs.map(glyph => glyph.origin)).toStrictEqual(origins);
+    expect(parsed.textGlyphs(text, 12).map(glyph => [glyph.x, glyph.y])).toStrictEqual(origins);
   });
 });
 
