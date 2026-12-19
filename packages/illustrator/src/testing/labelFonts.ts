@@ -20,66 +20,67 @@ const SHIFTED = [...i16(1, 64, 0, 192, 704), ...u16(3, 0), 0x01, 0x01, 0x01, 0x0
  * - `l` (glyph 8), whose hmtx left side bearing is 192 and whose glyf xMin is 64, so that it is drawn 128 units right of its contour's points (OpenType 1.9.1, glyf, Phantom Points);
  * - .notdef (glyph 0), a rectangle.
  */
-export const labelTrueType = (): OpenTypeFont =>
-  parseOpenTypeFont(
-    syntheticTrueType({
-      name: 'Label-TrueType',
-      unitsPerEm: UNITS_PER_EM,
-      glyphs: [
-        { advance: 512, box: [64, 0, 448, 768] },
-        {
-          advance: 448,
-          box: [0, 0, 384, 384],
-          contours: [
-            [
-              [192, 0, true],
-              [0, 0, false],
-              [0, 192, true],
-              [0, 384, false],
-              [192, 384, true],
-              [384, 384, false],
-              [384, 192, true],
-              [384, 0, false],
-            ],
-            [
-              [192, 96, true],
-              [288, 96, false],
-              [288, 192, true],
-              [288, 288, false],
-              [192, 288, true],
-              [96, 288, false],
-              [96, 192, true],
-              [96, 96, false],
-            ],
+export const labelTrueTypeProgram = (): Uint8Array =>
+  syntheticTrueType({
+    name: 'Label-TrueType',
+    unitsPerEm: UNITS_PER_EM,
+    glyphs: [
+      { advance: 512, box: [64, 0, 448, 768] },
+      {
+        advance: 448,
+        box: [0, 0, 384, 384],
+        contours: [
+          [
+            [192, 0, true],
+            [0, 0, false],
+            [0, 192, true],
+            [0, 384, false],
+            [192, 384, true],
+            [384, 384, false],
+            [384, 192, true],
+            [384, 0, false],
           ],
-        },
-        {
-          advance: 512,
-          box: [64, 64, 448, 448],
-          components: [
-            { glyph: 5, offset: [0, 0], words: true },
-            { glyph: 5, offset: [0, 256], words: true },
+          [
+            [192, 96, true],
+            [288, 96, false],
+            [288, 192, true],
+            [288, 288, false],
+            [192, 288, true],
+            [96, 288, false],
+            [96, 192, true],
+            [96, 96, false],
           ],
-        },
-        { advance: 512, box: [64, 0, 448, 640] },
-        { advance: 0, box: [-320, -192, -192, -64] },
-        { advance: 512, box: [64, 64, 448, 192] },
-        { advance: 0, box: [-320, 768, -192, 896] },
-        { advance: 256 },
-        { advance: 384, box: [192, 0, 320, 704], data: SHIFTED },
-      ],
-      characters: [
-        [0x6f, 1],
-        [0x3d, 2],
-        [0x78, 3],
-        [0x3_23, 4],
-        [0x5f, 5],
-        [0x3_01, 6],
-        [0x20, 7],
-        [0x6c, 8],
-      ],
-    }),
-  );
+        ],
+      },
+      {
+        advance: 512,
+        box: [64, 64, 448, 448],
+        components: [
+          { glyph: 5, offset: [0, 0], words: true },
+          { glyph: 5, offset: [0, 256], words: true },
+        ],
+      },
+      { advance: 512, box: [64, 0, 448, 640] },
+      { advance: 0, box: [-320, -192, -192, -64] },
+      { advance: 512, box: [64, 64, 448, 192] },
+      { advance: 0, box: [-320, 768, -192, 896] },
+      { advance: 256 },
+      { advance: 384, box: [192, 0, 320, 704], data: SHIFTED },
+    ],
+    characters: [
+      [0x6f, 1],
+      [0x3d, 2],
+      [0x78, 3],
+      [0x3_23, 4],
+      [0x5f, 5],
+      [0x3_01, 6],
+      [0x20, 7],
+      [0x6c, 8],
+    ],
+  });
+
+/** `labelTrueTypeProgram`, parsed. */
+export const labelTrueType = (): OpenTypeFont => parseOpenTypeFont(labelTrueTypeProgram());
 
 // Adobe Technical Note #5177, 3.2: a Type 2 integer operand from −1131 to 1131.
 const operand = (value: number): Array<number> => {
@@ -107,12 +108,13 @@ const COUNTER = [
 ];
 
 /** A CFF font for outlined labels, at 1,024 units to the em, whose `あ` (glyph 1) is a square with a square counter whose bottom side is a cubic curve. */
-export const labelCff = (): OpenTypeFont =>
-  parseOpenTypeFont(
-    syntheticCff({
-      name: 'Label-CFF',
-      unitsPerEm: UNITS_PER_EM,
-      glyphs: [{ advance: 512 }, { advance: 640, box: [64, 0, 576, 512], data: COUNTER }],
-      characters: [[0x30_42, 1]],
-    }),
-  );
+export const labelCffProgram = (): Uint8Array =>
+  syntheticCff({
+    name: 'Label-CFF',
+    unitsPerEm: UNITS_PER_EM,
+    glyphs: [{ advance: 512 }, { advance: 640, box: [64, 0, 576, 512], data: COUNTER }],
+    characters: [[0x30_42, 1]],
+  });
+
+/** `labelCffProgram`, parsed. */
+export const labelCff = (): OpenTypeFont => parseOpenTypeFont(labelCffProgram());
