@@ -2,9 +2,10 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { DrawFont } from '../drawFont.ts';
+import type { GlyphOutline } from '../fontFile/parseOpenTypeFont.ts';
 import type { FontOutlines, KeptProgram } from './fontOutlines.ts';
 import type { FontProvider, MissingFont, MissingFontReason } from './fontProvider.ts';
-import type { OutlineWork } from './glyphPath.ts';
+import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
 import { isUint8Array } from '../../bytes/isUint8Array.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -24,9 +25,10 @@ const ORDERING = pdfName('Ordering').bytes;
 /** The most fonts whose entries a FontOutlineReader keeps at once by default; renderPage scales it by `keptStateScaleBytes`. */
 export const MAX_KEPT_FONTS = 1024;
 
-/** A font's outlines, from its own program or from the one fontProvider gave, and what to add to a font-not-drawn warning's detail. */
+/** A font's outlines, from its own program (`embedded`) or from the one fontProvider gave (`provided`), and what to add to a font-not-drawn warning's detail. */
 export interface FontOutlineEntry {
   readonly outlines: FontOutlines;
+  readonly program: 'embedded' | 'provided';
   readonly note: string;
 }
 
@@ -64,6 +66,7 @@ const requestText = ({ name, subtype, reason, flags, ordering }: MissingFont): s
  * A font identity with a provider answer keeps its request and answer across those refreshes, and one whose answer is a program keeps drawing from it without reading the program its descriptor names after the edit, so that an edit giving the font a program of its own reaches it at its next selection. New identities reuse answers by font key and serialized request, and a call with no edits can take the key's first answer without reading the request again.
  * Each distinct request of a key, the first included, charges 256 bytes plus two bytes per code unit of its serialized request before the provider is asked, so that the request strings kept, one for each answer, are bounded by the processed-bytes meter. Programs are counted separately by the program store. The answers last for the call, while the association with a font identity lasts only as long as that identity is held.
  * With `held`, the outline cache takes what it counts through `held.outlines` and the program store through `held.programs`, as each grows and drops, and `releaseHeld` gives back both.
+ * With `copies: 'keep'`, the outline cache keeps each outline's public copy with it, counted with it (GlyphOutlineCache), which `copy` gives.
  */
 export class FontOutlineReader {
   private readonly document: DocumentInternals;
@@ -85,6 +88,7 @@ export class FontOutlineReader {
   // The object revision when the call began, so that while no edit has been made a font key's answer is taken without reading its request again.
   private readonly firstRevision: number;
   private readonly outlinesHeld: HeldCount | undefined;
+  private readonly copies: 'none' | 'keep';
 
   constructor(
     document: DocumentInternals,
@@ -93,6 +97,7 @@ export class FontOutlineReader {
     outlineBytes: number = DEFAULT_GLYPH_OUTLINE_CACHE_BYTES,
     maxFonts: number = MAX_KEPT_FONTS,
     held?: { readonly outlines: HeldCount; readonly programs: HeldCount },
+    copies: 'none' | 'keep' = 'none',
   ) {
     this.document = document;
     this.provider = provider;
@@ -102,7 +107,13 @@ export class FontOutlineReader {
     this.firstRevision = this.revision;
     this.outlineBytes = outlineBytes;
     this.maxFonts = maxFonts;
-    this.cache = new GlyphOutlineCache(this.outlineBytes, this.outlinesHeld);
+    this.copies = copies;
+    this.cache = new GlyphOutlineCache(this.outlineBytes, this.outlinesHeld, copies);
+  }
+
+  /** The public copy the outline cache keeps with the outline `path` while it keeps the outline, with `copies: 'keep'`. */
+  copy(path: GlyphPath): GlyphOutline | undefined {
+    return this.cache.copy(path);
   }
 
   /** Gives back what the outline cache and the program store took through `held`, when the call ends. */
@@ -117,7 +128,7 @@ export class FontOutlineReader {
     if (revision !== this.revision) {
       this.revision = revision;
       this.cache.releaseHeld();
-      this.cache = new GlyphOutlineCache(this.outlineBytes, this.outlinesHeld);
+      this.cache = new GlyphOutlineCache(this.outlineBytes, this.outlinesHeld, this.copies);
       this.fonts = new Map();
       this.lastFont = undefined;
       this.programs.dropUnpinned();
@@ -261,33 +272,33 @@ export class FontOutlineReader {
       return undefined;
     }
     const replacement = fontOutlines(this.document, font.outline, this.cache, this.work, given, this.programs);
-    return replacement.program().kind === 'drawable' ? { outlines: replacement, note: PROVIDED_NOTE } : undefined;
+    return replacement.program().kind === 'drawable' ? { outlines: replacement, program: 'provided', note: PROVIDED_NOTE } : undefined;
   }
 
   private ownEntry(font: DrawFont): FontOutlineEntry {
     const { outline } = font;
     const own = fontOutlines(this.document, outline, this.cache, this.work, undefined, this.programs);
-    let entry: FontOutlineEntry = { outlines: own, note: '' };
+    let entry: FontOutlineEntry = { outlines: own, program: 'embedded', note: '' };
     const status = own.program();
     if (status.kind === 'cannot-draw' && this.provider !== undefined) {
       const answer = this.answer(font, status.reason, this.provider);
       const { given } = answer;
       if (given === undefined) {
-        entry = { outlines: own, note: '; fontProvider gave no program' };
+        entry = { outlines: own, program: 'embedded', note: '; fontProvider gave no program' };
       } else if (typeof given === 'string') {
-        entry = { outlines: own, note: given };
+        entry = { outlines: own, program: 'embedded', note: given };
       } else {
         const replacement = fontOutlines(this.document, outline, this.cache, this.work, given, this.programs);
         const replaced = replacement.program();
         if (replaced.kind === 'drawable') {
-          entry = { outlines: replacement, note: PROVIDED_NOTE };
+          entry = { outlines: replacement, program: 'provided', note: PROVIDED_NOTE };
         } else {
           // The bytes of a program that is not used are not kept; only the note is.
           const note =
             replaced.kind === 'cannot-draw'
               ? `; the program fontProvider gave cannot be drawn: ${replaced.reason}`
               : `; the program fontProvider gave is not kept: ${replaced.detail}`;
-          entry = { outlines: own, note };
+          entry = { outlines: own, program: 'embedded', note };
           answer.given = note;
         }
       }

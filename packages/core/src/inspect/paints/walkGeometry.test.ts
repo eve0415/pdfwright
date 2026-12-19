@@ -860,6 +860,7 @@ const helveticaGlyph = (code: number, matrix: PaintGlyph['matrix'], positionKnow
   gid: undefined,
   matrix,
   positionKnown,
+  outline: undefined,
 });
 
 describe('text glyphs', () => {
@@ -908,8 +909,8 @@ describe('text glyphs', () => {
     const { paints } = walked(bytesOf({ content: 'BT /F1 10 Tf 0 1 -1 0 100 200 Tm <00010002> Tj ET', resources: '/Font<</F1 120 0 R>>' }, objects));
     expect(paints.map(({ glyphs }) => glyphs)).toStrictEqual([
       [
-        { font: '120.0', code: 1, cid: 1, gid: 9, matrix: [0, 0.01, -0.01, 0, 105, 197.5], positionKnown: true },
-        { font: '120.0', code: 2, cid: 2, gid: 11, matrix: [0, 0.01, -0.01, 0, 115, 197.5], positionKnown: true },
+        { font: '120.0', code: 1, cid: 1, gid: 9, matrix: [0, 0.01, -0.01, 0, 105, 197.5], positionKnown: true, outline: undefined },
+        { font: '120.0', code: 2, cid: 2, gid: 11, matrix: [0, 0.01, -0.01, 0, 115, 197.5], positionKnown: true, outline: undefined },
       ],
     ]);
   });
@@ -1548,8 +1549,8 @@ describe('clips', () => {
       undefined,
       undefined,
       [
-        { font: '120.0', code: 65, cid: undefined, gid: undefined, matrix: [0, 0.01, -0.01, 0, 100, 200], positionKnown: true },
-        { font: '120.0', code: 66, cid: undefined, gid: undefined, matrix: [0, 0.01, -0.01, 0, 100, 205], positionKnown: true },
+        { font: '120.0', code: 65, cid: undefined, gid: undefined, matrix: [0, 0.01, -0.01, 0, 100, 200], positionKnown: true, outline: undefined },
+        { font: '120.0', code: 66, cid: undefined, gid: undefined, matrix: [0, 0.01, -0.01, 0, 100, 205], positionKnown: true, outline: undefined },
       ],
     ]);
   });
@@ -1568,8 +1569,8 @@ describe('clips', () => {
     expect(summary(items)).toStrictEqual(['clip 0 glyphs']);
     const [clip] = items;
     expect(clip?.operation === 'clip' && clip.clip.glyphs).toStrictEqual([
-      { font: '120.0', code: 1, cid: 1, gid: 9, matrix: [0, 0.01, -0.01, 0, 100, 200], positionKnown: true },
-      { font: '120.0', code: 2, cid: 2, gid: 11, matrix: [0, 0.01, -0.01, 0, 100, 210], positionKnown: true },
+      { font: '120.0', code: 1, cid: 1, gid: 9, matrix: [0, 0.01, -0.01, 0, 100, 200], positionKnown: true, outline: undefined },
+      { font: '120.0', code: 2, cid: 2, gid: 11, matrix: [0, 0.01, -0.01, 0, 100, 210], positionKnown: true, outline: undefined },
     ]);
   });
 

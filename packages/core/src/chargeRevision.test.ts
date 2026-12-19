@@ -4910,6 +4910,10 @@ const chargeMeasurements = () => {
     'walkPaints.everyDraw': () => charged(paints, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.oncePerState': () => charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
     'walkGeometry.everyDraw': () => charged(paints, document => walkGeometry(document, 0, () => undefined)),
+    // The text of trueTypeTextSource, A, B and A again, under glyphOutlines read: each glyph's outline read once, A's second use taken from the outline cache, and each of the three uses charged its points.
+    'walkGeometry.glyphOutlines': () => charged(inputs.trueTypeTextSource, document => walkGeometry(document, 0, () => undefined, { glyphOutlines: 'read' })),
+    // The text clip of textClipSource, A and B in render mode 7, under glyphOutlines read: the clip node's two glyphs each charged their points once.
+    'walkGeometry.glyphOutlinesClip': () => charged(inputs.textClipSource, document => walkGeometry(document, 0, () => undefined, { glyphOutlines: 'read' })),
     'walkPaints.optionalContentGroups': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.paintGroupsSource, { parsedObjectCacheBytes: 0 });
