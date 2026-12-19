@@ -31,6 +31,8 @@ import {
   interpretPage,
   interpreterLimits,
   paintAlpha,
+  paintOverprint,
+  paintOverprintMode,
   STROKING_MODES,
 } from '../../content/interpreter.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
@@ -85,7 +87,7 @@ export interface WalkPaintsOptions {
   /**
    * `every-draw`, the default, walks a form XObject's paints each time Do draws it. `once-per-state` walks them once for each distinct state that can change them and skips a later draw of the form in an equal state, so a page that places one form many times costs its distinct content: the limits count a skipped draw's Do operation and nothing of the form, neither its decode nor its content.
    * A skipped draw reports no paints and no warnings: its transforms, sources, marked content and optional content groups are not reported, and `paints` and `operations` count only what was walked. `visit` is called only for the paints walked, so it is called fewer times than in `every-draw`, and a callback that acts on its nth call, or returns `'stop'` after a count, sees a different paint there. The set of paints, compared without `sequence`, `transform`, `sources`, `markedContent` and `optionalContentGroups`, `complete` and every judgement made from that set are those of `every-draw`; counts, order and positions are not. The warning codes are the same when both walks keep all warnings. The exception is a form drawn under a finite current transformation matrix whose own `cm` operators or Matrix make a paint's matrix not finite at some placements only: the state compared leaves out the matrix, so a draw where they overflow, after one in an equal state where they do not, is skipped, and its `geometry-not-finite` paints, their `bad-operands` warnings and `complete` can differ from `every-draw`.
-   * The state compared is everything a form inherits that can change a paint: the fill and stroke colour spaces and colours, the font, the text state, the alpha constants, the blend mode, whether a soft mask and a transfer function are set, the enclosing transparency groups, whether optional content hides the draw, how many marked-content sequences are open and whether optional content hides one of them, in any reading and in one renderers agree on, the streams the draw is in and those being drawn, the resource dictionaries, and the document's revision. It is compared by value, except that a pattern, a colour of more than 32 components, a colour space or ColorSpace resource name that is not a name of at most 64 bytes, the streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters, and a colour or set of streams whose description passes 1,024 characters or the bound below are compared by identity, as the resource dictionaries are; the font is compared by the identity the page's font cache gives it, so a font the cache dropped and read again is the same font while the cache keeps its record and no edit was made since the font was last selected, nor, for a font written directly in a resource dictionary, in the call, until its next selection after an edit that changed an object a load of it read, which reads it again with a new identity; after an edit made during the call that changed an object a font's load read, or the font a resource dictionary holds directly as the selecting stream's resources give it, the font's next selection reads it again with a new identity in both modes; and a font a graphics state still selects after the cache dropped it is a new font each time the 16 MiB counted of dropped fonts that graphics states keep lets it go, even when it is read again with the same identity, so the next draw in such a state is walked rather than skipped.
+   * The state compared is everything a form inherits that can change a paint: the fill and stroke colour spaces and colours, the font, the text state, the alpha constants, the blend mode, whether a soft mask and a transfer function are set, the overprint flags and overprint mode, the enclosing transparency groups, whether optional content hides the draw, how many marked-content sequences are open and whether optional content hides one of them, in any reading and in one renderers agree on, the streams the draw is in and those being drawn, the resource dictionaries, and the document's revision. It is compared by value, except that a pattern, a colour of more than 32 components, a colour space or ColorSpace resource name that is not a name of at most 64 bytes, the streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters, and a colour or set of streams whose description passes 1,024 characters or the bound below are compared by identity, as the resource dictionaries are; the font is compared by the identity the page's font cache gives it, so a font the cache dropped and read again is the same font while the cache keeps its record and no edit was made since the font was last selected, nor, for a font written directly in a resource dictionary, in the call, until its next selection after an edit that changed an object a load of it read, which reads it again with a new identity; after an edit made during the call that changed an object a font's load read, or the font a resource dictionary holds directly as the selecting stream's resources give it, the font's next selection reads it again with a new identity in both modes; and a font a graphics state still selects after the cache dropped it is a new font each time the 16 MiB counted of dropped fonts that graphics states keep lets it go, even when it is read again with the same identity, so the next draw in such a state is walked rather than skipped.
    * A form without an indirect reference, one an edit set or added, one whose run reads another stream an edit set or added, such as a nested form, a pattern cell, a glyph procedure, an Indexed lookup or the tint transform that a selected Separation or DeviceN colour space names directly, one whose run shows Type 3 text whose glyph paints in the colour of the text or has no procedure to run, and any form drawn under a current transformation matrix that is not finite, or in the cell of a tiling pattern that a paint under one draws, are walked at every draw. A stream an edit set or added that the run reads only as a subfunction of a stitching tint transform, through the Separation or DeviceN base of an Indexed space, or through a Separation or DeviceN Default space does not make the form walked at every draw, so past the bound on kept tint transforms, where `every-draw` builds such a transform again, the two modes can give different paints after a change made to that stream in place during the call. While Type 3 text of a glyph without a procedure to run waits for the next paint or clipping path at its depth or shallower, a draw whose first walk made one is walked again rather than skipped. A walk in which `visit` throws a ParseError or UnsupportedFeatureError, a font fails to load, or a paint is made under a current transformation matrix that is not finite, is not kept. Up to 4,096 states and 1,048,576 characters (UTF-16 code units) of keys and of the descriptions they share are kept for a page; past them, further draws are walked as in `every-draw`, and the states kept still skip.
    * A draw that is walked, in a new state or for any reason above, may read the form's content decoded earlier on the page rather than decoding it again, and then charges `maxProcessedBytes` what that decode charged for the stream's data and each filter's output. Since a skipped draw decodes nothing, a walked draw can decode the form where the same draw in `every-draw` reads kept content, and with a parsed-object cache too small to keep the objects that the form's Filter and DecodeParms name, that decode parses and charges them again, so the draw can charge more than in `every-draw`. `PaintWalk.formReuse` counts the draws skipped and the draws walked because the bounds were reached.
    */
@@ -268,6 +270,10 @@ export interface PaintCommon {
   readonly softMasked: boolean;
   /** Whether a transfer function applies to the paint: TR or TR2 set in its graphics state, or in that of the paint that draws the tiling cell it is in. */
   readonly transfer: boolean;
+  /** Whether the paint overprints (ISO 32000-1:2008, 8.6.7): the stroking overprint flag OP for strokes and text strokes, the nonstroking flag op for fills, images, shadings and text fills, as gs last set them (8.4.5, Table 58), or as the ExtGState of a shading pattern the paint is in sets them while it is painted (8.7.4.1, Table 76). */
+  readonly overprint: boolean;
+  /** The overprint mode OPM in force at the paint (8.6.7), whether or not it overprints, which a shading pattern's ExtGState can set as for `overprint`. */
+  readonly overprintMode: 0 | 1;
   /** Whether optional content hides the paint. */
   readonly hidden: boolean;
   /** The current transformation matrix at the paint, mapping user space to the page's default user space; undefined when the matrix is not finite, which a `bad-operands` warning reports. */
@@ -864,6 +870,8 @@ class PaintWalker<G extends object, E extends object> {
     const blendMode = state.group.blendMode === 'Normal' ? state.blendMode : state.group.blendMode;
     const softMasked = state.softMask !== undefined || state.group.softMasked;
     const transfer = state.transfer !== undefined || state.group.transfer !== undefined;
+    const overprint = paintOverprint(event, owner);
+    const overprintMode = paintOverprintMode(event, owner);
     const { hidden } = event;
     const unplaced = this.unplacedCells !== undefined && inUnplacedCell(event, this.unplacedCells);
     const transform = unplaced ? undefined : this.transform(state.ctm);
@@ -886,6 +894,8 @@ class PaintWalker<G extends object, E extends object> {
         blendMode,
         softMasked,
         transfer,
+        overprint,
+        overprintMode,
         hidden,
         transform,
         sources,
@@ -907,6 +917,8 @@ class PaintWalker<G extends object, E extends object> {
         blendMode,
         softMasked,
         transfer,
+        overprint,
+        overprintMode,
         hidden,
         transform,
         sources,
@@ -927,6 +939,8 @@ class PaintWalker<G extends object, E extends object> {
         blendMode,
         softMasked,
         transfer,
+        overprint,
+        overprintMode,
         hidden,
         transform,
         sources,
@@ -947,6 +961,8 @@ class PaintWalker<G extends object, E extends object> {
       blendMode,
       softMasked,
       transfer,
+      overprint,
+      overprintMode,
       hidden,
       transform,
       sources,
@@ -1134,6 +1150,8 @@ class PaintWalker<G extends object, E extends object> {
       blendMode: 'Normal',
       softMasked: false,
       transfer: false,
+      overprint: false,
+      overprintMode: 0,
       hidden: event.hidden,
       transform: IDENTITY,
       sources: Object.freeze([Object.freeze({ kind: 'annotation', index: event.index, printable: event.printable })]),
@@ -1316,6 +1334,7 @@ const walk = <G extends object, E extends object>(
           optionalContent: reader,
           // The groups each paint is under, which optional content ignored does not read.
           optionalContentRecording: reader === 'ignore' ? 'off' : 'record',
+          overprint: 'read',
           forms,
           // A form walked once for each state keys its state by the resource chain's identity.
           resourceChains: forms === 'once-per-state' ? 'all' : 'bounded',

@@ -216,13 +216,13 @@ describe('walkPaints under a held-bytes ledger with a bound', () => {
   it('counts the keys of the form states and the descriptions they share, so that 10 and 30 states differ', () => {
     expect([holders(drawn(10), { forms: 'once-per-state' }), holders(drawn(30), { forms: 'once-per-state' })]).toStrictEqual([
       {
-        peak: 8678,
-        holders: pageHolders(101, { fonts: 0, tints: 0, forms: 5812, read: 400, interpretation: 338, content: 512 }),
+        peak: 8798,
+        holders: pageHolders(101, { fonts: 0, tints: 0, forms: 5932, read: 400, interpretation: 338, content: 512 }),
       },
       {
-        // The 20 states more add 10,316 bytes: for each, a key and the description of its fill colour, each at 144 bytes and two a code unit.
-        peak: 18_994,
-        holders: pageHolders(101, { fonts: 0, tints: 0, forms: 16_128, read: 400, interpretation: 338, content: 512 }),
+        // The 20 states more add 10,556 bytes: for each, a key and the description of its fill colour, each at 144 bytes and two a code unit.
+        peak: 19_354,
+        holders: pageHolders(101, { fonts: 0, tints: 0, forms: 16_488, read: 400, interpretation: 338, content: 512 }),
       },
     ]);
   });
@@ -233,7 +233,7 @@ describe('walkPaints under a held-bytes ledger with a bound', () => {
       [annotated(20), { annotations: 'all' }, 21_785],
       [annotated(20), { annotations: 'all' }, 20_185],
       [sampled, {}, 51_279],
-      [drawn(10), { forms: 'once-per-state' }, 8677],
+      [drawn(10), { forms: 'once-per-state' }, 8797],
     ] as const) {
       const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'walkPaints' });
       expect(() => walked(bytes, options, held)).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
@@ -262,11 +262,11 @@ describe('walkPaints maxHeldBytes', () => {
   });
 
   it('walks at the counted peak and refuses one byte below it where the form states set the peak', () => {
-    expect(walked(drawn(10), { forms: 'once-per-state', maxHeldBytes: 8678 })).toStrictEqual(walked(drawn(10), { forms: 'once-per-state' }));
-    expect(walked(drawn(30), { forms: 'once-per-state', maxHeldBytes: 18_994 })).toStrictEqual(walked(drawn(30), { forms: 'once-per-state' }));
+    expect(walked(drawn(10), { forms: 'once-per-state', maxHeldBytes: 8798 })).toStrictEqual(walked(drawn(10), { forms: 'once-per-state' }));
+    expect(walked(drawn(30), { forms: 'once-per-state', maxHeldBytes: 19_354 })).toStrictEqual(walked(drawn(30), { forms: 'once-per-state' }));
     expect([
-      refusal(drawn(10), { forms: 'once-per-state', maxHeldBytes: 8677 }),
-      refusal(drawn(30), { forms: 'once-per-state', maxHeldBytes: 18_993 }),
+      refusal(drawn(10), { forms: 'once-per-state', maxHeldBytes: 8797 }),
+      refusal(drawn(30), { forms: 'once-per-state', maxHeldBytes: 19_353 }),
     ]).toStrictEqual([heldBy('The form states'), heldBy('The form states')]);
   });
 

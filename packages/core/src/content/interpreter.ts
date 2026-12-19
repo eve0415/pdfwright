@@ -73,6 +73,9 @@ const PROPERTIES = pdfName('Properties').bytes;
 const FILL_ALPHA = pdfName('ca').bytes;
 const STROKE_ALPHA = pdfName('CA').bytes;
 const BLEND_MODE = pdfName('BM').bytes;
+const STROKE_OVERPRINT = pdfName('OP').bytes;
+const FILL_OVERPRINT = pdfName('op').bytes;
+const OVERPRINT_MODE = pdfName('OPM').bytes;
 const SOFT_MASK = pdfName('SMask').bytes;
 const MASK_SUBTYPE = pdfName('S').bytes;
 const MASK_GROUP = pdfName('G').bytes;
@@ -313,6 +316,12 @@ export interface GraphicsState {
   /** The current blend mode, a name from 11.3.5, Tables 136 and 137; Compatible reads as Normal. */
   readonly blendMode: string;
   readonly softMask: SoftMask | undefined;
+  /** OP, whether stroking overprints (ISO 32000-1:2008, 8.4.5, Table 58; 8.6.7). Like op and OPM, it is read only under `overprint: 'read'` and keeps its initial value otherwise. */
+  readonly strokeOverprint: boolean;
+  /** op, whether painting other than stroking overprints; an OP entry with no op entry beside it sets it as well (Table 58). */
+  readonly fillOverprint: boolean;
+  /** OPM, the overprint mode (8.6.7). An entry that is not a boolean for OP or op, or not the integer 0 or 1 for OPM, is ignored. */
+  readonly overprintMode: 0 | 1;
   /**
    * The transfer function TR2, or else TR, last set (ISO 32000-1:2008, 8.4.5, Table 58; 10.4), as written: a function, an array of four, or a name other than Identity and Default; undefined for the identity and for the function in effect at the start of the page, which is none.
    * In a tiling cell it starts as that of the cell's parent stream (8.7.3.1), and `group.transfer` holds the paint's; for a paint in a shading pattern whose ExtGState sets one, it is that one (8.7.4.1, Table 76).
@@ -351,6 +360,15 @@ interface LineReading {
   readonly dash: DashStyle | undefined;
 }
 
+// The overprint parameters a graphics state parameter dictionary sets (8.4.5, Table 58), each undefined where it sets none.
+interface OverprintReading {
+  readonly stroke: boolean | undefined;
+  readonly fill: boolean | undefined;
+  readonly mode: 0 | 1 | undefined;
+}
+
+const NO_OVERPRINT: OverprintReading = Object.freeze({ stroke: undefined, fill: undefined, mode: undefined });
+
 // The transparency parameters a graphics state parameter dictionary sets (8.4.5, Table 58), the blend mode as recognised, and whether its SMask is a dictionary.
 interface TransparencyReading {
   readonly fillAlpha: number | undefined;
@@ -361,11 +379,12 @@ interface TransparencyReading {
   readonly maskDictionary: boolean;
 }
 
-// What gs read of an indirect graphics state parameter dictionary with no warning (8.4.5, Table 58), which a later gs selecting the same resource applies without reading it: numbers, names and references only, no parsed dictionary, and a dash array the interpreter keeps for the dictionary's reference anyway. A dictionary whose SMask is a dictionary, whose transfer function is written directly or whose Font array holds a font written directly is not kept.
+// What gs read of an indirect graphics state parameter dictionary with no warning (8.4.5, Table 58), which a later gs selecting the same resource applies without reading it: numbers, booleans, names and references only, no parsed dictionary, and a dash array the interpreter keeps for the dictionary's reference anyway. A dictionary whose SMask is a dictionary, whose transfer function is written directly or whose Font array holds a font written directly is not kept.
 interface KeptGraphicsState {
   readonly value: PdfReference;
   readonly transfer: PdfReference | 'absent' | undefined;
   readonly line: LineReading | undefined;
+  readonly overprint: OverprintReading;
   readonly fillAlpha: number | undefined;
   readonly strokeAlpha: number | undefined;
   readonly blendMode: string | undefined;
@@ -486,6 +505,8 @@ export interface PaintEvent {
   readonly contested: boolean;
   /** Under `optionalContentRecording: 'record'`, the OC entries, as written, of the annotation, the forms and the image drawing the paint, outermost first, each of which 8.11.3.3 applies to everything it draws; the OC values of the open marked-content sequences are on `markedContent`. Absent when nothing is recorded. */
   readonly optionalContentValues?: ReadonlyArray<PdfDirectObject>;
+  /** Under `overprint: 'read'`, for each of the operation's own spaces that a shading pattern paints in, the overprint flag and mode its ExtGState puts into effect while the pattern is painted (ISO 32000-1:2008, 8.7.4.1, Table 76), where it sets OP, op or OPM; absent when no such pattern sets one. `paintOverprint` and `paintOverprintMode` read it. */
+  readonly shadingOverprint?: ReadonlyArray<{ readonly overprint: boolean; readonly mode: 0 | 1 } | undefined>;
 }
 
 /** A colour space selected as the current fill or stroke space: CS, cs, or one of the operators that also set a device space (8.6.8, Table 74). Where the context's `colour` is not `used` the selection is ignored and the state keeps its colour, and a pattern that SCN or scn chooses there is reported as a selection of its own. */
@@ -750,6 +771,8 @@ export interface InterpretOptions extends InterpretHandlers {
    * `record` keeps which optional content each paint is under, whatever `optionalContent` says: the value the named property list of each BDC with the tag OC selects, on its `MarkedContent` with its `optionalContentDepth`, the OC entries of the annotation, forms and image drawing each paint, on the paint event's `optionalContentValues`, and the OC entry of an annotation whose appearance is missing, on its MissingAppearanceEvent, which OptionalContent `groupsOf` turns into groups; and it calls `optionalContentNamed` with each of those values where the content reaches it. It reads nothing more than the entries it keeps, and charges nothing. `off`, the default, keeps none of them and calls no `optionalContentNamed`. A draw `once-per-state` skips makes no events, so nothing is recorded for it, and `optionalContentNamed` is refused with `once-per-state`.
    */
   readonly optionalContentRecording?: 'off' | 'record';
+  /** `read` reads the overprint parameters OP, op and OPM of each graphics state parameter dictionary gs selects into the graphics state (ISO 32000-1:2008, 8.4.5, Table 58), and those of a shading pattern's ExtGState into the paint event's `shadingOverprint` (8.7.4.1, Table 76). `ignore`, the default, reads none of them and leaves the state's overprint parameters at their initial values. */
+  readonly overprint?: 'ignore' | 'read';
   /**
    * `every-draw`, the default, runs a form XObject each time Do draws it. `once-per-state` runs it once for each distinct state that can change what it paints, as `FormMemo` keys a draw, and skips a later draw in an equal state: the skipped draw makes no events and counts nothing past its own Do operation: no decode, no content bytes, operations or glyphs of the form. A draw whose first run made a paint event that `endsWait` says would end a wait is run instead.
    * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, one drawn under a current transformation matrix that is not finite or in a tiling cell that a paint under one draws, and one whose run made a paint event under such a matrix are run each time, and a run in which the paint handler or a font load fails with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey`, `glyph` or `optionalContentNamed` handler, whose events depend on more than the key holds.
@@ -870,6 +893,10 @@ const INITIAL_STATE: GraphicsState = {
   strokeAlpha: 1,
   blendMode: 'Normal',
   softMask: undefined,
+  // Table 52: overprint off, overprint mode 0.
+  strokeOverprint: false,
+  fillOverprint: false,
+  overprintMode: 0,
   transfer: undefined,
   // Table 52: line width 1.0, cap and join 0, miter limit 10.0, a solid line.
   line: { width: 1, cap: 0, join: 0, miterLimit: 10, dash: [], dashPhase: 0 },
@@ -947,16 +974,27 @@ export const paintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, 
 /** The alpha constant of a paint event's space at an index, chosen as `paintAlpha` chooses it, before the alpha of the enclosing transparency groups is applied: what a renderer compositing each group as a unit paints the space at inside the group (ISO 32000-1:2008, 11.6.4.4). */
 export const ownPaintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): number => ownAlpha(kind, state, index);
 
-// The alpha constant of the space at an index, before the enclosing groups' alpha is applied.
-const ownAlpha = (kind: PaintKind, state: GraphicsState, index: number): number => {
-  let strokes = kind === 'stroke';
+/** Whether a paint event's space at an index overprints (ISO 32000-1:2008, 8.6.7): OP for the space `paintAlpha` paints at the stroke alpha, op for any other, or the flag a shading pattern painting the space sets (8.7.4.1, Table 76). */
+export const paintOverprint = ({ kind, state, shadingOverprint }: Pick<PaintEvent, 'kind' | 'state' | 'shadingOverprint'>, index: number): boolean =>
+  shadingOverprint?.[index]?.overprint ?? (strokes(kind, state, index) ? state.strokeOverprint : state.fillOverprint);
+
+/** The overprint mode in force for a paint event's space at an index (ISO 32000-1:2008, 8.6.7): OPM, or the one a shading pattern painting the space sets (8.7.4.1, Table 76). */
+export const paintOverprintMode = ({ state, shadingOverprint }: Pick<PaintEvent, 'state' | 'shadingOverprint'>, index: number): 0 | 1 =>
+  shadingOverprint?.[index]?.mode ?? state.overprintMode;
+
+// Whether the space at an index is painted with the stroking parameters.
+const strokes = (kind: PaintKind, state: GraphicsState, index: number): boolean => {
   if (kind === 'fill-stroke') {
-    strokes = index === 1;
-  } else if (kind === 'text') {
-    strokes = state.font?.selection.isType3 !== true && (index > 0 || !FILLING_MODES.has(state.renderMode));
+    return index === 1;
   }
-  return strokes ? state.strokeAlpha : state.fillAlpha;
+  if (kind === 'text') {
+    return state.font?.selection.isType3 !== true && (index > 0 || !FILLING_MODES.has(state.renderMode));
+  }
+  return kind === 'stroke';
 };
+
+// The alpha constant of the space at an index, before the enclosing groups' alpha is applied.
+const ownAlpha = (kind: PaintKind, state: GraphicsState, index: number): number => (strokes(kind, state, index) ? state.strokeAlpha : state.fillAlpha);
 
 const alphaOf = (kind: PaintKind, state: GraphicsState, index: number): number => ownAlpha(kind, state, index) * state.group.alpha;
 
@@ -1457,6 +1495,7 @@ class Interpreter {
   private shadingTransfer: PdfDirectObject | undefined = undefined;
   private readonly optionalContent: OptionalContent | undefined;
   private readonly recording: boolean;
+  private readonly readsOverprint: boolean;
   // A membership's warnings are reported once a page, and a warning several memberships share, such as one about the configuration, once.
   private readonly reportedWarnings = new WeakSet<InspectWarning>();
   private readonly refusedParameters = new WeakMap<PdfDictionaryEntries, boolean>();
@@ -1525,6 +1564,7 @@ class Interpreter {
     this.maxKeptStates = optionalLimit('maxKeptGraphicsStates', options.maxKeptGraphicsStates) ?? KEPT_GRAPHICS_STATES;
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
     this.recording = options.optionalContentRecording === 'record';
+    this.readsOverprint = options.overprint === 'read';
     this.memo = options.forms === 'once-per-state' ? new FormMemo(FORM_MEMO_LIMITS, options.kept?.forms) : undefined;
     this.resourceChains = options.resourceChains ?? 'bounded';
     const limits = interpreterLimits('interpretPage', options);
@@ -2232,6 +2272,7 @@ class Interpreter {
     marking: ReadonlyArray<number> = spaceOf,
     shape?: DrawShape,
     font?: FontModel,
+    shadingOverprint?: PaintEvent['shadingOverprint'],
   ): void {
     if (this.counters.length > 0 && kind !== 'clip' && colorSpaces.length > 0 && marking.length > 0) {
       const seen = hidden === false && marking.some(owner => alphaOf(kind, state, owner) > 0);
@@ -2266,6 +2307,7 @@ class Interpreter {
       hidden: hidden !== false,
       contested: hidden === 'contested',
       ...(this.recording ? { optionalContentValues: scope.optionalContentValues } : null),
+      ...(shadingOverprint === undefined ? null : { shadingOverprint }),
     };
     let control: InterpretControl;
     try {
@@ -2328,10 +2370,11 @@ class Interpreter {
     const spaceOf = uses.map((_, index) => index);
     const cells: Array<(paint: number, drawn: number | undefined) => void> = [];
     const marking: Array<number> = [];
+    const overprints: Array<OverprintReading | undefined> = [];
     for (const [index, use] of uses.entries()) {
       const queued = cells.length;
       const painted = isPatternSpace(use)
-        ? this.pattern(step, { use, cells, group: this.cellGroup(kind, index), hidden, space: index, alpha: ownAlpha(kind, this.state, index) })
+        ? this.pattern(step, { use, cells, overprints, group: this.cellGroup(kind, index), hidden, space: index, alpha: ownAlpha(kind, this.state, index) })
         : undefined;
       if (painted !== undefined) {
         spaces.push(painted);
@@ -2346,7 +2389,7 @@ class Interpreter {
     const drawn = shape === undefined || this.draw === undefined ? undefined : this.drawSequence;
     const transfer = this.takeShadingTransfer();
     const state = transfer === undefined ? this.state : { ...this.state, transfer };
-    this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking, shape, font);
+    this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking, shape, font, this.shadingOverprint(kind, overprints));
     // 8.7.3.1: a cell runs at the pattern matrix, so a cell replicated over an area under a matrix that is not finite is told apart from any other only here.
     const unplaced = finiteMatrix(this.state.ctm) ? 0 : 1;
     for (const cell of cells) {
@@ -2357,6 +2400,22 @@ class Interpreter {
         this.unplacedCells -= unplaced;
       }
     }
+  }
+
+  // 8.7.4.1, Table 76: the overprint parameters a shading pattern's ExtGState sets are in effect while the pattern paints the space it is the colour of, the stroking flag OP where that space is stroked and op elsewhere (8.4.5, Table 58), and the paint's own where it sets none.
+  private shadingOverprint(kind: PaintKind, overprints: ReadonlyArray<OverprintReading | undefined>): PaintEvent['shadingOverprint'] {
+    if (overprints.length === 0) {
+      return undefined;
+    }
+    const { state } = this;
+    return Array.from(overprints, (reading, index) => {
+      if (reading === undefined) {
+        return undefined;
+      }
+      const stroked = strokes(kind, state, index);
+      const flag = stroked ? reading.stroke : reading.fill;
+      return { overprint: flag ?? (stroked ? state.strokeOverprint : state.fillOverprint), mode: reading.mode ?? state.overprintMode };
+    });
   }
 
   private takeShadingTransfer(): PdfDirectObject | undefined {
@@ -2376,12 +2435,13 @@ class Interpreter {
     };
   }
 
-  // The space a pattern paints in, when it has one of its own; a tiling pattern's cell is queued to be drawn after the paint, composited as `group`, and a transfer function a shading pattern sets is kept for the paint in `shadingTransfer`.
+  // The space a pattern paints in, when it has one of its own; a tiling pattern's cell is queued to be drawn after the paint, composited as `group`, and a transfer function a shading pattern sets is kept for the paint in `shadingTransfer`, and the overprint parameters it sets for the space in `overprints`.
   private pattern(
     step: Step,
     {
       use,
       cells,
+      overprints,
       group,
       hidden,
       space,
@@ -2389,6 +2449,8 @@ class Interpreter {
     }: {
       use: ColorSpaceUse;
       cells: Array<(paint: number, drawn: number | undefined) => void>;
+      /** The overprint parameters a shading pattern's ExtGState sets, at the index of the space it is the colour of, under `overprint: 'read'`. */
+      overprints: Array<OverprintReading | undefined>;
       group: GroupCompositing;
       hidden: Hiding;
       space: number;
@@ -2405,6 +2467,13 @@ class Interpreter {
       const transfer = parameters === undefined ? 'absent' : this.transferOf(parameters);
       if (transfer !== 'absent' && transfer !== undefined) {
         this.shadingTransfer ??= transfer;
+      }
+      // Table 76 puts the ExtGState's OP, op and OPM into effect too, for this space only.
+      if (parameters !== undefined && this.readsOverprint) {
+        const overprint = this.overprintParameters(parameters);
+        if (overprint.stroke !== undefined || overprint.fill !== undefined || overprint.mode !== undefined) {
+          overprints[space] = overprint;
+        }
       }
       const shading = dictionaryOf(this.deref(dictionary?.get(SHADING)));
       return shading === undefined ? undefined : this.imageUse(shading.get(COLOR_SPACE));
@@ -3173,12 +3242,15 @@ class Interpreter {
     let transfer: PdfDirectObject | 'absent' | undefined = 'absent';
     let line: LineReading | undefined;
     let transparency: TransparencyReading | undefined;
+    let overprint: OverprintReading | undefined;
     if (parameters !== undefined) {
       transfer = this.transferOf(parameters);
       this.applyTransfer(transfer);
       if (this.draw !== undefined) {
         line = this.lineParameters(parameters, value);
       }
+      overprint = this.readsOverprint ? this.overprintParameters(parameters) : NO_OVERPRINT;
+      this.applyOverprint(overprint);
       transparency = this.transparency(parameters, step);
     }
     const font = this.deref(parameters?.get(FONT));
@@ -3198,7 +3270,7 @@ class Interpreter {
         }
       }
     }
-    if (value?.kind !== 'reference' || transparency === undefined || transparency.maskDictionary || directFont) {
+    if (value?.kind !== 'reference' || transparency === undefined || overprint === undefined || transparency.maskDictionary || directFont) {
       return undefined;
     }
     if (transfer !== 'absent' && transfer !== undefined && transfer.kind !== 'reference') {
@@ -3208,6 +3280,7 @@ class Interpreter {
       value,
       transfer,
       line,
+      overprint,
       fillAlpha: transparency.fillAlpha,
       strokeAlpha: transparency.strokeAlpha,
       blendMode: transparency.blendMode,
@@ -3223,6 +3296,7 @@ class Interpreter {
     if (kept.line !== undefined) {
       this.applyLine(kept.line);
     }
+    this.applyOverprint(kept.overprint);
     this.blendAmbiguity(step, kept.unnamedBlend);
     this.setTransparency(kept.fillAlpha, kept.strokeAlpha, kept.blendMode, kept.removesMask ? undefined : this.state.softMask);
     if (kept.font !== undefined) {
@@ -3330,6 +3404,33 @@ class Interpreter {
   private applyTransfer(transfer: PdfDirectObject | 'absent' | undefined): void {
     if (transfer !== 'absent') {
       this.state = { ...this.state, transfer };
+    }
+  }
+
+  // 8.4.5, Table 58: OP, op and OPM. "Specifying an OP entry shall set both parameters unless there is also an op entry in the same graphics state parameter dictionary"; for op, "If this entry is absent, the OP entry, if any, shall also set this parameter".
+  private overprintParameters(parameters: PdfDictionaryEntries): OverprintReading {
+    const flag = (key: Uint8Array): boolean | undefined => {
+      const value = this.deref(parameters.get(key));
+      return value?.kind === 'boolean' ? value.value : undefined;
+    };
+    const stroke = flag(STROKE_OVERPRINT);
+    const fill = flag(FILL_OVERPRINT) ?? stroke;
+    const mode = this.deref(parameters.get(OVERPRINT_MODE));
+    return {
+      stroke,
+      fill,
+      mode: mode?.kind !== 'integer' ? undefined : mode.value === 0 ? 0 : mode.value === 1 ? 1 : undefined,
+    };
+  }
+
+  private applyOverprint({ stroke, fill, mode }: OverprintReading): void {
+    if (stroke !== undefined || fill !== undefined || mode !== undefined) {
+      this.state = {
+        ...this.state,
+        strokeOverprint: stroke ?? this.state.strokeOverprint,
+        fillOverprint: fill ?? this.state.fillOverprint,
+        overprintMode: mode ?? this.state.overprintMode,
+      };
     }
   }
 

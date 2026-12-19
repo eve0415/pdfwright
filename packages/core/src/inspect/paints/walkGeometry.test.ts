@@ -226,6 +226,16 @@ describe('line style', () => {
   });
 });
 
+describe('overprint', () => {
+  it('gives a fill the nonstroking flag and a stroke the stroking flag, with the overprint mode (ISO 32000-1:2008, 8.4.5, Table 58)', () => {
+    const page: TestPage = { content: '/S gs 0 0 10 10 re B', resources: '/ExtGState<</S<</OP false/op true/OPM 1>>>>' };
+    expect(walked(bytesOf(page)).paints.map(({ operation, overprint, overprintMode }) => [operation, overprint, overprintMode])).toStrictEqual([
+      ['fill', true, 1],
+      ['stroke', false, 1],
+    ]);
+  });
+});
+
 // `count` cm operators of 2,000,000,000: 33 make a finite matrix of about 8.6e306, 34 an infinite one (ISO 32000-1:2008, 8.3.4).
 const overflowing = (count: number): string => '2000000000 0 0 2000000000 0 0 cm '.repeat(count);
 

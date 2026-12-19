@@ -32,6 +32,9 @@ const STATE: GraphicsState = {
   strokeAlpha: 1,
   blendMode: 'Normal',
   softMask: undefined,
+  strokeOverprint: false,
+  fillOverprint: false,
+  overprintMode: 0,
   transfer: undefined,
   line: { width: 1, cap: 0, join: 0, miterLimit: 10, dash: [], dashPhase: 0 },
   drawClip: undefined,
@@ -101,6 +104,9 @@ describe('the key of a draw', () => {
     ['the stroke alpha', { state: { ...STATE, strokeAlpha: 0.5 } }],
     ['the blend mode', { state: { ...STATE, blendMode: 'Multiply' } }],
     ['the soft mask', { state: { ...STATE, softMask: { dictionary: new PdfDictionaryEntries(), subtype: 'Alpha', group: undefined, ctm: IDENTITY } } }],
+    ['the stroking overprint flag', { state: { ...STATE, strokeOverprint: true } }],
+    ['the nonstroking overprint flag', { state: { ...STATE, fillOverprint: true } }],
+    ['the overprint mode', { state: { ...STATE, overprintMode: 1 } }],
     ['the transfer function', { state: { ...STATE, transfer: pdfName('Inverse') } }],
     ['the group alpha', { state: { ...STATE, group: { ...STATE.group, alpha: 0.5 } } }],
     ['the group blend mode', { state: { ...STATE, group: { ...STATE.group, blendMode: 'Screen' } } }],
@@ -120,6 +126,7 @@ describe('the key of a draw', () => {
       { markedContent: [{ ...SEQUENCE, hiddenFrom: 0, agreedFrom: 0 }] },
     ],
     ['the sign of a zero', { state: { ...STATE, fillAlpha: 0 } }, { state: { ...STATE, fillAlpha: -0 } }],
+    ['which overprint flag is set', { state: { ...STATE, strokeOverprint: true } }, { state: { ...STATE, fillOverprint: true } }],
   ])('differs where %s differs', (_name, left, right) => {
     const memo = new FormMemo();
     expect(memo.key(draw(left))).not.toBe(memo.key(draw(right)));
