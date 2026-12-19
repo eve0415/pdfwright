@@ -1,8 +1,10 @@
 import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, RasterItem, SpotColor, Stroke } from '../model/illustratorDocument.ts';
 import type { Cmyk } from './colours.ts';
+import type { ConvertSettings } from './convertOptions.ts';
 import type { DefaultSpace, ImageRefusal, PageImage } from './pageImages.ts';
 import type {
   BoxName,
+  CMapProvider,
   GeometryPaint,
   InspectWarning,
   LoadedDocument,
@@ -16,7 +18,7 @@ import type {
   WalkGeometryOptions,
 } from '@pdfwright/core';
 
-import { InvalidArgumentError, walkGeometry } from '@pdfwright/core';
+import { createBudget, walkGeometry } from '@pdfwright/core';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
@@ -27,6 +29,7 @@ import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
 
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
+import { ItemPoints, convertSettings } from './convertOptions.ts';
 import { ImageReads, defaultSpace, orientation, readPageImage } from './pageImages.ts';
 import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
 
@@ -35,7 +38,7 @@ export type AffineMatrix = readonly [a: number, b: number, c: number, d: number,
 
 /** One placement of the page: where its artwork goes in model coordinates and the outline that clips it there. */
 export interface PagePlacement {
-  /** Maps the space `placePage`'s form occupies, `[0, 0, width, height]` of `LoadedPage.geometry(box)` after the page's Rotate and UserUnit, to model coordinates. Its entries must be finite and its determinant not zero. */
+  /** Maps the space `placePage`'s form occupies, `[0, 0, width, height]` of `LoadedPage.geometry(box)` after the page's Rotate and UserUnit, to model coordinates. Its entries and its determinant must be finite, and its determinant not zero. */
   readonly matrix: AffineMatrix;
   /** The piece's outline in model coordinates, which clips everything the placement holds. */
   readonly clip: PathGeometry;
@@ -43,7 +46,7 @@ export interface PagePlacement {
 
 /** What `convertPageToItems` converts and how it reads the page. */
 export interface ConvertPageToItemsOptions {
-  /** The placements, each converted to one entry of the result, in order. */
+  /** The placements, each converted to one entry of the result, in order; the array, each placement, its matrix and its clip are read once, before the document is, and copied. */
   readonly placements: ReadonlyArray<PagePlacement>;
   /** The page boundary the placements are measured from and clipped to, intersected with the MediaBox as `placePage` intersects it (ISO 32000-1:2008, 14.11.2); `CropBox` by default. */
   readonly box?: BoxName;
@@ -51,9 +54,38 @@ export interface ConvertPageToItemsOptions {
   readonly optionalContent?: WalkGeometryOptions['optionalContent'];
   /** Whose appearances are walked: `printable` by default, so that every annotation a printed sheet would show is listed as refused rather than lost; `none` converts the page content alone. */
   readonly annotations?: 'printable' | 'none' | 'all';
-  /** The most bytes of 8-bit planes the call may allocate for its rasters, a non-negative safe integer, 1 GiB by default: each image's unpacked samples and alpha, an opaque alpha, each orientation it is permuted into and each colour an image mask is painted in, counted before each is allocated (CWE-770). Past it, ResourceLimitError with reason `max-raster-bytes`. */
+  /** Forwarded to `walkGeometry`, which counts a form's operations each time it is drawn; past it ResourceLimitError `max-operations`. A positive safe integer, as are the other limits; 10,000,000 by default. */
+  readonly maxOperations?: number;
+  /** Forwarded to `walkGeometry`; past it ResourceLimitError `max-content-bytes`. 268,435,456 (256 MiB) by default. */
+  readonly maxContentBytes?: number;
+  /** Forwarded to `walkGeometry`, which counts the glyphs of text it refuses too; past it ResourceLimitError `max-glyphs`. 1,000,000 by default. */
+  readonly maxGlyphs?: number;
+  /** Forwarded to `walkGeometry`, which counts the points of the page's paths and clipping paths once however many placements copy them; past it ResourceLimitError `max-path-points`. 16,777,216 by default. `walkGeometry`'s fixed limits on the clips it keeps apply too. */
+  readonly maxPathPoints?: number;
+  /** Forwarded to `walkGeometry` and to each read of an image, as `walkGeometry` and `LoadedDocument.imageRows` take it; past it ResourceLimitError `max-held-bytes`. By default the document's `LoadOptions.maxHeldBytes` alone. */
+  readonly maxHeldBytes?: number;
+  /** Forwarded to `walkGeometry`, as `walkPaints` takes it. */
+  readonly cmapProvider?: CMapProvider;
+  /** Forwarded to each read of an image or soft mask, as `LoadedDocument.imageRows` takes it; past it ResourceLimitError `max-row-bytes`. 4,194,304 (4 MiB) by default. */
+  readonly maxRowBytes?: number;
+  /** Forwarded to each read of an image or soft mask; past it ResourceLimitError `max-filter-output-bytes`. No limit by default. */
+  readonly maxFilterOutputBytes?: number;
+  /** Forwarded to each read of an image or soft mask; past it ResourceLimitError `max-coefficient-bytes`. 33,554,432 (32 MiB) by default. */
+  readonly maxCoefficientBytes?: number;
+  /** Forwarded to each read of an image or soft mask; past it ResourceLimitError `max-scans`. 500 by default. */
+  readonly maxScans?: number;
+  /** Forwarded to each read of an image or soft mask: `within-image-row`, the default, refuses a predictor row longer than the image row with ResourceLimitError `predictor-row-bytes`, and `any` reads every row `maxRowBytes` allows. */
+  readonly predictorRows?: 'within-image-row' | 'any';
+  /** The most bytes the whole call may process, the walk and every read of an image together, through one budget of `createBudget` that nests inside a caller's own; past it ResourceLimitError `max-processed-bytes`. By default each read is bounded by the document's limits alone. */
+  readonly maxProcessedBytes?: number;
+  /**
+   * The most points the items of every placement may hold together, 2,097,152 by default: each control point of each path and clip in the result, each subpath's start included, of each placement's own `clip` and box clip too, and four for each raster, counted each time the result holds it and before it is added (CWE-770). The model holds a point as an array in a segment object, about 118 to 146 bytes of heap on Node, so the default bounds the result's vector heap at about 250 to 300 MiB, where `maxPathPoints` counts the walk's points once however many placements copy them. Past it, ResourceLimitError `max-item-points`.
+   * Neither this nor `maxRasterBytes` bounds the native data `writeIllustratorPdf` writes, which grows with each placement of a raster even when the placements share its samples: about 510 placements of a design with one 300 × 300 image pass `readIllustratorPdf`'s default `maxNativeBytes` of 256 MiB.
+   */
+  readonly maxItemPoints?: number;
+  /** The most bytes of 8-bit planes the call may allocate for its rasters, 268,435,456 (256 MiB) by default: each image's unpacked samples and alpha, an opaque alpha, each orientation it is permuted into and each colour an image mask is painted in, each counted once however many placements share it and before it is allocated (CWE-770). Past it, ResourceLimitError with reason `max-raster-bytes`. */
   readonly maxRasterBytes?: number;
-  /** The most bytes the evaluations of the tint transforms of Separation images may count in the call, a non-negative safe integer, 256 MiB by default: each evaluation, at tint 1.0 when a transform is built and at each level an image holds that the transform was not yet evaluated at, counts 64 bytes and the decoded bytes of its stream for the transform's function, and for a stitching function one byte for each of its subfunctions and what the costliest of them counts, the one subfunction an evaluation evaluates (ISO 32000-1:2008, 7.10.4), counted before it runs (CWE-400). A transform of 1,000 decoded bytes counts 1,064 bytes an evaluation and at most 256 evaluations, at tint 1.0 and levels 0 to 254, so the default holds about 985 distinct such transforms. Past it, ResourceLimitError with reason `max-tint-evaluation-bytes`. */
+  /** The most bytes the evaluations of the tint transforms of Separation images may count in the call, 256 MiB by default: each evaluation, at tint 1.0 when a transform is built and at each level an image holds that the transform was not yet evaluated at, counts 64 bytes and the decoded bytes of its stream for the transform's function, and for a stitching function one byte for each of its subfunctions and what the costliest of them counts, the one subfunction an evaluation evaluates (ISO 32000-1:2008, 7.10.4), counted before it runs (CWE-400). A transform of 1,000 decoded bytes counts 1,064 bytes an evaluation and at most 256 evaluations, at tint 1.0 and levels 0 to 254, so the default holds about 985 distinct such transforms. Past it, ResourceLimitError with reason `max-tint-evaluation-bytes`. */
   readonly maxTintEvaluationBytes?: number;
 }
 
@@ -711,20 +743,6 @@ const onCanvas = (geometry: PathGeometry): boolean =>
     return u >= CANVAS_LOWEST && u <= CANVAS_HIGHEST && v >= CANVAS_LOWEST && v <= CANVAS_HIGHEST;
   });
 
-const DEFAULT_MAX_RASTER_BYTES = 2 ** 30;
-const DEFAULT_MAX_TINT_EVALUATION_BYTES = 2 ** 28;
-
-const checkMatrix = (matrix: AffineMatrix, at: number): void => {
-  const [a, b, c, d] = matrix;
-  if (!matrix.every(value => Number.isFinite(value)) || a * d - b * c === 0) {
-    throw new InvalidArgumentError(
-      `convertPageToItems: placements[${String(at)}].matrix must be finite with a determinant other than 0`,
-      undefined,
-      `options.placements[${String(at)}].matrix`,
-    );
-  }
-};
-
 // Whether a control point of the outline lies outside the box mapped by the placement by more than 0.01 pt: a step of t = 0.01 / (2·σ1) along both axes of the box's space moves a point by at most σ1·t·√2, less than 0.01, so a point within t of the box is taken as inside.
 const leavesBox = (clip: PathGeometry, [a, b, c, d, e, f]: AffineMatrix, width: number, height: number): boolean => {
   const determinant = a * d - b * c;
@@ -795,7 +813,7 @@ const strokeOf = (stroke: PageStroke, width: number): Stroke =>
   stroke.overprint ? { paint: stroke.paint, width, overprint: true } : { paint: stroke.paint, width };
 
 // The items of one placement, built from the page's draws by mapping their coordinates with `matrix`, the page's space to model coordinates, inside a clipping group of the box where `box` is given.
-const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix, box: PathGeometry | undefined): PlacedItems => {
+const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix, box: PathGeometry | undefined, points: ItemPoints): PlacedItems => {
   const { draws, refusals } = page;
   const refused = new Map<RefusedConstruct, number>();
   const refuse = (construct: RefusedConstruct, count = 1): void => {
@@ -839,12 +857,27 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     ) {
       return 'off-canvas';
     }
-    if (box !== undefined && root.length === 0) {
-      root.push({ kind: 'clipGroup', clip: box, items: inner });
-    }
     let depth = 0;
     while (depth < open.length && depth < containers.length && open[depth]?.container === containers[depth]) {
       depth++;
+    }
+    // The points the item adds to the result, counted before it is added: its own, a raster's four corners, those of each clipping group opened for it, and with the placement's first item those of its clip and box.
+    if (item.kind === 'path') {
+      points.countGeometry(item.geometry);
+    } else {
+      points.count(4);
+    }
+    for (const container of containers.slice(depth)) {
+      if ('id' in container) {
+        points.countGeometry(areaOfNode(container).clip);
+      }
+    }
+    if (root.length === 0) {
+      points.countGeometry(placement.clip);
+      if (box !== undefined) {
+        points.countGeometry(box);
+        root.push({ kind: 'clipGroup', clip: box, items: inner });
+      }
     }
     open.length = depth;
     for (const container of containers.slice(depth)) {
@@ -934,31 +967,19 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
  * Each placement gives one clipping group of its `clip` holding the page's converted paints, with the page box as a clipping group inside it where the outline leaves the box; clipping paths become nested clipping groups outermost first, a transparency group drawn at an alpha below 1 a group, and a paint at an alpha constant below 1 a group holding it alone.
  * Colours in DeviceCMYK and four-component ICCBased spaces become process colours of their components, DeviceGray the process colour `0 0 0 1−g` (ISO 32000-1:2008, 10.3.3), and Separation spaces whose alternate is DeviceCMYK or DeviceGray spots named by `readColorantName`, with the colorant's bytes as `nameBytes` where they are not the name in UTF-8, and the alternate at tint 1.0 as the spot's alternate. A colour that keeps every plate but changes its definition is converted and counted in `approximated`; whatever else cannot be written exactly is left out and counted in `refused`, never approximated silently.
  * Each image XObject an image or image mask paint draws is read once with `LoadedDocument.imageRows`, with its soft mask, and unpacked once to 8-bit planes, however many paints and placements draw it: 1, 2, 4 and 8-bit samples through their Decode array (8.9.5.2), Indexed codes through their lookup table (8.6.6.3), and an image mask as the alpha of a raster of its paint's colour (8.9.6.2). It becomes a raster wherever the paint's matrix and the placement draw it upright, turned by a quarter turn or mirrored, with its samples permuted once for each of those eight ways and each placement drawing it one way sharing the same arrays. A DeviceCMYK image gives CMYK samples, a four-component ICCBased image its components, and a Separation image, whose tint transform is read through one `createPdfFunctionReader` for the call, once for each object it is read from or each colour space object it is a direct value in, and evaluated once at each level the samples of the images using it hold, the ink amounts of a spot. Data that is damaged or that the reader does not decode is refused as `image-data`, not thrown.
- * Throws what `walkGeometry` and the reads of an image throw for a limit, ResourceLimitError `max-raster-bytes` for raster planes past `maxRasterBytes`, ResourceLimitError `max-tint-evaluation-bytes` for tint transform evaluations past `maxTintEvaluationBytes`, what the function reader the images' tint transforms share throws for a limit, `function-objects` past 65,536 function objects in the call among them, what `walkGeometry` throws for a page it cannot read, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError for a placement matrix with an entry that is not finite or a determinant of 0, or a `maxRasterBytes` or `maxTintEvaluationBytes` that is not a non-negative safe integer.
+ * Throws what `walkGeometry` and the reads of an image throw for a limit, ResourceLimitError `max-processed-bytes` past `maxProcessedBytes`, `max-item-points` for points past `maxItemPoints`, `max-raster-bytes` for raster planes past `maxRasterBytes`, `max-tint-evaluation-bytes` for tint transform evaluations past `maxTintEvaluationBytes`, what the function reader the images' tint transforms share throws for a limit, `function-objects` past 65,536 function objects in the call among them, what `walkGeometry` throws for a page it cannot read, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError, naming the option, before the document is read, for `placements` that is not an array of objects, a placement matrix that is not six finite numbers with a finite determinant other than 0, a clip that is not a path geometry of closed subpaths the writer accepts, a `box` or `annotations` that names none of their values, a limit that is not a positive safe integer, a `predictorRows` other than `within-image-row` and `any`, or a `cmapProvider` without a `cmap` function.
  */
 export const convertPageToItems = (document: LoadedDocument, pageIndex: number, options: ConvertPageToItemsOptions): PageItems => {
-  const {
-    placements,
-    box = 'CropBox',
-    optionalContent,
-    annotations = 'printable',
-    maxRasterBytes = DEFAULT_MAX_RASTER_BYTES,
-    maxTintEvaluationBytes = DEFAULT_MAX_TINT_EVALUATION_BYTES,
-  } = options;
-  placements.forEach((placement, at) => {
-    checkMatrix(placement.matrix, at);
-  });
-  if (!Number.isSafeInteger(maxRasterBytes) || maxRasterBytes < 0) {
-    throw new InvalidArgumentError('convertPageToItems: maxRasterBytes must be a non-negative safe integer', undefined, 'options.maxRasterBytes');
-  }
-  if (!Number.isSafeInteger(maxTintEvaluationBytes) || maxTintEvaluationBytes < 0) {
-    throw new InvalidArgumentError(
-      'convertPageToItems: maxTintEvaluationBytes must be a non-negative safe integer',
-      undefined,
-      'options.maxTintEvaluationBytes',
-    );
-  }
-  const page = new PageReader(document, pageIndex, new ImageReads(document, maxRasterBytes, maxTintEvaluationBytes));
+  const settings = convertSettings(options);
+  const { maxProcessedBytes } = settings;
+  return maxProcessedBytes === undefined
+    ? convert(document, pageIndex, settings)
+    : createBudget([document], { maxProcessedBytes }).run(() => convert(document, pageIndex, settings));
+};
+
+const convert = (document: LoadedDocument, pageIndex: number, settings: ConvertSettings): PageItems => {
+  const { placements, box, walk: walkOptions, rows, maxItemPoints, maxRasterBytes, maxTintEvaluationBytes } = settings;
+  const page = new PageReader(document, pageIndex, new ImageReads(document, { maxRasterBytes, maxTintEvaluationBytes, rows }));
   const walk = walkGeometry(
     document,
     pageIndex,
@@ -968,10 +989,11 @@ export const convertPageToItems = (document: LoadedDocument, pageIndex: number, 
       }
       return undefined;
     },
-    optionalContent === undefined ? { annotations } : { annotations, optionalContent },
+    walkOptions,
   );
   const geometry = document.page(pageIndex).geometry(box);
   const { width, height } = geometry;
+  const points = new ItemPoints(maxItemPoints);
   return {
     placements: placements.map(placement => {
       const [a, b, c, d, e, f] = placement.matrix;
@@ -990,7 +1012,7 @@ export const convertPageToItems = (document: LoadedDocument, pageIndex: number, 
             ],
           }
         : undefined;
-      return place(page, placement, compose(geometry.matrix, placement.matrix), boxClip);
+      return place(page, placement, compose(geometry.matrix, placement.matrix), boxClip, points);
     }),
     complete: walk.complete,
     warnings: walk.warnings,
