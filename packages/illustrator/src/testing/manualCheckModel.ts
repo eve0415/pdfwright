@@ -1,3 +1,4 @@
+import type { PagePlacement } from '../convert/convertPageToItems.ts';
 import type {
   IllustratorDocument,
   Item,
@@ -11,7 +12,10 @@ import type {
   Subpath,
 } from '../model/illustratorDocument.ts';
 
-import { mm, pdfDate } from '@pdfwright/core';
+import { loadDocument, mm, pdfDate } from '@pdfwright/core';
+import { buildPdf, streamBody } from '@pdfwright/core/testing';
+
+import { convertPageToItems } from '../convert/convertPageToItems.ts';
 
 const point = (x: number, y: number): Point => [mm(x), mm(y)];
 const CURVE = 0.5522847498;
@@ -491,5 +495,79 @@ export const processRasterManualCheckModel = (): IllustratorDocument<Uint8Array>
     ],
     lastModified: pdfDate({ year: 2026, month: 12, day: 19, hour: 12, minute: 0, second: 0, offset: 'Z' }),
     title: 'Illustrator process raster check',
+  };
+};
+
+// A generated design page of 100 by 100 points: a CMYK raster ramp under a square clip, a square in the spot 特色 named in Shift_JIS, two squares in a transparency group drawn at alpha 0.5, and an overprinting black bar.
+const placedDesign = (): Uint8Array => {
+  // 16 by 8 pixels, cyan rising across and magenta down.
+  const ramp = Array.from({ length: 8 * 16 }, (_, pixel) => [(pixel % 16) * 17, Math.floor(pixel / 16) * 36, 0, 0]).flat();
+  const hex = `${ramp.map(value => value.toString(16).padStart(2, '0')).join('')}>`;
+  const content = [
+    'q 10 50 40 40 re W n q 60 0 0 30 5 55 cm /I Do Q Q',
+    '/S cs 1 scn 10 10 30 30 re f',
+    'q /A gs /G Do Q',
+    'q /O gs 0 0 0 1 k 50 10 40 10 re f Q',
+  ].join('\n');
+  // ISO 32000-1:2008, 7.3.5: the colorant name 特色 as its Shift_JIS bytes 93 C1 90 46.
+  const resources =
+    '/ColorSpace<</S[/Separation/#93#C1#90#46/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.5 1 0]/N 1>>]>>/XObject<</I 5 0 R/G 6 0 R>>/ExtGState<</A<</ca 0.5/CA 0.5>>/O<</op true/OP true/OPM 1>>>>';
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<<${resources}>>>>` },
+        { number: 4, body: streamBody('', content) },
+        { number: 5, body: streamBody('/Type/XObject/Subtype/Image/Filter/ASCIIHexDecode/Width 16/Height 8/BitsPerComponent 8/ColorSpace/DeviceCMYK', hex) },
+        {
+          number: 6,
+          body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency>>', '0 1 0 0 k 55 55 25 25 re f 0 0 1 0 k 65 65 25 25 re f'),
+        },
+      ],
+    },
+  ]).bytes;
+};
+
+// An octagon cut from the box of a placement whose lower-left corner is x y, 100 points on a side.
+const octagon = (x: number, y: number): PathGeometry => ({
+  subpaths: [
+    {
+      start: [x + 10, y],
+      segments: [
+        { kind: 'line', to: [x + 90, y] },
+        { kind: 'line', to: [x + 100, y + 10] },
+        { kind: 'line', to: [x + 100, y + 90] },
+        { kind: 'line', to: [x + 90, y + 100] },
+        { kind: 'line', to: [x + 10, y + 100] },
+        { kind: 'line', to: [x, y + 90] },
+        { kind: 'line', to: [x, y + 10] },
+      ],
+    },
+  ],
+});
+
+/** Four placements of a generated design page, converted with `convertPageToItems`, the lower right one turned a quarter anticlockwise, each a clipping group of an octagon; it throws if the converter refuses or approximates anything, so that the file holds the whole design. */
+export const placedArtworkManualCheckModel = (): IllustratorDocument => {
+  const placements: ReadonlyArray<PagePlacement> = [
+    { matrix: [1, 0, 0, 1, 20, 20], clip: octagon(20, 20) },
+    { matrix: [0, 1, -1, 0, 240, 20], clip: octagon(140, 20) },
+    { matrix: [1, 0, 0, 1, 20, 140], clip: octagon(20, 140) },
+    { matrix: [1, 0, 0, 1, 140, 140], clip: octagon(140, 140) },
+  ];
+  const converted = convertPageToItems(loadDocument(placedDesign()), 0, { placements });
+  const items = converted.placements.map(({ item, refused, approximated }) => {
+    if (item === undefined || refused.length > 0 || approximated.length > 0) {
+      throw new Error('the placed design must convert whole');
+    }
+    return item;
+  });
+  return {
+    artboards: [{ width: 260, height: 260 }],
+    layers: [{ name: 'Placed artwork', items }],
+    lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+    title: 'Illustrator placed artwork check',
   };
 };

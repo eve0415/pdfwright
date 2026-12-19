@@ -56,6 +56,59 @@ const toMm = (value: unknown): number => Math.round((Number(value) * 25.4 * 1000
 const WRAPPER_LENGTH = '%AI24_ZStandard_Data'.length;
 const RAW_BLOCK_SIZE = 128 * 1024;
 
+// An item of the placed-artwork variant as its clipping path's segment count, a raster's size and position, a group's opacity, a spot fill's name and bytes, or a process fill's colour and overprint.
+type ItemSummary =
+  | { readonly clip: number | undefined; readonly items: ReadonlyArray<ItemSummary> }
+  | { readonly raster: readonly [number, number]; readonly bounds: unknown }
+  | { readonly opacity: number | undefined; readonly items: ReadonlyArray<ItemSummary> }
+  | { readonly spot: string; readonly bytes: ReadonlyArray<number> }
+  | { readonly cmyk: ReadonlyArray<number> | undefined; readonly overprint: boolean | undefined };
+
+const summary = (item: Item): ItemSummary => {
+  switch (item.kind) {
+    case 'clipGroup': {
+      return { clip: item.clip.subpaths[0]?.segments.length, items: item.items.map(summary) };
+    }
+    case 'raster': {
+      return { raster: [item.width, item.height], bounds: item.bounds };
+    }
+    case 'group': {
+      return { opacity: item.opacity, items: item.items.map(summary) };
+    }
+    default: {
+      const paint = item.fill?.paint;
+      return paint?.kind === 'spot'
+        ? { spot: paint.spot.name, bytes: [...(paint.spot.nameBytes ?? [])] }
+        : { cmyk: paint?.cmyk, overprint: item.fill?.overprint };
+    }
+  }
+};
+
+// One copy of the placed design: its octagon, the ramp under its square clip at `bounds`, the spot square, the group of two squares under its form's BBox, and the overprinting bar.
+const placedCopy = (
+  raster: readonly [number, number],
+  bounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+): ItemSummary => ({
+  clip: 8,
+  items: [
+    { clip: 4, items: [{ raster, bounds }] },
+    { spot: '特色', bytes: [0x93, 0xc1, 0x90, 0x46] },
+    {
+      opacity: 0.5,
+      items: [
+        {
+          clip: 4,
+          items: [
+            { cmyk: [0, 1, 0, 0], overprint: false },
+            { cmyk: [0, 0, 1, 0], overprint: false },
+          ],
+        },
+      ],
+    },
+    { cmyk: [0, 0, 0, 1], overprint: true },
+  ],
+});
+
 describe('illustrator manual-check file set', () => {
   it('writes the PDFs and a checklist that names each of them', async () => {
     await withManualCheckSet(async (directory, names) => {
@@ -164,6 +217,23 @@ describe('illustrator manual-check file set', () => {
       expect([white?.tint?.samples, white?.alpha, primer?.tint?.samples]).toStrictEqual([design?.alpha, design?.alpha, design?.alpha]);
       expect(new Set(design?.alpha).size).toBeGreaterThan(8);
       expect(cut?.alpha).toBeUndefined();
+    });
+  });
+
+  it('writes the placed-artwork variant as four clip groups of the converted design, the second turned a quarter', async () => {
+    await withManualCheckSet(async directory => {
+      const { document } = readIllustratorPdf(await readFile(path.join(directory, '15-placed-artwork.pdf')));
+      const [layer] = document.layers;
+      expect([layer?.name, layer?.items.map(summary)]).toStrictEqual([
+        'Placed artwork',
+        [
+          placedCopy([16, 8], { x: 25, y: 75, width: 60, height: 30 }),
+          // x' = 240 − y, y' = 20 + x: the ramp's box from 5 55 to 65 85 lands on 155 25 to 185 85.
+          placedCopy([8, 16], { x: 155, y: 25, width: 30, height: 60 }),
+          placedCopy([16, 8], { x: 25, y: 195, width: 60, height: 30 }),
+          placedCopy([16, 8], { x: 145, y: 195, width: 60, height: 30 }),
+        ],
+      ]);
     });
   });
 
