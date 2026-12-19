@@ -628,6 +628,19 @@ describe('the optional content groups of each paint', () => {
     ]);
   });
 
+  it('merges each pair of lists once, so paints under different sequences that nest the same values share the merged list', () => {
+    // C inside M adds C to M's A and B; P and Q make the paints' sequences differ.
+    const content = `/OC /M BDC /OC /C BDC /P BMC ${FILL} EMC /Q BMC ${FILL} EMC EMC EMC`;
+    const [first, second] = layered({ content, resources: LAYER_PROPERTIES }, []).paints;
+    expect([[first?.optionalContentGroups, second?.optionalContentGroups], first?.optionalContentGroups === second?.optionalContentGroups]).toStrictEqual([
+      [
+        [GROUP_A, GROUP_B, GROUP_C],
+        [GROUP_A, GROUP_B, GROUP_C],
+      ],
+      true,
+    ]);
+  });
+
   it(
     'counts the arrays it reads again for the groups, and the groups of each pair of lists it merges, against the 1,000,000 entries of optional-content-entries',
     { timeout: 60_000 },
