@@ -618,6 +618,25 @@ describe('clips', () => {
     ]);
   });
 
+  it('gives the glyphs of a CIDFontType2 font in a text clip the glyph index its CIDToGIDMap gives', () => {
+    // ISO 32000-1:2008, 9.7.4.2, Table 117: the map gives CID n the glyph index in bytes 2n and 2n + 1, here 9 for CID 1 and 11 for CID 2, which an identity map would give as 1 and 2; the second glyph is 10 text space units on, the DW 1000 at size 10 (9.4.4).
+    const objects = [
+      { number: 120, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[121 0 R]>>' },
+      {
+        number: 121,
+        body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000/CIDToGIDMap 122 0 R>>',
+      },
+      { number: 122, body: streamBody('', '\u0000\u0007\u0000\u0009\u0000\u000b') },
+    ];
+    const { items } = walked(bytesOf({ content: 'BT /F1 10 Tf 7 Tr 0 1 -1 0 100 200 Tm <00010002> Tj ET', resources: '/Font<</F1 120 0 R>>' }, objects));
+    expect(summary(items)).toStrictEqual(['clip 0 glyphs']);
+    const [clip] = items;
+    expect(clip?.operation === 'clip' && clip.clip.glyphs).toStrictEqual([
+      { font: '120.0', gid: 9, matrix: [0, 0.01, -0.01, 0, 100, 200] },
+      { font: '120.0', gid: 11, matrix: [0, 0.01, -0.01, 0, 100, 210] },
+    ]);
+  });
+
   it('gives text in a Type 3 font in render mode 7 its paints and no clip', () => {
     const { items } = walked(bytesOf({ content: 'BT /T3 12 Tf 7 Tr 10 10 Td (a) Tj ET 0 0 1 1 re f', resources: '/Font<</T3 110 0 R>>' }, TYPE3));
     expect(summary(items)).toStrictEqual(['fill @', 'fill @']);
@@ -688,6 +707,43 @@ describe('tiling patterns', () => {
     expect(area?.operation === 'clip' && [area.clip.path, area.clip.line]).toStrictEqual([
       { segments: 'ml', points: [0, 0, 10, 0], rule: 'nonzero' },
       { ...DEFAULT_LINE, width: 2 },
+    ]);
+  });
+
+  it('gives the area of a pattern stroke of B after the fill, which shares its path', () => {
+    const { items } = walked(bytesOf({ content: '1 0 0 rg /Pattern CS /P1 SCN 0 0 100 100 re B', resources: PATTERN }, tiling('0 1 0 rg 0 0 5 5 re f')));
+    expect(summary(items)).toStrictEqual(['fill @', 'clip 0 pattern-stroke', 'clip 1 bbox < 0', 'fill @ 1 0']);
+    const [fill, area] = items;
+    expect(area?.operation === 'clip' && [area.clip.path, area.clip.line]).toStrictEqual([
+      { segments: 'mlllh', points: [0, 0, 100, 0, 100, 100, 0, 100], rule: 'nonzero' },
+      DEFAULT_LINE,
+    ]);
+    expect(area?.operation === 'clip' && area.clip.path).toBe(fill?.operation === 'fill' && fill.path);
+  });
+
+  it('gives each cell of a B filled and stroked in two patterns the area of its own operation', () => {
+    const objects = [
+      ...tiling('0 1 0 rg 0 0 5 5 re f'),
+      { number: 111, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '1 0 0 rg 0 0 4 4 re f') },
+    ];
+    const content = '/Pattern cs /P1 scn /Pattern CS /P2 SCN 0 0 100 100 re B';
+    const { items, paints } = walked(bytesOf({ content, resources: '/Pattern<</P1 110 0 R/P2 111 0 R>>' }, objects));
+    expect(summary(items)).toStrictEqual(['clip 0 pattern-fill', 'clip 1 pattern-stroke', 'clip 2 bbox < 0', 'fill @ 2 0', 'clip 3 bbox < 1', 'fill @ 3 1']);
+    expect(paints.map(({ path }) => path?.points)).toStrictEqual([
+      [0, 0, 5, 0, 5, 5, 0, 5],
+      [0, 0, 4, 0, 4, 4, 0, 4],
+    ]);
+  });
+
+  it('gives the area event the marked content and visibility of the content around it', () => {
+    const content = '/OC /Off BDC /Pattern cs /P1 scn 0 0 100 100 re f EMC 0 0 10 10 re f';
+    const resources = `${PATTERN}/Properties<</Off 101 0 R>>`;
+    const { items } = walked(bytesOf({ content, resources }, [...LAYER_OBJECTS, ...tiling('0 1 0 rg 0 0 5 5 re f')], LAYERS));
+    expect(summary(items)).toStrictEqual(['clip 0 pattern-fill', 'clip 1 bbox < 0', 'fill @ 1 0', 'clip 2 pattern-fill', 'clip 3 bbox < 2', 'fill @ 3 2']);
+    const areas = items.flatMap(item => (item.operation === 'clip' && item.clip.kind === 'pattern-fill' ? [item] : []));
+    expect(areas.map(({ hidden, markedContent }) => [hidden, markedContent.map(({ tag }) => tag)])).toStrictEqual([
+      [true, ['OC']],
+      [false, []],
     ]);
   });
 
