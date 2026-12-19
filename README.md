@@ -675,19 +675,19 @@ The subpath is for tests, and its API may change in any minor release. See [Fixt
 
 ## Documentation
 
-| Page                                                       | Covers                                                                        |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| [Writing documents](docs/writing.md)                       | Object streams in a created document, reusing image data and vertical writing |
-| [Editing an existing file](docs/editing.md)                | Loading, saving, ownership, comparison, memory and object reads               |
-| [Inspecting a file](docs/inspecting.md)                    | Inspection limits, fonts, spot colorants, text and proof checks               |
-| [Walking paints](docs/paints.md)                           | `walkPaints` and `walkGeometry`, form reuse, costs and regular content        |
-| [Rendering pages](docs/rendering.md)                       | `renderPage` and `encodePng`, approximations, limits, warnings and revisions  |
-| [Metadata](docs/metadata.md)                               | Reading and writing Info and XMP                                              |
-| [Colour conversion and PDF/X-4](docs/colour-and-pdfx.md)   | `convertToCmyk`, the bundled sRGB profile, output intents and `checkPdfX4`    |
-| [Fixture PDFs for tests](docs/fixtures.md)                 | `buildPdf` from `@pdfwright/core/testing`                                     |
-| [Other exports](docs/other-exports.md)                     | ICC, PDF functions, compression, decoders, content reading, objects and dates |
-| [`@pdfwright/core`](packages/core/README.md)               | Images, page placement, saving, decoding, fonts, budgets and error reasons    |
-| [`@pdfwright/illustrator`](packages/illustrator/README.md) | Illustrator-layered output and reading the native data back                   |
+| Page                                                       | Covers                                                                                   |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [Writing documents](docs/writing.md)                       | Object streams in a created document, reusing image data and vertical writing            |
+| [Editing an existing file](docs/editing.md)                | Loading, saving, ownership, comparison, memory and object reads                          |
+| [Inspecting a file](docs/inspecting.md)                    | Inspection limits, fonts, spot colorants, text and proof checks                          |
+| [Walking paints](docs/paints.md)                           | `walkPaints` and `walkGeometry`, form reuse, costs and regular content                   |
+| [Rendering pages](docs/rendering.md)                       | `renderPage` and `encodePng`, approximations, limits, warnings and revisions             |
+| [Metadata](docs/metadata.md)                               | Reading and writing Info and XMP                                                         |
+| [Colour conversion and PDF/X-4](docs/colour-and-pdfx.md)   | `convertToCmyk`, the bundled sRGB profile, output intents and `checkPdfX4`               |
+| [Fixture PDFs for tests](docs/fixtures.md)                 | `buildPdf` from `@pdfwright/core/testing`                                                |
+| [Other exports](docs/other-exports.md)                     | ICC, PDF functions, compression, decoders, content reading, objects and dates            |
+| [`@pdfwright/core`](packages/core/README.md)               | Images, page placement, saving, decoding, fonts, budgets and error reasons               |
+| [`@pdfwright/illustrator`](packages/illustrator/README.md) | Illustrator-layered output, converting PDF page artwork and reading the native data back |
 
 ## Bundled data
 

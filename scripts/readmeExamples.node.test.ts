@@ -30,7 +30,7 @@ it('type-checks every TypeScript example in the READMEs and writing guide throug
     }
   }
 
-  // Inputs supplied by the caller in the placement, image, font and Illustrator reader examples.
+  // Inputs supplied by the caller in the placement, image, font, Illustrator reader and page conversion examples.
   await writeFile(
     path.join(directory.path, 'inputs.d.ts'),
     [
@@ -40,6 +40,7 @@ it('type-checks every TypeScript example in the READMEs and writing guide throug
       'declare const bands: ReadonlyArray<{ readonly cmyk: Uint8Array; readonly alpha: Uint8Array }>;',
       "declare const mediaBox: import('@pdfwright/core').PdfRect;",
       'declare const pdfBytes: Uint8Array;',
+      'declare const pressProfile: Uint8Array;',
     ].join('\n'),
   );
   await writeFile(
