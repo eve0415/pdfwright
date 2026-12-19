@@ -5,15 +5,14 @@ import { InvalidArgumentError, ValidationError, createImagePlaneEncoder, loadDoc
 import { describe, expect, it } from 'vitest';
 
 import { nameBasedUuidOfDigest } from '../native/nameBasedUuid.ts';
+import { saveIllustratorPdf, writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { manualCheckModel, processRasterManualCheckModel } from './manualCheckModel.ts';
 import { normalizeModel } from './normalizeModel.ts';
 import { readIllustratorPdf } from './readIllustratorPdf.ts';
-import { saveUnchecked, writeUnchecked } from './writeUnchecked.ts';
 
 // The decoder maps every byte to one character, so string offsets equal byte offsets.
 const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
-const hex = (bytes: Uint8Array): string => md5(bytes).toHex();
 const compatibility = 'illustrator-17';
 
 // The document with every raster plane compressed from bands of `rows` rows. One array gives one plane, as it does when the writer compresses it.
@@ -89,7 +88,7 @@ describe('the native form of compatibility 17', () => {
     { name: 'tints of a process swatch', model: processRasterManualCheckModel },
   ])('reads back artwork with $name', ({ model }) => {
     const document = model();
-    const read = readIllustratorPdf(writeUnchecked(document, { compatibility }));
+    const read = readIllustratorPdf(writeIllustratorPdf(document, { compatibility }));
     expect(read.document).toStrictEqual(normalizeModel(document));
     expect(read.skipped).toStrictEqual([]);
     expect(read.compression).toStrictEqual({ kind: 'zlib' });
@@ -98,7 +97,7 @@ describe('the native form of compatibility 17', () => {
   });
 
   it('names the format version and leaves out every line that newer versions add', () => {
-    const { header, native } = readIllustratorPdf(writeUnchecked(manualCheckModel(), { compatibility }));
+    const { header, native } = readIllustratorPdf(writeIllustratorPdf(manualCheckModel(), { compatibility }));
     expect(header.get('%%Creator')).toBe('Adobe Illustrator(R) 17.0');
     expect(header.get('%AI5_FileFormat')).toBe('13.0');
     expect(header.get('%AI9_OpenToView')).toMatch(/^-\d+ \d+ 1 1908 1024 /u);
@@ -107,8 +106,8 @@ describe('the native form of compatibility 17', () => {
 
   it('stores every one-component plate as 255 less its ink amounts, and CMYK as given, all flagged as embedded with alpha', () => {
     const document = manualCheckModel();
-    const pdf = rasters(readIllustratorPdf(writeUnchecked(document)).native);
-    const saved = rasters(readIllustratorPdf(writeUnchecked(document, { compatibility })).native);
+    const pdf = rasters(readIllustratorPdf(writeIllustratorPdf(document)).native);
+    const saved = rasters(readIllustratorPdf(writeIllustratorPdf(document, { compatibility })).native);
     expect(pdf.map(({ flag, kind }) => [flag, kind])).toStrictEqual([
       ['0', '0'],
       ['0', '0'],
@@ -122,8 +121,8 @@ describe('the native form of compatibility 17', () => {
 
   it('writes a PDF 1.5 file whose page draws what the other form draws', () => {
     const document = processRasterManualCheckModel();
-    const pdf = content(writeUnchecked(document));
-    const saved = content(writeUnchecked(document, { compatibility }));
+    const pdf = content(writeIllustratorPdf(document));
+    const saved = content(writeIllustratorPdf(document, { compatibility }));
     expect([pdf.header, saved.header]).toStrictEqual(['%PDF-1.7\n', '%PDF-1.5\n']);
     expect(saved.operators).toContain('/OC /MC4 BDC');
     expect({ ...saved, header: undefined }).toStrictEqual({ ...pdf, header: undefined });
@@ -131,7 +130,7 @@ describe('the native form of compatibility 17', () => {
 
   // The rule leaves the identifier of the other form as it was: the digest of the layers' bytes, rasters included.
   it('derives the artboard identifier from the layers with each raster plane counted as the digest of its samples', () => {
-    const { native } = readIllustratorPdf(writeUnchecked(manualCheckModel(), { compatibility }));
+    const { native } = readIllustratorPdf(writeIllustratorPdf(manualCheckModel(), { compatibility }));
     const text = latin1(native);
     const items = manualCheckModel().layers.flatMap(layer => layer.items.flatMap(item => (item.kind === 'clipGroup' ? item.items : [item])));
     const planes = items.flatMap(item => {
@@ -156,13 +155,20 @@ describe('the native form of compatibility 17', () => {
     expect(text).toContain(`%_(${identifier}) /String (ArtboardUUID) ,\r`);
   });
 
+  it('is written only when asked for: naming the other form writes what naming none does', () => {
+    const document = processRasterManualCheckModel();
+    const standard = writeIllustratorPdf(document);
+    expect(writeIllustratorPdf(document, { compatibility: 'pdf' })).toStrictEqual(standard);
+    expect(readIllustratorPdf(standard).compression.kind).toBe('zstandard');
+  });
+
   it('refuses a compression choice, which this form does not have, and an unknown compatibility', () => {
     const document = manualCheckModel();
-    const compressed = () => writeUnchecked(document, { compatibility, compression: 'zstandard' });
+    const compressed = () => writeIllustratorPdf(document, { compatibility, compression: 'zstandard' });
     expect(compressed).toThrow(ValidationError);
     expect(compressed).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
     // @ts-expect-error -- The type names the two forms.
-    const unknown = () => writeUnchecked(document, { compatibility: 'illustrator-18' });
+    const unknown = () => writeIllustratorPdf(document, { compatibility: 'illustrator-18' });
     expect(unknown).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
   });
 
@@ -170,12 +176,12 @@ describe('the native form of compatibility 17', () => {
   it.each([1, 7, 1000])('writes the same file from planes pushed %i rows at a time as from arrays', rows => {
     const document = processRasterManualCheckModel();
     const banded = withPlanes(document, rows);
-    const saved = saveUnchecked(banded, { compatibility });
-    expect(saved.toBytes()).toStrictEqual(writeUnchecked(document, { compatibility }));
+    const saved = saveIllustratorPdf(banded, { compatibility });
+    expect(saved.toBytes()).toStrictEqual(writeIllustratorPdf(document, { compatibility }));
   });
 
   it('streams the saved file in chunks that share the planes, so no chunk holds the native copy', async () => {
-    const saved = saveUnchecked(withPlanes(processRasterManualCheckModel(), 3), { compatibility });
+    const saved = saveIllustratorPdf(withPlanes(processRasterManualCheckModel(), 3), { compatibility });
     const chunks: Array<Uint8Array> = [];
     for await (const chunk of saved.toStream()) {
       chunks.push(chunk);
@@ -185,7 +191,7 @@ describe('the native form of compatibility 17', () => {
   });
 
   it('draws the plate and its 30 % copy from one image object', () => {
-    const loaded = loadDocument(writeUnchecked(processRasterManualCheckModel(), { compatibility }));
+    const loaded = loadDocument(writeIllustratorPdf(processRasterManualCheckModel(), { compatibility }));
     const images = Array.from({ length: 40 }, (_, index) => loaded.get(pdfReference(index + 1, 0))).flatMap(value =>
       value.kind === 'stream' && value.dictionary.get(pdfName('Height').bytes) !== undefined
         ? [value.dictionary.get(pdfName('SMask').bytes) !== undefined]
@@ -197,21 +203,10 @@ describe('the native form of compatibility 17', () => {
   });
 
   it('keeps a creator the caller gives', () => {
-    const { header } = readIllustratorPdf(writeUnchecked(manualCheckModel(), { compatibility, creator: 'Proof maker' }));
+    const { header } = readIllustratorPdf(writeIllustratorPdf(manualCheckModel(), { compatibility, creator: 'Proof maker' }));
     expect(header.get('%%Creator')).toBe('Proof maker');
-    expect(() => writeUnchecked(manualCheckModel(), { compatibility, creator: 'é' })).toThrow(InvalidArgumentError);
+    expect(() => writeIllustratorPdf(manualCheckModel(), { compatibility, creator: 'é' })).toThrow(InvalidArgumentError);
   });
-
-  // The same digest in every runtime the suite runs in. The form has no pinned output revision while writeIllustratorPdf refuses it.
-  it.each([
-    { name: 'spot plates', model: manualCheckModel, digest: 'b3ea0297c8b0701bc8d403ab1187f7e9' },
-    { name: 'tints of a process swatch', model: processRasterManualCheckModel, digest: '58fe1e7dea4da03424a6f17b625fffcd' },
-  ] as const satisfies Array<{ name: string; model: () => IllustratorDocument; digest: string }>)(
-    'writes the same bytes for $name in every runtime',
-    ({ model, digest }) => {
-      expect(hex(writeUnchecked(model(), { compatibility }))).toBe(digest);
-    },
-  );
 });
 
 // The decoded samples of each image object of a file, in object order.
@@ -226,8 +221,8 @@ const samplesOf = (bytes: Uint8Array) => {
 describe('compressed planes in the other form', () => {
   it('write the native copy that arrays write, and a page with the same samples', () => {
     const document = manualCheckModel();
-    const planes = saveUnchecked(withPlanes(document, 5)).toBytes();
-    const arrays = writeUnchecked(document);
+    const planes = saveIllustratorPdf(withPlanes(document, 5)).toBytes();
+    const arrays = writeIllustratorPdf(document);
     expect(readIllustratorPdf(planes).native).toStrictEqual(readIllustratorPdf(arrays).native);
     expect(samplesOf(planes)).toStrictEqual(samplesOf(arrays));
     expect(samplesOf(arrays).length).toBeGreaterThan(4);

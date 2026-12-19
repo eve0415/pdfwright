@@ -27,15 +27,6 @@ const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
   lastModified: date,
 });
 const stroked = (style: Partial<Stroke>, closed?: boolean): Item => ({ kind: 'path', geometry: square(closed), stroke: { paint: black, width: 1, ...style } });
-const tinted = {
-  kind: 'raster',
-  width: 1,
-  height: 1,
-  bounds: { x: 10, y: 10, width: 10, height: 10 },
-  color: { space: 'process', swatch: { name: 'K', cmyk: [0, 0, 0, 1] }, samples: Uint8Array.of(128) },
-  alpha: Uint8Array.of(255),
-} as const satisfies Item;
-
 describe('fields the writer reads but does not write', () => {
   it('writes the same bytes for the closing and stroke style fields at their defaults as without them', () => {
     const defaults = writeIllustratorPdf(board([stroked({ cap: 'butt', join: 'miter', miterLimit: 10, dash: { array: [], phase: 0 } }, true)]));
@@ -59,27 +50,12 @@ describe('fields the writer reads but does not write', () => {
       item: { kind: 'path', geometry: { subpaths: [...square().subpaths, ...square(false).subpaths] }, fill: { paint: black } },
       reason: 'illustrator-open-path',
     },
-    {
-      case: 'a raster that tints a process swatch in a clipping group',
-      item: { kind: 'clipGroup', clip: square(), items: [tinted] },
-      reason: 'illustrator-process-raster',
-    },
   ] as const satisfies Array<{ case: string; item: Item; reason: string }>)('refuses $case with $reason', ({ item, reason }) => {
     const write = (): void => {
       writeIllustratorPdf(board([item]));
     };
     expect(write).toThrow(UnsupportedFeatureError);
     expect(write).toThrow(expect.objectContaining({ reason }));
-  });
-
-  it('refuses the native form of compatibility 17 with illustrator-compatibility, and writes the other form', () => {
-    const document = board([stroked({})]);
-    const write = (): void => {
-      writeIllustratorPdf(document, { compatibility: 'illustrator-17' });
-    };
-    expect(write).toThrow(UnsupportedFeatureError);
-    expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-compatibility' }));
-    expect(writeIllustratorPdf(document, { compatibility: 'pdf' })).toStrictEqual(writeIllustratorPdf(document));
   });
 
   // Admitting one feature leaves the other refused, so a document with both is refused for the one not admitted.

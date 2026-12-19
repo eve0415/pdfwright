@@ -1,4 +1,4 @@
-import type { IllustratorDocument, PathGeometry, SpotColor } from '@pdfwright/illustrator';
+import type { IllustratorDocument, PathGeometry, ProcessSwatch, SpotColor } from '@pdfwright/illustrator';
 
 import { pdfDate } from '@pdfwright/core';
 import { OUTPUT_REVISION, writeIllustratorPdf } from '@pdfwright/illustrator';
@@ -86,6 +86,29 @@ const artwork: IllustratorDocument = {
   ],
 };
 
+const black: ProcessSwatch = { name: 'C=0 M=0 Y=0 K=100', cmyk: [0, 0, 0, 1] };
+const plateAlpha = Uint8Array.of(0, 90, 255, 17, 200, 255);
+const plated: IllustratorDocument = {
+  ...artwork,
+  layers: [
+    {
+      name: '白',
+      opacity: 0.3,
+      items: [
+        {
+          kind: 'raster',
+          width: 3,
+          height: 2,
+          bounds: { x: 6, y: 8, width: 21, height: 15 },
+          color: { space: 'process', swatch: black, samples: plateAlpha },
+          alpha: plateAlpha,
+        },
+      ],
+    },
+    ...artwork.layers,
+  ],
+};
+
 const rawFrame = (bytes: Uint8Array): Uint8Array => {
   // The single-segment frame has one raw block and a two-byte content size (RFC 8878, 3.1.1).
   const size = bytes.length - 256;
@@ -107,6 +130,7 @@ it('pins the Illustrator output revision and written PDF bytes', async () => {
       layered: await sha256(writeIllustratorPdf(artwork, { info: { title: 'Layered proof' } })),
       layeredRawBlocks: await sha256(writeIllustratorPdf(artwork, { compression: 'zstandard-raw-blocks', nativeOrigin: 'artboard-top-left' })),
       layeredExternalFrame: await sha256(writeIllustratorPdf(artwork, { compression: { zstandard: rawFrame } })),
+      platedCompatibility17: await sha256(writeIllustratorPdf(plated, { compatibility: 'illustrator-17' })),
     },
     expected.hashes,
     revisionMessage,

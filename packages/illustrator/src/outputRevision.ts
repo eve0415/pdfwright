@@ -3,6 +3,7 @@
  *
  * The pinned artwork contains clipping, isolated groups, layer opacity and locking, spot and process paths, and CMYK and spot rasters.
  * `layered` uses built-in Zstandard compression, `layeredRawBlocks` uses raw blocks with an artboard top-left origin, and `layeredExternalFrame` normalizes a supplied single-segment Zstandard frame.
+ * `platedCompatibility17` adds a raster that tints a process swatch and uses the native form of compatibility 17.
  *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */

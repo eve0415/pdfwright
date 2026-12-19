@@ -11,6 +11,7 @@ import {
   pdfDate,
   pdfDateString,
   pdfName,
+  serializeObject,
 } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
@@ -107,6 +108,43 @@ describe('illustrator PDF writer', () => {
     expect(chunks).toStrictEqual([...saved.chunks]);
     expect(chunks.length).toBeGreaterThan(5);
     expect(saved.toBytes()).toStrictEqual(writeIllustratorPdf(model, options));
+  });
+
+  it('reads back a raster that tints a process swatch, and paints it on the page in the Separation of its plate', () => {
+    const document: IllustratorDocument = {
+      ...model,
+      layers: [
+        {
+          name: 'Plate',
+          items: [
+            {
+              kind: 'raster',
+              width: 3,
+              height: 1,
+              bounds: { x: 10, y: 20, width: 30, height: 10 },
+              color: { space: 'process', swatch: { name: 'C=0 M=0 Y=0 K=100', cmyk: [0, 0, 0, 1] }, samples: Uint8Array.of(0, 41, 255) },
+              alpha: Uint8Array.of(7, 255, 0),
+            },
+          ],
+        },
+      ],
+    };
+    const bytes = writeIllustratorPdf(document);
+    const read = readIllustratorPdf(bytes);
+    expect(read.document).toStrictEqual(normalizeModel(document));
+    expect(read.skipped).toStrictEqual([]);
+    const loaded = loadDocument(bytes);
+    const objects = loaded.page(0).resources().get(pdfName('XObject').bytes);
+    const [reference] = objects?.kind === 'dictionary' ? Array.from(objects.entries.entries(), ([, value]) => value) : [];
+    const image = reference?.kind === 'reference' ? loaded.get(reference) : undefined;
+    if (reference?.kind !== 'reference' || image?.kind !== 'stream') {
+      throw new Error('the page has no image');
+    }
+    const space = image.dictionary.get(pdfName('ColorSpace').bytes);
+    expect(space === undefined ? undefined : new TextDecoder().decode(serializeObject(space, { fractionDigits: 5 }))).toBe(
+      '[/Separation /Black /DeviceCMYK <</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>]',
+    );
+    expect(loaded.decodeStream(reference).data).toStrictEqual(Uint8Array.of(0, 41, 255));
   });
 
   it('retains Japanese layer names in the native copy and wraps every visible layer in order', () => {

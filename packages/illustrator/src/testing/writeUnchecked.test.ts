@@ -1,7 +1,7 @@
 import type { IllustratorDocument, Item, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
 import type { WriteIllustratorPdfOptions } from '../writeIllustratorPdf.ts';
 
-import { UnsupportedFeatureError, ValidationError, listColorants, loadDocument, pdfDate, pdfName, serializeObject } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, listColorants, loadDocument, pdfDate, pdfName } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { nameBasedUuid } from '../native/nameBasedUuid.ts';
@@ -98,35 +98,6 @@ describe('writing stroke styles and open subpaths behind the refusals', () => {
       bounding: '2 2 118 68',
       hiRes: '2.9289321881 2.9289321881 117.0710678119 67.0710678119',
     });
-  });
-
-  it('reads back a raster that tints a process swatch, and paints it on the page in the Separation of its plate', () => {
-    const document = board([
-      {
-        kind: 'raster',
-        width: 3,
-        height: 1,
-        bounds: { x: 10, y: 20, width: 30, height: 10 },
-        color: { space: 'process', swatch: { name: 'C=0 M=0 Y=0 K=100', cmyk: [0, 0, 0, 1] }, samples: Uint8Array.of(0, 41, 255) },
-        alpha: Uint8Array.of(7, 255, 0),
-      },
-    ]);
-    const bytes = writeUnchecked(document);
-    const read = readIllustratorPdf(bytes);
-    expect(read.document).toStrictEqual(normalizeModel(document));
-    expect(read.skipped).toStrictEqual([]);
-    const loaded = loadDocument(bytes);
-    const objects = loaded.page(0).resources().get(pdfName('XObject').bytes);
-    const [reference] = objects?.kind === 'dictionary' ? Array.from(objects.entries.entries(), ([, value]) => value) : [];
-    const image = reference?.kind === 'reference' ? loaded.get(reference) : undefined;
-    if (reference?.kind !== 'reference' || image?.kind !== 'stream') {
-      throw new Error('the page has no image');
-    }
-    const space = image.dictionary.get(pdfName('ColorSpace').bytes);
-    expect(space === undefined ? undefined : new TextDecoder().decode(serializeObject(space, { fractionDigits: 5 }))).toBe(
-      '[/Separation /Black /DeviceCMYK <</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>]',
-    );
-    expect(loaded.decodeStream(reference).data).toStrictEqual(Uint8Array.of(0, 41, 255));
   });
 
   it('refuses a dash whose lengths all round to 0 at the page precision before writing', () => {

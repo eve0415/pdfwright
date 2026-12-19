@@ -4,7 +4,7 @@ import type { WriteNativeOptions } from './native/writeNative.ts';
 import type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
 import type { BufferedSavedPdf, DocumentOptions } from '@pdfwright/core';
 
-import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, createDocument } from '@pdfwright/core';
+import { InvalidArgumentError, ValidationError, createDocument } from '@pdfwright/core';
 
 import { attachCompatibility17Data, attachPrivateData } from './container/privateData.ts';
 import { prepareDocument } from './model/prepareDocument.ts';
@@ -42,19 +42,13 @@ const nativeOptions = (options: WriteIllustratorPdfOptions): WriteNativeOptions 
   };
 };
 
-const checkCompatibility = ({ compatibility, compression }: WriteIllustratorPdfOptions, admitted: ReadonlyArray<AdmittedFeature>): void => {
+const checkCompatibility = ({ compatibility, compression }: WriteIllustratorPdfOptions): void => {
   const value: unknown = compatibility;
   if (value !== undefined && value !== 'pdf' && value !== 'illustrator-17') {
     throw new ValidationError('compatibility must be pdf or illustrator-17', 'illustrator-model');
   }
-  if (compatibility !== 'illustrator-17') {
-    return;
-  }
-  if (compression !== undefined) {
+  if (compatibility === 'illustrator-17' && compression !== undefined) {
     throw new ValidationError('compression applies to the pdf compatibility only', 'illustrator-model');
-  }
-  if (!admitted.includes('illustrator-compatibility')) {
-    throw new UnsupportedFeatureError('writing the native form of compatibility 17 is unsupported', 'illustrator-compatibility');
   }
 };
 
@@ -74,7 +68,7 @@ export const saveIllustratorFile = (
   ) {
     throw new ValidationError('compression must be a supported mode or a Zstandard encoder', 'illustrator-model');
   }
-  checkCompatibility(options, admitted);
+  checkCompatibility(options);
   checkFractionDigits(fractionDigits);
   const prepared = prepareDocument(model, fractionDigits, admitted);
   const compatibility = options.compatibility ?? 'pdf';

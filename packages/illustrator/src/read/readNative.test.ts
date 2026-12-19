@@ -6,7 +6,6 @@ import { ParseError, ResourceLimitError, UnsupportedFeatureError, pdfDate } from
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { prepareDocument } from '../model/prepareDocument.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { writeNative } from '../native/writeNative.ts';
 import {
@@ -3027,7 +3026,7 @@ describe('skipped content', () => {
           },
         ],
       };
-      const bytes = writeNative(tinted, {}, prepareDocument(tinted, undefined, ['illustrator-process-raster'])).bytes;
+      const bytes = writeNative(tinted).bytes;
       const declaration = '1 [0 0 0 1 /DeviceCMYK (Ｋ) /Process] XC';
       const fill = '0 O\r0 0 0 1 (Ｋ) 0 0 Xk\r0 1 0 0 0 Xy';
 
