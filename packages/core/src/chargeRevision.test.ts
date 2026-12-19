@@ -32,6 +32,7 @@ import {
   readTextString,
   rect,
   srgbProfileBytes,
+  walkGeometry,
   walkPaints,
   writeGtsPdfxOutputIntent,
 } from '@pdfwright/core';
@@ -4839,6 +4840,7 @@ const chargeMeasurements = () => {
       }),
     'walkPaints.everyDraw': () => charged(paints, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.oncePerState': () => charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkGeometry.everyDraw': () => charged(paints, document => walkGeometry(document, 0, () => undefined)),
     'walkPaints.keptFormContent': () => chargedFormWalk(inputs.keptFormContentSource),
     'walkPaints.formContentPastBound': () => chargedFormWalk(inputs.formContentPastBoundSource),
     'walkPaints.longNames': () => charged(inputs.longNamesSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),

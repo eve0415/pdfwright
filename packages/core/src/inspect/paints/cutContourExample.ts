@@ -1,0 +1,20 @@
+import type { PaintPath } from '@pdfwright/core';
+
+import { loadDocument, walkGeometry } from '@pdfwright/core';
+
+export interface CutLines {
+  readonly paths: ReadonlyArray<PaintPath>;
+  readonly complete: boolean;
+}
+
+export const cutLines = (input: Uint8Array, pageIndex: number): CutLines => {
+  const paths: Array<PaintPath> = [];
+  const walk = walkGeometry(loadDocument(input), pageIndex, paint => {
+    const space = paint.mark === 'none' ? undefined : paint.colour?.space;
+    if (paint.operation === 'stroke' && paint.path !== undefined && space?.family === 'Separation' && space.colorant === 'CutContour') {
+      paths.push(paint.path);
+    }
+    return undefined;
+  });
+  return { paths, complete: walk.complete };
+};

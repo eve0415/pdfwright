@@ -234,12 +234,13 @@ These functions read a loaded document without changing it. Damaged content neve
 - `listColorants` lists each page's colorants as painted, selected or only declared.
 - `listOptionalContent` lists the optional content groups, with each group's default state and lock, the pages that name and paint each group, and the tree in which the default configuration presents them.
 - `walkPaints` calls back with each painting operation of a page and what it marks.
+- `walkGeometry` calls back with the same paints and the path and line style each paints with.
 - `extractText` returns the glyphs a page shows with their text, position and visibility.
 - `matchText` compares the text a page shows with an intended text.
 
 `listColorants`, `walkPaints` and `extractText` read optional content under the document's default configuration, as a printing application does; `optionalContent: 'print'` also applies each listed group's own PrintState, as `renderPage` does in that mode and [Rendering pages](docs/rendering.md#what-is-ignored) describes, `optionalContent: 'ignore'` reads everything as visible, and an `OptionalContentSelection`, `{ on: [...] }`, turns on the groups whose references it holds and turns off every other, which is not what `ignore` reads, since a membership dictionary can hide content when every group is on.
 
-[Inspecting a file](docs/inspecting.md) gives their limits and rules, and [Walking paints](docs/paints.md) covers `walkPaints`.
+[Inspecting a file](docs/inspecting.md) gives their limits and rules, and [Walking paints](docs/paints.md) covers `walkPaints` and `walkGeometry`.
 
 ### Paints
 
@@ -278,6 +279,35 @@ export const paintsOnlyWhite = (input: Uint8Array, pageIndex: number): boolean =
 ```
 
 It is not a proof: a caller who needs certainty for arbitrary files should render the page. [What the example reads as white](docs/paints.md#what-the-example-reads-as-white) explains the check and its limits.
+
+### Paint geometry
+
+`walkGeometry(document, pageIndex, visit, options)` walks the same paints as `walkPaints` and gives each fill and stroke its path in the page's default user space, and each stroke its line width, caps, joins and dashes. This example collects the paths of the strokes in a spot colour named `CutContour`, the lines a cutting plotter follows.
+
+```ts
+import type { PaintPath } from '@pdfwright/core';
+
+import { loadDocument, walkGeometry } from '@pdfwright/core';
+
+export interface CutLines {
+  readonly paths: ReadonlyArray<PaintPath>;
+  readonly complete: boolean;
+}
+
+export const cutLines = (input: Uint8Array, pageIndex: number): CutLines => {
+  const paths: Array<PaintPath> = [];
+  const walk = walkGeometry(loadDocument(input), pageIndex, paint => {
+    const space = paint.mark === 'none' ? undefined : paint.colour?.space;
+    if (paint.operation === 'stroke' && paint.path !== undefined && space?.family === 'Separation' && space.colorant === 'CutContour') {
+      paths.push(paint.path);
+    }
+    return undefined;
+  });
+  return { paths, complete: walk.complete };
+};
+```
+
+[Walking geometry](docs/paints.md#walking-geometry) describes the path format and the limits of the walk.
 
 ### Optional content groups
 
@@ -646,7 +676,7 @@ The subpath is for tests, and its API may change in any minor release. See [Fixt
 | [Writing documents](docs/writing.md)                       | Object streams in a created document, reusing image data and vertical writing |
 | [Editing an existing file](docs/editing.md)                | Loading, saving, ownership, comparison, memory and object reads               |
 | [Inspecting a file](docs/inspecting.md)                    | Inspection limits, fonts, spot colorants, text and proof checks               |
-| [Walking paints](docs/paints.md)                           | `walkPaints`, its form reuse, its costs and what it reads as regular content  |
+| [Walking paints](docs/paints.md)                           | `walkPaints` and `walkGeometry`, form reuse, costs and regular content        |
 | [Rendering pages](docs/rendering.md)                       | `renderPage` and `encodePng`, approximations, limits, warnings and revisions  |
 | [Metadata](docs/metadata.md)                               | Reading and writing Info and XMP                                              |
 | [Colour conversion and PDF/X-4](docs/colour-and-pdfx.md)   | `convertToCmyk`, the bundled sRGB profile, output intents and `checkPdfX4`    |
