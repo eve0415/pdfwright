@@ -93,5 +93,6 @@
  * They include a walk with no parsed-object cache of a page that selects twice a graphics state parameter dictionary written directly in its resources, whose OP, op and OPM entries are indirect objects, which the walk reads at each gs for the overprint of each paint.
  * They include a walk with no parsed-object cache of a page that fills twice in a shading pattern written directly in its resources, whose ExtGState has op and OPM entries that are indirect objects, which the walk reads at each paint for the overprint of the pattern's space.
  * They include `walkGeometry` and `extractText` of a page that shows a string in render mode 7 with no font set, whose clip is charged as a clipping path by the walk and leaves the glyph under it no clip to test.
+ * They include `walkGeometry` with no parsed-object cache of a page that draws a form that only clips, whose OC entry is a membership dictionary with an indirect OCGs array, an array the walk reads again for the optional content groups of each clip.
  */
-export const CHARGE_REVISION: number = 86;
+export const CHARGE_REVISION: number = 87;

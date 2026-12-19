@@ -635,8 +635,12 @@ export type DrawEvent =
       readonly context: PaintContext;
       /** The open marked-content sequences, outermost first, as a paint event there would carry them. */
       readonly markedContent: ReadonlyArray<MarkedContent>;
+      /** The current transformation matrix where the clip is made, inside a form, cell or group for the clip of its BBox. */
+      readonly ctm: Matrix;
       /** Whether optional content hides the content the clip is made in, as a paint event there would say; the clip applies either way (ISO 32000-1:2008, 8.11.3.1), and a renderer reads neither this nor `markedContent`. */
       readonly hidden: boolean;
+      /** Under `optionalContentRecording: 'record'`, the OC entries a paint event there would carry (`PaintEvent.optionalContentValues`); absent when nothing is recorded. */
+      readonly optionalContentValues?: ReadonlyArray<PdfDirectObject>;
       readonly sequence: number;
     }
   | {
@@ -1796,7 +1800,7 @@ class Interpreter {
     this.reportClip(clip, scope);
   }
 
-  // Gives a draw handler the clip event of a node, with the marked content and hiding a paint event there would have.
+  // Gives a draw handler the clip event of a node, with the matrix, marked content, hiding and optional content a paint event there would have.
   private reportClip(clip: DrawClip, scope: Scope): void {
     stopAt(
       this.draw?.({
@@ -1804,7 +1808,9 @@ class Interpreter {
         clip,
         context: scope.context,
         markedContent: this.markedContent,
+        ctm: this.state.ctm,
         hidden: this.hiddenIn(scope) !== false,
+        ...(this.recording ? { optionalContentValues: scope.optionalContentValues } : null),
         sequence: this.drawSequence++,
       }),
     );

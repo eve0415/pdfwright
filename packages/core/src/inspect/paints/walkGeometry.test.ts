@@ -1093,8 +1093,67 @@ const tiling = (cell: string): ReadonlyArray<TestObject> => [
 ];
 const PATTERN = '/Pattern<</P1 110 0 R>>';
 
+// Groups 100, on, and 101, off, and 102, on; the membership dictionaries 103, of 102 and 100, and 104, whose visibility expression names 102 and, under Not, 101; and forms and an annotation under them.
+const CLIP_LAYERS = '/OCProperties<</OCGs[100 0 R 101 0 R 102 0 R]/D<</OFF[101 0 R]>>>>';
+const PROPERTIES = '/Properties<</On 100 0 R/Off 101 0 R/Third 102 0 R/M 103 0 R/V 104 0 R>>';
+const layerForm = (number: number, dictionary: string, content: string): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]${dictionary}`, content),
+});
+const CLIP_LAYER_OBJECTS: ReadonlyArray<TestObject> = [
+  ...LAYER_OBJECTS,
+  { number: 102, body: '<</Type/OCG/Name(Third)>>' },
+  { number: 103, body: '<</Type/OCMD/OCGs[102 0 R 100 0 R]>>' },
+  { number: 104, body: '<</Type/OCMD/OCGs[100 0 R]/VE[/And 102 0 R[/Not 101 0 R]]>>' },
+  layerForm(120, '/OC 101 0 R', '1 1 5 5 re W n'),
+  layerForm(121, '/OC 103 0 R/Resources<</XObject<</F 120 0 R>>>>', '/F Do 2 2 5 5 re W n'),
+  layerForm(122, `/OC 101 0 R/Resources<<${PROPERTIES}${PATTERN}>>`, '/Pattern cs /P1 scn 0 0 9 9 re f'),
+  layerForm(123, '/OC 101 0 R/Resources<</ExtGState<</S<</SMask<</S/Luminosity/G 125 0 R>>>>>>>>', '/S gs'),
+  layerForm(124, '/OC 101 0 R', 'BT 7 Tr (A) Tj ET'),
+  layerForm(125, '/Group<</S/Transparency/CS/DeviceGray>>', ''),
+  layerForm(128, '', '1 1 5 5 re W n'),
+  { number: 126, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 102 0 R/AP<</N 128 0 R>>>>' },
+  ...tiling('3 3 1 1 re W n'),
+];
+// Each clip of a page, in order, as its kind and the object numbers of its groups.
+const clipGroups = (
+  content: string,
+  options: WalkGeometryOptions = {},
+  entries = '',
+): ReadonlyArray<readonly [PaintClip['kind'], ...ReadonlyArray<number>]> => {
+  const resources = `${PROPERTIES}/XObject<</F 120 0 R/Nested 121 0 R/Tiled 122 0 R/Masked 123 0 R/Text 124 0 R>>`;
+  const { items } = walked(bytesOf({ content, resources, entries }, CLIP_LAYER_OBJECTS, CLIP_LAYERS), options);
+  return items.flatMap(item =>
+    item.operation === 'clip' ? [[item.clip.kind, ...item.optionalContentGroups.map(({ objectNumber }) => objectNumber)] as const] : [],
+  );
+};
+
+// How many clips the walk of a page gives before it ends, and the reason of the ResourceLimitError that ends it. The page draws a form that only clips, under a membership dictionary that names one group `copies` times; OCProperties OCGs, its ON array and those names, read once for the form's visibility and again for its groups, count 1 + on + 2 × copies.
+const clipsUntilRefused = (copies: number, on: number): readonly [number, string | undefined] => {
+  const objects = [
+    { number: 100, body: '<</Type/OCG/Name(A)>>' },
+    { number: 103, body: `<</Type/OCMD/OCGs[${'100 0 R '.repeat(copies)}]>>` },
+    layerForm(120, '/OC 103 0 R', ''),
+  ];
+  const catalog = `/OCProperties<</OCGs[100 0 R]/D<</ON[${'100 0 R '.repeat(on)}]>>>>`;
+  const document = loadDocument(bytesOf({ content: '/F Do', resources: '/XObject<</F 120 0 R>>' }, objects, catalog), { maxObjectValues: 1_000_000 });
+  let clips = 0;
+  try {
+    walkGeometry(document, 0, () => {
+      clips++;
+      return undefined;
+    });
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return [clips, error.reason];
+    }
+    throw error;
+  }
+  return [clips, undefined];
+};
+
 describe('optional content groups', () => {
-  it('names the groups of each paint and of the sequences open at a clip as walkPaints does', () => {
+  it('names the groups of each paint and clip and of the sequences open at them as walkPaints does', () => {
     // Form 120 is under group Off (101) and opens On (100) again, which the page opened around it.
     const objects: ReadonlyArray<TestObject> = [
       ...LAYER_OBJECTS,
@@ -1110,20 +1169,168 @@ describe('optional content groups', () => {
     const bytes = bytesOf(page, objects, LAYERS);
     const [on, off] = [pdfReference(100, 0), pdfReference(101, 0)];
     const { items } = walked(bytes);
-    expect(
-      items.map(item => [
-        item.operation,
-        item.operation === 'clip' ? undefined : item.optionalContentGroups,
-        item.markedContent.map(sequence => sequence.optionalContentGroups),
-      ]),
-    ).toStrictEqual([
-      ['clip', undefined, [[on]]],
-      ['clip', undefined, [[on]]],
+    expect(items.map(item => [item.operation, item.optionalContentGroups, item.markedContent.map(sequence => sequence.optionalContentGroups)])).toStrictEqual([
+      ['clip', [on], [[on]]],
+      ['clip', [on, off], [[on]]],
       ['fill', [on, off], [[on], [on]]],
       ['stroke', [on, off], [[on]]],
     ]);
     const [painted, geometry] = both(bytes, {});
     expect(geometry).toStrictEqual(painted);
+  });
+
+  // ISO 32000-1:2008, 8.11.3.2 for marked content and 8.11.3.3 for a form's OC entry; 8.11.2.2, Table 99, for a membership dictionary, whose VE, where present, is read in place of OCGs.
+  it.each<readonly [string, string, ReadonlyArray<readonly [PaintClip['kind'], ...ReadonlyArray<number>]>]>([
+    ['a sequence, closed before the next clip', '/OC /Off BDC 0 0 1 1 re W n EMC 0 0 2 2 re W n', [['path', 101], ['path']]],
+    ['nested sequences, the repeated group once', '/OC /On BDC /OC /Third BDC /OC /On BDC 0 0 1 1 re W n EMC EMC EMC', [['path', 100, 102]]],
+    ["a form's OC entry, its BBox among them, and not the clip after the form", '/F Do 0 0 1 1 re W n', [['bbox', 101], ['path', 101], ['path']]],
+    [
+      'nested forms, outermost first',
+      '/Nested Do',
+      [
+        ['bbox', 102, 100],
+        ['bbox', 102, 100, 101],
+        ['path', 102, 100, 101],
+        ['path', 102, 100],
+      ],
+    ],
+    [
+      'a sequence around a form',
+      '/OC /Third BDC /F Do EMC',
+      [
+        ['bbox', 102, 101],
+        ['path', 102, 101],
+      ],
+    ],
+    ['a membership dictionary, in the order of its OCGs', '/OC /M BDC 0 0 1 1 re W n EMC', [['path', 102, 100]]],
+    ['a visibility expression, the group under Not among them', '/OC /V BDC 0 0 1 1 re W n EMC', [['path', 102, 101]]],
+    [
+      'the form whose fill a tiling pattern paints: its area, the cell and the clip in the cell',
+      '/Tiled Do',
+      [
+        ['bbox', 101],
+        ['pattern-fill', 101],
+        ['bbox', 101],
+        ['path', 101],
+      ],
+    ],
+    [
+      'the form that sets a soft mask, whose group is drawn under it',
+      '/Masked Do',
+      [
+        ['bbox', 101],
+        ['bbox', 101],
+      ],
+    ],
+    [
+      'the form that shows a text clip, here one that cannot be read',
+      '/Text Do',
+      [
+        ['bbox', 101],
+        ['glyphs', 101],
+      ],
+    ],
+  ])('gives each clip the groups of %s', (_name, content, expected) => {
+    expect(clipGroups(content)).toStrictEqual(expected);
+  });
+
+  it("gives the clips of an annotation's appearance the groups of the annotation's OC entry", () => {
+    expect(clipGroups('', { annotations: 'printable' }, '/Annots[126 0 R]')).toStrictEqual([
+      ['bbox', 102],
+      ['path', 102],
+    ]);
+  });
+
+  it('names the same groups in each mode that reads optional content, whatever it hides, and none with ignore', () => {
+    const content = '/OC /On BDC /F Do EMC';
+    const named = [
+      ['bbox', 100, 101],
+      ['path', 100, 101],
+    ];
+    expect([
+      clipGroups(content, { optionalContent: 'default' }),
+      clipGroups(content, { optionalContent: 'print' }),
+      clipGroups(content, { optionalContent: { on: [pdfReference(101, 0)] } }),
+      clipGroups(content, { optionalContent: 'ignore' }),
+    ]).toStrictEqual([named, named, named, [['bbox'], ['path']]]);
+  });
+
+  it('counts the arrays it reads again for the groups of a clip against the 1,000,000 entries of optional-content-entries', { timeout: 60_000 }, () => {
+    expect([clipsUntilRefused(499_999, 1), clipsUntilRefused(499_999, 2)]).toStrictEqual([
+      [1, undefined],
+      [0, 'optional-content-entries'],
+    ]);
+  });
+
+  it('gives a clip and the paint after it one frozen list', () => {
+    const objects = [...CLIP_LAYER_OBJECTS, layerForm(127, '/OC 101 0 R', '0 0 1 1 re W n 0 0 1 1 re f')];
+    const { items } = walked(bytesOf({ content: '/OC /Third BDC /G Do EMC', resources: `${PROPERTIES}/XObject<</G 127 0 R>>` }, objects, CLIP_LAYERS));
+    const [box, clip, fill] = items;
+    expect([items.length, fill?.optionalContentGroups, Object.isFrozen(fill?.optionalContentGroups)]).toStrictEqual([
+      3,
+      [pdfReference(102, 0), pdfReference(101, 0)],
+      true,
+    ]);
+    expect(box?.optionalContentGroups).toBe(fill?.optionalContentGroups);
+    expect(clip?.optionalContentGroups).toBe(fill?.optionalContentGroups);
+  });
+});
+
+// Each clip's kind and transform, and the warnings of what paints and clips are reported without.
+const transforms = (page: TestPage, objects: ReadonlyArray<TestObject> = []): ReadonlyArray<unknown> => {
+  const { items, walk } = walked(bytesOf(page, objects));
+  return [items.flatMap(item => (item.operation === 'clip' ? [[item.clip.kind, item.transform]] : [])), walk.complete, warned(walk)];
+};
+
+describe('the transform of a clip event', () => {
+  it("is the matrix in force at the clip, with a form's Matrix for its BBox and the paint's for a tiling pattern's area", () => {
+    // 8.10.1: the form's Matrix [1 0 0 1 5 7] under [2 0 0 3 10 20] gives [2 0 0 3 20 41]. 8.7.3.1: the pattern's Matrix maps its cell to the page's space, whatever cm the paint is under.
+    const objects = [
+      { number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 9 9]/Matrix[1 0 0 1 5 7]', '0 0 1 1 re W n') },
+      { number: 110, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Matrix[4 0 0 5 1 2]/Resources<<>>', '') },
+    ];
+    const page = {
+      content: 'q 2 0 0 3 10 20 cm 0 0 9 9 re W n /F Do /Pattern cs /P1 scn 0 0 1 1 re f BT 7 Tr /H 1 Tf (A) Tj ET Q 0 0 9 9 re W n',
+      resources: `${PATTERN}/XObject<</F 100 0 R>>/Font<</H<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>`,
+    };
+    expect(transforms(page, objects)).toStrictEqual([
+      [
+        ['path', [2, 0, 0, 3, 10, 20]],
+        ['bbox', [2, 0, 0, 3, 20, 41]],
+        ['path', [2, 0, 0, 3, 20, 41]],
+        ['pattern-fill', [2, 0, 0, 3, 10, 20]],
+        ['bbox', [4, 0, 0, 5, 1, 2]],
+        ['glyphs', [2, 0, 0, 3, 10, 20]],
+        ['path', [1, 0, 0, 1, 0, 0]],
+      ],
+      true,
+      [],
+    ]);
+  });
+
+  it('is undefined where the matrix is not finite, with one warning, that of the path the clip lacks or its own', () => {
+    expect(transforms({ content: `${overflowing(40)}0 0 1 1 re W n` })).toStrictEqual([[['path', undefined]], false, [['bad-operands', 'path']]]);
+    // The path is mapped by the matrix at its first segment, which is finite.
+    expect(transforms({ content: `0 0 1 1 re ${overflowing(40)}W n` })).toStrictEqual([[['path', undefined]], false, [['bad-operands', 'transform']]]);
+  });
+
+  it('is undefined in the cell of a tiling pattern that a paint under a matrix that is not finite draws, as that of a paint there', () => {
+    const page = { content: `/Pattern cs /P1 scn ${overflowing(40)}0 0 1 1 re f`, resources: PATTERN };
+    expect(transforms(page, tiling('0 0 1 1 re W n 0 0 1 1 re f'))).toStrictEqual([
+      [
+        ['pattern-fill', undefined],
+        ['bbox', undefined],
+        ['path', undefined],
+      ],
+      false,
+      [
+        ['bad-operands', undefined],
+        ['bad-operands', 'path'],
+        ['bad-operands', 'transform'],
+        ['bad-operands', 'transform'],
+        ['bad-operands', 'transform'],
+      ],
+    ]);
   });
 });
 
