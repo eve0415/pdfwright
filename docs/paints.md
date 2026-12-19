@@ -293,7 +293,7 @@ An unavailable outline adds no warning and leaves `complete` as it is, since the
 
 `fontProvider` and `maxFontBytes` take the meanings `renderPage` gives them ([What is approximated](rendering.md#what-is-approximated), [Limits](rendering.md#limits)). The provider is asked once per font key and request, and what it throws ends the walk and propagates unchanged, the one exception to the rule that damaged content never throws. The default `maxFontBytes` is 25,165,824 (24 MiB).
 
-Values are frozen. The outline cache holds 4 MiB counted of outlines, each with its public copy, under the font and the glyph's index, so the glyphs that one font gives the same glyph share one `outline` and one `path` (`===`) while the cache keeps it. An outline read again after the cache dropped it, or read in another font that embeds the same program, is another object. The cache also keeps the entries of 1,024 fonts.
+Values are frozen. The outline cache holds 4 MiB counted of outlines, each with its public copy, under the font and the glyph's index, so the glyphs that one font gives the same glyph share one `outline` and one `path` (`===`) while the cache keeps it. An outline read again after the cache dropped it, or read in another font that embeds the same program, is another object. An outline that does not fit the cache with its copy, one of more than about 51,000 points, is never kept: each use reads it again, charged again, and gives another object, where `renderPage`, which keeps no copy, can keep every outline of up to 65,536 points. The cache also keeps the entries of 1,024 fonts.
 
 Each use of an outline, each glyph given it, counts its points against `maxPathPoints` and is charged 16 processed bytes a point, as `renderPage` charges each glyph it draws; reading the outline is charged as `renderPage` charges it. The fill and the stroke of text in render mode 2 or 6 share their glyphs, so they count and are charged once.
 
@@ -309,7 +309,7 @@ A node's `kind` says what made it:
 - `glyphs`: the glyphs a text object showed in render modes 4 to 7, at its `ET` (9.3.6), with `glyphs`
 - `pattern-fill` and `pattern-stroke`: the area a path painted in a tiling pattern's colour fills or strokes, with `path`, and `line` for a stroke
 
-Each glyph of a `glyphs` node gives the fields a text paint's glyph gives (see [Text glyphs](#text-glyphs)). Under `glyphOutlines: 'none'`, the default, the glyphs' outlines are not read, so a caller treats the area of a text clip as unknown; under `'read'`, the clip is the area the glyphs' outlines enclose, filled as one nonzero path. Text in a Type 3 font is drawn in every render mode but 3 and adds no clip, since only mode 3 has any effect on it (9.3.6), so in mode 7 it gives the paints of its glyph procedures and no node.
+Each glyph of a `glyphs` node gives the fields a text paint's glyph gives (see [Text glyphs](#text-glyphs)). Under `glyphOutlines: 'none'`, the default, the glyphs' outlines are not read, so a caller treats the area of a text clip as unknown; under `'read'`, where every glyph has an outline and a known position, the clip is the area the glyphs' outlines enclose, filled as one nonzero path. Text in a Type 3 font is drawn in every render mode but 3 and adds no clip, since only mode 3 has any effect on it (9.3.6), so in mode 7 it gives the paints of its glyph procedures and no node.
 
 Each node is given to `visit` once, as an event `{ operation: 'clip', clip, sources, markedContent, hidden }`, where it is made:
 
