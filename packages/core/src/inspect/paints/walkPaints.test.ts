@@ -1078,6 +1078,25 @@ describe('overprint', () => {
     ]);
   });
 
+  // 8.7.4.1, Table 76: a shading pattern's ExtGState is "put into effect temporarily while the shading pattern is painted", so its entries apply to the space the pattern is the colour of, and OP and op to it as Table 58 sets them.
+  const SHADING = '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>';
+  it.each<[string, string, string, ReadonlyArray<string>]>([
+    ['a fill sets op and OPM', '/Pattern cs /P scn 0 0 1 RG', '/op true/OPM 1', ['fill true 1', 'stroke false 0']],
+    ['a stroke sets op and OPM', '/Pattern CS /P SCN 0 0 1 rg', '/op true/OPM 1', ['fill false 0', 'stroke false 1']],
+    ['a stroke sets OP', '/Pattern CS /P SCN 0 0 1 rg', '/OP true', ['fill false 0', 'stroke true 0']],
+  ])("reports the overprint a shading pattern's ExtGState sets where %s, for the pattern's space only", (_name, colours, entries, expected) => {
+    const page: TestPage = { content: `${colours} ${BOTH}`, resources: `/Pattern<</P<</PatternType 2/Shading ${SHADING}/ExtGState<<${entries}>>>>>>` };
+    expect(overprints(page)).toStrictEqual(expected);
+  });
+
+  it("keeps the paint's overprint where a shading pattern's ExtGState leaves it unset, and the state's after the pattern is painted", () => {
+    const page: TestPage = {
+      content: `/S gs /Pattern cs /P scn ${FILL} 0 g ${FILL}`,
+      resources: `/ExtGState<</S<</op true/OPM 1>>>>/Pattern<</P<</PatternType 2/Shading ${SHADING}/ExtGState<</OPM 0>>>>>>`,
+    };
+    expect(overprints(page)).toStrictEqual(['fill true 0', 'fill true 1']);
+  });
+
   it('walks both draws of a form whose states differ only in op under once-per-state', () => {
     const page: TestPage = {
       content: '/On gs /F Do /Off gs /F Do /On gs /F Do',

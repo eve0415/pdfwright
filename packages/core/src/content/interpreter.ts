@@ -505,6 +505,8 @@ export interface PaintEvent {
   readonly contested: boolean;
   /** Under `optionalContentRecording: 'record'`, the OC entries, as written, of the annotation, the forms and the image drawing the paint, outermost first, each of which 8.11.3.3 applies to everything it draws; the OC values of the open marked-content sequences are on `markedContent`. Absent when nothing is recorded. */
   readonly optionalContentValues?: ReadonlyArray<PdfDirectObject>;
+  /** Under `overprint: 'read'`, for each of the operation's own spaces that a shading pattern paints in, the overprint flag and mode its ExtGState puts into effect while the pattern is painted (ISO 32000-1:2008, 8.7.4.1, Table 76), where it sets OP, op or OPM; absent when no such pattern sets one. `paintOverprint` and `paintOverprintMode` read it. */
+  readonly shadingOverprint?: ReadonlyArray<{ readonly overprint: boolean; readonly mode: 0 | 1 } | undefined>;
 }
 
 /** A colour space selected as the current fill or stroke space: CS, cs, or one of the operators that also set a device space (8.6.8, Table 74). Where the context's `colour` is not `used` the selection is ignored and the state keeps its colour, and a pattern that SCN or scn chooses there is reported as a selection of its own. */
@@ -972,9 +974,13 @@ export const paintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, 
 /** The alpha constant of a paint event's space at an index, chosen as `paintAlpha` chooses it, before the alpha of the enclosing transparency groups is applied: what a renderer compositing each group as a unit paints the space at inside the group (ISO 32000-1:2008, 11.6.4.4). */
 export const ownPaintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): number => ownAlpha(kind, state, index);
 
-/** Whether a paint event's space at an index overprints (ISO 32000-1:2008, 8.6.7): OP for the space `paintAlpha` paints at the stroke alpha, op for any other. */
-export const paintOverprint = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): boolean =>
-  strokes(kind, state, index) ? state.strokeOverprint : state.fillOverprint;
+/** Whether a paint event's space at an index overprints (ISO 32000-1:2008, 8.6.7): OP for the space `paintAlpha` paints at the stroke alpha, op for any other, or the flag a shading pattern painting the space sets (8.7.4.1, Table 76). */
+export const paintOverprint = ({ kind, state, shadingOverprint }: Pick<PaintEvent, 'kind' | 'state' | 'shadingOverprint'>, index: number): boolean =>
+  shadingOverprint?.[index]?.overprint ?? (strokes(kind, state, index) ? state.strokeOverprint : state.fillOverprint);
+
+/** The overprint mode in force for a paint event's space at an index (ISO 32000-1:2008, 8.6.7): OPM, or the one a shading pattern painting the space sets (8.7.4.1, Table 76). */
+export const paintOverprintMode = ({ state, shadingOverprint }: Pick<PaintEvent, 'state' | 'shadingOverprint'>, index: number): 0 | 1 =>
+  shadingOverprint?.[index]?.mode ?? state.overprintMode;
 
 // Whether the space at an index is painted with the stroking parameters.
 const strokes = (kind: PaintKind, state: GraphicsState, index: number): boolean => {
@@ -2266,6 +2272,7 @@ class Interpreter {
     marking: ReadonlyArray<number> = spaceOf,
     shape?: DrawShape,
     font?: FontModel,
+    shadingOverprint?: PaintEvent['shadingOverprint'],
   ): void {
     if (this.counters.length > 0 && kind !== 'clip' && colorSpaces.length > 0 && marking.length > 0) {
       const seen = hidden === false && marking.some(owner => alphaOf(kind, state, owner) > 0);
@@ -2300,6 +2307,7 @@ class Interpreter {
       hidden: hidden !== false,
       contested: hidden === 'contested',
       ...(this.recording ? { optionalContentValues: scope.optionalContentValues } : null),
+      ...(shadingOverprint === undefined ? null : { shadingOverprint }),
     };
     let control: InterpretControl;
     try {
@@ -2362,10 +2370,11 @@ class Interpreter {
     const spaceOf = uses.map((_, index) => index);
     const cells: Array<(paint: number, drawn: number | undefined) => void> = [];
     const marking: Array<number> = [];
+    const overprints: Array<OverprintReading | undefined> = [];
     for (const [index, use] of uses.entries()) {
       const queued = cells.length;
       const painted = isPatternSpace(use)
-        ? this.pattern(step, { use, cells, group: this.cellGroup(kind, index), hidden, space: index, alpha: ownAlpha(kind, this.state, index) })
+        ? this.pattern(step, { use, cells, overprints, group: this.cellGroup(kind, index), hidden, space: index, alpha: ownAlpha(kind, this.state, index) })
         : undefined;
       if (painted !== undefined) {
         spaces.push(painted);
@@ -2380,7 +2389,7 @@ class Interpreter {
     const drawn = shape === undefined || this.draw === undefined ? undefined : this.drawSequence;
     const transfer = this.takeShadingTransfer();
     const state = transfer === undefined ? this.state : { ...this.state, transfer };
-    this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking, shape, font);
+    this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking, shape, font, this.shadingOverprint(kind, overprints));
     // 8.7.3.1: a cell runs at the pattern matrix, so a cell replicated over an area under a matrix that is not finite is told apart from any other only here.
     const unplaced = finiteMatrix(this.state.ctm) ? 0 : 1;
     for (const cell of cells) {
@@ -2391,6 +2400,22 @@ class Interpreter {
         this.unplacedCells -= unplaced;
       }
     }
+  }
+
+  // 8.7.4.1, Table 76: the overprint parameters a shading pattern's ExtGState sets are in effect while the pattern paints the space it is the colour of, the stroking flag OP where that space is stroked and op elsewhere (8.4.5, Table 58), and the paint's own where it sets none.
+  private shadingOverprint(kind: PaintKind, overprints: ReadonlyArray<OverprintReading | undefined>): PaintEvent['shadingOverprint'] {
+    if (overprints.length === 0) {
+      return undefined;
+    }
+    const { state } = this;
+    return Array.from(overprints, (reading, index) => {
+      if (reading === undefined) {
+        return undefined;
+      }
+      const stroked = strokes(kind, state, index);
+      const flag = stroked ? reading.stroke : reading.fill;
+      return { overprint: flag ?? (stroked ? state.strokeOverprint : state.fillOverprint), mode: reading.mode ?? state.overprintMode };
+    });
   }
 
   private takeShadingTransfer(): PdfDirectObject | undefined {
@@ -2410,12 +2435,13 @@ class Interpreter {
     };
   }
 
-  // The space a pattern paints in, when it has one of its own; a tiling pattern's cell is queued to be drawn after the paint, composited as `group`, and a transfer function a shading pattern sets is kept for the paint in `shadingTransfer`.
+  // The space a pattern paints in, when it has one of its own; a tiling pattern's cell is queued to be drawn after the paint, composited as `group`, and a transfer function a shading pattern sets is kept for the paint in `shadingTransfer`, and the overprint parameters it sets for the space in `overprints`.
   private pattern(
     step: Step,
     {
       use,
       cells,
+      overprints,
       group,
       hidden,
       space,
@@ -2423,6 +2449,8 @@ class Interpreter {
     }: {
       use: ColorSpaceUse;
       cells: Array<(paint: number, drawn: number | undefined) => void>;
+      /** The overprint parameters a shading pattern's ExtGState sets, at the index of the space it is the colour of, under `overprint: 'read'`. */
+      overprints: Array<OverprintReading | undefined>;
       group: GroupCompositing;
       hidden: Hiding;
       space: number;
@@ -2439,6 +2467,13 @@ class Interpreter {
       const transfer = parameters === undefined ? 'absent' : this.transferOf(parameters);
       if (transfer !== 'absent' && transfer !== undefined) {
         this.shadingTransfer ??= transfer;
+      }
+      // Table 76 puts the ExtGState's OP, op and OPM into effect too, for this space only.
+      if (parameters !== undefined && this.readsOverprint) {
+        const overprint = this.overprintParameters(parameters);
+        if (overprint.stroke !== undefined || overprint.fill !== undefined || overprint.mode !== undefined) {
+          overprints[space] = overprint;
+        }
       }
       const shading = dictionaryOf(this.deref(dictionary?.get(SHADING)));
       return shading === undefined ? undefined : this.imageUse(shading.get(COLOR_SPACE));
@@ -3215,6 +3250,7 @@ class Interpreter {
         line = this.lineParameters(parameters, value);
       }
       overprint = this.readsOverprint ? this.overprintParameters(parameters) : NO_OVERPRINT;
+      this.applyOverprint(overprint);
       transparency = this.transparency(parameters, step);
     }
     const font = this.deref(parameters?.get(FONT));
@@ -3380,13 +3416,11 @@ class Interpreter {
     const stroke = flag(STROKE_OVERPRINT);
     const fill = flag(FILL_OVERPRINT) ?? stroke;
     const mode = this.deref(parameters.get(OVERPRINT_MODE));
-    const reading: OverprintReading = {
+    return {
       stroke,
       fill,
       mode: mode?.kind !== 'integer' ? undefined : mode.value === 0 ? 0 : mode.value === 1 ? 1 : undefined,
     };
-    this.applyOverprint(reading);
-    return reading;
   }
 
   private applyOverprint({ stroke, fill, mode }: OverprintReading): void {

@@ -32,6 +32,7 @@ import {
   interpreterLimits,
   paintAlpha,
   paintOverprint,
+  paintOverprintMode,
   STROKING_MODES,
 } from '../../content/interpreter.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
@@ -269,9 +270,9 @@ export interface PaintCommon {
   readonly softMasked: boolean;
   /** Whether a transfer function applies to the paint: TR or TR2 set in its graphics state, or in that of the paint that draws the tiling cell it is in. */
   readonly transfer: boolean;
-  /** Whether the paint overprints (ISO 32000-1:2008, 8.6.7): the stroking overprint flag OP for strokes and text strokes, the nonstroking flag op for fills, images, shadings and text fills, as gs last set them (8.4.5, Table 58). */
+  /** Whether the paint overprints (ISO 32000-1:2008, 8.6.7): the stroking overprint flag OP for strokes and text strokes, the nonstroking flag op for fills, images, shadings and text fills, as gs last set them (8.4.5, Table 58), or as the ExtGState of a shading pattern the paint is in sets them while it is painted (8.7.4.1, Table 76). */
   readonly overprint: boolean;
-  /** The overprint mode OPM in force at the paint (8.6.7), whether or not it overprints. */
+  /** The overprint mode OPM in force at the paint (8.6.7), whether or not it overprints, which a shading pattern's ExtGState can set as for `overprint`. */
   readonly overprintMode: 0 | 1;
   /** Whether optional content hides the paint. */
   readonly hidden: boolean;
@@ -870,7 +871,7 @@ class PaintWalker<G extends object, E extends object> {
     const softMasked = state.softMask !== undefined || state.group.softMasked;
     const transfer = state.transfer !== undefined || state.group.transfer !== undefined;
     const overprint = paintOverprint(event, owner);
-    const { overprintMode } = state;
+    const overprintMode = paintOverprintMode(event, owner);
     const { hidden } = event;
     const unplaced = this.unplacedCells !== undefined && inUnplacedCell(event, this.unplacedCells);
     const transform = unplaced ? undefined : this.transform(state.ctm);
