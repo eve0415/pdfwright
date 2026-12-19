@@ -16,6 +16,7 @@ import { InvalidArgumentError, walkGeometry } from '@pdfwright/core';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { hasOpenSubpath, hasUnwrittenStrokeStyle } from '../model/unwrittenFeatures.ts';
+import { exceedsStrokeWidthLimit } from '../model/validateDocument.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
 
 import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
@@ -63,6 +64,7 @@ export interface ConvertPageToItemsOptions {
  * - `open-path`: a stroke of an open subpath, which the writer refuses.
  * - `stroke-style`: a stroke whose cap, join, miter limit or dash is not the default the writer draws.
  * - `stroke-transform`: a stroke whose pen, under the paint's matrix and the placement, is an ellipse whose edge lies more than 0.01 pt from that of the circle of its mean width, which it is written as (8.4.3.2).
+ * - `stroke-width`: a stroke written wider than the 14400 points the writer writes.
  * - `nesting-depth`: the groups and clipping groups around the item would nest it deeper than the visible page's 28 graphics state levels (ISO 32000-1:2008, Annex C, Table C.1), as the writer draws it on a layer at opacity 1.
  */
 export type RefusedConstruct =
@@ -86,6 +88,7 @@ export type RefusedConstruct =
   | 'open-path'
   | 'stroke-style'
   | 'stroke-transform'
+  | 'stroke-width'
   | 'nesting-depth';
 
 /** A conversion that keeps every plate but changes a colour definition; none is made yet. */
@@ -484,10 +487,14 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     (open.at(-1)?.items ?? inner).push(alpha < 1 ? { kind: 'group', opacity: alpha, items: [item] } : item);
     return true;
   };
-  // The width the stroke is written at, or undefined where the placement makes its pen an ellipse whose edge moves by more than 0.01 pt between its axes (ISO 32000-1:2008, 8.4.3.2).
-  const penWidth = (stroke: PageStroke): number | undefined => {
+  // The width the stroke is written at, or why it is not: the placement makes its pen an ellipse whose edge moves by more than 0.01 pt between its axes (ISO 32000-1:2008, 8.4.3.2), or the width passes the writer's.
+  const penWidth = (stroke: PageStroke): number | 'stroke-transform' | 'stroke-width' => {
     const { sum, difference } = singularValues(compose(stroke.transform, matrix));
-    return (stroke.width * difference) / 4 > ACCURACY ? undefined : (stroke.width * sum) / 2;
+    if ((stroke.width * difference) / 4 > ACCURACY) {
+      return 'stroke-transform';
+    }
+    const width = (stroke.width * sum) / 2;
+    return exceedsStrokeWidthLimit(width) ? 'stroke-width' : width;
   };
   for (let at = 0; at < draws.length; at++) {
     const draw = draws[at];
@@ -506,8 +513,8 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     if (draw.kind === 'stroke') {
       const width = penWidth(draw);
       const geometry = strokeGeometryOf(draw.path, matrix);
-      if (width === undefined) {
-        refuse('stroke-transform');
+      if (typeof width === 'string') {
+        refuse(width);
       } else if (geometry !== undefined && !emit(draw.chain, { kind: 'path', geometry, stroke: strokeOf(draw, width) }, draw.alpha)) {
         refuse('nesting-depth');
       }
@@ -516,10 +523,10 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     const geometry = areaOf(draw.path, matrix);
     const fill = draw.overprint ? { paint: draw.paint, overprint: true } : { paint: draw.paint };
     const width = pair === undefined ? undefined : penWidth(pair);
-    if (pair !== undefined && width === undefined) {
-      refuse('stroke-transform');
+    if (typeof width === 'string') {
+      refuse(width);
     }
-    const stroke = pair !== undefined && width !== undefined ? strokeOf(pair, width) : undefined;
+    const stroke = pair !== undefined && typeof width === 'number' ? strokeOf(pair, width) : undefined;
     if (
       geometry !== undefined &&
       !emit(draw.chain, stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke }, draw.alpha)

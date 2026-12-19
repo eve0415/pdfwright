@@ -370,6 +370,9 @@ const negative = (content: string, objects: ReadonlyArray<TestObject> = []): Sou
     ...objects,
   ],
 });
+// A square stroked, or filled and stroked, at `width`.
+const wide = (width: string, operator: string): PageItems => convert({ content: `${CMYK} 0 0 0 1 K ${width} w 0 0 10 10 re ${operator}` });
+
 describe('convertPageToItems', () => {
   it.each(ROWS)('converts or refuses as $construct: $case', ({ construct, converts, kept = SQUARE_ITEM, refuses }) => {
     expect(convert(converts).placements).toStrictEqual([{ item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [kept] }, refused: [], approximated: [] }]);
@@ -575,6 +578,16 @@ describe('convertPageToItems', () => {
         { kind: 'path', geometry: rectangle(15, 10, 60, 30), stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 0.1 } },
       ]);
       expect(stretched('0.0800001').placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'stroke-transform', count: 1 }], approximated: [] }]);
+    });
+
+    it('converts a stroke written 14400 pt wide and refuses one wider, keeping the fill B paints with it', () => {
+      expect(wide('14400', 'S').placements[0]?.item?.items).toStrictEqual([
+        { kind: 'path', geometry: SQUARE_GEOMETRY, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 14_400 } },
+      ]);
+      expect(wide('14400.001', 'S').placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'stroke-width', count: 1 }], approximated: [] }]);
+      expect(wide('14400.001', 'B').placements).toStrictEqual([
+        { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [SQUARE_ITEM] }, refused: [{ construct: 'stroke-width', count: 1 }], approximated: [] },
+      ]);
     });
 
     it('adds the page box as a clipping group only where the outline leaves it', () => {
