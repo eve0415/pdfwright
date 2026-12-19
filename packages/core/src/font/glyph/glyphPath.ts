@@ -1,4 +1,5 @@
 import type { Matrix } from '../../content/matrix.ts';
+import type { GlyphOutline } from '../fontFile/parseOpenTypeFont.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
@@ -35,6 +36,14 @@ export const MAX_OUTLINE_POINTS = 65_536;
 
 /** The most contours one glyph outline may hold, a TrueType glyph's components included: 16,384. */
 export const MAX_OUTLINE_CONTOURS = 16_384;
+
+// The letter of each verb in GlyphOutline's segments, as ASCII: MOVE `m`, LINE `l`, QUADRATIC `q`, CUBIC `c` and CLOSE `h`.
+const SEGMENT_LETTERS = [0x6d, 0x6c, 0x71, 0x63, 0x68] as const;
+const ascii = new TextDecoder();
+
+/** A path as the frozen GlyphOutline it gives, its segments one letter a verb and its points copied in order; a path with no verb gives empty segments and points. */
+export const glyphOutlineOf = ({ verbs, points }: GlyphPath): GlyphOutline =>
+  Object.freeze({ segments: ascii.decode(verbs.map(verb => SEGMENT_LETTERS[verb] ?? 0x6d)), points: Object.freeze(Array.from(points)) });
 
 /** The bytes a path holds in its two arrays. */
 export const pathBytes = (path: GlyphPath): number => path.verbs.byteLength + path.points.byteLength;

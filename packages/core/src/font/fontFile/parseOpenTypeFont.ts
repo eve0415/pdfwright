@@ -16,6 +16,7 @@ import { hasUnitsPerEmScale } from '../cff/cffFontMatrix.ts';
 import { checkCffTable } from '../cff/cffTable.ts';
 import { CharstringRefusalError, cffGlyphWalks, charstringRefusalError } from '../cff/charstring.ts';
 import { cffOutlinesOf } from '../glyph/cffOutlines.ts';
+import { glyphOutlineOf } from '../glyph/glyphPath.ts';
 import { readTrueTypeOutlines } from '../glyph/trueTypeOutlines.ts';
 import { readCmapTable } from '../trueType/cmapTable.ts';
 import { glyphBoxes, glyphHeaders } from '../trueType/glyphBounds.ts';
@@ -322,21 +323,6 @@ const cffGlyphBox = (
   };
 };
 
-// The letters of GlyphOutline's segments, by the verbs of glyphPath.ts: MOVE, LINE, QUADRATIC, CUBIC and CLOSE.
-const SEGMENT_LETTERS = 'mlqch';
-
-// A path as the frozen GlyphOutline it gives, or undefined for one with no segment.
-const glyphOutlineOf = ({ verbs, points }: GlyphPath): GlyphOutline | undefined => {
-  if (verbs.length === 0) {
-    return undefined;
-  }
-  let segments = '';
-  for (const verb of verbs) {
-    segments += SEGMENT_LETTERS[verb] ?? '';
-  }
-  return Object.freeze({ segments, points: Object.freeze(Array.from(points)) });
-};
-
 const checkCffOutlines = (table: Uint8Array, glyphCount: number, unitsPerEm: number): Pick<CffOutlineInternals, 'cff' | 'cffWalks'> => {
   const cff = checkCffTable(table, glyphCount);
   return { cff, cffWalks: cffGlyphWalks(table, cff, unitsPerEm) };
@@ -461,7 +447,11 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
         throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
       }
       // The check glyphBounds makes refuses a CFF glyph as `show` refuses it, before the reader, which draws seac, reads it.
-      return glyphBox(glyph, 'font-glyph-outline') === undefined ? undefined : glyphOutlineOf(glyphPath(glyph));
+      if (glyphBox(glyph, 'font-glyph-outline') === undefined) {
+        return undefined;
+      }
+      const path = glyphPath(glyph);
+      return path.verbs.length === 0 ? undefined : glyphOutlineOf(path);
     },
     verticalMetrics: (glyph: number): OpenTypeVerticalMetrics | undefined => {
       if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
