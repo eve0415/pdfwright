@@ -407,14 +407,14 @@ describe('the copies a caller keeps of the clipping paths, through kept.clips', 
     expect(clipsAtPaints('q 0 0 1 1 re W n /Fm Do Q 0 0 1 1 re f', '/XObject<</Fm 100 0 R>>', objects, copies)).toStrictEqual([0, 2 * (69 + 1000 + 40), 0, 0]);
   });
 
-  it('counts each glyph of a text clip as three points, for the six numbers of its matrix, from the ET that makes the node', () => {
+  it('counts each glyph of a text clip as four points, for its matrix and the fields that name it, from the ET that makes the node', () => {
     // 9.3.6: the glyphs are kept from their show, and become a node at ET; the stream's end drops it.
     const font = '/Font<</F 100 0 R>>';
     const objects = [{ number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' }];
     const fontBytes = 1171;
     expect(clipsAtPaints('BT /F 1 Tf 7 Tr (AB) Tj 0 Tr (A) Tj ET 0 0 1 1 re f', font, objects, copies)).toStrictEqual([
       2 * 164 + fontBytes,
-      2 * 164 + fontBytes + 1000 + 2 * 3 * 10,
+      2 * 164 + fontBytes + 1000 + 2 * 4 * 10,
       0,
     ]);
   });

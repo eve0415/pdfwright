@@ -124,6 +124,9 @@ const SHOWN_GLYPH_HELD_BYTES = 49;
 /** The bytes such a string's two typed arrays are counted beside their elements. */
 const SHOWN_ARRAYS_HELD_BYTES = 256;
 
+/** The points `InterpretOptions.kept.clipCopies` counts each glyph of a text clip as: four, for the six numbers of the glyph's matrix and the fields that name the glyph, since `walkGeometry`, which counts a point at 88 bytes, measured its copy of a glyph at 274 bytes, above the 264 of three points. */
+export const CLIP_COPY_GLYPH_POINTS = 4;
+
 /** What a held-bytes ledger with a bound of its own counts `InterpretOptions.kept.clips` at: 1.1 times what it takes, above the 4.9 MiB the paths and text clip glyphs of the clipping paths kept were measured to hold at 4,718,592 bytes counted (docs/rendering.md, Memory). */
 export const CLIP_PATHS_HELD: HeldMultiplier = { numerator: 11, denominator: 10 };
 
@@ -792,7 +795,7 @@ export interface InterpretOptions extends InterpretHandlers {
   /**
    * The counts of what the interpretation keeps across operators, each taking what its holder counts and giving back what the holder drops once dropped and the rest when the interpretation ends. Absent, nothing is counted.
    * `clips` takes what `maxClipPathBytes` counts of the clipping paths kept, their paths, text clip glyphs and the fonts of those glyphs, before a node or a glyph is kept, and gives back what a Q or the end of a stream drops, while the records of the clipping paths kept, which only `maxClipPaths` bounds, are not taken; `content` takes the decoded content kept for later draws, and KEPT_CONTENT_RECORD_BYTES for each stream tracked for keeping, before the content is kept or the stream tracked; `fonts` takes what the selections' reserve of dropped fonts counts (MAX_HELD_FONT_BYTES), once a model enters it and the oldest past the bound are let go; `forms`, with `forms: 'once-per-state'`, takes what the memo of form draws keeps, as FormMemo counts it with a HeldCount.
-   * `clipCopies`, for a draw handler that keeps a copy of each clipping path from its clip event until the interpreter drops the node, makes `clips` also take `node` bytes for each node and `point` bytes for each of its points, counting each glyph of a text clip as three points for the six numbers of its matrix and a path given with no points as none, with the node and back when a Q or the end of a stream drops it; `maxClipPathBytes` does not count them. Absent, both are 0.
+   * `clipCopies`, for a draw handler that keeps a copy of each clipping path from its clip event until the interpreter drops the node, makes `clips` also take `node` bytes for each node and `point` bytes for each of its points, counting each glyph of a text clip as CLIP_COPY_GLYPH_POINTS points and a path given with no points as none, with the node and back when a Q or the end of a stream drops it; `maxClipPathBytes` does not count them. Absent, both are 0.
    */
   readonly kept?:
     | {
@@ -1608,7 +1611,7 @@ class Interpreter {
     ) {
       throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path`);
     }
-    const points = clip.kind === 'path' ? clip.path.points.length / 2 : clip.glyphs.length * 3;
+    const points = clip.kind === 'path' ? clip.path.points.length / 2 : clip.glyphs.length * CLIP_COPY_GLYPH_POINTS;
     this.holdClips(bytes + this.clipCopyNodeBytes + points * this.clipCopyPointBytes);
     currentMeter().charge(CLIP_PATH_BYTES);
     this.clipNodes++;

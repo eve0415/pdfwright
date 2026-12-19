@@ -1,7 +1,7 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
-import type { GeometryClip, GeometryPaint, PaintClip, PaintLine, PaintPath, WalkGeometryOptions } from './walkGeometry.ts';
+import type { GeometryClip, GeometryPaint, PaintClip, PaintGlyph, PaintLine, PaintPath, WalkGeometryOptions } from './walkGeometry.ts';
 import type { PagePaint, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
 
 import fc from 'fast-check';
@@ -428,29 +428,32 @@ describe('limits of the draw handler', () => {
 // With no parsed object kept between reads, the document's caches count nothing, so the counted peak is where the call refuses.
 const uncached = (bytes: Uint8Array): ReturnType<typeof loadDocument> => loadDocument(bytes, { parsedObjectCacheBytes: 0 });
 
+// What the walk's copies of the glyphs of text paints hold as the ledger counts them.
+const textGlyphsHeld = (held: HeldBytes): number | undefined => held.accounts.find(({ holder }) => holder === 'The text glyphs')?.rawBytes;
+
 describe('held bytes', () => {
   // Two rectangles and a text clip of two glyphs, nested, twice between q and Q: what Q drops is given back, so the clips of one group are counted at once and those of two would count twice.
   const group = 'q 0.5 0.5 9 9 re W n 1.5 1.5 7 7 re W n BT /F1 1 Tf 7 Tr 2 2 Td (AB) Tj ET Q ';
   const nested = bytesOf({ content: `${group}${group}0 0 1 1 re f`, resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' });
 
-  // The clipping paths of one group take 4,799 bytes, which the ledger counts at 1.1 times: the interpreter's 69 bytes for each rectangle, 164 for each glyph and 1,181 for Helvetica, and the copies' 640 bytes a node and 88 a point, a glyph three points.
+  // The clipping paths of one group take 4,975 bytes, which the ledger counts at 1.1 times: the interpreter's 69 bytes for each rectangle, 164 for each glyph and 1,181 for Helvetica, and the copies' 640 bytes a node and 88 a point, a glyph four points.
   it("counts the walk's copies of the clipping paths kept beside the interpreter's, and gives them back at Q", () => {
     const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
     const walk = walkGeometryHeld(uncached(nested), 0, () => undefined, {}, held);
     expect([walk.complete, held.usedBytes, held.peakBytes, held.accounts.find(({ holder }) => holder === 'The clipping paths')?.peakBytes]).toStrictEqual([
       true,
       0,
-      12_629,
-      4799,
+      12_823,
+      4975,
     ]);
   });
 
   it('walks the page under a maxHeldBytes of its peak and refuses it one byte below with max-held-bytes', () => {
-    const atPeak = walkGeometry(uncached(nested), 0, () => undefined, { maxHeldBytes: 12_629 });
+    const atPeak = walkGeometry(uncached(nested), 0, () => undefined, { maxHeldBytes: 12_823 });
     expect(atPeak.complete).toBe(true);
     let refused: unknown;
     try {
-      walkGeometry(uncached(nested), 0, () => undefined, { maxHeldBytes: 12_628 });
+      walkGeometry(uncached(nested), 0, () => undefined, { maxHeldBytes: 12_822 });
     } catch (error: unknown) {
       refused = error;
     }
@@ -557,6 +560,58 @@ describe('held bytes', () => {
       ['max-held-bytes', 'The tiling areas'],
     ]);
   });
+
+  // 352 bytes a glyph, four points of 88: the fill and the stroke of a mode 2 show of three glyphs share 1,056, the next show of one glyph holds 352 alone, and the fill after it none.
+  it('counts the glyphs of each text paint and gives them back at the next paint', () => {
+    const bytes = bytesOf({
+      content: 'BT /F1 1 Tf 2 Tr (ABC) Tj 0 Tr (D) Tj ET 0 0 1 1 re f',
+      resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>',
+    });
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    const seen: Array<readonly [string, number | undefined]> = [];
+    const walk = walkGeometryHeld(uncached(bytes), 0, item => void seen.push([item.operation, textGlyphsHeld(held)]), {}, held);
+    expect([seen, walk.complete, textGlyphsHeld(held)]).toStrictEqual([
+      [
+        ['text-fill', 1056],
+        ['text-stroke', 1056],
+        ['text-fill', 352],
+        ['fill', 0],
+      ],
+      true,
+      0,
+    ]);
+  });
+
+  // The CTM of about 8.6e306 is finite, and Trm at size 1000 is not, so the paint keeps no glyphs and holds none.
+  it('gives back at once what the glyphs of a text paint took where the matrix of one is not finite', () => {
+    const bytes = bytesOf({ content: `${overflowing(33)}BT /F1 1000 Tf (A) Tj ET`, resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' });
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    const seen: Array<readonly [string, number | undefined]> = [];
+    walkGeometryHeld(uncached(bytes), 0, item => void seen.push([item.operation, textGlyphsHeld(held)]), {}, held);
+    expect(seen).toStrictEqual([['text-fill', 0]]);
+  });
+
+  // A show of 1,000 glyphs in mode 0 takes 352,000 bytes for its glyphs, before they are made.
+  const longShow = (): Uint8Array =>
+    bytesOf({ content: `BT /F1 1 Tf (${'A'.repeat(1000)}) Tj ET`, resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' });
+
+  const textRefusal = (maxHeldBytes: number): readonly [string, string | undefined] | undefined => {
+    try {
+      walkGeometry(uncached(longShow()), 0, () => undefined, { maxHeldBytes });
+    } catch (error: unknown) {
+      if (error instanceof ResourceLimitError) {
+        return [error.reason, /^(.+?) would hold more than /u.exec(error.message)?.[1]];
+      }
+      throw error;
+    }
+    return undefined;
+  };
+
+  it('walks a text paint under a maxHeldBytes of its peak and refuses it one byte below, at its glyphs', () => {
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    walkGeometryHeld(uncached(longShow()), 0, () => undefined, {}, held);
+    expect([held.peakBytes, textRefusal(425_427), textRefusal(425_426)]).toStrictEqual([425_427, undefined, ['max-held-bytes', 'The text glyphs']]);
+  });
 });
 
 describe('options', () => {
@@ -599,6 +654,7 @@ const withoutGeometry = ({
   transparencyGroups: _groups,
   fullTintAlternate: _fullTint,
   alphaConstant: _alphaConstant,
+  glyphs: _glyphs,
   ...paint
 }: GeometryPaint): PagePaint => paint;
 
@@ -789,6 +845,138 @@ const MISPLACED_SPACES: ReadonlyArray<readonly [string, string, string, readonly
     [false, ['content-unreadable', 'renderers-differ', 'renderers-differ'], [undefined]],
   ],
 ];
+
+// Helvetica, object 120, with the widths 500 for A and 600 for B, so that each glyph moves the text position by its own amount.
+const HELVETICA: ReadonlyArray<TestObject> = [
+  { number: 120, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 66/Widths[500 600]>>' },
+];
+const HELVETICA_RESOURCES = '/Font<</F1 120 0 R>>';
+
+// A glyph of Helvetica, object 120, with its glyph-space-to-page matrix.
+const helveticaGlyph = (code: number, matrix: PaintGlyph['matrix'], positionKnown = true): PaintGlyph => ({
+  font: '120.0',
+  code,
+  cid: undefined,
+  gid: undefined,
+  matrix,
+  positionKnown,
+});
+
+describe('text glyphs', () => {
+  it('gives the fill and the stroke of a mode 2 show one frozen array of its glyphs, fill first, and each show its own', () => {
+    const { paints } = walked(bytesOf({ content: 'BT /F1 10 Tf 2 Tr 100 200 Td (AB) Tj (A) Tj ET', resources: HELVETICA_RESOURCES }, HELVETICA));
+    const [fill, stroke, nextFill, nextStroke] = paints;
+    expect([
+      paints.map(({ operation }) => operation),
+      fill?.glyphs === stroke?.glyphs,
+      nextFill?.glyphs === nextStroke?.glyphs,
+      fill?.glyphs === nextFill?.glyphs,
+      paints.every(({ glyphs }) => Object.isFrozen(glyphs) && glyphs?.every(glyph => Object.isFrozen(glyph) && Object.isFrozen(glyph.matrix))),
+      fill?.glyphs,
+      nextFill?.glyphs,
+    ]).toStrictEqual([
+      ['text-fill', 'text-stroke', 'text-fill', 'text-stroke'],
+      true,
+      true,
+      false,
+      true,
+      [helveticaGlyph(65, [0.01, 0, 0, 0.01, 100, 200]), helveticaGlyph(66, [0.01, 0, 0, 0.01, 105, 200])],
+      [helveticaGlyph(65, [0.01, 0, 0, 0.01, 111, 200])],
+    ]);
+  });
+
+  it('maps each glyph from glyph space to the page by 1/1000 and then Trm, under a rotated text matrix and a scaling CTM', () => {
+    // ISO 32000-1:2008, 9.4.4: Trm = [10 0 0 10 0 0] × [0 1 -1 0 100 200] × [2 0 0 3 50 60] = [0 30 -20 0 250 660] for A, and B 5 text space units on, the width 500 at size 10, along the text matrix's x, page y 15 up; 9.2.4 scales glyph space by 1/1000 before it.
+    // Scaling after Trm would give the translation 0.25 0.66, and taking the CTM before Tm the matrix [0 20 -30 0 40 250].
+    const { paints } = walked(bytesOf({ content: '2 0 0 3 50 60 cm BT /F1 10 Tf 0 1 -1 0 100 200 Tm (AB) Tj ET', resources: HELVETICA_RESOURCES }, HELVETICA));
+    expect(paints.map(({ operation, glyphs }) => [operation, glyphs])).toStrictEqual([
+      ['text-fill', [helveticaGlyph(65, [0, 0.03, -0.02, 0, 250, 660]), helveticaGlyph(66, [0, 0.03, -0.02, 0, 250, 675])]],
+    ]);
+  });
+
+  it('moves a glyph of vertical writing from its origin 1 at the text position by the position vector to its origin 0', () => {
+    // ISO 32000-1:2008, 9.7.4.3: DW 500 and DW2 [500 -1000] give v = (250, 500) and w1 = -1000 in glyph space, so each glyph's origin 0 lies at (-0.25, -0.5) in text space from the position, which the rotated Tm maps to page (5, -2.5) from it; the second glyph is 10 units down the text matrix's y, page x 10 on.
+    // Moving by v in page space would give the translations 99.75 199.5 and 109.75 199.5.
+    const objects = [
+      { number: 120, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-V/DescendantFonts[121 0 R]>>' },
+      {
+        number: 121,
+        body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/DW2[500 -1000]/CIDToGIDMap 122 0 R>>',
+      },
+      { number: 122, body: streamBody('', '\u0000\u0007\u0000\u0009\u0000\u000b') },
+    ];
+    const { paints } = walked(bytesOf({ content: 'BT /F1 10 Tf 0 1 -1 0 100 200 Tm <00010002> Tj ET', resources: '/Font<</F1 120 0 R>>' }, objects));
+    expect(paints.map(({ glyphs }) => glyphs)).toStrictEqual([
+      [
+        { font: '120.0', code: 1, cid: 1, gid: 9, matrix: [0, 0.01, -0.01, 0, 105, 197.5], positionKnown: true },
+        { font: '120.0', code: 2, cid: 2, gid: 11, matrix: [0, 0.01, -0.01, 0, 115, 197.5], positionKnown: true },
+      ],
+    ]);
+  });
+
+  it('gives a string its font cannot split no glyphs, and the glyphs after it an unknown position until Td sets it again', () => {
+    // No 90ms-RKSJ-H CMap is read, so <8341> is not split; the next A is placed where the position was last known, 5 text space units after the first A.
+    const objects = [
+      ...HELVETICA,
+      { number: 121, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/90ms-RKSJ-H/DescendantFonts[122 0 R]>>' },
+      { number: 122, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 0>>>>' },
+    ];
+    const content = 'BT /F1 10 Tf 100 200 Td (A) Tj /J 10 Tf <8341> Tj /F1 10 Tf (A) Tj 0 -20 Td (A) Tj ET';
+    const { paints } = walked(bytesOf({ content, resources: '/Font<</F1 120 0 R/J 121 0 R>>' }, objects));
+    expect(paints.map(({ operation, glyphs }) => [operation, glyphs])).toStrictEqual([
+      ['text-fill', [helveticaGlyph(65, [0.01, 0, 0, 0.01, 100, 200])]],
+      ['text-fill', []],
+      ['text-fill', [helveticaGlyph(65, [0.01, 0, 0, 0.01, 105, 200], false)]],
+      ['text-fill', [helveticaGlyph(65, [0.01, 0, 0, 0.01, 100, 180])]],
+    ]);
+  });
+
+  it('gives the glyphs of a mode 6 show to its paints and, at ET, to its clip node alike', () => {
+    const { items } = walked(bytesOf({ content: 'BT /F1 10 Tf 6 Tr 100 200 Td (AB) Tj ET', resources: HELVETICA_RESOURCES }, HELVETICA));
+    const glyphs = [helveticaGlyph(65, [0.01, 0, 0, 0.01, 100, 200]), helveticaGlyph(66, [0.01, 0, 0, 0.01, 105, 200])];
+    expect(items.map(item => (item.operation === 'clip' ? [item.clip.kind, item.clip.glyphs] : [item.operation, item.glyphs]))).toStrictEqual([
+      ['text-fill', glyphs],
+      ['text-stroke', glyphs],
+      ['glyphs', glyphs],
+    ]);
+  });
+
+  it('gives text in a Type 3 font, its glyph procedures and every paint that is not text no glyphs', () => {
+    // Code a's procedure fills a rectangle; c names no procedure, so its text paint is given at the next paint.
+    const { paints } = walked(bytesOf({ content: 'BT /T3 12 Tf 10 10 Td (ac) Tj ET 0 0 1 1 re B', resources: '/Font<</T3 110 0 R>>' }, TYPE3));
+    expect(paints.map(({ operation, glyphs }) => [operation, glyphs])).toStrictEqual([
+      ['fill', undefined],
+      ['text-fill', undefined],
+      ['fill', undefined],
+      ['stroke', undefined],
+    ]);
+  });
+
+  it('gives no glyphs where a glyph matrix leaves the finite numbers under a finite CTM, with a warning for each paint', () => {
+    // The CTM of about 8.6e306 is finite, and Trm at size 1000 is not.
+    const { paints, walk } = walked(bytesOf({ content: `${overflowing(33)}BT /F1 1000 Tf 2 Tr (A) Tj ET`, resources: HELVETICA_RESOURCES }, HELVETICA));
+    expect([paints.map(({ operation, glyphs }) => [operation, glyphs]), walk.complete, warned(walk)]).toStrictEqual([
+      [
+        ['text-fill', undefined],
+        ['text-stroke', undefined],
+      ],
+      false,
+      [
+        ['bad-operands', 'glyphs'],
+        ['bad-operands', 'glyphs'],
+      ],
+    ]);
+  });
+
+  it('gives no glyphs under a CTM that is not finite, with the warning of its transform alone', () => {
+    const { paints, walk } = walked(bytesOf({ content: `${overflowing(40)}BT /F1 10 Tf (A) Tj ET`, resources: HELVETICA_RESOURCES }, HELVETICA));
+    expect([paints.map(({ operation, transform, glyphs }) => [operation, transform, glyphs]), walk.complete, warned(walk)]).toStrictEqual([
+      [['text-fill', undefined, undefined]],
+      false,
+      [['bad-operands', 'transform']],
+    ]);
+  });
+});
 
 describe('parity with walkPaints', () => {
   it.each(PARITY_PAGES)('gives the paints, warnings and result of walkPaints on a page with %s', (_name, page, objects, { catalog, ...options }) => {
@@ -1360,8 +1548,8 @@ describe('clips', () => {
       undefined,
       undefined,
       [
-        { font: '120.0', gid: undefined, matrix: [0, 0.01, -0.01, 0, 100, 200] },
-        { font: '120.0', gid: undefined, matrix: [0, 0.01, -0.01, 0, 100, 205] },
+        { font: '120.0', code: 65, cid: undefined, gid: undefined, matrix: [0, 0.01, -0.01, 0, 100, 200], positionKnown: true },
+        { font: '120.0', code: 66, cid: undefined, gid: undefined, matrix: [0, 0.01, -0.01, 0, 100, 205], positionKnown: true },
       ],
     ]);
   });
@@ -1380,8 +1568,8 @@ describe('clips', () => {
     expect(summary(items)).toStrictEqual(['clip 0 glyphs']);
     const [clip] = items;
     expect(clip?.operation === 'clip' && clip.clip.glyphs).toStrictEqual([
-      { font: '120.0', gid: 9, matrix: [0, 0.01, -0.01, 0, 100, 200] },
-      { font: '120.0', gid: 11, matrix: [0, 0.01, -0.01, 0, 100, 210] },
+      { font: '120.0', code: 1, cid: 1, gid: 9, matrix: [0, 0.01, -0.01, 0, 100, 200], positionKnown: true },
+      { font: '120.0', code: 2, cid: 2, gid: 11, matrix: [0, 0.01, -0.01, 0, 100, 210], positionKnown: true },
     ]);
   });
 
