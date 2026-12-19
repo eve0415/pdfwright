@@ -444,7 +444,7 @@ export const artboardManualCheckModel = (): IllustratorDocument<Uint8Array> => {
 };
 
 /**
- * Rasters that tint the black process swatch for the Illustrator 30.8.2 manual check, which `writeIllustratorPdf` refuses: a ramp from no ink on the left to black on the right, and a disc with a soft edge on three layers, as a CMYK design, the plate under it and the same plate at 30 %.
+ * Rasters that tint the black process swatch for the Illustrator manual check: a ramp from no ink on the left to black on the right, and a disc with a soft edge on three layers, as a CMYK design, the plate under it and the same plate at 30 %.
  */
 export const processRasterManualCheckModel = (): IllustratorDocument<Uint8Array> => {
   const swatch = { name: 'C=0 M=0 Y=0 K=100', cmyk: [0, 0, 0, 1] } as const;

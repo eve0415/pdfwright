@@ -76,7 +76,7 @@ const WRAPPER_LENGTH = 20;
 const DEFAULT_MAX_NATIVE_BYTES = 256 * 1024 * 1024;
 // What the private-data blocks may total beyond maxNativeBytes: the 20-byte wrapper, the framing of incompressible native data (zlib stored blocks add 5 bytes per 65,535, about 20 KiB at the default limit, and raw Zstandard blocks 3 bytes per 128 KiB) and the text header of block 1.
 const BLOCK_ALLOWANCE_BYTES = 1024 * 1024;
-// No specification defines the private-data blocks. Two key spellings are observed: AIPDFPrivateData<n>, which this package writes and which files with ContainerVersion 9 carry, and AIPrivateData<n>, which files saved by Illustrator 28 to 31 with ContainerVersion 11 and 12 carry.
+// No specification defines the private-data blocks. Two key spellings are observed: AIPDFPrivateData<n>, which files with ContainerVersion 9 carry and this package writes by default, and AIPrivateData<n>, which files saved by Illustrator 28 to 31 with ContainerVersion 11 and 12 carry and this package writes in the form of compatibility 17.
 const BLOCK_KEY = /^(AIPDFPrivateData|AIPrivateData)(\d+)$/u;
 // ISO 32000-1:2008, 7.3.5: a name is its sequence of bytes, so a block key is matched on every byte written, and a leading UTF-8 byte order mark is kept rather than dropped.
 const blockKeyDecoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });

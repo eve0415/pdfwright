@@ -157,7 +157,7 @@ export type RasterSamples = Uint8Array | ImagePlane;
 /**
  * An 8-bit CMYK, spot or process-swatch raster of `width` by `height` pixels placed in `bounds`, with an alpha plane.
  *
- * Spot and process-swatch samples are ink amounts, one byte per pixel with 255 the full tint of the spot or swatch. A process swatch must be one plate at full tint, such as `[0, 0, 0, 1]`: the page paints it as the Separation of that process colorant (ISO 32000-1:2008, 8.6.6.4), and the native copy as a tint of the swatch, so it adds no spot colour. The writer refuses process-swatch rasters.
+ * Spot and process-swatch samples are ink amounts, one byte per pixel with 255 the full tint of the spot or swatch. A process swatch must be one plate at full tint, such as `[0, 0, 0, 1]`: the page paints it as the Separation of that process colorant (ISO 32000-1:2008, 8.6.6.4), and the native copy as a tint of the swatch, so it adds no spot colour.
  */
 export interface RasterItem<Samples extends RasterSamples = RasterSamples> {
   readonly kind: 'raster';

@@ -8,7 +8,7 @@ import { saveIllustratorFile } from './writeIllustratorFile.ts';
 
 /** Options for `writeIllustratorPdf`. */
 export interface WriteIllustratorPdfOptions {
-  /** The form of the native copy and its container, `'pdf'` by default. The writer refuses `'illustrator-17'`. */
+  /** The form of the native copy and its container, `'pdf'` by default. */
   readonly compatibility?: NativeCompatibility;
   /** Native-data compression or a caller-supplied complete Zstandard frame encoder, for `compatibility` `'pdf'` only. */
   readonly compression?: NativeCompression;
