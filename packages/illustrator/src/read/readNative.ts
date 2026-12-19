@@ -13,6 +13,7 @@ import type {
   PathGeometry,
   PathItem,
   Point,
+  ProcessSwatch,
   RasterItem,
   Segment,
   SpotColor,
@@ -26,7 +27,8 @@ import type { Length, PdfDate } from '@pdfwright/core';
 
 import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
 
-import { allocateBytes } from '../allocateBytes.ts';
+import { invertedSamples } from '../model/invertedSamples.ts';
+import { swatchPlate } from '../model/processSwatch.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
@@ -967,16 +969,21 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
 const RASTER_SOURCE = [/^/u, /^ [01] XG$/u] as const;
 // The raster colour declaration of a spot raster: one component in a Separation space with a CMYK alternate.
 const SEPARATION_DECLARATION = [/^1 \[(\S+) (\S+) (\S+) (\S+) \/DeviceCMYK /u, /^ \/Separation\] XC$/u] as const;
-// One component tinting a named process colour, which the model has no raster colour for.
+// One component tinting a named process colour.
 const PROCESS_DECLARATION = [/^1 \[(\S+) (\S+) (\S+) (\S+) \/DeviceCMYK /u, /^ \/Process\] XC$/u] as const;
 
-// A new array of 255 less each sample, at most as long as the native data that holds the samples.
-const invertedSamples = (samples: Uint8Array): Uint8Array<ArrayBuffer> => {
-  const inverted = allocateBytes(samples.length, 'the inverted raster samples');
-  for (let index = 0; index < samples.length; index++) {
-    inverted[index] = 255 - (samples[index] ?? 0);
-  }
-  return inverted;
+// The swatch a one-component raster in a named process colour tints, when a raster in the model can hold it: one plate at full tint with a name in UTF-8, and the fill in effect, which those files write before the raster, knocking out in the same colour. Any other is left out, since the model has no raster colour for it.
+const tintedSwatch = (process: ReadonlyArray<string>, state: LayerState, offset: number): ProcessSwatch | undefined => {
+  const { name, nameBytes } = decodeSpotName(parseNativeLiteralBytes(process[5] ?? '', offset));
+  const cmyk = cmykOf(process, offset);
+  const { fill, overprintFill } = state.graphic;
+  const painted =
+    fill?.value.kind === 'process' &&
+    fill.value.cmyk.every((component, index) => component === cmyk[index]) &&
+    overprintFill === false &&
+    !state.ambiguous.has('fill') &&
+    !state.ambiguous.has('overprintFill');
+  return painted && name !== '' && nameBytes === undefined && swatchPlate(cmyk) !== undefined ? { name, cmyk } : undefined;
 };
 
 const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable => {
@@ -994,6 +1001,7 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
   const separation = matchLiteralLine(declaration.text, ...SEPARATION_DECLARATION);
   const process = matchLiteralLine(declaration.text, ...PROCESS_DECLARATION);
   let spot: { readonly nameBytes: Uint8Array; readonly components: readonly [number, number, number, number] } | undefined;
+  let swatch: ProcessSwatch | undefined;
   if (separation !== undefined) {
     spot = {
       nameBytes: parseNativeLiteralBytes(separation[5] ?? '', declaration.offset),
@@ -1004,8 +1012,10 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
       unholdable ??= { skip: 'raster-overprint', description: 'native spot raster drawn with overprint' };
     }
   } else if (process !== undefined) {
-    numbers(process.slice(1, 5), declaration.offset);
-    unholdable ??= { skip: 'raster-colour', description: 'native raster in a named process colour' };
+    swatch = tintedSwatch(process, state, declaration.offset);
+    if (swatch === undefined) {
+      unholdable ??= { skip: 'raster-colour', description: 'native raster in a named process colour' };
+    }
   } else if (declaration.text !== '/DeviceCMYK XN') {
     throw unsupported(`unsupported raster colour ${declaration.text}`, declaration.offset);
   }
@@ -1083,11 +1093,14 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
   // A raster saved without an alpha plane is opaque.
   const alpha = data.alpha ?? new Uint8Array(width * height).fill(255);
   const locked = state.lock;
+  // Files saved by Illustrator at compatibility 17 store a one-component raster of kind 2 as 255 less the Separation samples the page draws, which are ink amounts (ISO 32000-1:2008, 8.6.6.4, NOTE 5); this package writes a spot raster as kind 3 with the page's samples.
+  const samples = matrix[9] === '2' ? invertedSamples(data.color) : data.color;
+  if (swatch !== undefined) {
+    return { kind: 'raster', locked, width, height, bounds, color: { space: 'process', swatch, samples }, alpha };
+  }
   if (fill?.kind !== 'spot') {
     return { kind: 'raster', locked, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha };
   }
-  // Files saved by Illustrator at compatibility 17 store a one-component raster of kind 2 as 255 less the Separation samples the page draws, which are ink amounts (ISO 32000-1:2008, 8.6.6.4, NOTE 5); this package writes kind 3 with the page's samples.
-  const samples = matrix[9] === '2' ? invertedSamples(data.color) : data.color;
   return { kind: 'raster', locked, width, height, bounds, color: { space: 'spot', spot: fill.spot, samples }, alpha };
 };
 

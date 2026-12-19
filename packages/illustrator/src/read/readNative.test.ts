@@ -6,6 +6,7 @@ import { ParseError, ResourceLimitError, UnsupportedFeatureError, pdfDate } from
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { prepareDocument } from '../model/prepareDocument.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { writeNative } from '../native/writeNative.ts';
 import {
@@ -3004,6 +3005,55 @@ describe('skipped content', () => {
         expect(read.document).toStrictEqual(withoutDesignItem(2));
         expect(read.skipped).toStrictEqual([{ kind: 'raster-colour', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
       }
+    });
+
+    // Files saved by Illustrator at compatibility 17 write the swatch's own colour as the fill before its raster; each edit breaks one condition of reading the raster as a tint of the swatch.
+    describe('a raster that tints a process swatch', () => {
+      const tinted: IllustratorDocument = {
+        ...document,
+        layers: [
+          {
+            name: 'Design',
+            items: [
+              {
+                kind: 'raster',
+                width: 2,
+                height: 1,
+                bounds: { x: 1, y: 2, width: 6, height: 4 },
+                color: { space: 'process', swatch: { name: 'Ｋ', cmyk: [0, 0, 0, 1] }, samples: Uint8Array.of(41, 255) },
+                alpha: Uint8Array.of(128, 0),
+              },
+            ],
+          },
+        ],
+      };
+      const bytes = writeNative(tinted, {}, prepareDocument(tinted, undefined, ['illustrator-process-raster'])).bytes;
+      const declaration = '1 [0 0 0 1 /DeviceCMYK (Ｋ) /Process] XC';
+      const fill = '0 O\r0 0 0 1 (Ｋ) 0 0 Xk\r0 1 0 0 0 Xy';
+
+      it('reads the swatch and the ink amounts', () => {
+        const read = readNative(bytes, date);
+        expect(read.document).toStrictEqual(normalizeModel(tinted));
+        expect(read.skipped).toStrictEqual([]);
+      });
+
+      it.each([
+        {
+          case: 'a swatch at part tint',
+          native: edited(edited(bytes, fill, fill.replace('1 (', '0.5 (')), declaration, declaration.replace('1 /D', '0.5 /D')),
+          kind: 'raster-colour',
+        },
+        { case: 'another fill in effect', native: edited(bytes, fill, fill.replace('0 0 0 1', '0 0 0 0.5')), kind: 'raster-colour' },
+        { case: 'a spot fill in effect', native: edited(bytes, fill, '0 O\r0 0 0 1 (Ｋ) 0 x\r0 1 0 0 0 Xy'), kind: 'raster-colour' },
+        { case: 'a fill that overprints', native: edited(bytes, fill, fill.replace('0 O', '1 O')), kind: 'raster-colour' },
+        { case: 'no fill set', native: edited(bytes, fill, '0 O\r0 1 0 0 0 Xy'), kind: 'raster-colour' },
+        { case: 'a name that is not UTF-8', native: edited(bytes, declaration, declaration.replace('Ｋ', String.raw`\202\152`)), kind: 'raster-colour' },
+        { case: 'a mirrored placement', native: edited(bytes, '[ 3 0 0 4 1 6 ] 2 1 2 Xh', '[ -3 0 0 4 7 6 ] 2 1 2 Xh'), kind: 'raster-transform' },
+      ] as const)('leaves out one with $case', ({ native, kind }) => {
+        const read = readNative(native, date);
+        expect(read.document.layers.map(layer => layer.items)).toStrictEqual([[]]);
+        expect(read.skipped.map(entry => [entry.kind, entry.count])).toStrictEqual([[kind, 1]]);
+      });
     });
 
     it('refuses a process raster with four components', () => {

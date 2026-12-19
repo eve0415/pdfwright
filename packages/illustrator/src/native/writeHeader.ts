@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Item, Paint, SpotColor } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Item, Paint, ProcessSwatch, SpotColor } from '../model/illustratorDocument.ts';
 import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 import type { NativeWriter } from './nativeWriter.ts';
@@ -9,7 +9,7 @@ import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from
 import { integerBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
-import { spotNameKey } from '../model/spotName.ts';
+import { PROCESS_PLATES, swatchNameKey, swatchPlate } from '../model/processSwatch.ts';
 
 import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
 import { nativeArtBounds } from './nativeArtBounds.ts';
@@ -25,23 +25,26 @@ export interface HeaderOptions {
 
 export interface DocumentColors {
   readonly spots: ReadonlyArray<SpotColor>;
+  /** The process swatches that rasters tint, in the order of their names' UTF-8 bytes. */
+  readonly swatches: ReadonlyArray<ProcessSwatch>;
   readonly process: ReadonlyArray<string>;
 }
 
 const encoder = new TextEncoder();
-const PROCESS_PLATES = ['Cyan', 'Magenta', 'Yellow', 'Black'] as const;
 const ALL_PLATES = (1 << PROCESS_PLATES.length) - 1;
 const number = coordinateNumber;
 
-// The native copy names a spot by `name` in UTF-8, and lists spots in the order of those bytes.
-const nativeNameKey = (spot: SpotColor): string => spotNameKey(encoder.encode(spot.name));
+// The native copy names a spot or swatch by `name` in UTF-8, and lists each kind in the order of those bytes.
+const inNameOrder = <T>(named: ReadonlyMap<string, T>): Array<T> =>
+  [...named].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)).map(([, value]) => value);
 
 export const documentColors = (document: IllustratorDocument): DocumentColors => {
   const spots = new Map<string, SpotColor>();
+  const swatches = new Map<string, ProcessSwatch>();
   const used = new Set<string>();
   const paint = (value: Paint, visible: boolean): void => {
     if (value.kind === 'spot') {
-      spots.set(nativeNameKey(value.spot), value.spot);
+      spots.set(swatchNameKey(value.spot.name), value.spot);
     } else if (visible) {
       for (const [index, component] of value.cmyk.entries()) {
         if (component > 0) {
@@ -83,7 +86,14 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
         }
         case 'raster': {
           if (item.color.space === 'spot') {
-            spots.set(nativeNameKey(item.color.spot), item.color.spot);
+            spots.set(swatchNameKey(item.color.spot.name), item.color.spot);
+          } else if (item.color.space === 'process') {
+            const { swatch, samples } = item.color;
+            swatches.set(swatchNameKey(swatch.name), swatch);
+            const plate = swatchPlate(swatch.cmyk);
+            if (visible && plate !== undefined && samples.some(sample => sample > 0)) {
+              used.add(plate);
+            }
           } else if (visible) {
             scanRaster(item.color.samples);
           }
@@ -104,7 +114,8 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
     visit(layer.items, layer.visible !== false);
   }
   return {
-    spots: [...spots.entries()].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)).map(([, spot]) => spot),
+    spots: inNameOrder(spots),
+    swatches: inNameOrder(swatches),
     process: PROCESS_PLATES.filter(name => used.has(name)),
   };
 };
@@ -122,6 +133,12 @@ const writeSpotComments = (writer: NativeWriter, spots: ReadonlyArray<SpotColor>
         prefix = '%%+';
       }
     }
+  }
+};
+
+const writeSwatchComments = (writer: NativeWriter, swatches: ReadonlyArray<ProcessSwatch>): void => {
+  for (const [index, { name, cmyk }] of swatches.entries()) {
+    writer.line(index === 0 ? '%%CMYKProcessColor:' : '%%+', ...cmyk.map(component => formatNativeNumber(component)), { utf8: name });
   }
 };
 
@@ -197,7 +214,7 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   writer.line('%%Canvassize: 16383');
   writer.line(`%%BoundingBox: ${String(minX)} ${String(minY)} ${String(maxX)} ${String(maxY)}`);
   writer.line(`%%HiResBoundingBox: ${hiRes.minX} ${hiRes.minY} ${hiRes.maxX} ${hiRes.maxY}`);
-  const { spots, process } = colors;
+  const { spots, swatches, process } = colors;
   if (process.length > 0) {
     writer.line(`%%DocumentProcessColors: ${process.join(' ')}`);
   }
@@ -206,6 +223,7 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   writer.line('%AI3_ColorUsage: Color');
   writer.line('%AI7_ImageSettings: 0');
   writeSpotComments(writer, spots);
+  writeSwatchComments(writer, swatches);
   writer.line(`%AI3_Cropmarks: 0 ${topLeft ? formatNativeNumber(-height) : '0'} ${formatNativeNumber(width)} ${topLeft ? '0' : formatNativeNumber(height)}`);
   const templateX = 8191.5 - rulerX;
   const templateY = topLeft ? rulerY - 8191.5 : rulerY + height - 8191.5;

@@ -19,6 +19,7 @@ import { UnsupportedFeatureError, ValidationError, add, cmyk, pt, rect, rgb, sub
 import { artBounds, itemBounds, visibleBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
+import { plateSpot, swatchPlate } from '../model/processSwatch.ts';
 import { roundSpotComponent } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { refuseArtboards, refuseUnwrittenFeatures } from '../model/unwrittenFeatures.ts';
@@ -115,36 +116,37 @@ const drawPath = (content: ContentBuilder, item: PathItem, separation: (spot: Sp
   content.restore();
 };
 
-const rasterImage = (item: RasterItem, resources: PageResources): PdfImage => {
-  if (item.color.space === 'cmyk') {
-    return resources.document.image({
-      width: item.width,
-      height: item.height,
-      colorSpace: 'DeviceCMYK',
-      bitsPerComponent: 8,
-      samples: item.color.samples,
-      softMask: { width: item.width, height: item.height, samples: item.alpha },
-    });
+// The colour space and samples of a raster's image XObject: DeviceCMYK, or one component of ink amounts in a Separation.
+const rasterColor = (item: RasterItem, resources: PageResources): { readonly colorSpace: 'DeviceCMYK' | Separation; readonly samples: Uint8Array } => {
+  const { color } = item;
+  switch (color.space) {
+    case 'cmyk': {
+      return { colorSpace: 'DeviceCMYK', samples: color.samples };
+    }
+    case 'spot': {
+      return { colorSpace: resources.separation(color.spot), samples: color.samples ?? resources.images.fullTint(item.width, item.height) };
+    }
+    case 'process': {
+      const plate = swatchPlate(color.swatch.cmyk);
+      if (plate === undefined) {
+        throw new UnsupportedFeatureError('a raster can tint a process swatch of one plate only', 'illustrator-raster-process-swatch');
+      }
+      return { colorSpace: resources.separation(plateSpot(color.swatch, plate)), samples: color.samples };
+    }
+    default: {
+      throw new UnsupportedFeatureError('unknown Illustrator raster colour space');
+    }
   }
-  if (item.color.samples === undefined) {
-    return resources.document.image({
-      width: item.width,
-      height: item.height,
-      colorSpace: resources.separation(item.color.spot),
-      bitsPerComponent: 8,
-      samples: resources.images.fullTint(item.width, item.height),
-      softMask: { width: item.width, height: item.height, samples: item.alpha },
-    });
-  }
-  return resources.document.image({
+};
+
+const rasterImage = (item: RasterItem, resources: PageResources): PdfImage =>
+  resources.document.image({
     width: item.width,
     height: item.height,
-    colorSpace: resources.separation(item.color.spot),
     bitsPerComponent: 8,
-    samples: item.color.samples,
+    ...rasterColor(item, resources),
     softMask: { width: item.width, height: item.height, samples: item.alpha },
   });
-};
 
 const drawRaster = (content: ContentBuilder, item: RasterItem, resources: PageResources): void => {
   content.save();

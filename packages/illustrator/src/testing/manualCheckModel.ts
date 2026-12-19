@@ -441,3 +441,54 @@ export const artboardManualCheckModel = (): IllustratorDocument => {
     title: 'Illustrator artboard check',
   };
 };
+
+/**
+ * Rasters that tint the black process swatch for the Illustrator 30.8.2 manual check, which `writeIllustratorPdf` refuses: a ramp from no ink on the left to black on the right, and a disc with a soft edge on three layers, as a CMYK design, the plate under it and the same plate at 30 %.
+ */
+export const processRasterManualCheckModel = (): IllustratorDocument => {
+  const swatch = { name: 'C=0 M=0 Y=0 K=100', cmyk: [0, 0, 0, 1] } as const;
+  const cut: SpotColor = {
+    name: 'Ｃｕｔ',
+    nameBytes: Uint8Array.of(0x82, 0x62, 0x82, 0x95, 0x82, 0x94),
+    alternate: { space: 'rgb', components: [0, 0, 1], nativeCmyk: [0.92, 0.75, 0, 0] },
+  };
+  const size = 64;
+  const alpha = new Uint8Array(size * size);
+  const cmyk = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const index = y * size + x;
+      const [fromX, fromY] = [x + 0.5 - size / 2, y + 0.5 - size / 2];
+      const distance = Math.sqrt(fromX * fromX + fromY * fromY);
+      alpha[index] = Math.round(255 * Math.max(0, Math.min(1, (size / 2 - distance) / 6)));
+      cmyk[index * 4] = x * 4;
+      cmyk[index * 4 + 1] = y * 4;
+      cmyk[index * 4 + 2] = x < size / 2 ? 200 : 0;
+    }
+  }
+  const bounds = { x: mm(10), y: mm(10), width: mm(40), height: mm(40) };
+  const disc: PathGeometry = circle(30, 30, 22);
+  const plate: RasterItem = { kind: 'raster', width: size, height: size, bounds, color: { space: 'process', swatch, samples: alpha }, alpha };
+  const steps = 16;
+  const ramp: RasterItem = {
+    kind: 'raster',
+    width: steps,
+    height: 1,
+    bounds: { x: mm(10), y: mm(62), width: mm(40), height: mm(6) },
+    color: { space: 'process', swatch, samples: Uint8Array.from({ length: steps }, (_, step) => step * 17) },
+    alpha: new Uint8Array(steps).fill(255),
+  };
+  const clipped = (item: RasterItem): ReadonlyArray<Item> => [{ kind: 'clipGroup', clip: disc, items: [item] }];
+  return {
+    artboards: [{ width: mm(60), height: mm(72) }],
+    layers: [
+      { name: 'プライマー', opacity: 0.3, items: clipped(plate) },
+      { name: '白', items: clipped(plate) },
+      { name: 'デザイン', items: clipped({ ...plate, color: { space: 'cmyk', samples: cmyk } }) },
+      { name: 'Ramp', items: [ramp] },
+      { name: 'Cut line', items: [{ kind: 'path', geometry: disc, stroke: { paint: { kind: 'spot', spot: cut }, width: 0.001 } }] },
+    ],
+    lastModified: pdfDate({ year: 2026, month: 12, day: 19, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+    title: 'Illustrator process raster check',
+  };
+};

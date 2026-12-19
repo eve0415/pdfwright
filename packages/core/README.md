@@ -1678,6 +1678,8 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `icc-version-5` — The ICC profile uses version 5.
 - `illustrator-artboards` — The Illustrator artwork has more than one artboard.
 - `illustrator-open-path` — The Illustrator artwork has an open subpath.
+- `illustrator-process-raster` — The Illustrator artwork has a raster that tints a process swatch.
+- `illustrator-raster-process-swatch` — An Illustrator raster tints a process swatch that is not one process colorant at full tint.
 - `illustrator-raster-spot-alternate` — The Illustrator artwork has a spot raster with an RGB alternate.
 - `illustrator-stroke-style` — The Illustrator artwork uses a stroke style other than butt caps, miter joins, a miter limit of 10 and a solid line.
 - `jpeg-12-bit` — The JPEG uses 12-bit samples.

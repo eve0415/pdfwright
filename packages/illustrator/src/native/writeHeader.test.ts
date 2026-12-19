@@ -37,6 +37,16 @@ const document: IllustratorDocument = {
   title: 'Print test',
 };
 
+// Two pixels that tint a process swatch, the first with no ink.
+const tint = (name: string, cmyk: readonly [number, number, number, number], sample: number): RasterItem => ({
+  kind: 'raster',
+  width: 2,
+  height: 1,
+  bounds: { x: 0, y: 0, width: 2, height: 1 },
+  color: { space: 'process', swatch: { name, cmyk }, samples: Uint8Array.of(0, sample) },
+  alpha: Uint8Array.of(255, 255),
+});
+
 // The bytes between `%%Title: ` and the CR that ends the line.
 const titleLine = (title: string): Uint8Array => {
   const writer = createNativeWriter();
@@ -53,7 +63,7 @@ describe('native header comments', () => {
       ...document,
       layers: [{ name: 'Ink', items: [{ ...rectangle, fill: { paint: { kind: 'process', cmyk: [0, 1e-10, 0.25, 0.5] } } }] }],
     };
-    expect(documentColors(model)).toStrictEqual({ spots: [], process: ['Magenta', 'Yellow', 'Black'] });
+    expect(documentColors(model)).toStrictEqual({ spots: [], swatches: [], process: ['Magenta', 'Yellow', 'Black'] });
   });
 
   it('writes the observed artboard formulas and ends metadata at EndComments CR', () => {
@@ -125,6 +135,29 @@ describe('native header comments', () => {
         .split('\r')
         .filter(line => /(?: 0 x$|^\()/u.test(line)),
     ).toStrictEqual([`0 1 0 0 ${first} 0 x`, first, `0.2 0 0 0 ${second} 0 x`, second]);
+  });
+
+  it('lists the process swatches that rasters tint after the custom colours, and their plates only where a visible sample has ink', () => {
+    const model: IllustratorDocument = {
+      ...document,
+      layers: [
+        { name: 'Hidden', visible: false, items: [tint('c', [1, 0, 0, 0], 1)] },
+        { name: 'Tints', items: [rectangle, tint('K', [0, 0, 0, 1], 1), tint('M', [0, 1, 0, 0], 0)] },
+      ],
+    };
+    const writer = createNativeWriter();
+    writeHeader(writer, model);
+    const lines = new TextDecoder().decode(writer.finish()).split('\r');
+    const from = lines.indexOf('%%DocumentCustomColors: (White)');
+    expect(lines.slice(from, from + 6)).toStrictEqual([
+      '%%DocumentCustomColors: (White)',
+      '%%CMYKCustomColor: 0.2 0 0 0 (White)',
+      '%%CMYKProcessColor: 0 0 0 1 (K)',
+      '%%+ 0 1 0 0 (M)',
+      '%%+ 1 0 0 0 (c)',
+      expect.stringMatching(/^%AI3_Cropmarks: /u),
+    ]);
+    expect(lines).toContain('%%DocumentProcessColors: Black');
   });
 
   it.each([
@@ -342,7 +375,7 @@ describe('document colours', () => {
       ['Cyan', 'Black'],
     ],
   ] as const)('%s', (_name, layers, spots, process) => {
-    expect(documentColors({ ...document, layers })).toStrictEqual({ spots, process });
+    expect(documentColors({ ...document, layers })).toStrictEqual({ spots, swatches: [], process });
   });
 });
 
