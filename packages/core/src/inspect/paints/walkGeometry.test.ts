@@ -738,7 +738,7 @@ const cmyk = (components: ReadonlyArray<number>) => ({ space: { family: 'DeviceC
 
 const SPOT_TINT = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.5 0.25 0 0]/N 1>>';
 
-// A page drawing `content` with `resources`, image 12 and shading 13 in the Indexed space over object 11, a Separation, which `loadMisplaced` makes fail where it is read.
+// A page drawing `content` with `resources`: image Im and shading Sh in the Indexed space over object 11, a Separation, image Sa in a Separation whose alternate space is object 11, and image Sd in a Separation over DeviceCMYK; `loadMisplaced` makes object 11 fail where it is read.
 const misplacedSpacePage = (content: string, resources: string): ReturnType<typeof loadMisplaced> =>
   loadMisplaced(
     [
@@ -749,13 +749,20 @@ const misplacedSpacePage = (content: string, resources: string): ReturnType<type
           { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
           {
             number: 3,
-            body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<${resources}/XObject<</Im 12 0 R>>/Shading<</Sh 13 0 R>>>>/Contents 4 0 R>>`,
+            body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<${resources}/XObject<</Im 12 0 R/Sa 14 0 R/Sd 15 0 R>>/Shading<</Sh 13 0 R>>>>/Contents 4 0 R>>`,
           },
           { number: 4, body: streamBody('', content) },
           { number: 11, body: `[/Separation/Spot/DeviceCMYK ${SPOT_TINT}]` },
           { number: 12, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/Indexed 11 0 R 0<00>]', '\u0000') },
           { number: 13, body: '<</ShadingType 2/ColorSpace[/Indexed 11 0 R 0<00>]/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[0]/N 1>>>>' },
-          { number: 14, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/S', '\u0080') },
+          {
+            number: 14,
+            body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/Separation/Spot 11 0 R ${SPOT_TINT}]`, '\u0080'),
+          },
+          {
+            number: 15,
+            body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/Separation/Spot/DeviceCMYK ${SPOT_TINT}]`, '\u0080'),
+          },
         ],
         trailer: '/Root 1 0 R',
       },
@@ -767,18 +774,8 @@ const misplacedSpacePage = (content: string, resources: string): ReturnType<type
 const MISPLACED_SPACES: ReadonlyArray<readonly [string, string, string, readonly [boolean, ReadonlyArray<string>, ReadonlyArray<unknown>]]> = [
   ["an image's Indexed base", '/Im Do', '', [true, [], [undefined]]],
   ["a shading's Indexed base", '/Sh sh', '', [true, [], [undefined]]],
-  [
-    "the alternate space of an image's Separation",
-    '/Im Do',
-    `/ColorSpace<</S[/Separation/Spot 11 0 R ${SPOT_TINT}]>>/XObject<</Im 14 0 R>>`,
-    [false, ['renderers-differ'], [undefined]],
-  ],
-  [
-    'the Default space of the alternate space of an image',
-    '/Im Do',
-    `/ColorSpace<</S[/Separation/Spot/DeviceCMYK ${SPOT_TINT}]/DefaultCMYK 11 0 R>>/XObject<</Im 14 0 R>>`,
-    [false, ['renderers-differ'], [undefined]],
-  ],
+  ["the alternate space of an image's Separation", '/Sa Do', '', [true, [], [undefined]]],
+  ['the Default space of the alternate space of an image', '/Sd Do', '/ColorSpace<</DefaultCMYK 11 0 R>>', [true, [], [undefined]]],
   [
     'the Default space of the alternate space of a fill',
     '/S cs 0.5 scn 0 0 1 1 re f 0 0 2 2 re f',
