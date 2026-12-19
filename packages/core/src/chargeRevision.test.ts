@@ -319,6 +319,7 @@ const expectedInputs = {
   selectionFormSource: '05ed3bd3387a57f1a035f3f1b787261886101e4f88a8d2abfd0fef20532b2343',
   selectionMembershipSource: '686b1897c7e325abdbf87a25a57777b9747aca984c171d40c7430c95982fbd1c',
   paintGroupsSource: '2faed7479db7eb822dd93e3601a3be0a0281310b5dc97599a2f6ee4d8a9c9b1a',
+  overprintSource: 'f06ec55fb3ebd73a84e66b3023bcb710b5d45b1d9c39965c7a564bd6ab5884da',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1337,6 +1338,25 @@ const paintGroupsSource = (): Uint8Array<ArrayBuffer> =>
         { number: 41, body: '[20 0 R 21 0 R]' },
         { number: 42, body: '<</Type/OCMD/OCGs[20 0 R]/VE 43 0 R>>' },
         { number: 43, body: '[/Or 22 0 R [/Not 21 0 R]]' },
+      ],
+    },
+  ]).bytes;
+
+// A page that selects twice a graphics state parameter dictionary whose OP, op and OPM entries are indirect objects (ISO 32000-1:2008, 8.4.5, Table 58), before a fill and stroke and before a fill, so that each gs reads the three objects again for the overprint of the paints.
+const overprintSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</ExtGState<</S 20 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', '/S gs 0 0 10 10 re B /S gs 20 0 10 10 re f') },
+        { number: 20, body: '<</Type/ExtGState/OP 21 0 R/op 22 0 R/OPM 23 0 R>>' },
+        { number: 21, body: 'true' },
+        { number: 22, body: 'false' },
+        { number: 23, body: '1' },
       ],
     },
   ]).bytes;
@@ -3907,6 +3927,7 @@ const inputs = {
   selectionFormSource: selectionSource(['/Fm Do /OC /B BDC /Fm Do EMC q 1 0 0 1 20 0 cm /Fm Do Q']),
   selectionMembershipSource: selectionMembershipSource(),
   paintGroupsSource: paintGroupsSource(),
+  overprintSource: overprintSource(),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -4868,6 +4889,16 @@ const chargeMeasurements = () => {
     'walkPaints.optionalContentGroups': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.paintGroupsSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            walkPaints(document, 0, () => undefined);
+          },
+        };
+      }),
+    'walkPaints.overprint': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.overprintSource, { parsedObjectCacheBytes: 0 });
         return {
           documents: [document],
           call: () => {
