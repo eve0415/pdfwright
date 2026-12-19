@@ -47,6 +47,11 @@ const PREDEFINED_ENCODINGS = new Set(['MacRomanEncoding', 'WinAnsiEncoding', 'Ma
 /** The processed bytes each point an outline read adds to OutlineWork `points` is charged: the two 8-byte coordinates it reads or copies, as a recorded path point is charged. */
 export const OUTLINE_POINT_BYTES = 16;
 
+/** Charges the points of a glyph outline at OUTLINE_POINT_BYTES each, before the outline is mapped for one use: a paint draws it, or a text clip measures or scans it, whether the outline was read for the use or taken from the cache. */
+export const chargeOutlinePoints = (path: GlyphPath): void => {
+  currentMeter().charge((path.points.length / 2) * OUTLINE_POINT_BYTES);
+};
+
 /**
  * The processed bytes each component record an outline read adds to OutlineWork `components` is charged: 16, the most a record occupies in the glyf table (flags and glyph index 4, two word arguments 4, a 2 × 2 transform 8), so that a record is charged at least the bytes reading it parses.
  * A record a component read before adds again is charged the same, as if it were read again; the points the record places are charged as points.

@@ -5,7 +5,7 @@ export { RENDER_REVISION } from './render/renderRevision.ts';
 export { resampleRows } from './resample/resampleRows.ts';
 export { subsampleRows } from './resample/subsampleRows.ts';
 export type { RenderSize } from './render/page/deviceSpace.ts';
-export type { FontProvider, MissingFont, MissingFontReason } from './render/page/drawText.ts';
+export type { FontProvider, MissingFont, MissingFontReason } from './font/glyph/fontProvider.ts';
 export type { RenderWarning, RenderWarningKind, RenderWarningReason } from './render/page/renderWarnings.ts';
 export type { EncodePngOptions } from './render/publicEncodePng.ts';
 export type { OptionalContentSelection } from './content/optionalContent.ts';

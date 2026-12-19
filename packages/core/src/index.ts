@@ -135,6 +135,7 @@ export type {
 } from './compare/pdfDifference.ts';
 export type { LoadWarning, LoadWarningCode } from './parse/loadWarning.ts';
 export type { CMapProvider } from './font/cmap/cmapProvider.ts';
+export type { FontProvider, MissingFont, MissingFontReason } from './font/glyph/fontProvider.ts';
 export type { CidFontSubtype, FontEncodingSummary, FontSubtype } from './font/fontModel.ts';
 export { listFonts } from './inspect/fonts/listFonts.ts';
 export type {

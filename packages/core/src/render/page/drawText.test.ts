@@ -1,8 +1,8 @@
 import type { LoadedDocument } from '../../document/loadDocument.ts';
+import type { MissingFont } from '../../font/glyph/fontProvider.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SyntheticCffGlyph } from '../../testing/syntheticCff.ts';
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
-import type { MissingFont } from './drawText.ts';
 import type { RenderWarning, RenderWarningReason } from './renderWarnings.ts';
 
 import { describe, expect, it } from 'vitest';

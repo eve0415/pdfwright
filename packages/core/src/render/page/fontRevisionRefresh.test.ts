@@ -1,6 +1,6 @@
 import type { LoadedDocument } from '../../document/loadDocument.ts';
+import type { MissingFont } from '../../font/glyph/fontProvider.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
-import type { MissingFont } from './drawText.ts';
 
 import { describe, expect, it } from 'vitest';
 
