@@ -1497,6 +1497,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
 - `max-path-points` — Points of the paths and clipping paths `walkGeometry` reports over a page, a form's each time it is drawn, and under `glyphOutlines: 'read'` those of a glyph's outline each time a glyph is given it, bounded by maxPathPoints.
 - `max-processed-bytes` — Stream bytes decoded, file syntax parsed and clip tests made by one operation, bounded by maxProcessedBytes, or by maxLoadProcessedBytes while loading.
+- `max-raster-bytes` — Bytes of 8-bit raster planes that `convertPageToItems` of `@pdfwright/illustrator` allocates in one call, bounded by maxRasterBytes.
 - `max-read-bytes` — Bytes one read of a loaded document's RandomAccessSource asks for, bounded by the source's maxReadBytes; `offset` and `length` say what was asked for.
 - `max-recovered-objects` — Readable copies of objects that a reconstruction of a damaged file finds, bounded by maxRecoveredObjects.
 - `max-render-bytes` — Live bytes in render scratch buffers and clip masks, 32 MiB by default.
@@ -1506,6 +1507,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `max-source-read-bytes` — Bytes one operation asks the `read` of a loaded document's RandomAccessSource for, bounded by maxSourceReadBytes.
 - `max-structure-bytes` — Bytes one placement processes reading source objects it does not copy, bounded by maxStructureBytes.
 - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
+- `max-tint-evaluation-bytes` — Bytes the tint transform evaluations of the Separation images that `convertPageToItems` of `@pdfwright/illustrator` converts count in one call, bounded by maxTintEvaluationBytes.
 - `max-token-bytes` — Source bytes of a name, number or keyword, bounded by maxTokenBytes.
 - `max-vertical-lookups` — Distinct lookups a font's vert features name, bounded by maxVerticalLookups.
 - `max-vertical-substitutions` — Glyphs the Coverage tables of the single substitutions of a font's vert lookups cover in all, bounded by maxVerticalSubstitutions.

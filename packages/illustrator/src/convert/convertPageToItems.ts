@@ -1,4 +1,6 @@
-import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, SpotColor, Stroke } from '../model/illustratorDocument.ts';
+import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, RasterItem, SpotColor, Stroke } from '../model/illustratorDocument.ts';
+import type { Cmyk } from './colours.ts';
+import type { DefaultSpace, ImageRefusal, PageImage } from './pageImages.ts';
 import type {
   BoxName,
   GeometryPaint,
@@ -8,20 +10,24 @@ import type {
   PaintColour,
   PaintLine,
   PaintPath,
+  PaintSource,
   PaintTransparencyGroup,
   UnknownReason,
   WalkGeometryOptions,
 } from '@pdfwright/core';
 
-import { DEFAULT_FRACTION_DIGITS, InvalidArgumentError, readColorantName, walkGeometry } from '@pdfwright/core';
+import { InvalidArgumentError, walkGeometry } from '@pdfwright/core';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
-import { isWritableSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
+import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { hasOpenSubpath, hasUnwrittenStrokeStyle } from '../model/unwrittenFeatures.ts';
 import { ARTBOARD_SIZE_LIMIT, canvasRange, exceedsStrokeWidthLimit } from '../model/validateDocument.ts';
+import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
 
+import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
+import { ImageReads, defaultSpace, orientation, readPageImage } from './pageImages.ts';
 import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
 
 /** An affine matrix `[a, b, c, d, e, f]`, mapping x y to a·x + c·y + e, b·x + d·y + f (ISO 32000-1:2008, 8.3.4). */
@@ -45,6 +51,10 @@ export interface ConvertPageToItemsOptions {
   readonly optionalContent?: WalkGeometryOptions['optionalContent'];
   /** Whose appearances are walked: `printable` by default, so that every annotation a printed sheet would show is listed as refused rather than lost; `none` converts the page content alone. */
   readonly annotations?: 'printable' | 'none' | 'all';
+  /** The most bytes of 8-bit planes the call may allocate for its rasters, a non-negative safe integer, 1 GiB by default: each image's unpacked samples and alpha, an opaque alpha, each orientation it is permuted into and each colour an image mask is painted in, counted before each is allocated (CWE-770). Past it, ResourceLimitError with reason `max-raster-bytes`. */
+  readonly maxRasterBytes?: number;
+  /** The most bytes the evaluations of the tint transforms of Separation images may count in the call, a non-negative safe integer, 256 MiB by default: each evaluation, at tint 1.0 when a transform is built and at each level an image holds that the transform was not yet evaluated at, counts 64 bytes and the decoded bytes of its stream for the transform's function, and for a stitching function one byte for each of its subfunctions and what the costliest of them counts, the one subfunction an evaluation evaluates (ISO 32000-1:2008, 7.10.4), counted before it runs (CWE-400). A transform of 1,000 decoded bytes counts 1,064 bytes an evaluation and at most 256 evaluations, at tint 1.0 and levels 0 to 254, so the default holds about 985 distinct such transforms. Past it, ResourceLimitError with reason `max-tint-evaluation-bytes`. */
+  readonly maxTintEvaluationBytes?: number;
 }
 
 /**
@@ -54,7 +64,12 @@ export interface ConvertPageToItemsOptions {
  * - `text`: a glyph of text, or a paint of a Type 3 glyph procedure.
  * - `text-clip`: a paint under the clip text in render modes 4 to 7 adds (ISO 32000-1:2008, 9.3.6).
  * - `tiling-pattern`: a paint of a tiling pattern's cell, or under the area such a pattern paints (8.7.3).
- * - `image`: an image or image mask.
+ * - `inline-image`: an inline image or image mask (8.9.7), which the walk gives no image XObject for.
+ * - `image-data`: an image whose data, or whose soft mask's, the image reader does not decode, JPXDecode, JBIG2Decode or CCITTFaxDecode (7.4), or that is damaged or ends before its last row.
+ * - `image-samples`: an image whose samples the model's 8-bit planes cannot hold exactly: 16 bits per component, a Decode array that maps a code off the 256 levels from 0 to 1 or off a whole index (8.9.5.2), an Indexed index past the lookup table (8.6.6.3), or an image mask whose Decode is not [0 1] or [1 0] (8.9.6.2), or whose colour has a process component or a tint that is not a whole number of 255ths, which the raster's 8-bit samples hold.
+ * - `image-alpha`: an image with a Mask entry (8.9.6.3, 8.9.6.4), or whose soft mask has a Matte, another size than the image's or another colour space than DeviceGray (11.6.5.3).
+ * - `image-transform`: an image the paint's matrix and the placement draw other than upright, turned by a quarter turn or mirrored, with each corner within 0.01 pt of where those draw it, or so small that the native copy's raster matrix rounds to 0.
+ * - `image-overprint`: an image or image mask that overprints (8.6.7), which a raster cannot.
  * - `shading`: a shading or a shading pattern (8.7.4).
  * - `transfer-function`: a transfer function applies (10.4).
  * - `soft-mask`: a soft mask applies to the paint or a group it is in (11.6.5).
@@ -62,8 +77,8 @@ export interface ConvertPageToItemsOptions {
  * - `blend-mode`: a blend mode other than Normal (11.3.5).
  * - `knockout`: the paint is in a knockout group (11.4.6).
  * - `geometry-not-finite`: the paint's matrix, or a point of a clip around it, is not finite.
- * - `colour-space`: a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray, Lab, an ICCBased space of other than four components or DeviceN, for which `convertToCmyk` of `@pdfwright/core` is the route, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
- * - `spot-name`: a Separation whose colorant name `readColorantName` cannot read, or whose text or bytes the writer refuses: an empty name, a name with a C0 control, U+007F or a lone surrogate, or bytes that are more than 127 or hold a NUL (7.3.5; Annex C, Table C.1).
+ * - `colour-space`: an image in a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation of a colorant but All and None whose alternate space is DeviceCMYK or DeviceGray and whose tint transform can be read and gives that space's components, for which `convertToCmyk` is the route for RGB, grey and Lab images, and an image whose DeviceCMYK space a Default space replaces with an ICCBased space of other than four components, or whose Separation alternate a Default space replaces (8.6.5.6); a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray, Lab, an ICCBased space of other than four components or DeviceN, for which `convertToCmyk` of `@pdfwright/core` is the route, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
+ * - `spot-name`: a Separation, of a paint or an image, whose colorant name `readColorantName` cannot read, or whose text or bytes the writer refuses: an empty name, a name with a C0 control, U+007F or a lone surrogate, or bytes that are more than 127 or hold a NUL (7.3.5; Annex C, Table C.1).
  * - `spot-identity`: a Separation whose colorant has another alternate at tint 1.0 than an earlier converted paint's, or whose name reads as the same text as that of another earlier colorant, which the writer refuses in one document.
  * - `overprint-mode`: a process paint that overprints where the writer's overprint mode 1 would change the plates it leaves (8.6.7): a DeviceCMYK or four-component ICCBased paint under mode 0, or a DeviceGray paint, to which mode 1 does not apply, so that it paints the cyan, magenta and yellow plates at 0 under either mode.
  * - `open-path`: a stroke of an open subpath, which the writer refuses.
@@ -78,7 +93,12 @@ export type RefusedConstruct =
   | 'text'
   | 'text-clip'
   | 'tiling-pattern'
-  | 'image'
+  | 'inline-image'
+  | 'image-data'
+  | 'image-samples'
+  | 'image-alpha'
+  | 'image-transform'
+  | 'image-overprint'
   | 'shading'
   | 'transfer-function'
   | 'soft-mask'
@@ -103,8 +123,8 @@ export type RefusedConstruct =
 /**
  * A conversion that keeps every plate but changes a colour definition.
  *
- * - `icc-profile-dropped`: a colour in a four-component ICCBased space, written as the process colour of its components without the profile (ISO 32000-1:2008, 8.6.5.5).
- * - `tint-transform-linearized`: a Separation colour written as a spot whose alternate is linear in the tint from no ink to the alternate at tint 1.0, as the writer writes every spot, where a component of the alternate the paint's tint transform gives differs from the tint times that component at tint 1.0 by more than half a unit in the last decimal place `DEFAULT_FRACTION_DIGITS` keeps (8.6.6.4).
+ * - `icc-profile-dropped`: a colour, or an image's samples, in a four-component ICCBased space, an Indexed space over one, or DeviceCMYK where a four-component ICCBased DefaultCMYK replaces it (8.6.5.6), written as the process colour of its components without the profile (ISO 32000-1:2008, 8.6.5.5).
+ * - `tint-transform-linearized`: a Separation colour written as a spot whose alternate is linear in the tint from no ink to the alternate at tint 1.0, as the writer writes every spot, where a component of the alternate the paint's tint transform gives differs from the tint times that component at tint 1.0 by more than half a unit in the last decimal place `DEFAULT_FRACTION_DIGITS` keeps (8.6.6.4); for a Separation image, where that holds at the tint any code of its samples decodes to (8.9.5.2).
  */
 export type Approximation = 'icc-profile-dropped' | 'tint-transform-linearized';
 
@@ -170,20 +190,36 @@ interface PageStroke {
   readonly paired: boolean;
 }
 
+// The colour of an image mask's paint as the constant samples of a raster: CMYK, or a spot's ink amounts, none at full tint.
+type MaskColour =
+  | { readonly space: 'cmyk'; readonly samples: Uint8Array }
+  | { readonly space: 'spot'; readonly spot: SpotColor; readonly samples: Uint8Array | undefined };
+
+// An image or image mask, drawn by `transform` from the unit square.
+interface PageRaster {
+  readonly kind: 'image';
+  readonly chain: Chain;
+  readonly image: PageImage;
+  readonly mask: MaskColour | undefined;
+  readonly approximation: Approximation | undefined;
+  readonly alpha: number;
+  readonly transform: AffineMatrix;
+}
+
 // The first paint the page refuses under a construct, standing in the paint order for every paint it refuses under that construct.
 interface PageRefusal {
   readonly kind: 'refused';
   readonly construct: RefusedConstruct;
 }
 
-type PageDraw = PageFill | PageStroke | PageRefusal;
+type PageDraw = PageFill | PageStroke | PageRaster | PageRefusal;
 
 // A paint under DEEP clip nodes or more, which every placement refuses, so that the page holds it once with its other refusals.
 const DEEP_REFUSAL: PageRefusal = { kind: 'refused', construct: 'nesting-depth' };
 const SPOT_IDENTITY: PageRefusal = { kind: 'refused', construct: 'spot-identity' };
 
+// An image's samples are what the converter reads, so the walk's not reading them refuses nothing.
 const UNKNOWN_CONSTRUCT = {
-  'image-samples': 'image',
   shading: 'shading',
   'colour-unresolved': 'colour-unresolved',
   'none-colorant': 'none-colorant',
@@ -193,7 +229,7 @@ const UNKNOWN_CONSTRUCT = {
   'blend-mode': 'blend-mode',
   'transfer-function': 'transfer-function',
   'geometry-not-finite': 'geometry-not-finite',
-} as const satisfies Record<UnknownReason, RefusedConstruct>;
+} as const satisfies Record<Exclude<UnknownReason, 'image-samples'>, RefusedConstruct>;
 
 // ISO 32000-1:2008, 8.3.4: the product of two matrices, `first` applied first.
 const compose = (first: AffineMatrix, second: AffineMatrix): AffineMatrix => {
@@ -219,23 +255,13 @@ const strokeStyle = (line: PaintLine): Pick<Stroke, 'cap' | 'join' | 'miterLimit
   ...(line.dash.length === 0 ? null : { dash: { array: line.dash, phase: line.dashPhase } }),
 });
 
-type Cmyk = readonly [c: number, m: number, y: number, k: number];
+const processCmyk = ({ space, components }: PaintColour): Cmyk | undefined => deviceCmyk(space.family, components);
 
-// The process colour the model holds for a colour in DeviceCMYK, or in DeviceGray as the black ISO 32000-1:2008, 10.3.3 gives a grey level; undefined in any other space.
-const processCmyk = ({ space, components }: PaintColour): Cmyk | undefined => {
-  if (space.family === 'DeviceGray') {
-    const [gray = 0] = components;
-    return [0, 0, 0, 1 - gray];
-  }
-  if (space.family === 'DeviceCMYK') {
-    const [c = 0, m = 0, y = 0, k = 0] = components;
-    return [c, m, y, k];
-  }
-  return undefined;
+// The 8-bit sample of a component from 0 to 1, or undefined where it lies further than the tolerance from one of the 256 levels a raster holds.
+const sampleOf = (component: number): number | undefined => {
+  const level = Math.round(component * 255);
+  return Math.abs(component - level / 255) <= TINT_TOLERANCE ? level : undefined;
 };
-
-// Half a unit in the last decimal place the writer's default `fractionDigits` keeps, below which a visible page written at the default cannot show a difference.
-const TINT_TOLERANCE = 0.5 / Array.from({ length: DEFAULT_FRACTION_DIGITS }).reduce<number>(scale => scale * 10, 1);
 
 // A paint's colour as the model holds it, with the approximation made, or the construct that refuses it.
 type Converted = { readonly paint: Paint; readonly approximation: Approximation | undefined } | { readonly construct: RefusedConstruct };
@@ -266,18 +292,13 @@ const convertColour = (paint: GeometryPaint & { readonly mark: 'colour' }): Conv
   if (full === undefined || painted === undefined) {
     return { construct: 'colour-space' };
   }
-  const bytes = space.colorantBytes;
-  const name = readColorantName(bytes);
-  if (name === undefined || !isWritableSpotName(name.text, bytes)) {
+  const spot = spotColour(space.colorantBytes, full);
+  if (spot === undefined) {
     return { construct: 'spot-name' };
   }
-  const alternate = { space: 'cmyk', components: full } as const;
-  // Valid UTF-8 decodes and encodes back to the same bytes.
-  const spot: SpotColor = name.encoding === 'utf8' ? { name: name.text, alternate } : { name: name.text, nameBytes: bytes, alternate };
   const [tint = 1] = colour.components;
   // ISO 32000-1:2008, 8.6.6.4: the writer's tint transform gives tint × the alternate at 1.0, compared in the process colour the model holds.
-  const linear = painted.every((component, index) => Math.abs(component - tint * (full[index] ?? 0)) <= TINT_TOLERANCE);
-  return { paint: { kind: 'spot', spot, tint }, approximation: linear ? undefined : 'tint-transform-linearized' };
+  return { paint: { kind: 'spot', spot, tint }, approximation: linearTint(painted, full, tint) ? undefined : 'tint-transform-linearized' };
 };
 
 const samePath = (first: PaintPath, second: PaintPath): boolean =>
@@ -287,6 +308,14 @@ const samePath = (first: PaintPath, second: PaintPath): boolean =>
 // Reads the page's paints one at a time as fills, strokes and refusals that no placement changes, in paint order. Each clip node and each pair of a clip and a draw of the transparency groups is resolved once, since the walk shares them between paints; a paint that shows nothing is dropped and a refusal kept once per construct with its count, so what is held grows only with what the placements will hold.
 class PageReader {
   readonly draws: Array<PageDraw> = [];
+  private readonly document: LoadedDocument;
+  private readonly pageIndex: number;
+  private readonly reads: ImageReads;
+  // How the Default colour spaces around each list of sources a walk shares between paints replace each device space.
+  private readonly defaults = new WeakMap<ReadonlyArray<PaintSource>, Map<'DeviceCMYK' | 'DeviceGray', DefaultSpace>>();
+  // Each image XObject read, by its object number and generation, and the samples of each colour an image mask is painted in.
+  private readonly images = new Map<string, PageImage | ImageRefusal>();
+  private readonly maskColours = new WeakMap<PageImage, Map<string, Uint8Array>>();
   readonly refusals = new Map<RefusedConstruct, number>();
   private previous: { readonly paint: GeometryPaint; readonly draw: PageDraw } | undefined;
   private readonly clips = new WeakMap<PaintClip, ClipOutcome>();
@@ -295,6 +324,12 @@ class PageReader {
   // The spot of each colorant converted so far, by its bytes, and the bytes of each spot name, which the writer holds to one each.
   private readonly spots = new Map<string, SpotColor>();
   private readonly spotNames = new Map<string, string>();
+
+  constructor(document: LoadedDocument, pageIndex: number, reads: ImageReads) {
+    this.document = document;
+    this.pageIndex = pageIndex;
+    this.reads = reads;
+  }
 
   read(paint: GeometryPaint): void {
     const draw = this.draw(paint);
@@ -333,9 +368,6 @@ class PageReader {
     if (sources.has('tiling-pattern')) {
       return { kind: 'refused', construct: 'tiling-pattern' };
     }
-    if (paint.operation === 'image' || paint.operation === 'image-mask') {
-      return { kind: 'refused', construct: 'image' };
-    }
     if (paint.operation === 'shading') {
       return { kind: 'refused', construct: 'shading' };
     }
@@ -345,8 +377,15 @@ class PageReader {
     if (paint.softMasked) {
       return { kind: 'refused', construct: 'soft-mask' };
     }
-    if (paint.mark === 'unknown') {
+    if (paint.mark === 'unknown' && paint.unknownBecause !== 'image-samples') {
       return { kind: 'refused', construct: UNKNOWN_CONSTRUCT[paint.unknownBecause] };
+    }
+    if (paint.operation === 'image' || paint.operation === 'image-mask') {
+      return this.raster(paint);
+    }
+    // An unknown mark here is that of an image, which no other operation has.
+    if (paint.mark !== 'colour') {
+      return undefined;
     }
     // A fill or stroke whose operator has no current path paints nothing (8.5.3); a path not finite in page space is reported by the walk's warnings.
     const { path, transform } = paint;
@@ -412,6 +451,131 @@ class PageReader {
     return this.identified(colour)
       ? { kind: 'stroke', chain, path, paint: colour, approximation, overprint: paint.overprint, alpha, width: line.width, transform, paired }
       : SPOT_IDENTITY;
+  }
+
+  // An image or image mask as a raster, read once for every paint that draws it. The walk qualifies no image's mark with its blend mode or transfer function, since it reads no colour, so the image's own are checked here.
+  private raster(paint: GeometryPaint): PageDraw | undefined {
+    const { transform } = paint;
+    if (transform === undefined) {
+      return undefined;
+    }
+    if (paint.image === undefined) {
+      return { kind: 'refused', construct: 'inline-image' };
+    }
+    if (paint.blendMode !== 'Normal') {
+      return { kind: 'refused', construct: 'blend-mode' };
+    }
+    if (paint.transparencyGroups.some(group => group.knockout)) {
+      return { kind: 'refused', construct: 'knockout' };
+    }
+    if (paint.overprint) {
+      return { kind: 'refused', construct: 'image-overprint' };
+    }
+    // ISO 32000-1:2008, 11.6.4.4: an image at an alpha constant of 0 or below paints nothing, which the walk leaves to the converter since a renderer may draw it.
+    if (paint.alphaConstant <= 0) {
+      return undefined;
+    }
+    const chain = this.chain(paint.clip, paint.transparencyGroups);
+    if (chain === 'empty') {
+      return undefined;
+    }
+    if (chain !== 'deep' && 'construct' in chain) {
+      return { kind: 'refused', construct: chain.construct };
+    }
+    const { objectNumber, generation } = paint.image;
+    const key = `${String(objectNumber)} ${String(generation)}`;
+    let image = this.images.get(key);
+    if (image === undefined) {
+      image = readPageImage(this.document, this.reads, paint.image);
+      this.images.set(key, image);
+    }
+    if (typeof image === 'string') {
+      return { kind: 'refused', construct: image };
+    }
+    // ISO 32000-1:2008, 8.6.5.6: a Default space replaces the device space of an image as it does a paint's, which the walk resolves for a paint and not for an image, whose colour it does not read. Replaced, a Separation's alternate is no device space the model holds.
+    const replaced = image.device === undefined ? 'none' : this.defaultSpace(paint.sources, image.device);
+    if (replaced === 'default-colour-space') {
+      return { kind: 'refused', construct: 'default-colour-space' };
+    }
+    if (replaced === 'colour-space' || (replaced === 'icc' && image.colour.kind === 'spot')) {
+      return { kind: 'refused', construct: 'colour-space' };
+    }
+    const colour = this.colourOf(paint, image, replaced === 'icc' ? 'icc-profile-dropped' : image.approximation);
+    if ('construct' in colour) {
+      return { kind: 'refused', construct: colour.construct };
+    }
+    if (chain === 'deep') {
+      return DEEP_REFUSAL;
+    }
+    const spot = image.colour.kind === 'spot' ? image.colour.spot : colour.mask?.space === 'spot' ? colour.mask.spot : undefined;
+    return spot === undefined || this.identified({ kind: 'spot', spot })
+      ? { kind: 'image', chain, image, mask: colour.mask, approximation: colour.approximation, alpha: Math.min(1, paint.alphaConstant), transform }
+      : SPOT_IDENTITY;
+  }
+
+  // The colour of an image mask's paint as constant samples, made once for each mask and colour, with the approximation made in the raster's colour.
+  private colourOf(
+    paint: GeometryPaint,
+    image: PageImage,
+    approximation: Approximation | undefined,
+  ): { readonly mask: MaskColour | undefined; readonly approximation: Approximation | undefined } | { readonly construct: RefusedConstruct } {
+    if (image.colour.kind !== 'mask') {
+      return { mask: undefined, approximation };
+    }
+    if (paint.mark !== 'colour') {
+      return { construct: 'colour-unresolved' };
+    }
+    const converted = convertColour(paint);
+    if ('construct' in converted) {
+      return converted;
+    }
+    const { paint: fill } = converted;
+    const levels: Array<number> = [];
+    for (const component of fill.kind === 'process' ? fill.cmyk : [fill.tint ?? 1]) {
+      const level = sampleOf(component);
+      if (level === undefined) {
+        return { construct: 'image-samples' };
+      }
+      levels.push(level);
+    }
+    // A spot at full tint is a raster with no samples, which the writer draws at full tint.
+    if (fill.kind === 'spot' && levels[0] === 255) {
+      return { mask: { space: 'spot', spot: fill.spot, samples: undefined }, approximation: converted.approximation };
+    }
+    const samples = this.constantSamples(image, `${fill.kind} ${levels.join(' ')}`, levels);
+    return { mask: fill.kind === 'spot' ? { space: 'spot', spot: fill.spot, samples } : { space: 'cmyk', samples }, approximation: converted.approximation };
+  }
+
+  private defaultSpace(sources: ReadonlyArray<PaintSource>, device: 'DeviceCMYK' | 'DeviceGray'): DefaultSpace {
+    let known = this.defaults.get(sources);
+    if (known === undefined) {
+      known = new Map();
+      this.defaults.set(sources, known);
+    }
+    let outcome = known.get(device);
+    if (outcome === undefined) {
+      outcome = defaultSpace(this.document, this.pageIndex, sources, device);
+      known.set(device, outcome);
+    }
+    return outcome;
+  }
+
+  // A plane of the image's size repeating `levels`, made once for each image mask and colour.
+  private constantSamples(image: PageImage, key: string, levels: ReadonlyArray<number>): Uint8Array {
+    let colours = this.maskColours.get(image);
+    if (colours === undefined) {
+      colours = new Map();
+      this.maskColours.set(image, colours);
+    }
+    let samples = colours.get(key);
+    if (samples === undefined) {
+      samples = this.reads.allocate(image.width * image.height * levels.length, 'image mask samples');
+      for (let at = 0; at < samples.length; at++) {
+        samples[at] = levels[at % levels.length] ?? 0;
+      }
+      colours.set(key, samples);
+    }
+    return samples;
   }
 
   // Whether the writer can hold the paint's spot beside those converted so far, which it then holds too: one alternate for each colorant's bytes, and one set of bytes for each name.
@@ -547,6 +711,9 @@ const onCanvas = (geometry: PathGeometry): boolean =>
     return u >= CANVAS_LOWEST && u <= CANVAS_HIGHEST && v >= CANVAS_LOWEST && v <= CANVAS_HIGHEST;
   });
 
+const DEFAULT_MAX_RASTER_BYTES = 2 ** 30;
+const DEFAULT_MAX_TINT_EVALUATION_BYTES = 2 ** 28;
+
 const checkMatrix = (matrix: AffineMatrix, at: number): void => {
   const [a, b, c, d] = matrix;
   if (!matrix.every(value => Number.isFinite(value)) || a * d - b * c === 0) {
@@ -575,6 +742,55 @@ const leavesBox = (clip: PathGeometry, [a, b, c, d, e, f]: AffineMatrix, width: 
 // The area of a clip node, which a chain holds only with a path enclosing some area.
 const clipArea = (node: PaintClip, matrix: AffineMatrix): PathGeometry => (node.path === undefined ? undefined : areaOf(node.path, matrix)) ?? { subpaths: [] };
 
+// The rectangle of a raster's bounds, whose corners the canvas must hold.
+const boundsOutline = ({ x, y, width, height }: RasterItem['bounds']): PathGeometry => ({
+  subpaths: [
+    {
+      start: [x, y],
+      segments: [
+        { kind: 'line', to: [coordinateNumber(x) + coordinateNumber(width), y] },
+        { kind: 'line', to: [coordinateNumber(x) + coordinateNumber(width), coordinateNumber(y) + coordinateNumber(height)] },
+        { kind: 'line', to: [x, coordinateNumber(y) + coordinateNumber(height)] },
+      ],
+    },
+  ],
+});
+
+const roundsToZero = (scale: number): boolean => scale < 1 && formatNativeNumber(scale) === '0';
+
+// The raster an image draw gives under `matrix`, or `image-transform` where the composed matrix [a b c d e f] does not draw the unit square upright, turned by a quarter turn or mirrored. ISO 32000-1:2008, 8.9.4: the image's first row is drawn at the top of the unit square, along v = 1, and its first column along u = 0. With b and c 0, u runs along x by a and v along y by d; with a and d 0, u runs along y by b and v along x by c, the image's rows becoming the raster's columns. The other terms move the corner (1, 1) furthest, by √(b² + c²) or √(a² + d²), which must be 0.01 pt at most.
+const rasterOf = (draw: PageRaster, matrix: AffineMatrix): RasterItem | 'image-transform' => {
+  const [a, b, c, d, e, f] = compose(draw.transform, matrix);
+  const limit = ACCURACY * ACCURACY;
+  const upright = b * b + c * c <= limit;
+  if (!upright && a * a + d * d > limit) {
+    return 'image-transform';
+  }
+  const [across, down] = upright ? [a, d] : [c, b];
+  const { image } = draw;
+  const width = upright ? image.width : image.height;
+  const height = upright ? image.height : image.width;
+  const bounds = { x: e + Math.min(across, 0), y: f + Math.min(down, 0), width: Math.abs(across), height: Math.abs(down) };
+  // The writer refuses a raster whose scale the native copy writes as 0. A scale of 1 or more cannot round to 0 and may pass the digits the native copy writes, which leaves it to the canvas check.
+  if (roundsToZero(bounds.width / width) || roundsToZero(bounds.height / height)) {
+    return 'image-transform';
+  }
+  // Upright, the raster's columns run with u, reversed where a < 0, and its rows, top first, against v, reversed where d < 0. Turned, its columns run with v, so against the image's rows where c > 0, and its rows against u where b > 0.
+  const planes = image.oriented(upright ? orientation(false, a < 0, d < 0) : orientation(true, c > 0, b > 0));
+  const { mask } = draw;
+  const color: RasterItem['color'] =
+    mask?.space === 'cmyk'
+      ? mask
+      : mask !== undefined
+        ? mask.samples === undefined
+          ? { space: 'spot', spot: mask.spot }
+          : { space: 'spot', spot: mask.spot, samples: mask.samples }
+        : image.colour.kind === 'spot'
+          ? { space: 'spot', spot: image.colour.spot, samples: planes.samples }
+          : { space: 'cmyk', samples: planes.samples };
+  return { kind: 'raster', width, height, bounds, color, alpha: planes.alpha };
+};
+
 const strokeOf = (stroke: PageStroke, width: number): Stroke =>
   stroke.overprint ? { paint: stroke.paint, width, overprint: true } : { paint: stroke.paint, width };
 
@@ -586,7 +802,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     refused.set(construct, (refused.get(construct) ?? 0) + count);
   };
   const approximated = new Map<Approximation, number>();
-  const approximate = (...draws: ReadonlyArray<PageFill | PageStroke | undefined>): void => {
+  const approximate = (...draws: ReadonlyArray<PageFill | PageStroke | PageRaster | undefined>): void => {
     for (const draw of draws) {
       if (draw?.approximation !== undefined) {
         approximated.set(draw.approximation, (approximated.get(draw.approximation) ?? 0) + 1);
@@ -596,8 +812,8 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
   const root: Array<Item> = [];
   const inner: Array<Item> = box === undefined ? root : [];
   const open: Array<{ readonly container: Container; readonly items: Array<Item> }> = [];
-  // The levels the path, the placement's own clip and the box spend.
-  const base = PAGE_NESTING.path + PAGE_NESTING.clipGroup * (box === undefined ? 1 : 2);
+  // The levels the placement's own clip and the box spend.
+  const base = PAGE_NESTING.clipGroup * (box === undefined ? 1 : 2);
   // Each clip node's area under the placement, mapped once, and whether it lies on the canvas.
   const areas = new Map<PaintClip, { readonly clip: PathGeometry; readonly onCanvas: boolean }>();
   const areaOfNode = (node: PaintClip): { readonly clip: PathGeometry; readonly onCanvas: boolean } => {
@@ -611,11 +827,16 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
   };
   const placedOnCanvas = onCanvas(placement.clip) && (box === undefined || onCanvas(box));
   // Adds the item inside its containers, or gives the construct that keeps the writer from writing it there.
-  const emit = ({ containers, levels }: Chain, item: PathItem, alpha: number): 'nesting-depth' | 'off-canvas' | undefined => {
-    if (base + levels + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
+  const emit = ({ containers, levels }: Chain, item: PathItem | RasterItem, alpha: number): 'nesting-depth' | 'off-canvas' | undefined => {
+    // A path is drawn inside one q of its own, and a raster inside two, its own and the image operator's.
+    if (base + levels + PAGE_NESTING[item.kind === 'raster' ? 'raster' : 'path'] + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
       return 'nesting-depth';
     }
-    if (!placedOnCanvas || !onCanvas(item.geometry) || containers.some(container => 'id' in container && !areaOfNode(container).onCanvas)) {
+    if (
+      !placedOnCanvas ||
+      !onCanvas(item.kind === 'path' ? item.geometry : boundsOutline(item.bounds)) ||
+      containers.some(container => 'id' in container && !areaOfNode(container).onCanvas)
+    ) {
       return 'off-canvas';
     }
     if (box !== undefined && root.length === 0) {
@@ -656,6 +877,16 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     }
     if (draw.kind === 'refused') {
       refuse(draw.construct, refusals.get(draw.construct));
+      continue;
+    }
+    if (draw.kind === 'image') {
+      const raster = rasterOf(draw, matrix);
+      const outcome = typeof raster === 'string' ? raster : emit(draw.chain, raster, draw.alpha);
+      if (outcome === undefined) {
+        approximate(draw);
+      } else {
+        refuse(outcome);
+      }
       continue;
     }
     const next = draws[at + 1];
@@ -699,17 +930,35 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
 };
 
 /**
- * Converts the paths and clips of a zero-based page to Illustrator items, once for each placement, reading the page once with `walkGeometry`.
+ * Converts the paths, clips and images of a zero-based page to Illustrator items, once for each placement, reading the page once with `walkGeometry`.
  * Each placement gives one clipping group of its `clip` holding the page's converted paints, with the page box as a clipping group inside it where the outline leaves the box; clipping paths become nested clipping groups outermost first, a transparency group drawn at an alpha below 1 a group, and a paint at an alpha constant below 1 a group holding it alone.
  * Colours in DeviceCMYK and four-component ICCBased spaces become process colours of their components, DeviceGray the process colour `0 0 0 1−g` (ISO 32000-1:2008, 10.3.3), and Separation spaces whose alternate is DeviceCMYK or DeviceGray spots named by `readColorantName`, with the colorant's bytes as `nameBytes` where they are not the name in UTF-8, and the alternate at tint 1.0 as the spot's alternate. A colour that keeps every plate but changes its definition is converted and counted in `approximated`; whatever else cannot be written exactly is left out and counted in `refused`, never approximated silently.
- * Throws what `walkGeometry` throws for a page it cannot read, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError for a placement matrix with an entry that is not finite or a determinant of 0.
+ * Each image XObject an image or image mask paint draws is read once with `LoadedDocument.imageRows`, with its soft mask, and unpacked once to 8-bit planes, however many paints and placements draw it: 1, 2, 4 and 8-bit samples through their Decode array (8.9.5.2), Indexed codes through their lookup table (8.6.6.3), and an image mask as the alpha of a raster of its paint's colour (8.9.6.2). It becomes a raster wherever the paint's matrix and the placement draw it upright, turned by a quarter turn or mirrored, with its samples permuted once for each of those eight ways and each placement drawing it one way sharing the same arrays. A DeviceCMYK image gives CMYK samples, a four-component ICCBased image its components, and a Separation image, whose tint transform is read through one `createPdfFunctionReader` for the call, once for each object it is read from or each colour space object it is a direct value in, and evaluated once at each level the samples of the images using it hold, the ink amounts of a spot. Data that is damaged or that the reader does not decode is refused as `image-data`, not thrown.
+ * Throws what `walkGeometry` and the reads of an image throw for a limit, ResourceLimitError `max-raster-bytes` for raster planes past `maxRasterBytes`, ResourceLimitError `max-tint-evaluation-bytes` for tint transform evaluations past `maxTintEvaluationBytes`, what the function reader the images' tint transforms share throws for a limit, `function-objects` past 65,536 function objects in the call among them, what `walkGeometry` throws for a page it cannot read, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError for a placement matrix with an entry that is not finite or a determinant of 0, or a `maxRasterBytes` or `maxTintEvaluationBytes` that is not a non-negative safe integer.
  */
 export const convertPageToItems = (document: LoadedDocument, pageIndex: number, options: ConvertPageToItemsOptions): PageItems => {
-  const { placements, box = 'CropBox', optionalContent, annotations = 'printable' } = options;
+  const {
+    placements,
+    box = 'CropBox',
+    optionalContent,
+    annotations = 'printable',
+    maxRasterBytes = DEFAULT_MAX_RASTER_BYTES,
+    maxTintEvaluationBytes = DEFAULT_MAX_TINT_EVALUATION_BYTES,
+  } = options;
   placements.forEach((placement, at) => {
     checkMatrix(placement.matrix, at);
   });
-  const page = new PageReader();
+  if (!Number.isSafeInteger(maxRasterBytes) || maxRasterBytes < 0) {
+    throw new InvalidArgumentError('convertPageToItems: maxRasterBytes must be a non-negative safe integer', undefined, 'options.maxRasterBytes');
+  }
+  if (!Number.isSafeInteger(maxTintEvaluationBytes) || maxTintEvaluationBytes < 0) {
+    throw new InvalidArgumentError(
+      'convertPageToItems: maxTintEvaluationBytes must be a non-negative safe integer',
+      undefined,
+      'options.maxTintEvaluationBytes',
+    );
+  }
+  const page = new PageReader(document, pageIndex, new ImageReads(document, maxRasterBytes, maxTintEvaluationBytes));
   const walk = walkGeometry(
     document,
     pageIndex,

@@ -42,8 +42,8 @@ const runGhostscript = async (args: ReadonlyArray<string>): Promise<void> => {
 
 const isPlateFile = (file: string): boolean => file.startsWith('o(') && file.endsWith(').tif');
 
-/** Renders every plate of page 1 with tiffsep at 72 dpi into `directory`, after removing plates an earlier render left there. */
-export const renderPlates = async (pdfFile: string, directory: string, includeProcess = false): Promise<Array<PlateFile>> => {
+/** Renders every plate of page 1 with tiffsep at `resolution` dpi, 72 by default, into `directory`, after removing plates an earlier render left there. */
+export const renderPlates = async (pdfFile: string, directory: string, includeProcess = false, resolution = 72): Promise<Array<PlateFile>> => {
   await mkdir(directory, { recursive: true });
   await Promise.all((await readdir(directory)).filter(file => file === 'o.tif' || isPlateFile(file)).map(async file => rm(path.join(directory, file))));
   await runGhostscript([
@@ -54,7 +54,7 @@ export const renderPlates = async (pdfFile: string, directory: string, includePr
     '-dLastPage=1',
     '-sDEVICE=tiffsep',
     '-sCompression=none',
-    '-r72',
+    `-r${String(resolution)}`,
     `-sOutputFile=${path.join(directory, 'o.tif')}`,
     pdfFile,
   ]);
