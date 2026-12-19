@@ -1,3 +1,6 @@
+import type { CffOutlines } from '../glyph/cffOutlines.ts';
+import type { GlyphPath } from '../glyph/glyphPath.ts';
+import type { TrueTypeOutlines } from '../glyph/trueTypeOutlines.ts';
 import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
 import type { TrueTypeGlyphHeader } from '../trueType/glyphBounds.ts';
 import type { HheaTable, OpenTypeVerticalMetrics, Os2Table } from './fontMetrics.ts';
@@ -11,7 +14,9 @@ import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { hasUnitsPerEmScale } from '../cff/cffFontMatrix.ts';
 import { checkCffTable } from '../cff/cffTable.ts';
-import { cffGlyphWalks, charstringRefusalError } from '../cff/charstring.ts';
+import { CharstringRefusalError, cffGlyphWalks, charstringRefusalError } from '../cff/charstring.ts';
+import { cffOutlinesOf } from '../glyph/cffOutlines.ts';
+import { readTrueTypeOutlines } from '../glyph/trueTypeOutlines.ts';
 import { readCmapTable } from '../trueType/cmapTable.ts';
 import { glyphBoxes, glyphHeaders } from '../trueType/glyphBounds.ts';
 
@@ -84,6 +89,17 @@ export interface OpenTypeEmbedding {
   readonly bitmapOnly: boolean;
 }
 
+/**
+ * A glyph's outline in font units, y up, from the glyph's origin, filled with the nonzero winding number rule (ISO 32000-1:2008, 9.2.3; OpenType 1.9.1, glyf).
+ * `segments` holds one letter for each segment, as `walkGeometry`'s `PaintPath` does: `m` begins a subpath at one point, `l` draws a line to one point, `q` a quadratic Bézier curve through one control point to an end point, two points in all, `c` a cubic Bézier curve through two control points to an end point, three points in all, and `h` closes the subpath, taking no point; every subpath ends in `h`.
+ * TrueType outlines give `m`, `l` and `q`, the quadratic curves kept as the font stores them, and CFF outlines `m`, `l` and `c`.
+ * `points` holds the segments' points in order, x then y.
+ */
+export interface GlyphOutline {
+  readonly segments: string;
+  readonly points: ReadonlyArray<number>;
+}
+
 /** An OpenType font with TrueType or CFF outlines read from an sfnt, a WOFF 1.0 file or one face of a font collection. The handle and its metadata are immutable; table(tag) returns a mutable copy of the table bytes. Lengths and positions are in font units unless a member says otherwise. */
 export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike> {
   /** The container the font was read from. */
@@ -135,11 +151,20 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
   /**
    * A glyph's ink box [xMin, yMin, xMax, yMax] in font units, returned frozen, or undefined for a glyph with no outline: an empty `loca` entry, a simple glyph whose numberOfContours is 0, or a charstring that draws nothing. No limit applies to its size.
    * For TrueType outlines it is the box the glyph's `glyf` header stores (OpenType 1.9.1, glyf, Glyph Headers), for a composite glyph too, which is the box `show` places marks by. That box covers all of the glyph's points, off-curve points included, so it contains the ink and can exceed it where an off-curve point lies outside the curve. A composite glyph whose components are all empty keeps the box its header stores.
+   * The box is not moved by the glyph's `hmtx` left side bearing less its xMin, which `glyphOutline` moves the outline by, so for a glyph whose left side bearing differs from its xMin the outline lies that difference further right than the box.
    * For CFF outlines it is the box of the charstring's lines and of its curves' exact extrema, never the font's `FontBBox` (Adobe Technical Note #5177), in charstring units, which are font units because a FontMatrix that scales otherwise is refused.
    * Throws InvalidArgumentError with reason `glyph-id` for an ID outside the integer range 0 to glyphCount − 1; ParseError with reason `font-truncated` for a nonempty TrueType glyph shorter than its 10-byte header, and with reason `font-invalid` for the header of a glyph with contours, simple or composite, whose minimum exceeds its maximum on either axis; and UnsupportedFeatureError with reason `font-cff-font-matrix` for a CFF font whose FontMatrix, or Top DICT and Font DICT FontMatrix together, scale its outlines otherwise than its unitsPerEm within a thousandth or translate them, as `embedFont` refuses it, and with reason `font-glyph-bounds` for a charstring that uses the random operator.
    * A charstring whose walk the library refuses throws, in a CID-keyed font too, where `show` still draws it: ResourceLimitError with reason `font-charstring-steps` past 4,096 steps plus 64 for each byte of the glyph's charstring, UnsupportedFeatureError with reason `font-cff-seac` for the seac form of endchar in a name-keyed font, and ParseError with reason `font-invalid` for a charstring Adobe Technical Note #5177 does not allow, the seac form in a CID-keyed font included.
    */
   readonly glyphBounds: (glyphId: number) => readonly [xMin: number, yMin: number, xMax: number, yMax: number] | undefined;
+  /**
+   * A glyph's outline as `renderPage` draws it where `show` draws the glyph, in font units, y up, from the glyph's origin, returned as a fresh frozen value, or undefined for a glyph with no outline: an empty `loca` entry, a simple glyph whose numberOfContours is 0, a glyph whose contours and components draw no segment, or a charstring that draws nothing.
+   * For TrueType outlines a run of off-curve points implies an on-curve point midway between each two of them, a composite glyph places its components by their offsets and transforms, and the outline is moved right by the glyph's `hmtx` left side bearing less its header's xMin, so that its first phantom point lies on the origin (OpenType 1.9.1, glyf, Simple Glyph Description, Composite Glyph Description and Phantom Points), from the last component that sets USE_MY_METRICS for a composite glyph that has one. `glyphBounds` keeps the stored header box, so for a glyph whose left side bearing differs from its xMin the two differ by that amount.
+   * For CFF outlines the glyph is first checked as `glyphBounds` checks it, and then read in charstring units, which are font units because a FontMatrix that scales otherwise is refused (Adobe Technical Note #5177).
+   * Each call reads the glyph again: the handle keeps no outline, since nothing would bound or release one kept for each glyph read (CWE-770), so a caller that draws a glyph more than once keeps the value it was given.
+   * Throws as `glyphBounds` does, but with reason `font-glyph-outline` in place of `font-glyph-bounds` for a charstring that uses the random operator, whose value Adobe Technical Note #5177 leaves to the implementation; ParseError with reason `font-truncated` or `font-invalid` for damaged TrueType glyph data; and ResourceLimitError with reason `glyph-outline-points`, `glyph-outline-contours`, `glyph-outline-components` or `glyph-outline-depth` for an outline of more than 65,536 points or 16,384 contours, or a TrueType glyph that places more than 4,096 component records or nests composite glyphs more than 16 deep.
+   */
+  readonly glyphOutline: (glyphId: number) => GlyphOutline | undefined;
   /**
    * A glyph’s vertical advance height, signed top side bearing and Y origin in font units, returned as an immutable object, or undefined when the font has neither `vhea` nor `vmtx`.
    * For TrueType, the origin is the glyph’s `glyf` yMax plus its top side bearing, using zero for yMax when the glyph has no outline data.
@@ -251,9 +276,13 @@ const trueTypeGlyphBox =
     return Object.freeze([xMin, yMin, xMax, yMax] as const);
   };
 
-const cffGlyphBox = ({ cff, cffWalks }: Pick<CffOutlineInternals, 'cff' | 'cffWalks'>, unitsPerEm: number): ((glyph: number) => GlyphBox | undefined) => {
+// The check `glyphBounds` and `glyphOutline` make of a CFF glyph, which refuses a charstring that uses random with `reason`, and the glyph's box.
+const cffGlyphBox = (
+  { cff, cffWalks }: Pick<CffOutlineInternals, 'cff' | 'cffWalks'>,
+  unitsPerEm: number,
+): ((glyph: number, reason: 'font-glyph-bounds' | 'font-glyph-outline') => GlyphBox | undefined) => {
   let scaled: boolean | undefined;
-  return glyph => {
+  return (glyph, reason) => {
     scaled ??= hasUnitsPerEmScale(cff, unitsPerEm);
     if (!scaled) {
       throw new UnsupportedFeatureError(
@@ -267,10 +296,7 @@ const cffGlyphBox = ({ cff, cffWalks }: Pick<CffOutlineInternals, 'cff' | 'cffWa
     }
     const box = cffWalks.glyphSpaceBounds(glyph);
     if (box === 'undetermined') {
-      throw new UnsupportedFeatureError(
-        `the charstring of glyph ${String(glyph)} uses the random operator, so its outline is not determined`,
-        'font-glyph-bounds',
-      );
+      throw new UnsupportedFeatureError(`the charstring of glyph ${String(glyph)} uses the random operator, so its outline is not determined`, reason);
     }
     if (box === undefined || box === 'empty') {
       return undefined;
@@ -280,7 +306,22 @@ const cffGlyphBox = ({ cff, cffWalks }: Pick<CffOutlineInternals, 'cff' | 'cffWa
   };
 };
 
-const readCffOutlines = (table: Uint8Array, glyphCount: number, unitsPerEm: number): Pick<CffOutlineInternals, 'cff' | 'cffWalks'> => {
+// The letters of GlyphOutline's segments, by the verbs of glyphPath.ts: MOVE, LINE, QUADRATIC, CUBIC and CLOSE.
+const SEGMENT_LETTERS = 'mlqch';
+
+// A path as the frozen GlyphOutline it gives, or undefined for one with no segment.
+const glyphOutlineOf = ({ verbs, points }: GlyphPath): GlyphOutline | undefined => {
+  if (verbs.length === 0) {
+    return undefined;
+  }
+  let segments = '';
+  for (const verb of verbs) {
+    segments += SEGMENT_LETTERS[verb] ?? '';
+  }
+  return Object.freeze({ segments, points: Object.freeze(Array.from(points)) });
+};
+
+const checkCffOutlines = (table: Uint8Array, glyphCount: number, unitsPerEm: number): Pick<CffOutlineInternals, 'cff' | 'cffWalks'> => {
   const cff = checkCffTable(table, glyphCount);
   return { cff, cffWalks: cffGlyphWalks(table, cff, unitsPerEm) };
 };
@@ -299,7 +340,7 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
   const glyphCount = readGlyphCount(requiredTable(tables, 'maxp'), outlines);
   const hhea = readHhea(requiredTable(tables, 'hhea'), glyphCount);
   const advances = readAdvances(requiredTable(tables, 'hmtx'), hhea, glyphCount);
-  const cff = outlines === 'truetype' ? undefined : readCffOutlines(requiredTable(tables, 'CFF '), glyphCount, headValues.unitsPerEm);
+  const cff = outlines === 'truetype' ? undefined : checkCffOutlines(requiredTable(tables, 'CFF '), glyphCount, headValues.unitsPerEm);
   if (outlines === 'truetype') {
     checkGlyphLocations(requiredTable(tables, 'loca'), requiredTable(tables, 'glyf'), headValues, glyphCount);
   }
@@ -327,6 +368,25 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
     cff === undefined
       ? trueTypeGlyphBox(glyphHeaders(requiredTable(tables, 'loca'), requiredTable(tables, 'glyf'), headValues.longOffsets))
       : cffGlyphBox(cff, headValues.unitsPerEm);
+  // The readers `renderPage` draws glyphs with, built on the first glyphOutline call from the tables and the checked CFF layout read above.
+  let trueTypeReader: TrueTypeOutlines | undefined;
+  let cffReader: CffOutlines | undefined;
+  const glyphPath = (glyph: number): GlyphPath => {
+    if (cff === undefined) {
+      trueTypeReader ??= readTrueTypeOutlines(tag => tables.get(tag));
+      return trueTypeReader.outline(glyph).path;
+    }
+    cffReader ??= cffOutlinesOf(requiredTable(tables, 'CFF '), cff.cff);
+    try {
+      return cffReader.outline(glyph).path;
+    } catch (error) {
+      // The reader never reuses a subroutine's walk, so it can pass the step limit on a glyph whose checked walk reused one and stayed under it.
+      if (error instanceof CharstringRefusalError) {
+        throw charstringRefusalError(error, cff.cff.keying);
+      }
+      throw error;
+    }
+  };
   // The boxes `show` places marks by (embedFont.ts, fontObjects.ts), in ems.
   const placementBounds =
     cff === undefined
@@ -377,7 +437,14 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
       if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
         throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
       }
-      return glyphBox(glyph);
+      return glyphBox(glyph, 'font-glyph-bounds');
+    },
+    glyphOutline: (glyph: number): GlyphOutline | undefined => {
+      if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
+        throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
+      }
+      // The check glyphBounds makes refuses a CFF glyph as `show` refuses it, before the reader, which draws seac, reads it.
+      return glyphBox(glyph, 'font-glyph-outline') === undefined ? undefined : glyphOutlineOf(glyphPath(glyph));
     },
     verticalMetrics: (glyph: number): OpenTypeVerticalMetrics | undefined => {
       if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
