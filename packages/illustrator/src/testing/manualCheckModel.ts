@@ -135,7 +135,8 @@ export const manualCheckModel = (): IllustratorDocument => {
   for (let y = 0; y < rasterHeight; y++) {
     for (let x = 0; x < rasterWidth; x++) {
       const index = y * rasterWidth + x;
-      const radius = Math.hypot((x + 0.5 - rasterWidth / 2) / 13, (y + 0.5 - rasterHeight / 2) / 8);
+      const [fromX, fromY] = [(x + 0.5 - rasterWidth / 2) / 13, (y + 0.5 - rasterHeight / 2) / 8];
+      const radius = Math.sqrt(fromX * fromX + fromY * fromY);
       alpha[index] = Math.round(255 * Math.max(0, Math.min(1, (1 - radius) / 0.35)));
       cmyk[index * 4] = Math.floor((x / rasterWidth) * 255);
       cmyk[index * 4 + 1] = Math.floor((y / rasterHeight) * 255);

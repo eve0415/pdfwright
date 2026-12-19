@@ -1,6 +1,7 @@
 import type { NativeData } from '../container/privateData.ts';
 import type { IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { PreparedDocument } from '../model/prepareDocument.ts';
+import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 
 import { md5 } from '@pdfwright/core';
@@ -22,6 +23,8 @@ import { createPointFormatter } from './writePath.ts';
 export interface WriteNativeOptions {
   readonly creator?: string;
   readonly nativeOrigin?: NativeOrigin;
+  /** `'pdf'` by default. */
+  readonly compatibility?: NativeCompatibility;
 }
 
 const number = coordinateNumber;
@@ -33,16 +36,18 @@ export const writeNative = (
   prepared: PreparedDocument = prepareDocument(document),
 ): NativeData => {
   refuseArtboards(document, prepared.admitted);
+  const compatibility = options.compatibility ?? 'pdf';
   const layerWriter = createNativeWriter();
   const yOffset = options.nativeOrigin === 'artboard-top-left' ? -number(firstArtboard(document).height) : 0;
   const formatPoint = createPointFormatter();
   const xmlIdentifiers = layerXmlIdentifiers(document.layers.map(layer => layer.name));
   for (const [index, layer] of document.layers.entries()) {
-    writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset, formatPoint });
+    writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset, formatPoint, compatibility });
   }
   const layers = layerWriter.finish();
   // The first artboard's identifier is derived with an empty path, as when the writer wrote one artboard, and each later one's with its index in the artboards.
-  const layersDigest = md5(layers);
+  // The form of PDFs saved with editing capabilities digests the layers' bytes, rasters included; the form of compatibility 17 digests them with each raster plane counted as the MD5 digest of its samples, so that the identifier needs no second read of them.
+  const layersDigest = compatibility === 'pdf' ? md5(layers) : layerWriter.digest();
   const artboardUuids = document.artboards.map((_artboard, index) => nameBasedUuidOfDigest('artboard', layersDigest, index === 0 ? '' : String(index)));
   const writer = createNativeWriter();
   const metaDataLength = writeHeader(writer, document, { ...options, prepared, formatPoint });

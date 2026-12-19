@@ -1,6 +1,6 @@
 import type { LoadedDocument, PdfDictionaryEntries, PdfObject, PdfReference } from '@pdfwright/core';
 
-import { contiguousStreamBytes, InvalidArgumentError, createDocument, loadDocument, pdfDate, pdfName, pt, rect } from '@pdfwright/core';
+import { contiguousStreamBytes, InvalidArgumentError, createDocument, inflateZlib, loadDocument, pdfDate, pdfName, pt, rect } from '@pdfwright/core';
 import fc from 'fast-check';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { readIllustratorContainer } from '../read/readContainer.ts';
 import { encodeRawFrame } from '../zstd/frame.ts';
 
-import { attachPrivateData } from './privateData.ts';
+import { attachCompatibility17Data, attachPrivateData } from './privateData.ts';
+import { thumbnailBlock } from './thumbnailBlock.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
 const key = (name: string): Uint8Array => pdfName(name).bytes;
@@ -70,6 +71,48 @@ describe('illustrator private-data container', () => {
     expect(streamData(loaded, entries, 'AIMetaData')).toStrictEqual(native.slice(0, metaDataLength));
     const block = streamData(loaded, entries, 'AIPDFPrivateData1');
     expect(block.slice(0, 26)).toStrictEqual(new Uint8Array([...new TextEncoder().encode('%AI24_ZStandard_Data'), 0x28, 0xb5, 0x2f, 0xfd, 0, 0x58]));
+  });
+
+  it('writes a header block, then zlib data in 65536-byte blocks, for compatibility 17', () => {
+    const header = new TextEncoder().encode('%%BoundingBox: 0 0 10 10\r%%HiResBoundingBox: 0 0 10 10\r%%EndComments\r');
+    // Noise from a linear congruential generator, which deflate cannot shorten, so the data spans more than two blocks.
+    let state = 1;
+    const noise = Uint8Array.from({ length: 140_000 }, () => {
+      state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+      return state >>> 16;
+    });
+    const bytes = Uint8Array.from([...header, ...noise]);
+    const native = { bytes, metaDataLength: header.length };
+    const document = createDocument();
+    const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
+    attachCompatibility17Data(document, page, { native, lastModified: date });
+    const loaded = loadDocument(document.save().toBytes());
+    const { illustrator, entries } = privateData(loaded);
+    expect(loaded.page(0).lastModified()).toStrictEqual(illustrator.get(key('LastModified')));
+    expect(Array.from(entries.entries(), ([name]) => new TextDecoder().decode(name))).toStrictEqual([
+      'AIMetaData',
+      'AIPrivateData1',
+      'AIPrivateData2',
+      'AIPrivateData3',
+      'AIPrivateData4',
+      'ContainerVersion',
+      'CreatorVersion',
+      'NumBlock',
+      'RoundtripStreamType',
+      'RoundtripVersion',
+    ]);
+    expect(['ContainerVersion', 'CreatorVersion', 'NumBlock', 'RoundtripStreamType', 'RoundtripVersion'].map(name => entries.get(key(name)))).toStrictEqual(
+      [11, 30, 4, 1, 17].map(value => ({ kind: 'integer', value })),
+    );
+    expect(streamData(loaded, entries, 'AIMetaData')).toStrictEqual(header);
+    expect(streamData(loaded, entries, 'AIPrivateData1')).toStrictEqual(thumbnailBlock(native));
+    const blocks = [2, 3, 4].map(index => streamData(loaded, entries, `AIPrivateData${String(index)}`));
+    expect(blocks.map(block => block.length)).toStrictEqual([65_536, 65_536, expect.any(Number)]);
+    const data = Uint8Array.from(blocks.flatMap(block => [...block]));
+    expect(new TextDecoder().decode(data.subarray(0, 20))).toBe('%AI12_CompressedData');
+    // RFC 1950, 2.2: 78 9C is a 32 KiB window at the default compression level.
+    expect(data.subarray(20, 22)).toStrictEqual(Uint8Array.of(0x78, 0x9c));
+    expect(inflateZlib(data.subarray(20))).toStrictEqual({ data: bytes, warnings: [] });
   });
 
   it('splits wrapped data every 65536 bytes and sets NumBlock only for multiple streams', () => {

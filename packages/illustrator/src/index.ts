@@ -7,6 +7,7 @@ export type { IllustratorContainerReason } from './read/illustratorContainerErro
 export type { IllustratorPdfContents, ReadIllustratorPdfOptions } from './read/readIllustratorPdf.ts';
 export type { NativePayloadCompression, ZstandardDecompressor } from './read/readContainer.ts';
 export type { SkippedNativeContent, SkippedNativeKind, UnsupportedNativeContent } from './read/skippedNativeContent.ts';
+export type { NativeCompatibility } from './native/nativeCompatibility.ts';
 export type { NativeOrigin } from './native/nativeOrigin.ts';
 export type {
   Anchor,

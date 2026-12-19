@@ -1,4 +1,5 @@
 import type { Item, Layer } from '../model/illustratorDocument.ts';
+import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 import type { FillRuleState, NativePointFormatter } from './writePath.ts';
 
@@ -15,6 +16,7 @@ export interface NativeLayerOptions {
   readonly yOffset?: number;
   /** Shared by every layer of one write so that a point is formatted once; a fresh formatter is used when omitted. */
   readonly formatPoint?: NativePointFormatter;
+  readonly compatibility?: NativeCompatibility;
 }
 
 interface ItemPosition {
@@ -23,6 +25,7 @@ interface ItemPosition {
   readonly lockState: { value: boolean };
   readonly fillRuleState: FillRuleState;
   readonly formatPoint: NativePointFormatter;
+  readonly compatibility: NativeCompatibility;
 }
 
 const encoder = new TextEncoder();
@@ -51,7 +54,7 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
       break;
     }
     case 'raster': {
-      writeRaster(writer, item, { itemPath: position.path, yOffset: position.yOffset });
+      writeRaster(writer, item, { itemPath: position.path, yOffset: position.yOffset, compatibility: position.compatibility });
       // The raster's state lines end with 0 XR.
       position.fillRuleState.value = 'nonzero';
       break;
@@ -104,8 +107,16 @@ export const writeLayer = (writer: NativeWriter, layer: Layer, options: NativeLa
   const lockState = { value: locked && (visible !== 0 || layer.items.length === 0) };
   const fillRuleState: FillRuleState = { value: undefined };
   const formatPoint = options.formatPoint ?? createPointFormatter();
+  const compatibility = options.compatibility ?? 'pdf';
   for (const [index, item] of layer.items.entries()) {
-    writeItem(writer, item, { path: `${String(options.index)}/${String(index)}`, yOffset: options.yOffset ?? 0, lockState, fillRuleState, formatPoint });
+    writeItem(writer, item, {
+      path: `${String(options.index)}/${String(index)}`,
+      yOffset: options.yOffset ?? 0,
+      lockState,
+      fillRuleState,
+      formatPoint,
+      compatibility,
+    });
   }
   if (layer.opacity !== undefined && layer.opacity !== 1) {
     writer.line(`0 ${formatNativeNumber(layer.opacity)} 0 2 0 Xy`);

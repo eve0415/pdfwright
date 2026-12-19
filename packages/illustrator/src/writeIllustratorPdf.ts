@@ -1,4 +1,5 @@
 import type { IllustratorDocument } from './model/illustratorDocument.ts';
+import type { NativeCompatibility } from './native/nativeCompatibility.ts';
 import type { NativeOrigin } from './native/nativeOrigin.ts';
 import type { NativeCompression } from './zstd/frame.ts';
 import type { DocumentInfo } from '@pdfwright/core';
@@ -7,7 +8,9 @@ import { writeIllustratorFile } from './writeIllustratorFile.ts';
 
 /** Options for `writeIllustratorPdf`. */
 export interface WriteIllustratorPdfOptions {
-  /** Native-data compression or a caller-supplied complete Zstandard frame encoder. */
+  /** The form of the native copy and its container, `'pdf'` by default. The writer refuses `'illustrator-17'`. */
+  readonly compatibility?: NativeCompatibility;
+  /** Native-data compression or a caller-supplied complete Zstandard frame encoder, for `compatibility` `'pdf'` only. */
   readonly compression?: NativeCompression;
   /** ASCII Creator comment in the native header. */
   readonly creator?: string;
