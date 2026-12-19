@@ -232,6 +232,11 @@ class PageReader {
     if (paint.mark === 'none') {
       return undefined;
     }
+    // The walk judges the product of the alpha constants, while each composites on its own (ISO 32000-1:2008, 11.6.4.4), clamped to [0, 1]: Table 58 gives them no range, and renderers paint nothing at or below 0. A product above 0 with an alpha at or below 0 has a group among them at or below 0.
+    if (paint.transparencyGroups.some(group => group.alpha <= 0)) {
+      return undefined;
+    }
+    const alpha = Math.min(1, paint.alphaConstant);
     const sources = new Set(paint.sources.map(source => source.kind));
     if (paint.operation === 'annotation' || sources.has('annotation')) {
       return { kind: 'refused', construct: 'annotation' };
@@ -284,7 +289,7 @@ class PageReader {
     const [c = 0, m = 0, y = 0, k = 0] = paint.colour.components;
     const colour: Paint = { kind: 'process', cmyk: [c, m, y, k] };
     if (paint.operation === 'fill') {
-      return { kind: 'fill', chain, path, paint: colour, overprint: paint.overprint, alpha: paint.alphaConstant };
+      return { kind: 'fill', chain, path, paint: colour, overprint: paint.overprint, alpha };
     }
     const { line } = paint;
     if (line === undefined) {
@@ -306,9 +311,9 @@ class PageReader {
       last.clip === paint.clip &&
       last.transparencyGroups === paint.transparencyGroups &&
       previous.draw.alpha === 1 &&
-      paint.alphaConstant === 1 &&
+      alpha === 1 &&
       samePath(previous.draw.path, path);
-    return { kind: 'stroke', chain, path, paint: colour, overprint: paint.overprint, alpha: paint.alphaConstant, width: line.width, transform, paired };
+    return { kind: 'stroke', chain, path, paint: colour, overprint: paint.overprint, alpha, width: line.width, transform, paired };
   }
 
   // The outcome of a clip chain, resolved from the outermost node not yet resolved inwards and kept for every node on the way: a clip enclosing no area hides everything under it wherever it is, and otherwise the outermost node that cannot be written decides the construct.

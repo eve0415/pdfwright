@@ -355,6 +355,21 @@ const turned = (left: number, bottom: number, right: number, top: number, last: 
   ],
 });
 
+// A transparency group drawn at ca -0.5, holding `content`.
+const negative = (content: string, objects: ReadonlyArray<TestObject> = []): SourcePage => ({
+  content: '/A gs /X Do',
+  resources: '/ExtGState<</A<</ca -0.5>>>>/XObject<</X 5 0 R>>',
+  objects: [
+    {
+      number: 5,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Group<</S/Transparency>>/Resources<</ExtGState<</B<</ca -1>>>>/XObject<</Y 6 0 R>>>>',
+        content,
+      ),
+    },
+    ...objects,
+  ],
+});
 describe('convertPageToItems', () => {
   it.each(ROWS)('converts or refuses as $construct: $case', ({ construct, converts, kept = SQUARE_ITEM, refuses }) => {
     expect(convert(converts).placements).toStrictEqual([{ item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [kept] }, refused: [], approximated: [] }]);
@@ -487,6 +502,22 @@ describe('convertPageToItems', () => {
         { kind: 'group', opacity: 0.5, items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL }] },
         { kind: 'path', geometry: SQUARE_GEOMETRY, stroke: MAGENTA_STROKE },
       ]);
+    });
+
+    it.each([
+      { case: 'a paint at ca -1', page: negative(`/B gs ${CMYK} ${SQUARE}`) },
+      {
+        case: 'a paint at ca 1 in a second group drawn at ca -1',
+        page: negative('/B gs /Y Do', [
+          { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Group<</S/Transparency>>', `${CMYK} ${SQUARE}`) },
+        ]),
+      },
+    ])('gives no item for $case in a group drawn at ca -0.5, though the product of the alphas is positive', ({ page }) => {
+      expect(convert(page).placements).toStrictEqual([{ item: undefined, refused: [], approximated: [] }]);
+    });
+
+    it('writes B at alpha constants above 1 as one item, as at 1', () => {
+      expect(filledAndStroked('/ca 2/CA 2')).toStrictEqual([{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL, stroke: MAGENTA_STROKE }]);
     });
 
     it('puts the paints of one draw of a group in one group inside the clip it is drawn under, holding its BBox and inner clips', () => {
