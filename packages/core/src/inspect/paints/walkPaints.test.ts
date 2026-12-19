@@ -1040,8 +1040,11 @@ describe('overprint', () => {
   });
 
   it('ignores an OP or op that is not a boolean and an OPM other than 0 or 1, keeping what was set before', () => {
-    const page: TestPage = { content: `/A gs /B gs ${BOTH}`, resources: '/ExtGState<</A<</OP true/OPM 1>>/B<</OP 0/op 0/OPM 2>>>>' };
-    expect(overprints(page)).toStrictEqual(['fill true 1', 'stroke true 1']);
+    const page: TestPage = {
+      content: `/N gs ${FILL} /A gs /B gs ${BOTH}`,
+      resources: '/ExtGState<</N<</OP 1/op 1/OPM 2>>/A<</OP true/OPM 1>>/B<</OP 0/op 0/OPM 2>>>>',
+    };
+    expect(overprints(page)).toStrictEqual(['fill false 0', 'fill true 1', 'stroke true 1']);
   });
 
   it('restores the flags and mode at Q', () => {
