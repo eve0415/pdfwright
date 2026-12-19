@@ -58,7 +58,7 @@ const TEXT_GLYPH_BYTES = CLIP_COPY.point * CLIP_COPY_GLYPH_POINTS;
 
 /** The options of `walkPaints` but `forms`, with the bound on the points the walk reports; an option outside its type throws InvalidArgumentError. */
 export interface WalkGeometryOptions extends Omit<WalkPaintsOptions, 'forms'> {
-  /** The points of the paths the walk reports over the page, of paints and of clipping paths, counting a path in a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it is drawn, a clipping path once, when its event is given, and a path that paints or clipping paths share once; past it ResourceLimitError `max-path-points` is thrown before the path is projected (CWE-770). One path holds at most 1,048,576 points whatever this is, past which ResourceLimitError `path-points` is thrown, as `renderPage` throws it. Default 16,777,216. */
+  /** The points of the paths the walk reports over the page, of paints and of clipping paths, counting a path in a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it is drawn, a clipping path once, when its event is given, and a path that paints or clipping paths share once, and under `glyphOutlines: 'read'` the points of a glyph's outline each time a glyph is given it; past it ResourceLimitError `max-path-points` is thrown before the path is projected (CWE-770). One path holds at most 1,048,576 points whatever this is, past which ResourceLimitError `path-points` is thrown, as `renderPage` throws it. Default 16,777,216. */
   readonly maxPathPoints?: number;
   /**
    * `none`, the default, leaves each glyph's `outline` undefined and reads no font program; `read` gives each glyph of a text paint or text clip its outline (`PaintGlyphOutline`), read from its font's program as `renderPage` reads it to draw the glyph.
@@ -569,7 +569,10 @@ class GeometryProjection implements PaintFields<Geometry> {
   // Counts `points` of a path or glyph outline the walk reports against maxPathPoints, before they are mapped or given.
   private count(points: number): void {
     if (this.reported + points > this.maxPathPoints) {
-      throw new ResourceLimitError('max-path-points', `the paths of the page have more than maxPathPoints (${String(this.maxPathPoints)}) points`);
+      throw new ResourceLimitError(
+        'max-path-points',
+        `the paths and glyph outlines of the page have more than maxPathPoints (${String(this.maxPathPoints)}) points`,
+      );
     }
     this.reported += points;
   }
