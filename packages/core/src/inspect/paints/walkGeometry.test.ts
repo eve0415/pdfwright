@@ -494,6 +494,34 @@ describe('held bytes', () => {
     ]);
   });
 
+  // A soft mask's group, drawn at gs (11.6.5.2), ends the hold of the area before it too, before its BBox is clipped.
+  it("gives back a tiling pattern's area when a soft mask's group begins", () => {
+    const fill = `0 0 m${' 1 0 l 0 1 l'.repeat(499)} 1 1 l f`;
+    const bytes = bytesOf(
+      { content: `q /Pattern cs /P1 scn ${fill} Q /SM gs`, resources: `${PATTERN}/ExtGState<</SM<</SMask<</S/Luminosity/G 100 0 R>>>>>>` },
+      [
+        { number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceGray>>', '1 g 0 0 1 1 re f') },
+        ...tiling('0 1 0 rg 0 0 5 5 re f'),
+      ],
+    );
+    const held = new HeldBytes({ maxBytes: 2 ** 40, reason: 'max-held-bytes', call: 'walkGeometry' });
+    const seen: Array<readonly [string | undefined, number | undefined]> = [];
+    walkGeometryHeld(
+      uncached(bytes),
+      0,
+      item => void seen.push([summary([item])[0], held.accounts.find(({ holder }) => holder === 'The tiling areas')?.rawBytes]),
+      {},
+      held,
+    );
+    expect(seen).toStrictEqual([
+      ['clip 0 pattern-fill', 88_640],
+      ['clip 1 bbox < 0', 88_640],
+      ['fill @ 1 0', 88_640],
+      ['clip 2 bbox', 0],
+      ['fill @ 2', 0],
+    ]);
+  });
+
   // The reason and holder of the ResourceLimitError walking tiledFills under `maxHeldBytes` throws, undefined when it returns; any other error is thrown on.
   const refusal = (maxHeldBytes: number): readonly [string, string | undefined] | undefined => {
     try {

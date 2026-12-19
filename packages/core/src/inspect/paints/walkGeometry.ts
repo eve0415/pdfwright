@@ -144,7 +144,7 @@ class GeometryProjection implements PaintFields<Geometry> {
   private readonly dashes = new WeakMap<ReadonlyArray<number>, ReadonlyArray<number>>();
   private readonly nodes = new WeakMap<DrawClip, PaintClip>();
   private nextId = 0;
-  // The paint events that can still begin a cell: the paint whose cell or soft-mask group is being drawn, for each one open, the outermost first, and the latest paint, with the area nodes made for their spaces in a tiling pattern's colour and the bytes held for those, so that a cell finds the paint it is drawn for. Any other paint is dropped, since its clip in force may be one Q has dropped since.
+  // The paint events that can still begin a cell: the paint whose cell is being drawn, for each one open, the outermost first, and the latest paint, with the area nodes made for their spaces in a tiling pattern's colour and the bytes held for those, so that a cell finds the paint it is drawn for. Any other paint is dropped, since its clip in force may be one Q has dropped since.
   private readonly paints: Array<PaintEvent> = [];
   private readonly areas: Array<Map<number, PaintClip> | undefined> = [];
   private readonly areaBytes: Array<number> = [];
@@ -250,6 +250,8 @@ class GeometryProjection implements PaintFields<Geometry> {
         return undefined;
       }
       case 'begin-soft-mask': {
+        // The group is drawn at gs, and its paints never read the latest paint, whose clip in force may be one Q has dropped since.
+        this.truncate(this.cellPaints.at(-1) ?? 0);
         this.roots.push(undefined);
         this.cellPaints.push(this.paints.length);
         return undefined;
