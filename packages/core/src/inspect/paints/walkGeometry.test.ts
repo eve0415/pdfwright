@@ -48,59 +48,67 @@ const DEFAULT_LINE: PaintLine = { width: 1, cap: 'butt', join: 'miter', miterLim
 const TRIANGLE = '10 10 m 20 10 l 20 20 l';
 const TRIANGLE_POINTS = [280, 120, 280, 140, 260, 140];
 
+// Each path construction and painting operator, with its paints under CTM.
+const OPERATORS: ReadonlyArray<readonly [string, string, ReadonlyArray<unknown>]> = [
+  [
+    'm, l and c, stroked open',
+    '10 20 m 30 40 l 50 60 70 80 90 100 c S',
+    [{ operation: 'stroke', path: { segments: 'mlc', points: [260, 120, 220, 160, 180, 200, 140, 240, 100, 280], rule: 'nonzero' }, line: DEFAULT_LINE }],
+  ],
+  // Table 59: v takes the current point as its first control point, here 10 10, which neither of its operands is.
+  [
+    'v',
+    '10 10 m 20 30 40 50 v f',
+    [{ operation: 'fill', path: { segments: 'mc', points: [280, 120, 280, 120, 240, 140, 200, 180], rule: 'nonzero' }, line: undefined }],
+  ],
+  // Table 59: y takes its end point as its second control point, here 40 50, which neither the current point nor its first operand is.
+  [
+    'y',
+    '10 10 m 20 30 40 50 y f',
+    [{ operation: 'fill', path: { segments: 'mc', points: [280, 120, 240, 140, 200, 180, 200, 180], rule: 'nonzero' }, line: undefined }],
+  ],
+  [
+    're',
+    '10 20 30 40 re f',
+    [{ operation: 'fill', path: { segments: 'mlllh', points: [260, 120, 260, 180, 180, 180, 180, 120], rule: 'nonzero' }, line: undefined }],
+  ],
+  ['h', `${TRIANGLE} h f`, [{ operation: 'fill', path: { segments: 'mllh', points: TRIANGLE_POINTS, rule: 'nonzero' }, line: undefined }]],
+  ['f*', `${TRIANGLE} f*`, [{ operation: 'fill', path: { segments: 'mll', points: TRIANGLE_POINTS, rule: 'even-odd' }, line: undefined }]],
+  ['s', `${TRIANGLE} s`, [{ operation: 'stroke', path: { segments: 'mllh', points: TRIANGLE_POINTS, rule: 'nonzero' }, line: DEFAULT_LINE }]],
+  [
+    'b',
+    `${TRIANGLE} b`,
+    [
+      { operation: 'fill', path: { segments: 'mllh', points: TRIANGLE_POINTS, rule: 'nonzero' }, line: undefined },
+      { operation: 'stroke', path: { segments: 'mllh', points: TRIANGLE_POINTS, rule: 'nonzero' }, line: DEFAULT_LINE },
+    ],
+  ],
+  [
+    'b*',
+    `${TRIANGLE} b*`,
+    [
+      { operation: 'fill', path: { segments: 'mllh', points: TRIANGLE_POINTS, rule: 'even-odd' }, line: undefined },
+      { operation: 'stroke', path: { segments: 'mllh', points: TRIANGLE_POINTS, rule: 'even-odd' }, line: DEFAULT_LINE },
+    ],
+  ],
+  [
+    'B*',
+    `${TRIANGLE} B*`,
+    [
+      { operation: 'fill', path: { segments: 'mll', points: TRIANGLE_POINTS, rule: 'even-odd' }, line: undefined },
+      { operation: 'stroke', path: { segments: 'mll', points: TRIANGLE_POINTS, rule: 'even-odd' }, line: DEFAULT_LINE },
+    ],
+  ],
+];
+
 describe('paths', () => {
-  it.each<[string, string, ReadonlyArray<unknown>]>([
-    [
-      'm, l and c, stroked open',
-      '10 20 m 30 40 l 50 60 70 80 90 100 c S',
-      [{ operation: 'stroke', path: { segments: 'mlc', points: [260, 120, 220, 160, 180, 200, 140, 240, 100, 280], rule: 'nonzero' }, line: DEFAULT_LINE }],
-    ],
-    // Table 59: v takes the current point as its first control point, here 10 10, which neither of its operands is.
-    [
-      'v',
-      '10 10 m 20 30 40 50 v f',
-      [{ operation: 'fill', path: { segments: 'mc', points: [280, 120, 280, 120, 240, 140, 200, 180], rule: 'nonzero' }, line: undefined }],
-    ],
-    // Table 59: y takes its end point as its second control point, here 40 50, which neither the current point nor its first operand is.
-    [
-      'y',
-      '10 10 m 20 30 40 50 y f',
-      [{ operation: 'fill', path: { segments: 'mc', points: [280, 120, 240, 140, 200, 180, 200, 180], rule: 'nonzero' }, line: undefined }],
-    ],
-    [
-      're',
-      '10 20 30 40 re f',
-      [{ operation: 'fill', path: { segments: 'mlllh', points: [260, 120, 260, 180, 180, 180, 180, 120], rule: 'nonzero' }, line: undefined }],
-    ],
-    ['h', `${TRIANGLE} h f`, [{ operation: 'fill', path: { segments: 'mllh', points: TRIANGLE_POINTS, rule: 'nonzero' }, line: undefined }]],
-    ['f*', `${TRIANGLE} f*`, [{ operation: 'fill', path: { segments: 'mll', points: TRIANGLE_POINTS, rule: 'even-odd' }, line: undefined }]],
-    ['s', `${TRIANGLE} s`, [{ operation: 'stroke', path: { segments: 'mllh', points: TRIANGLE_POINTS, rule: 'nonzero' }, line: DEFAULT_LINE }]],
-    [
-      'b',
-      `${TRIANGLE} b`,
-      [
-        { operation: 'fill', path: { segments: 'mllh', points: TRIANGLE_POINTS, rule: 'nonzero' }, line: undefined },
-        { operation: 'stroke', path: { segments: 'mllh', points: TRIANGLE_POINTS, rule: 'nonzero' }, line: DEFAULT_LINE },
-      ],
-    ],
-    [
-      'b*',
-      `${TRIANGLE} b*`,
-      [
-        { operation: 'fill', path: { segments: 'mllh', points: TRIANGLE_POINTS, rule: 'even-odd' }, line: undefined },
-        { operation: 'stroke', path: { segments: 'mllh', points: TRIANGLE_POINTS, rule: 'even-odd' }, line: DEFAULT_LINE },
-      ],
-    ],
-    [
-      'B*',
-      `${TRIANGLE} B*`,
-      [
-        { operation: 'fill', path: { segments: 'mll', points: TRIANGLE_POINTS, rule: 'even-odd' }, line: undefined },
-        { operation: 'stroke', path: { segments: 'mll', points: TRIANGLE_POINTS, rule: 'even-odd' }, line: DEFAULT_LINE },
-      ],
-    ],
-  ])('gives the path of %s in page space', (_name, content, expected) => {
+  it.each(OPERATORS)('gives the path of %s in page space', (_name, content, expected) => {
     expect(geometryOf({ content: `${CTM}${content}` })).toStrictEqual(expected);
+  });
+
+  it.each(OPERATORS)('gives the path of %s in a form whose Matrix is CTM in page space', (_name, content, expected) => {
+    const objects = [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[-1000 -1000 1000 1000]/Matrix[0 2 -2 0 300 100]', content) }];
+    expect(geometryOf({ content: '/F Do', resources: '/XObject<</F 100 0 R>>' }, objects)).toStrictEqual(expected);
   });
 
   it("maps a form's path through its Matrix and the matrix that draws it", () => {
