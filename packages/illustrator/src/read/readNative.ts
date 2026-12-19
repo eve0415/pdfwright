@@ -13,6 +13,7 @@ import type {
   PathGeometry,
   PathItem,
   Point,
+  ProcessSwatch,
   RasterItem,
   Segment,
   SpotColor,
@@ -26,6 +27,8 @@ import type { Length, PdfDate } from '@pdfwright/core';
 
 import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
 
+import { invertedSamples } from '../model/invertedSamples.ts';
+import { swatchPlate } from '../model/processSwatch.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
@@ -35,7 +38,7 @@ import { matchLiteralLine, parseNativeLiteral, parseNativeLiteralBytes, tokenize
 import { skipLog } from './skippedNativeContent.ts';
 
 export interface NativeReadResult {
-  readonly document: IllustratorDocument;
+  readonly document: IllustratorDocument<Uint8Array>;
   readonly nativeOrigin: NativeOrigin | undefined;
   readonly header: ReadonlyMap<string, string>;
   readonly unknownBlocks: ReadonlyArray<string>;
@@ -403,7 +406,7 @@ interface LayerState {
   /** A clipping group with opacity adds an ordinary group to the model, so the layer needs a second depth check. */
   wrapsClip: boolean;
   /** The native opening offset of each group kept in the layer. */
-  readonly groupOffsets: WeakMap<Item, number>;
+  readonly groupOffsets: WeakMap<Item<Uint8Array>, number>;
 }
 
 const initialLayerState = (lock: boolean): LayerState => ({
@@ -966,10 +969,24 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
 const RASTER_SOURCE = [/^/u, /^ [01] XG$/u] as const;
 // The raster colour declaration of a spot raster: one component in a Separation space with a CMYK alternate.
 const SEPARATION_DECLARATION = [/^1 \[(\S+) (\S+) (\S+) (\S+) \/DeviceCMYK /u, /^ \/Separation\] XC$/u] as const;
-// One component tinting a named process colour, which the model has no raster colour for.
+// One component tinting a named process colour.
 const PROCESS_DECLARATION = [/^1 \[(\S+) (\S+) (\S+) (\S+) \/DeviceCMYK /u, /^ \/Process\] XC$/u] as const;
 
-const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable => {
+// The swatch a one-component raster in a named process colour tints, when a raster in the model can hold it: one plate at full tint with a name in UTF-8, and the fill in effect, which those files write before the raster, knocking out in the same colour. Any other is left out, since the model has no raster colour for it.
+const tintedSwatch = (process: ReadonlyArray<string>, state: LayerState, offset: number): ProcessSwatch | undefined => {
+  const { name, nameBytes } = decodeSpotName(parseNativeLiteralBytes(process[5] ?? '', offset));
+  const cmyk = cmykOf(process, offset);
+  const { fill, overprintFill } = state.graphic;
+  const painted =
+    fill?.value.kind === 'process' &&
+    fill.value.cmyk.every((component, index) => component === cmyk[index]) &&
+    overprintFill === false &&
+    !state.ambiguous.has('fill') &&
+    !state.ambiguous.has('overprintFill');
+  return painted && name !== '' && nameBytes === undefined && swatchPlate(cmyk) !== undefined ? { name, cmyk } : undefined;
+};
+
+const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> | Unholdable => {
   const transparency = used(state, 'transparency', cursor.at()).value;
   // A raster has no opacity, blending or knockout in the model; the alpha-is-shape line paints as the neutral one does outside a knockout group (ISO 32000-1:2008, 11.6.4.3).
   let unholdable: Unholdable | undefined =
@@ -984,6 +1001,7 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
   const separation = matchLiteralLine(declaration.text, ...SEPARATION_DECLARATION);
   const process = matchLiteralLine(declaration.text, ...PROCESS_DECLARATION);
   let spot: { readonly nameBytes: Uint8Array; readonly components: readonly [number, number, number, number] } | undefined;
+  let swatch: ProcessSwatch | undefined;
   if (separation !== undefined) {
     spot = {
       nameBytes: parseNativeLiteralBytes(separation[5] ?? '', declaration.offset),
@@ -994,8 +1012,10 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
       unholdable ??= { skip: 'raster-overprint', description: 'native spot raster drawn with overprint' };
     }
   } else if (process !== undefined) {
-    numbers(process.slice(1, 5), declaration.offset);
-    unholdable ??= { skip: 'raster-colour', description: 'native raster in a named process colour' };
+    swatch = tintedSwatch(process, state, declaration.offset);
+    if (swatch === undefined) {
+      unholdable ??= { skip: 'raster-colour', description: 'native raster in a named process colour' };
+    }
   } else if (declaration.text !== '/DeviceCMYK XN') {
     throw unsupported(`unsupported raster colour ${declaration.text}`, declaration.offset);
   }
@@ -1073,10 +1093,15 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
   // A raster saved without an alpha plane is opaque.
   const alpha = data.alpha ?? new Uint8Array(width * height).fill(255);
   const locked = state.lock;
+  // Files saved by Illustrator at compatibility 17 store a one-component raster of kind 2 as 255 less the Separation samples the page draws, which are ink amounts (ISO 32000-1:2008, 8.6.6.4, NOTE 5); by default this package writes a spot raster as kind 3 with the page's samples.
+  const samples = matrix[9] === '2' ? invertedSamples(data.color) : data.color;
+  if (swatch !== undefined) {
+    return { kind: 'raster', locked, width, height, bounds, color: { space: 'process', swatch, samples }, alpha };
+  }
   if (fill?.kind !== 'spot') {
     return { kind: 'raster', locked, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha };
   }
-  return { kind: 'raster', locked, width, height, bounds, color: { space: 'spot', spot: fill.spot, samples: data.color }, alpha };
+  return { kind: 'raster', locked, width, height, bounds, color: { space: 'spot', spot: fill.spot, samples }, alpha };
 };
 
 const isWriterLayerTrailer = (cursor: Cursor): boolean => {
@@ -1208,7 +1233,7 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
 type ClipRead = { readonly geometry: PathGeometry } | Unholdable;
 
 interface ScopeItems {
-  readonly items: Array<Item>;
+  readonly items: Array<Item<Uint8Array>>;
   readonly clip: ClipRead | undefined;
 }
 
@@ -1269,7 +1294,7 @@ const isPluginSource = (cursor: Cursor): boolean => {
 };
 
 /** One object as read: an item, a clipping path with the offset a misplaced one is refused at, or a construct the model cannot hold. */
-type ObjectRead = { readonly item: Item } | { readonly clip: ClipRead; readonly at: number } | Unholdable;
+type ObjectRead = { readonly item: Item<Uint8Array> } | { readonly clip: ClipRead; readonly at: number } | Unholdable;
 
 // Reads the object that starts at the cursor, whole, with every state line in it; `first` tells whether no object precedes it in its run of items.
 const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerState, log: SkipLog, first: boolean): ObjectRead => {
@@ -1376,7 +1401,7 @@ interface Previous {
 const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: SkipLog): ScopeItems => {
   const { ending, depth } = scope;
   checkDepth(cursor.at(), depth);
-  const items: Array<Item> = [];
+  const items: Array<Item<Uint8Array>> = [];
   let previous: Previous | undefined;
   // Whether a line other than an art dictionary stands between the previous object and the cursor.
   let apart = false;
@@ -1510,7 +1535,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
 };
 
 // A clipping group's opacity can add a model level after its native items have been read.
-const checkModelDepth = (items: ReadonlyArray<Item>, offsets: WeakMap<Item, number>, depth: number): void => {
+const checkModelDepth = (items: ReadonlyArray<Item<Uint8Array>>, offsets: WeakMap<Item<Uint8Array>, number>, depth: number): void => {
   for (const item of items) {
     if (item.kind === 'group' || item.kind === 'clipGroup') {
       if (depth === GROUP_NESTING_LIMIT) {
@@ -1521,7 +1546,7 @@ const checkModelDepth = (items: ReadonlyArray<Item>, offsets: WeakMap<Item, numb
   }
 };
 
-const collectKeptSpots = (items: ReadonlyArray<Item>, kept: Set<SpotColor>): void => {
+const collectKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, kept: Set<SpotColor>): void => {
   for (const item of items) {
     if (item.kind === 'path') {
       const fill = item.fill?.paint;
@@ -1545,7 +1570,7 @@ const collectKeptSpots = (items: ReadonlyArray<Item>, kept: Set<SpotColor>): voi
 // Each retained spot name with the bytes of its native literal, which give the page colorant for a name that is not UTF-8, and its alternate.
 type SpotAlternates = Map<string, { readonly bytes: string; readonly alternate: SpotColor['alternate'] }>;
 
-const checkKeptSpots = (items: ReadonlyArray<Item>, offsets: ReadonlyMap<SpotColor, number>, spots: SpotAlternates): void => {
+const checkKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, offsets: ReadonlyMap<SpotColor, number>, spots: SpotAlternates): void => {
   if (offsets.size === 0) {
     return;
   }
@@ -1579,7 +1604,7 @@ const checkKeptSpots = (items: ReadonlyArray<Item>, offsets: ReadonlyMap<SpotCol
   }
 };
 
-const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: SkipLog, spots: SpotAlternates): Layer => {
+const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: SkipLog, spots: SpotAlternates): Layer<Uint8Array> => {
   const cursor = cursorFrom(records, axes);
   expectLine(cursor, '%AI5_BeginLayer');
   const lbLine = cursor.takeRecord();
@@ -2029,7 +2054,7 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupporte
   const spots: SpotAlternates = new Map();
   const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log, spots));
   const title = header.get('%%Title');
-  const document: IllustratorDocument = {
+  const document: IllustratorDocument<Uint8Array> = {
     artboards,
     bleed,
     layers,

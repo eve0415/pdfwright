@@ -152,6 +152,8 @@ describe('public API', () => {
         'createColorTransform',
         'createDeflateStream',
         'createDocument',
+        'createFlateRunEncoder',
+        'createImagePlaneEncoder',
         'createPdfFunction',
         'createPdfFunctionReader',
         'decodeJpeg',
@@ -171,6 +173,8 @@ describe('public API', () => {
         'inflateChunks',
         'inflateRaw',
         'inflateZlib',
+        'isImagePlane',
+        'joinFlateRuns',
         'lineBreaks',
         'listColorants',
         'listFontFaces',
@@ -205,6 +209,7 @@ describe('public API', () => {
         'pngToRgba8',
         'prepareFlateImage',
         'prepareImage',
+        'prepareImagePlanes',
         'prepareJpegImage',
         'preparePdfX4Pages',
         'pt',
@@ -231,7 +236,7 @@ describe('public API', () => {
       ],
       '@pdfwright/core/render': ['RENDER_REVISION', 'encodePng', 'renderPage', 'resampleRows', 'subsampleRows'],
       '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
-      '@pdfwright/illustrator': ['IllustratorContainerError', 'OUTPUT_REVISION', 'readIllustratorPdf', 'writeIllustratorPdf'],
+      '@pdfwright/illustrator': ['IllustratorContainerError', 'OUTPUT_REVISION', 'readIllustratorPdf', 'saveIllustratorPdf', 'writeIllustratorPdf'],
     });
   });
 });

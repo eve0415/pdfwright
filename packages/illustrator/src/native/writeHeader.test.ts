@@ -1,6 +1,7 @@
 import type { IllustratorDocument, Paint, PathItem, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
+import type { DocumentColors } from './writeHeader.ts';
 
-import { InvalidArgumentError, ValidationError, mm, pdfDate } from '@pdfwright/core';
+import { InvalidArgumentError, ValidationError, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -37,6 +38,16 @@ const document: IllustratorDocument = {
   title: 'Print test',
 };
 
+// Two pixels that tint a process swatch, the first with no ink.
+const tint = (name: string, cmyk: readonly [number, number, number, number], sample: number): RasterItem => ({
+  kind: 'raster',
+  width: 2,
+  height: 1,
+  bounds: { x: 0, y: 0, width: 2, height: 1 },
+  color: { space: 'process', swatch: { name, cmyk }, samples: Uint8Array.of(0, sample) },
+  alpha: Uint8Array.of(255, 255),
+});
+
 // The bytes between `%%Title: ` and the CR that ends the line.
 const titleLine = (title: string): Uint8Array => {
   const writer = createNativeWriter();
@@ -53,7 +64,7 @@ describe('native header comments', () => {
       ...document,
       layers: [{ name: 'Ink', items: [{ ...rectangle, fill: { paint: { kind: 'process', cmyk: [0, 1e-10, 0.25, 0.5] } } }] }],
     };
-    expect(documentColors(model)).toStrictEqual({ spots: [], process: ['Magenta', 'Yellow', 'Black'] });
+    expect(documentColors(model)).toStrictEqual({ spots: [], swatches: [], process: ['Magenta', 'Yellow', 'Black'] });
   });
 
   it('writes the observed artboard formulas and ends metadata at EndComments CR', () => {
@@ -127,11 +138,40 @@ describe('native header comments', () => {
     ).toStrictEqual([`0 1 0 0 ${first} 0 x`, first, `0.2 0 0 0 ${second} 0 x`, second]);
   });
 
+  it('lists the process swatches that rasters tint after the custom colours, and their plates only where a visible sample has ink', () => {
+    const model: IllustratorDocument = {
+      ...document,
+      layers: [
+        { name: 'Hidden', visible: false, items: [tint('c', [1, 0, 0, 0], 1)] },
+        { name: 'Tints', items: [rectangle, tint('K', [0, 0, 0, 1], 1), tint('M', [0, 1, 0, 0], 0)] },
+      ],
+    };
+    const writer = createNativeWriter();
+    writeHeader(writer, model);
+    const lines = new TextDecoder().decode(writer.finish()).split('\r');
+    const from = lines.indexOf('%%DocumentCustomColors: (White)');
+    expect(lines.slice(from, from + 6)).toStrictEqual([
+      '%%DocumentCustomColors: (White)',
+      '%%CMYKCustomColor: 0.2 0 0 0 (White)',
+      '%%CMYKProcessColor: 0 0 0 1 (K)',
+      '%%+ 0 1 0 0 (M)',
+      '%%+ 1 0 0 0 (c)',
+      expect.stringMatching(/^%AI3_Cropmarks: /u),
+    ]);
+    expect(lines).toContain('%%DocumentProcessColors: Black');
+  });
+
   it.each([
     ['a non-ASCII character', 'é'],
     ['the last C0 control', '\u001F'],
     ['DEL', '\u007F'],
   ] as const)('rejects a creator with %s', (_name, creator) => {
+    expect(() => writeHeader(createNativeWriter(), document, { creator })).toThrow(InvalidArgumentError);
+  });
+
+  it('rejects a creator that is not a string, whatever it would be written as', () => {
+    const creator = [`a\r%%Title: (second)`];
+    // @ts-expect-error -- The type takes a string, and a JavaScript caller can pass an array of them.
     expect(() => writeHeader(createNativeWriter(), document, { creator })).toThrow(InvalidArgumentError);
   });
 
@@ -342,9 +382,11 @@ describe('document colours', () => {
       ['Cyan', 'Black'],
     ],
   ] as const)('%s', (_name, layers, spots, process) => {
-    expect(documentColors({ ...document, layers })).toStrictEqual({ spots, process });
+    expect(documentColors({ ...document, layers })).toStrictEqual({ spots, swatches: [], process });
   });
 });
+
+const colorsOf = (item: RasterItem): DocumentColors => documentColors({ ...document, layers: [{ name: 'L', items: [item] }] });
 
 describe('properties', () => {
   const pool: ReadonlyArray<SpotColor> = ['White', 'cut', 'Ａ', '😀', 'Cut', 'Cutter', 'ＣＵＴ'].map((name, index) => ({
@@ -375,6 +417,21 @@ describe('properties', () => {
           (_name, index) => cmyk[index] !== 0 || rasters.some(values => values.some((value, at) => value > 0 && at % 4 === index)),
         );
         expect(documentColors({ ...document, layers: [{ name: 'L', items }] }).process).toStrictEqual(expected);
+      }),
+    );
+  });
+
+  it('takes the same plates from compressed samples as from the array', () => {
+    const samples = fc.array(fc.oneof({ weight: 6, arbitrary: fc.constant(0) }, { weight: 1, arbitrary: fc.integer({ min: 1, max: 255 }) }), {
+      minLength: 8,
+      maxLength: 8,
+    });
+    fc.assert(
+      fc.property(samples, values => {
+        const encoder = createImagePlaneEncoder({ width: 2, height: 1, components: 4 });
+        encoder.push(Uint8Array.from(values));
+        const item = { ...raster(values), color: { space: 'cmyk', samples: encoder.finish() } } satisfies RasterItem;
+        expect(colorsOf(item)).toStrictEqual(colorsOf(raster(values)));
       }),
     );
   });

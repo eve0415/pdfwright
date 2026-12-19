@@ -32,7 +32,7 @@ Pass glyphs from `extractText` to `groupGlyphs(glyphs, layout)` to get one group
 
 `save({ objectStreams: 'generate' })` packs eligible objects such as the page tree, pages and font dictionaries in ascending object number. Each object stream holds up to 100 members and up to 65,536 bytes of member data, including separators, within the reader's defaults of 100,000 members and 16 MiB of decoded stream data. Streams, the catalog, the Info dictionary, objects named by any stream's indirect Length, objects with nonzero generations, bare references, nulls, values that contain invalid tokens, values nested more than 100 levels and values larger than 65,536 bytes stay top-level.
 
-Both modes write a PDF 1.7 header. The packed layout uses a Flate-compressed cross-reference stream with the PNG Up predictor. The writer only uses this layout if the highest object number, including the cross-reference stream itself, is at most one third of the final file length in bytes, rounded down. `'generate'` reduces the size of documents with many small objects and can make very small files slightly larger. For example, one page with one path grows from 718 to 799 bytes.
+Both modes write a PDF 1.7 header, unless `createDocument({ version })` declares `'1.5'` or `'1.6'` (ISO 32000-1:2008, 7.5.2). The document is not checked against the version it declares, so a lower one is for a caller that uses nothing a later version introduced. Among what this package writes, a locked optional content group needs PDF 1.6 and an ICC profile of version 4.1 or later needs PDF 1.6 or 1.7. The packed layout uses a Flate-compressed cross-reference stream with the PNG Up predictor. The writer only uses this layout if the highest object number, including the cross-reference stream itself, is at most one third of the final file length in bytes, rounded down. `'generate'` reduces the size of documents with many small objects and can make very small files slightly larger. For example, one page with one path grows from 718 to 799 bytes.
 
 Calling `save()` or `save(undefined)` defaults to `objectStreams: 'preserve'`, which writes a classic cross-reference table with every object top-level. As with other options objects, only recognised keys are read. A non-object argument, including `null`, throws `InvalidArgumentError` with reason `invalid-save-options`. An unsupported `objectStreams` value throws the same error class with reason `invalid-object-stream-mode`.
 
@@ -81,6 +81,29 @@ Attaching requires a matching colour space and bit depth; a mismatch, a forged s
 Supplying raw or encoded image fields alongside a prepared source throws `InvalidArgumentError` with reason `invalid-image-options`.
 The returned `PdfImage` belongs to the attaching document; the prepared source can be shared by created and loaded documents, including different documents' Separations.
 Attaching the same source with the same colour space in one document returns the same `PdfImage` and uses one image XObject.
+
+Samples that come in bands go through `createImagePlaneEncoder`, which compresses them as they are pushed, so no array has to hold the whole image:
+
+```ts
+import { createDocument, createImagePlaneEncoder, prepareImagePlanes } from '@pdfwright/core';
+
+const color = createImagePlaneEncoder({ width: 4096, height: 4096, components: 4 });
+const softMask = createImagePlaneEncoder({ width: 4096, height: 4096, components: 1 });
+for (const band of bands) {
+  color.push(band.cmyk);
+  softMask.push(band.alpha);
+}
+const source = prepareImagePlanes({ color: color.finish(), softMask: softMask.finish() });
+const image = createDocument().image({ source, colorSpace: 'DeviceCMYK' });
+```
+
+`push` takes samples from the top row down, interleaved by pixel, in pieces of any length, and copies what it keeps, so one array can be reused for every band; how the samples are divided does not change the file.
+Samples past the last row, and `finish` before it, throw `ValidationError` without a reason, and a call after `finish` throws `InvalidArgumentError`.
+An encoder holds at most 256 KiB of samples, up to 2.5 MiB of working memory and the compressed bytes, and the `ImagePlane` it returns holds the compressed bytes alone.
+A soft mask is a plane of one component with its own dimensions.
+`isImagePlane(value)` tells a plane an encoder made from a copy or any other value.
+`ImagePlane.nonzero` tells for each component whether any of its samples is above 0.
+`ImagePlane.run` is a `FlateRun`: `joinFlateRuns(runs)` returns one zlib stream of any runs in order, sharing their arrays, so a caller that writes the same samples in a second stream does not compress them twice, and `createFlateRunEncoder()` makes runs of other bytes. `FlateRun.md5()` is the digest of the bytes before compression.
 
 Encoded data goes through `prepareFlateImage` for a zlib stream and `prepareJpegImage` for a JPEG, each returning the same `PreparedImage`, with `bytes` below holding the complete zlib stream:
 
@@ -1680,6 +1703,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `icc-version-5` — The ICC profile uses version 5.
 - `illustrator-artboards` — The Illustrator artwork has more than one artboard.
 - `illustrator-open-path` — The Illustrator artwork has an open subpath.
+- `illustrator-raster-process-swatch` — An Illustrator raster tints a process swatch that is not one process colorant at full tint.
 - `illustrator-raster-spot-alternate` — The Illustrator artwork has a spot raster with an RGB alternate.
 - `illustrator-stroke-style` — The Illustrator artwork uses a stroke style other than butt caps, miter joins, a miter limit of 10 and a solid line.
 - `jpeg-12-bit` — The JPEG uses 12-bit samples.

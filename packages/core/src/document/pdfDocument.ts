@@ -2,9 +2,10 @@ import type { CreatedMetadataOptions } from '../metadata/createdMetadata.ts';
 import type { DocumentInfo } from '../metadata/documentInfo.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { BufferedSavedPdf } from '../write/savedPdf.ts';
-import type { IndirectObject } from '../write/writeDocument.ts';
+import type { IndirectObject, PdfVersion } from '../write/writeDocument.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { FontNumbers, FontRecord, WritingMode } from './fontRecord.ts';
 import type { FormCatalogEdit, FormObjects } from './formRecord.ts';
@@ -24,16 +25,17 @@ import type {
 } from './writeOptionalContent.ts';
 
 import { pdfDateObject } from '../date/pdfDate.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { md5 } from '../hash/md5.ts';
+import { streamMd5 } from '../hash/streamMd5.ts';
 import { formatLength } from '../length/length.ts';
 import { createdPacket, validateCreatedMetadata } from '../metadata/createdMetadata.ts';
 import { documentInfoDictionary } from '../metadata/documentInfo.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
-import { retainStreamBytes } from '../object/streamBytes.ts';
+import { retainStreamBytes, sameStreamBytes } from '../object/streamBytes.ts';
 import { readObjectStreamMode } from '../save/objectStreamWriter.ts';
 import { writeDocument } from '../write/writeDocument.ts';
 
@@ -58,6 +60,11 @@ import {
 
 /** Settings for a new PDF: five fractional digits by default, XMP with Info by default, and no ASCII-only colourant policy unless selected; XMP without modificationDate raises ValidationError reason `metadata-date-required` under ISO 32000-1:2008, 14.3–14.4. */
 export interface DocumentOptions {
+  /**
+   * The PDF version the file header declares (ISO 32000-1:2008, 7.5.2), 1.7 by default; any other value throws InvalidArgumentError.
+   * The document is not checked against it, so a lower version is for a caller that writes nothing later versions introduced: among what this package writes, a locked optional content group needs PDF 1.6 (8.11.4.3, Table 101) and an ICC-based colour space with a profile of version 4.1 or later needs PDF 1.6 or 1.7 (8.6.5.5, Table 67).
+   */
+  version?: PdfVersion;
   /** Decimal places for newly written reals, an integer from 0 to 10, rounded with ties to even; defaults to five. */
   fractionDigits?: number;
   /** Two file identifier byte strings written to the trailer. */
@@ -70,7 +77,7 @@ export interface DocumentOptions {
   metadata?: CreatedMetadataOptions | { xmp: false };
 }
 
-/** Options for saving a created document as PDF 1.7. */
+/** Options for saving a created document. */
 export interface CreatedSaveOptions {
   /** Defaults to 'preserve', which writes every object top-level and uses a classic cross-reference table. 'generate' packs eligible objects under ISO 32000-1:2008, 7.5.7 when the resulting file is readable by readers that limit object numbers based on file length. */
   readonly objectStreams?: ObjectStreamMode;
@@ -183,19 +190,15 @@ const validateBox = (box: PdfRect, mediaBox: PdfRect, fractionDigits: number): v
 const allocateImageNumbers = (images: ReadonlyArray<ImageRecord>, firstNumber: number) => {
   let nextNumber = firstNumber;
   const numbersByImage = new Map<ImageRecord, ImageObjectNumbers>();
-  const masks = new Map<string, Array<{ readonly width: number; readonly height: number; readonly data: Uint8Array; readonly number: number }>>();
+  const masks = new Map<string, Array<{ readonly width: number; readonly height: number; readonly data: StreamBytes; readonly number: number }>>();
   for (const image of images) {
     const numbers: ImageObjectNumbers = { parent: nextNumber };
     if (image.softMask !== undefined) {
       const mask = image.softMask;
-      const key = [...md5(mask.data)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+      const key = [...streamMd5(mask.data)].map(byte => byte.toString(16).padStart(2, '0')).join('');
       const candidates = masks.get(key) ?? [];
       const shared = candidates.find(
-        candidate =>
-          candidate.width === mask.width &&
-          candidate.height === mask.height &&
-          candidate.data.length === mask.data.length &&
-          candidate.data.every((sample, index) => sample === mask.data[index]),
+        candidate => candidate.width === mask.width && candidate.height === mask.height && sameStreamBytes(candidate.data, mask.data),
       );
       if (shared === undefined) {
         numbers.mask = nextNumber++;
@@ -316,8 +319,17 @@ const pageObject = (record: PageRecord, context: PageBuildContext): PdfDirectObj
   return pdfDictionary(entries);
 };
 
+const documentVersion = (value: unknown): PdfVersion => {
+  const version = value === undefined ? '1.7' : value;
+  if (version !== '1.5' && version !== '1.6' && version !== '1.7') {
+    throw new InvalidArgumentError('the version of a new document must be 1.5, 1.6 or 1.7', undefined, 'options.version');
+  }
+  return version;
+};
+
 /** Creates a new PDF document with pages and resources supplied by the caller. */
 export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
+  const version = documentVersion(options.version);
   const metadata = options.metadata ?? (options.info === undefined ? undefined : ({ xmp: true } as const));
   if (metadata?.xmp === true) {
     validateCreatedMetadata(options.info, metadata);
@@ -591,14 +603,14 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       }
       const { info } = options;
       if (metadata?.xmp !== true || info === undefined) {
-        return writeDocument(objects, trailer, { fractionDigits, fileIdentifier: options.fileIdentifier, objectStreams });
+        return writeDocument(objects, trailer, { version, fractionDigits, fileIdentifier: options.fileIdentifier, objectStreams });
       }
       // ISO 32000-1:2008, Table 28, Metadata: the catalog names the document packet, the last object.
       const packetNumber = objects.length + 1;
       catalog.set(pdfName('Metadata').bytes, pdfReference(packetNumber, 0));
       const created = createdPacket({ objects, trailer, info, options: metadata, fileIdentifier: options.fileIdentifier, fractionDigits });
       objects.push({ objectNumber: packetNumber, generation: 0, value: created.packet });
-      return writeDocument(objects, trailer, { fractionDigits, fileIdentifier: created.fileIdentifier, objectStreams });
+      return writeDocument(objects, trailer, { version, fractionDigits, fileIdentifier: created.fileIdentifier, objectStreams });
     },
   };
   registerFontHost(document, handles.fontHost);

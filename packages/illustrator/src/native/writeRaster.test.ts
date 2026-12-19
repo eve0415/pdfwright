@@ -119,6 +119,41 @@ describe('native rasters', () => {
     expect(render(raster, { itemPath: 'layer/0' })).toStrictEqual(concat(encoder.encode(head), samples, alpha, encoder.encode(tail)));
   });
 
+  // The form of files saved by Illustrator at compatibility 17: the swatch as the fill, kind 2, and 255 less each ink amount.
+  it('writes a process-swatch raster as a tint of its swatch with inverted samples', () => {
+    const samples = Uint8Array.of(0, 41, 255);
+    const alpha = Uint8Array.of(7, 0, 203);
+    const raster = {
+      kind: 'raster',
+      width: 3,
+      height: 1,
+      bounds: { x: 10, y: 20, width: 12, height: 2 },
+      color: { space: 'process', swatch: { name: 'K (100)', cmyk: [0, 0, 0, 1] }, samples },
+      alpha,
+    } as const satisfies RasterItem;
+    const bytes = render(raster, { itemPath: 'layer/0' });
+    const name = String.raw`(K \(100\))`;
+    const head = [
+      '0 O',
+      `0 0 0 1 ${name} 0 0 Xk`,
+      '0 1 0 0 0 Xy',
+      '0 J 0 j 1 w 10 M []0 d',
+      '0 XR',
+      '%AI5_File:',
+      '%AI5_BeginRaster',
+      '() 1 XG',
+      `1 [0 0 0 1 /DeviceCMYK ${name} /Process] XC`,
+      '[ 4 0 0 2 10 22 ] 3 1 2 Xh',
+      '[ 4 0 0 2 10 22 ] 0 0 3 1 3 1 8 1 1 16 1 2 4 4 0 0',
+      '%%BeginData: 6',
+      'XI\n',
+    ].join('\r');
+    expect(bytes.subarray(0, head.length + 6)).toStrictEqual(concat(encoder.encode(head), Uint8Array.of(255, 214, 0), alpha));
+    expect(latin1(bytes.subarray(head.length + 6))).toMatch(/^%%EndData\rXH\r[^]*\r%AI5_EndRaster\rF\r%_\/ArtDictionary :\r/u);
+    // The identifiers are derived from the ink amounts given, not from the inverted bytes stored.
+    expect(uuids(bytes)).toStrictEqual({ color: nameBasedUuid('raster-color', samples, 'layer/0'), alpha: nameBasedUuid('raster-alpha', alpha, 'layer/0') });
+  });
+
   it('changes each data UUID with the item path and only with its own plane', () => {
     const first = uuids(render(cmyk, { itemPath: 'layer/0' }));
     const moved = uuids(render(cmyk, { itemPath: 'layer/1' }));

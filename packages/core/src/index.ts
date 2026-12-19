@@ -23,6 +23,8 @@ export { md5 } from './hash/md5.ts';
 export { adler32 } from './flate/adler32.ts';
 export { createDeflateStream, deflateRaw, deflateZlib } from './flate/deflate.ts';
 export type { DeflateOptions, DeflateStream } from './flate/deflate.ts';
+export { createFlateRunEncoder, joinFlateRuns } from './flate/flateRun.ts';
+export type { FlateRun, FlateRunEncoder } from './flate/flateRun.ts';
 export { inflateChunks, inflateRaw, inflateZlib } from './flate/inflate.ts';
 export type { FlateWarning, InflateOptions } from './flate/inflate.ts';
 export { decodeJpeg } from './jpeg/decodeJpeg.ts';
@@ -255,6 +257,8 @@ export type { IccBased, IccBasedOptions, IccColor } from './document/iccBased.ts
 export type { ImageInput, ImageDecodeParms, PrepareFlateImageOptions, PrepareImageLimits, PrepareJpegImageOptions } from './document/encodedImage.ts';
 export { prepareFlateImage, prepareJpegImage } from './document/encodedImage.ts';
 export { prepareImage } from './document/image.ts';
+export { createImagePlaneEncoder, isImagePlane, prepareImagePlanes } from './document/imagePlane.ts';
+export type { ImagePlane, ImagePlaneEncoder, ImagePlaneLayout } from './document/imagePlane.ts';
 export type {
   ImageAlpha,
   ImageColorSpace,
@@ -268,6 +272,7 @@ export type {
 export type { GroupOptions, PdfGroup } from './document/group.ts';
 export type { DocumentPieceInfoInput, PieceData, PieceDataEntries, PieceInfoInput } from './document/pieceInfo.ts';
 export type { BufferedSavedPdf, SavedPdf, StreamedSavedPdf } from './write/savedPdf.ts';
+export type { PdfVersion } from './write/writeDocument.ts';
 export { rect } from './document/rect.ts';
 export type { PdfRect } from './document/rect.ts';
 export { parsePdfDate, pdfDate, pdfDateFromDate, pdfDateString } from './date/pdfDate.ts';

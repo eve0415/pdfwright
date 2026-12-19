@@ -1,13 +1,17 @@
-import type { NativeData } from '../container/privateData.ts';
+import type { NativeData, NativeRuns } from '../container/privateData.ts';
 import type { IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { PreparedDocument } from '../model/prepareDocument.ts';
+import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
+import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
+import type { NativeWriter } from './nativeWriter.ts';
 
 import { md5 } from '@pdfwright/core';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 import { prepareDocument } from '../model/prepareDocument.ts';
+import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 import { refuseArtboards } from '../model/unwrittenFeatures.ts';
 
 import { nameBasedUuidOfDigest } from './nameBasedUuid.ts';
@@ -22,40 +26,67 @@ import { createPointFormatter } from './writePath.ts';
 export interface WriteNativeOptions {
   readonly creator?: string;
   readonly nativeOrigin?: NativeOrigin;
+  /** `'pdf'` by default. */
+  readonly compatibility?: NativeCompatibility;
+  /** The compressed planes of the write, shared with the page; a fresh store is used when omitted. */
+  readonly planes?: RasterPlaneStore;
 }
 
 const number = coordinateNumber;
 
-/** Serializes the native layer copy with a metadata prefix ending at `%%EndComments`. */
-export const writeNative = (
+/** Writes the native layer copy into a writer, and gives the length of its metadata prefix, which ends at `%%EndComments`. */
+export const writeNativeCopy = (
   document: IllustratorDocument,
-  options: WriteNativeOptions = {},
-  prepared: PreparedDocument = prepareDocument(document),
-): NativeData => {
+  options: WriteNativeOptions,
+  prepared: PreparedDocument,
+): { readonly writer: NativeWriter; readonly metaDataLength: number } => {
   refuseArtboards(document, prepared.admitted);
+  const compatibility = options.compatibility ?? 'pdf';
+  const planes = options.planes ?? createRasterPlaneStore();
   const layerWriter = createNativeWriter();
   const yOffset = options.nativeOrigin === 'artboard-top-left' ? -number(firstArtboard(document).height) : 0;
   const formatPoint = createPointFormatter();
   const xmlIdentifiers = layerXmlIdentifiers(document.layers.map(layer => layer.name));
   for (const [index, layer] of document.layers.entries()) {
-    writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset, formatPoint });
+    writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset, formatPoint, compatibility, planes });
   }
-  const layers = layerWriter.finish();
   // The first artboard's identifier is derived with an empty path, as when the writer wrote one artboard, and each later one's with its index in the artboards.
-  const layersDigest = md5(layers);
+  // The form of PDFs saved with editing capabilities digests the layers' bytes, rasters included; the form of compatibility 17 digests them with each raster plane counted as the MD5 digest of its samples, so that the identifier needs no second read of them.
+  const layers = compatibility === 'pdf' ? layerWriter.finish() : undefined;
+  const layersDigest = layers === undefined ? layerWriter.digest() : md5(layers);
   const artboardUuids = document.artboards.map((_artboard, index) => nameBasedUuidOfDigest('artboard', layersDigest, index === 0 ? '' : String(index)));
   const writer = createNativeWriter();
   const metaDataLength = writeHeader(writer, document, { ...options, prepared, formatPoint });
   writer.line('%%BeginProlog');
   writer.line('%%EndProlog');
   writer.line('%%BeginSetup');
-  writePalette(writer, document, prepared.colors.spots);
+  writePalette(writer, document, prepared.colors);
   writeDocumentData(writer, document, options.nativeOrigin === undefined ? { artboardUuids } : { artboardUuids, nativeOrigin: options.nativeOrigin });
   writer.line('%%EndSetup');
-  writer.raw(layers);
+  if (layers === undefined) {
+    writer.append(layerWriter);
+  } else {
+    writer.raw(layers);
+  }
   writer.line('%%PageTrailer');
   writer.line('gsave annotatepage grestore showpage');
   writer.line('%%Trailer');
   writer.line('%%EOF');
+  return { writer, metaDataLength };
+};
+
+/** Serializes the native layer copy in one array. */
+export const writeNative = (
+  document: IllustratorDocument,
+  options: WriteNativeOptions = {},
+  prepared: PreparedDocument = prepareDocument(document),
+): NativeData => {
+  const { writer, metaDataLength } = writeNativeCopy(document, options, prepared);
   return { bytes: writer.finish(), metaDataLength };
+};
+
+/** Serializes the native layer copy as compressed runs, so that no array has to hold it, with its metadata prefix. */
+export const writeNativeRuns = (document: IllustratorDocument, options: WriteNativeOptions, prepared: PreparedDocument): NativeRuns => {
+  const { writer, metaDataLength } = writeNativeCopy(document, options, prepared);
+  return { metaData: writer.prefix(metaDataLength), runs: writer.runs() };
 };

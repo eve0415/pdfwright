@@ -1,13 +1,16 @@
 import type { IllustratorDocument } from './model/illustratorDocument.ts';
+import type { NativeCompatibility } from './native/nativeCompatibility.ts';
 import type { NativeOrigin } from './native/nativeOrigin.ts';
 import type { NativeCompression } from './zstd/frame.ts';
-import type { DocumentInfo } from '@pdfwright/core';
+import type { BufferedSavedPdf, DocumentInfo } from '@pdfwright/core';
 
-import { writeIllustratorFile } from './writeIllustratorFile.ts';
+import { saveIllustratorFile } from './writeIllustratorFile.ts';
 
 /** Options for `writeIllustratorPdf`. */
 export interface WriteIllustratorPdfOptions {
-  /** Native-data compression or a caller-supplied complete Zstandard frame encoder. */
+  /** The form of the native copy and its container, `'pdf'` by default. */
+  readonly compatibility?: NativeCompatibility;
+  /** Native-data compression or a caller-supplied complete Zstandard frame encoder, for `compatibility` `'pdf'` only. */
   readonly compression?: NativeCompression;
   /** ASCII Creator comment in the native header. */
   readonly creator?: string;
@@ -19,6 +22,13 @@ export interface WriteIllustratorPdfOptions {
   readonly fractionDigits?: number;
 }
 
-/** Writes one PDF page with each visible layer as optional content, and the Illustrator-native layer copy in its page-piece data. */
+/**
+ * Saves one PDF page with each visible layer as optional content, and the Illustrator-native layer copy in its page-piece data.
+ * `toStream()` gives the file in chunks, so that it can be sent on without one array that holds it; leave the chunks unchanged, as `BufferedSavedPdf` describes.
+ */
+export const saveIllustratorPdf = (model: IllustratorDocument, options: WriteIllustratorPdfOptions = {}): BufferedSavedPdf =>
+  saveIllustratorFile(model, options, []);
+
+/** The bytes `saveIllustratorPdf` saves, joined in one array. */
 export const writeIllustratorPdf = (model: IllustratorDocument, options: WriteIllustratorPdfOptions = {}): Uint8Array<ArrayBuffer> =>
-  writeIllustratorFile(model, options, []);
+  saveIllustratorPdf(model, options).toBytes();

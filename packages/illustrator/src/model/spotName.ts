@@ -20,3 +20,17 @@ export const decodeSpotName = (nameBytes: Uint8Array): Pick<SpotColor, 'name' | 
   }
   return name !== decoded || (decoded.includes('\uFFFD') && !isUtf8(nameBytes)) ? { name, nameBytes } : { name };
 };
+
+/**
+ * Whether the writer accepts a spot of a name `readColorantName` read from these page colorant bytes: a non-empty name without C0 controls or U+007F, which the native copy cannot hold, from at most 127 bytes (ISO 32000-1:2008, Annex C, Table C.1).
+ * The writer's other rules then hold as well: only no bytes read as an empty name, a NUL byte, which 7.3.5 excludes, reads as U+0000 in either encoding, and neither decoding gives a lone surrogate.
+ */
+export const isWritableSpotName = (name: string, bytes: Uint8Array): boolean => {
+  for (let index = 0; index < name.length; index++) {
+    const unit = name.charCodeAt(index);
+    if (unit < 32 || unit === 127) {
+      return false;
+    }
+  }
+  return name.length > 0 && bytes.length <= 127;
+};

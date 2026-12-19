@@ -1,6 +1,7 @@
 import type { Artboard, Coordinate, Fill, IllustratorDocument, Item, Layer, PathItem, RasterItem, SpotColor, Subpath } from './illustratorDocument.ts';
+import type { ImagePlane } from '@pdfwright/core';
 
-import { UnsupportedFeatureError, ValidationError, mm, pdfDate } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
@@ -66,6 +67,17 @@ const withStart = (x: unknown, y: unknown, artboard: Artboard = board): Illustra
   ]);
 const bled = (width: number, height: number, bleed: unknown): IllustratorDocument => corrupt({ ...document, artboards: [{ width, height }] }, 'bleed', bleed);
 const placed = (width: number, height: number): RasterItem => ({ ...raster, bounds: { x: 8232, y: 8282, width, height } });
+
+const planeOf = (width: number, height: number, components: 1 | 3 | 4): ImagePlane => {
+  const encoder = createImagePlaneEncoder({ width, height, components });
+  encoder.push(new Uint8Array(width * height * components));
+  return encoder.finish();
+};
+
+const tinted = (name: string, cmyk: readonly [number, number, number, number], length = 2): RasterItem => ({
+  ...raster,
+  color: { space: 'process', swatch: { name, cmyk }, samples: new Uint8Array(length) },
+});
 
 // The validator reports model errors as ValidationError with a typed reason and unsupported fields or kinds as UnsupportedFeatureError; anything else names the error it threw.
 const outcomeOf = (candidate: IllustratorDocument): string => {
@@ -790,6 +802,45 @@ describe('illustrator document validation', () => {
       // One pixel across 1e-10 points is the smallest scale the native number format keeps with its ten fractional digits; 4e-11 rounds to zero.
       { case: 'a scale of 1e-10', candidate: withItems([{ ...sized(1, 1), bounds: { x: 0, y: 0, width: 1e-10, height: 1 } }]), outcome: 'accepted' },
       { case: 'a scale of 4e-11', candidate: withItems([{ ...sized(1, 1), bounds: { x: 0, y: 0, width: 4e-11, height: 1 } }]), outcome: 'model' },
+      { case: 'one process sample for each pixel', candidate: withItems([tinted('K', [0, 0, 0, 1])]), outcome: 'accepted' },
+      { case: 'one process sample byte short', candidate: withItems([tinted('K', [0, 0, 0, 1], 1)]), outcome: 'model' },
+      { case: 'one process sample byte over', candidate: withItems([tinted('K', [0, 0, 0, 1], 3)]), outcome: 'model' },
+      { case: 'an empty swatch name', candidate: withItems([tinted('', [0, 0, 0, 1])]), outcome: 'model' },
+      { case: 'a swatch component above 1', candidate: withItems([tinted('K', [0, 0, 0, 1.5])]), outcome: 'model' },
+      { case: 'a swatch of two plates', candidate: withItems([tinted('MY', [0, 1, 1, 0])]), outcome: 'unsupported' },
+      { case: 'a swatch at part tint', candidate: withItems([tinted('K', [0, 0, 0, 0.5])]), outcome: 'unsupported' },
+      { case: 'two swatches of one plate', candidate: withItems([tinted('K', [0, 0, 0, 1]), tinted('Black ink', [0, 0, 0, 1])]), outcome: 'accepted' },
+      { case: 'one swatch name on two plates', candidate: withItems([tinted('K', [0, 0, 0, 1]), tinted('K', [1, 0, 0, 0])]), outcome: 'model' },
+      { case: 'a swatch name a later spot has', candidate: withItems([tinted('White', [0, 0, 0, 1]), spotPath(spot)]), outcome: 'model' },
+      {
+        case: 'a later spot of its plate in the same colour',
+        candidate: withItems([tinted('K', [0, 0, 0, 1]), spotPath({ name: 'Black', alternate: { space: 'cmyk', components: [0, 0, 0, 1] } })]),
+        outcome: 'accepted',
+      },
+      {
+        case: 'a later spot of its plate in another colour',
+        candidate: withItems([tinted('K', [0, 0, 0, 1]), spotPath({ name: 'Black', alternate: { space: 'cmyk', components: [0.5, 0, 0, 1] } })]),
+        outcome: 'spot-identity',
+      },
+      {
+        case: 'compressed planes of its size',
+        candidate: withItems([{ ...raster, color: { space: 'cmyk', samples: planeOf(2, 1, 4) }, alpha: planeOf(2, 1, 1) }]),
+        outcome: 'accepted',
+      },
+      { case: 'a compressed plane of its pixel count in another shape', candidate: withItems([{ ...raster, alpha: planeOf(1, 2, 1) }]), outcome: 'model' },
+      { case: 'a compressed plane of one pixel more', candidate: withItems([{ ...raster, alpha: planeOf(3, 1, 1) }]), outcome: 'model' },
+      {
+        case: 'a compressed plane of three components',
+        candidate: withItems([{ ...raster, color: { space: 'cmyk', samples: planeOf(2, 1, 3) } }]),
+        outcome: 'model',
+      },
+      {
+        // Only the size says that the plane fills the raster: its run holds three samples.
+        case: 'a copy of a compressed plane with another size',
+        candidate: withItems([{ ...raster, alpha: { ...planeOf(3, 1, 1), width: 2 } }]),
+        outcome: 'model',
+      },
+      { case: 'samples that are neither', candidate: withUntypedItems([{ ...raster, alpha: [255, 0] }]), outcome: 'model' },
     ] as const)('gives a raster with $case the outcome $outcome', ({ candidate, outcome }) => {
       expect(outcomeOf(candidate)).toBe(outcome);
     });

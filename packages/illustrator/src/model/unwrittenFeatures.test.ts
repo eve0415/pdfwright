@@ -27,7 +27,6 @@ const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
   lastModified: date,
 });
 const stroked = (style: Partial<Stroke>, closed?: boolean): Item => ({ kind: 'path', geometry: square(closed), stroke: { paint: black, width: 1, ...style } });
-
 describe('fields the writer reads but does not write', () => {
   it('writes the same bytes for the closing and stroke style fields at their defaults as without them', () => {
     const defaults = writeIllustratorPdf(board([stroked({ cap: 'butt', join: 'miter', miterLimit: 10, dash: { array: [], phase: 0 } }, true)]));

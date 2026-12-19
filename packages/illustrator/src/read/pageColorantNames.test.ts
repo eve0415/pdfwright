@@ -14,8 +14,8 @@ const spot = (name: string, nameBytes?: Uint8Array): SpotColor => ({
   alternate: { space: 'cmyk', components: [0, 1, 0, 0] },
 });
 const geometry = { subpaths: [{ start: [0, 0], segments: [{ kind: 'line', to: [1, 1] }] }] } as const;
-const stroked = (value: SpotColor): Item => ({ kind: 'path', geometry, stroke: { width: 1, paint: { kind: 'spot', spot: value } } });
-const raster = (value: SpotColor): Item => ({
+const stroked = (value: SpotColor): Item<Uint8Array> => ({ kind: 'path', geometry, stroke: { width: 1, paint: { kind: 'spot', spot: value } } });
+const raster = (value: SpotColor): Item<Uint8Array> => ({
   kind: 'raster',
   width: 1,
   height: 1,
@@ -23,15 +23,15 @@ const raster = (value: SpotColor): Item => ({
   color: { space: 'spot', spot: value, samples: Uint8Array.of(255) },
   alpha: Uint8Array.of(255),
 });
-const filled = (value: SpotColor): Item => ({ kind: 'path', geometry, fill: { paint: { kind: 'spot', spot: value } } });
+const filled = (value: SpotColor): Item<Uint8Array> => ({ kind: 'path', geometry, fill: { paint: { kind: 'spot', spot: value } } });
 const lastModified = pdfDate({ year: 2026, month: 12, day: 18, hour: 9, minute: 30, second: 0, offset: 'Z' });
-const document = (...spots: ReadonlyArray<SpotColor>): IllustratorDocument => ({
+const document = (...spots: ReadonlyArray<SpotColor>): IllustratorDocument<Uint8Array> => ({
   artboards: [{ width: 10, height: 10 }],
   lastModified,
   layers: [{ name: 'Art', items: spots.map(filled) }],
 });
 
-const nested = (blue: SpotColor, red: SpotColor): IllustratorDocument => ({
+const nested = (blue: SpotColor, red: SpotColor): IllustratorDocument<Uint8Array> => ({
   artboards: [{ width: 10, height: 10 }],
   lastModified,
   layers: [{ name: 'Art', items: [{ kind: 'group', items: [stroked(blue), raster(red)] }] }],

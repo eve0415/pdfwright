@@ -1,0 +1,94 @@
+import type { RasterSamples } from './illustratorDocument.ts';
+import type { FlateRun, ImagePlane, PreparedImage } from '@pdfwright/core';
+
+import {
+  contiguousStreamBytes,
+  createFlateRunEncoder,
+  createImagePlaneEncoder,
+  inflateChunks,
+  inflateZlib,
+  joinFlateRuns,
+  md5,
+  prepareImagePlanes,
+} from '@pdfwright/core';
+
+import { isUint8Array } from '../isUint8Array.ts';
+import { createImageRegistry } from '../page/imageRegistry.ts';
+
+import { invertedSamples } from './invertedSamples.ts';
+
+/** The pixel size and components of the plane some samples fill. */
+export interface PlaneLayout {
+  readonly width: number;
+  readonly height: number;
+  readonly components: 1 | 4;
+}
+
+const zlibBytes = (plane: ImagePlane): Uint8Array => contiguousStreamBytes(joinFlateRuns([plane.run]));
+
+/** The samples in one array, decompressed when they are a plane. */
+export const sampleBytes = (samples: RasterSamples): Uint8Array =>
+  isUint8Array(samples) ? samples : inflateZlib(zlibBytes(samples), { maxOutputBytes: samples.run.byteLength }).data;
+
+/** The MD5 digest of the samples, the same whichever way they are held. */
+export const sampleDigest = (samples: RasterSamples): Uint8Array => (isUint8Array(samples) ? md5(samples) : samples.run.md5());
+
+const invertedRun = (plane: ImagePlane): FlateRun => {
+  const encoder = createFlateRunEncoder();
+  for (const chunk of inflateChunks(zlibBytes(plane), { maxOutputBytes: plane.run.byteLength, copyInput: false })) {
+    encoder.push(invertedSamples(chunk));
+  }
+  return encoder.finish();
+};
+
+/**
+ * The compressed planes of one write, so that samples several rasters share, such as a soft edge that is also the ink of a white plate and its primer, are compressed once and written as one image.
+ * Samples are told apart by identity: equal samples in two arrays are compressed twice.
+ */
+export interface RasterPlaneStore {
+  /** Full-tint samples of a one-component plane, one array for each size. */
+  readonly fullTint: (width: number, height: number) => Uint8Array;
+  /** The samples as a compressed plane. */
+  readonly plane: (samples: RasterSamples, layout: PlaneLayout) => ImagePlane;
+  /** A run of 255 less each sample of a plane. */
+  readonly inverted: (plane: ImagePlane) => FlateRun;
+  /** The image the page draws for a colour plane and an alpha plane. */
+  readonly image: (color: ImagePlane, softMask: ImagePlane) => PreparedImage;
+}
+
+export const createRasterPlaneStore = (): RasterPlaneStore => {
+  const planes = new WeakMap<Uint8Array, ImagePlane>();
+  const inversions = new WeakMap<ImagePlane, FlateRun>();
+  const images = new WeakMap<ImagePlane, WeakMap<ImagePlane, PreparedImage>>();
+  const { fullTint } = createImageRegistry();
+  return {
+    fullTint,
+    plane: (samples, layout): ImagePlane => {
+      if (!isUint8Array(samples)) {
+        return samples;
+      }
+      const earlier = planes.get(samples);
+      // One array can hold planes of other dimensions with as many samples, whose images differ.
+      if (earlier?.width === layout.width && earlier.height === layout.height && earlier.components === layout.components) {
+        return earlier;
+      }
+      const encoder = createImagePlaneEncoder(layout);
+      encoder.push(samples);
+      const plane = encoder.finish();
+      planes.set(samples, plane);
+      return plane;
+    },
+    inverted: (plane): FlateRun => {
+      const run = inversions.get(plane) ?? invertedRun(plane);
+      inversions.set(plane, run);
+      return run;
+    },
+    image: (color, softMask): PreparedImage => {
+      const masked = images.get(color) ?? new WeakMap<ImagePlane, PreparedImage>();
+      images.set(color, masked);
+      const image = masked.get(softMask) ?? prepareImagePlanes({ color, softMask });
+      masked.set(softMask, image);
+      return image;
+    },
+  };
+};
