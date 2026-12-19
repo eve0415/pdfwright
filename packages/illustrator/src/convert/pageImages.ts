@@ -4,7 +4,9 @@ import type {
   ImageRows,
   LoadedDocument,
   PaintSource,
+  PdfDirectObject,
   PdfFunction,
+  PdfFunctionReader,
   PdfObject,
   PdfReference,
   ReadonlyPdfDictionary,
@@ -12,7 +14,7 @@ import type {
   ReadonlyPdfObjectWithoutData,
 } from '@pdfwright/core';
 
-import { ParseError, ResourceLimitError, UnsupportedFeatureError, createPdfFunction, ownedCopy, pdfName } from '@pdfwright/core';
+import { ParseError, ResourceLimitError, UnsupportedFeatureError, createPdfFunctionReader, ownedCopy, pdfName } from '@pdfwright/core';
 
 import { allocateBytes } from '../allocateBytes.ts';
 
@@ -45,24 +47,28 @@ export interface ImagePlanes {
 
 const NO_SAMPLES = new Uint8Array();
 
-// A Separation's tint transform with its alternate at tint 1.0, and whether the transform is linear at each of the 256 levels, judged once.
+// A Separation's tint transform with its alternate at tint 1.0, what each of its evaluations counts against `maxTintEvaluationBytes`, and whether the transform is linear at each of the 256 levels, judged once.
 class TintTransform {
   readonly family: 'DeviceCMYK' | 'DeviceGray';
   readonly tint: PdfFunction;
+  readonly weight: number;
   readonly full: Cmyk;
   private readonly linear = new Map<number, boolean>();
 
-  constructor(family: 'DeviceCMYK' | 'DeviceGray', tint: PdfFunction, full: Cmyk) {
+  constructor(family: 'DeviceCMYK' | 'DeviceGray', tint: PdfFunction, weight: number, full: Cmyk) {
     this.family = family;
     this.tint = tint;
+    this.weight = weight;
     this.full = full;
+    // Level 255 is tint 1.0, where the alternate is `full` itself.
+    this.linear.set(255, true);
   }
 
   // ISO 32000-1:2008, 8.6.6.4: whether the alternate the transform gives at the level's tint is that tint times the alternate at 1.0, as the model holds it.
-  linearAt(level: number): boolean {
+  linearAt(reads: ImageReads, level: number): boolean {
     let linear = this.linear.get(level);
     if (linear === undefined) {
-      const painted = alternateAt(this, level / 255);
+      const painted = alternateOf(this.family, reads.evaluate(this.tint, this.weight, level / 255));
       linear = painted === undefined || linearTint(painted, this.full, level / 255);
       this.linear.set(level, linear);
     }
@@ -70,16 +76,32 @@ class TintTransform {
   }
 }
 
+const FUNCTION_TYPE = pdfName('FunctionType').bytes;
+const FUNCTIONS = pdfName('Functions').bytes;
+// What each function object an evaluation may reach counts besides the decoded bytes of its stream.
+const FUNCTION_WEIGHT = 64;
+
+const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)}`;
+
 /**
- * What the reads of one call share: the bytes of the planes it allocates, counted against `maxRasterBytes` before each allocation, and each tint transform read from an object, built and evaluated once however many images use it.
+ * What the reads of one call share: the bytes of the planes it allocates, counted against `maxRasterBytes` before each allocation; the evaluations of tint transforms, each counted against `maxTintEvaluationBytes` before it runs; one function reader, through which each object a tint transform reads is fetched and decoded once and each indirect function built once; and each tint transform read from an object, or from a direct value in a colour space read from one, built once and evaluated once at each level however many images use it.
  */
 export class ImageReads {
+  private readonly document: LoadedDocument;
   private readonly maxRasterBytes: number;
+  private readonly maxTintEvaluationBytes: number;
   private spent = 0;
+  private evaluated = 0;
   private readonly tints = new Map<string, TintTransform | 'colour-space'>();
+  private readonly objects = new Map<string, PdfObject | { readonly error: unknown }>();
+  private readonly weights = new Map<string, number>();
+  private readonly reader: PdfFunctionReader;
 
-  constructor(maxRasterBytes: number) {
+  constructor(document: LoadedDocument, maxRasterBytes: number, maxTintEvaluationBytes: number) {
+    this.document = document;
     this.maxRasterBytes = maxRasterBytes;
+    this.maxTintEvaluationBytes = maxTintEvaluationBytes;
+    this.reader = createPdfFunctionReader(item => this.object(item));
   }
 
   /** A plane of `length` bytes, or ResourceLimitError `max-raster-bytes` where it would take the call past `maxRasterBytes`. */
@@ -91,17 +113,95 @@ export class ImageReads {
     return allocateBytes(length, what);
   }
 
-  // The tint transform `value` in the alternate space `family`, kept by its object where it is one.
-  tintTransform(document: LoadedDocument, family: 'DeviceCMYK' | 'DeviceGray', value: ReadonlyPdfDirectObject): TintTransform | 'colour-space' {
-    const key = value.kind === 'reference' ? `${family} ${String(value.objectNumber)} ${String(value.generation)}` : undefined;
+  /** The outputs of `transform` at `tint`, counted at `weight`, or ResourceLimitError `max-tint-evaluation-bytes` where the evaluation would take the call past `maxTintEvaluationBytes`. */
+  evaluate(transform: PdfFunction, weight: number, tint: number): ReadonlyArray<number> {
+    if (weight > this.maxTintEvaluationBytes - this.evaluated) {
+      throw new ResourceLimitError(
+        'max-tint-evaluation-bytes',
+        `convertPageToItems: tint transform evaluations exceed maxTintEvaluationBytes (${String(this.maxTintEvaluationBytes)} bytes)`,
+      );
+    }
+    this.evaluated += weight;
+    return transform([tint]);
+  }
+
+  // The object a reference in a function graph names, with a stream's data decoded, fetched once for the call, as is the error its fetch throws.
+  private object(item: PdfDirectObject): PdfObject {
+    if (item.kind !== 'reference') {
+      return item;
+    }
+    const key = referenceKey(item);
+    let known = this.objects.get(key);
+    if (known === undefined) {
+      try {
+        const object: PdfObject = this.document.get(item);
+        known = object.kind === 'stream' ? { kind: 'stream', dictionary: object.dictionary, data: this.document.decodeStream(item).data } : object;
+      } catch (error: unknown) {
+        known = { error };
+      }
+      this.objects.set(key, known);
+    }
+    if ('error' in known) {
+      throw known.error;
+    }
+    return known;
+  }
+
+  // What an evaluation of the function `value` counts: FUNCTION_WEIGHT and the decoded bytes of its stream, and for a stitching function one for each of its subfunctions and what the costliest of them counts, the one subfunction an evaluation evaluates (ISO 32000-1:2008, 7.10.4); kept for each indirect function. Called once the reader has built the function, so that its graph has no cycle and is at most 16 deep.
+  private weight(value: PdfDirectObject | PdfObject): number {
+    const key = value.kind === 'reference' ? referenceKey(value) : undefined;
+    const known = key === undefined ? undefined : this.weights.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const object = value.kind === 'reference' ? this.object(value) : value;
+    const dictionary = object.kind === 'stream' ? object.dictionary : object.kind === 'dictionary' ? object.entries : undefined;
+    const entry = (name: Uint8Array): PdfObject | undefined => {
+      const item = dictionary?.get(name);
+      return item === undefined ? undefined : this.object(item);
+    };
+    let weight = FUNCTION_WEIGHT + (object.kind === 'stream' ? object.data.byteLength : 0);
+    if (numberOf(entry(FUNCTION_TYPE)) === 3) {
+      const functions = entry(FUNCTIONS);
+      const items = functions?.kind === 'array' ? functions.items : [];
+      weight += items.length + items.reduce((most, item) => Math.max(most, this.weight(item)), 0);
+    }
+    if (key !== undefined) {
+      this.weights.set(key, weight);
+    }
+    return weight;
+  }
+
+  // The tint transform `value` in the alternate space `family`, kept by its object where it is one, and otherwise by `space`, the reference of the colour space it is in, where there is one.
+  tintTransform(family: 'DeviceCMYK' | 'DeviceGray', value: ReadonlyPdfDirectObject, space: PdfReference | undefined): TintTransform | 'colour-space' {
+    const key = value.kind === 'reference' ? `${family} ${referenceKey(value)}` : space === undefined ? undefined : `space ${referenceKey(space)}`;
     let known = key === undefined ? undefined : this.tints.get(key);
     if (known === undefined) {
-      known = readTintTransform(document, family, value);
+      known = this.readTintTransform(family, value);
       if (key !== undefined) {
         this.tints.set(key, known);
       }
     }
     return known;
+  }
+
+  // The tint transform built, with its alternate at tint 1.0, or `colour-space` where it cannot be read or does not give the alternate space's components.
+  private readTintTransform(family: 'DeviceCMYK' | 'DeviceGray', value: ReadonlyPdfDirectObject): TintTransform | 'colour-space' {
+    const owned = ownedCopy(value);
+    let tint: PdfFunction;
+    let weight: number;
+    try {
+      tint = this.reader(owned);
+      weight = this.weight(owned);
+    } catch (error: unknown) {
+      if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+        return 'colour-space';
+      }
+      throw error;
+    }
+    const outputs = this.evaluate(tint, weight, 1);
+    const full = outputs.length === (family === 'DeviceCMYK' ? 4 : 1) ? alternateOf(family, outputs) : undefined;
+    return full === undefined ? 'colour-space' : new TintTransform(family, tint, weight, full);
   }
 }
 
@@ -174,39 +274,16 @@ const cmykSpace = (document: LoadedDocument, space: ReadonlyPdfObjectWithoutData
   return range === undefined || (bounds.length === 8 && bounds.every((bound, at) => bound === at % 2)) ? { kind: 'cmyk', icc: true } : undefined;
 };
 
-// The function a Separation's tint transform is, its streams decoded.
-const tintFunction = (document: LoadedDocument, value: ReadonlyPdfDirectObject): PdfFunction =>
-  createPdfFunction(ownedCopy(value), item => {
-    if (item.kind !== 'reference') {
-      return item;
-    }
-    const object: PdfObject = document.get(item);
-    return object.kind === 'stream' ? { kind: 'stream', dictionary: object.dictionary, data: document.decodeStream(item).data } : object;
-  });
-
-// The colour in the alternate space the tint transform gives at `tint`, clamped to 0 to 1 as the walk clamps a resolved colour, as the model holds it.
-const alternateAt = ({ family, tint: transform }: { readonly family: string; readonly tint: PdfFunction }, tint: number): Cmyk | undefined =>
+// The colour in the alternate space `family` of a tint transform's outputs, clamped to 0 to 1 as the walk clamps a resolved colour, as the model holds it.
+const alternateOf = (family: string, outputs: ReadonlyArray<number>): Cmyk | undefined =>
   deviceCmyk(
     family,
-    transform([tint]).map(component => Math.min(1, Math.max(0, component))),
+    outputs.map(component => Math.min(1, Math.max(0, component))),
   );
 
-// The tint transform built, with its alternate at tint 1.0, or `colour-space` where it cannot be read or does not give the alternate space's components.
-const readTintTransform = (document: LoadedDocument, family: 'DeviceCMYK' | 'DeviceGray', value: ReadonlyPdfDirectObject): TintTransform | 'colour-space' => {
-  let tint: PdfFunction;
-  try {
-    tint = tintFunction(document, value);
-  } catch (error: unknown) {
-    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
-      return 'colour-space';
-    }
-    throw error;
-  }
-  const full = tint([1]).length === (family === 'DeviceCMYK' ? 4 : 1) ? alternateAt({ family, tint }, 1) : undefined;
-  return full === undefined ? 'colour-space' : new TintTransform(family, tint, full);
-};
-
-const modelOf = (document: LoadedDocument, reads: ImageReads, space: ReadonlyPdfObjectWithoutData | undefined): Model | ImageRefusal => {
+// The model of the colour space `entry`, the image's ColorSpace entry.
+const modelOf = (document: LoadedDocument, reads: ImageReads, entry: ReadonlyPdfDirectObject | undefined): Model | ImageRefusal => {
+  const space = resolve(document, entry);
   const cmyk = cmykSpace(document, space);
   if (cmyk !== undefined) {
     return cmyk;
@@ -246,7 +323,7 @@ const modelOf = (document: LoadedDocument, reads: ImageReads, space: ReadonlyPdf
       if (name === 'All' || name === 'None') {
         return 'colour-space';
       }
-      const tint = reads.tintTransform(document, familyName, transform);
+      const tint = reads.tintTransform(familyName, transform, entry?.kind === 'reference' ? entry : undefined);
       if (tint === 'colour-space') {
         return tint;
       }
@@ -466,7 +543,7 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
     });
     return alpha === undefined ? 'image-data' : pageImage(reads, rows.width, rows.height, { kind: 'mask' }, undefined, undefined, NO_SAMPLES, alpha, false);
   }
-  const model = modelOf(document, reads, resolve(document, dictionary.get(COLOR_SPACE)));
+  const model = modelOf(document, reads, dictionary.get(COLOR_SPACE));
   if (typeof model === 'string') {
     return model;
   }
@@ -518,7 +595,7 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   let approximation: PageImage['approximation'] = model.kind !== 'spot' && model.icc ? 'icc-profile-dropped' : undefined;
   if (model.kind === 'spot') {
     const held = new Set(samples);
-    if ([...held].some(level => !model.transform.linearAt(level))) {
+    if ([...held].some(level => !model.transform.linearAt(reads, level))) {
       approximation = 'tint-transform-linearized';
     }
   }
@@ -537,7 +614,7 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
 
 /**
  * Reads an image XObject and its soft mask once and unpacks them to 8-bit planes within `reads`, or gives why the image is refused.
- * Data that is damaged or that the reader does not decode is refused, not thrown; a limit the reads reach throws, as the reads throw it, and so does `reads` past its `maxRasterBytes`.
+ * Data that is damaged or that the reader does not decode is refused, not thrown; a limit the reads reach throws, as the reads throw it, and so does `reads` past its `maxRasterBytes` or `maxTintEvaluationBytes`.
  */
 export const readPageImage = (document: LoadedDocument, reads: ImageReads, reference: PdfReference): PageImage | ImageRefusal => {
   try {

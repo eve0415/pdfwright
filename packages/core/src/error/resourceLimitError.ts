@@ -82,6 +82,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-source-read-bytes` — Bytes one operation asks the `read` of a loaded document's RandomAccessSource for, bounded by maxSourceReadBytes.
  * - `max-structure-bytes` — Bytes one placement processes reading source objects it does not copy, bounded by maxStructureBytes.
  * - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
+ * - `max-tint-evaluation-bytes` — Bytes the tint transform evaluations of the Separation images that `convertPageToItems` of `@pdfwright/illustrator` converts count in one call, bounded by maxTintEvaluationBytes.
  * - `max-token-bytes` — Source bytes of a name, number or keyword, bounded by maxTokenBytes.
  * - `max-vertical-lookups` — Distinct lookups a font's vert features name, bounded by maxVerticalLookups.
  * - `max-vertical-substitutions` — Glyphs the Coverage tables of the single substitutions of a font's vert lookups cover in all, bounded by maxVerticalSubstitutions.
@@ -196,6 +197,7 @@ export type ResourceLimitReason =
   | 'max-source-read-bytes'
   | 'max-structure-bytes'
   | 'max-table-gap-entries'
+  | 'max-tint-evaluation-bytes'
   | 'max-token-bytes'
   | 'max-vertical-lookups'
   | 'max-vertical-substitutions'

@@ -358,6 +358,7 @@ const propagatedLimits = {
   'max-source-read-bytes': true,
   'max-structure-bytes': true,
   'max-table-gap-entries': false,
+  'max-tint-evaluation-bytes': false,
   'max-token-bytes': false,
   'max-vertical-lookups': false,
   'max-vertical-substitutions': false,

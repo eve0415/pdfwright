@@ -723,6 +723,74 @@ describe('convertPageToItems images', () => {
     expect([processed(1), processed(200)]).toStrictEqual([42_442, 650_234]);
   });
 
+  describe('maxTintEvaluationBytes', () => {
+    // Gold's alternate through a calculator program, t ↦ (0, 0.25t, 0.75t, 0.125t), as object 7.
+    const PROGRAM = '{ dup 0.25 mul exch dup 0.75 mul exch 0.125 mul 0 4 1 roll }';
+    const GOLD_PROGRAM = { number: 7, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1 0 1]', PROGRAM) };
+    // A stitching function over object 7 below tint 0.5 and Gold's Type 2 function above it: an evaluation counts 64, one for each of the two subfunctions, and the costlier of them, 64 and the program's bytes, not both.
+    const STITCHED = `<</FunctionType 3/Domain[0 1]/Functions[7 0 R ${GOLD_FUNCTION}]/Bounds[0.5]/Encode[0 0.5 0.5 1]>>`;
+    const STITCHED_WEIGHT = 64 + 2 + 64 + PROGRAM.length;
+    // Images 10 and 11, 2 by 1, each with its own direct colour space and stitching function, so that nothing they read is kept between them: each transform is evaluated at tint 1.0 and at the levels its image holds but 255, which is tint 1.0, five evaluations in all.
+    const DISTINCT_PAGE: SourcePage = {
+      content: 'q 20 0 0 30 10 40 cm /I10 Do Q q 20 0 0 30 100 40 cm /I11 Do Q',
+      resources: '/XObject<</I10 10 0 R/I11 11 0 R>>',
+      objects: [
+        GOLD_PROGRAM,
+        imageObject(10, `/Width 2/Height 1/BitsPerComponent 8/ColorSpace${separation('Gold', `/DeviceCMYK ${STITCHED}`)}`, [0, 128]),
+        imageObject(11, `/Width 2/Height 1/BitsPerComponent 8/ColorSpace${separation('Gold', `/DeviceCMYK ${STITCHED}`)}`, [64, 255]),
+      ],
+    };
+
+    it('counts each evaluation of a direct stitching function at 64, one for each subfunction and its costliest subfunction, five of them within five times that and throwing one byte short', () => {
+      expect(convert(DISTINCT_PAGE, { maxTintEvaluationBytes: 5 * STITCHED_WEIGHT }).placements).toStrictEqual(
+        placed([
+          raster({ space: 'spot', spot: GOLD, samples: new Uint8Array([0, 128]) }, opaque(2), AT_10_40, [2, 1]),
+          raster({ space: 'spot', spot: GOLD, samples: new Uint8Array([64, 255]) }, opaque(2), { x: 100, y: 40, width: 20, height: 30 }, [2, 1]),
+        ]),
+      );
+      const past = (): PageItems => convert(DISTINCT_PAGE, { maxTintEvaluationBytes: 5 * STITCHED_WEIGHT - 1 });
+      expect(past).toThrow(ResourceLimitError);
+      expect(past).toThrow(expect.objectContaining({ reason: 'max-tint-evaluation-bytes' }));
+    });
+
+    // `count` 1 by 1 images at levels 0 to count − 1 whose Separation space is object 8, a direct stitching function over a Type 4 transform of about 2,000 operators at object 7 that gives Gold's alternate after adding and taking away 1 a thousand times.
+    const LONG_PROGRAM = `{ ${'1 add 1 sub '.repeat(1000)}dup 0.25 mul exch dup 0.75 mul exch 0.125 mul 0 4 1 roll }`;
+    const LONG_WEIGHT = 64 + 1 + 64 + LONG_PROGRAM.length;
+    const sharedSpace = (count: number): SourcePage => {
+      const images = Array.from({ length: count }, (_, at) => imageObject(10 + at, `${ONE_BY_ONE}/ColorSpace 8 0 R`, [at]));
+      return {
+        content: images.map(({ number }) => `q 20 0 0 30 10 40 cm /I${String(number)} Do Q`).join(' '),
+        resources: `/XObject<<${images.map(({ number }) => `/I${String(number)} ${String(number)} 0 R`).join('')}>>`,
+        objects: [
+          { number: 7, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1 0 1]', LONG_PROGRAM) },
+          { number: 8, body: separation('Gold', '/DeviceCMYK <</FunctionType 3/Domain[0 1]/Functions[7 0 R]/Bounds[]/Encode[0 1]>>') },
+          ...images,
+        ],
+      };
+    };
+
+    // The processed bytes a conversion of `count` such images charges, within exactly the bytes count + 1 evaluations count.
+    const processedShared = (count: number): number => {
+      const document = loadDocument(sourcePdf(sharedSpace(count)));
+      const budget = createBudget([document]);
+      budget.run(() => convertPageToItems(document, 0, { placements: [AT_ORIGIN], maxTintEvaluationBytes: (count + 1) * LONG_WEIGHT }));
+      return budget.processedBytes.spent;
+    };
+    const pastShared = (): PageItems => convert(sharedSpace(200), { maxTintEvaluationBytes: 201 * LONG_WEIGHT - 1 });
+
+    it('builds a direct transform once for every image whose space is one object, so that 200 images evaluate it 201 times and charge the reads of their own data alone', () => {
+      expect([processedShared(1), processedShared(200)]).toStrictEqual([44_652, 539_014]);
+      expect(pastShared).toThrow(ResourceLimitError);
+      expect(pastShared).toThrow(expect.objectContaining({ reason: 'max-tint-evaluation-bytes' }));
+    });
+
+    it.each([-1, 1.5, Number.POSITIVE_INFINITY])('refuses a maxTintEvaluationBytes of %s', maxTintEvaluationBytes => {
+      const refused = (): PageItems => convert(GOLD_PAGE, { maxTintEvaluationBytes });
+      expect(refused).toThrow(InvalidArgumentError);
+      expect(refused).toThrow(expect.objectContaining({ argument: 'options.maxTintEvaluationBytes' }));
+    });
+  });
+
   describe('maxRasterBytes', () => {
     it('allocates the 4 samples and 1 alpha of a 1 by 1 CMYK image within 5 bytes and throws at 4', () => {
       expect(convert(BLACK_PAGE, { maxRasterBytes: 5 }).placements).toStrictEqual(placed([BLACK_RASTER]));
