@@ -90,6 +90,6 @@
  * They include the same placement of a group named by a string not marked as UTF-8, which leaves the catalog Version unread.
  * They include `walkGeometry` of the page whose `walkPaints` walks they pin, which also charges the points of each path and clipping path the content interpreter records for drawing.
  * They include a walk with no parsed-object cache of a page that opens a membership dictionary whose OCGs is an indirect array and one whose visibility expression is reached through a reference, whose groups the walk reads again for each paint's optional content groups.
- * They include a walk with no parsed-object cache of a page that selects twice a graphics state parameter dictionary whose OP, op and OPM entries are indirect objects, which the walk reads at each gs for the overprint of each paint.
+ * They include a walk with no parsed-object cache of a page that selects twice a graphics state parameter dictionary written directly in its resources, whose OP, op and OPM entries are indirect objects, which the walk reads at each gs for the overprint of each paint.
  */
 export const CHARGE_REVISION: number = 84;
