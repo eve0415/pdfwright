@@ -173,10 +173,11 @@ describe('results kept after the next content operation', () => {
       hidden: false,
       transform: [1, 0, 0, 1, 12, 8],
       sources: [{ kind: 'page' }],
+      optionalContentGroups: [],
       mark: 'colour',
     };
-    const first = { tag: 'First', mcid: undefined, optionalContent: undefined };
-    const second = { tag: 'Second', mcid: undefined, optionalContent: undefined };
+    const first = { tag: 'First', mcid: undefined, optionalContent: undefined, optionalContentGroups: [] };
+    const second = { tag: 'Second', mcid: undefined, optionalContent: undefined, optionalContentGroups: [] };
     const colour = { space: { family: 'DeviceRGB' }, substituted: false, alternate: undefined };
     expect({ paints, walk }).toStrictEqual({
       paints: [

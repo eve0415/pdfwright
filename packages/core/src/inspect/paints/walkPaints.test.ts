@@ -30,6 +30,7 @@ import {
 } from '../../testing/unreadableContent.ts';
 import { listColorants } from '../colorants/listColorants.ts';
 import { listFonts } from '../fonts/listFonts.ts';
+import { listOptionalContent } from '../optionalContent/listOptionalContent.ts';
 import { extractText } from '../text/extractText.ts';
 
 import { walkPaints } from './walkPaints.ts';
@@ -66,7 +67,7 @@ const walkOnce = (bytes: Uint8Array, options: WalkPaintsOptions): Walked => {
 };
 
 // What a caller judging a page reads from a walk: the paints as a set, without what only a paint at its place carries, whether the walk is complete and the codes of its warnings.
-const POSITIONAL: ReadonlySet<string> = new Set(['sequence', 'transform', 'sources', 'markedContent']);
+const POSITIONAL: ReadonlySet<string> = new Set(['sequence', 'transform', 'sources', 'markedContent', 'optionalContentGroups']);
 interface Judgement {
   readonly paints: ReadonlyArray<string>;
   readonly complete: boolean;
@@ -463,6 +464,197 @@ describe('paints that leave no mark', () => {
   });
 });
 
+// Groups A (130), B (131) and C (132, generation 2) are on; D (133) has only the intent Design, which the default configuration does not use, so it has no effect (ISO 32000-1:2008, 8.11.2.3). Membership dictionary M (140) has OCGs only, V (141) a valid VE naming other groups than its OCGs.
+const LAYER_CATALOG = '/OCProperties<</OCGs[130 0 R 131 0 R 132 2 R 133 0 R]/D<<>>>>';
+const LAYERS: ReadonlyArray<TestObject> = [
+  { number: 130, body: '<</Type/OCG/Name(A)>>' },
+  { number: 131, body: '<</Type/OCG/Name(B)>>' },
+  { number: 132, generation: 2, body: '<</Type/OCG/Name(C)>>' },
+  { number: 133, body: '<</Type/OCG/Name(D)/Intent/Design>>' },
+  { number: 140, body: '<</Type/OCMD/OCGs[130 0 R 133 0 R 131 0 R]>>' },
+  { number: 141, body: '<</Type/OCMD/OCGs[130 0 R]/VE[/Or 132 2 R [/Not 131 0 R]]>>' },
+];
+const LAYER_PROPERTIES = '/Properties<</A 130 0 R/B 131 0 R/C 132 2 R/U 133 0 R/M 140 0 R/V 141 0 R>>';
+const [GROUP_A, GROUP_B, GROUP_C] = [pdfReference(130, 0), pdfReference(131, 0), pdfReference(132, 2)];
+
+// The groups of each paint, and of each marked-content sequence open at it.
+const paintGroups = ({ paints }: Walked): ReadonlyArray<unknown> =>
+  paints.map(paint => [paint.operation, paint.optionalContentGroups, paint.markedContent.map(sequence => sequence.optionalContentGroups)]);
+
+const layered = (page: TestPage, objects: ReadonlyArray<TestObject>, options: WalkPaintsOptions = {}): Walked =>
+  walk(page, [...LAYERS, ...objects], options, LAYER_CATALOG);
+
+// Form F (100) is under B and opens C, then A again, inside it; image Im (101) is under A; annotation 102 is under A and its appearance (103) opens B.
+const NESTED_OBJECTS: ReadonlyArray<TestObject> = [
+  {
+    number: 100,
+    body: streamBody(
+      '/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 131 0 R/Resources<</Properties<</A 130 0 R/C 132 2 R>>>>',
+      `/OC /C BDC /OC /A BDC ${FILL} EMC EMC`,
+    ),
+  },
+  { number: 101, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/OC 130 0 R', '\u0000') },
+  { number: 102, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 130 0 R/AP<</N 103 0 R>>>>' },
+  { number: 103, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</Properties<</B 131 0 R>>>>', '/OC /B BDC 0 0 10 10 re S EMC') },
+];
+const NESTED_PAGE: TestPage = {
+  content: '/OC /A BDC /F Do EMC /OC /C BDC q 10 0 0 10 0 0 cm /Im Do Q EMC',
+  resources: `${LAYER_PROPERTIES}/XObject<</F 100 0 R/Im 101 0 R>>`,
+  entries: '/Annots[102 0 R]',
+};
+
+// OCProperties OCGs, its ON array and M's OCGs, read once for its visibility and again for its groups, count 1 + on + 2 × copies; with B listed and opened inside M, OCGs counts 2, and merging M's list with B's counts both, 2 more.
+const entriesWalked = (copies: number, on: number, nested: boolean): ReadonlyArray<string> => {
+  const objects: ReadonlyArray<TestObject> = [
+    { number: 130, body: '<</Type/OCG/Name(A)>>' },
+    { number: 131, body: '<</Type/OCG/Name(B)>>' },
+    { number: 140, body: `<</Type/OCMD/OCGs[${'130 0 R '.repeat(copies)}]>>` },
+  ];
+  const page: TestPage = {
+    content: nested ? `/OC /M BDC /OC /B BDC ${FILL} EMC EMC` : `/OC /M BDC ${FILL} EMC`,
+    resources: '/Properties<</M 140 0 R/B 131 0 R>>',
+  };
+  const catalog = `/OCProperties<</OCGs[130 0 R${nested ? ' 131 0 R' : ''}]/D<</ON[${'130 0 R '.repeat(on)}]>>>>`;
+  return paintsUntilRefused(loadDocument(textPdfBytes({ pages: [page], objects, catalog }), { maxObjectValues: 1_000_000 }), {});
+};
+
+const nestedGroups = (optionalContent: NonNullable<WalkPaintsOptions['optionalContent']>): ReadonlyArray<unknown> =>
+  paintGroups(layered(NESTED_PAGE, NESTED_OBJECTS, { annotations: 'printable', optionalContent }));
+
+describe('the optional content groups of each paint', () => {
+  it('names the groups of each named property list, as listOptionalContent reports them, and none for an inline list', () => {
+    const page: TestPage = {
+      content: `/OC /A BDC ${FILL} EMC /OC /M BDC ${FILL} EMC /OC /V BDC ${FILL} EMC /OC <</Type/OCG/Name(I)>> BDC ${FILL} EMC /OC /U BDC ${FILL} EMC ${FILL}`,
+      resources: LAYER_PROPERTIES,
+    };
+    const bytes = textPdfBytes({ pages: [page], objects: LAYERS, catalog: LAYER_CATALOG });
+    // ISO 32000-1:2008, 8.11.2.2, Table 99: a valid VE is used in preference to OCGs; 8.11.3.2: only a named property list is optional content.
+    expect([listOptionalContent(loadDocument(bytes), { pages: [] }).groups.map(group => group.reference), paintGroups(layered(page, []))]).toStrictEqual([
+      [GROUP_A, GROUP_B, GROUP_C, pdfReference(133, 0)],
+      [
+        ['fill', [GROUP_A], [[GROUP_A]]],
+        ['fill', [GROUP_A, GROUP_B], [[GROUP_A, GROUP_B]]],
+        ['fill', [GROUP_C, GROUP_B], [[GROUP_C, GROUP_B]]],
+        ['fill', [], [[]]],
+        ['fill', [], [[]]],
+        ['fill', [], []],
+      ],
+    ]);
+  });
+
+  it('names the groups of the OC entries of forms, images and annotations, one whose appearance is missing included', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      form(100, FILL, '/OC 130 0 R'),
+      { number: 101, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/OC 131 0 R', '\u0000') },
+      { number: 102, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 132 2 R/AP<</N 103 0 R>>>>' },
+      form(103, '0 0 10 10 re S'),
+      { number: 104, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 140 0 R>>' },
+    ];
+    const page: TestPage = {
+      content: '/F Do q 10 0 0 10 0 0 cm /Im Do Q',
+      resources: '/XObject<</F 100 0 R/Im 101 0 R>>',
+      entries: '/Annots[102 0 R 104 0 R]',
+    };
+    expect(paintGroups(layered(page, objects, { annotations: 'printable' }))).toStrictEqual([
+      ['fill', [GROUP_A], []],
+      ['image', [GROUP_B], []],
+      ['stroke', [GROUP_C], []],
+      ['annotation', [GROUP_A, GROUP_B], []],
+    ]);
+  });
+
+  it('lists the groups outermost first, each once, whichever of a sequence and a form, image or annotation encloses the other', () => {
+    expect(paintGroups(layered(NESTED_PAGE, NESTED_OBJECTS, { annotations: 'printable' }))).toStrictEqual([
+      ['fill', [GROUP_A, GROUP_B, GROUP_C], [[GROUP_A], [GROUP_C], [GROUP_A]]],
+      ['image', [GROUP_C, GROUP_A], [[GROUP_C]]],
+      ['stroke', [GROUP_A, GROUP_B], [[GROUP_B]]],
+    ]);
+  });
+
+  it('names the same groups in print mode and under a selection, and none when optional content is ignored', () => {
+    expect([nestedGroups('print'), nestedGroups({ on: [] }), nestedGroups('ignore')]).toStrictEqual([
+      nestedGroups('default'),
+      nestedGroups('default'),
+      [
+        ['fill', [], [[], [], []]],
+        ['image', [], [[]]],
+        ['stroke', [], [[]]],
+      ],
+    ]);
+  });
+
+  it('shares one frozen list between the paints under the same sequences and entries', () => {
+    const { paints } = layered({ content: `/OC /M BDC ${FILL} ${FILL} EMC`, resources: LAYER_PROPERTIES }, []);
+    const [first, second] = paints;
+    expect([
+      first?.optionalContentGroups,
+      first?.optionalContentGroups === second?.optionalContentGroups,
+      Object.isFrozen(first?.optionalContentGroups),
+    ]).toStrictEqual([[GROUP_A, GROUP_B], true, true]);
+    expect(() => {
+      Object.assign(first?.optionalContentGroups[0] ?? {}, { objectNumber: 1 });
+    }).toThrow(TypeError);
+    expect(() => {
+      Object.assign(first?.markedContent[0]?.optionalContentGroups ?? [], [GROUP_C]);
+    }).toThrow(TypeError);
+  });
+
+  it('builds the lists once for each value and each nesting of values, whatever sequences without optional content open inside them', () => {
+    // M names A and B; A inside M adds no group, so the nesting shares M's list.
+    const content = `/OC /M BDC /P BMC ${FILL} EMC /Q BMC ${FILL} EMC /OC /M BDC /OC /A BDC ${FILL} EMC EMC /OC /A BDC ${FILL} EMC EMC`;
+    const { paints } = layered({ content, resources: LAYER_PROPERTIES }, []);
+    const [first, second, third, fourth] = paints;
+    expect([
+      paints.map(paint => paint.optionalContentGroups),
+      first?.optionalContentGroups === second?.optionalContentGroups,
+      first?.optionalContentGroups === third?.optionalContentGroups,
+      first?.optionalContentGroups === fourth?.optionalContentGroups,
+      first?.markedContent[0] === second?.markedContent[0],
+      first?.markedContent[0]?.optionalContentGroups === third?.markedContent[1]?.optionalContentGroups,
+      third?.markedContent[2]?.optionalContentGroups === fourth?.markedContent[1]?.optionalContentGroups,
+    ]).toStrictEqual([
+      [
+        [GROUP_A, GROUP_B],
+        [GROUP_A, GROUP_B],
+        [GROUP_A, GROUP_B],
+        [GROUP_A, GROUP_B],
+      ],
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  it('merges each pair of lists once, so paints under different sequences that nest the same values share the merged list', () => {
+    // C inside M adds C to M's A and B; P and Q make the paints' sequences differ.
+    const content = `/OC /M BDC /OC /C BDC /P BMC ${FILL} EMC /Q BMC ${FILL} EMC EMC EMC`;
+    const [first, second] = layered({ content, resources: LAYER_PROPERTIES }, []).paints;
+    expect([[first?.optionalContentGroups, second?.optionalContentGroups], first?.optionalContentGroups === second?.optionalContentGroups]).toStrictEqual([
+      [
+        [GROUP_A, GROUP_B, GROUP_C],
+        [GROUP_A, GROUP_B, GROUP_C],
+      ],
+      true,
+    ]);
+  });
+
+  it(
+    'counts the arrays it reads again for the groups, and the groups of each pair of lists it merges, against the 1,000,000 entries of optional-content-entries',
+    { timeout: 60_000 },
+    () => {
+      expect([
+        entriesWalked(499_999, 1, false),
+        entriesWalked(499_999, 2, false),
+        entriesWalked(499_998, 0, true),
+        entriesWalked(499_998, 1, true),
+      ]).toStrictEqual([['fill DeviceGray 0'], ['optional-content-entries'], ['fill DeviceGray 0'], ['optional-content-entries']]);
+    },
+  );
+});
+
 describe('paints whose colour is unknown', () => {
   it('reports images, shadings and shading patterns as unknown, and an image mask in the fill colour', () => {
     const objects: ReadonlyArray<TestObject> = [
@@ -542,7 +734,15 @@ const concatenated = (chain: ReadonlyArray<readonly [number, number, number, num
 
 describe('transformation matrices that are not finite', () => {
   const RED: PaintColour = { space: { family: 'DeviceRGB' }, components: [1, 0, 0], substituted: false, alternate: undefined };
-  const COMMON = { inline: false, alpha: 1, blendMode: 'Normal', softMasked: false, transfer: false, sources: [{ kind: 'page' }] } as const;
+  const COMMON = {
+    inline: false,
+    alpha: 1,
+    blendMode: 'Normal',
+    softMasked: false,
+    transfer: false,
+    sources: [{ kind: 'page' }],
+    optionalContentGroups: [],
+  } as const;
 
   it('reports a paint under a NaN matrix without its transform, as unknown, and one optional content hides as leaving no mark', () => {
     const { paints, walk: result } = walk({ content: `${overflowing(40)}1 0 0 rg ${FILL} /OC /Off BDC ${FILL} EMC`, resources: PROPERTIES });
@@ -565,7 +765,8 @@ describe('transformation matrices that are not finite', () => {
           operation: 'fill',
           hidden: true,
           transform: undefined,
-          markedContent: [{ tag: 'OC', mcid: undefined, optionalContent: 'hidden' }],
+          markedContent: [{ tag: 'OC', mcid: undefined, optionalContent: 'hidden', optionalContentGroups: [pdfReference(10, 0)] }],
+          optionalContentGroups: [pdfReference(10, 0)],
           mark: 'none',
           noMarkBecause: 'optional-content',
         },
@@ -795,6 +996,7 @@ describe('alpha constants whose product is not finite', () => {
       transform: [1, 0, 0, 1, 0, 0],
       sources: [{ kind: 'page' }, { kind: 'form', objectNumber: 100 }],
       markedContent: [],
+      optionalContentGroups: [],
       mark: 'colour',
       colour: { space: { family: 'DeviceRGB' }, components: [1, 0, 0], substituted: false, alternate: undefined },
     } as const;
@@ -1460,8 +1662,8 @@ describe('the objects given to the callback', () => {
     const [first, second] = paints;
     expect([first?.markedContent, first?.markedContent === second?.markedContent, first === second, Object.isFrozen(first?.markedContent[1])]).toStrictEqual([
       [
-        { tag: 'OC', mcid: undefined, optionalContent: undefined },
-        { tag: 'P', mcid: 3, optionalContent: undefined },
+        { tag: 'OC', mcid: undefined, optionalContent: undefined, optionalContentGroups: [] },
+        { tag: 'P', mcid: 3, optionalContent: undefined, optionalContentGroups: [] },
       ],
       true,
       false,

@@ -318,6 +318,7 @@ const expectedInputs = {
   selectionStreamsSource: '46dc657cb82330fe053360c4023bbe269e5572fc1418c515fa6139d6e03f2907',
   selectionFormSource: '05ed3bd3387a57f1a035f3f1b787261886101e4f88a8d2abfd0fef20532b2343',
   selectionMembershipSource: '686b1897c7e325abdbf87a25a57777b9747aca984c171d40c7430c95982fbd1c',
+  paintGroupsSource: '2faed7479db7eb822dd93e3601a3be0a0281310b5dc97599a2f6ee4d8a9c9b1a',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1317,6 +1318,28 @@ const pageProfileSource = (): Uint8Array<ArrayBuffer> =>
     { number: 11, body: flate('/N 4', fograBytes) },
     { number: 12, body: flate('/N 4', outputProfileBytes) },
   ]);
+
+// A page that opens a membership dictionary whose OCGs is an indirect array and, inside it, one whose visibility expression VE is reached through a reference (ISO 32000-1:2008, 8.11.2.2, Table 99), each over a fill, so that collecting the groups of each paint reads both again.
+const paintGroupsSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[20 0 R 21 0 R 22 0 R]/D<<>>>>>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Properties<</M 40 0 R/V 42 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', '/OC /M BDC 0 0 10 10 re f /OC /V BDC 20 0 10 10 re f EMC EMC') },
+        { number: 20, body: '<</Type/OCG/Name(A)>>' },
+        { number: 21, body: '<</Type/OCG/Name(B)>>' },
+        { number: 22, body: '<</Type/OCG/Name(C)>>' },
+        { number: 40, body: '<</Type/OCMD/OCGs 41 0 R>>' },
+        { number: 41, body: '[20 0 R 21 0 R]' },
+        { number: 42, body: '<</Type/OCMD/OCGs[20 0 R]/VE 43 0 R>>' },
+        { number: 43, body: '[/Or 22 0 R [/Not 21 0 R]]' },
+      ],
+    },
+  ]).bytes;
 
 // A file whose three optional content groups are indirect objects, one named through an indirect string, behind a default configuration with OFF, Locked and an Order whose children array follows a group and whose labelled array is reached twice.
 const optionalContentSource = (): Uint8Array<ArrayBuffer> =>
@@ -3883,6 +3906,7 @@ const inputs = {
   selectionStreamsSource: selectionSource(['/OC /A BDC 0 0 1 rg 0 0 10 10 re f', 'EMC /OC /B BDC 1 0 0 rg 20 0 10 10 re f EMC', '0.5 g 40 0 10 10 re f']),
   selectionFormSource: selectionSource(['/Fm Do /OC /B BDC /Fm Do EMC q 1 0 0 1 20 0 cm /Fm Do Q']),
   selectionMembershipSource: selectionMembershipSource(),
+  paintGroupsSource: paintGroupsSource(),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -4841,6 +4865,16 @@ const chargeMeasurements = () => {
     'walkPaints.everyDraw': () => charged(paints, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.oncePerState': () => charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
     'walkGeometry.everyDraw': () => charged(paints, document => walkGeometry(document, 0, () => undefined)),
+    'walkPaints.optionalContentGroups': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.paintGroupsSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            walkPaints(document, 0, () => undefined);
+          },
+        };
+      }),
     'walkPaints.keptFormContent': () => chargedFormWalk(inputs.keptFormContentSource),
     'walkPaints.formContentPastBound': () => chargedFormWalk(inputs.formContentPastBoundSource),
     'walkPaints.longNames': () => charged(inputs.longNamesSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),

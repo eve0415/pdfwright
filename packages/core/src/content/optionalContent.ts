@@ -30,7 +30,7 @@ const TYPE = pdfName('Type').bytes;
 const POLICY = pdfName('P').bytes;
 const EXPRESSION = pdfName('VE').bytes;
 
-/** Array entries read for optional content in one inspection call: OCProperties OCGs; the default configuration's ON, OFF, Intent and AS arrays, each AS dictionary's Category and OCGs, and its categories once more for each group it lists; a group's Intent array; a membership dictionary's OCGs, one for a single group; the elements of each visibility expression array read; for `groupsOf`, each OCGs and visibility expression array it reads again to collect its groups, a direct visibility expression array once more to check that it is valid, and each group of a nested expression, direct or referenced, it adds to the expression containing it; and, in `listOptionalContent`, the default configuration's Locked array and the elements of each Order array read. */
+/** Array entries read for optional content in one inspection call: OCProperties OCGs; the default configuration's ON, OFF, Intent and AS arrays, each AS dictionary's Category and OCGs, and its categories once more for each group it lists; a group's Intent array; a membership dictionary's OCGs, one for a single group; the elements of each visibility expression array read; for `groupsOf`, each OCGs and visibility expression array it reads again to collect its groups, a direct visibility expression array once more to check that it is valid, and each group of a nested expression, direct or referenced, it adds to the expression containing it; for each distinct pair of lists of groups `walkPaints` and `walkGeometry` merge for a paint, the groups of both lists; and, in `listOptionalContent`, the default configuration's Locked array and the elements of each Order array read. */
 export const MAX_OPTIONAL_CONTENT_ENTRIES = 1_000_000;
 
 /** Nested arrays of one visibility expression, the outermost counting 1. */
@@ -674,6 +674,11 @@ export class OptionalContent {
   /** Gives back what the reader took through the `held` it was made with, which its maker calls when the call ends. */
   releaseHeld(): void {
     this.reads.releaseHeld();
+  }
+
+  /** Charges `count` entries to the reader's budget of MAX_OPTIONAL_CONTENT_ENTRIES, for work a caller does over the groups `groupsOf` gives, and throws ResourceLimitError `optional-content-entries` past it. */
+  chargeEntries(count: number): void {
+    this.reads.charge(count);
   }
 
   /**

@@ -1,5 +1,5 @@
 {
-  "revision": 82,
+  "revision": 83,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -97,6 +97,7 @@
     "walkPaints.everyDraw": 36008,
     "walkPaints.oncePerState": 35796,
     "walkGeometry.everyDraw": 41528,
+    "walkPaints.optionalContentGroups": 32226,
     "walkPaints.keptFormContent": 10535686,
     "walkPaints.formContentPastBound": 10535852,
     "walkPaints.formContentPastCount": 283061286,

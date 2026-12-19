@@ -446,6 +446,8 @@ export interface MarkedContent {
   readonly optionalContent: 'visible' | 'hidden' | undefined;
   /** Under `optionalContentRecording: 'record'`, for BDC with the tag OC and a named property list, the entry of the Properties resource the name selects, as written, a reference to the group or membership dictionary where it is indirect, whatever optional content the interpretation reads (ISO 32000-1:2008, 8.11.3.2); absent for other sequences, for an inline property list, which 8.11.3.2 does not make optional content, and when nothing is recorded. */
   readonly optionalContentValue?: PdfDirectObject;
+  /** Present with `optionalContentValue`: how many of the `optionalContentValues` of a paint inside the sequence enclose it, those of the stream the sequence began in, so that a consumer can order the two lists by nesting; a stream drawn inside the sequence continues it and adds its own entries after them. */
+  readonly optionalContentDepth?: number;
   /** The position, among the open sequences, of the innermost one that optional content hides, this one included; undefined when none is hidden. */
   readonly hiddenFrom: number | undefined;
   /** The same for a sequence that optional content hides in a reading renderers agree on (see `PaintEvent.contested`). */
@@ -581,6 +583,8 @@ export interface MissingAppearanceEvent {
   readonly contested: boolean;
   readonly reason: 'no-normal-appearance' | 'need-appearances';
   readonly sequence: number;
+  /** Under `optionalContentRecording: 'record'`, the annotation's OC entry, as written, which 8.11.3.3 applies to it; absent when it has none and when nothing is recorded. */
+  readonly optionalContentValue?: PdfDirectObject;
 }
 
 /** What a paint draws: a path filled or stroked by the fill rule, the glyphs of text in a font other than Type 3, whose glyph procedures report their own paints, an image XObject or image mask with its dictionary, an inline image with its parameters under their full key names (Table 93), or a shading. */
@@ -741,7 +745,7 @@ export interface InterpretOptions extends InterpretHandlers {
   /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
   readonly optionalContent?: OptionalContent | 'ignore';
   /**
-   * `record` keeps which optional content each paint is under, whatever `optionalContent` says: the value the named property list of each BDC with the tag OC selects, on its `MarkedContent`, and the OC entries of the annotation, forms and image drawing each paint, on the paint event's `optionalContentValues`, which OptionalContent `groupsOf` turns into groups; and it calls `optionalContentNamed` with each of those values where the content reaches it. It reads nothing more than the entries it keeps, and charges nothing. `off`, the default, keeps none of them and calls no `optionalContentNamed`. A draw `once-per-state` skips makes no events, so nothing is recorded for it, and `optionalContentNamed` is refused with `once-per-state`.
+   * `record` keeps which optional content each paint is under, whatever `optionalContent` says: the value the named property list of each BDC with the tag OC selects, on its `MarkedContent` with its `optionalContentDepth`, the OC entries of the annotation, forms and image drawing each paint, on the paint event's `optionalContentValues`, and the OC entry of an annotation whose appearance is missing, on its MissingAppearanceEvent, which OptionalContent `groupsOf` turns into groups; and it calls `optionalContentNamed` with each of those values where the content reaches it. It reads nothing more than the entries it keeps, and charges nothing. `off`, the default, keeps none of them and calls no `optionalContentNamed`. A draw `once-per-state` skips makes no events, so nothing is recorded for it, and `optionalContentNamed` is refused with `once-per-state`.
    */
   readonly optionalContentRecording?: 'off' | 'record';
   /**
@@ -3943,7 +3947,9 @@ class Interpreter {
           tag: nameBytes(tag),
           properties,
           optionalContent: shown,
-          ...(marksOptional && this.reached(named) !== undefined ? { optionalContentValue: named } : null),
+          ...(marksOptional && this.reached(named) !== undefined
+            ? { optionalContentValue: named, optionalContentDepth: step.scope.optionalContentValues.length }
+            : null),
           hiddenFrom: hides ? position : this.markedContent.at(-1)?.hiddenFrom,
           agreedFrom: visibility === 'hidden' ? position : this.markedContent.at(-1)?.agreedFrom,
           textObject: this.textObject,
@@ -4138,6 +4144,8 @@ class Interpreter {
         }
         const constructed = widget && needAppearances === true;
         if (constructed || decoded === undefined) {
+          // Kept for the report alone: no appearance is drawn here, so `optionalContentNamed`, which names what the drawn content reaches, is not called.
+          const recorded = this.recording ? annotation.get(OPTIONAL_CONTENT) : undefined;
           stopAt(
             missingAppearance({
               index,
@@ -4146,6 +4154,7 @@ class Interpreter {
               contested: hidden === 'contested',
               reason: constructed && !undecodable ? 'need-appearances' : 'no-normal-appearance',
               sequence: this.sequence++,
+              ...(recorded === undefined ? null : { optionalContentValue: recorded }),
             }),
           );
         }
