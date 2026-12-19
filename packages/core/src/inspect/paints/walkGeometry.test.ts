@@ -559,12 +559,41 @@ const PARITY_PAGES: ReadonlyArray<ParityPage> = [
     [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Matrix[2 0 0 2 5 5]', '1 1 3 3 re W n 0 0 5 5 re f') }],
     {},
   ],
+  [
+    'a form whose data does not inflate',
+    { content: `/F Do ${TRIANGLE} f`, resources: '/XObject<</F 100 0 R>>' },
+    [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Filter/FlateDecode', 'not deflated') }],
+    {},
+  ],
+  [
+    'an annotation appearance whose data does not inflate',
+    { content: `${TRIANGLE} f`, entries: '/Annots[100 0 R]' },
+    [
+      { number: 100, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 101 0 R>>>>' },
+      { number: 101, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Filter/FlateDecode', 'not deflated') },
+    ],
+    { annotations: 'printable' },
+  ],
+  ['a string as the operand of w', { content: `(x) w ${TRIANGLE} S` }, [], {}],
 ];
 
 describe('parity with walkPaints', () => {
   it.each(PARITY_PAGES)('gives the paints, warnings and result of walkPaints on a page with %s', (_name, page, objects, { catalog, ...options }) => {
     const [painted, geometry] = both(bytesOf(page, objects, catalog), options);
     expect(geometry).toStrictEqual(painted);
+  });
+
+  // The pages of damaged content above, which a draw handler interprets otherwise than walkPaints does, so that their parity is not that of two walks without a warning.
+  it('warns of damaged content as walkPaints does, and is incomplete', () => {
+    const damaged = PARITY_PAGES.slice(-3).map(([_name, page, objects, { catalog, ...options }]) => {
+      const { walk } = walked(bytesOf(page, objects, catalog), options);
+      return [walk.complete, walk.warnings.map(({ code }) => code)];
+    });
+    expect(damaged).toStrictEqual([
+      [false, ['content-unreadable']],
+      [false, ['content-unreadable']],
+      [false, ['bad-operands']],
+    ]);
   });
 
   // The interpreter's clip events, with each path mapped by its matrix, as walkGeometry should give them; the areas of tiling patterns are walkGeometry's own.
