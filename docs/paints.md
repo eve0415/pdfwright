@@ -67,7 +67,7 @@ Compare defined text with `===`, since `trim()` can remove a leading U+00A0 (`#C
 
 ## What a paint carries
 
-Each paint also carries its operation, alpha, blend mode, soft mask, transform, the content streams it is in and its open marked content.
+Each paint also carries its operation, alpha, blend mode, soft mask, transform, the content streams it is in, its open marked content and the optional content groups it is under ([Optional content](#optional-content)).
 A paint whose current transformation matrix is not finite has `transform: undefined`, with a `bad-operands` warning and `complete: false`, so no `transform` holds NaN or infinity; it still says `none` where it leaves no mark. The paints of a tiling pattern's cell that a paint under such a matrix draws are reported the same way, since the area the cell fills has no position, though the pattern matrix that places the cell is finite.
 A paint whose alpha, the product of its alpha constants and those of its groups, is not finite has `alpha: undefined`, with a `bad-operands` warning and `complete: false`; what it marks is judged from that product as for any other paint.
 What it shares with other paints is frozen, so the walk allocates one object a paint.
@@ -79,6 +79,17 @@ Optional content is read as `listColorants` reads it, apart from what it hides o
 `optionalContent: 'ignore'` reads every paint as visible.
 An `OptionalContentSelection` turns on the groups it names and turns off every other, as it does there; it is copied when the walk starts, so a `visit` that changes its `on` array changes nothing.
 
+Each marked-content sequence with the tag `OC` and a named property list gives in `optionalContentGroups` the groups whose states decide its visibility, as references in the order first named:
+
+- a group gives itself
+- a membership dictionary gives the groups of its visibility expression `VE` where that is valid, and otherwise those of its `OCGs` (ISO 32000-1:2008, 8.11.2.2, Table 99), whatever their states, its policy and its `Not` operators
+- a group that `OCProperties` `OCGs` does not list, or whose intents the configuration does not use, has no effect and is left out (8.11.2.3)
+
+Any other sequence gives an empty list, and so does an inline property list, which 8.11.3.2 does not make optional content.
+Each paint gives in `optionalContentGroups` the groups of the sequences open at it and of the `OC` entries of the annotation, forms and image drawing it (8.11.3.3), outermost first and each once; an annotation without an appearance gives those of its own `OC` entry.
+With `optionalContent: 'ignore'` every list is empty, since that mode reads no optional content.
+Compare the references by object number and generation, as `listOptionalContent` reports the groups.
+
 ## Walking a form once for each state
 
 `forms: 'once-per-state'` walks a form XObject's paints once for each distinct state that can change them and skips the form's later draws in an equal state, so a page that places one symbol thousands of times costs its distinct content rather than every placement.
@@ -86,7 +97,7 @@ An `OptionalContentSelection` turns on the groups it names and turns off every o
 
 ### What a skipped draw reports
 
-A skipped draw reports nothing: no paints, no warnings, and so no transform, sources or marked content for that placement.
+A skipped draw reports nothing: no paints, no warnings, and so no transform, sources, marked content or optional content groups for that placement.
 `paints` and `operations` count only what was walked.
 `visit` is called only for the paints walked, so it is called fewer times than in `every-draw`, and a callback that acts on its nth call, or returns `'stop'` after a count, sees a different paint there.
 
@@ -101,7 +112,7 @@ Since a skipped draw decodes nothing, a walked draw can decode the form where th
 
 What stays equal to `every-draw` is:
 
-- the set of paints compared without `sequence`, `transform`, `sources` and `markedContent`
+- the set of paints compared without `sequence`, `transform`, `sources`, `markedContent` and `optionalContentGroups`
 - the warning codes when both walks keep all warnings
 - `complete`
 - every judgement made from that set, such as whether the page paints only white
