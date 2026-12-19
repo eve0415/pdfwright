@@ -33,7 +33,7 @@ import { PAGE_NESTING } from '../page/drawPage.ts';
 
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
 import { ItemPoints, convertSettings } from './convertOptions.ts';
-import { glyphClip, glyphGeometries, glyphRefusal, glyphsEncloseArea } from './convertText.ts';
+import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsEncloseArea } from './convertText.ts';
 import { ImageReads, defaultSpace, orientation, readPageImage } from './pageImages.ts';
 import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
 import { ACCURACY, compose, penWidth, singularValues } from './transform.ts';
@@ -88,7 +88,7 @@ export interface ConvertPageToItemsOptions {
   /** The most bytes the whole call may process, the walk and every read of an image together, through one budget of `createBudget` that nests inside a caller's own; past it ResourceLimitError `max-processed-bytes`. By default each read is bounded by the document's limits alone. */
   readonly maxProcessedBytes?: number;
   /**
-   * The most points the items of every placement may hold together, 2,097,152 by default: each control point of each path and clip in the result, each subpath's start included, of each placement's own `clip` and box clip too, and four for each raster, counted each time the result holds it and before it is added (CWE-770). The model holds a point as an array in a segment object, about 118 to 146 bytes of heap on Node, so the default bounds the result's vector heap at about 250 to 300 MiB, where `maxPathPoints` counts the walk's points once however many placements copy them. Past it, ResourceLimitError `max-item-points`.
+   * The most points the items of every placement may hold together, 2,097,152 by default: each control point of each path and clip in the result, each subpath's start included, of each placement's own `clip` and box clip too, and four for each raster, counted each time the result holds it and before it is added (CWE-770); the points of a text paint's glyphs, and of a text clip's, are checked against what remains before their outlines are mapped, so that text past it throws even where its items would be refused as off the canvas. The model holds a point as an array in a segment object, about 118 to 146 bytes of heap on Node, so the default bounds the result's vector heap at about 250 to 300 MiB, where `maxPathPoints` counts the walk's points once however many placements copy them. Past it, ResourceLimitError `max-item-points`.
    * Neither this nor `maxRasterBytes` bounds the native data `writeIllustratorPdf` writes, which grows with each placement of a raster even when the placements share its samples: about 510 placements of a design with one 300 × 300 image pass `readIllustratorPdf`'s default `maxNativeBytes` of 256 MiB.
    */
   readonly maxItemPoints?: number;
@@ -873,6 +873,10 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
   const areaOfNode = (node: PaintClip): { readonly clip: PathGeometry; readonly onCanvas: boolean } => {
     let known = areas.get(node);
     if (known === undefined) {
+      // A text clip maps an outline again for each glyph, so its points are checked before it is mapped.
+      if (node.glyphs !== undefined) {
+        points.ensure(glyphPoints(node.glyphs));
+      }
       const clip = clipArea(node, matrix);
       known = { clip, onCanvas: onCanvas(clip) };
       areas.set(node, known);
@@ -880,12 +884,18 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     return known;
   };
   const placedOnCanvas = onCanvas(placement.clip) && (box === undefined || onCanvas(box));
-  // Adds the items of one paint, all of one kind, inside their containers, or gives the construct that keeps the writer from writing one of them there and adds none.
-  const emit = ({ containers, levels }: Chain, items: ReadonlyArray<PathItem | RasterItem>, alpha: number): 'nesting-depth' | 'off-canvas' | undefined => {
+  // Adds the items of one paint, all of `kind`, inside their containers, or gives the construct that keeps the writer from writing one of them there and adds none; the items are built once they are known to nest.
+  const emit = (
+    { containers, levels }: Chain,
+    kind: 'path' | 'raster',
+    itemsOf: () => ReadonlyArray<PathItem | RasterItem>,
+    alpha: number,
+  ): 'nesting-depth' | 'off-canvas' | undefined => {
     // A path is drawn inside one q of its own, and a raster inside two, its own and the image operator's.
-    if (base + levels + PAGE_NESTING[items[0]?.kind === 'raster' ? 'raster' : 'path'] + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
+    if (base + levels + PAGE_NESTING[kind] + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
       return 'nesting-depth';
     }
+    const items = itemsOf();
     if (
       !placedOnCanvas ||
       !items.every(item => onCanvas(item.kind === 'path' ? item.geometry : boundsOutline(item.bounds))) ||
@@ -952,7 +962,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     }
     if (draw.kind === 'image') {
       const raster = rasterOf(draw, matrix);
-      const outcome = typeof raster === 'string' ? raster : emit(draw.chain, [raster], draw.alpha);
+      const outcome = typeof raster === 'string' ? raster : emit(draw.chain, 'raster', () => [raster], draw.alpha);
       if (outcome === undefined) {
         approximate(draw);
       } else {
@@ -965,21 +975,24 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     if (pair !== undefined) {
       at++;
     }
-    // Every draw has a segment, which keeps a geometry under any matrix.
-    const geometries = geometriesOf(draw, matrix);
-    if (geometries.length === 0) {
+    // Every draw has a segment, which keeps a geometry under any matrix. A path's geometry, which the walk's limit on one path's points bounds, is built here; a text paint's, which maps an outline again for each glyph showing it, only once its points are checked against what maxItemPoints leaves.
+    const shown = 'segments' in draw.shape ? geometriesOf(draw, matrix) : glyphPoints(draw.shape);
+    if (shown === 0 || (typeof shown !== 'number' && shown.length === 0)) {
       continue;
     }
+    const geometries = (): ReadonlyArray<PathGeometry> => {
+      if (typeof shown !== 'number') {
+        return shown;
+      }
+      points.ensure(shown);
+      return geometriesOf(draw, matrix);
+    };
     if (draw.kind === 'stroke') {
       const width = strokeWidth(draw);
       const outcome =
         typeof width === 'string'
           ? width
-          : emit(
-              draw.chain,
-              geometries.map(geometry => ({ kind: 'path', geometry, stroke: strokeOf(draw, width) })),
-              draw.alpha,
-            );
+          : emit(draw.chain, 'path', () => geometries().map(geometry => ({ kind: 'path', geometry, stroke: strokeOf(draw, width) })), draw.alpha);
       if (typeof outcome === 'string') {
         refuse(outcome);
       } else {
@@ -995,7 +1008,8 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     const stroke = pair !== undefined && typeof width === 'number' ? strokeOf(pair, width) : undefined;
     const outcome = emit(
       draw.chain,
-      geometries.map(geometry => (stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke })),
+      'path',
+      () => geometries().map(geometry => (stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke })),
       draw.alpha,
     );
     if (outcome !== undefined) {

@@ -60,6 +60,32 @@ export const glyphRefusal = (glyphs: ReadonlyArray<PaintGlyph> | undefined): Ref
   return undefined;
 };
 
+/** The control points of what `glyphGeometries` gives for the glyphs, counted from their outlines without mapping them: for each subpath with a segment, its start and 1, 2 or 3 for each line, quadratic or cubic curve. */
+export const glyphPoints = (glyphs: ReadonlyArray<PaintGlyph>): number => {
+  let total = 0;
+  for (const { outline } of glyphs) {
+    if (outline?.kind !== 'outline') {
+      continue;
+    }
+    let subpath = 0;
+    for (const letter of outline.path.segments) {
+      if (letter === 'm') {
+        subpath = 0;
+      } else if (letter === 'l') {
+        subpath += 1;
+      } else if (letter === 'q') {
+        subpath += 2;
+      } else if (letter === 'c') {
+        subpath += 3;
+      } else {
+        total += subpath === 0 ? 0 : subpath + 1;
+        subpath = 0;
+      }
+    }
+  }
+  return total;
+};
+
 /** Whether some glyph's outline encloses area. */
 export const glyphsEncloseArea = (glyphs: ReadonlyArray<PaintGlyph>): boolean => glyphs.some(hasSegment);
 

@@ -608,6 +608,21 @@ describe('maxItemPoints', () => {
     expect(below).toThrow(ResourceLimitError);
     expect(below).toThrow(expect.objectContaining({ reason: 'max-item-points' }));
   });
+
+  // A character spacing of 9,000 puts the second glyph past the canvas, so that the paint, or the clip, is refused as off the canvas once its points are within the figure. l holds 4 points and o 18; the label CFF font's あ holds 11, a square of 4 and a counter of 7.
+  it.each([
+    ['TrueType text', 'BT /T 16 Tf 9000 Tc 10 20 Td (lo) Tj ET'],
+    ['CFF text', 'BT /C 16 Tf 9000 Tc 10 20 Td <00010001> Tj ET'],
+    ['a text clip', 'q BT /T 16 Tf 9000 Tc 7 Tr 10 20 Td (lo) Tj ET 0 0 0 1 k 0 0 100 50 re f Q'],
+  ])('checks the points of %s before mapping its glyphs, at the figure and one below', (_name, content) => {
+    const page: SourcePage = { content };
+    expect(convert(page, { maxItemPoints: 22 }).placements).toStrictEqual([
+      { item: undefined, refused: [{ construct: 'off-canvas', count: 1 }], approximated: [] },
+    ]);
+    const below = (): PageItems => convert(page, { maxItemPoints: 21 });
+    expect(below).toThrow(ResourceLimitError);
+    expect(below).toThrow(expect.objectContaining({ reason: 'max-item-points' }));
+  });
 });
 
 describe('maxPathPoints', () => {

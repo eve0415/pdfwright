@@ -258,10 +258,15 @@ export class ItemPoints {
 
   /** Counts `points` more, or throws ResourceLimitError `max-item-points` where they would take the call past `maxItemPoints`. */
   count(points: number): void {
+    this.ensure(points);
+    this.counted += points;
+  }
+
+  /** Throws ResourceLimitError `max-item-points` where `points` more would take the call past `maxItemPoints`, counting none of them, so that items can be checked before they are built. */
+  ensure(points: number): void {
     if (points > this.maxItemPoints - this.counted) {
       throw new ResourceLimitError('max-item-points', `convertPageToItems: the items' points exceed maxItemPoints (${String(this.maxItemPoints)})`);
     }
-    this.counted += points;
   }
 
   /** Counts the control points of a geometry: a subpath's start, and the end point and control points of each of its segments. */
