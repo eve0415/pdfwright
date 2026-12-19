@@ -188,12 +188,15 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 
 ## Walking geometry
 
-`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same warnings, `complete` and counts, and gives each paint two more fields:
+`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same warnings, `complete` and counts, and gives each paint three more fields:
 
 - `path`, for a `fill` or a `stroke`: the path it paints, in the page's default user space
 - `line`, for a `stroke` or a `text-stroke`: the line parameters it is stroked with
+- `clip`: the innermost node of the clip in force, `undefined` where nothing clips the paint
 
-Every other paint has both fields, set to `undefined`.
+Every other paint has `path` and `line`, set to `undefined`.
+
+Between the paints, `visit` is also given an event for each clip node, whose `operation` is `clip`; [Clips](#clips) describes them. They are not paints, and `paints` does not count them.
 
 A painting operator with no current path, such as `S` at the start of a stream or after `n`, still gives its paints, with `path: undefined`, no warning and `complete` unchanged.
 
@@ -208,9 +211,9 @@ A path is given in a compact form, since a page can paint millions of points:
 - A subpath is closed exactly when it ends in `h`, as `h`, `re`, `s`, `b` and `b*` close it. A fill closes an open subpath without marking it closed.
 - `rule` is `even-odd` for `f*`, `B*` and `b*`, and `nonzero` for every other operator, strokes included (8.5.3, Table 60).
 
-The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object, so `paint.path === previous.path` pairs them. Two operators that paint the same points give two objects.
+The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object, so `paint.path === previous.path` pairs them. This holds where both are in plain colours: where one is in a tiling pattern's colour, its area is given as a clip node with the same `path` object, before the paint of the other. Two operators that paint the same points give two objects.
 
-The paths of a form, tiling cell, Type 3 glyph procedure, soft-mask group or annotation appearance are given at each draw, mapped through its matrix and the matrix that draws it. A tiling pattern's paint is not a paint, so the area it fills has no path; its cell's paths are given once for each paint that draws the pattern, at the cell's position in pattern space mapped to the page, not once for each tile.
+The paths of a form, tiling cell, Type 3 glyph procedure, soft-mask group or annotation appearance are given at each draw, mapped through its matrix and the matrix that draws it. A tiling pattern's paint is not a paint, so the area it fills is given as a clip node (see [Tiling patterns](#tiling-patterns)); its cell's paths are given once for each paint that draws the pattern, at the cell's position in pattern space mapped to the page, not once for each tile.
 
 A paint that optional content hides still has its path.
 
@@ -220,11 +223,43 @@ A paint that optional content hides still has its path.
 The values are in user space, and the paint's `transform` maps the pen to the page.
 An empty `dash` is a solid line (8.4.3.6).
 
+### Clips
+
+The clip in force is the intersection of a chain of clipping paths ([ISO 32000-1:2008, 8.5.4](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)). A paint's `clip` is the innermost node of that chain, and each node's `parent` is the node it intersects, the outermost having none, so the chain is read through `parent` with no array for each paint.
+Nodes are frozen and shared: every paint under the same clip carries the same object, and `q` and `Q` restore the node as they restore the rest of the graphics state (8.4.4). Each node's `id` numbers it from 0 in the order the walk gives the nodes. A form drawn twice gives two nodes for its BBox.
+
+A node's `kind` says what made it:
+
+- `path`: a path that `W` or `W*` made, with `path` its points under the rule of `W` or `W*`
+- `bbox`: the BBox of a form (8.10.1), tiling pattern cell (8.7.3.1, Table 75), soft-mask group (11.6.5.2) or annotation appearance (12.5.5), under the matrix that maps it to the page, as `path`
+- `glyphs`: the glyphs a text object showed in render modes 4 to 7, at its `ET` (9.3.6), with `glyphs`
+- `pattern-fill` and `pattern-stroke`: the area a path painted in a tiling pattern's colour fills or strokes, with `path`, and `line` for a stroke
+
+Each glyph of a `glyphs` node gives `matrix`, which maps its glyph space, 1,000 units to the text space unit, to the page (9.2.4, 9.4.4), `font`, the key `listFonts` gives its font, and `gid`, the glyph index a CIDFontType2 font gives its CID. The glyphs' outlines are not read, so a caller treats the area of a text clip as unknown. Text in a Type 3 font is drawn in every render mode but 3 and adds no clip, since only mode 3 has any effect on it (9.3.6), so in mode 7 it gives the paints of its glyph procedures and no node.
+
+Each node is given to `visit` once, as an event `{ operation: 'clip', clip, sources, markedContent, hidden }`, where it is made:
+
+- a path `W` or `W*` made, after the paints of the operator that ends the path, since the clip is set after painting (8.5.4), and with no paint for `n`
+- a BBox, as the first event of the stream it clips
+- a text clip, at `ET`
+- the area of a tiling pattern, before the paints of its cell
+
+`sources` and `markedContent` are those a paint there would carry. `hidden` says whether optional content hides the content around the clip; the clip applies either way (8.11.3.1), so a clip set inside one layer bounds the paints of the next.
+
+### Tiling patterns
+
+A tiling pattern paints by repeating its cell over the area a path encloses or its stroke covers (8.7.3.1). The paint is not a paint of its own; its area is given as a `pattern-fill` or `pattern-stroke` node whose parent is the clip in force at the paint, before the cell's paints, so a cell that paints nothing still gives its area.
+The node of the cell's BBox takes the area as its parent, so the cell's paints carry the BBox, the area and the clip in force on the page. A paint without a path, such as text, gives no area node, and its cell's BBox takes the clip in force at the paint as its parent.
+A cell's paints and clips are given once for each paint that draws the pattern, at the cell's position in pattern space mapped to the page, not once for each tile; a renderer draws the cell once and repeats it.
+
+A soft-mask group is drawn in a context of its own (11.6.5.2), so the chain of its paints starts at its BBox node, which has no parent, wherever its `gs` sets it.
+
 ### Points that are not finite
 
 Products of finite `cm` operands can take the current transformation matrix, or a point it maps, past the finite numbers.
 A path with such a point is given as `path: undefined`, with a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`.
 Where the paint's `transform` is `undefined` too, the warning `walkPaints` gives for it stands for both.
+A clip node is given with `path: undefined`, or `glyphs: undefined` where a glyph's matrix is not finite, with the same warning.
 
 ### What the walk adds
 
@@ -234,11 +269,11 @@ Where the paint's `transform` is `undefined` too, the warning `walkPaints` gives
 - the clipping paths a page keeps at once count against 65,536, past which it throws `clip-paths`
 - the glyphs that text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws `clip-glyphs`
 
-`maxPathPoints` bounds the points of the paths the walk reports over the page, 16,777,216 by default. A path in a form or another stream is counted each time it is drawn, and the path a fill and stroke share is counted once. Past it, the walk throws `ResourceLimitError` with reason `max-path-points` before it maps the path. One path holds at most 1,048,576 points whatever `maxPathPoints` is, past which the walk throws `path-points`, as `renderPage` does.
+`maxPathPoints` bounds the points of the paths the walk reports over the page, those of paints and of clip nodes, 16,777,216 by default. A path in a form or another stream is counted each time it is drawn, a clip node once, when its event is given, and a path that paints and clip nodes share once, so a form of 5 points drawn 1,000 times counts 9,000 with the 4 points of its BBox at each draw. Past it, the walk throws `ResourceLimitError` with reason `max-path-points` before it maps the path. One path holds at most 1,048,576 points whatever `maxPathPoints` is, past which the walk throws `path-points`, as `renderPage` does.
 
 The walk charges the processed bytes `walkPaints` charges, and what the content interpreter charges for what it records for drawing, among them 16 bytes for each point of a path or clipping path, 544 for each clipping path and 48 for each glyph of a text clip.
 
-It reports no clipping paths, so of each clipping path a page keeps until `Q` or the end of its stream it holds the verbs, one byte each, and not the points, except for a path that is a single move.
+Of each clipping path a page keeps until `Q` or the end of its stream, it holds the verbs, one byte each, and the points, 16 bytes each.
 
 It takes no `forms` option, since a form draw that `once-per-state` skips would lose its geometry: the state it compares leaves out the transformation matrix and the clip. A `forms` option, or `annotations: 'view'`, throws `InvalidArgumentError`.
 
