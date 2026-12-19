@@ -912,6 +912,15 @@ describe('text glyphs', () => {
       ],
     ]);
   });
+
+  it('gives no glyphs under a CTM that is not finite, with the warning of its transform alone', () => {
+    const { paints, walk } = walked(bytesOf({ content: `${overflowing(40)}BT /F1 10 Tf (A) Tj ET`, resources: HELVETICA_RESOURCES }, HELVETICA));
+    expect([paints.map(({ operation, transform, glyphs }) => [operation, transform, glyphs]), walk.complete, warned(walk)]).toStrictEqual([
+      [['text-fill', undefined, undefined]],
+      false,
+      [['bad-operands', 'transform']],
+    ]);
+  });
 });
 
 describe('parity with walkPaints', () => {
