@@ -22,7 +22,12 @@ export interface IndirectObject {
   readonly value: PdfObject;
 }
 
+/** The PDF versions a new document can declare, from the first with object streams and optional content (ISO 32000-1:2008, 7.5.7 and 8.11) to the one ISO 32000-1 defines. */
+export type PdfVersion = '1.5' | '1.6' | '1.7';
+
 export interface WriteOptions {
+  /** The version the header declares, 1.7 by default. */
+  readonly version?: PdfVersion | undefined;
   readonly fractionDigits: number;
   readonly fileIdentifier?: [Uint8Array, Uint8Array] | undefined;
   readonly objectStreams?: ObjectStreamMode;
@@ -31,10 +36,10 @@ export interface WriteOptions {
 const xrefEntry = (offset: number, generation: number, use: 'n' | 'f'): string =>
   `${String(offset).padStart(10, '0')} ${String(generation).padStart(5, '0')} ${use} \n`;
 
-const startFile = (): PdfEmitter => {
+const startFile = (version: PdfVersion = '1.7'): PdfEmitter => {
   const emitter = new PdfEmitter();
-  // ISO 32000-1:2008, 7.5.2 and 7.5.7: object streams need PDF 1.5, and caller-supplied objects and copied resources can use later features.
-  writeHeader(emitter.writer, '1.7');
+  // ISO 32000-1:2008, 7.5.2 and 7.5.7: object streams need PDF 1.5, the earliest version offered, and caller-supplied objects and copied resources can use later features, so 1.7 is the default.
+  writeHeader(emitter.writer, version);
   emitter.flush();
   return emitter;
 };
@@ -64,7 +69,7 @@ const withIdentifiers = (emitter: PdfEmitter, trailer: PdfDictionaryEntries, siz
 };
 
 const writeClassic = (ordered: ReadonlyArray<IndirectObject>, trailer: PdfDictionaryEntries, options: WriteOptions): BufferedSavedPdf => {
-  const emitter = startFile();
+  const emitter = startFile(options.version);
   const offsets: Array<number> = [];
   for (const object of ordered) {
     offsets.push(emitter.offset);
@@ -99,7 +104,7 @@ const writePacked = (
   const xrefNumber = firstNumber + packed.streams.length;
   refuseObjectNumber(xrefNumber);
 
-  const emitter = startFile();
+  const emitter = startFile(options.version);
   const entries = new Map<number, Entry>([[0, { objectNumber: 0, type: 0, field: 0, generation: 65_535 }]]);
   for (const entry of packed.entries) {
     entries.set(entry.objectNumber, entry);
