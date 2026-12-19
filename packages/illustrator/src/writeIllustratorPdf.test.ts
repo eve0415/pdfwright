@@ -1,7 +1,17 @@
 import type { WriteIllustratorPdfOptions } from './index.ts';
 import type { IllustratorDocument, Layer } from './model/illustratorDocument.ts';
 
-import { InvalidArgumentError, ValidationError, compareDocuments, loadDocument, md5, pdfDate, pdfDateString, pdfName } from '@pdfwright/core';
+import {
+  InvalidArgumentError,
+  ValidationError,
+  compareDocuments,
+  listOptionalContent,
+  loadDocument,
+  md5,
+  pdfDate,
+  pdfDateString,
+  pdfName,
+} from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { writeNative } from './native/writeNative.ts';
@@ -57,7 +67,7 @@ const printableTitled: IllustratorDocument = { ...pinned, title: printable };
 
 describe('single-artboard output', () => {
   it.each([
-    { name: 'the example document', bytes: () => writeIllustratorPdfExample(), digest: 'd64e6e9de679a7375b9a17f27d8942b1' },
+    { name: 'the example document', bytes: () => writeIllustratorPdfExample(), digest: '408f71a3ff2d8e8e6d870eedc2478663' },
     { name: 'a named artboard with bleed sides', bytes: () => writeIllustratorPdf(pinned), digest: 'eca5dac4a0055dc49b1c6a3d82afd092' },
     {
       name: 'a named artboard with bleed sides from the top-left origin',
@@ -123,6 +133,8 @@ describe('illustrator PDF writer', () => {
         return decoder.decode(name.bytes);
       }),
     ).toStrictEqual(['プライマー', '白ベタ', 'デザイン', 'カットライン', '裏白ベタ']);
+    // The Layers panel lists the topmost layer first, so the presented order is the reverse of the paint order the groups are created in.
+    expect(listOptionalContent(document).order).toStrictEqual(refs.items.toReversed().map(reference => ({ kind: 'group', reference, children: [] })));
 
     const page = document.page(0);
     const properties = page.resources().get(pdfName('Properties').bytes);

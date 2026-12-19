@@ -92,7 +92,7 @@ The writer code for several artboards exists behind the `illustrator-artboards` 
 
 `writeIllustratorPdf()` returns the file as a fresh `Uint8Array<ArrayBuffer>`.
 
-Each visible Illustrator layer appears as a PDF layer with the same name and in drawing order. All PDF layers start on, and a layer's opacity applies to its drawing within that layer. Layers with `visible: false` are kept in the Illustrator-native copy and are omitted from the PDF artwork and Layers panel.
+Each visible Illustrator layer appears as a PDF layer with the same name. PDF viewers list the layers topmost first, as Illustrator's Layers panel does. All PDF layers start on, and a layer's opacity applies to its drawing within that layer. Layers with `visible: false` are kept in the Illustrator-native copy and are omitted from the PDF artwork and Layers panel.
 
 ## Native coordinate origin
 
