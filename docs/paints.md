@@ -252,7 +252,7 @@ A transparency group XObject composites what it draws as a unit before compositi
 
 Each draw of a group makes one frozen entry, shared by every paint of that draw, so `entry === other` tells the paints of one draw apart from those of another draw of the same form. The arrays are frozen and shared by the paints of the same draws, and an inner group's array holds the same entries as its outer group's.
 
-A soft mask's group is drawn in a context of its own (11.6.5.2), so its paints, and those of the groups it draws, start with no group around them. A tiling pattern's cell carries the groups of the paint that draws it, and its paints' `alpha` also carries that paint's alpha constant, and their `blendMode` that paint's blend mode where it is not Normal and no group's is, since the cell is composited with them as an implicit non-isolated group (11.6.7) that `transparencyGroups` does not list. A Type 3 text paint carries the groups it is shown in, even when the walk gives it after the group ends.
+A soft mask's group is drawn in a context of its own (11.6.5.2), so its paints, and those of the groups it draws, start with no group around them. A tiling pattern's cell carries the groups of the paint that draws it, and its paints' `alpha` also carries that paint's alpha constant, and their `blendMode` that paint's blend mode where it is not Normal and none of the groups the cell is drawn in has one other than Normal, even where a group the cell draws has one, since the cell is composited with them as an implicit non-isolated group (11.6.7) that `transparencyGroups` does not list. A Type 3 text paint carries the groups it is shown in, even when the walk gives it after the group ends.
 
 ### Clips
 
