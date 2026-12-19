@@ -200,13 +200,15 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 
 ## Walking geometry
 
-`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same warnings, `complete` and counts, and gives each paint three more fields:
+`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same warnings, `complete` and counts, and gives each paint five more fields:
 
 - `path`, for a `fill` or a `stroke`: the path it paints, in the page's default user space
 - `line`, for a `stroke` or a `text-stroke`: the line parameters it is stroked with
 - `clip`: the innermost node of the clip in force, `undefined` where nothing clips the paint
+- `image`, for an `image` or an `image-mask`: the image XObject it draws, `undefined` for an inline image
+- `transparencyGroups`: the transparency groups it is drawn in, outermost first, empty outside any group
 
-Every other paint has `path` and `line`, set to `undefined`.
+Every other paint has `path`, `line` and `image`, set to `undefined`.
 
 Between the paints, `visit` is also given an event for each clip node, whose `operation` is `clip`; [Clips](#clips) describes them. They are not paints, and `paints` does not count them.
 
@@ -234,6 +236,23 @@ A paint that optional content hides still has its path.
 `line` gives the line width, cap (`butt`, `round` or `projecting-square`), join (`miter`, `round` or `bevel`), miter limit, dash array and dash phase, as `w`, `J`, `j`, `M` and `d`, or a graphics state parameter dictionary's `LW`, `LC`, `LJ`, `ML` and `D`, last set them (8.4.3, Tables 52, 54 and 55).
 The values are in user space, and the paint's `transform` maps the pen to the page.
 An empty `dash` is a solid line (8.4.3.6).
+
+### Images
+
+`image` is a reference to the image XObject an image or image mask paint draws, so `document.imageRows(paint.image)` reads its samples ([Row read](editing.md#row-read)). An image drawn under two resource names, or twice, gives the same object number each time. An inline image (ISO 32000-1:2008, 8.9.7) is no object, so its paint has `image: undefined` and `inline: true`.
+
+### Transparency groups
+
+A transparency group XObject composites what it draws as a unit before compositing the result with what lies below it ([ISO 32000-1:2008, 11.6.6](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), so a paint's `alpha`, the product of its own alpha constant and those of its groups, is not how two overlapping paints of one group composite. `transparencyGroups` gives the groups themselves, outermost first, one entry for each group XObject that draws the paint, Do or an annotation appearance:
+
+- `reference`: the group's form XObject, `undefined` where it is not an indirect object
+- `alpha` and `blendMode`: the nonstroking alpha constant and blend mode in force where the group is drawn, which composite the group (11.6.4.4), not multiplied by those of the groups around it
+- `isolated` and `knockout`: the group's `I` and `K` entries (Table 147)
+- `clip`: the innermost node of the clip in force where the group is drawn, the parent of the node of its BBox, which is given after the group begins, so node ids keep the order in which the walk gives them
+
+Each draw of a group makes one frozen entry, shared by every paint of that draw, so `entry === other` tells the paints of one draw apart from those of another draw of the same form. The arrays are frozen and shared by the paints of the same draws, and an inner group's array holds the same entries as its outer group's.
+
+A soft mask's group is drawn in a context of its own (11.6.5.2), so its paints, and those of the groups it draws, start with no group around them. A tiling pattern's cell carries the groups of the paint that draws it. A Type 3 text paint carries the groups it is shown in, even when the walk gives it after the group ends.
 
 ### Clips
 
