@@ -1,4 +1,14 @@
-import type { DrawClip, DrawEvent, DrawGlyph, DrawShape, GraphicsState, InterpretControl, LineStyle, PaintEvent } from '../../content/interpreter.ts';
+import type {
+  DrawClip,
+  DrawEvent,
+  DrawGlyph,
+  DrawGlyphs,
+  DrawShape,
+  GraphicsState,
+  InterpretControl,
+  LineStyle,
+  PaintEvent,
+} from '../../content/interpreter.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 import type { HeldBytes } from '../../document/heldBytes.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
@@ -18,7 +28,7 @@ import type {
   WalkPaintsOptions,
 } from './walkPaints.ts';
 
-import { DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS, ownPaintAlpha } from '../../content/interpreter.ts';
+import { DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS, drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
 import { GLYPH_SPACE, multiply, transformPoint } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -67,13 +77,18 @@ export interface PaintLine {
 }
 
 /**
- * A glyph of a text clip: `matrix` maps its glyph space, 1,000 units to the text space unit, to the page's default user space, the product of that scaling and the text rendering matrix Trm (ISO 32000-1:2008, 9.2.4 and 9.4.4); `font` is the key `listFonts` gives the font; `gid` is the glyph index a CIDFontType2 font's CIDToGIDMap gives the glyph's CID, undefined for every other font.
+ * A glyph a text paint draws or a text clip adds: `matrix` maps its glyph space, 1,000 units to the text space unit, to the page's default user space, the product of that scaling and the text rendering matrix Trm (ISO 32000-1:2008, 9.2.4 and 9.4.4), which in vertical writing first moves the glyph's origin 0 to the text position, its origin 1, by the negative of the position vector the font gives (9.7.4.3); `font` is the key `listFonts` gives the font.
+ * The glyph is named as the font dictionary names it, without reading the font program: `code` is the character code as a big-endian number; `cid` is the CID a Type 0 font's CMap selects (9.7.6), undefined for a simple font; `gid` is the glyph index a CIDFontType2 font's CIDToGIDMap gives the CID (9.7.4.2), undefined for every other font.
+ * `positionKnown` is false after a glyph whose displacement is unknown or a string its font could not split, until a text-positioning operator sets the position again; `matrix` then places the glyph where the position was last known.
  * The glyph's outline is not read, so a caller treats the area of a text clip as unknown.
  */
-export interface ClipGlyph {
+export interface PaintGlyph {
   readonly font: string;
+  readonly code: number;
+  readonly cid: number | undefined;
   readonly gid: number | undefined;
   readonly matrix: readonly [number, number, number, number, number, number];
+  readonly positionKnown: boolean;
 }
 
 /**
@@ -91,7 +106,7 @@ export interface PaintClip {
   readonly kind: 'path' | 'bbox' | 'glyphs' | 'pattern-fill' | 'pattern-stroke';
   readonly path: PaintPath | undefined;
   readonly line: PaintLine | undefined;
-  readonly glyphs: ReadonlyArray<ClipGlyph> | undefined;
+  readonly glyphs: ReadonlyArray<PaintGlyph> | undefined;
   readonly parent: PaintClip | undefined;
 }
 
@@ -126,7 +141,8 @@ export interface PaintTransparencyGroup {
  * `transparencyGroups` holds the transparency groups the paint is drawn in, outermost first, empty outside any group; the paint's `alpha` is the product of its own alpha constant and theirs. A soft mask's group is drawn in a context of its own (11.6.5.2), so its paints start with none. A tiling pattern's cell carries those of the paint that draws it, and its paints' `alpha` also carries that paint's alpha constant, and their `blendMode` that paint's blend mode where it is not Normal and none of the groups the cell is drawn in has one other than Normal, even where a group the cell draws has one, since the cell is composited with them as an implicit non-isolated group that no entry gives (11.6.7). The arrays are frozen and shared by the paints drawn in the same draws.
  * `fullTintAlternate`, for a paint whose colour space is Separation, or Indexed over a Separation base (ISO 32000-1:2008, 8.6.6.3), is the colour the space's tint transform gives in its alternate space at tint 1.0 (8.6.6.4), resolved as `PaintColour.alternate` is, whatever tint the paint is painted at; undefined for every other space, for the colorants All and None, where the walk resolves no alternate colour at the painted tint or the transform cannot be evaluated at 1.0, for an image and a shading, whose colour the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give. It is evaluated beside the first alternate colour resolved in the space under each resource chain, so that it reads nothing the walk does not, and the paints in that space share the frozen object.
  * `alphaConstant` is the paint's own alpha constant (11.6.4.4), `CA` for a `stroke` or `text-stroke` and `ca` for every other operation, as gs last set it (8.4.5, Table 58), 1 for an annotation without an appearance: `alpha` without the alphas of `transparencyGroups`. A tiling cell's paint's `alpha` also carries the alpha constant of the paint that draws the cell, which neither gives.
- * The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object. Where one of them is in a tiling pattern's colour, its area is given as a `pattern-fill` or `pattern-stroke` clip node with that path object in its place.
+ * `glyphs`, for a `text-fill` or `text-stroke` paint, holds the glyphs the string draws, in the order it shows them, and is empty for a string its font could not split; undefined for text in a Type 3 font, whose glyph procedures give its paints (9.6.5), for every other operation, and where the matrix of a glyph is not finite.
+ * The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object, and those of text in render mode 2 or 6 with the same `glyphs` array. Where one of them is in a tiling pattern's colour, its area is given as a `pattern-fill` or `pattern-stroke` clip node with that path object in its place.
  */
 export type GeometryPaint = PagePaint & {
   readonly path: PaintPath | undefined;
@@ -136,6 +152,7 @@ export type GeometryPaint = PagePaint & {
   readonly transparencyGroups: ReadonlyArray<PaintTransparencyGroup>;
   readonly fullTintAlternate: PaintColour | undefined;
   readonly alphaConstant: number;
+  readonly glyphs: ReadonlyArray<PaintGlyph> | undefined;
 };
 
 interface Geometry {
@@ -146,6 +163,7 @@ interface Geometry {
   readonly transparencyGroups: ReadonlyArray<PaintTransparencyGroup>;
   readonly fullTintAlternate: PaintColour | undefined;
   readonly alphaConstant: number;
+  readonly glyphs: ReadonlyArray<PaintGlyph> | undefined;
 }
 
 const NO_TRANSPARENCY_GROUPS: ReadonlyArray<PaintTransparencyGroup> = Object.freeze([]);
@@ -189,6 +207,8 @@ class GeometryProjection implements PaintFields<Geometry> {
   private readonly chains: Array<ReadonlyArray<PaintTransparencyGroup>> = [];
   private readonly groupChains = new WeakMap<GraphicsState['group'], ReadonlyArray<PaintTransparencyGroup>>();
   private readonly references = new WeakMap<PdfReference, PdfReference>();
+  // The glyphs of the current paint event's show, which the fill and the stroke of render modes 2 and 6 share, given one after the other, dropped at the next paint event.
+  private shown: { readonly of: DrawGlyphs; readonly glyphs: ReadonlyArray<PaintGlyph> | undefined } | undefined;
 
   constructor(maxPathPoints: number, walk: PaintWalkHandle<GeometryClip>) {
     this.maxPathPoints = maxPathPoints;
@@ -215,6 +235,11 @@ class GeometryProjection implements PaintFields<Geometry> {
     const image = (operation === 'image' || operation === 'image-mask') && shape?.kind === 'image' ? this.reference(shape.reference) : undefined;
     const transparencyGroups =
       event === undefined ? (this.chains.at(-1) ?? NO_TRANSPARENCY_GROUPS) : (this.groupChains.get(event.state.group) ?? NO_TRANSPARENCY_GROUPS);
+    const texted = (operation === 'text-fill' || operation === 'text-stroke') && shape?.kind === 'glyphs';
+    const glyphs = texted ? this.shownGlyphs(shape.glyphs) : undefined;
+    if (texted && glyphs === undefined && transform !== undefined) {
+      this.walk.damaged(`paint ${String(sequence)} is reported without its glyphs: the matrix of one is not finite`);
+    }
     return {
       path,
       line: lined ? this.line(event.state.line) : undefined,
@@ -223,7 +248,23 @@ class GeometryProjection implements PaintFields<Geometry> {
       transparencyGroups,
       fullTintAlternate: event === undefined ? undefined : this.walk.fullTintAlternate(event, owner),
       alphaConstant: event === undefined ? 1 : ownPaintAlpha(event, owner),
+      glyphs,
     };
+  }
+
+  // The glyphs a text paint draws, each placed as drawGlyphAt places it for the renderer, made once for the fill and the stroke of one show.
+  private shownGlyphs(of: DrawGlyphs): ReadonlyArray<PaintGlyph> | undefined {
+    if (this.shown?.of !== of) {
+      const drawn: Array<DrawGlyph> = [];
+      for (let index = 0; index < of.shown.glyphs.length; index++) {
+        const glyph = drawGlyphAt(of, index);
+        if (glyph !== undefined) {
+          drawn.push(glyph);
+        }
+      }
+      this.shown = { of, glyphs: this.glyphs(drawn) };
+    }
+    return this.shown.glyphs;
   }
 
   // A frozen copy of a reference the interpreter read, made once for each.
@@ -240,6 +281,7 @@ class GeometryProjection implements PaintFields<Geometry> {
   }
 
   paint(event: PaintEvent): void {
+    this.shown = undefined;
     this.truncate(this.cellPaints.at(-1) ?? 0);
     this.paints.push(event);
     this.areas.push(undefined);
@@ -382,7 +424,7 @@ class GeometryProjection implements PaintFields<Geometry> {
     if (kind !== 'glyphs' && path === undefined) {
       this.walk.damaged(`clip ${String(id)} is reported without its path: a point of it is not finite in page space`);
     }
-    let glyphs: ReadonlyArray<ClipGlyph> | undefined;
+    let glyphs: ReadonlyArray<PaintGlyph> | undefined;
     if (drawn !== undefined) {
       glyphs = this.glyphs(drawn);
       if (glyphs === undefined) {
@@ -393,14 +435,16 @@ class GeometryProjection implements PaintFields<Geometry> {
   }
 
   // ISO 32000-1:2008, 9.2.4 and 9.4.4: glyph space maps to text space by 1/1000, which Trm maps to the page.
-  private glyphs(drawn: ReadonlyArray<DrawGlyph>): ReadonlyArray<ClipGlyph> | undefined {
-    const glyphs: Array<ClipGlyph> = [];
-    for (const { font, glyph, matrix } of drawn) {
+  private glyphs(drawn: ReadonlyArray<DrawGlyph>): ReadonlyArray<PaintGlyph> | undefined {
+    const glyphs: Array<PaintGlyph> = [];
+    for (const { font, glyph, matrix, positionKnown } of drawn) {
       const [a, b, c, d, e, f] = multiply(GLYPH_SPACE, matrix);
       if (!finiteMatrix([a, b, c, d, e, f])) {
         return undefined;
       }
-      glyphs.push(Object.freeze({ font: font.key, gid: glyph.gid, matrix: Object.freeze([a, b, c, d, e, f] as const) }));
+      glyphs.push(
+        Object.freeze({ font: font.key, code: glyph.code, cid: glyph.cid, gid: glyph.gid, matrix: Object.freeze([a, b, c, d, e, f] as const), positionKnown }),
+      );
     }
     return Object.freeze(glyphs);
   }
@@ -461,9 +505,9 @@ class GeometryProjection implements PaintFields<Geometry> {
 }
 
 /**
- * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, none where the painting operator has no current path, the line parameters of each stroke and glyph stroke, the clip in force, the image XObject each image and image mask draws, the transparency groups the paint is drawn in, the alternate colour at full tint of a Separation space, and the paint's own alpha constant.
+ * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, none where the painting operator has no current path, the line parameters of each stroke and glyph stroke, the clip in force, the image XObject each image and image mask draws, the transparency groups the paint is drawn in, the alternate colour at full tint of a Separation space, the paint's own alpha constant, and the glyphs each text paint draws, each with its matrix to the page, which the walk computes for every glyph of a text paint and does not charge.
  * `visit` is also given the event of each clip node (`GeometryClip`), which `paints` does not count: each path `W` or `W*` makes, each BBox of a form, tiling pattern cell, soft-mask group and annotation appearance, the glyphs of each text object in render modes 4 to 7 but those in a Type 3 font, which paint in mode 7 and add no clip (ISO 32000-1:2008, 9.3.6), and the area each path painted in a tiling pattern's colour fills or strokes, which is no paint (8.7.3.1). A cell's paints are given once for each paint that draws the pattern, at the cell's position mapped to the page, under the cell's BBox, the paint's area or, for a paint without a path such as text or an image mask, the paint's clip, and the clip in force at the paint; a soft-mask group's clips start from its BBox alone (11.6.5.2).
- * A paint whose path has a point that is not finite in page space, as products of finite `cm` operands can make it, is given with `path: undefined`, a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`; where its `transform` is undefined, the warning walkPaints gives for that stands for both. A clip node whose path has such a point, or whose glyph has such a matrix, is given without its path or glyphs, with the same warning.
+ * A paint whose path has a point that is not finite in page space, as products of finite `cm` operands can make it, or a glyph whose matrix is not, is given with `path: undefined` or `glyphs: undefined`, a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`; where its `transform` is undefined, the warning walkPaints gives for that stands for both. A clip node whose path has such a point, or whose glyph has such a matrix, is given without its path or glyphs, with the same warning.
  * The walk reads what renderers read to draw paths and strokes, under the bounds `renderPage` gives its content interpretation at its default `keptStateScaleBytes`, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`; the clipping paths a page keeps at once count against 8,192, and their paths, text clip glyphs and the fonts of those glyphs against 4,718,592 bytes, a path at one byte a verb and 16 a point, past either of which it throws ResourceLimitError `clip-paths`; and the glyphs text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws ResourceLimitError `clip-glyphs`. A clipping path of more than 65,536 segments, which `renderPage` keeps as its verbs alone, keeps its points here and counts them, so a page `renderPage` renders can end here with `clip-paths`.
  * Under a `maxHeldBytes`, the walk's copy of each clipping path kept is counted beside what the content interpreter counts of it, at 640 bytes and 88 for each point, a glyph of a text clip three points, until Q or the end of its stream drops it, and the area node of a tiling pattern's paint at the same figures, from the paint until the next paint or clip node after its cells, the end of the cell or soft-mask group the paint is drawn in, or the end of the walk.
  * The paths of paints and clip nodes count against `maxPathPoints`. A `forms` option, or `annotations: 'view'`, throws InvalidArgumentError, as do the arguments walkPaints refuses.

@@ -177,10 +177,10 @@ export type {
 } from './inspect/paints/walkPaints.ts';
 export { walkGeometry } from './inspect/paints/walkGeometry.ts';
 export type {
-  ClipGlyph,
   GeometryClip,
   GeometryPaint,
   PaintClip,
+  PaintGlyph,
   PaintLine,
   PaintPath,
   PaintTransparencyGroup,

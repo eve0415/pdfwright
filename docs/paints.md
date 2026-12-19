@@ -203,7 +203,7 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 
 ## Walking geometry
 
-`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same warnings, `complete` and counts, and gives each paint seven more fields:
+`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same warnings, `complete` and counts, and gives each paint eight more fields:
 
 - `path`, for a `fill` or a `stroke`: the path it paints, in the page's default user space
 - `line`, for a `stroke` or a `text-stroke`: the line parameters it is stroked with
@@ -212,8 +212,9 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 - `transparencyGroups`: the transparency groups it is drawn in, outermost first, empty outside any group
 - `fullTintAlternate`, for a paint in a Separation space other than an `image` or a `shading`: the alternate colour its tint transform gives at tint 1.0, whatever tint the paint is painted at
 - `alphaConstant`: the paint's own alpha constant, without those of its transparency groups
+- `glyphs`, for a `text-fill` or a `text-stroke`: the glyphs it draws, each with its matrix to the page (see [Text glyphs](#text-glyphs))
 
-Every other paint has `path`, `line` and `image`, set to `undefined`, and a paint in any other space has `fullTintAlternate: undefined`.
+Every other paint has `path`, `line`, `image` and `glyphs` set to `undefined`, and a paint in any other space has `fullTintAlternate: undefined`.
 
 Between the paints, `visit` is also given an event for each clip node, whose `operation` is `clip`; [Clips](#clips) describes them. They are not paints, and `paints` does not count them.
 
@@ -269,6 +270,17 @@ A paint's `colour.alternate` is the colour a Separation space's tint transform g
 
 `alphaConstant` is the paint's own alpha constant (11.6.4.4), `CA` for a `stroke` or `text-stroke` and `ca` for every other operation, as `gs` last set it (8.4.5, Table 58), and 1 for an annotation without an appearance. It leaves out the alphas of `transparencyGroups`, so a paint in a group drawn at alpha 0 still gives its own constant where `alpha` is 0. A tiling cell's paint gives its own constant too, and its `alpha` also carries the alpha constant of the paint that draws the cell, which no entry of `transparencyGroups` gives.
 
+### Text glyphs
+
+A `text-fill` or `text-stroke` paint's `glyphs` holds one frozen entry for each glyph the string draws, in the order it shows them:
+
+- `matrix` maps the glyph's glyph space, 1,000 units to the text space unit, to the page: the scaling by 1/1000 followed by the text rendering matrix Trm, `[Tfs × Th, 0, 0, Tfs, 0, Trise] × Tm × CTM` ([ISO 32000-1:2008, 9.2.4 and 9.4.4](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), the product a renderer draws the glyph's outline with. In vertical writing it first moves the glyph's origin 0 to the text position, its origin 1, by the negative of the position vector the font gives (9.7.4.3).
+- `font` is the key `listFonts` gives the font.
+- `code` is the character code as a big-endian number, `cid` the CID a Type 0 font's CMap selects (9.7.6), and `gid` the glyph index a CIDFontType2 font's CIDToGIDMap gives that CID (9.7.4.2). They name the glyph as the font dictionary does, without reading the font program, so `cid` is `undefined` for a simple font and `gid` for every font but a CIDFontType2 one.
+- `positionKnown` is `false` after a glyph whose width the font does not give or a string the font could not split, until a text-positioning operator such as `Td` sets the position again; `matrix` then places the glyph where the position was last known.
+
+A string the font could not split draws no glyph, so its paint has an empty `glyphs`. The fill and the stroke of text in render mode 2 or 6 are given one after the other, fill first, with the same frozen array, so `paint.glyphs === previous.glyphs` pairs them; each show makes its own. Text in a Type 3 font has `glyphs: undefined`, since its glyph procedures give its paints (9.6.5). The outlines are not read.
+
 ### Clips
 
 The clip in force is the intersection of a chain of clipping paths ([ISO 32000-1:2008, 8.5.4](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)). A paint's `clip` is the innermost node of that chain, and each node's `parent` is the node it intersects, the outermost having none, so the chain is read through `parent` with no array for each paint.
@@ -281,7 +293,7 @@ A node's `kind` says what made it:
 - `glyphs`: the glyphs a text object showed in render modes 4 to 7, at its `ET` (9.3.6), with `glyphs`
 - `pattern-fill` and `pattern-stroke`: the area a path painted in a tiling pattern's colour fills or strokes, with `path`, and `line` for a stroke
 
-Each glyph of a `glyphs` node gives `matrix`, which maps its glyph space, 1,000 units to the text space unit, to the page (9.2.4, 9.4.4), `font`, the key `listFonts` gives its font, and `gid`, the glyph index a CIDFontType2 font gives its CID. The glyphs' outlines are not read, so a caller treats the area of a text clip as unknown. Text in a Type 3 font is drawn in every render mode but 3 and adds no clip, since only mode 3 has any effect on it (9.3.6), so in mode 7 it gives the paints of its glyph procedures and no node.
+Each glyph of a `glyphs` node gives the fields a text paint's glyph gives (see [Text glyphs](#text-glyphs)). The glyphs' outlines are not read, so a caller treats the area of a text clip as unknown. Text in a Type 3 font is drawn in every render mode but 3 and adds no clip, since only mode 3 has any effect on it (9.3.6), so in mode 7 it gives the paints of its glyph procedures and no node.
 
 Each node is given to `visit` once, as an event `{ operation: 'clip', clip, sources, markedContent, hidden }`, where it is made:
 
@@ -305,7 +317,7 @@ A soft-mask group is drawn in a context of its own (11.6.5.2), so the chain of i
 Products of finite `cm` operands can take the current transformation matrix, or a point it maps, past the finite numbers.
 A path with such a point is given as `path: undefined`, with a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`.
 Where the paint's `transform` is `undefined` too, the warning `walkPaints` gives for it stands for both.
-A clip node is given with `path: undefined`, or `glyphs: undefined` where a glyph's matrix is not finite, with the same warning.
+A text paint whose glyph's matrix is not finite under a finite `transform` is given with `glyphs: undefined` and the same warning, and a clip node with `path: undefined`, or `glyphs: undefined` where a glyph's matrix is not finite.
 
 ### What the walk adds
 
@@ -320,7 +332,7 @@ These are not options. A clipping path of more than 65,536 segments, which `rend
 
 `maxPathPoints` bounds the points of the paths the walk reports over the page, those of paints and of clip nodes, 16,777,216 by default. A path in a form or another stream is counted each time it is drawn, a clip node once, when its event is given, and a path that paints and clip nodes share once, so a form of 5 points drawn 1,000 times counts 9,000 with the 4 points of its BBox at each draw. Past it, the walk throws `ResourceLimitError` with reason `max-path-points` before it maps the path. One path holds at most 1,048,576 points whatever `maxPathPoints` is, past which the walk throws `path-points`, as `renderPage` does.
 
-The walk charges the processed bytes `walkPaints` charges, what the content interpreter charges for what it records for drawing, among them 16 bytes for each point of a path or clipping path, 544 for each clipping path and 48 for each glyph of a text clip, and the evaluation of each Separation space's tint transform at tint 1.0 for `fullTintAlternate`, beside the first alternate colour resolved in each colour space object under each resource chain, as [Tint transform charges](#tint-transform-charges) gives it.
+The walk charges the processed bytes `walkPaints` charges, what the content interpreter charges for what it records for drawing, among them 16 bytes for each point of a path or clipping path, 544 for each clipping path and 48 for each glyph of a text clip, and the evaluation of each Separation space's tint transform at tint 1.0 for `fullTintAlternate`, beside the first alternate colour resolved in each colour space object under each resource chain, as [Tint transform charges](#tint-transform-charges) gives it. It charges nothing for the glyphs of text paints, whose matrices it computes from what the interpreter already holds.
 
 Of each clipping path a page keeps until `Q` or the end of its stream, it holds the verbs, one byte each, and the points, 16 bytes each, and its node's copy in page space. Under a `maxHeldBytes`, the bound counts the copy beside the rest, at 640 bytes a node and 88 a point, a glyph of a text clip three points, until `Q` or the end of the stream drops the node: measured on Node 26, a node held 481 to 599 bytes beside its points, a point 49 bytes, since V8 keeps each coordinate of a frozen array that is not an integer as a number of its own, and a glyph 254 bytes. The area node of a tiling pattern's paint, a page-space copy of the paint's path, is counted at the same figures from the paint until the next paint or clip node after its cells, the end of the cell or soft-mask group the paint is drawn in, or the end of the walk.
 
