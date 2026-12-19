@@ -2,6 +2,8 @@ export { OUTPUT_REVISION } from './outputRevision.ts';
 export { saveIllustratorPdf, writeIllustratorPdf } from './writeIllustratorPdf.ts';
 export type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
 export { readIllustratorPdf } from './read/readIllustratorPdf.ts';
+export { convertPageToItems } from './convert/convertPageToItems.ts';
+export type { Approximation, ConvertPageToItemsOptions, PageItems, PagePlacement, PlacedItems, RefusedConstruct } from './convert/convertPageToItems.ts';
 export { IllustratorContainerError } from './read/illustratorContainerError.ts';
 export type { IllustratorContainerReason } from './read/illustratorContainerError.ts';
 export type { IllustratorPdfContents, ReadIllustratorPdfOptions } from './read/readIllustratorPdf.ts';

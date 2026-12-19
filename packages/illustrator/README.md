@@ -287,6 +287,227 @@ A construct left out is still read through, so every state line in it sets or in
 
 Under `unsupportedContent: 'refuse'`, the first construct of any of these kinds raises `UnsupportedFeatureError` whose `reason` is `native-` followed by its kind, such as `native-text`, and whose message gives the byte offset of its first line. The construct named is the first the reader finds, so a group with a named appearance that holds text is refused as `native-text`, while the default counts it once as `appearance`.
 
+## Converting PDF page artwork
+
+`convertPageToItems` converts the paths, clips and images of one page of a loaded PDF to `IllustratorDocument` items, once for each placement of the page, so that placed designs become editable artwork rather than an embedded page. It reads the page once with `walkGeometry` of `@pdfwright/core` and each image once, however many placements and paints draw it, and copies the result for each placement with only its coordinates mapped.
+
+The following API summary lists the exported function and types; it is not an executable example.
+
+```ts-signature
+convertPageToItems(document: LoadedDocument, pageIndex: number, options: ConvertPageToItemsOptions): PageItems
+
+interface PagePlacement {
+  readonly matrix: readonly [a: number, b: number, c: number, d: number, e: number, f: number];
+  readonly clip: PathGeometry;
+}
+
+interface ConvertPageToItemsOptions {
+  readonly placements: ReadonlyArray<PagePlacement>;
+  readonly box?: BoxName;
+  readonly optionalContent?: 'default' | 'ignore' | 'print' | OptionalContentSelection;
+  readonly annotations?: 'printable' | 'none' | 'all';
+  readonly maxOperations?: number;
+  readonly maxContentBytes?: number;
+  readonly maxGlyphs?: number;
+  readonly maxPathPoints?: number;
+  readonly maxHeldBytes?: number;
+  readonly cmapProvider?: CMapProvider;
+  readonly maxRowBytes?: number;
+  readonly maxFilterOutputBytes?: number;
+  readonly maxCoefficientBytes?: number;
+  readonly maxScans?: number;
+  readonly predictorRows?: 'within-image-row' | 'any';
+  readonly maxProcessedBytes?: number;
+  readonly maxItemPoints?: number;
+  readonly maxRasterBytes?: number;
+  readonly maxTintEvaluationBytes?: number;
+}
+
+interface PageItems {
+  readonly placements: ReadonlyArray<PlacedItems>;
+  readonly complete: boolean;
+  readonly warnings: ReadonlyArray<InspectWarning>;
+}
+
+interface PlacedItems {
+  readonly item: ClipGroup | undefined;
+  readonly refused: ReadonlyArray<{ readonly construct: RefusedConstruct; readonly count: number }>;
+  readonly approximated: ReadonlyArray<{ readonly approximation: Approximation; readonly count: number }>;
+}
+
+type Approximation = 'icc-profile-dropped' | 'tint-transform-linearized';
+```
+
+### Placements
+
+- A placement's `matrix` maps the space the form of `placePage` occupies, `[0, 0, width, height]` of `LoadedPage.geometry(box)` after the page's Rotate and UserUnit (ISO 32000-1:2008, 7.7.3.3, Table 30), to model coordinates, so that a design placed with the same matrix lands where the layered-PDF route draws its form. Its entries and determinant must be finite and the determinant not 0. `clip` is the piece's outline in model coordinates.
+- `box` is the page boundary the placement is measured from and clipped to, `CropBox` by default, intersected with the MediaBox as `placePage` intersects it (ISO 32000-1:2008, 14.11.2). The box becomes a clipping group inside the placement only when a control point of `clip` lies outside the box mapped by `matrix`, so an outline inside the trim box inside the crop box adds no level.
+- Each placement gives one `ClipGroup` of its `clip` holding the converted items, with no `Group` around it, and `item` is `undefined` when nothing it would hold is painted. `refused` and `approximated` are per placement, because whether a stroke or an image converts depends on the composed matrix; each count is how many paints of that placement the construct or approximation applies to, in the order first met.
+- Each call reads one `optionalContent` selection, so a caller that keeps each separation layer of a design on an Illustrator layer of its own calls once for each layer, each time with an `OptionalContentSelection` that turns on that layer's groups, and puts each result on its layer.
+- Every conversion keeps 0.01 pt at the output. Curves stay exact under an affine map; a stroke converts when the composed pen is within 0.01 pt of a circle, and an image when the off-axis terms move no corner by more than 0.01 pt.
+- The function throws only past a limit, for a bad option, for a box with no area inside the MediaBox and for a page `walkGeometry` or the image reader cannot read: what it cannot convert it leaves out and lists, never approximating silently.
+
+### What converts
+
+| Source                                                                                                                                                                                                  | Result                                                                          | Listed                                                                    |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| A fill or stroke of a path in DeviceCMYK                                                                                                                                                                | A path of the process colour, its fill rule and fill or stroke overprint kept   | no                                                                        |
+| A colour in DeviceGray                                                                                                                                                                                  | The process colour `0 0 0 1−g` (ISO 32000-1:2008, 10.3.3)                       | no                                                                        |
+| A colour in a four-component ICCBased space, or in DeviceCMYK under an ICCBased DefaultCMYK                                                                                                             | The process colour of its components, without the profile                       | `approximated`, `icc-profile-dropped`                                     |
+| A Separation whose alternate space is DeviceCMYK or DeviceGray                                                                                                                                          | A spot named by `readColorantName`, its alternate at tint 1.0 and a linear tint | `approximated`, `tint-transform-linearized`, where the tint is not linear |
+| A stroke whose pen, under the paint's matrix and the placement, is within 0.01 pt of a circle                                                                                                           | A stroke of the mean width, 0 kept 0                                            | no                                                                        |
+| A clipping path                                                                                                                                                                                         | A clipping group, nested outermost first                                        | no                                                                        |
+| A transparency group drawn at an alpha below 1, or a paint at an alpha constant below 1                                                                                                                 | A group of that opacity                                                         | no                                                                        |
+| An image or image mask in DeviceCMYK, a four-component ICCBased space, Indexed over one, or a Separation as above, with a soft mask or none, drawn upright, turned a quarter or mirrored within 0.01 pt | A raster whose samples every placement drawing it the same way shares           | as the colours above                                                      |
+| Text, annotations, shadings, tiling patterns, inline images, RGB and anything else below                                                                                                                | Left out                                                                        | `refused`, under a `RefusedConstruct`                                     |
+
+Each `RefusedConstruct` names why a paint is left out, and its TSDoc gives the exact rule:
+
+| `RefusedConstruct`                                                                 | Paint left out                                                                                                                                                                                   |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `annotation`                                                                       | an annotation's appearance, or an annotation without one                                                                                                                                         |
+| `text`, `text-clip`                                                                | a glyph or a Type 3 glyph's paint; a paint under the clip of text render modes 4 to 7                                                                                                            |
+| `tiling-pattern`, `shading`                                                        | a tiling pattern's cell or the area it paints; a shading or shading pattern                                                                                                                      |
+| `inline-image`                                                                     | an inline image or image mask                                                                                                                                                                    |
+| `image-data`, `image-samples`, `image-alpha`, `image-transform`, `image-overprint` | image data the reader does not decode, samples 8-bit planes cannot hold, a Mask or an unusable soft mask, an image drawn other than upright, turned a quarter or mirrored, an overprinting image |
+| `transfer-function`, `soft-mask`, `blend-mode`, `knockout`                         | a transfer function, a soft mask, a blend mode other than Normal, a knockout group                                                                                                               |
+| `colour-unresolved`, `none-colorant`, `default-colour-space`, `optional-content`   | a paint renderers disagree on, as `UnknownReason` of `@pdfwright/core` describes                                                                                                                 |
+| `geometry-not-finite`                                                              | a matrix or clip point that is not finite                                                                                                                                                        |
+| `colour-space`                                                                     | a colour or image the model cannot hold, RGB, CalRGB, CalGray, Lab, DeviceN and Separations with another alternate among them                                                                    |
+| `spot-name`, `spot-identity`                                                       | a colorant name the writer refuses; a colorant whose alternate differs from an earlier spot's of that colorant, or whose name reads as another earlier colorant's                                |
+| `overprint-mode`                                                                   | an overprinting process paint whose plates the writer's overprint mode 1 would change                                                                                                            |
+| `open-path`, `stroke-style`, `stroke-transform`, `stroke-width`                    | a stroke of an open subpath; a cap, join, miter limit or dash other than the default; an elliptic pen; a stroke wider than 14400 pt                                                              |
+| `off-canvas`                                                                       | a point outside −991 to 8192 pt, the canvas the writer accepts                                                                                                                                   |
+| `nesting-depth`                                                                    | groups and clipping groups deeper than the visible page's 28 graphics state levels                                                                                                               |
+
+The items use only forms the public `writeIllustratorPdf` writes, and every converter test writes its result through it: what the writer refuses, such as an open stroked path or a non-default stroke style, the converter refuses as `open-path` or `stroke-style` at conversion time, so a refusal there is a refusal here, and lifting one in the writer lifts it in the converter. Groups, clipping groups nested in clipping groups, compound paths and compound clips are forms the writer writes without refusal, but no package-written file using them has been opened in Illustrator yet. Manual-check file `15-placed-artwork.pdf`, written by `scripts/writeIllustratorManualCheckSet.ts`, holds four placements of a generated design for that check.
+
+One spot name across several converted designs must keep one alternate: the writer refuses two alternates of one colorant in one document with `ValidationError` reason `illustrator-spot-identity`, and the converter checks only within one call.
+
+### Limits and sizes
+
+Every limit of `walkGeometry` and of `LoadedDocument.imageRows` is forwarded, one budget of `createBudget` bounds the whole call, and three limits of the converter's own bound the result. Each limit but `predictorRows` is a positive safe integer, and past one the call throws `ResourceLimitError` with the reason given.
+
+| Option                   | Default                     | Bounds                                                                                                      | Reason                      |
+| ------------------------ | --------------------------- | ----------------------------------------------------------------------------------------------------------- | --------------------------- |
+| `maxOperations`          | 10,000,000                  | the walk's content operations, a form's counted each time it is drawn                                       | `max-operations`            |
+| `maxContentBytes`        | 268,435,456                 | the walk's decoded content bytes                                                                            | `max-content-bytes`         |
+| `maxGlyphs`              | 1,000,000                   | the glyphs the walk reads, refused text included                                                            | `max-glyphs`                |
+| `maxPathPoints`          | 16,777,216                  | the points of the page's paths and clips, once however many placements copy them                            | `max-path-points`           |
+| `maxHeldBytes`           | the document's              | what the walk and each image read hold at once                                                              | `max-held-bytes`            |
+| `maxRowBytes`            | 4,194,304                   | one row of an image or soft mask                                                                            | `max-row-bytes`             |
+| `maxFilterOutputBytes`   | none                        | the output of an image's filters                                                                            | `max-filter-output-bytes`   |
+| `maxCoefficientBytes`    | 33,554,432                  | a progressive JPEG's coefficients                                                                           | `max-coefficient-bytes`     |
+| `maxScans`               | 500                         | a JPEG's scans                                                                                              | `max-scans`                 |
+| `predictorRows`          | `within-image-row`          | a predictor row longer than the image row                                                                   | `predictor-row-bytes`       |
+| `maxProcessedBytes`      | the document's limits alone | the bytes the walk and every image read process together                                                    | `max-processed-bytes`       |
+| `maxItemPoints`          | 2,097,152                   | every point of the result across placements, each placement's clip and box clip included, four for a raster | `max-item-points`           |
+| `maxRasterBytes`         | 268,435,456                 | the 8-bit planes of the rasters, each shared array and each orientation once                                | `max-raster-bytes`          |
+| `maxTintEvaluationBytes` | 268,435,456                 | the evaluations of the tint transforms of Separation images                                                 | `max-tint-evaluation-bytes` |
+
+The model holds a point as an array in a segment object, about 118 to 146 bytes of heap on Node, so `maxItemPoints`' default bounds the result's vector heap at about 250 to 300 MiB, where the walk's flat arrays take 16 bytes a point. Neither result limit bounds the native data `writeIllustratorPdf` writes, which grows with every placement of a raster even when the placements share its samples: a placement of a design with one 300 × 300 image adds about 0.5 MB of native data and 0.33 to 0.40 MB of file, so about 510 such placements pass `readIllustratorPdf`'s default `maxNativeBytes` of 256 MiB.
+
+### RGB artwork
+
+The model holds no RGB, so each placement refuses DeviceRGB, CalRGB and ICCBased RGB colours, Separations with an RGB alternate and RGB images as `colour-space`. To convert them, run `convertToCmyk` of `@pdfwright/core` on the loaded source and call `convertPageToItems` again, with `compressedRgbImages: 'transcode'`: the default `'keep-icc-tagged'` keeps an RGB JPEG as ICC-tagged RGB, which stays refused, and `'transcode'` refuses RGB JPEG 2000 data and an RGB JPEG behind any other filter with `UnsupportedFeatureError` reason `compressed-rgb-image`. The `outputProfile` depends on the source's output intents (ISO 32000-1:2008, 14.11.5):
+
+- When the source has output intents and every one of them embeds a `DestOutputProfile` of the same bytes that is a CMYK output profile, that profile is the `outputProfile`, with no `existing` option. The converter passes the source's CMYK through as numbers, so RGB converted into any other printing condition would disagree with the CMYK beside it, and `convertToCmyk` checks every existing intent against its profile, which these all match. The intents are kept, and a GTS_PDFX intent with the identifier given takes the place of the source's GTS_PDFX one, or is added when it has none.
+- Otherwise, for a source with no output intent, with intents whose profiles differ, such as a file that is both PDF/X and PDF/A, with an intent that embeds no profile, such as a registered condition, or with an RGB intent only, it is the press's CMYK profile, given with `outputConditionIdentifier` and `info` and with `existing: 'replace'`, which every source with an output intent needs, since `convertToCmyk` refuses each intent of another profile with `ValidationError` reason `output-intent-conflict`, and which changes nothing for a source without one. This replaces the source's intents and relabels its CMYK under the press condition without converting it.
+
+`convertToCmyk` changes the loaded document in place, so load the bytes again to keep the original. It converts and checks every page of the source, so its cost grows with the page count, and a construct it refuses on a page that is never placed stops the route for the placed one too. On one-page sources it processed about 0.41 to 0.74 MB and took 30 to 56 ms, most of it parsing the profiles. It refuses a source that carries PieceInfo (ISO 32000-1:2008, 14.5) with `ValidationError` reason `application-data`, since converting would invalidate that application data, and every file saved by Illustrator with its editing data or by `writeIllustratorPdf` carries it. The example below therefore converts the page first and runs the pass only when some placement refuses a colour space, so that a source whose placements refuse none keeps its PieceInfo and skips the cost of the pass. A source that holds RGB and carries PieceInfo cannot take the route: the pass throws, and `convertToCmyk` has no option that drops the PieceInfo. Lab and DeviceN colours, which the pass keeps, also start it, so a source that carries PieceInfo and holds one of them throws `application-data` from the example as well, and a caller that wants the direct result there catches that error and keeps it.
+
+Some artwork stays refused after the pass:
+
+- `convertToCmyk` keeps Lab colours and images as they are, so they stay refused as `colour-space`.
+- It writes the alternate of a Separation with an RGB alternate as DeviceCMYK under a sampled tint transform (ISO 32000-1:2008, 7.10.2), whose values between samples the walk does not take as the ones every renderer computes. A fill or stroke in such a space converts at tint 1 only and stays refused as `colour-unresolved` below it; an image in it converts, with `tint-transform-linearized`.
+- An RGB image of 16 bits per component is converted at 16 bits, which the model's 8-bit planes cannot hold, so it is refused as `image-samples`.
+
+```ts
+import type { ConvertToCmykOptions, LoadedDocument } from '@pdfwright/core';
+import type { PageItems, PagePlacement, PathGeometry } from '@pdfwright/illustrator';
+
+import { convertToCmyk, loadDocument, parseIccProfile, pdfDate, pdfName, srgbProfileBytes } from '@pdfwright/core';
+import { convertPageToItems, writeIllustratorPdf } from '@pdfwright/illustrator';
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, index) => byte === b[index]);
+
+// The CMYK output profile every output intent of the source embeds, with the same bytes, or undefined (ISO 32000-1:2008, 14.11.5).
+const sourceCmykProfile = (document: LoadedDocument): Uint8Array | undefined => {
+  const listed = document.catalog().get(pdfName('OutputIntents').bytes);
+  const intents = listed?.kind === 'reference' ? document.read(listed) : listed;
+  if (intents?.kind !== 'array' || intents.items.length === 0) {
+    return undefined;
+  }
+  let profile: Uint8Array | undefined;
+  // Each profile is decoded once, however many intents repeat its reference.
+  const checked = new Set<number>();
+  for (const item of intents.items) {
+    const intent = item.kind === 'reference' ? document.read(item) : item;
+    const embedded = intent.kind === 'dictionary' ? intent.entries.get(pdfName('DestOutputProfile').bytes) : undefined;
+    if (embedded?.kind !== 'reference') {
+      return undefined;
+    }
+    if (checked.has(embedded.objectNumber)) {
+      continue;
+    }
+    checked.add(embedded.objectNumber);
+    const { data } = document.decodeStream(embedded);
+    const { header } = parseIccProfile(data);
+    if (header.profileClass !== 'output' || header.colorSpace !== 'CMYK' || (profile !== undefined && !sameBytes(profile, data))) {
+      return undefined;
+    }
+    profile = data;
+  }
+  return profile;
+};
+
+// The source's own CMYK profile where every output intent embeds it, so that converted RGB agrees with the CMYK beside it; otherwise the press profile, replacing the source's intents.
+const cmykRoute = (document: LoadedDocument, pressProfile: Uint8Array): ConvertToCmykOptions => {
+  const own = sourceCmykProfile(document);
+  const common = { sourceRgbProfile: srgbProfileBytes(), compressedRgbImages: 'transcode' } as const;
+  return own === undefined
+    ? { ...common, outputProfile: pressProfile, outputIntent: { outputConditionIdentifier: 'Press', info: 'Coated sheet press', existing: 'replace' } }
+    : { ...common, outputProfile: own, outputIntent: { outputConditionIdentifier: 'Source', info: 'Printing condition of the source' } };
+};
+
+// The page's items, converted again after convertToCmyk only when some placement refuses a colour space, so that a source whose placements refuse none skips the pass, which refuses PieceInfo.
+const convertPage = (document: LoadedDocument, page: number, placements: ReadonlyArray<PagePlacement>, pressProfile: Uint8Array): PageItems => {
+  const direct = convertPageToItems(document, page, { placements });
+  if (!direct.placements.some(({ refused }) => refused.some(({ construct }) => construct === 'colour-space'))) {
+    return direct;
+  }
+  convertToCmyk(document, cmykRoute(document, pressProfile));
+  return convertPageToItems(document, page, { placements });
+};
+
+const outline = (left: number, bottom: number, right: number, top: number): PathGeometry => ({
+  subpaths: [
+    {
+      start: [left, bottom],
+      segments: [
+        { kind: 'line', to: [right, bottom] },
+        { kind: 'line', to: [right, top] },
+        { kind: 'line', to: [left, top] },
+      ],
+    },
+  ],
+});
+
+const source = loadDocument(sourceBytes);
+const { width, height } = source.page(0).geometry('CropBox');
+const placements: Array<PagePlacement> = [
+  { matrix: [1, 0, 0, 1, 20, 20], clip: outline(20, 20, 20 + width, 20 + height) },
+  // Turned a quarter anticlockwise, to the right of the first.
+  { matrix: [0, 1, -1, 0, 40 + width + height, 20], clip: outline(40 + width, 20, 40 + width + height, 20 + width) },
+];
+const converted = convertPage(source, 0, placements, pressProfile);
+const sheet = writeIllustratorPdf({
+  artboards: [{ width: 60 + width + height, height: 40 + Math.max(width, height) }],
+  layers: [{ name: 'Placed artwork', items: converted.placements.flatMap(({ item }) => (item === undefined ? [] : [item])) }],
+  lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+});
+```
+
 ## Checked structure
 
 The reference structure was recorded from PDFs saved by Illustrator 30.8.2 with "Preserve Illustrator Editing Capabilities" at Acrobat 4 and Acrobat 8 compatibility. Local structural comparisons cover private-data key sets and versions, 65,536-byte chunking, equal page and application dates, the Zstandard frame header and window, cropmarks, layer and raster counts, path and group operator counts, and layer and object lock fields. `readIllustratorPdf` also reconstructs supported layer artwork from three 30.8.2 saves; writing and reading that artwork again preserves its normalized structure and raster color and alpha bytes. Package-generated PDFs are checked for those container fields, artboard declarations under both native origins, native layer/path/clip/raster round trips, fixed-point numbers without exponent form, and visible separations rendered at 72 dpi. A 10 MB mixed raster payload was decoded byte-for-byte by two independent Zstandard decoders.
@@ -311,7 +532,7 @@ In Illustrator 30.8.2, package output opened as editable layers with the artboar
 - A raster can tint a named process swatch, `color: { space: 'process', swatch: { name, cmyk }, samples }`, such as the black swatch Illustrator names `C=0 M=0 Y=0 K=100`. The swatch is one process colorant at full tint, and any other raises `UnsupportedFeatureError` with reason `illustrator-raster-process-swatch`. The page paints the raster as the Separation of that colorant, `Cyan`, `Magenta`, `Yellow` or `Black` (ISO 32000-1:2008, 8.6.6.4), and the native copy as a tint of the swatch, which its palette and `%%CMYKProcessColor` list, so the artwork gains no spot colour. The native raster takes the form of files saved by Illustrator at compatibility 17: the swatch as the fill, kind 2, and 255 less each ink amount, which is how those files relate the native bytes to the page's samples. Manual-check file `12-process-raster.pdf`, written by `scripts/writeIllustratorManualCheckSet.ts`, holds an ink ramp, a plate that shares the design's soft edge and the same plate at 30 %. In a manual check in Illustrator 31 on 2026-12-19, one document of such plates under a design, with a hard edge and one that fades over 8 mm, was opened in this form and in the form of compatibility 17, and both showed the same fade.
 - `compatibility: 'illustrator-17'` writes the native form of files saved by Illustrator at compatibility 17. The file is PDF 1.5 and its page draws what the page of the other form draws. The private data has `ContainerVersion 11`, `RoundtripStreamType 1`, `RoundtripVersion 17` and a `NumBlock`; `AIPrivateData1` holds the two bounding boxes and a blank `%AI7_Thumbnail` as text, and the blocks after it hold `%AI12_CompressedData` and one zlib stream, 65,536 bytes a block. Each raster plane is compressed once for the page and the native copy, and a one-component plane once more as the inverted bytes the native copy stores; rasters that share their planes share one page image. The native header names `Adobe Illustrator(R) 17.0` unless `creator` is given and `%AI5_FileFormat 13.0`, and no line is written that newer versions add. Every one-component raster has kind 2 and stores 255 less each ink amount. `ArtboardUUID` is derived from the layers with each raster plane counted as the MD5 digest of its samples. `compression` does not apply and raises `ValidationError`. In manual checks in Illustrator 31 on 2026-12-19, package output in this form opened without a warning as four editable layers in the model's order, its plates that tint the black process swatch showed as ink rather than inverted, a soft edge faded as it does in the other form, a cut path was dragged with its anchors, and a copy was saved at the same compatibility. This package reads that copy with nothing skipped: every colour and alpha byte of its three rasters, thousands of them partly transparent, the swatch, the 30 % layer opacity, the clips, the stroke widths of 0.001 and the spot names in UTF-8 with their Shift_JIS page colorants are as they were written, and only the dragged path has moved. Illustrator replaced the native CMYK components of the two RGB spots with its own conversion of their RGB values, left out the anchor counts and added its own setup section. Not checked: reopening the copy in Illustrator, spot plates in this form, and any other version of Illustrator. Illustrator 30.8.2 rejected zlib data in the container of the other form, as described above.
 - Before anything is written, `ValidationError` with reason `illustrator-model` refuses a negative dash phase, which the page cannot write (ISO 32000-1:2008, 8.4.3.6) and which is not reduced to an equivalent phase, dash lengths that all round to 0 at `fractionDigits`, a positive dash length that rounds to 0 there, which the page would draw as an empty dash where the native copy draws one, a miter limit that `fractionDigits` would round, so that the page miters the same joins as the native copy and the bounding boxes (8.4.3.5), and a miter limit, dash length or dash phase whose whole part needs more than the 15 significant digits the native copy writes.
-- RGB documents, text and gradients are outside `IllustratorDocument`. TypeScript rejects these fields in document literals; `UnsupportedFeatureError` rejects extra fields if they reach runtime. A grey of level v is written as the process colour `{ kind: 'process', cmyk: [0, 0, 0, 1−v] }`, which the page paints as the same DeviceCMYK colour Illustrator paints for its own grey `v g` or `v G` (ISO 32000-1:2008, 10.3.3); only the swatch kind differs when Illustrator opens the file, since the native copy holds `0 0 0 1−v k` or `K` in place of `v g` or `v G`. RGB process fills and strokes, the native `Xa` and `XA` paints, have no form in the model, because their native form has not been recorded from a save and the reader refuses them, so a caller converts an RGB colour with `createColorTransform` from `@pdfwright/core` into the CMYK of its print condition; what would record the native form is an RGB fill and stroke in a CMYK document saved by Illustrator 30.8.2 with Preserve Illustrator Editing Capabilities.
+- RGB documents, text and gradients are outside `IllustratorDocument`. TypeScript rejects these fields in document literals; `UnsupportedFeatureError` rejects extra fields if they reach runtime. A grey of level v is written as the process colour `{ kind: 'process', cmyk: [0, 0, 0, 1−v] }`, which the page paints as the same DeviceCMYK colour Illustrator paints for its own grey `v g` or `v G` (ISO 32000-1:2008, 10.3.3); only the swatch kind differs when Illustrator opens the file, since the native copy holds `0 0 0 1−v k` or `K` in place of `v g` or `v G`. RGB process fills and strokes, the native `Xa` and `XA` paints, have no form in the model, because their native form has not been recorded from a save and the reader refuses them, so a caller converts an RGB colour with `createColorTransform` from `@pdfwright/core` into the CMYK of its print condition, and the RGB of a loaded source PDF on input with `convertToCmyk` before converting its page again, as [RGB artwork](#rgb-artwork) describes; what would record the native form is an RGB fill and stroke in a CMYK document saved by Illustrator 30.8.2 with Preserve Illustrator Editing Capabilities.
 - Layer names must differ from one another; two layers with the same name raise `ValidationError`. In the native copy each layer also carries an XMLUID, an XML name made from its layer name: a space becomes `_`, an underscore `_x5f_`, and any other character that cannot stand there its code point in hexadecimal between `_x` and `_`, so `Base 30%` becomes `Base_30_x25_`. Two different names can give the same XMLUID, as `A%` and `A x25 ` both give `A_x25_`. In paint order, the first such layer keeps it and each later one gets the suffix `_n_`, with the smallest n from 1 that no other layer's XMLUID uses, so those two layers get `A_x25_` and `A_x25__1_`. Reordering or renaming layers can therefore change which layer carries a suffix.
 - The native copy's artboard and raster identifiers, `ArtboardUUID`, `AI24 ImageRawDataUUID` and `AI24 ImageAlphaRawDataUUID`, are name-based UUIDs (RFC 9562, 5.3), and how they are derived does not change between releases. A raster's two identifiers depend only on its colour or alpha bytes and its position in the layer tree, and the artboard's on the bytes of the native layer data, where the form of compatibility 17 counts each raster plane as the MD5 digest of its samples, so an identifier changes only when those do. The first artboard's identifier is derived with an empty path and each later artboard's with its index in `artboards`, counted from 0, as the path, so adding artboards after the first leaves its identifier as it was.
 - `SpotColor.alternate` is `{ space: 'cmyk', components: [c, m, y, k] }` or `{ space: 'rgb', components: [r, g, b], nativeCmyk: [c, m, y, k] }`. All components are in 0 to 1. The visible PDF paints a Separation in the alternate's space, with a linear tint transform from no ink to the full-tint components. The page rounds those components to native precision before applying `fractionDigits`. `nativeCmyk` holds the CMYK values stored beside the RGB alternate in the native copy. When creating a spot without a source file, supply a CMYK approximation of the RGB swatch for the intended print condition. The native copy formats both component sets like CMYK spot components and lists RGB spots in `%%RGBCustomColor` and the palette. One set of colorant name bytes must have one alternate space and matching components, including native CMYK components, at the ten fractional digits the native copy writes. A conflict raises `ValidationError` with reason `illustrator-spot-identity`. A spot raster with an RGB alternate raises `UnsupportedFeatureError` with reason `illustrator-raster-spot-alternate`.
