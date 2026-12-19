@@ -522,6 +522,13 @@ describe('convertPageToItems images', () => {
       );
     });
 
+    it('refuses an image drawn 1e15 wide as off-canvas, not throwing on its scale, against one drawn inside the canvas', () => {
+      expect(convert(BLACK_PAGE).placements).toStrictEqual(placed([BLACK_RASTER]));
+      expect(convert(drawn(`${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255], { matrix: '1000000000000000 0 0 30 10 40' })).placements).toStrictEqual(
+        refusedAs('off-canvas'),
+      );
+    });
+
     it('shares one sample and alpha array between every placement drawing an image the same way, and permutes once for each other way', () => {
       const document = loadDocument(sourcePdf(CMYK_PAGE));
       const turns: ReadonlyArray<AffineMatrix> = [
