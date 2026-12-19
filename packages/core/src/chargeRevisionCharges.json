@@ -99,6 +99,7 @@
     "walkGeometry.everyDraw": 41528,
     "walkPaints.optionalContentGroups": 32226,
     "walkPaints.overprint": 16874,
+    "walkPaints.shadingOverprint": 27110,
     "walkPaints.keptFormContent": 10535686,
     "walkPaints.formContentPastBound": 10535852,
     "walkPaints.formContentPastCount": 283061286,
