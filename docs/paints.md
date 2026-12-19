@@ -263,11 +263,14 @@ A clip node is given with `path: undefined`, or `glyphs: undefined` where a glyp
 
 ### What the walk adds
 
-`walkGeometry` reads what a renderer reads to draw paths and strokes, so it can refuse a page that `walkPaints` reads:
+`walkGeometry` reads what a renderer reads to draw paths and strokes, under the bounds `renderPage` gives its content interpretation at its default `keptStateScaleBytes` ([Limits](rendering.md#limits)), so it can refuse a page that `walkPaints` reads:
 
 - the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`
-- the clipping paths a page keeps at once count against 65,536, past which it throws `clip-paths`
-- the glyphs that text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws `clip-glyphs`
+- the clipping paths a page keeps at once count against 8,192, past which it throws `clip-paths`
+- the paths, text clip glyphs and fonts of those glyphs that the clipping paths kept hold count against 4,718,592 bytes (4.5 MiB) at once, a path at one byte a verb and 16 a point, past which it throws `clip-paths`
+- the glyphs that text in render modes 4 to 7 adds to clips count against 262,144 over the page, those a `Q` has since dropped included, past which it throws `clip-glyphs`
+
+These are not options. A clipping path of more than 65,536 segments, which `renderPage` keeps as its verbs alone, keeps its points here and counts them, so a page `renderPage` renders can end here with `clip-paths`.
 
 `maxPathPoints` bounds the points of the paths the walk reports over the page, those of paints and of clip nodes, 16,777,216 by default. A path in a form or another stream is counted each time it is drawn, a clip node once, when its event is given, and a path that paints and clip nodes share once, so a form of 5 points drawn 1,000 times counts 9,000 with the 4 points of its BBox at each draw. Past it, the walk throws `ResourceLimitError` with reason `max-path-points` before it maps the path. One path holds at most 1,048,576 points whatever `maxPathPoints` is, past which the walk throws `path-points`, as `renderPage` does.
 

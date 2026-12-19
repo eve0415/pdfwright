@@ -14,6 +14,7 @@ import type {
   WalkPaintsOptions,
 } from './walkPaints.ts';
 
+import { DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS } from '../../content/interpreter.ts';
 import { GLYPH_SPACE, multiply, transformPoint } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -357,7 +358,7 @@ class GeometryProjection implements PaintFields<Geometry> {
  * Walks the paints of a zero-based page as `walkPaints` does with `forms: 'every-draw'`, with the same paints, warnings and result, and gives each paint its geometry (`GeometryPaint`): the path of each fill and stroke in the page's default user space, none where the painting operator has no current path, the line parameters of each stroke and glyph stroke, and the clip in force.
  * `visit` is also given the event of each clip node (`GeometryClip`), which `paints` does not count: each path `W` or `W*` makes, each BBox of a form, tiling pattern cell, soft-mask group and annotation appearance, the glyphs of each text object in render modes 4 to 7 but those in a Type 3 font, which paint in mode 7 and add no clip (ISO 32000-1:2008, 9.3.6), and the area each path painted in a tiling pattern's colour fills or strokes, which is no paint (8.7.3.1). A cell's paints are given once for each paint that draws the pattern, at the cell's position mapped to the page, under the cell's BBox, the paint's area or, for a paint without a path such as text or an image mask, the paint's clip, and the clip in force at the paint; a soft-mask group's clips start from its BBox alone (11.6.5.2).
  * A paint whose path has a point that is not finite in page space, as products of finite `cm` operands can make it, is given with `path: undefined`, a `bad-operands` warning and `complete: false`, so no NaN or infinity reaches `visit`; where its `transform` is undefined, the warning walkPaints gives for that stands for both. A clip node whose path has such a point, or whose glyph has such a matrix, is given without its path or glyphs, with the same warning.
- * The walk reads what renderers read to draw paths and strokes, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`, the clipping paths a page keeps at once count against 65,536, past which it throws ResourceLimitError `clip-paths`, and the glyphs text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws ResourceLimitError `clip-glyphs`.
+ * The walk reads what renderers read to draw paths and strokes, under the bounds `renderPage` gives its content interpretation at its default `keptStateScaleBytes`, so it can refuse a page that `walkPaints` reads: the dash arrays `d` sets count against the 65,536 colour values of `graphics-state-operands`; the clipping paths a page keeps at once count against 8,192, and their paths, text clip glyphs and the fonts of those glyphs against 4,718,592 bytes, a path at one byte a verb and 16 a point, past either of which it throws ResourceLimitError `clip-paths`; and the glyphs text in render modes 4 to 7 adds to clips count against 262,144 over the page, past which it throws ResourceLimitError `clip-glyphs`. A clipping path of more than 65,536 segments, which `renderPage` keeps as its verbs alone, keeps its points here and counts them, so a page `renderPage` renders can end here with `clip-paths`.
  * The paths of paints and clip nodes count against `maxPathPoints`. A `forms` option, or `annotations: 'view'`, throws InvalidArgumentError, as do the arguments walkPaints refuses.
  */
 export const walkGeometry = (
@@ -381,6 +382,10 @@ export const walkGeometry = (
   if (typeof maxPathPoints !== 'number' || !Number.isSafeInteger(maxPathPoints) || maxPathPoints < 0) {
     throw new InvalidArgumentError(`walkGeometry: maxPathPoints ${shownValue(maxPathPoints)} is not a non-negative safe integer`);
   }
-  const extension: PaintExtension<Geometry, GeometryClip> = { start: walk => new GeometryProjection(maxPathPoints, walk) };
+  // The bounds renderPage gives its interpretation at its default keptStateScaleBytes, so that clipping paths kept hold a bounded number of bytes.
+  const extension: PaintExtension<Geometry, GeometryClip> = {
+    start: walk => new GeometryProjection(maxPathPoints, walk),
+    clips: { maxClipPaths: DRAWN_CLIP_PATHS, maxClipPathBytes: DRAWN_CLIP_PATH_BYTES },
+  };
   return runPaintWalk('walkGeometry', document, pageIndex, visit, options, extension, undefined, () => 'every-draw');
 };

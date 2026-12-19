@@ -7,6 +7,7 @@ import type {
   DrawnEvent,
   DrawShape,
   InterpretControl,
+  InterpretOptions,
   MarkedContent,
   MissingAppearanceEvent,
   PaintEvent,
@@ -363,6 +364,8 @@ const freezeSource = (source: ContentSource): PaintSource => {
  */
 export interface PaintExtension<G extends object, E extends object> {
   readonly start: (walk: PaintWalkHandle<E>) => PaintFields<G>;
+  /** The bounds on the clipping paths kept that the walk gives the content interpretation in place of its defaults; absent, the interpretation's defaults. */
+  readonly clips?: Required<Pick<InterpretOptions, 'maxClipPaths' | 'maxClipPathBytes'>>;
 }
 
 /** What a walker lends its extension. */
@@ -1122,6 +1125,7 @@ const walk = <G extends object, E extends object>(
   const reader = mode === 'ignore' ? 'ignore' : new OptionalContent(parts, mode, holding?.account('The optional content'));
   const walker = new PaintWalker(parts, visit, extension, holding?.account('The tint transforms'));
   const { draw } = walker.extension;
+  const { clips } = extension;
   const readHeld = holding?.account('The objects read');
   // Every object the walk reads from the source is one a renderer reads too, and a renderer that fails to read one draws the page otherwise.
   const read = new Set<number>();
@@ -1138,6 +1142,7 @@ const walk = <G extends object, E extends object>(
           fonts,
           ...limits,
           ...INSPECTION_KEPT_CONTENT_LIMITS,
+          ...(clips === undefined ? null : { maxClipPaths: clips.maxClipPaths, maxClipPathBytes: clips.maxClipPathBytes }),
           maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
           annotations: options.annotations ?? 'none',
           optionalContent: reader,

@@ -331,6 +331,83 @@ describe('maxPathPoints', () => {
   });
 });
 
+// Whether walkPaints reads the first page of `bytes` without refusing it.
+const readByWalkPaints = (bytes: Uint8Array): boolean => walkPaints(loadDocument(bytes), 0, () => undefined).complete;
+
+// One clipping path of `points` points in `subpaths` closed subpaths, each a move, lines and h, then a fill under it.
+const subpathsClip = (points: number, subpaths: number): Uint8Array =>
+  bytesOf({
+    content: `${Array.from({ length: subpaths }, (_, at) => {
+      const lines = Math.floor(points / subpaths) + (at < points % subpaths ? 1 : 0) - 1;
+      return `0 0 m${' 1 0 l 0 1 l'.repeat(lines >> 1)}${lines % 2 === 1 ? ' 1 1 l' : ''} h`;
+    }).join(' ')} W n 0 0 1 1 re f`,
+  });
+
+// `count` text objects in render mode 7, each between q and Q and showing `glyphs` glyphs of Helvetica, then `extra` glyphs in one more.
+const textClips = (count: number, glyphs: number, extra: number): Uint8Array =>
+  bytesOf({
+    content: `${`q BT /F1 1 Tf 7 Tr (${'A'.repeat(glyphs)}) Tj ET Q `.repeat(count)}${extra > 0 ? `q BT /F1 1 Tf 7 Tr (${'A'.repeat(extra)}) Tj ET Q ` : ''}0 0 1 1 re f`,
+    resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>',
+  });
+
+// Four dash arrays of 16,000 values and one of `last`, each set after a q so that the saved states hold the ones before it, and a stroke under them.
+const heldDashes = (last: number): Uint8Array =>
+  bytesOf({
+    content: `${[16_000, 16_000, 16_000, 16_000, last].map(length => `q [${'1 '.repeat(length)}] 0 d `).join('')}0 0 m 10 0 l S${' Q'.repeat(5)}`,
+  });
+
+// The reason of the ResourceLimitError walking the first page of `bytes` throws, undefined when it returns; any other error is thrown on.
+const refusedReason = (bytes: Uint8Array): string | undefined => {
+  try {
+    walked(bytes);
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return error.reason;
+    }
+    throw error;
+  }
+  return undefined;
+};
+
+describe('limits of the draw handler', () => {
+  it('keeps 8,192 clipping paths at once and throws clip-paths at one more, which walkPaints reads', () => {
+    const nested = (clips: number): Uint8Array => bytesOf({ content: `${'0 0 1 1 re W n '.repeat(clips)}0 0 1 1 re f` });
+    const atLimit = walked(nested(8192));
+    expect([atLimit.walk.paints, atLimit.items.length - atLimit.paints.length, atLimit.walk.complete]).toStrictEqual([1, 8192, true]);
+    expect(refusedReason(nested(8193))).toBe('clip-paths');
+    expect(readByWalkPaints(nested(8193))).toBe(true);
+    // A clipping path Q drops is no longer kept, so more than 8,192 over the page pass.
+    const dropped = walked(bytesOf({ content: `${'q 0 0 1 1 re W n Q '.repeat(8193)}0 0 1 1 re f` }));
+    expect([dropped.items.length - dropped.paints.length, dropped.walk.complete]).toStrictEqual([8193, true]);
+  });
+
+  // 277,564 points and as many verbs and 4 closes, at one byte a verb and 16 a point, are 4,718,592 bytes; a fifth subpath closes once more.
+  it('keeps clipping paths of 4,718,592 bytes at once and throws clip-paths at one byte more, which walkPaints reads', () => {
+    const atLimit = walked(subpathsClip(277_564, 4));
+    expect([atLimit.items.flatMap(item => (item.operation === 'clip' ? [item.clip.path?.segments.length] : [])), atLimit.walk.complete]).toStrictEqual([
+      [277_568],
+      true,
+    ]);
+    expect(refusedReason(subpathsClip(277_564, 5))).toBe('clip-paths');
+    expect(readByWalkPaints(subpathsClip(277_564, 5))).toBe(true);
+  });
+
+  // 256 text objects of 1,024 glyphs: each text clip Q drops counts against the page's glyphs, but only one is kept at a time.
+  it('adds 262,144 glyphs to clips over the page and throws clip-glyphs at one more, which walkPaints reads', () => {
+    const atLimit = walked(textClips(256, 1024, 0));
+    expect([atLimit.items.length - atLimit.paints.length, atLimit.walk.complete]).toStrictEqual([256, true]);
+    expect(refusedReason(textClips(256, 1024, 1))).toBe('clip-glyphs');
+    expect(readByWalkPaints(textClips(256, 1024, 1))).toBe(true);
+  });
+
+  it('holds 65,536 values in the dash arrays of the saved graphics states and throws graphics-state-operands at one more, which walkPaints reads', () => {
+    const atLimit = walked(heldDashes(1536));
+    expect([atLimit.paints.map(({ line }) => line?.dash.length), atLimit.walk.complete]).toStrictEqual([[1536], true]);
+    expect(refusedReason(heldDashes(1537))).toBe('graphics-state-operands');
+    expect(readByWalkPaints(heldDashes(1537))).toBe(true);
+  });
+});
+
 describe('options', () => {
   const page = bytesOf({ content: `${TRIANGLE} f` });
   const refused = (options: unknown): string => {
