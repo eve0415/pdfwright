@@ -1,7 +1,7 @@
 import type { IllustratorDocument, Item, SpotColor } from '../model/illustratorDocument.ts';
 
 import { pdfDate } from '@pdfwright/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { withPageColorantBytes } from './pageColorantNames.ts';
 
@@ -101,6 +101,53 @@ describe('withPageColorantBytes', () => {
   it('keeps no bytes when the page lists the colorant that spells the name twice', () => {
     const input = document(spot('Ｂｌｕｅ'));
     expect(withPageColorantBytes(input, page(blueShiftJis, blueShiftJis).names)).toStrictEqual(input);
+  });
+
+  it('constructs one Shift_JIS decoder for all the spots and colorants it pairs', () => {
+    const NativeTextDecoder = TextDecoder;
+    const shiftJis = { constructed: 0 };
+    vi.stubGlobal(
+      'TextDecoder',
+      class extends NativeTextDecoder {
+        constructor(label?: string, options?: TextDecoderOptions) {
+          if (label === 'shift_jis') {
+            shiftJis.constructed++;
+          }
+          super(label, options);
+        }
+      },
+    );
+    // 82 60 to 82 63 are Ａ to Ｄ in Shift_JIS.
+    const names = ['Ａ', 'Ｂ', 'Ｃ', 'Ｄ'];
+    const colorants = names.map((_, index) => Uint8Array.of(0x82, 0x60 + index));
+    expect(withPageColorantBytes(document(...names.map(name => spot(name))), page(...colorants).names)).toStrictEqual(
+      document(...names.map((name, index) => spot(name, colorants[index]))),
+    );
+    expect(shiftJis.constructed).toBe(1);
+  });
+
+  it('tries once for a Shift_JIS decoder in a runtime without one and still pairs lossy UTF-8 names', () => {
+    const NativeTextDecoder = TextDecoder;
+    const shiftJis = { attempts: 0 };
+    // A Node built without full ICU throws RangeError when the decoder is constructed.
+    vi.stubGlobal(
+      'TextDecoder',
+      class extends NativeTextDecoder {
+        constructor(label?: string, options?: TextDecoderOptions) {
+          if (label === 'shift_jis') {
+            shiftJis.attempts++;
+            throw new RangeError('The "shift_jis" encoding is not supported');
+          }
+          super(label, options);
+        }
+      },
+    );
+    const lossy = [Uint8Array.of(0x80, 0x41), Uint8Array.of(0x80, 0x42), Uint8Array.of(0x80, 0x43)];
+    const input = document(spot('Ｂｌｕｅ'), spot('�A'), spot('�B'), spot('�C'));
+    expect(withPageColorantBytes(input, page(blueShiftJis, ...lossy).names)).toStrictEqual(
+      document(spot('Ｂｌｕｅ'), spot('�A', lossy[0]), spot('�B', lossy[1]), spot('�C', lossy[2])),
+    );
+    expect(shiftJis.attempts).toBe(1);
   });
 
   it('reads the page only for a spot without bytes whose name is not printable ASCII', () => {

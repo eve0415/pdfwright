@@ -5,12 +5,26 @@ import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotNam
 const encoder = new TextEncoder();
 
 // Illustrator on a Japanese system writes a page colorant name in Shift_JIS while the native copy holds it in UTF-8; a runtime without the decoder pairs no such name.
-const decodeShiftJis = (bytes: Uint8Array): string | undefined => {
-  try {
-    return new TextDecoder('shift_jis', { fatal: true, ignoreBOM: false }).decode(bytes);
-  } catch {
-    return undefined;
-  }
+// One decoder serves every colorant of a call, made at the first colorant and remembered as missing when the runtime has none; a fatal decoder starts afresh on each decode, so a colorant that is not Shift_JIS leaves no state for the next.
+const shiftJisDecoder = (): ((bytes: Uint8Array) => string | undefined) => {
+  let decoder: TextDecoder | null | undefined;
+  return bytes => {
+    if (decoder === undefined) {
+      try {
+        decoder = new TextDecoder('shift_jis', { fatal: true, ignoreBOM: false });
+      } catch {
+        decoder = null;
+      }
+    }
+    if (decoder === null) {
+      return undefined;
+    }
+    try {
+      return decoder.decode(bytes);
+    } catch {
+      return undefined;
+    }
+  };
 };
 
 // A name of printable ASCII has one spelling in UTF-8, Shift_JIS and the lossy UTF-8 decoding alike, so only another name can be spelled otherwise on the page.
@@ -75,14 +89,30 @@ export const withPageColorantBytes = (
   const page = pageSpotColorants();
   const onPage = new Set(page.map(spotNameKey));
   const taken = new Set([...spots.values()].map(spot => spotNameKey(pageColorantBytes(spot))));
+  const decodeShiftJis = shiftJisDecoder();
+  // Each colorant that no spot names is decoded once by each rule and listed once under each name it gives, so a spot's candidates are read without another pass over the page.
+  const candidatesOf = new Map<string, Array<Uint8Array>>();
+  for (const bytes of page) {
+    if (taken.has(spotNameKey(bytes))) {
+      continue;
+    }
+    const shiftJis = decodeShiftJis(bytes);
+    const { name } = decodeSpotName(bytes);
+    for (const decoded of shiftJis === undefined || shiftJis === name ? [name] : [shiftJis, name]) {
+      const listed = candidatesOf.get(decoded);
+      if (listed === undefined) {
+        candidatesOf.set(decoded, [bytes]);
+      } else {
+        listed.push(bytes);
+      }
+    }
+  }
   const claims = new Map<string, Array<string>>();
   for (const spot of wanted) {
     if (onPage.has(spotNameKey(encoder.encode(spot.name)))) {
       continue;
     }
-    const candidates = page.filter(
-      bytes => !taken.has(spotNameKey(bytes)) && (decodeShiftJis(bytes) === spot.name || decodeSpotName(bytes).name === spot.name),
-    );
+    const candidates = candidatesOf.get(spot.name) ?? [];
     const [only] = candidates;
     if (only !== undefined && candidates.length === 1) {
       const key = spotNameKey(only);
