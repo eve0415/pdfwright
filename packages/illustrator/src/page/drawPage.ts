@@ -16,9 +16,9 @@ import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
 import type { NativeCompatibility } from '../native/nativeCompatibility.ts';
 import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfOptionalContentGroup, PdfPage, PdfRect, Separation } from '@pdfwright/core';
 
-import { UnsupportedFeatureError, ValidationError, add, cmyk, formatNumber, pt, rect, rgb, subtract } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, add, cmyk, pt, rect, rgb, subtract } from '@pdfwright/core';
 
-import { artBounds, itemBounds, visibleBounds } from '../geometry/bounds.ts';
+import { artBounds, unionBounds } from '../geometry/bounds.ts';
 import { isUint8Array } from '../isUint8Array.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
@@ -27,6 +27,8 @@ import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 import { roundSpotComponent } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { validateDocument } from '../model/validateDocument.ts';
+
+import { itemsOnPage, measureItems, writtenNumber } from './pageItems.ts';
 
 export interface DrawPageOptions {
   /** The compressed planes of the write, shared with the native copy; a fresh store is used when omitted. */
@@ -220,25 +222,10 @@ const drawItem = (content: ContentBuilder, item: Item, resources: PageResources)
   }
 };
 
-// A box in model coordinates, left, bottom, right and top.
-type Box = readonly [number, number, number, number];
-
-// An item paints in a box when its bounds reach inside it, in the numbers the page writes: one that only touches an edge paints nothing there, and neither does one without bounds.
-const paintsIn = (item: Item, [left, bottom, right, top]: Box, written: (value: number) => number): boolean => {
-  const bounds = itemBounds(item);
-  return (
-    bounds !== undefined &&
-    written(bounds.minX) < written(right) &&
-    written(bounds.maxX) > written(left) &&
-    written(bounds.minY) < written(top) &&
-    written(bounds.maxY) > written(bottom)
-  );
-};
-
 /**
  * Draws one CMYK page for each artboard, in the order of the artboards, with the visible layers as optional content, and returns the pages, each of which carries the private data.
  *
- * Each page's MediaBox is its artboard with the bleed around it and its TrimBox the artboard (ISO 32000-1:2008, 14.11.2), and its content is the layers moved by minus the artboard's corner. Each layer is one optional content group for the whole document, which every page's content names. With several artboards, each page draws only the items whose bounds reach inside its MediaBox, and its ArtBox encloses those items, or is its TrimBox where they enclose no area as written; a single artboard's page draws every item, and has no ArtBox where they enclose none inside the MediaBox.
+ * Each page's MediaBox is its artboard with the bleed around it and its TrimBox the artboard (ISO 32000-1:2008, 14.11.2), and its content is the layers moved by minus the artboard's corner. Each layer is one optional content group for the whole document, which every page's content names. With several artboards, each page draws only the items, and of a group only those of its items, that paint inside its MediaBox, and its ArtBox encloses those items, or is its TrimBox where they enclose no area as written; a single artboard's page draws every item, and has no ArtBox where they enclose none inside the MediaBox.
  */
 export const drawPage = (
   document: PdfDocument,
@@ -278,7 +265,9 @@ export const drawPage = (
     return group;
   };
   const several = model.artboards.length > 1;
-  const written = (value: number): number => Number(formatNumber(value, fractionDigits));
+  const written = (value: Coordinate): number => writtenNumber(value, fractionDigits);
+  // Each item is measured once, however many artboards there are.
+  const measured = several ? model.layers.map(layer => (layer.visible === false ? [] : measureItems(layer.items, fractionDigits))) : [];
   const images = several ? new Map<RasterItem, PdfImage>() : undefined;
   const pages = model.artboards.map((artboard, artboardIndex): PdfPage => {
     const x = length(artboard.x ?? 0);
@@ -288,16 +277,20 @@ export const drawPage = (
     const mediaWidth = add(add(length(left), width), length(right));
     const mediaHeight = add(add(length(bottom), height), length(top));
     const mediaBox = rect(pt(0), pt(0), mediaWidth, mediaHeight);
+    // The first artboard lies at 0 0, so its page is moved by the bleed alone, written as given.
+    const move = artboardIndex === 0 ? ([left, bottom] as const) : ([subtract(length(left), x), subtract(length(bottom), y)] as const);
+    const [minPageX, minPageY] = [number(x) - number(left), number(y) - number(bottom)];
+    const [moveX, moveY] = [written(move[0]), written(move[1])];
     // The page's MediaBox in model coordinates.
-    const box: Box = [
-      number(x) - number(left),
-      number(y) - number(bottom),
-      number(x) + number(width) + number(right),
-      number(y) + number(height) + number(top),
-    ];
+    const frame = {
+      given: { minX: minPageX, minY: minPageY, maxX: minPageX + number(mediaWidth), maxY: minPageY + number(mediaHeight) },
+      written: { minX: -moveX, minY: -moveY, maxX: written(mediaWidth) - moveX, maxY: written(mediaHeight) - moveY },
+      fractionDigits,
+    };
     // The layers with only the items the page draws.
-    const pageLayers = several ? model.layers.map(layer => ({ ...layer, items: layer.items.filter(item => paintsIn(item, box, written)) })) : model.layers;
-    const art = several ? visibleBounds(pageLayers, itemBounds) : (prepared?.bounds ?? artBounds(model));
+    const drawn = measured.map(items => itemsOnPage(items, frame));
+    const pageLayers = several ? model.layers.map((layer, index) => ({ ...layer, items: (drawn[index] ?? []).map(({ item }) => item) })) : model.layers;
+    const art = several ? unionBounds(drawn.flat().map(({ bounds }) => bounds)) : (prepared?.bounds ?? artBounds(model));
     const { minX, minY, maxX, maxY } = art ?? { minX: number(x), minY: number(y), maxX: number(x) + number(width), maxY: number(y) + number(height) };
     const x0 = Math.max(0, number(left) + minX - number(x));
     const y0 = Math.max(0, number(bottom) + minY - number(y));
@@ -317,17 +310,12 @@ export const drawPage = (
     } else if (several) {
       options.artBox = trimBox;
     }
-    const page = document.addPage(options);
+    const pdfPage = document.addPage(options);
     // ISO 32000-1:2008, 8.10.2, Table 95: a form's BBox is in form space, the user space its content is drawn in, which is the model's, so it is the MediaBox moved by the artboard's corner.
     const bbox = rect(subtract(x, length(left)), subtract(y, length(bottom)), add(add(x, width), length(right)), add(add(y, height), length(top)));
     const resources: PageResources = { document, separation, planes, compatibility, bbox, images };
-    page.draw(content => {
-      // The first artboard lies at 0 0, so its page is moved by the bleed alone, written as given.
-      if (artboardIndex === 0) {
-        content.transform(1, 0, 0, 1, left, bottom);
-      } else {
-        content.transform(1, 0, 0, 1, subtract(length(left), x), subtract(length(bottom), y));
-      }
+    pdfPage.draw(content => {
+      content.transform(1, 0, 0, 1, move[0], move[1]);
       for (const [index, layer] of pageLayers.entries()) {
         if (layer.visible === false) {
           continue;
@@ -356,7 +344,7 @@ export const drawPage = (
         });
       }
     });
-    return page;
+    return pdfPage;
   });
   // ISO 32000-1:2008, 8.11.4.3, Table 101, Order: a viewer presents the groups in the order of this array. Illustrator's Layers panel lists the topmost layer first, and files saved by Illustrator at compatibility 17 write Order the same way, so the groups, which the first page creates bottom first, are named in reverse.
   if (groups.size > 0) {

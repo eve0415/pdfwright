@@ -79,6 +79,15 @@ const subpathBounds = (subpath: Subpath): Bounds => {
   return bounds;
 };
 
+/** The bounds around all of `parts`, or `undefined` for none. */
+export const unionBounds = (parts: ReadonlyArray<Bounds>): Bounds | undefined => {
+  let bounds: Bounds | undefined;
+  for (const part of parts) {
+    bounds = union(bounds, part);
+  }
+  return bounds;
+};
+
 /** Returns the exact geometric bounds of every subpath's cubic segments. */
 export const pathBounds = (geometry: PathGeometry): Bounds => {
   let bounds: Bounds | undefined;
@@ -293,7 +302,8 @@ const writtenGeometry = (geometry: PathGeometry, written: WrittenNumbers): PathG
   subpaths: geometry.subpaths.map(subpath => writtenSubpath(subpath, written)),
 });
 
-const writtenItem = (item: Item, written: WrittenNumbers): Item => {
+/** An item with its points, stroke widths and raster placements replaced by the numbers an output writes for them. */
+export const writtenItem = (item: Item, written: WrittenNumbers): Item => {
   switch (item.kind) {
     case 'path': {
       const geometry = writtenGeometry(item.geometry, written);
