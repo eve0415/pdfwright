@@ -890,6 +890,7 @@ describe('convertPageToItems images', () => {
           convert(page, { maxRasterBytes, maxProcessedBytes: rows - 1 });
       expect(reserved(through - 1)).toThrow(ResourceLimitError);
       expect(reserved(through - 1)).toThrow(expect.objectContaining({ reason: 'max-raster-bytes' }));
+      expect(reserved(through)).toThrow(ResourceLimitError);
       expect(reserved(through)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     });
 
