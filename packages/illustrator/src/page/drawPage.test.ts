@@ -1,13 +1,27 @@
-import type { Artboard, Bleed, Fill, IllustratorDocument, Item, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
+import type {
+  Artboard,
+  Bleed,
+  Coordinate,
+  Fill,
+  IllustratorDocument,
+  Item,
+  PathGeometry,
+  PathItem,
+  SpotColor,
+  Stroke,
+  Subpath,
+} from '../model/illustratorDocument.ts';
 import type { LoadedDocument, PdfObject } from '@pdfwright/core';
 
 import {
-  contiguousStreamBytes,
   PdfDictionaryEntries,
   ValidationError,
+  contiguousStreamBytes,
   createDocument,
   inflateZlib,
+  listColorants,
   loadDocument,
+  mm,
   pdfArray,
   pdfDate,
   pdfDictionary,
@@ -15,7 +29,6 @@ import {
   pdfName,
   pdfNameFromBytes,
   pdfReal,
-  mm,
 } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
@@ -549,7 +562,92 @@ const artBoxOf = (reach: number, several: boolean) => {
 const imagesOf = (loaded: LoadedDocument, page: number): Array<string> =>
   [...(dictionaryOf(loaded, loaded.page(page).resources().get(key('XObject')))?.entries() ?? [])].map(([, value]) => referenceKey(value));
 
+const inkBlack = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
+const upright = (x: Coordinate, paints: Pick<PathItem, 'fill' | 'stroke'>): PathItem => ({
+  kind: 'path',
+  geometry: { subpaths: [{ start: [x, 10], segments: [{ kind: 'line', to: [x, 60] }], closed: false }] },
+  ...paints,
+});
+const HAIRLINE = { stroke: { ...inkBlack, width: 0 } };
+// The first points of the subpaths each page draws of `items` at `fractionDigits`, on artboards `boards`.
+const drawnOn = (items: ReadonlyArray<Item>, artboards: ReadonlyArray<Artboard>, fractionDigits = 5): ReadonlyArray<ReadonlyArray<string>> => {
+  const created = createDocument({ fractionDigits });
+  drawPage(created, { artboards, layers: [{ name: 'Art', items }], lastModified: date }, undefined, { fractionDigits });
+  const loaded = loadDocument(created.save().toBytes());
+  return artboards.map((_, index) => moves(contentOf(loaded, index)));
+};
+const SIDE_BY_SIDE: ReadonlyArray<Artboard> = [
+  { width: 100, height: 70 },
+  { x: 100, width: 100, height: 70 },
+];
+
+// How often drawing `count` artboards reads a coordinate of an item that lies off all of them, so that no page draws it.
+const readsFor = (count: number): number => {
+  let reads = 0;
+  const counted: Coordinate = {
+    get numerator() {
+      reads++;
+      return 5000n;
+    },
+    denominator: 1n,
+  };
+  const artboards = Array.from({ length: count }, (_, index) => ({ x: index * 20, width: 10, height: 10 }));
+  drawnOn([upright(counted, { fill: inkBlack })], artboards);
+  return reads;
+};
+
 describe('pages of several artboards', () => {
+  // ISO 32000-1:2008, 8.4.3.2 and 8.5.3.1: a line of width 0 and a fill without extent paint the pixels they lie on, so one on the edge two artboards share is on both pages, and the area of one of them, which only touches that edge, is not.
+  it.each([
+    { case: 'a line of width 0', mark: upright(100, HAIRLINE), on: [['100 10'], ['100 10']] },
+    { case: 'a fill without width', mark: upright(100, { fill: inkBlack }), on: [['100 10'], ['100 10']] },
+    { case: 'a line of width 0 a ten-thousandth of a point past the edge', mark: upright(100.0001, HAIRLINE), on: [[], ['100.0001 10']] },
+    { case: 'a rectangle of lines of width 0 on one side', mark: { ...filled(100, 5, 190, 65), fill: undefined, ...HAIRLINE }, on: [['100 5'], ['100 5']] },
+    { case: 'a filled rectangle on one side', mark: filled(100, 5, 190, 65), on: [[], ['100 5']] },
+    { case: 'a line of width 2 whose edge is the edge', mark: upright(101, { stroke: { ...inkBlack, width: 2 } }), on: [[], ['101 10']] },
+  ])('draws $case on the pages it paints', ({ mark: { fill, ...mark }, on }) => {
+    expect(drawnOn([fill === undefined ? mark : { ...mark, fill }], SIDE_BY_SIDE)).toStrictEqual(on);
+  });
+
+  it('keeps of a group on each page only the items that paint there, with their spot colours', () => {
+    const background: PathItem = {
+      ...filled(100, 5, 190, 65),
+      fill: { paint: { kind: 'spot', spot: { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } } } },
+    };
+    const group: Item = { kind: 'group', opacity: 0.5, items: [background, { kind: 'group', items: [upright(100, HAIRLINE)] }] };
+    const loaded = renderBoards({ artboards: SIDE_BY_SIDE, layers: [{ name: 'Art', items: [group] }], lastModified: date });
+    expect(listColorants(loaded).map(page => page.colorants.some(colorant => colorant.kind === 'spot'))).toStrictEqual([false, true]);
+    expect([0, 1].map(index => loaded.page(index).resources().has(key('XObject')))).toStrictEqual([true, true]);
+  });
+
+  // The second artboard, 50 mm wide at 52 mm, ends at 102 mm: 289.13386 pt as a coordinate, and 147.40157 + 141.73228 = 289.13385 as the page places and sizes it.
+  it('draws a line of width 0 on an edge that rounding puts a unit inside it', () => {
+    const boards = [
+      { width: mm(50), height: 70 },
+      { x: mm(52), width: mm(50), height: 70 },
+    ];
+    expect(drawnOn([upright(mm(102), HAIRLINE)], boards)).toStrictEqual([[], ['289.13386 10']]);
+  });
+
+  // At 0 digits a stroke 15.4 wide at 110.4 is written 15 wide at 110, and reaches 102.5, inside the page that ends at 103; at 110.6 it is written at 111 and reaches 103.5, though 102.9 as given; and at 110.7 it touches the edge as given.
+  it('draws what reaches the page both as given and as written at fractionDigits', () => {
+    const boards = [
+      { width: 103, height: 70 },
+      { x: 300, width: 50, height: 70 },
+    ];
+    const strokes = [110.4, 110.6, 110.7].map(x => drawnOn([upright(x, { stroke: { ...inkBlack, width: 15.4 } })], boards, 0)[0]);
+    expect(strokes).toStrictEqual([['110 10'], [], []]);
+    // At 110, 14.3 is written 14 wide and touches the edge, and 14.6 is written 15 wide.
+    const widths = [14.3, 14.6].map(width => drawnOn([upright(110, { stroke: { ...inkBlack, width } })], boards, 0)[0]);
+    expect(widths).toStrictEqual([[], ['110 10']]);
+    // Half a point is written as 0 wide, at 103 as given inside by 0.2 and as written on the edge.
+    expect(drawnOn([filled(102.8, 10, 103.2, 20)], boards, 0)[0]).toStrictEqual(['103 10']);
+  });
+
+  it('reads the coordinates of an item as often for twelve artboards as for two', () => {
+    expect(readsFor(12)).toBe(readsFor(2));
+  });
+
   // ISO 32000-1:2008, 14.11.2: each page's MediaBox is its artboard with the bleed around it, its TrimBox the artboard and its ArtBox the art it draws, so the page of an artboard at (x, y) draws the model moved by (3 − x, 3 − y).
   it('draws one page for each artboard, moved by minus its corner, with the items that meet its MediaBox', () => {
     const loaded = renderBoards(boards);
