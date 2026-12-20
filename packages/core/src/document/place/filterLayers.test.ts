@@ -1,4 +1,4 @@
-import type { PdfReference } from '../../object/pdfObject.ts';
+import type { PdfDirectObject, PdfReference } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { LoadedDocument, LoadOptions } from '../loadDocument.ts';
 import type { FilteredContent, FormVariant, LayerFilterBudget, LayerResources } from './filterLayers.ts';
@@ -12,6 +12,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { extractText } from '../../inspect/text/extractText.ts';
+import { pt } from '../../length/length.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { streamBytesFromSpans } from '../../object/streamBytes.ts';
 import { renderPage } from '../../render/renderPage.ts';
@@ -22,8 +23,11 @@ import { textPdfBytes } from '../../testing/textPdf.ts';
 import { internalsOf } from '../documentInternals.ts';
 import { loadDocument } from '../loadDocument.ts';
 import { stopCheck, withOperation } from '../operation.ts';
+import { createDocument } from '../pdfDocument.ts';
+import { rect } from '../rect.ts';
 
 import { filterLayers, LayerPlan, layerFilterBudget, layerResources } from './filterLayers.ts';
+import { placePage } from './placePage.ts';
 
 interface Fixture {
   readonly catalog: string;
@@ -478,6 +482,53 @@ const selfShowingFont = (properties: string): Fixture =>
     { number: 360, body: `<</T3 ${type3Font(361, `<</Font 360 0 R${properties}>>`)}>>` },
     { number: 361, body: streamBody('', '1000 0 d0 BT /T3 1000 Tf (A) Tj ET') },
   ]);
+
+// A page showing text in the first of `links` Type 3 fonts written directly, the Resources of each, object 1000 plus its index, holding the next in its Font category and a property list no procedure names, which the copy drops, and the one procedure, object 999, only selecting the next font; the last Resources hold an indexed colour space instead of a font, and `extra` adds fonts to the page's Font category, which `content` shows. Placed under a selection, that colour space array is the deepest value written, 4 + 3 * `links` levels from the root of the form.
+const CHAIN_TEXT = 'BT /F0 8 Tf 0 0 1 rg 10 10 Td (A) Tj ET';
+const chainFont = (index: number): string => type3Font(999, `${String(1000 + index)} 0 R`);
+const fontChain = (links: number, extra = '', content = CHAIN_TEXT): Uint8Array => {
+  const fixture = withResources(`/Font<</F0 ${chainFont(0)}${extra}>>`, [
+    { number: 999, body: streamBody('', '1000 0 d0 BT /F0 1 Tf ET') },
+    ...Array.from({ length: links }, (_, index) => ({
+      number: 1000 + index,
+      body: `<<${index + 1 < links ? `/Font<</F0 ${chainFont(index + 1)}>>` : '/ColorSpace<</CS[/Indexed/DeviceRGB 0<000000>]>>'}/Properties<</X<<>>>>>>`,
+    })),
+  ]);
+  return textPdfBytes({
+    pages: [{ content, resources: fixture.resources, mediaBox: '0 0 64 64' }],
+    objects: fixture.objects,
+    catalog: fixture.catalog,
+  });
+};
+
+// Places page 0 of `bytes`, loaded with `options`, in a new document under a selection that turns every group off.
+const placeChain = (bytes: Uint8Array, options: LoadOptions = {}) => {
+  const source = loadDocument(bytes, options);
+  return () => placePage(createDocument(), source, 0, { optionalContent: { on: [] } });
+};
+
+// The keys of the Resources of the form that places page 0 of `bytes` under a selection that turns every group off, and of the Resources of each font written in them along the chain of F0 entries, read from the saved target under `maxNesting`.
+const placedChain = (bytes: Uint8Array, maxNesting: number): Array<Array<string>> => {
+  const target = createDocument();
+  const form = placePage(target, loadDocument(bytes, { maxNesting }), 0, { optionalContent: { on: [] } });
+  target.addPage({ mediaBox: rect(pt(0), pt(0), pt(64), pt(64)) }).draw(content => {
+    content.form(form, [1, 0, 0, 1, 0, 0]);
+  });
+  const saved = loadDocument(target.save().chunks, { maxNesting });
+  const get = (value: PdfDirectObject | undefined) => (value?.kind === 'reference' ? saved.get(value) : value);
+  const entriesOf = (value: PdfDirectObject | undefined) => {
+    const object = get(value);
+    return object?.kind === 'dictionary' ? object.entries : object?.kind === 'stream' ? object.dictionary : undefined;
+  };
+  const [[, placed] = []] = entriesOf(saved.page(0).resources().get(latin1Bytes('XObject')))?.entries() ?? [];
+  const chain: Array<Array<string>> = [];
+  for (let resources = entriesOf(entriesOf(placed)?.get(latin1Bytes('Resources'))); resources !== undefined;) {
+    chain.push([...resources.entries()].map(([key]) => latin1Text(key)));
+    const font = entriesOf(entriesOf(resources.get(latin1Bytes('Font')))?.get(latin1Bytes('F0')));
+    resources = entriesOf(font?.get(latin1Bytes('Resources')));
+  }
+  return chain;
+};
 
 const softMask = (group: number): string => `<</SMask<</S/Luminosity/G ${String(group)} 0 R>>>>`;
 
@@ -1603,6 +1654,32 @@ describe('filterLayers', () => {
         expect(renderPage(applied, 0, { optionalContent: 'ignore', size: { kind: 'fit', width: 64, height: 64 } }).rgba).toStrictEqual(
           render(content, 'default', fixture),
         );
+      });
+
+      it('places a chain of Type 3 fonts written directly whose copy nests exactly maxNesting deep, and its output loads under that maxNesting', () => {
+        expect(placedChain(fontChain(9), 31)).toStrictEqual([...Array.from({ length: 9 }, () => ['Font']), ['ColorSpace']]);
+      });
+
+      it('throws ResourceLimitError max-nesting for a chain of Type 3 fonts written directly whose copy would nest one level past maxNesting', () => {
+        expect(placeChain(fontChain(9), { maxNesting: 30 })).toThrow(ResourceLimitError);
+        expect(placeChain(fontChain(9), { maxNesting: 30 })).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
+      });
+
+      // S holds the Resources of the last link at the page, where their copy is written 5 levels deep and its colour space array 7; the chain writes them again 29 deep, and the array 31.
+      it.each(['BT /S 8 Tf (A) Tj /F0 8 Tf (A) Tj ET', 'BT /F0 8 Tf (A) Tj /S 8 Tf (A) Tj ET'])(
+        'checks the copy of Resources reached again deeper than where it was first copied, showing %s',
+        content => {
+          const bytes = fontChain(9, `/S ${type3Font(999, '1008 0 R')}`, content);
+          expect(placedChain(bytes, 31)).toStrictEqual([...Array.from({ length: 9 }, () => ['Font']), ['ColorSpace']]);
+          expect(placeChain(bytes, { maxNesting: 30 })).toThrow(ResourceLimitError);
+          expect(placeChain(bytes, { maxNesting: 30 })).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
+        },
+      );
+
+      it('throws ResourceLimitError max-nesting, not RangeError, for a chain of 2,000 Type 3 fonts written directly at default options', () => {
+        const place = placeChain(fontChain(2000));
+        expect(place).toThrow(ResourceLimitError);
+        expect(place).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
       });
 
       it('refuses a glyph procedure that names an optional content property list of one of two fonts sharing it, whichever font is read first', () => {
