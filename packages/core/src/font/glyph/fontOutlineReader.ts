@@ -13,6 +13,7 @@ import { currentMeter } from '../../document/operation.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { differencesItems } from '../drawFont.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../fontValues.ts';
+import { ReadSet } from '../readSet.ts';
 
 import { fontOutlines } from './fontOutlines.ts';
 import { DEFAULT_FONT_PROGRAM_BYTES, FontPrograms } from './fontPrograms.ts';
@@ -63,6 +64,7 @@ const requestText = ({ name, subtype, reason, flags, ordering }: MissingFont): s
  * Other bounds and lifetimes: the outline cache holds at most `outlineBytes` of outlines, DEFAULT_GLYPH_OUTLINE_CACHE_BYTES (4 MiB) by default; the per-font map holds what each font needs to find its glyphs, but no program or part of one, for at most `maxFonts` fonts, MAX_KEPT_FONTS (1,024) by default: about 1.1 to 1.6 KiB a font, about 6.5 MiB for 1,024 fonts whose direct Differences arrays name all 256 codes in runs without references, and 16.8 MiB for 1,024 whose arrays write each code after an integer of its own, which the reduced array keeps. An entry keeps only the descriptor entries it reads and, of a direct Encoding dictionary, BaseEncoding and a reduced Differences array (`outlineFont`). The reduced array keeps each reference, one reference object for each object the references name, and one slot per name after a reference until an integer written directly in the array sets the code. A page of 200 fonts with 20,000 names each after an indirect code held 51.1 MiB, compared with 17.0 MiB with the code written directly.
  * Past `maxFonts` fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor, Encoding and program location are read again from the document, except a program location after an edit for a selection drawn from the program fontProvider gave, its program is taken from the store, or read again, charged again, when the store has dropped it, a program that could not be drawn or kept included; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call for the font's key and request, so the provider is not asked again and its program is not charged again unless an edit made during the call changed the request. An entry made while `maxFonts` are kept is charged 1 for each entry of the font's Differences array, which finding its glyphs walks again. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
  * Each font entry and its outlines are keyed by the font's identity serial. When the document's object revision changes, the entries, outlines and unpinned programs are dropped.
+ * A reader kept across calls, such as `createGlyphOutlineReader`'s, runs each call between `beginCall` and `endCall` and never refreshes: what it keeps for a font is dropped only when `checkFont` finds that an edit changed an object the font's model or outlines read in an earlier call, and what fontProvider gave is released at the end of every call.
  * A font identity with a provider answer keeps its request and answer across those refreshes, and one whose answer is a program keeps drawing from it without reading the program its descriptor names after the edit, so that an edit giving the font a program of its own reaches it at its next selection. New identities reuse answers by font key and serialized request, and a call with no edits can take the key's first answer without reading the request again.
  * Each distinct request of a key, the first included, charges 256 bytes plus two bytes per code unit of its serialized request before the provider is asked, so that the request strings kept, one for each answer, are bounded by the processed-bytes meter. Programs are counted separately by the program store. The answers last for the call, while the association with a font identity lasts only as long as that identity is held.
  * With `held`, the outline cache takes what it counts through `held.outlines` and the program store through `held.programs`, as each grows and drops, and `releaseHeld` gives back both.
@@ -86,7 +88,11 @@ export class FontOutlineReader {
   private lastFont: string | undefined;
   private revision: number;
   // The object revision when the call began, so that while no edit has been made a font key's answer is taken without reading its request again.
-  private readonly firstRevision: number;
+  private firstRevision: number;
+  // The instances whose entries asked fontProvider, whose entries and outlines `endCall` drops.
+  private readonly consulted = new Set<string>();
+  // For a reader kept across calls, the objects each instance's model and outlines read in earlier calls and the object revision they were last checked at, least recently used first (`checkFont`).
+  private readonly reads = new Map<string, { readonly reads: ReadSet; checked: number }>();
   private readonly outlinesHeld: HeldCount | undefined;
   private readonly copies: 'none' | 'keep';
 
@@ -120,6 +126,110 @@ export class FontOutlineReader {
   releaseHeld(): void {
     this.cache.releaseHeld();
     this.programs.releaseHeld();
+  }
+
+  /**
+   * Begins a call of a reader kept across calls, which never calls `refresh`: what the outline cache and the program store keep is taken through `held` from now on, the store dropping the programs it kept least recently used first where a program the call reads does not fit beside them in the room `held.programs` has, and a font key's first answer from fontProvider is taken without reading its request again until an edit is made.
+   */
+  beginCall(held: { readonly outlines: HeldCount; readonly programs: HeldCount & { readonly room: number } } | undefined): void {
+    this.firstRevision = this.document.objects.objectRevision;
+    this.cache.holdIn(held?.outlines);
+    const programs = held?.programs;
+    this.programs.holdIn(programs, programs === undefined ? undefined : () => programs.room);
+  }
+
+  /**
+   * Ends a call that `beginCall` began: drops the entry and the outlines of each instance whose entry asked fontProvider, every answer it gave and every program it gave, so that no provided program stays pinned across calls and the next call asks the provider again, and gives back and stops taking what `held` took.
+   */
+  endCall(): void {
+    for (const instance of this.consulted) {
+      this.dropFont(instance);
+    }
+    this.consulted.clear();
+    this.provided.clear();
+    this.programs.dropPinned();
+    this.releaseHeld();
+    this.cache.holdIn(undefined);
+    this.programs.holdIn(undefined);
+  }
+
+  /** The bytes the outline cache counts for, before the multiplier a held-bytes ledger counts it at. */
+  get outlineCacheBytes(): number {
+    return this.cache.size;
+  }
+
+  /** Drops every outline the cache keeps, for a held-bytes ledger that needs room for another holder. */
+  dropOutlines(): void {
+    this.cache.clear();
+  }
+
+  /** Drops the programs kept least recently used first, other than those fontProvider gave, until the store counts `bytes` fewer, for a held-bytes ledger that needs room for another holder. */
+  dropPrograms(bytes: number): void {
+    this.programs.shed(bytes);
+  }
+
+  /** Drops the outline cache, every entry and every unpinned program, for a call whose held-bytes bound they do not fit. */
+  dropKept(): void {
+    this.cache.clear();
+    this.fonts = new Map();
+    this.lastFont = undefined;
+    this.programs.dropUnpinned();
+  }
+
+  /** Drops what is kept for the instance key `instance`: its entry, its outlines, and the program the document embeds that its entry read. */
+  private dropFont(instance: string): void {
+    const entry = this.fonts.get(instance);
+    const key = entry?.outlines.programKey();
+    if (typeof key === 'string') {
+      this.programs.delete(key);
+    }
+    this.fonts.delete(instance);
+    if (this.lastFont === instance) {
+      this.lastFont = undefined;
+    }
+    this.cache.dropFont(instance);
+  }
+
+  /**
+   * For a reader kept across calls, drops what is kept for the instance key `instance` (its entry, its outlines and its program) when an edit since its last check changed an object that its model or its outlines read in an earlier call, as recorded by `recording`, and moves its check to the current object revision otherwise, asking one question for each object edited since and charging a processed byte for each entry of the document's edit log read (EditedObjects `changedSince`), as FontCache checks a kept font.
+   * It keeps the reads of at most `maxFonts` instances, least recently checked first, and drops what is kept for an instance whose reads it drops.
+   */
+  checkFont(instance: string): void {
+    const { objects } = this.document;
+    const known = this.reads.get(instance);
+    if (known !== undefined) {
+      this.reads.delete(instance);
+      const { reads } = known;
+      if (objects.changedSince(known.checked, number => reads.has(number), currentMeter())) {
+        this.dropFont(instance);
+      } else {
+        known.checked = objects.objectRevision;
+        this.reads.set(instance, known);
+        return;
+      }
+    } else {
+      // Anything kept for an instance with no reads recorded was read by no call that `recording` watched.
+      this.dropFont(instance);
+    }
+    if (this.reads.size >= this.maxFonts) {
+      const oldest = this.reads.keys().next();
+      if (oldest.done !== true) {
+        this.reads.delete(oldest.value);
+        this.dropFont(oldest.value);
+      }
+    }
+    this.reads.set(instance, { reads: new ReadSet(), checked: objects.objectRevision });
+  }
+
+  /** Runs `run` with each object the document resolves meanwhile recorded as read for the instance key `instance`, which `checkFont` has checked. */
+  recording<T>(instance: string, run: () => T): T {
+    const record = this.reads.get(instance);
+    if (record === undefined) {
+      return run();
+    }
+    return this.document.objects.store.watch(number => {
+      record.reads.add(number);
+    }, run);
   }
 
   /** Drops what was read under an earlier object revision; called before the fonts of each glyph paint or text clip are looked up. */
@@ -194,6 +304,7 @@ export class FontOutlineReader {
   }
 
   private answer(font: DrawFont, reason: MissingFontReason, provider: FontProvider): ProvidedAnswer {
+    this.consulted.add(font.outline.instance);
     const selected = this.selected.get(font.identity);
     if (selected !== undefined) {
       return selected;

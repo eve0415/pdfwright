@@ -103,3 +103,27 @@ it('accepts a depth setting of 16 and rejects 17', () => {
   expect(flattenPath(path(), { maxDepth: 16 })).toStrictEqual({ fillRule: 'even-odd', subpaths: [] });
   expect(() => flattenPath(path(), { maxDepth: 17 })).toThrow(RangeError);
 });
+
+const bend = (x: number) => ({ kind: 'cubic', first: { x, y: 0.25 }, second: { x: x + 4, y: 0.25 }, end: { x: x + 4, y: 0 } }) as const;
+
+it('records the vertices each cubic puts inside itself only under curveVertices', () => {
+  const input = path(
+    { start: { x: -2, y: 0 }, closed: true, segments: [{ kind: 'line', end: { x: 0, y: 0 } }, bend(0), bend(4)] },
+    { start: { x: 0, y: 5 }, closed: false, segments: [{ kind: 'cubic', first: { x: 1, y: 5 }, second: { x: 3, y: 5 }, end: { x: 4, y: 5 } }] },
+  );
+  const first = { start: { x: -2, y: 0 }, closed: true };
+  const points = [
+    { x: 0, y: 0 },
+    { x: 0.625, y: 0.140625 },
+    { x: 2, y: 0.1875 },
+    { x: 3.375, y: 0.140625 },
+    { x: 4, y: 0 },
+    { x: 4.625, y: 0.140625 },
+    { x: 6, y: 0.1875 },
+    { x: 7.375, y: 0.140625 },
+    { x: 8, y: 0 },
+  ];
+  const flat = { start: { x: 0, y: 5 }, closed: false, points: [{ x: 4, y: 5 }] };
+  expect(flattenPath(input, { curveVertices: true })).toStrictEqual({ fillRule: 'even-odd', subpaths: [{ ...first, points, smooth: [1, 4, 5, 8] }, flat] });
+  expect(flattenPath(input)).toStrictEqual({ fillRule: 'even-odd', subpaths: [{ ...first, points }, flat] });
+});

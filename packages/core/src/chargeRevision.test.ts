@@ -12,6 +12,7 @@ import {
   convertToCmyk,
   createBudget,
   createDocument,
+  createGlyphOutlineReader,
   deflateZlib,
   extractText,
   listColorants,
@@ -157,6 +158,8 @@ const expectedInputs = {
   dashedStrokeSource: 'de7c402cd8f55289ee2b2eefa29354bc2f2bca9bb89ecfa48e0e074ec0b55252',
   thinStrokeSource: '603d124ba9fd2fcc0445910068c9b15865d69d5b34565ab735f7c1cc87dddad3',
   unevenThinStrokeSource: 'ffefd91ba1539ae092f47ba3e69844dc9e2fa463447e47978decc905d9f4dc7c',
+  tightCurveStrokeSource: '539dde1160b79c779bc8f6e54b3df1a4b4a39a07b4a17ca2965018342a4bd6fd',
+  curveStrokeSource: '18890874d22dda48e30001811b98013f35f53e8ce51ecb3514122270bbbe3f73',
   segmentLimitSource: '8ad4651634a3e68c0a47eb211c269955bdd5d365e5049b02c3247eadff54152b',
   flateRgbImageSource: '01ef11f8902c166a0e096ac4a9d864c794d610d1ffdae5ffa53da48cfb26ef26',
   reducedGrayImageSource: 'f49ccc7f2fa195f1b8f012a786a8f55dcf1b0ede3c869004e9522fe0495b44bb',
@@ -2378,6 +2381,12 @@ const unevenThinStrokeSource = (): Uint8Array<ArrayBuffer> =>
     '0 0 1 RG q 1 0 0.6 0.8 10 15 cm 0.9 w 2 J 2 j [1.3 0.7] 0.4 d -6 2 m -2 -7 3 8 7 -1 c h S Q q 0.28 0.96 -0.96 0.28 20 15 cm 1 w 0 J 1 j [2.5 1.5] 1 d -6 2 m -2 -7 3 8 7 -1 c h S Q q 1.7 0.9 -0.2 0.4 30 15 cm 0.9 w 0 J 1 j [2.5 1.5] 1 d -6 2 m -2 -7 3 8 7 -1 c h S Q',
   );
 
+// A curve 9 points wide with miter joins that turns almost on the spot: each vertex the flattening puts inside it connects as a round join connects, whose arc adds its points to the outline.
+const tightCurveStrokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 RG 9 w 0 j 80 80 m 70 30 80 30 70 60 c S', [], '0 0 100 100');
+
+// A curve 9 points wide with miter joins that turns gently, so that its outline is offset along each side rather than built piece by piece, and the vertices inside it connect as a round join connects them, adding the points of their arcs.
+const curveStrokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 RG 9 w 0 j 10 10 m 30 90 70 90 90 10 c S', [], '0 0 100 100');
+
 // The same right angle dashed [3 2] from a phase of 1: the dash pattern reads its two entries and takes a step for each dash and gap along the two sides.
 const dashedStrokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 RG 2 w [3 2] 1 d 4 4 m 36 4 l 36 26 l S');
 
@@ -3914,6 +3923,8 @@ const inputs = {
   dashedStrokeSource: dashedStrokeSource(),
   thinStrokeSource: thinStrokeSource(),
   unevenThinStrokeSource: unevenThinStrokeSource(),
+  tightCurveStrokeSource: tightCurveStrokeSource(),
+  curveStrokeSource: curveStrokeSource(),
   segmentLimitSource: segmentLimitSource(),
   flateRgbImageSource: flateRgbImageSource(),
   reducedGrayImageSource: reducedGrayImageSource(),
@@ -4653,6 +4664,9 @@ const placedStructureBytes = (input: Input, options: PlacePageOptions = {}): num
   return structureBytes;
 };
 
+// The most bytes the first call of a glyph outline reader on trueTypeTextSource holds for the codes of A, B and A, with no parsed object kept.
+const HELD_GLYPH_OUTLINE_READER = 9872;
+
 // The processed bytes `call` charges for `input`, loaded with no parsed object kept, before ResourceLimitError `max-held-bytes` ends it; read without a processed-bytes bound, since under one of exactly the charge a decoder's output can reach that bound at the byte whose growth the held bound refuses, and the processed bytes refuse it first.
 const heldRefusalCharge = (input: Input, call: (document: LoadedDocument) => void, message: string): number => {
   const document = loadDocument(input, { parsedObjectCacheBytes: 0 });
@@ -4994,6 +5008,33 @@ const chargeMeasurements = () => {
     'walkGeometry.everyDraw': () => charged(paints, document => walkGeometry(document, 0, () => undefined)),
     // The text of trueTypeTextSource, A, B and A again, under glyphOutlines read: each glyph's outline read once, A's second use taken from the outline cache, and each of the three uses charged its points.
     'walkGeometry.glyphOutlines': () => charged(inputs.trueTypeTextSource, document => walkGeometry(document, 0, () => undefined, { glyphOutlines: 'read' })),
+    // The font of trueTypeTextSource, object 10, read without a page for the codes of A, B and A: the font's model and program read, and A's 4 points and B's 3 each charged once.
+    'glyphOutlineReader.first': () =>
+      charged(inputs.trueTypeTextSource, document => {
+        createGlyphOutlineReader(document)(pdfReference(10, 0), [65, 66, 65]);
+      }),
+    // A second call of the same reader for B alone: the font's model read again, its program kept, and B's 3 points charged.
+    'glyphOutlineReader.repeat': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.trueTypeTextSource);
+        const read = createGlyphOutlineReader(document);
+        read(pdfReference(10, 0), [65]);
+        return {
+          documents: [document],
+          call: () => {
+            read(pdfReference(10, 0), [66]);
+          },
+        };
+      }),
+    // The first call under a maxHeldBytes of HELD_GLYPH_OUTLINE_READER - 1, with no parsed object kept: what it charges before the call is refused.
+    'glyphOutlineReader.heldRefusal': () =>
+      heldRefusalCharge(
+        inputs.trueTypeTextSource,
+        document => {
+          createGlyphOutlineReader(document, { maxHeldBytes: HELD_GLYPH_OUTLINE_READER - 1 })(pdfReference(10, 0), [65, 66, 65]);
+        },
+        'The call must be refused one byte below what it holds.',
+      ),
     // The text clip of textClipSource, A and B in render mode 7, under glyphOutlines read: the clip node's two glyphs each charged their points once.
     'walkGeometry.glyphOutlinesClip': () => charged(inputs.textClipSource, document => walkGeometry(document, 0, () => undefined, { glyphOutlines: 'read' })),
     'walkGeometry.clipGroups': () =>
@@ -5536,6 +5577,8 @@ const chargeMeasurements = () => {
     'renderPage.dashedStroke': () => rendered(inputs.dashedStrokeSource),
     'renderPage.thinStroke': () => rendered(inputs.thinStrokeSource),
     'renderPage.unevenThinStroke': () => rendered(inputs.unevenThinStrokeSource),
+    'renderPage.tightCurveStroke': () => rendered(inputs.tightCurveStrokeSource),
+    'renderPage.curveStroke': () => rendered(inputs.curveStrokeSource),
     'renderPage.segmentLimit': () => rendered(inputs.segmentLimitSource),
     'renderPage.flateRgbImage': () => drawn(inputs.flateRgbImageSource),
     'renderPage.reducedGrayImage': () => drawn(inputs.reducedGrayImageSource),

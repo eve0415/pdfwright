@@ -366,6 +366,20 @@ describe('clipping group transparency', () => {
     expect(pastLimit).toBeInstanceOf(ResourceLimitError);
     expect(pastLimit).toMatchObject({ reason: 'max-native-bytes' });
   });
+
+  it('leaves out a final clipping group under a blend mode as object transparency through a PDF', () => {
+    const bytes = savedNative([[...paintLines, '0 1 0 0 0 Xy', ...savedPath(sibling, ['f']), ...clipLines([]), '3 0.6 0 2 0 Xy', '0 0 Xd', '6 () XW']], date);
+    const pdf = illustratorShapedPdf({ streams: privateDataBlocks('AIPDFPrivateData', [zlibWrapped(bytes)]), pageDate: pdfDateString(date) });
+    const read = readIllustratorPdf(pdf, { ...options, unsupportedContent: 'skip' });
+    expect(read.document).toStrictEqual(
+      normalizeModel({ artboards: [{ width: 100, height: 70 }], layers: [{ name: 'Layer 1', items: [path(sibling)] }], lastModified: date }),
+    );
+    expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: decoder.decode(bytes).indexOf('0 Ae\rq\r') }]);
+    expect(() => readIllustratorPdf(pdf, { ...options, unsupportedContent: 'refuse' })).toThrow(UnsupportedFeatureError);
+    expect(() => readIllustratorPdf(pdf, { ...options, unsupportedContent: 'refuse' })).toThrow(
+      expect.objectContaining({ reason: 'native-object-transparency' }),
+    );
+  });
 });
 
 describe('refusals', () => {

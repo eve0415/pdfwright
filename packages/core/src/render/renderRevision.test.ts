@@ -20,6 +20,7 @@ const expectedInputs = {
   fillRules: '8487a68e566ed519535437b9ad17f98ec448b0e3926ccf53459546de62dd1b81',
   strokes: 'c4b1cf936a592ba48d92e5bce96eaa8fa839d4eb3d65e58310c3e20696d765a9',
   thinStrokes: '8d923ae6b2d482ca048f796262ff45db8cd0bd5375979fd3a63bfc3955dbf7a7',
+  tightCurves: 'b874353f755cef672fd8408ffadf004b6907e2bf373105105b4725278146fb6e',
   clips: '8f77221744a48409aa659451091671efac6a9dceb13be05daa9b1c5115d3382a',
   trueTypeText: 'c1022f88cefc348dad4d3956acaf27c8a70c389eb24fba0b326ece7610150a7b',
   pastCidWidths: '235ec6942b6f3655d28c0bad62e4bdf7fd5caefb38b390ea6430970db35a09a5',
@@ -118,6 +119,20 @@ const thinStrokes = (): Uint8Array<ArrayBuffer> =>
       '0 w 0.7 0.1 0.3 RG 4 12 20 8 re S',
       '0.001 w 1 J [3 2] 0 d 0.1 0.5 0.2 RG 51 18 m 51 21.9 47.9 25 44 25 c 40.1 25 37 21.9 37 18 c 37 14.1 40.1 11 44 11 c 47.9 11 51 14.1 51 18 c S',
       'q 100 0 0 0.1 0 0 cm [] 0 d 0 J 0.05 w 0.9 0.5 0.1 RG 0.06 300 m 0.4 300 l S 0.5 320 m 0.5 400 l S Q',
+    ].join(' '),
+  );
+
+// Mitered strokes 9 points wide of a curve that turns almost on the spot, open, closed and dashed with butt caps, and of a cusp at half scale, whose vertices inside each curve connect without a join (ISO 32000-1:2008, 8.4.3.4 and 8.5.3.2).
+const tightCurves = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 150 65]',
+    '',
+    [
+      '9 w 0 j 0.1 0.2 0.7 RG',
+      'q 1 0 0 1 -60 -25 cm 80 80 m 70 30 80 30 70 60 c S Q',
+      'q 1 0 0 1 -30 -25 cm 80 80 m 70 30 80 30 70 60 c h S Q',
+      'q 1 0 0 1 0 -25 cm [30 4] 0 d 80 80 m 70 30 80 30 70 60 c S Q',
+      'q 0.5 0 0 0.5 80 5 cm [] 0 d 30 20 m 130 110 30 110 130 20 c S Q',
     ].join(' '),
   );
 
@@ -891,6 +906,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     fillRules: fillRules(),
     strokes: strokes(),
     thinStrokes: thinStrokes(),
+    tightCurves: tightCurves(),
     clips: clips(),
     trueTypeText: trueTypeText(),
     pastCidWidths: pastCidWidths(),

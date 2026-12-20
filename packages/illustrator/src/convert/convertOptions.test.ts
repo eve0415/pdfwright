@@ -148,6 +148,10 @@ describe('maxItemPoints', () => {
     const limit = 2 * (4 + 2 * (4 + 3));
     expect(convert(dashed, { placements: stacked(2), maxItemPoints: limit }).placements.map(({ item }) => item?.items.length)).toStrictEqual([2, 2]);
     throwsLimit(() => convert(dashed, { placements: stacked(2), maxItemPoints: limit - 1 }), 'max-item-points');
+    // The same strokes painted with a fill, each one path that carries both.
+    const filled: SourcePage = { content: `0 0 0 1 k ${dashed.content.replaceAll(' S', ' B')}` };
+    expect(convert(filled, { placements: stacked(2), maxItemPoints: limit }).placements.map(({ item }) => item?.items.length)).toStrictEqual([2, 2]);
+    throwsLimit(() => convert(filled, { placements: stacked(2), maxItemPoints: limit - 1 }), 'max-item-points');
     // A stroke the writer refuses, for its negative phase, is not in the result.
     const refused: SourcePage = { content: `${dashed.content} [3 2 1] -1 d 90 10 20 20 re S` };
     expect(convert(refused, { placements: stacked(2), maxItemPoints: limit }).placements.map(({ item }) => item?.items.length)).toStrictEqual([2, 2]);
