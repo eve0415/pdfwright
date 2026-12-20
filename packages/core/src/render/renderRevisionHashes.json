@@ -1,5 +1,5 @@
 {
-  "revision": 27,
+  "revision": 28,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -10,16 +10,20 @@
       "png": "f36eba6f0358f1a7c76284d16caa894eff76b35443d3341aef1b80769d812def"
     },
     "thinStrokes": {
-      "rgba": "893e12223f3c2b2baa4bb6e6a246810858be8bd8c0a055a39b5aab4e08d9dc58",
-      "png": "87cbfe4b8d73b2698a74ca1ae2a8bbd61a5cf6c4f3a1e53ad0603ed58a67856a"
+      "rgba": "b15702a7e6ac87a03a584e6e1b275a28e7d60229a9d9b23f35a16a45e3fbec2d",
+      "png": "33354ab6969070436db194a82580dcc5191f0ff8b266aca5411a3ea0f04d95dd"
+    },
+    "tightCurves": {
+      "rgba": "7dc3cc927f3874aa90ef87058082cecc2209e9813d9bf7c4c366374ed6d23868",
+      "png": "2df00d872c6031ac6e9b40e9ce1859e320189097310509397d88e2f4f53ea96b"
     },
     "clips": {
       "rgba": "5e3c659a78e6d348190587de9989f2557ed3b051e39791a00a6bafd4e6b145e1",
       "png": "0832849af026a757ddbadd168881e2c5ef0f6811d2eee6584fa6d9235fd10f37"
     },
     "trueTypeText": {
-      "rgba": "3cc8d5e14d3693638054e4c8270b781180f02d04881b91d2687d50fa9753a710",
-      "png": "105dc7530a1949ceb24ef32159f754bdeb55524a8a88d66df9c7c6fa621b9b1a"
+      "rgba": "4c541abb924bcfe83257763815d5dc27efa1f961bad9f1b5d371b5dd8e7b6fab",
+      "png": "18518381046e92526a935f87be52fbf9ea5b417c56a893d8022fb0d81453ffcc"
     },
     "pastCidWidths": {
       "rgba": "001f54862463961c517ce5e8220029cdf3fed946616cb3c60f18bc44dfda3d0e",
@@ -94,8 +98,8 @@
       "png": "e1206c2b81d4c0618b006a6127f1c34029ca5ad4d7e3a1fce8cc33d0a308a47e"
     },
     "alphaMask": {
-      "rgba": "3d5f59d869cdc68aa19f446da0e1a21d459040e95b4be3ba7ae4da46c78ae89f",
-      "png": "ca9f2f9715068262708a647892fbf42bd878df5af8c36c86b8e7a01808f83c30"
+      "rgba": "be0d58083d95653893c1a2ede69864d6187ae51baea34acf6a006bb25873446e",
+      "png": "eaa88adb5565033f971984d6652b420ae665f34ca4d108071b66cd7b17702e08"
     },
     "maskedImages": {
       "rgba": "e0247d5855d39b9a2dde99a6f1451c1786b0df95144b97cb009f6e9dcbe934e6",
