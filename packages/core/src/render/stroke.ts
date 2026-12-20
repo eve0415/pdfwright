@@ -28,13 +28,25 @@ export interface StrokeStyle {
 /** The bytes the lines of one subpath hold while it is stroked, for each line: its record forward and reversed, each with its direction and length, about 300 bytes in V8. */
 export const STROKE_LINE_BYTES = 320;
 
+/** The bytes beside STROKE_LINE_BYTES the lines of one subpath hold for each vertex inside a curve, which marks the line from it forward and the line to it reversed, about 16 bytes in V8. */
+export const SMOOTH_LINE_BYTES = 32;
+
+// The vertices the pairs [from, to) of `smooth` cover.
+const smoothVertices = (smooth: ReadonlyArray<number>): number => {
+  let vertices = 0;
+  for (let index = 0; index + 1 < smooth.length; index += 2) {
+    vertices += (smooth[index + 1] ?? 0) - (smooth[index] ?? 0);
+  }
+  return vertices;
+};
+
 const dot = (a: Point, b: Point): number => a.x * b.x + a.y * b.y;
 const cross = (a: Point, b: Point): number => a.x * b.y - a.y * b.x;
 const opposite = ({ x, y }: Point): Point => ({ x: -x, y: -y });
 const normal = ({ x, y }: Point, side: number): Point => ({ x: -y * side, y: x * side });
 const offset = (p: Point, d: Point, distance: number): Point => ({ x: p.x + d.x * distance, y: p.y + d.y * distance });
 
-const lineBetween = (from: Point, to: Point): StrokeLine | undefined => {
+const lineBetween = (from: Point, to: Point, smoothStart: boolean): StrokeLine | undefined => {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const scale = Math.max(Math.abs(dx), Math.abs(dy));
@@ -48,22 +60,31 @@ const lineBetween = (from: Point, to: Point): StrokeLine | undefined => {
   if (!Number.isFinite(distance)) {
     throw new RangeError('The stroke segment length must be finite.');
   }
-  return { from, to, direction: { x: x / length, y: y / length }, length: distance };
+  const direction = { x: x / length, y: y / length };
+  return smoothStart ? { from, to, direction, length: distance, smoothStart } : { from, to, direction, length: distance };
 };
 
-const linesOf = (start: Point, points: ReadonlyArray<Point>, closed: boolean): ReadonlyArray<StrokeLine> => {
+// The lines between `start` and `points`, each marked smoothStart where it starts at a vertex inside one curve: one that `smooth`, pairs [from, to) of indexes into `points`, covers, together with every point that coincides with it, so that a curve's end that coincides with a point inside it stays a joint. The start, and so the closing joint, never is.
+const linesOf = (start: Point, points: ReadonlyArray<Point>, closed: boolean, smooth: ReadonlyArray<number> = []): ReadonlyArray<StrokeLine> => {
   const lines: Array<StrokeLine> = [];
   let from = start;
-  for (const to of points) {
+  let inside = false;
+  let range = 0;
+  for (const [index, to] of points.entries()) {
     checkPoint(to);
-    const line = lineBetween(from, to);
+    const line = lineBetween(from, to, inside);
     if (line !== undefined) {
       lines.push(line);
+      inside = true;
     }
+    while ((smooth[range + 1] ?? Infinity) <= index) {
+      range += 2;
+    }
+    inside = inside && (smooth[range] ?? Infinity) <= index;
     from = to;
   }
   if (closed) {
-    const closing = lineBetween(from, start);
+    const closing = lineBetween(from, start, false);
     if (closing !== undefined) {
       lines.push(closing);
     }
@@ -135,8 +156,12 @@ const withinMiter = (tip: Point, limit: number): boolean => {
   return x * x + y * y <= 1;
 };
 
+// Joins apply only where two segments connect, and the stroke follows a curve with sides parallel to it (ISO 32000-1:2008, 8.4.3.4 and 8.5.3.2), so at a vertex inside a curve the outline turns as a round join turns it, whatever the join.
+const joinOf = (after: StrokeLine, { join }: Pen): Join => (after.smoothStart === true ? 'round' : join);
+
 const joinAt = (emit: Emit, before: StrokeLine, after: StrokeLine, side: number, pen: Pen): void => {
-  const { radius, join, miterLimit } = pen;
+  const { radius, miterLimit } = pen;
+  const join = joinOf(after, pen);
   const centre = before.to;
   const a = normal(before.direction, side);
   const turn = cross(before.direction, after.direction);
@@ -189,8 +214,15 @@ const sideOf = (emit: Emit, lines: ReadonlyArray<StrokeLine>, first: StrokeLine,
   }
 };
 
+// A reversed line starts where the original ends, so it is marked as the original line after it is.
 const reverseLines = (lines: ReadonlyArray<StrokeLine>): ReadonlyArray<StrokeLine> =>
-  lines.map(({ from, to, direction, length }) => ({ from: to, to: from, direction: opposite(direction), length })).reverse();
+  lines
+    .map(({ from, to, direction, length }, index): StrokeLine =>
+      lines[index + 1]?.smoothStart === true
+        ? { from: to, to: from, direction: opposite(direction), length, smoothStart: true }
+        : { from: to, to: from, direction: opposite(direction), length },
+    )
+    .reverse();
 
 type Polygon = (draw: (emit: Emit) => void) => void;
 
@@ -233,7 +265,8 @@ const needsPieces = (lines: ReadonlyArray<StrokeLine>, first: StrokeLine, last: 
 };
 
 const joinPiece = (polygon: Polygon, before: StrokeLine, after: StrokeLine, pen: Pen): void => {
-  const { radius, join, miterLimit } = pen;
+  const { radius, miterLimit } = pen;
+  const join = joinOf(after, pen);
   const turn = cross(before.direction, after.direction);
   const centre = before.to;
   if (turn === 0) {
@@ -371,7 +404,7 @@ const strokeRun = (run: StrokeRun, pen: Pen, polygon: Polygon): void => {
   if (start === undefined) {
     return;
   }
-  const lines = linesOf(start, points, run.closed);
+  const lines = linesOf(start, points, run.closed, run.smooth);
   if (lines.length === 0) {
     polygon(emit => {
       dotOutline(emit, start, pen, run.direction);
@@ -392,7 +425,7 @@ interface StrokeOutline extends FlatPath {
  * Dash runs hold up to two points per dash step, and all output contours together hold at most 65,536 points.
  * Each output point and each dash step is added to `work` as it is made.
  * A point the outline drops as equal to the point before it adds nothing to `work`; when an arc of a round join or cap that bisected its chord at least once computed it, it is charged PATH_POINT_BYTES to the running operation's meter, when there is one, before the arc goes on, so that the meter stops an arc whose points round to one another, which the segment limit cannot.
- * Through `work.held` it takes HELD_SEGMENT_BYTES for each output point and FLAT_SUBPATH_BYTES for each output contour before keeping them, which it keeps; and while it strokes one subpath, STROKE_LINE_BYTES for each of the subpath's segments, its closing segment included, before making its lines, the dash runs it cuts as DashPattern.runs takes them, and each run `runMap` maps at DASH_RUN_BYTES and HELD_SEGMENT_BYTES a point, all given back once the subpath is stroked.
+ * Through `work.held` it takes HELD_SEGMENT_BYTES for each output point and FLAT_SUBPATH_BYTES for each output contour before keeping them, which it keeps; and while it strokes one subpath, STROKE_LINE_BYTES for each of the subpath's segments, its closing segment included, and SMOOTH_LINE_BYTES for each vertex its `smooth` marks, before making its lines, the dash runs it cuts as DashPattern.runs takes them, and each run `runMap` maps at DASH_RUN_BYTES and HELD_SEGMENT_BYTES a point, all given back once the subpath is stroked.
  */
 export const strokePath = (
   path: FlatPath,
@@ -442,9 +475,9 @@ export const strokePath = (
   };
 
   // One subpath's lines and dash runs are made in a call of their own, so that none of them is reachable once its reservation is given back.
-  const strokeSubpath = (start: Point, points: ReadonlyArray<Point>, closed: boolean): void => {
-    subpathHeld.reserve((points.length + (closed ? 1 : 0)) * STROKE_LINE_BYTES);
-    const lines = linesOf(start, points, closed);
+  const strokeSubpath = ({ start, points, closed, smooth = [] }: FlatSubpath): void => {
+    subpathHeld.reserve((points.length + (closed ? 1 : 0)) * STROKE_LINE_BYTES + smoothVertices(smooth) * SMOOTH_LINE_BYTES);
+    const lines = linesOf(start, points, closed, smooth);
     if (lines.length === 0) {
       if (closed || points.length !== 0) {
         strokeRun(mapRun({ points: [start], closed: false }), pen, polygon);
@@ -457,11 +490,11 @@ export const strokePath = (
       }
     }
   };
-  for (const { start, points, closed } of path.subpaths) {
-    input.add(points.length + (closed ? 1 : 0));
-    checkPoint(start);
+  for (const subpath of path.subpaths) {
+    input.add(subpath.points.length + (subpath.closed ? 1 : 0));
+    checkPoint(subpath.start);
     try {
-      strokeSubpath(start, points, closed);
+      strokeSubpath(subpath);
     } finally {
       subpathHeld.releaseAll();
     }

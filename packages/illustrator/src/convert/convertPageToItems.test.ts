@@ -994,6 +994,45 @@ describe('convertPageToItems', () => {
       expect(refused('20 20 m 100 66 l 40 90 l')).toStrictEqual([{ construct: 'stroke-transform', count: 1 }]);
     });
 
+    // A regular octagon of circumradius 40 about 100 50, its vertices at 0°, 45° and on, whose miter tips each stay within 0.01 pt of the other stroke's outline along the miter, while those of a rectangle pass it by 0.0105 and 0.0106 pt.
+    it('converts a regular octagon 1 pt wide whose sides an uneven placement scales by 1 and 0.97, and refuses a rectangle', () => {
+      const squashed: PagePlacement = { matrix: [1, 0, 0, 0.97, 0, 0], clip: rectangle(0, 0, 200, 97) };
+      const outcome = (path: string) => convert({ content: `0 0 0 1 K 1 w ${path} S` }, { placements: [squashed] }).placements;
+      const octagon =
+        '140 50 m 128.2842712474619 78.2842712474619 l 100 90 l 71.7157287525381 78.2842712474619 l 60 50 l 71.7157287525381 21.7157287525381 l 100 10 l 128.2842712474619 21.7157287525381 l h';
+      const [right, left, top, bottom] = [128.2842712474619, 71.7157287525381, 75.93574311003805, 21.064256889961957];
+      const geometry: PathGeometry = {
+        subpaths: [
+          {
+            start: [140, 48.5],
+            segments: (
+              [
+                [right, top],
+                [100, 87.3],
+                [left, top],
+                [60, 48.5],
+                [left, bottom],
+                [100, 9.7],
+                [right, bottom],
+              ] as const satisfies Array<Point>
+            ).map(to => ({ kind: 'line', to })),
+          },
+        ],
+      };
+      expect(outcome(octagon)).toStrictEqual([
+        {
+          item: {
+            kind: 'clipGroup',
+            clip: squashed.clip,
+            items: [{ kind: 'path', geometry, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 0.985 } }],
+          },
+          refused: [],
+          approximated: [],
+        },
+      ]);
+      expect(outcome('20 20 50 50 re')).toStrictEqual([{ item: undefined, refused: [{ construct: 'stroke-transform', count: 1 }], approximated: [] }]);
+    });
+
     // A dash of 1,000 lengths on 20 strokes in 2 placements: the writer's rule for its phase, or the edge of the canvas, refuses each, for which the two lengths of its range are scaled and not the 1,000.
     it.each([
       { case: 'a negative phase', style: `[${'1 '.repeat(1000)}] -1 d`, at: 0, construct: 'stroke-style' },

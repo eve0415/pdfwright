@@ -438,6 +438,8 @@ const propagatedArguments = {
   'glyph-position': false,
   'glyph-source-text': false,
   'glyph-font': false,
+  'glyph-code': false,
+  'glyph-outline-reentry': false,
   'text-marks': false,
   'text-missing-glyph': false,
   'layout-tag': false,
@@ -470,6 +472,7 @@ const propagatedArguments = {
   'inline-image-data': false,
   'color-kind': false,
   'optional-content-group-options': false,
+  'graphics-state-options': false,
 } as const satisfies Record<InvalidArgumentReason, boolean>;
 
 const isLimitReason = (key: string): key is ResourceLimitReason => Object.hasOwn(propagatedLimits, key);
