@@ -31,8 +31,10 @@ describe('the planes of one write', () => {
 
   // A transposed layout holds as many samples, so only a comparison of each dimension refuses it.
   it.each([
-    { case: 'another width', other: { width: 2, height: 2, components: 1 } },
-    { case: 'another height', other: { width: 3, height: 1, components: 1 } },
+    { case: 'a smaller width', other: { width: 2, height: 2, components: 1 } },
+    { case: 'a larger width', other: { width: 4, height: 2, components: 1 } },
+    { case: 'a smaller height', other: { width: 3, height: 1, components: 1 } },
+    { case: 'a larger height', other: { width: 3, height: 3, components: 1 } },
     { case: 'other components', other: { width: 3, height: 2, components: 4 } },
     { case: 'the transposed size', other: { width: 2, height: 3, components: 1 } },
   ] as const)('refuse a plane given for $case', ({ other }) => {

@@ -256,8 +256,9 @@ describe('native rasters at compatibility 17', () => {
 describe('native rasters framed by one read of their size', () => {
   const refusals = [
     { case: 'a plane wider than the raster', width: 1, samples: () => imagePlane(colorSamples, 64, 4), alpha: new Uint8Array(1) },
-    { case: 'a plane narrower than the raster', width: 64, samples: () => imagePlane(new Uint8Array(512), 128, 4), alpha: alphaSamples },
+    { case: 'a plane narrower than the raster', width: 64, samples: () => imagePlane(new Uint8Array(4), 1, 4), alpha: alphaSamples },
     { case: 'an array longer than the raster', width: 1, samples: () => colorSamples, alpha: new Uint8Array(1) },
+    { case: 'an array shorter than the raster', width: 64, samples: () => new Uint8Array(4), alpha: alphaSamples },
   ];
   it.each((['pdf', 'illustrator-17'] as const).flatMap(compatibility => refusals.map(refusal => ({ ...refusal, compatibility }))))(
     'refuses $case at compatibility $compatibility',
