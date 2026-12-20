@@ -30,10 +30,10 @@ import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatur
 
 import { ARTBOARD_LIMIT } from '../model/artboardPages.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
-import { swatchPlate } from '../model/processSwatch.ts';
+import { swatchNameKey, swatchPlate } from '../model/processSwatch.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
+import { DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
 import { blendModeOfCode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
 
@@ -219,7 +219,7 @@ const cmykOf = (match: ReadonlyArray<string | undefined>, offset: number): reado
 ];
 
 /** The paint operators that set the fill; their capitalised forms set the stroke. */
-const FILL_PAINTS: ReadonlySet<string> = new Set(['k', 'x', 'g', 'Xk', 'Xx']);
+const FILL_PAINTS: ReadonlySet<string> = new Set(['k', 'x', 'g', 'Xk', 'Xx', 'Xs']);
 
 /** A native number as the exact decimal its token writes, 0.`digits` × 10^`point`, so that comparing or rounding it never passes through binary floating point and costs one pass over the token. */
 interface Decimal {
@@ -290,6 +290,7 @@ const blackOf = (level: Decimal, offset: number): number => {
 const SPOT_PAINT = [/^(\S+) (\S+) (\S+) (\S+) /u, /^ (\S+) [xX]$/u] as const;
 const NAMED_PAINT = [/^(\S+) (\S+) (\S+) (\S+) /u, /^ (\S+) (\S+) X[kK]$/u] as const;
 const CUSTOM_PAINT = [/^(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) /u, /^ (\S+) (\S+) X[xX]$/u] as const;
+const REGISTRATION_PAINT = [/^(\S+) (\S+) (\S+) (\S+) /u, /^ (\S+) X[sS]$/u] as const;
 
 const readSpotName = (literal: string, offset: number): Pick<SpotColor, 'name' | 'nameBytes'> => decodeSpotName(parseNativeLiteralBytes(literal, offset));
 
@@ -316,6 +317,39 @@ const readRgbSpot = ({ text, offset }: LineRecord): Paint => {
     throw unsupported(`unsupported native spot colour ${text}`, offset);
   }
   return { kind: 'spot', spot: { ...name, alternate: { space: 'rgb', components, nativeCmyk } }, tint: 1 - inverseTint };
+};
+
+/** The registration swatch the native copy names, which Illustrator localizes, as the bytes of its first registration paint, and the spots and process swatches retained so far, which share its names, with the offsets of their definitions. */
+interface RegistrationNames {
+  first: { readonly key: string; readonly name: string } | undefined;
+  /** Whether a retained path paints registration. */
+  painted: boolean;
+  readonly kept: Array<{ readonly key: string; readonly offset: number }>;
+}
+
+// Registration: the CMYK components 1 1 1 1, the name of the registration swatch and a tint counted down from full ink, as the spot operators count it, in the colorant All on the page (ISO 32000-1:2008, 8.6.6.4). Illustrator has one registration swatch, so every registration paint names it alike.
+const readRegistration = ({ text, offset }: LineRecord, names: RegistrationNames): Paint => {
+  const registration = matchLiteralLine(text, ...REGISTRATION_PAINT);
+  if (registration === undefined) {
+    throw unsupported(`unsupported native paint ${text}`, offset);
+  }
+  if (![1, 2, 3, 4].every(index => equalsInteger(decimalOf(registration[index], offset), 1))) {
+    throw unsupported(`unsupported native registration colour ${text}`, offset);
+  }
+  const bytes = parseNativeLiteralBytes(registration[5] ?? '', offset);
+  const tint = 1 - spotUnit(registration[6], offset);
+  const key = spotNameKey(bytes);
+  if (names.first !== undefined && names.first.key !== key) {
+    throw new ParseError('native registration paints name two registration swatches', offset, 'native-spot-identity');
+  }
+  if (names.first === undefined) {
+    const { name, nameBytes } = decodeSpotName(bytes);
+    if (name === '' || nameBytes !== undefined) {
+      throw unsupported(`native registration name ${registration[5] ?? ''} is not UTF-8 text the model can hold`, offset);
+    }
+    names.first = { key, name };
+  }
+  return { kind: 'registration', tint };
 };
 
 const parsePaint = ({ text, offset }: LineRecord): Paint => {
@@ -404,6 +438,10 @@ interface LayerState {
   readonly identities: Map<string, number>;
   /** Source offsets of spot paint definitions, in native line order. */
   readonly spotOffsets: Map<SpotColor, number>;
+  /** Source offsets of the raster declarations of the process swatches rasters tint. */
+  readonly swatchOffsets: Map<ProcessSwatch, number>;
+  /** The registration name and the names it shares, for the whole native copy. */
+  readonly registration: RegistrationNames;
   /** The transparency line other than the neutral one that set the transparency in effect when no object has used it yet. */
   unusedTransparency: LineRecord | undefined;
   /** A clipping group with opacity adds an ordinary group to the model, so the layer needs a second depth check. */
@@ -412,7 +450,7 @@ interface LayerState {
   readonly groupOffsets: WeakMap<Item<Uint8Array>, number>;
 }
 
-const initialLayerState = (lock: boolean): LayerState => ({
+const initialLayerState = (lock: boolean, registration: RegistrationNames): LayerState => ({
   graphic: {
     fill: undefined,
     stroke: undefined,
@@ -434,6 +472,8 @@ const initialLayerState = (lock: boolean): LayerState => ({
   ambiguous: new Set(),
   identities: new Map(),
   spotOffsets: new Map(),
+  swatchOffsets: new Map(),
+  registration,
   unusedTransparency: undefined,
   wrapsClip: false,
   groupOffsets: new WeakMap(),
@@ -660,15 +700,23 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
     state.fillRule = rule;
     return true;
   }
-  const paintOperator = /(?:^| )(X[xX])$| (k|K|x|X|g|G|Xk|XK|Xa|XA)$/u.exec(line);
+  const paintOperator = /(?:^| )(X[xX])$| (k|K|x|X|g|G|Xk|XK|Xa|XA|Xs|XS)$/u.exec(line);
   if (paintOperator !== null) {
     const record = cursor.takeRecord();
-    const paint = paintOperator[1] === undefined ? parsePaint(record) : readRgbSpot(record);
+    const operator = paintOperator[1] ?? paintOperator[2] ?? '';
+    let paint: Paint;
+    if (paintOperator[1] !== undefined) {
+      paint = readRgbSpot(record);
+    } else if (operator === 'Xs' || operator === 'XS') {
+      paint = readRegistration(record, state.registration);
+    } else {
+      paint = parsePaint(record);
+    }
     if (paint.kind === 'spot') {
       state.spotOffsets.set(paint.spot, record.offset);
     }
     // A paint is identified by its value, so that the same colour written two ways is one paint.
-    const channel = FILL_PAINTS.has(paintOperator[1] ?? paintOperator[2] ?? '') ? 'fill' : 'stroke';
+    const channel = FILL_PAINTS.has(operator) ? 'fill' : 'stroke';
     setGraphic(state, channel, tagged(state, JSON.stringify(paint), paint));
     return true;
   }
@@ -1022,6 +1070,9 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
     }
   } else if (process !== undefined) {
     swatch = tintedSwatch(process, state, declaration.offset);
+    if (swatch !== undefined) {
+      state.swatchOffsets.set(swatch, declaration.offset);
+    }
     if (swatch === undefined) {
       unholdable ??= { skip: 'raster-colour', description: 'native raster in a named process colour' };
     }
@@ -1623,7 +1674,52 @@ const checkKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, offsets: Readonl
   }
 };
 
-const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: SkipLog, spots: SpotAlternates): Layer<Uint8Array> => {
+// Records whether the retained items paint registration, and the page colorant bytes of each retained spot and the UTF-8 name of each retained process swatch with its definition's offset.
+const noteKeptNames = (items: ReadonlyArray<Item<Uint8Array>>, state: LayerState): void => {
+  const { registration } = state;
+  const spot = (color: SpotColor): void => {
+    registration.kept.push({ key: spotNameKey(pageColorantBytes(color)), offset: state.spotOffsets.get(color) ?? 0 });
+  };
+  for (const item of items) {
+    if (item.kind === 'path') {
+      for (const paint of [item.fill?.paint, item.stroke?.paint]) {
+        if (paint?.kind === 'registration') {
+          registration.painted = true;
+        } else if (paint?.kind === 'spot') {
+          spot(paint.spot);
+        }
+      }
+    } else if (item.kind === 'raster') {
+      if (item.color.space === 'spot') {
+        spot(item.color.spot);
+      } else if (item.color.space === 'process') {
+        registration.kept.push({ key: swatchNameKey(item.color.swatch.name), offset: state.swatchOffsets.get(item.color.swatch) ?? 0 });
+      }
+    } else {
+      noteKeptNames(item.items, state);
+    }
+  }
+};
+
+// The registration name a document read gives, when retained art paints registration under a name other than the default. Illustrator names each swatch of a document once, so a retained spot or process swatch of that name is refused; a file that paints no registration names no registration swatch, so none is refused there.
+const keptRegistrationName = ({ first, painted, kept }: RegistrationNames): string | undefined => {
+  if (first === undefined || !painted) {
+    return undefined;
+  }
+  const clash = kept.filter(entry => entry.key === first.key).toSorted((left, right) => left.offset - right.offset)[0];
+  if (clash !== undefined) {
+    throw new ParseError('a native spot or process swatch has the registration name', clash.offset, 'native-spot-identity');
+  }
+  return first.name === DEFAULT_REGISTRATION_NAME ? undefined : first.name;
+};
+
+const parseLayer = (
+  records: ReadonlyArray<NativeRecord>,
+  axes: ModelAxes,
+  log: SkipLog,
+  spots: SpotAlternates,
+  registration: RegistrationNames,
+): Layer<Uint8Array> => {
   const cursor = cursorFrom(records, axes);
   expectLine(cursor, '%AI5_BeginLayer');
   const lbLine = cursor.takeRecord();
@@ -1668,7 +1764,7 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   if (!hidden || peekLine(cursor) !== 'LB') {
     expectLine(cursor, '0 Xw');
   }
-  const state = initialLayerState(itemLock);
+  const state = initialLayerState(itemLock, registration);
   const mark = log.mark();
   const read = parseItems(cursor, { ending: 'layer', depth: 0 }, state, log);
   let { items } = read;
@@ -1696,6 +1792,7 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   expectLine(cursor, '%AI5_EndLayer--');
   const color: readonly [number, number, number] = [real(lb[8], lbLine.offset), real(lb[9], lbLine.offset), real(lb[10], lbLine.offset)];
   checkKeptSpots(items, state.spotOffsets, spots);
+  noteKeptNames(items, state);
   return { name, visible: lb[0] === '1', printable: lb[3] === '1', locked: lb[2] === '0', opacity, color, items };
 };
 
@@ -2078,15 +2175,18 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupporte
   const spans = layerSpans(records);
   refuseOutsideLayers(records, spans);
   const spots: SpotAlternates = new Map();
-  const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log, spots));
+  const registration: RegistrationNames = { first: undefined, painted: false, kept: [] };
+  const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log, spots, registration));
   const title = header.get('%%Title');
-  const document: IllustratorDocument<Uint8Array> = {
+  const registrationName = keptRegistrationName(registration);
+  const read: IllustratorDocument<Uint8Array> = {
     artboards,
     bleed,
     layers,
     lastModified,
     title: parseNativeLiteral(title?.text ?? '()', title?.offset ?? 0),
   };
+  const document = registrationName === undefined ? read : { ...read, registrationName };
   const values = new Map([...header].map(([key, line]) => [key, line.text]));
   return { document, nativeOrigin: frame.origin, header: values, unknownBlocks: unknownSetupBlocks(records), skipped: log.report() };
 };
