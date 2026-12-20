@@ -96,7 +96,7 @@ export interface PageFrame {
 }
 
 /**
- * The measured items that paint on a page: those one of whose paints reaches inside its MediaBox both as given and as written, so that neither an item that rounding alone brings onto the page nor one it takes off is drawn. A group or clipping group keeps only its items that do, and a clipping group is left out where its clip does not reach or none of its items do.
+ * The measured items that paint on a page: those one of whose paints reaches inside its MediaBox both as given and as written, so that neither an item that rounding alone brings onto the page nor one it takes off is drawn. A group or clipping group keeps only its items that do, and a clipping group is left out where its clip does not reach, or where it has items and none of them do.
  * A line on the edge as given can be written up to two units of the last digit past it, since its place, the page's place and the page's size are each rounded.
  */
 export const itemsOnPage = (measured: ReadonlyArray<MeasuredItem>, page: PageFrame): Array<{ readonly item: Item; readonly bounds: Bounds }> => {
