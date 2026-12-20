@@ -128,6 +128,11 @@ export class ImageReads {
     return allocateBytes(length, what);
   }
 
+  /** Gives back `length` bytes that `allocate` counted, for a plane dropped before it is used. */
+  release(length: number): void {
+    this.spent -= length;
+  }
+
   /** The outputs of `transform` at `tint`, counted at `weight`, or ResourceLimitError `max-tint-evaluation-bytes` where the evaluation would take the call past `maxTintEvaluationBytes`. */
   evaluate(transform: PdfFunction, weight: number, tint: number): ReadonlyArray<number> {
     if (weight > this.maxTintEvaluationBytes - this.evaluated) {
@@ -387,38 +392,35 @@ const codeAt = (row: Uint8Array, index: number, bits: number): number => {
   return ((row[bit >> 3] ?? 0) >> (8 - bits - (bit & 7))) & ((1 << bits) - 1);
 };
 
-// Every row of the image, or undefined where the data ends before its last row.
-const allRows = (rows: ImageRows): ReadonlyArray<Uint8Array> | undefined => {
-  const kept: Array<Uint8Array> = [];
-  for (const row of rows) {
-    kept.push(row);
-  }
-  return kept.length < rows.height ? undefined : kept;
-};
-
-// A plane of `components` bytes a sample, each from the code of one component of the rows through `expand`, which writes the bytes of a sample at `at`, or undefined where a code has no byte.
+// A plane of `outputs` bytes a sample of the image `rows`, reserved within the call's raster allowance before any row is read and filled from each row as it is read: each sample's codes, one for each component, go through `expand`, which writes the sample's bytes at `at`. `image-data` where the rows end before the last one, with the plane's bytes given back, as they are when a read throws; `image-samples` where a code has no byte, only once every row has been read, so that damaged or truncated data is refused as such first.
 const plane = (
   reads: ImageReads,
-  rows: ReadonlyArray<Uint8Array>,
-  layout: { readonly width: number; readonly height: number; readonly components: number; readonly bitsPerComponent: number },
+  rows: ImageRows,
   outputs: number,
   what: string,
   expand: (codes: (component: number) => number, output: Uint8Array, at: number) => boolean,
-): Uint8Array | undefined => {
-  const { width, height, components, bitsPerComponent } = layout;
-  const output = reads.allocate(width * height * outputs, what);
-  for (let y = 0; y < height; y++) {
-    const row = rows[y];
-    if (row === undefined) {
-      return undefined;
-    }
-    for (let x = 0; x < width; x++) {
-      if (!expand(component => codeAt(row, x * components + component, bitsPerComponent), output, (y * width + x) * outputs)) {
-        return undefined;
+): Uint8Array | 'image-data' | 'image-samples' => {
+  const { width, height, components, bitsPerComponent } = rows;
+  const length = width * height * outputs;
+  const output = reads.allocate(length, what);
+  let y = 0;
+  let coded = true;
+  try {
+    for (const row of rows) {
+      for (let x = 0; coded && y < height && x < width; x++) {
+        coded = expand(component => codeAt(row, x * components + component, bitsPerComponent), output, (y * width + x) * outputs);
       }
+      y++;
     }
+  } catch (error: unknown) {
+    reads.release(length);
+    throw error;
   }
-  return output;
+  if (y < height) {
+    reads.release(length);
+    return 'image-data';
+  }
+  return coded ? output : 'image-samples';
 };
 
 // The samples of `source`, `components` bytes a sample, `width` across and `height` down, permuted into `orientation`.
@@ -518,16 +520,12 @@ const softMaskAlpha = (
     return 'image-samples';
   }
   const table = levels(rows.bitsPerComponent, pair, 255, 255);
-  const read = allRows(rows);
-  if (read === undefined) {
-    return 'image-data';
-  }
-  const alpha = plane(reads, read, rows, 1, 'raster alpha', (codes, output, at) => {
+  const alpha = plane(reads, rows, 1, 'raster alpha', (codes, output, at) => {
     const level = table[codes(0)];
     output[at] = level ?? 0;
     return level !== undefined;
   });
-  return alpha === undefined ? 'image-samples' : { alpha, opaque: false };
+  return typeof alpha === 'string' ? alpha : { alpha, opaque: false };
 };
 
 const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfReference): PageImage | ImageRefusal => {
@@ -548,15 +546,11 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
       return 'image-samples';
     }
     const rows = reads.rows(reference);
-    const read = allRows(rows);
-    if (read === undefined) {
-      return 'image-data';
-    }
-    const alpha = plane(reads, read, rows, 1, 'raster alpha', (codes, output, at) => {
+    const alpha = plane(reads, rows, 1, 'raster alpha', (codes, output, at) => {
       output[at] = codes(0) === painting ? 255 : 0;
       return true;
     });
-    return alpha === undefined ? 'image-data' : pageImage(reads, rows.width, rows.height, { kind: 'mask' }, undefined, undefined, NO_SAMPLES, alpha, false);
+    return typeof alpha === 'string' ? alpha : pageImage(reads, rows.width, rows.height, { kind: 'mask' }, undefined, undefined, NO_SAMPLES, alpha, false);
   }
   const model = modelOf(document, reads, dictionary.get(COLOR_SPACE));
   if (typeof model === 'string') {
@@ -579,13 +573,9 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   if (typeof alpha === 'string') {
     return alpha;
   }
-  const read = allRows(rows);
-  if (read === undefined) {
-    return 'image-data';
-  }
   const samples =
     model.kind === 'indexed'
-      ? plane(reads, read, rows, 4, 'raster samples', (codes, output, at) => {
+      ? plane(reads, rows, 4, 'raster samples', (codes, output, at) => {
           const index = tables[0]?.[codes(0)];
           if (index === undefined) {
             return false;
@@ -593,7 +583,7 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
           output.set(model.lookup.subarray(index * 4, index * 4 + 4), at);
           return true;
         })
-      : plane(reads, read, rows, components, 'raster samples', (codes, output, at) => {
+      : plane(reads, rows, components, 'raster samples', (codes, output, at) => {
           for (let component = 0; component < components; component++) {
             const level = tables[component]?.[codes(component)];
             if (level === undefined) {
@@ -603,8 +593,8 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
           }
           return true;
         });
-  if (samples === undefined) {
-    return 'image-samples';
+  if (typeof samples === 'string') {
+    return samples;
   }
   // A spot image is linearized where the tint transform is not linear at a level its samples hold, each level judged once.
   let approximation: PageImage['approximation'] = model.kind !== 'spot' && model.icc ? 'icc-profile-dropped' : undefined;
