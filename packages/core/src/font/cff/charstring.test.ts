@@ -1010,6 +1010,33 @@ describe('walkGlyph with points past what a double holds', () => {
     const font = fontOf(program(0, 0, 'rmoveto', h, 0, h, 'neg', 0, 0, 0, 'rrcurveto', 'endchar'));
     expect(walkGlyph(font.table, font.layout, 1).bounds).toStrictEqual([0, 0, 0.4444444444444445 * 2 ** exponent, 0]);
   });
+
+  // The x arguments of a curve from x0 whose control points are x0 + 2^971, x0 − 3·2^971 and x0 − 12·2^971: from x0 = 2^1024 − 2^972, every point is a double, while its turning point evaluates to infinity.
+  const CURVE = [
+    { raw: charstringPowerOfTwo(971) },
+    0,
+    { raw: charstringPowerOfTwo(973) },
+    'neg',
+    0,
+    { raw: charstringPowerOfTwo(971) },
+    9,
+    'mul',
+    'neg',
+    0,
+  ] as const;
+  const path: CharstringVisitor = { moveTo: () => undefined, lineTo: () => undefined, curveTo: () => undefined };
+
+  it('refuses a curve whose turning point evaluates past the largest double as invalid at the curve, where the walk computes bounds', () => {
+    const before = [HALF, { raw: charstringPowerOfTwo(972) }, 'sub', 'hmoveto', HALF, 'hmoveto', ...CURVE] as const;
+    const font = fontOf(program(...before, 'rrcurveto', 'endchar'));
+    const at = program(...before).length;
+    expect([refusal(font), refusal(font, 'glyph', path), refusal(font, 'glyph', path, 'lenient'), refusal(font, 'glyph', { skipBounds: true })]).toStrictEqual([
+      invalidAt(at),
+      invalidAt(at),
+      invalidAt(at),
+      undefined,
+    ]);
+  });
 });
 
 // The offset of a charstring's first byte in the CFF table.

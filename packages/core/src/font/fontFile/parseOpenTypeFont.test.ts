@@ -1337,6 +1337,44 @@ describe('glyph ink boxes', () => {
     }
   });
 
+  it.each([
+    // A curve from 2^1024 − 2^972 whose control points are each a double and whose turning point evaluates to infinity.
+    [
+      'whose turning point evaluates past the largest double',
+      [],
+      [
+        ...charstringPowerOfTwo(1023),
+        ...charstringPowerOfTwo(972),
+        12,
+        11,
+        22,
+        ...charstringPowerOfTwo(1023),
+        22,
+        ...charstringPowerOfTwo(971),
+        139,
+        ...charstringPowerOfTwo(973),
+        12,
+        14,
+        139,
+        ...charstringPowerOfTwo(971),
+        ...operands(9),
+        12,
+        24,
+        12,
+        14,
+        139,
+        8,
+        14,
+      ],
+    ],
+  ])('refuses a CFF glyph %s in glyphBounds, glyphOutline and inkBounds alike', (_, globalSubrs, glyph) => {
+    const font = cffOf([[...MOVE, ...SQUARE], glyph], { globalSubrs });
+    for (const call of [() => font.glyphBounds(1), () => font.glyphOutline(1), () => font.inkBounds('A', 12)]) {
+      expect(call).toThrow(ParseError);
+      expect(call).toThrow(expect.objectContaining({ reason: 'font-invalid' }));
+    }
+  });
+
   it('refuses a CFF font whose FontMatrix does not scale by unitsPerEm, which it still parses', () => {
     const font = cffOf(
       [
