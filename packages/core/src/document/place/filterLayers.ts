@@ -26,7 +26,8 @@ import { entryNamed, PdfDictionaryEntries } from '../../object/pdfDictionaryEntr
 import { pdfName } from '../../object/pdfObject.ts';
 import { isRegular, isWhitespace } from '../../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../../parse/lexer.ts';
-import { pollStop } from '../operation.ts';
+import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
+import { currentMeter, pollStop } from '../operation.ts';
 
 import { addName, categoryKey, forEachNameUse, prunedResources } from './resourceNames.ts';
 
@@ -1303,12 +1304,23 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
       changes.add(resources);
     }
   }
-  for (let grown = true; grown;) {
-    grown = false;
-    for (const [resources, fonts] of directFonts) {
-      if (!changes.has(resources) && [...fonts.values()].some(font => changes.has(font.resources))) {
+  // The dictionaries holding a font written directly, by the Resources of the font, each font read once and charged as `translate` charges a value it writes, then followed from each dictionary that changes, each holder reached charged once more.
+  const holding = new Map<PdfDictionaryEntries, Array<PdfDictionaryEntries>>();
+  for (const [resources, fonts] of directFonts) {
+    for (const font of fonts.values()) {
+      currentMeter().charge(VALUE_WEIGHT);
+      const known = holding.get(font.resources) ?? [];
+      holding.set(font.resources, known);
+      known.push(resources);
+    }
+  }
+  const changing = [...changes];
+  for (let changed = changing.pop(); changed !== undefined; changed = changing.pop()) {
+    for (const resources of holding.get(changed) ?? []) {
+      currentMeter().charge(VALUE_WEIGHT);
+      if (!changes.has(resources)) {
         changes.add(resources);
-        grown = true;
+        changing.push(resources);
       }
     }
   }
