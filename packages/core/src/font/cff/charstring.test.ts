@@ -987,6 +987,22 @@ describe('walkGlyph with points past what a double holds', () => {
     const walk = walkGlyph(back.table, back.layout, 1);
     expect([walk.bounds, walk.reusable]).toStrictEqual([[-HALF_VALUE, 0, HALF_VALUE, 0], 1]);
   });
+
+  it.each([
+    // A subroutine that moves 2^1023 right and back, drawing nothing, called again from 2^1023: the first of its movetos ends at infinity.
+    ['moves', program(HALF, 0, 'rmoveto', HALF, 'neg', 0, 'rmoveto', 'return'), program(HALF, 0).length],
+    // A subroutine whose curve has its first control point 2^1023 right and its end back at the start, called again from 2^1023: that control point is at infinity, while every point the curve's box holds is finite.
+    ['curves to a control point', program(HALF, 0, HALF, 'neg', 0, 0, 0, 'rrcurveto', 'return'), program(HALF, 0, HALF, 'neg', 0, 0, 0).length],
+  ])('walks again, rather than reuse, a subroutine that %s past the doubles from the point it is called again from', (_, subroutine, at) => {
+    const font = fontOf(program(0, 0, 'rmoveto', -107, 'callgsubr', HALF, 0, 'rmoveto', -107, 'callgsubr', 0, 100, 'rlineto', 'endchar'), {
+      globals: [subroutine],
+    });
+    expect([refusal(font, 'global'), refusal(font, 'global', { moveTo: () => undefined }), refusal(font, 'global', { skipBounds: true })]).toStrictEqual([
+      invalidAt(at),
+      invalidAt(at),
+      invalidAt(at),
+    ]);
+  });
 });
 
 // The offset of a charstring's first byte in the CFF table.

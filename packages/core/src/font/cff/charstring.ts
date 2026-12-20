@@ -105,6 +105,7 @@ type Box = [number, number, number, number];
 /** What a subroutine called in one state did, to be reused when it is called again in that state. */
 interface Summary {
   readonly box: Box | undefined;
+  readonly reach: Box | undefined;
   readonly dx: number;
   readonly dy: number;
   readonly stack: ReadonlyArray<number>;
@@ -126,6 +127,8 @@ interface Frame {
   readonly x: number;
   readonly y: number;
   box: Box | undefined;
+  // The box of every point a moveto, line or curve reached, control points included, kept for a walk that may reuse subroutine walks.
+  reach: Box | undefined;
   pure: boolean;
   depth: number;
 }
@@ -174,11 +177,16 @@ const discriminantRoots = (a: number, b: number, c: number): Array<number> => {
   return q === 0 ? [] : [q / a, c / q];
 };
 
-// Whether a subroutine's summary, moved to start at (x, y), keeps its end and its box within the doubles.
-const placesFinitely = ({ box, dx, dy }: Summary, x: number, y: number): boolean =>
+const shifted = (box: Box, x: number, y: number): Box => [box[0] + x, box[1] + y, box[2] + x, box[3] + y];
+
+const finiteBox = (box: Box): boolean => box.every(edge => Number.isFinite(edge));
+
+// Whether a subroutine's summary, moved to start at (x, y), keeps its end, its box and every point it reached within the doubles.
+const placesFinitely = ({ box, reach, dx, dy }: Summary, x: number, y: number): boolean =>
   Number.isFinite(x + dx) &&
   Number.isFinite(y + dy) &&
-  (box === undefined || (Number.isFinite(box[0] + x) && Number.isFinite(box[1] + y) && Number.isFinite(box[2] + x) && Number.isFinite(box[3] + y)));
+  (box === undefined || finiteBox(shifted(box, x, y))) &&
+  (reach === undefined || finiteBox(shifted(reach, x, y)));
 
 const bezier = (t: number, p0: number, p1: number, p2: number, p3: number): number => {
   const s = 1 - t;
@@ -290,6 +298,14 @@ export const walkGlyph = (
     }
   };
 
+  // A point a moveto, line or curve reaches, which a summary must keep within the doubles wherever it is reused.
+  const reached = (px: number, py: number): void => {
+    if (reuse) {
+      const frame = top();
+      frame.reach = growBox(frame.reach, px, py);
+    }
+  };
+
   const skipBounds = visitor.skipBounds === true;
   const point = (px: number, py: number, at: number): void => {
     if (skipBounds) {
@@ -320,6 +336,7 @@ export const walkGlyph = (
       x += dx;
       y += dy;
       finite(x, y, at);
+      reached(x, y);
       point(x, y, at);
     }
     visitor.lineTo?.(x, y);
@@ -337,6 +354,9 @@ export const walkGlyph = (
     const y3 = y2 + dyc;
     // Each point adds a finite argument to the one before, so a control point past the doubles leaves the end point there too.
     finite(x3, y3, at);
+    reached(x1, y1);
+    reached(x2, y2);
+    reached(x3, y3);
     if (!skipBounds) {
       point(x0, y0, at);
       point(x3, y3, at);
@@ -358,6 +378,7 @@ export const walkGlyph = (
     x += dx;
     y += dy;
     finite(x, y, at);
+    reached(x, y);
     visitor.moveTo?.(x, y);
   };
 
@@ -415,11 +436,13 @@ export const walkGlyph = (
       rootBox = frame.box;
     } else {
       caller.box = unionBox(caller.box, frame.box);
+      caller.reach = unionBox(caller.reach, frame.reach);
       caller.depth = Math.max(caller.depth, frame.depth + 1);
     }
     if (frame.key !== undefined && frame.pure && summaries.size < MAX_REUSED_WALKS) {
       summaries.set(frame.key, {
-        box: frame.box === undefined ? undefined : [frame.box[0] - frame.x, frame.box[1] - frame.y, frame.box[2] - frame.x, frame.box[3] - frame.y],
+        box: frame.box === undefined ? undefined : shifted(frame.box, -frame.x, -frame.y),
+        reach: frame.reach === undefined ? undefined : shifted(frame.reach, -frame.x, -frame.y),
         dx: x - frame.x,
         dy: y - frame.y,
         stack: [...stack],
@@ -437,7 +460,7 @@ export const walkGlyph = (
     if (end - start > MAX_CHARSTRING_LENGTH) {
       throw invalid(`a charstring is longer than ${String(MAX_CHARSTRING_LENGTH)} bytes`, start);
     }
-    frames.push({ owner, end, at: start, serial: serial++, key, x, y, box: undefined, pure: true, depth: 0 });
+    frames.push({ owner, end, at: start, serial: serial++, key, x, y, box: undefined, reach: undefined, pure: true, depth: 0 });
   };
 
   const call = (kind: 'local' | 'global', at: number): void => {
@@ -471,7 +494,10 @@ export const walkGlyph = (
       }
       frame.depth = Math.max(frame.depth, summary.depth + 1);
       if (summary.box !== undefined) {
-        frame.box = unionBox(frame.box, [summary.box[0] + x, summary.box[1] + y, summary.box[2] + x, summary.box[3] + y]);
+        frame.box = unionBox(frame.box, shifted(summary.box, x, y));
+      }
+      if (summary.reach !== undefined) {
+        frame.reach = unionBox(frame.reach, shifted(summary.reach, x, y));
       }
       x += summary.dx;
       y += summary.dy;
