@@ -862,21 +862,22 @@ describe('arguments', () => {
     ]);
   });
 
-  it('refuses a font that is neither a reference nor a dictionary, and codes that are not iterable', () => {
+  it('refuses a font that is neither a reference nor a dictionary', () => {
     const read = createGlyphOutlineReader(loadDocument(bytes));
     expect([
       // @ts-expect-error A caller without type checking can pass a name as the font.
       refused(() => read({ kind: 'name', bytes: new Uint8Array(1) }, [65])),
       refused(() => read({ kind: 'reference', objectNumber: -1, generation: 0 }, [65])),
-      // @ts-expect-error A caller without type checking can pass a number as the codes.
-      refused(() => read(FONT, 65)),
       refused(() => read(FONT, [65])),
-    ]).toStrictEqual([
-      expect.stringMatching(/^createGlyphOutlineReader: font /u),
-      expect.stringMatching(/^createGlyphOutlineReader: font /u),
-      expect.stringMatching(/^createGlyphOutlineReader: codes /u),
-      'accepted',
-    ]);
+    ]).toStrictEqual([expect.stringMatching(/^createGlyphOutlineReader: font /u), expect.stringMatching(/^createGlyphOutlineReader: font /u), 'accepted']);
+  });
+
+  it('refuses codes that are not iterable with glyph-code, naming codes', () => {
+    const read = createGlyphOutlineReader(loadDocument(bytes));
+    // @ts-expect-error A caller without type checking can pass a number as the codes.
+    expect(() => read(FONT, 65)).toThrow(InvalidArgumentError);
+    // @ts-expect-error A caller without type checking can pass a number as the codes.
+    expect(() => read(FONT, 65)).toThrow(expect.objectContaining({ reason: 'glyph-code', argument: 'codes' }));
   });
 
   it('refuses a document this library did not load', () => {
