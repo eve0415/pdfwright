@@ -17,7 +17,7 @@ export const matchesArtboard = (page: Length, artboard: Coordinate): boolean => 
 
 /** The exact width and height of a page's TrimBox, reduced to its MediaBox and scaled by its UserUnit, reading only those boxes and the CropBox the TrimBox defaults to. */
 export const pageTrimSize = (page: LoadedPage): readonly [width: Length, height: Length] => {
-  // ISO 32000-1:2008, 14.11.2: the TrimBox, which defaults to the CropBox, bounds the finished page, reduced to its intersection with the MediaBox; 7.7.3.4: UserUnit scales its default units.
+  // ISO 32000-1:2008, 14.11.2: the TrimBox, which defaults to the CropBox, bounds the finished page, reduced to its intersection with the MediaBox; 7.7.3.3, Table 30: UserUnit scales its default units.
   // Each edge is the exact decimal the number was read as, so the sides are exact however far the page lies from the origin.
   const [left, bottom, right, top] = page.box('TrimBox').rect.map(edge => pt(edge));
   const [mediaLeft, mediaBottom, mediaRight, mediaTop] = page.box('MediaBox').rect.map(edge => pt(edge));
