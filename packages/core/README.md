@@ -103,7 +103,7 @@ An encoder holds at most 256 KiB of samples, up to 2.5 MiB of working memory and
 A soft mask is a plane of one component with its own dimensions.
 `isImagePlane(value)` tells a plane an encoder made from a copy or any other value.
 `ImagePlane.nonzero` tells for each component whether any of its samples is above 0.
-`ImagePlane.run` is a `FlateRun`: `joinFlateRuns(runs)` returns one zlib stream of any runs in order, sharing their arrays, so a caller that writes the same samples in a second stream does not compress them twice, and `createFlateRunEncoder()` makes runs of other bytes. `FlateRun.md5()` is the digest of the bytes before compression.
+`ImagePlane.run` is a `FlateRun`: `joinFlateRuns(runs)` returns one zlib stream of any runs in order, sharing their arrays, so a caller that writes the same samples in a second stream does not compress them twice, and `createFlateRunEncoder()` makes runs of other bytes. `FlateRun.md5()` is the digest of the bytes before compression, and `FlateRun.digest` is `'md5'`, or `'none'` for a run made without that digest; `FlateRun.adler32` is the Adler-32 checksum of the same bytes (RFC 1950, 9), which every run keeps.
 `createFlateRunEncoder({ level, md5 })` takes a compression level from 0 to 9, by default 6, and `md5: false` skips the digest, which can take as long as the compression on data that compresses well.
 `FlateRun.md5()` of a run made without its digest throws `InvalidArgumentError`, and so does `createFlateRunEncoder` for another level or an `md5` that is not a boolean.
 Level 0 stores the bytes as they are, for data that does not compress.

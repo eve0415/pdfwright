@@ -184,8 +184,10 @@ describe('image planes', () => {
     const digest = (): Uint8Array => skipped.run.md5();
     expect(digest).toThrow(InvalidArgumentError);
     expect(digest).toThrow(expect.objectContaining({ reason: undefined }));
+    expect(skipped.run.digest).toBe('none');
     const kept = planeOf(layout, cmyk, 7);
     expect(kept.run.md5()).toStrictEqual(md5(cmyk));
+    expect(kept.run.digest).toBe('md5');
     expect(joined(skipped.run)).toStrictEqual(joined(kept.run));
   });
 
