@@ -183,9 +183,8 @@ const rectangle = (left: number, bottom: number, right: number, top: number): Pa
 // Illustrator on a Japanese system writes the page colorant of the swatch Ｂｌｕｅ in Shift_JIS.
 const blueBytes = Uint8Array.of(0x82, 0x61, 0x82, 0x8c, 0x82, 0x95, 0x82, 0x85);
 const blue: SpotColor = { name: 'Ｂｌｕｅ', nameBytes: blueBytes, alternate: { space: 'cmyk', components: [1, 0.5, 0, 0] } };
-const spotFill = { paint: { kind: 'spot', spot: blue } } as const;
 // Three artboards of different sizes: the first named, the second below and right of it with a default name, the third above and left of it with a name outside ASCII. The Shift_JIS spot paints on every artboard, the second layer only on the first, and the third, with an opacity, only on the third.
-const boards: IllustratorDocument = {
+const boardsIn = (spot: SpotColor): IllustratorDocument => ({
   artboards: [
     { width: 100, height: 70, name: 'Front' },
     { x: 150, y: -40, width: 60, height: 50 },
@@ -196,20 +195,28 @@ const boards: IllustratorDocument = {
     {
       name: 'Base',
       items: [
-        { kind: 'path', geometry: rectangle(10, 10, 40, 30), fill: spotFill },
-        { kind: 'path', geometry: rectangle(160, -30, 190, 0), fill: spotFill },
-        { kind: 'path', geometry: rectangle(-110, 95, -50, 115), fill: spotFill },
+        { kind: 'path', geometry: rectangle(10, 10, 40, 30), fill: { paint: { kind: 'spot', spot } } },
+        { kind: 'path', geometry: rectangle(160, -30, 190, 0), fill: { paint: { kind: 'spot', spot } } },
+        { kind: 'path', geometry: rectangle(-110, 95, -50, 115), fill: { paint: { kind: 'spot', spot } } },
       ],
     },
     { name: 'First only', items: [{ kind: 'path', geometry: rectangle(50, 40, 60, 50), fill: { paint: black } }] },
     {
       name: 'Faded',
       opacity: 0.5,
-      items: [{ kind: 'group', opacity: 0.5, isolated: true, items: [{ kind: 'path', geometry: rectangle(-100, 100, -60, 110), fill: spotFill }] }],
+      items: [
+        {
+          kind: 'group',
+          opacity: 0.5,
+          isolated: true,
+          items: [{ kind: 'path', geometry: rectangle(-100, 100, -60, 110), fill: { paint: { kind: 'spot', spot } } }],
+        },
+      ],
     },
   ],
   lastModified: date,
-};
+});
+const boards = boardsIn(blue);
 const decoder = new TextDecoder();
 
 // The native layer data and the artboard identifiers of a document.
@@ -241,9 +248,25 @@ describe('writing several artboards', () => {
   });
 
   // The native copy can be written under a top-left origin too, although the writer refuses that origin for several artboards.
-  it('reads back the artboards of a native copy written under artboard-top-left', () => {
-    const { document } = readNative(writeNative(boards, { nativeOrigin: 'artboard-top-left' }).bytes, date);
-    expect(document.artboards).toStrictEqual(normalizeModel(boards).artboards);
+  it('reads back a native copy of three artboards written under artboard-top-left', () => {
+    // The native copy alone does not hold a colorant's bytes, which are on the page, so the spot has none of its own.
+    const plain = boardsIn({ name: 'Blue', alternate: blue.alternate });
+    expect(readNative(writeNative(plain, { nativeOrigin: 'artboard-top-left' }).bytes, date).document).toStrictEqual(normalizeModel(plain));
+  });
+
+  // ISO 32000-1:2008, 14.11.2.1: a strip 0.004 pt wide at the edge of the page is an ArtBox of no width at 2 fractional digits, which the page does not write.
+  it('writes art that reaches the page by less than fractionDigits hold, on one artboard and on several', () => {
+    const strip = board([{ kind: 'path', geometry: rectangle(119.996, 10, 140, 20), fill: { paint: black } }]);
+    const artBoxes = [strip, { ...strip, artboards: [...strip.artboards, { x: 300, width: 50, height: 50 }] }].map(
+      document =>
+        loadDocument(writeIllustratorPdf(document, { fractionDigits: 2 }))
+          .page(0)
+          .boxes().ArtBox.rect,
+    );
+    expect(artBoxes).toStrictEqual([
+      [0, 0, 120, 100],
+      [0, 0, 120, 100],
+    ]);
   });
 
   it('puts the Shift_JIS page colorant on every page that paints the spot', () => {
@@ -261,12 +284,17 @@ describe('writing several artboards', () => {
     const [first, ...later] = [0, 1, 2].map(index => {
       const page = loaded.get(loaded.page(index).reference);
       const pieceInfo = page.kind === 'dictionary' ? page.entries.get(pdfName('PieceInfo').bytes) : undefined;
+      const illustrator = pieceInfo?.kind === 'dictionary' ? pieceInfo.entries.get(pdfName('Illustrator').bytes) : undefined;
+      const application = illustrator?.kind === 'reference' ? loaded.get(illustrator) : undefined;
       return {
-        illustrator: pieceInfo?.kind === 'dictionary' ? pieceInfo.entries.get(pdfName('Illustrator').bytes) : undefined,
+        illustrator,
+        application: application?.kind === 'dictionary' ? application.entries.get(pdfName('LastModified').bytes) : undefined,
         lastModified: page.kind === 'dictionary' ? page.entries.get(pdfName('LastModified').bytes) : undefined,
       };
     });
     expect(first?.illustrator?.kind).toBe('reference');
+    // ISO 32000-1:2008, 14.5: equal dates on the page and in the application's dictionary say that the native copy is of this page.
+    expect(first?.application).toStrictEqual(first?.lastModified);
     expect(first?.lastModified).toStrictEqual(pdfString(new TextEncoder().encode('D:20260928120000Z')));
     expect(later).toStrictEqual([first, first]);
   });

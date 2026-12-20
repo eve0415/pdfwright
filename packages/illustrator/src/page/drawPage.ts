@@ -16,7 +16,7 @@ import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
 import type { NativeCompatibility } from '../native/nativeCompatibility.ts';
 import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfOptionalContentGroup, PdfPage, PdfRect, Separation } from '@pdfwright/core';
 
-import { UnsupportedFeatureError, ValidationError, add, cmyk, pt, rect, rgb, subtract } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, add, cmyk, formatNumber, pt, rect, rgb, subtract } from '@pdfwright/core';
 
 import { artBounds, itemBounds, visibleBounds } from '../geometry/bounds.ts';
 import { isUint8Array } from '../isUint8Array.ts';
@@ -33,6 +33,8 @@ export interface DrawPageOptions {
   readonly planes?: RasterPlaneStore;
   /** `'pdf'` by default. */
   readonly compatibility?: NativeCompatibility;
+  /** The fractional digits the document writes its reals with, 5 by default, at which an edge of a page with several artboards is judged. */
+  readonly fractionDigits?: number;
 }
 
 interface PageResources {
@@ -41,6 +43,8 @@ interface PageResources {
   readonly planes: RasterPlaneStore;
   readonly compatibility: NativeCompatibility;
   readonly bbox: PdfRect;
+  /** The image of each raster drawn so far, which the pages of several artboards share; undefined for one artboard. */
+  readonly images: Map<RasterItem, PdfImage> | undefined;
 }
 
 const length = (value: Coordinate) => (typeof value === 'number' ? pt(value) : value);
@@ -162,7 +166,8 @@ const rasterImage = (item: RasterItem, resources: PageResources): PdfImage => {
 
 const drawRaster = (content: ContentBuilder, item: RasterItem, resources: PageResources): void => {
   content.save();
-  const image = rasterImage(item, resources);
+  const image = resources.images?.get(item) ?? rasterImage(item, resources);
+  resources.images?.set(item, image);
   content.image(image, [item.bounds.width, 0, 0, item.bounds.height, item.bounds.x, item.bounds.y]);
   content.restore();
 };
@@ -218,22 +223,28 @@ const drawItem = (content: ContentBuilder, item: Item, resources: PageResources)
 // A box in model coordinates, left, bottom, right and top.
 type Box = readonly [number, number, number, number];
 
-// An item meets a box when its bounds and the box share a point; an item without bounds draws nothing.
-const meets = (item: Item, [left, bottom, right, top]: Box): boolean => {
+// An item paints in a box when its bounds reach inside it, in the numbers the page writes: one that only touches an edge paints nothing there, and neither does one without bounds.
+const paintsIn = (item: Item, [left, bottom, right, top]: Box, written: (value: number) => number): boolean => {
   const bounds = itemBounds(item);
-  return bounds !== undefined && bounds.minX <= right && bounds.maxX >= left && bounds.minY <= top && bounds.maxY >= bottom;
+  return (
+    bounds !== undefined &&
+    written(bounds.minX) < written(right) &&
+    written(bounds.maxX) > written(left) &&
+    written(bounds.minY) < written(top) &&
+    written(bounds.maxY) > written(bottom)
+  );
 };
 
 /**
  * Draws one CMYK page for each artboard, in the order of the artboards, with the visible layers as optional content, and returns the pages, each of which carries the private data.
  *
- * Each page's MediaBox is its artboard with the bleed around it and its TrimBox the artboard (ISO 32000-1:2008, 14.11.2), and its content is the layers moved by minus the artboard's corner. Each layer is one optional content group for the whole document, which every page's content names. With several artboards, each page draws only the items whose bounds meet its MediaBox, and its ArtBox encloses those items; a single artboard's page draws every item.
+ * Each page's MediaBox is its artboard with the bleed around it and its TrimBox the artboard (ISO 32000-1:2008, 14.11.2), and its content is the layers moved by minus the artboard's corner. Each layer is one optional content group for the whole document, which every page's content names. With several artboards, each page draws only the items whose bounds reach inside its MediaBox, and its ArtBox encloses those items, or is its TrimBox where they enclose no area as written; a single artboard's page draws every item, and has no ArtBox where they enclose none inside the MediaBox.
  */
 export const drawPage = (
   document: PdfDocument,
   model: IllustratorDocument,
   prepared?: PreparedDocument,
-  { planes = createRasterPlaneStore(), compatibility = 'pdf' }: DrawPageOptions = {},
+  { planes = createRasterPlaneStore(), compatibility = 'pdf', fractionDigits = 5 }: DrawPageOptions = {},
 ): ReadonlyArray<PdfPage> => {
   if (prepared === undefined) {
     validateDocument(model);
@@ -267,6 +278,8 @@ export const drawPage = (
     return group;
   };
   const several = model.artboards.length > 1;
+  const written = (value: number): number => Number(formatNumber(value, fractionDigits));
+  const images = several ? new Map<RasterItem, PdfImage>() : undefined;
   const pages = model.artboards.map((artboard, artboardIndex): PdfPage => {
     const x = length(artboard.x ?? 0);
     const y = length(artboard.y ?? 0);
@@ -283,27 +296,31 @@ export const drawPage = (
       number(y) + number(height) + number(top),
     ];
     // The layers with only the items the page draws.
-    const pageLayers = several ? model.layers.map(layer => ({ ...layer, items: layer.items.filter(item => meets(item, box)) })) : model.layers;
+    const pageLayers = several ? model.layers.map(layer => ({ ...layer, items: layer.items.filter(item => paintsIn(item, box, written)) })) : model.layers;
     const art = several ? visibleBounds(pageLayers, itemBounds) : (prepared?.bounds ?? artBounds(model));
     const { minX, minY, maxX, maxY } = art ?? { minX: number(x), minY: number(y), maxX: number(x) + number(width), maxY: number(y) + number(height) };
     const x0 = Math.max(0, number(left) + minX - number(x));
     const y0 = Math.max(0, number(bottom) + minY - number(y));
     const x1 = Math.min(number(mediaWidth), number(left) + maxX - number(x));
     const y1 = Math.min(number(mediaHeight), number(bottom) + maxY - number(y));
+    const trimBox = rect(length(left), length(bottom), add(length(left), width), add(length(bottom), height));
     const options: PageOptions = {
       mediaBox,
       cropBox: mediaBox,
       bleedBox: mediaBox,
-      trimBox: rect(length(left), length(bottom), add(length(left), width), add(length(bottom), height)),
+      trimBox,
       group: { colorSpace: 'DeviceCMYK' },
     };
-    if (x1 > x0 && y1 > y0) {
+    // ISO 32000-1:2008, 14.11.2.1: the edges are compared as the page writes them, since an ArtBox they give no area is none.
+    if (written(x1) > written(x0) && written(y1) > written(y0)) {
       options.artBox = rect(pt(x0), pt(y0), pt(x1), pt(y1));
+    } else if (several) {
+      options.artBox = trimBox;
     }
     const page = document.addPage(options);
     // ISO 32000-1:2008, 8.10.2, Table 95: a form's BBox is in form space, the user space its content is drawn in, which is the model's, so it is the MediaBox moved by the artboard's corner.
     const bbox = rect(subtract(x, length(left)), subtract(y, length(bottom)), add(add(x, width), length(right)), add(add(y, height), length(top)));
-    const resources: PageResources = { document, separation, planes, compatibility, bbox };
+    const resources: PageResources = { document, separation, planes, compatibility, bbox, images };
     page.draw(content => {
       // The first artboard lies at 0 0, so its page is moved by the bleed alone, written as given.
       if (artboardIndex === 0) {

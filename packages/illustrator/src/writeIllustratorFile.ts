@@ -80,7 +80,7 @@ export const saveIllustratorFile = (model: IllustratorDocument, options: WriteIl
   const compatibility = options.compatibility ?? 'pdf';
   const planes = createRasterPlaneStore();
   const document = createDocument(documentOptions(model, options));
-  const pages = drawPage(document, model, prepared, { planes, compatibility });
+  const pages = drawPage(document, model, prepared, { planes, compatibility, ...(fractionDigits === undefined ? null : { fractionDigits }) });
   const native = { ...nativeOptions(options), planes };
   const { lastModified } = model;
   if (compatibility === 'illustrator-17') {
