@@ -32,8 +32,11 @@ import {
   pdfNameFromBytes,
   pdfReal,
 } from '@pdfwright/core';
+import { renderPage } from '@pdfwright/core/render';
 import { describe, expect, it } from 'vitest';
 
+import { writtenItem } from '../geometry/bounds.ts';
+import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { prepareDocument } from '../model/prepareDocument.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 
@@ -652,9 +655,62 @@ const formsNameColorSpace = (loaded: LoadedDocument, resources: PdfDictionaryEnt
     const inner = dictionaryOf(loaded, dictionaryOf(loaded, value)?.get(key('Resources')));
     return inner?.has(key('ColorSpace')) === true || formsNameColorSpace(loaded, inner);
   });
+const GOLD: Fill = { paint: { kind: 'spot', spot: { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.3, 0.9, 0.1] } } } };
+const clipped = (clip: PathGeometry, items: ReadonlyArray<Item>): Item => ({ kind: 'clipGroup', clip, items });
+// A clipping path across both artboards side by side.
+const ACROSS = rectangle(5, 5, 195, 65);
+const placed = (color: RasterItem['color'], x: number, width: number): RasterItem => ({
+  kind: 'raster',
+  width: 2,
+  height: 1,
+  bounds: { x, y: 10, width, height: 40 },
+  color,
+  alpha: Uint8Array.of(103, 255),
+});
+// A document of the art on its artboards, with a bleed of 3 or none.
+const sheet = (items: ReadonlyArray<Item>, artboards: ReadonlyArray<Artboard> = SIDE_BY_SIDE, bleed?: number): IllustratorDocument =>
+  bleed === undefined
+    ? { artboards, layers: [{ name: 'Art', items }], lastModified: date }
+    : { artboards, bleed, layers: [{ name: 'Art', items }], lastModified: date };
+const nestedClips = [
+  clipped(ACROSS, [
+    clipped(rectangle(8, 8, 92, 62), [BLACK_LEFT]),
+    clipped(rectangle(105, 8, 195, 62), [clipped(rectangle(108, 9, 192, 61), [WHITE_RIGHT])]),
+    clipped(rectangle(80, 20, 120, 50), [painted(85, 25, 115, 45, GOLD)]),
+  ]),
+];
+const clippedRasters = [
+  clipped(ACROSS, [
+    placed({ space: 'cmyk', samples: Uint8Array.of(40, 30, 20, 10, 3, 94, 28, 50) }, 50, 100),
+    placed({ space: 'spot', spot: { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.3, 0.9, 0.1] } }, samples: Uint8Array.of(41, 203) }, 120, 60),
+    painted(10, 10, 40, 60, inkBlack),
+  ]),
+];
+// Lines of width 0 on the shared edge, under clips that span it, start at it and end at it, and a fill that its clip crops on the first page.
+const edgeHairlines = [
+  clipped(ACROSS, [upright(100, HAIRLINE), upright(100, { stroke: { ...GOLD, width: 0 } }), painted(10, 10, 40, 60, inkBlack)]),
+  clipped(rectangle(100, 5, 195, 65), [upright(100, { stroke: { ...WHITE, width: 0 } }), painted(150, 10, 190, 60, inkBlack)]),
+  clipped(rectangle(5, 5, 100, 65), [upright(100, HAIRLINE), painted(10, 10, 40, 60, inkBlack)]),
+  clipped(ACROSS, [painted(0, 0, 100, 70, WHITE)]),
+];
+// The item moved left by `x`; whole numbers move exactly.
+const movedLeft =
+  (x: number) =>
+  (item: Item): Item => {
+    const moved = writtenItem(item.kind === 'clipGroup' ? { ...item, items: [] } : item, {
+      point: ([pointX, pointY]) => [coordinateNumber(pointX) - x, pointY],
+      width: coordinateNumber,
+      raster: ({ bounds }) => ({ ...bounds, x: coordinateNumber(bounds.x) - x }),
+    });
+    return moved.kind === 'clipGroup' && item.kind === 'clipGroup' ? { ...moved, items: item.items.map(movedLeft(x)) } : moved;
+  };
+const pixels = (loaded: LoadedDocument, index: number): Uint8ClampedArray =>
+  renderPage(loaded, index, { size: { kind: 'resolution', pixelsPerInch: 144 } }).rgba;
 
+// The item inside a clip across `count` artboards placed as `readsFor` places them.
+const clippedAcross = (item: Item, count: number): Item => clipped(rectangle(1, 1, count * 20 - 11, 9), [item]);
 // How often drawing `count` artboards reads a coordinate of an item that lies off all of them, so that no page draws it.
-const readsFor = (count: number): number => {
+const readsFor = (count: number, wrap: (item: Item, count: number) => Item = item => item): number => {
   let reads = 0;
   const counted: Coordinate = {
     get numerator() {
@@ -664,7 +720,7 @@ const readsFor = (count: number): number => {
     denominator: 1n,
   };
   const artboards = Array.from({ length: count }, (_, index) => ({ x: index * 20, width: 10, height: 10 }));
-  drawnOn([upright(counted, { fill: inkBlack })], artboards);
+  drawnOn([wrap(upright(counted, { fill: inkBlack }), count)], artboards);
   return reads;
 };
 
@@ -692,19 +748,121 @@ describe('pages of several artboards', () => {
     expect([0, 1].map(index => loaded.page(index).resources().has(key('XObject')))).toStrictEqual([true, true]);
   });
 
-  // A group whose only item is a group keeps of it only what paints on each page, as a group of several items does.
-  it.each([{ case: 'a group', wrap: (inner: Item): Item => ({ kind: 'group', items: [inner] }) }])(
-    'keeps of a group of opacity inside $case on each page only the items that paint there',
-    ({ wrap }) => {
-      const loaded = renderBoards({
-        artboards: SIDE_BY_SIDE,
-        layers: [{ name: 'Art', items: [wrap({ kind: 'group', opacity: 0.5, items: [BLACK_LEFT, WHITE_RIGHT] })] }],
-        lastModified: date,
-      });
-      expect(paintedSpots(loaded)).toStrictEqual([[], ['White']]);
-      expect([0, 1].map(index => formsNameColorSpace(loaded, loaded.page(index).resources()))).toStrictEqual([false, true]);
+  // A group or clipping group whose only item is a group keeps of it only what paints on each page, as a group of several items does.
+  it.each([
+    { case: 'a group', wrap: (inner: Item): Item => ({ kind: 'group', items: [inner] }) },
+    { case: 'a clipping group', wrap: (inner: Item): Item => clipped(ACROSS, [inner]) },
+  ])('keeps of a group of opacity inside $case on each page only the items that paint there', ({ wrap }) => {
+    const loaded = renderBoards({
+      artboards: SIDE_BY_SIDE,
+      layers: [{ name: 'Art', items: [wrap({ kind: 'group', opacity: 0.5, items: [BLACK_LEFT, WHITE_RIGHT] })] }],
+      lastModified: date,
+    });
+    expect(paintedSpots(loaded)).toStrictEqual([[], ['White']]);
+    expect([0, 1].map(index => formsNameColorSpace(loaded, loaded.page(index).resources()))).toStrictEqual([false, true]);
+  });
+
+  // ISO 32000-1:2008, 8.5.4: a clipping group paints only where its items do, so each page draws its clip and the items that paint there, and bounds its art by the clip.
+  it('keeps of a clipping group on each page only the items that paint there, with their spot colours', () => {
+    const loaded = renderBoards(sheet([clipped(ACROSS, [BLACK_LEFT, WHITE_RIGHT])]));
+    expect(paintedSpots(loaded)).toStrictEqual([[], ['White']]);
+    expect([0, 1].map(index => moves(contentOf(loaded, index)))).toStrictEqual([
+      ['5 5', '10 10'],
+      ['5 5', '110 10'],
+    ]);
+    expect([0, 1].map(index => loaded.page(index).boxes().ArtBox.rect)).toStrictEqual([
+      [5, 5, 100, 65],
+      [0, 5, 95, 65],
+    ]);
+  });
+
+  it('leaves a clipping group none of whose items paint on a page off it, and gives that page its TrimBox as its ArtBox', () => {
+    const loaded = renderBoards(sheet([clipped(ACROSS, [WHITE_RIGHT])]));
+    const pages = [0, 1].map(index => {
+      const { ArtBox, TrimBox } = loaded.page(index).boxes();
+      return { moves: moves(contentOf(loaded, index)), clips: /^W\*?$/mu.test(contentOf(loaded, index)), art: ArtBox.rect, trim: TrimBox.rect };
+    });
+    expect(pages).toStrictEqual([
+      { moves: [], clips: false, art: [0, 0, 100, 70], trim: [0, 0, 100, 70] },
+      { moves: ['5 5', '110 10'], clips: true, art: [0, 5, 95, 65], trim: [0, 0, 100, 70] },
+    ]);
+  });
+
+  it('keeps of nested clipping groups on each page only those whose clip and items paint there', () => {
+    const loaded = renderBoards(sheet(nestedClips));
+    expect([0, 1].map(index => moves(contentOf(loaded, index)))).toStrictEqual([
+      ['5 5', '8 8', '10 10', '80 20', '85 25'],
+      ['5 5', '105 8', '108 9', '110 10', '80 20', '85 25'],
+    ]);
+    expect(paintedSpots(loaded)).toStrictEqual([['Gold'], ['Gold', 'White']]);
+  });
+
+  // With a bleed of 3 the first page ends at 103 and the second begins at 97.
+  it('shares a clipped raster across the edge between pages and leaves one on the second page only off the first', () => {
+    const loaded = renderBoards(sheet(clippedRasters, SIDE_BY_SIDE, 3));
+    const [first, second] = [imagesOf(loaded, 0), imagesOf(loaded, 1)];
+    expect(first).toHaveLength(1);
+    expect(second).toHaveLength(2);
+    expect(second).toContain(first[0]);
+    expect(paintedSpots(loaded)).toStrictEqual([[], ['Gold']]);
+    expect(listColorants(loaded)[0]?.colorants.some(colorant => colorant.kind === 'spot')).toBe(false);
+  });
+
+  // ISO 32000-1:2008, 8.4.3.2 and 8.5.3.1: an item of a clipping group is judged by its own bounds, as an item of a group is.
+  it.each([
+    {
+      case: 'a line of width 0 on the edge',
+      item: upright(100, HAIRLINE),
+      on: [
+        ['5 5', '100 10'],
+        ['5 5', '100 10'],
+      ],
     },
-  );
+    { case: 'a line of width 0 a ten-thousandth of a point past the edge', item: upright(100.0001, HAIRLINE), on: [[], ['5 5', '100.0001 10']] },
+    { case: 'a line of width 0 a ten-thousandth of a point before the edge', item: upright(99.9999, HAIRLINE), on: [['5 5', '99.9999 10'], []] },
+    { case: 'a fill from the edge', item: painted(100, 10, 190, 60, inkBlack), on: [[], ['5 5', '100 10']] },
+    {
+      case: 'a fill from a hundred-thousandth of a point before the edge',
+      item: painted(99.99999, 10, 190, 60, inkBlack),
+      on: [
+        ['5 5', '99.99999 10'],
+        ['5 5', '99.99999 10'],
+      ],
+    },
+  ])('draws a clipping group holding $case on the pages the item paints', ({ item, on }) => {
+    expect(drawnOn([clipped(ACROSS, [item])], SIDE_BY_SIDE)).toStrictEqual(on);
+  });
+
+  // A clipping path is an area, so one that only touches the edge leaves the group off that page, whatever lies on the edge inside it.
+  it('leaves a clipping group whose clip only touches the edge off that page, though its line of width 0 lies on the edge', () => {
+    expect(drawnOn([clipped(rectangle(100, 5, 195, 65), [upright(100, HAIRLINE)])], SIDE_BY_SIDE)).toStrictEqual([[], ['100 5', '100 10']]);
+  });
+
+  it('draws a clipping group with no items on each page its clip reaches and no other', () => {
+    expect(drawnOn([clipped(ACROSS, []), clipped(rectangle(110, 5, 190, 65), [])], SIDE_BY_SIDE)).toStrictEqual([['5 5'], ['5 5', '110 5']]);
+  });
+
+  // A single artboard draws every item, so each page of several artboards renders as the art moved by minus its artboard's corner does on one.
+  it.each([
+    { case: 'a clipping group across the edge', items: [clipped(ACROSS, [BLACK_LEFT, WHITE_RIGHT])], bleed: undefined },
+    { case: 'nested clipping groups', items: nestedClips, bleed: undefined },
+    {
+      case: 'a clipping group around a group of opacity',
+      items: [clipped(ACROSS, [{ kind: 'group', opacity: 0.5, items: [BLACK_LEFT, WHITE_RIGHT] }])],
+      bleed: undefined,
+    },
+    { case: 'clipped rasters', items: clippedRasters, bleed: 3 },
+    { case: 'clipped lines of width 0 on the edge', items: edgeHairlines, bleed: undefined },
+  ])('renders each page of $case as one artboard of the same art renders', ({ items, bleed }) => {
+    const several = renderBoards(sheet(items, SIDE_BY_SIDE, bleed));
+    for (const [index, { x, width, height }] of SIDE_BY_SIDE.entries()) {
+      const left = coordinateNumber(x ?? 0);
+      const alone = renderBoards(sheet(items.map(movedLeft(left)), [{ width, height }], bleed));
+      const [page, oracle] = [pixels(several, index), pixels(alone, 0)];
+      expect(page.some(value => value !== page[0])).toBe(true);
+      expect(page).toStrictEqual(oracle);
+    }
+  });
 
   // The second artboard, 50 mm wide at 52 mm, ends at 102 mm: 289.13386 pt as a coordinate, and 147.40157 + 141.73228 = 289.13385 as the page places and sizes it.
   it('draws a line of width 0 on an edge that rounding puts a unit inside it', () => {
@@ -732,6 +890,8 @@ describe('pages of several artboards', () => {
 
   it('reads the coordinates of an item as often for twelve artboards as for two', () => {
     expect(readsFor(12)).toBe(readsFor(2));
+    // Inside a clip across every artboard, the item is measured once and drawn on none.
+    expect(readsFor(12, clippedAcross)).toBe(readsFor(2, clippedAcross));
   });
 
   // ISO 32000-1:2008, 14.11.2: each page's MediaBox is its artboard with the bleed around it, its TrimBox the artboard and its ArtBox the art it draws, so the page of an artboard at (x, y) draws the model moved by (3 − x, 3 − y).

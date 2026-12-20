@@ -20,7 +20,7 @@ interface Mark {
 export interface MeasuredItem {
   readonly item: Item;
   readonly bounds: Bounds;
-  /** Each of its paints as given and as written; empty for a group, which paints what its items do. */
+  /** Each of its paints as given and as written; empty for a group, which paints what its items do; for a clipping group with items, its clipping path alone, inside which its items paint. */
   readonly marks: ReadonlyArray<readonly [given: Mark, written: Mark]>;
   readonly children: ReadonlyArray<MeasuredItem> | undefined;
 }
@@ -48,6 +48,14 @@ export const measureItems = (items: ReadonlyArray<Item>, fractionDigits: number)
     });
   const measured: Array<MeasuredItem> = [];
   for (const item of items) {
+    // A clipping group is its clip's one mark with its items measured within; one with no items stays a leaf, drawn wherever its clip reaches.
+    if (item.kind === 'clipGroup' && item.items.length > 0) {
+      const [given, asWritten] = [markOf(item), markOf(written(item))];
+      if (given !== undefined && asWritten !== undefined) {
+        measured.push({ item, bounds: given.bounds, marks: [[given, asWritten]], children: measureItems(item.items, fractionDigits) });
+      }
+      continue;
+    }
     if (item.kind === 'group') {
       const children = measureItems(item.items, fractionDigits);
       const bounds = unionBounds(children.map(child => child.bounds));
@@ -88,17 +96,23 @@ export interface PageFrame {
 }
 
 /**
- * The measured items that paint on a page: those one of whose paints reaches inside its MediaBox both as given and as written, so that neither an item that rounding alone brings onto the page nor one it takes off is drawn. A group keeps only its items that do.
+ * The measured items that paint on a page: those one of whose paints reaches inside its MediaBox both as given and as written, so that neither an item that rounding alone brings onto the page nor one it takes off is drawn. A group or clipping group keeps only its items that do, and a clipping group is left out where its clip does not reach or none of its items do.
  * A line on the edge as given can be written up to two units of the last digit past it, since its place, the page's place and the page's size are each rounded.
  */
 export const itemsOnPage = (measured: ReadonlyArray<MeasuredItem>, page: PageFrame): Array<{ readonly item: Item; readonly bounds: Bounds }> => {
   const slack = 2 / Number(`1e${String(page.fractionDigits)}`) + NOISE;
+  const paints = (marks: MeasuredItem['marks']): boolean =>
+    marks.some(([given, written]) => paintsIn(given, page.given) && paintsIn(written, page.written, slack));
   return measured.flatMap(({ item, bounds, marks, children }) => {
-    if (item.kind !== 'group' || children === undefined) {
-      return marks.some(([given, written]) => paintsIn(given, page.given) && paintsIn(written, page.written, slack)) ? [{ item, bounds }] : [];
+    if ((item.kind !== 'group' && item.kind !== 'clipGroup') || children === undefined) {
+      return paints(marks) ? [{ item, bounds }] : [];
+    }
+    // ISO 32000-1:2008, 8.5.4: the clip bounds what its items can paint, so a clipping group paints on a page only where its clip and one of its items each reach; it keeps the clip's bounds, and its items and clip are each judged by their own.
+    if (item.kind === 'clipGroup' && !paints(marks)) {
+      return [];
     }
     const kept = itemsOnPage(children, page);
-    const keptBounds = unionBounds(kept.map(child => child.bounds));
+    const keptBounds = item.kind === 'clipGroup' && kept.length > 0 ? bounds : unionBounds(kept.map(child => child.bounds));
     // The kept items are in order, so they are the group's own only when each is the item at its place; a filtered group inside is another object.
     const whole = kept.length === item.items.length && kept.every((child, index) => child.item === item.items[index]);
     return keptBounds === undefined ? [] : [{ item: whole ? item : { ...item, items: kept.map(child => child.item) }, bounds: keptBounds }];
