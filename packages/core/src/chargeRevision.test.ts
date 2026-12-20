@@ -12,6 +12,7 @@ import {
   convertToCmyk,
   createBudget,
   createDocument,
+  createGlyphOutlineReader,
   deflateZlib,
   extractText,
   listColorants,
@@ -4653,6 +4654,9 @@ const placedStructureBytes = (input: Input, options: PlacePageOptions = {}): num
   return structureBytes;
 };
 
+// The most bytes the first call of a glyph outline reader on trueTypeTextSource holds for the codes of A, B and A, with no parsed object kept.
+const HELD_GLYPH_OUTLINE_READER = 9872;
+
 // The processed bytes `call` charges for `input`, loaded with no parsed object kept, before ResourceLimitError `max-held-bytes` ends it; read without a processed-bytes bound, since under one of exactly the charge a decoder's output can reach that bound at the byte whose growth the held bound refuses, and the processed bytes refuse it first.
 const heldRefusalCharge = (input: Input, call: (document: LoadedDocument) => void, message: string): number => {
   const document = loadDocument(input, { parsedObjectCacheBytes: 0 });
@@ -4994,6 +4998,33 @@ const chargeMeasurements = () => {
     'walkGeometry.everyDraw': () => charged(paints, document => walkGeometry(document, 0, () => undefined)),
     // The text of trueTypeTextSource, A, B and A again, under glyphOutlines read: each glyph's outline read once, A's second use taken from the outline cache, and each of the three uses charged its points.
     'walkGeometry.glyphOutlines': () => charged(inputs.trueTypeTextSource, document => walkGeometry(document, 0, () => undefined, { glyphOutlines: 'read' })),
+    // The font of trueTypeTextSource, object 10, read without a page for the codes of A, B and A: the font's model and program read, and A's 4 points and B's 3 each charged once.
+    'glyphOutlineReader.first': () =>
+      charged(inputs.trueTypeTextSource, document => {
+        createGlyphOutlineReader(document)(pdfReference(10, 0), [65, 66, 65]);
+      }),
+    // A second call of the same reader for B alone: the font's model read again, its program kept, and B's 3 points charged.
+    'glyphOutlineReader.repeat': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.trueTypeTextSource);
+        const read = createGlyphOutlineReader(document);
+        read(pdfReference(10, 0), [65]);
+        return {
+          documents: [document],
+          call: () => {
+            read(pdfReference(10, 0), [66]);
+          },
+        };
+      }),
+    // The first call under a maxHeldBytes of HELD_GLYPH_OUTLINE_READER - 1, with no parsed object kept: what it charges before the call is refused.
+    'glyphOutlineReader.heldRefusal': () =>
+      heldRefusalCharge(
+        inputs.trueTypeTextSource,
+        document => {
+          createGlyphOutlineReader(document, { maxHeldBytes: HELD_GLYPH_OUTLINE_READER - 1 })(pdfReference(10, 0), [65, 66, 65]);
+        },
+        'The call must be refused one byte below what it holds.',
+      ),
     // The text clip of textClipSource, A and B in render mode 7, under glyphOutlines read: the clip node's two glyphs each charged their points once.
     'walkGeometry.glyphOutlinesClip': () => charged(inputs.textClipSource, document => walkGeometry(document, 0, () => undefined, { glyphOutlines: 'read' })),
     'walkGeometry.clipGroups': () =>

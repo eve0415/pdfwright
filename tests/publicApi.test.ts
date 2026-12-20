@@ -32,6 +32,7 @@ import {
   contiguousStreamBytes,
   createBudget,
   createDocument,
+  createGlyphOutlineReader,
   decodePng,
   deflateZlib,
   embedFont,
@@ -153,6 +154,7 @@ describe('public API', () => {
         'createDeflateStream',
         'createDocument',
         'createFlateRunEncoder',
+        'createGlyphOutlineReader',
         'createImagePlaneEncoder',
         'createPdfFunction',
         'createPdfFunctionReader',
@@ -749,6 +751,34 @@ describe('@pdfwright/core', () => {
       ],
       true,
     ]);
+  });
+
+  it('reads the outline of a code of a font it saved, as the walk of the page that shows the code gives it', () => {
+    const document = createDocument();
+    const handle = embedFont(document, syntheticFont(0));
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+      content.text(text => {
+        text.font(handle, 10);
+        text.show('A');
+      });
+    });
+    const loaded = loadDocument(document.save().toBytes());
+    const walked: Array<readonly [string, number, unknown]> = [];
+    walkGeometry(
+      loaded,
+      0,
+      item => {
+        for (const { font, code, outline } of item.operation === 'clip' ? [] : (item.glyphs ?? [])) {
+          walked.push([font, code, outline]);
+        }
+        return undefined;
+      },
+      { glyphOutlines: 'read' },
+    );
+    const [first] = walked;
+    const [objectNumber, generation] = (first?.[0] ?? '').split('.').map(Number);
+    const read = createGlyphOutlineReader(loaded)(pdfReference(objectNumber ?? 0, generation ?? 0), [first?.[1] ?? 0]);
+    expect([walked.length, [...read]]).toStrictEqual([1, [[first?.[1], first?.[2]]]]);
   });
 
   it('embeds a font once per document and refuses one whose fsType restricts embedding', () => {

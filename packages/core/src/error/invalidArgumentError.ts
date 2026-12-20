@@ -45,6 +45,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `glyph-position` — A glyph position or derived text position is non-finite or out of range.
  * - `glyph-source-text` — Source text is not a well-formed UTF-16 string.
  * - `glyph-font` — A glyph run uses invalid font metrics or a font that is not embedded in this document.
+ * - `glyph-code` — `createGlyphOutlineReader` was given codes that are not iterable, more than 65,536 codes, or a code that is not a safe integer from 0 to 4,294,967,295; `argument` is `codes`.
  * - `text-marks` — The mark placement mode is unsupported.
  * - `text-missing-glyph` — The `missingGlyph` mode of `show` or `textGlyphs` is unsupported.
  * - `layout-tag` — An OpenType script or language system tag is not one to four printable ASCII characters.
@@ -121,6 +122,7 @@ export type InvalidArgumentReason =
   | 'glyph-position'
   | 'glyph-source-text'
   | 'glyph-font'
+  | 'glyph-code'
   | 'text-marks'
   | 'text-missing-glyph'
   | 'layout-tag'

@@ -179,6 +179,8 @@ export type {
   WalkPaintsOptions,
 } from './inspect/paints/walkPaints.ts';
 export { walkGeometry } from './inspect/paints/walkGeometry.ts';
+export { createGlyphOutlineReader } from './inspect/paints/glyphOutlineReader.ts';
+export type { FontGlyphOutline, GlyphOutlineFont, GlyphOutlineReader, GlyphOutlineReaderOptions } from './inspect/paints/glyphOutlineReader.ts';
 export type {
   GeometryClip,
   GeometryPaint,
