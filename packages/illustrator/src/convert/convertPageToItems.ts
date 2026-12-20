@@ -88,7 +88,7 @@ export interface ConvertPageToItemsOptions {
   /** The most bytes the whole call may process, the walk and every read of an image together, through one budget of `createBudget` that nests inside a caller's own; past it ResourceLimitError `max-processed-bytes`. By default each read is bounded by the document's limits alone. */
   readonly maxProcessedBytes?: number;
   /**
-   * The most points the items of every placement may hold together, 2,097,152 by default: each control point of each path and clip in the result, each subpath's start included, of each placement's own `clip` and box clip too, and four for each raster, counted each time the result holds it and before it is added (CWE-770); the points of a text paint's glyphs, and of a text clip's, are checked against what remains before their outlines are mapped, so that text past it throws even where its items would be refused as off the canvas. The model holds a point as an array in a segment object, about 118 to 146 bytes of heap on Node, so the default bounds the result's vector heap at about 250 to 300 MiB, where `maxPathPoints` counts the walk's points once however many placements copy them. Past it, ResourceLimitError `max-item-points`.
+   * The most points the items of every placement may hold together, 2,097,152 by default: each control point of each path and clip in the result, each subpath's start included, of each placement's own `clip` and box clip too, and four for each raster, counted each time the result holds it and before it is added (CWE-770); the points of a text paint's glyphs are checked against what remains before their outlines are mapped, and those of a text clip's glyphs are counted from before its outline is mapped for as long as its placement keeps it, including a clip whose paints are later refused, so that text past it throws even where its items would be refused as off the canvas. The model holds a point as an array in a segment object, about 118 to 146 bytes of heap on Node, so the default bounds the result's vector heap at about 250 to 300 MiB, where `maxPathPoints` counts the walk's points once however many placements copy them. Past it, ResourceLimitError `max-item-points`.
    * Neither this nor `maxRasterBytes` bounds the native data `writeIllustratorPdf` writes, which grows with each placement of a raster even when the placements share its samples: about 510 placements of a design with one 300 × 300 image pass `readIllustratorPdf`'s default `maxNativeBytes` of 256 MiB.
    */
   readonly maxItemPoints?: number;
@@ -868,17 +868,16 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
   const open: Array<{ readonly container: Container; readonly items: Array<Item> }> = [];
   // The levels the placement's own clip and the box spend.
   const base = PAGE_NESTING.clipGroup * (box === undefined ? 1 : 2);
-  // Each clip node's area under the placement, mapped once, and whether it lies on the canvas.
-  const areas = new Map<PaintClip, { readonly clip: PathGeometry; readonly onCanvas: boolean }>();
-  const areaOfNode = (node: PaintClip): { readonly clip: PathGeometry; readonly onCanvas: boolean } => {
+  // Each clip node's area under the placement, mapped once, whether it lies on the canvas, and the points a text clip's area holds until the result counts them.
+  const areas = new Map<PaintClip, { readonly clip: PathGeometry; readonly onCanvas: boolean; held: number }>();
+  const areaOfNode = (node: PaintClip): { readonly clip: PathGeometry; readonly onCanvas: boolean; held: number } => {
     let known = areas.get(node);
     if (known === undefined) {
-      // A text clip maps an outline again for each glyph, so its points are checked before it is mapped.
-      if (node.glyphs !== undefined) {
-        points.ensure(glyphPoints(node.glyphs));
-      }
+      // A text clip maps an outline again for each glyph, so its points are held before it is mapped, until the result counts its area or the placement ends, whether or not its paints are refused.
+      const held = node.glyphs === undefined ? 0 : glyphPoints(node.glyphs);
+      points.hold(held);
       const clip = clipArea(node, matrix);
-      known = { clip, onCanvas: onCanvas(clip) };
+      known = { clip, onCanvas: onCanvas(clip), held };
       areas.set(node, known);
     }
     return known;
@@ -917,7 +916,10 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     }
     for (const container of containers.slice(depth)) {
       if ('id' in container) {
-        points.countGeometry(areaOfNode(container).clip);
+        const area = areaOfNode(container);
+        points.release(area.held);
+        area.held = 0;
+        points.countGeometry(area.clip);
       }
     }
     if (root.length === 0) {
@@ -1017,6 +1019,9 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     } else {
       approximate(draw, stroke === undefined ? undefined : pair);
     }
+  }
+  for (const { held } of areas.values()) {
+    points.release(held);
   }
   return {
     item: root.length === 0 ? undefined : { kind: 'clipGroup', clip: placement.clip, items: root },

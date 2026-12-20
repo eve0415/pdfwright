@@ -251,6 +251,7 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
 export class ItemPoints {
   private readonly maxItemPoints: number;
   private counted = 0;
+  private held = 0;
 
   constructor(maxItemPoints: number) {
     this.maxItemPoints = maxItemPoints;
@@ -262,11 +263,22 @@ export class ItemPoints {
     this.counted += points;
   }
 
-  /** Throws ResourceLimitError `max-item-points` where `points` more would take the call past `maxItemPoints`, counting none of them, so that items can be checked before they are built. */
+  /** Throws ResourceLimitError `max-item-points` where `points` more would take the call past `maxItemPoints` with the points held, counting none of them, so that items can be checked before they are built. */
   ensure(points: number): void {
-    if (points > this.maxItemPoints - this.counted) {
+    if (points > this.maxItemPoints - this.counted - this.held) {
       throw new ResourceLimitError('max-item-points', `convertPageToItems: the items' points exceed maxItemPoints (${String(this.maxItemPoints)})`);
     }
+  }
+
+  /** Holds `points` more against `maxItemPoints` for geometry kept before the result holds it, or throws ResourceLimitError `max-item-points` where they would take the call past it. */
+  hold(points: number): void {
+    this.ensure(points);
+    this.held += points;
+  }
+
+  /** Stops holding `points` that `hold` held, once the result counts their geometry or nothing keeps it. */
+  release(points: number): void {
+    this.held -= points;
   }
 
   /** Counts the control points of a geometry: a subpath's start, and the end point and control points of each of its segments. */

@@ -644,6 +644,41 @@ describe('maxItemPoints', () => {
     expect(below).toThrow(ResourceLimitError);
     expect(below).toThrow(expect.objectContaining({ reason: 'max-item-points' }));
   });
+
+  it("counts an emitted text clip's points once, at the figure and one below", () => {
+    // The clip of l and o (22 points), the rectangle it clips (4) and the placement's clip (4).
+    const page: SourcePage = { content: 'q BT /T 16 Tf 7 Tr 10 20 Td (lo) Tj ET 0 0 0 1 k 0 0 100 50 re f Q' };
+    expect(convert(page, { maxItemPoints: 30 }).placements.map(({ item, refused }) => [item?.items.map(({ kind }) => kind), refused])).toStrictEqual([
+      [['clipGroup'], []],
+    ]);
+    const below = (): PageItems => convert(page, { maxItemPoints: 29 });
+    expect(below).toThrow(ResourceLimitError);
+    expect(below).toThrow(expect.objectContaining({ reason: 'max-item-points' }));
+  });
+
+  // Each text clip of l and o holds 22 points from when it is mapped until its placement ends, whether its paint is refused because the clip lies off the canvas or because a clip inside it does.
+  it.each([
+    ['off the canvas', 'q BT /T 16 Tf 9000 Tc 7 Tr 10 20 Td (lo) Tj ET 0 0 0 1 k 0 0 100 50 re f Q'],
+    ['around a clip off the canvas', 'q BT /T 16 Tf 7 Tr 10 20 Td (lo) Tj ET q 20000 20000 1 1 re W n 0 0 0 1 k 0 0 10 10 re f Q Q'],
+  ])('counts three refused text clips %s together, at the figure and one below', (_name, clip) => {
+    const page: SourcePage = { content: `${clip} ${clip} ${clip}` };
+    expect(convert(page, { maxItemPoints: 3 * 22 }).placements).toStrictEqual([
+      { item: undefined, refused: [{ construct: 'off-canvas', count: 3 }], approximated: [] },
+    ]);
+    const below = (): PageItems => convert(page, { maxItemPoints: 3 * 22 - 1 });
+    expect(below).toThrow(ResourceLimitError);
+    expect(below).toThrow(expect.objectContaining({ reason: 'max-item-points' }));
+    expect(convert({ content: clip }, { maxItemPoints: 3 * 22 - 1 }).placements).toStrictEqual([
+      { item: undefined, refused: [{ construct: 'off-canvas', count: 1 }], approximated: [] },
+    ]);
+  });
+
+  it("stops counting a refused text clip's points when its placement ends", () => {
+    const page: SourcePage = { content: 'q BT /T 16 Tf 9000 Tc 7 Tr 10 20 Td (lo) Tj ET 0 0 0 1 k 0 0 100 50 re f Q' };
+    const placements = [AT_ORIGIN, { matrix: [1, 0, 0, 1, 0, 100], clip: rectangle(0, 100, 200, 200) }] as const satisfies Array<PagePlacement>;
+    const placed = { item: undefined, refused: [{ construct: 'off-canvas', count: 1 }], approximated: [] };
+    expect(convert(page, { placements, maxItemPoints: 22 }).placements).toStrictEqual([placed, placed]);
+  });
 });
 
 describe('maxPathPoints', () => {
