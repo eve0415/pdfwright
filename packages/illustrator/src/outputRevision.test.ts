@@ -1,4 +1,4 @@
-import type { IllustratorDocument, PathGeometry, ProcessSwatch, SpotColor, Stroke } from '@pdfwright/illustrator';
+import type { IllustratorDocument, PathGeometry, ProcessSwatch, RasterItem, RasterMatrix, SpotColor, Stroke } from '@pdfwright/illustrator';
 
 import { cmyk, createDocument, loadDocument, pdfDate, pt, rect } from '@pdfwright/core';
 import { OUTPUT_REVISION, attachIllustratorData, writeIllustratorPdf } from '@pdfwright/illustrator';
@@ -183,6 +183,43 @@ const registration: IllustratorDocument = {
   ],
 };
 
+// Rasters placed upright, mirrored each way, turned a quarter each way, turned 30 degrees and skewed, each with a different colour in each corner, and a spot ramp turned 30 degrees; the turn is built from a square root alone, which every runtime computes alike.
+const cos30 = Math.sqrt(3) / 2;
+const cornerRaster = (matrix: RasterMatrix): RasterItem => ({
+  kind: 'raster',
+  width: 3,
+  height: 2,
+  matrix,
+  color: { space: 'cmyk', samples: Uint8Array.of(255, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 255) },
+  alpha: Uint8Array.of(255, 255, 200, 255, 120, 255),
+});
+const matrixRasters: IllustratorDocument = {
+  ...artwork,
+  artboards: [{ name: 'Turns', width: 200, height: 120 }],
+  layers: [
+    {
+      name: 'Rasters',
+      items: [
+        cornerRaster([30, 0, 0, 12, 10, 10]),
+        cornerRaster([-30, 0, 0, 12, 80, 10]),
+        cornerRaster([30, 0, 0, -12, 90, 22]),
+        cornerRaster([0, 30, -12, 0, 152, 10]),
+        cornerRaster([0, -30, 12, 0, 160, 40]),
+        cornerRaster([30 * cos30, 15, -6, 12 * cos30, 20, 60]),
+        cornerRaster([30, 0, 8, 12, 80, 60]),
+        {
+          kind: 'raster',
+          width: 4,
+          height: 2,
+          matrix: [40 * cos30, 20, -8, 16 * cos30, 140, 70],
+          color: { space: 'spot', spot: varnish, samples: Uint8Array.of(0, 85, 170, 255, 0, 85, 170, 255) },
+          alpha: new Uint8Array(8).fill(255),
+        },
+      ],
+    },
+  ],
+};
+
 const rawFrame = (bytes: Uint8Array): Uint8Array => {
   // The single-segment frame has one raw block and a two-byte content size (RFC 8878, 3.1.1).
   const size = bytes.length - 256;
@@ -223,6 +260,7 @@ it('pins the Illustrator output revision and written PDF bytes', async () => {
       platedCompatibility17: await sha256(writeIllustratorPdf(plated, { compatibility: 'illustrator-17' })),
       attachedCompatibility17: await sha256(attachedPage()),
       registration: await sha256(writeIllustratorPdf(registration)),
+      matrixRasters: await sha256(writeIllustratorPdf(matrixRasters)),
     },
     expected.hashes,
     revisionMessage,
