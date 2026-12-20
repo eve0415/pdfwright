@@ -1665,9 +1665,6 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   const mark = log.mark();
   const read = parseItems(cursor, { ending: 'layer', depth: 0 }, state, log);
   let { items } = read;
-  if (state.wrapsClip) {
-    checkModelDepth(items, state.groupOffsets, 0);
-  }
   if (state.unusedTransparency !== undefined) {
     throw unsupported(`native transparency line ${state.unusedTransparency.text} is used by no object`, state.unusedTransparency.offset);
   }
@@ -1683,6 +1680,10 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
     }
     expectLine(cursor, '0 0 Xd');
     expectLine(cursor, '7 () XW');
+  }
+  // Items the layer's blend mode left out create no model level.
+  if (state.wrapsClip) {
+    checkModelDepth(items, state.groupOffsets, 0);
   }
   expectLine(cursor, 'LB');
   expectLine(cursor, '%AI5_EndLayer--');

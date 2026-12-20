@@ -2714,6 +2714,20 @@ describe('skipped content', () => {
     }
   });
 
+  it("leaves a layer's nesting past the limit out under the layer's blend mode and still refuses it under the code 0", () => {
+    const native = (trailer: string): Uint8Array =>
+      savedNative([[...blackFill, ...nestGroups(127, [...clipBody, ...clipOpacityTrailer]), trailer, '0 0 Xd', '7 () XW']], date);
+    const blended = native('3 1 0 2 0 Xy');
+    const read = readNative(blended, date);
+    expect(read.document.layers[0]?.items).toStrictEqual([]);
+    expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: startOf(blended, '0 Ae\ru') }]);
+
+    const normal = native('0 1 0 2 0 Xy');
+    const error = thrown(() => readNative(normal, date));
+    expect(error).toBeInstanceOf(ResourceLimitError);
+    expect(error).toMatchObject({ reason: 'native-group-depth', offset: startOf(normal, '0 Ae\rq') });
+  });
+
   it('reads clipping group opacity at the artboard count limit and refuses one more artboard', () => {
     const native = savedNative([[...blackFill, ...clipBody, ...clipOpacityTrailer]], date);
     const artboards = Array.from({ length: 1001 }, (_, index) => ({ x: index * 120, y: 0, width: 100, height: 70 }));
