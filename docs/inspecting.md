@@ -260,7 +260,7 @@ Damaged content of a walked page becomes a warning whose detail starts with `pag
 
 ### Entry and depth limits
 
-Every array the catalog read reads, the `Order` tree's arrays included, counts against the 1,000,000 array entries of `optional-content-entries`, an indirect array once however often it is reached, and the page walks count the arrays they read against another 1,000,000.
+Every array the catalog read reads, the `Order` tree's arrays included, counts against the 1,000,000 array entries of `optional-content-entries`, an indirect array once however often it is reached, and the page walks count the arrays they read, and the groups of each distinct list of groups they merge into the groups a page names and into those it paints once for each page, against another 1,000,000.
 An `Order` tree that nests more than 32 arrays, the `Order` array counting 1, throws `ResourceLimitError` with reason `optional-content-order-depth` (CWE-674), where a shared array is reached at a depth that takes it past the limit too.
 
 ## Text
