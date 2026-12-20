@@ -9,6 +9,7 @@ import type {
   Paint,
   PathGeometry,
   PathItem,
+  RasterBounds,
   RasterItem,
   Segment,
   SpotColor,
@@ -21,8 +22,9 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { comparison } from '../../../core/src/testing/byteComparison.ts';
-import { validateDocument } from '../model/validateDocument.ts';
+import { rasterWithoutArea, validateDocument } from '../model/validateDocument.ts';
 import { writeNative } from '../native/writeNative.ts';
+import { MATRIX_PLACEMENTS, MATRIX_PLACEMENT_NAMES, cornerRaster } from '../testing/matrixRasters.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 import { readIllustratorPdf } from '../testing/readIllustratorPdf.ts';
@@ -293,6 +295,81 @@ describe('native origin on read', () => {
   });
 });
 
+const placedModel = (raster: RasterItem): IllustratorDocument => ({
+  artboards: [{ width: 100, height: 100 }],
+  layers: [{ name: 'Image', items: [raster] }],
+  lastModified: date,
+});
+
+describe('rasters placed by a matrix', () => {
+  const gold: SpotColor = { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.3, 0.9, 0.1] } };
+  const ramp = Uint8Array.of(0, 51, 102, 153, 204, 255);
+  const colours = [
+    { colour: 'CMYK', color: (raster: RasterItem): RasterItem['color'] => raster.color },
+    { colour: 'spot', color: (): RasterItem['color'] => ({ space: 'spot', spot: gold, samples: ramp }) },
+    { colour: 'process-swatch', color: (): RasterItem['color'] => ({ space: 'process', swatch: { name: 'K', cmyk: [0, 0, 0, 1] }, samples: ramp }) },
+  ] as const;
+  const cases = MATRIX_PLACEMENT_NAMES.flatMap(name =>
+    (['artboard-bottom-left', 'artboard-top-left'] as const).flatMap(nativeOrigin =>
+      (['pdf', 'illustrator-17'] as const).flatMap(compatibility => colours.map(({ colour, color }) => ({ name, nativeOrigin, compatibility, colour, color }))),
+    ),
+  );
+
+  it.each(cases)(
+    'reads a $colour raster placed $name back from $nativeOrigin data at compatibility $compatibility',
+    ({ name, nativeOrigin, compatibility, color }) => {
+      const raster = cornerRaster(MATRIX_PLACEMENTS[name]);
+      const written = placedModel({ ...raster, color: color(raster) });
+      const read = readIllustratorPdf(writeIllustratorPdf(written, { nativeOrigin, compatibility }));
+      expect(read.document).toStrictEqual(normalizeModel(written));
+      expect(read.skipped).toStrictEqual([]);
+    },
+  );
+
+  // The fixtures with whole-number tokens read back as given, and the upright one as the bounds it fills.
+  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('reads the placements back exactly from %s data', nativeOrigin => {
+    const placements = MATRIX_PLACEMENT_NAMES.filter(name => name !== 'turned30').map(name => {
+      const item = readNative(writeNative(placedModel(cornerRaster(MATRIX_PLACEMENTS[name])), { nativeOrigin }).bytes, date).document.layers[0]?.items[0];
+      return item?.kind === 'raster' ? (item.matrix ?? item.bounds) : undefined;
+    });
+    expect(placements).toStrictEqual([
+      { x: 40, y: 50, width: 30, height: 12 },
+      [-30, 0, 0, 12, 70, 50],
+      [30, 0, 0, -12, 40, 62],
+      [0, 30, -12, 0, 52, 50],
+      [0, -30, 12, 0, 40, 80],
+      [30, 0, 8, 12, 40, 50],
+    ]);
+  });
+
+  // The reader's matrix [T0·W T1·W T2·H T3·H x − T2·H y − T3·H] of the stored tokens writes them back unchanged.
+  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('rewrites the same %s native bytes for any matrix with area', nativeOrigin => {
+    const entry = fc.double({ min: -60, max: 60, noNaN: true });
+    const placement = fc
+      .record({
+        pixels: fc.tuple(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 4 })),
+        matrix: fc.tuple(entry, entry, entry, entry, fc.double({ min: -100, max: 200, noNaN: true }), fc.double({ min: -100, max: 200, noNaN: true })),
+      })
+      .filter(({ pixels: [width, height], matrix }) => !rasterWithoutArea(matrix, { width, height }));
+    fc.assert(
+      fc.property(placement, ({ pixels: [width, height], matrix }) => {
+        const raster: RasterItem = {
+          kind: 'raster',
+          width,
+          height,
+          matrix,
+          color: { space: 'cmyk', samples: new Uint8Array(width * height * 4).fill(40) },
+          alpha: new Uint8Array(width * height).fill(255),
+        };
+        const first = writeNative(placedModel(raster), { nativeOrigin });
+        const read = readNative(first.bytes, date);
+        expect(read.skipped).toStrictEqual([]);
+        expect(comparison(writeNative(read.document, { nativeOrigin }).bytes, first.bytes)).toStrictEqual([first.bytes.byteLength, -1]);
+      }),
+    );
+  });
+});
+
 const black: Paint = { kind: 'process', cmyk: [0, 0, 0, 1] };
 const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
   artboards: [{ width: 100, height: 100 }],
@@ -484,7 +561,7 @@ describe('spot colour names', () => {
     expect(comparison(readIllustratorPdf(again).native, result.native)).toStrictEqual([result.native.byteLength, -1]);
   });
 });
-const placed = (width: number, height: number, bounds: RasterItem['bounds']): Item => ({
+const placed = (width: number, height: number, bounds: RasterBounds): Item => ({
   kind: 'raster',
   width,
   height,

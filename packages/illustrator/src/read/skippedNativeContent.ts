@@ -15,7 +15,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
  * - `'point-path'`: a path, or a compound path with a member, whose subpath is a single point, a move with no segment.
  * - `'raster-colour'`: a raster in a named process colour, `1 [c m y k /DeviceCMYK (name) /Process] XC`, that the model cannot hold as a tint of one plate.
  * - `'raster-overprint'`: a spot raster drawn with overprint, after `1 O`.
- * - `'raster-transform'`: a raster that is mirrored, rotated or skewed.
+ * - `'raster-transform'`: a raster whose placement has no area, its matrix singular as its tokens give it or as the matrix read would be written.
  * - `'text'`: a text object, `/AI11Text :`.
  * - `'unpainted-path'`: a path ended with `n`, `N` or `H` that neither paints nor clips.
  */
