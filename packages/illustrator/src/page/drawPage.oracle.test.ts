@@ -712,3 +712,84 @@ describe('several-artboard render oracle', () => {
     }
   });
 });
+
+// A rectangle from (left, bottom) to (right, top) with the fill.
+const box = (left: number, bottom: number, right: number, top: number, fill: Fill): PathItem => ({
+  kind: 'path',
+  geometry: {
+    subpaths: [
+      {
+        start: [left, bottom],
+        segments: [
+          { kind: 'line', to: [right, bottom] },
+          { kind: 'line', to: [right, top] },
+          { kind: 'line', to: [left, top] },
+        ],
+      },
+    ],
+  },
+  fill,
+});
+const gold: SpotColor = { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.3, 0.9, 0.1] } };
+// A spot on the left half and a process colour on the right, under a registration fill at 0.3 across the spot's edge, a registration stroke at 1 across all, and registration fills at tint 0 over the spot and over the process colour.
+const marks: IllustratorDocument = {
+  artboards: [{ width: 40, height: 20 }],
+  lastModified: date,
+  layers: [
+    {
+      name: 'Ground',
+      items: [box(0, 0, 20, 20, { paint: { kind: 'spot', spot: gold } }), box(30, 0, 40, 20, { paint: { kind: 'process', cmyk: [0.2, 0.4, 0.6, 0.8] } })],
+    },
+    {
+      name: 'Registration',
+      items: [
+        box(10, 0, 30, 8, { paint: { kind: 'registration', tint: 0.3 } }),
+        {
+          kind: 'path',
+          geometry: { subpaths: [{ start: [2, 15], segments: [{ kind: 'line', to: [38, 15] }], closed: false }] },
+          stroke: { paint: { kind: 'registration', tint: 1 }, width: 2 },
+        },
+        box(2, 8, 8, 12, { paint: { kind: 'registration', tint: 0 } }),
+        box(32, 8, 38, 12, { paint: { kind: 'registration', tint: 0 } }),
+      ],
+    },
+  ],
+};
+
+// ISO 32000-1:2008, 8.6.6.4: the colorant All puts its tint on every separation, the spot's included, and knocks out what lies under it even at tint 0.
+describe('registration plate oracle', () => {
+  it('puts registration ink on Cyan, Magenta, Yellow, Black and the spot plate, inside the spot and outside it, and knocks out under tint 0', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-registration-'));
+    try {
+      const file = path.join(directory, 'registration.pdf');
+      await writeFile(file, writeIllustratorPdf(marks));
+      const files = await renderPlates(file, path.join(directory, 'plates'), true);
+      const plates = await Promise.all(['Cyan', 'Magenta', 'Yellow', 'Black', 'Gold'].map(async name => readPlate(files, new TextEncoder().encode(name))));
+      // Pixel (x, y) at 72 dpi is the square from x to x + 1 and from 20 − y − 1 to 20 − y in model coordinates.
+      const inks = (x: number, y: number): ReadonlyArray<number> => plates.map(plate => plate.inkAt(x, y));
+      expect({
+        fillOverSpot: inks(15, 16),
+        fillBesideSpot: inks(25, 16),
+        strokeOverSpot: inks(5, 5),
+        strokeBesideSpot: inks(25, 5),
+        strokeOverProcess: inks(35, 5),
+        knockoutOverSpot: inks(5, 9),
+        knockoutOverProcess: inks(35, 9),
+        spotAlone: inks(5, 16),
+        processAlone: inks(35, 16),
+      }).toStrictEqual({
+        fillOverSpot: [76, 76, 76, 76, 76],
+        fillBesideSpot: [76, 76, 76, 76, 76],
+        strokeOverSpot: [255, 255, 255, 255, 255],
+        strokeBesideSpot: [255, 255, 255, 255, 255],
+        strokeOverProcess: [255, 255, 255, 255, 255],
+        knockoutOverSpot: [0, 0, 0, 0, 0],
+        knockoutOverProcess: [0, 0, 0, 0, 0],
+        spotAlone: [0, 0, 0, 0, 255],
+        processAlone: [51, 102, 153, 204, 0],
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
