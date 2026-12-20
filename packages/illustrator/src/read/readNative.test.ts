@@ -2998,6 +2998,16 @@ describe('skipped content', () => {
       expect(readNative(bytes, date).document.layers[0]?.items).toStrictEqual([{ ...turned, locked: false, matrix: [0, 30, -12, 0, 52, 50] }]);
     });
 
+    // 0.000000000062 × 1 = 0.000000000031 × 2, so the tokens as read are without area, while the matrix read from them, [1.86e-10 9.3e-11 4 2 36 48] in binary, and its rewrite at ten fractional digits are not.
+    it('leaves out a 3 × 2 CMYK raster whose native tokens are without area while the matrix read from them is not', () => {
+      const turned = writeNative({ ...document, layers: [{ name: 'Design', items: [cornerRaster(MATRIX_PLACEMENTS.quarterTurnAnticlockwise)] }] }).bytes;
+      const bytes = edited(turned, '[ 0 10 -6 0 40 50 ] 3 2 0 Xh', '[ 0.000000000062 0.000000000031 2 1 40 50 ] 3 2 0 Xh');
+      const read = readNative(bytes, date);
+      expect(read.document.layers[0]?.items).toStrictEqual([]);
+      expect(read.skipped).toStrictEqual([{ kind: 'raster-transform', count: 1, firstOffset: lastLine(bytes, '%AI5_File:') }]);
+      expect(refusal(bytes)).toMatchObject({ reason: 'native-raster-transform' });
+    });
+
     it('refuses a native raster matrix whose entry the native copy cannot write', () => {
       const bytes = edited(nativeBytes, '[ 3 0 0 4 1 6 ] 1 1 0 Xh', '[ 1e15 1 0 4 1 6 ] 1 1 0 Xh');
       const error = thrown(() => readNative(bytes, date));
