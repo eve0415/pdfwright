@@ -63,7 +63,7 @@ describe('illustrator private-data container', () => {
     const metaDataLength = new TextEncoder().encode('%!PS-Adobe-3.0 \r%%EndComments\r').length;
     const document = createDocument();
     const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
-    const layout = attachPrivateData(document, page, {
+    const layout = attachPrivateData(document, [page], {
       native: { bytes: native, metaDataLength },
       lastModified: date,
       options: { compression: 'zstandard-raw-blocks' },
@@ -99,7 +99,7 @@ describe('illustrator private-data container', () => {
     const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
     // The run is joined twice, so the data holds the bytes twice over, and the blocks are cut from both.
     const run = encoder.finish();
-    attachCompatibility17Data(document, page, { native: { metaData: header, runs: [run, run] }, lastModified: date });
+    attachCompatibility17Data(document, [page], { native: { metaData: header, runs: [run, run] }, lastModified: date });
     const loaded = loadDocument(document.save().toBytes());
     const { illustrator, entries } = privateData(loaded);
     expect(loaded.page(0).lastModified()).toStrictEqual(illustrator.get(key('LastModified')));
@@ -136,7 +136,7 @@ describe('illustrator private-data container', () => {
     }
     const document = createDocument();
     const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
-    const layout = attachPrivateData(document, page, {
+    const layout = attachPrivateData(document, [page], {
       native: { bytes, metaDataLength: 10 },
       lastModified: date,
       options: { compression: 'zstandard-raw-blocks' },
@@ -153,7 +153,7 @@ describe('illustrator private-data container', () => {
     const bytes = new TextEncoder().encode('%!PS-Adobe-3.0\r'.repeat(5000));
     const document = createDocument();
     const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
-    const layout = attachPrivateData(document, page, { native: { bytes, metaDataLength: 16 }, lastModified: date, options: { compression: 'zstandard' } });
+    const layout = attachPrivateData(document, [page], { native: { bytes, metaDataLength: 16 }, lastModified: date, options: { compression: 'zstandard' } });
     expect(layout.blockLengths[0]).toBeLessThan(bytes.length / 4);
   });
 
@@ -162,7 +162,7 @@ describe('illustrator private-data container', () => {
     const frame = new Uint8Array([0x28, 0xb5, 0x2f, 0xfd, 0xa0, 5, 0, 0, 0, 0x29, 0, 0, 1, 2, 3, 4, 5]);
     const document = createDocument();
     const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
-    const layout = attachPrivateData(document, page, {
+    const layout = attachPrivateData(document, [page], {
       native: { bytes, metaDataLength: bytes.length },
       lastModified: date,
       options: { compression: 'zstandard', frameOverride: frame },
@@ -177,7 +177,7 @@ describe('illustrator private-data container', () => {
     const document = createDocument();
     const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
     const attach = () =>
-      attachPrivateData(document, page, { native: { bytes, metaDataLength }, lastModified: date, options: { compression: 'zstandard-raw-blocks' } });
+      attachPrivateData(document, [page], { native: { bytes, metaDataLength }, lastModified: date, options: { compression: 'zstandard-raw-blocks' } });
     expect(attach).toThrow(InvalidArgumentError);
     expect(attach).toThrow(/metadata length/u);
   });
@@ -186,7 +186,7 @@ describe('illustrator private-data container', () => {
     const bytes = new TextEncoder().encode('%!PS-Adobe-3.0\r%%EndComments\r');
     const document = createDocument();
     const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
-    attachPrivateData(document, page, { native: { bytes, metaDataLength }, lastModified: date, options: { compression: 'zstandard-raw-blocks' } });
+    attachPrivateData(document, [page], { native: { bytes, metaDataLength }, lastModified: date, options: { compression: 'zstandard-raw-blocks' } });
     const loaded = loadDocument(document.save().toBytes());
     expect(streamData(loaded, privateData(loaded).entries, 'AIMetaData')).toStrictEqual(bytes.slice(0, metaDataLength));
   });
@@ -202,7 +202,7 @@ describe('illustrator private-data container', () => {
     const bytes = new Uint8Array(nativeLength).fill(7);
     const document = createDocument();
     const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
-    const layout = attachPrivateData(document, page, {
+    const layout = attachPrivateData(document, [page], {
       native: { bytes, metaDataLength: 0 },
       lastModified: date,
       options: { compression: 'zstandard-raw-blocks' },
@@ -226,7 +226,7 @@ describe('illustrator private-data container', () => {
     };
     const document = createDocument();
     const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
-    const layout = attachPrivateData(document, page, { native: { bytes, metaDataLength: 0 }, lastModified: date, options: { compression: { zstandard } } });
+    const layout = attachPrivateData(document, [page], { native: { bytes, metaDataLength: 0 }, lastModified: date, options: { compression: { zstandard } } });
     const loaded = loadDocument(document.save().toBytes());
     expect(received).toStrictEqual([bytes]);
     expect(layout.frame).toStrictEqual({ headerDescriptor: 0, windowDescriptor: 0x58 });
@@ -252,7 +252,7 @@ describe('properties', () => {
         const metaDataLength = metaDataSeed % (length + 1);
         const document = createDocument();
         const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
-        const layout = attachPrivateData(document, page, {
+        const layout = attachPrivateData(document, [page], {
           native: { bytes, metaDataLength },
           lastModified: date,
           options: { compression: 'zstandard-raw-blocks' },

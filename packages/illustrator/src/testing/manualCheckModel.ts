@@ -418,7 +418,7 @@ export const openPathManualCheckModel = (): IllustratorDocument<Uint8Array> => {
 };
 
 /**
- * Three artboards of different sizes at different positions for the Illustrator 30.8.2 manual check of several artboards, which `writeIllustratorPdf` refuses: Front, 100 × 70 mm, at the origin; Back, 60 × 50 mm, 20 mm right of Front and 30 mm lower; and 帯 ラベル, 80 × 30 mm, 20 mm above Front and 10 mm left of it. Each layer draws on every artboard, so a page that misplaces an artboard shows another artboard's artwork.
+ * Three artboards of different sizes at different positions for the Illustrator manual check of several artboards: Front, 100 × 70 mm, at the origin; Back, 60 × 50 mm, 20 mm right of Front and 30 mm lower; and 帯 ラベル, 80 × 30 mm, 20 mm above Front and 10 mm left of it. Each layer draws on every artboard, so a page that misplaces an artboard shows another artboard's artwork.
  */
 export const artboardManualCheckModel = (): IllustratorDocument<Uint8Array> => {
   const artboards = [

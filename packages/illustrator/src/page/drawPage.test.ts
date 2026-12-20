@@ -4,7 +4,6 @@ import type { LoadedDocument, PdfObject } from '@pdfwright/core';
 import {
   contiguousStreamBytes,
   PdfDictionaryEntries,
-  UnsupportedFeatureError,
   ValidationError,
   createDocument,
   inflateZlib,
@@ -16,6 +15,7 @@ import {
   pdfName,
   pdfNameFromBytes,
   pdfReal,
+  mm,
 } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
@@ -519,7 +519,7 @@ const boards: IllustratorDocument = {
 };
 const renderBoards = (document: IllustratorDocument): LoadedDocument => {
   const created = createDocument();
-  drawPage(created, document, prepareDocument(document, undefined, ['illustrator-artboards']));
+  drawPage(created, document, prepareDocument(document));
   return loadDocument(created.save().toBytes());
 };
 const contentOf = (loaded: LoadedDocument, index: number): string =>
@@ -533,9 +533,21 @@ const bboxOf = (form: PdfDictionaryEntries | undefined): Array<number | undefine
   const value = form?.get(key('BBox'));
   return value?.kind === 'array' ? value.items.map(item => (item.kind === 'integer' || item.kind === 'real' ? Number(item.value) : undefined)) : undefined;
 };
-const drawBoardsPreparedFromOne = (): void => {
-  drawPage(createDocument(), boards, prepareDocument({ ...boards, artboards: boards.artboards.slice(0, 1) }));
+
+// The ArtBox at 2 fractional digits of a page whose only item reaches `reach` inside its right edge, with or without a second artboard.
+const artBoxOf = (reach: number, several: boolean) => {
+  const document = model([{ name: 'Art', items: [filled(100 - reach, 10, 120, 20)] }], { width: 100, height: 70 });
+  const created = createDocument({ fractionDigits: 2 });
+  drawPage(created, several ? { ...document, artboards: [...document.artboards, { x: 300, width: 50, height: 50 }] } : document, undefined, {
+    fractionDigits: 2,
+  });
+  const { ArtBox } = loadDocument(created.save().toBytes()).page(0).boxes();
+  return { rect: ArtBox.rect, explicit: ArtBox.explicit };
 };
+
+// The image XObjects a page names.
+const imagesOf = (loaded: LoadedDocument, page: number): Array<string> =>
+  [...(dictionaryOf(loaded, loaded.page(page).resources().get(key('XObject')))?.entries() ?? [])].map(([, value]) => referenceKey(value));
 
 describe('pages of several artboards', () => {
   // ISO 32000-1:2008, 14.11.2: each page's MediaBox is its artboard with the bleed around it, its TrimBox the artboard and its ArtBox the art it draws, so the page of an artboard at (x, y) draws the model moved by (3 − x, 3 − y).
@@ -584,19 +596,108 @@ describe('pages of several artboards', () => {
     expect([formCount(loaded), xObjects(loaded.page(1).resources())]).toStrictEqual([0, []]);
   });
 
-  // An item meets a page's MediaBox when one of its edges lies on the opposite edge of the box, and not when it is half a point beyond: the first page's box is (−3, −3) to (103, 73) and the second's (147, −43) to (213, 13) in model coordinates.
+  // An item paints on a page when it reaches inside the MediaBox as written at 5 fractional digits, and one that only touches an edge paints nothing there: the first page's box is (−3, −3) to (103, 73) and the second's (147, −43) to (213, 13) in model coordinates.
   it.each([
-    { edge: 'left edge at 103', page: 0, item: filled(103, 10, 110, 20), moves: ['10 10', '103 10'] },
-    { edge: 'left edge at 103.5', page: 0, item: filled(103.5, 10, 110, 20), moves: ['10 10'] },
-    { edge: 'right edge at 147', page: 1, item: filled(140, -20, 147, -10), moves: ['160 -30', '140 -20'] },
-    { edge: 'right edge at 146.5', page: 1, item: filled(140, -20, 146.5, -10), moves: ['160 -30'] },
-    { edge: 'top edge at -3', page: 0, item: filled(20, -10, 30, -3), moves: ['10 10', '20 -10'] },
-    { edge: 'top edge at -3.5', page: 0, item: filled(20, -10, 30, -3.5), moves: ['10 10'] },
-    { edge: 'bottom edge at 73', page: 0, item: filled(20, 73, 30, 80), moves: ['10 10', '20 73'] },
-    { edge: 'bottom edge at 73.5', page: 0, item: filled(20, 73.5, 30, 80), moves: ['10 10'] },
+    { edge: 'left edge at 102.99999', page: 0, item: filled(102.99999, 10, 110, 20), moves: ['10 10', '102.99999 10'] },
+    { edge: 'left edge at 102.999999', page: 0, item: filled(102.999999, 10, 110, 20), moves: ['10 10'] },
+    { edge: 'right edge at 147.00001', page: 1, item: filled(140, -20, 147.00001, -10), moves: ['160 -30', '140 -20'] },
+    { edge: 'right edge at 147', page: 1, item: filled(140, -20, 147, -10), moves: ['160 -30'] },
+    { edge: 'top edge at -2.99999', page: 0, item: filled(20, -10, 30, -2.99999), moves: ['10 10', '20 -10'] },
+    { edge: 'top edge at -3', page: 0, item: filled(20, -10, 30, -3), moves: ['10 10'] },
+    { edge: 'bottom edge at 72.99999', page: 0, item: filled(20, 72.99999, 30, 80), moves: ['10 10', '20 72.99999'] },
+    { edge: 'bottom edge at 73', page: 0, item: filled(20, 73, 30, 80), moves: ['10 10'] },
   ])('draws an item whose $edge on page $page as $moves', ({ page, item, moves: expected }) => {
     const edged: IllustratorDocument = { ...boards, layers: [{ name: 'Base', items: [filled(10, 10, 40, 30), filled(160, -30, 190, 0), item] }] };
     expect(moves(contentOf(renderBoards(edged), page))).toStrictEqual(expected);
+  });
+
+  // 52 mm as a sum of the first artboard's 50 and its bleed of 2 differs from the second's corner of 52 in the last binary digit, so the two are compared as the page writes them.
+  it('leaves an item that touches the MediaBox of another artboard off its page, with its spot colour, and gives that page its TrimBox as its ArtBox', () => {
+    const cover: Item = {
+      kind: 'path',
+      geometry: {
+        subpaths: [
+          {
+            start: [mm(52), 0],
+            segments: [
+              { kind: 'line', to: [mm(102), 0] },
+              { kind: 'line', to: [mm(102), mm(50)] },
+              { kind: 'line', to: [mm(52), mm(50)] },
+            ],
+          },
+        ],
+      },
+      fill: { paint: { kind: 'spot', spot: { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } } } },
+    };
+    const loaded = renderBoards({
+      artboards: [
+        { width: mm(50), height: mm(50) },
+        { x: mm(52), width: mm(50), height: mm(50) },
+      ],
+      bleed: mm(2),
+      layers: [{ name: 'Art', items: [cover] }],
+      lastModified: date,
+    });
+    const [blank, covered] = [0, 1].map(index => {
+      const boxes = loaded.page(index).boxes();
+      return {
+        art: boxes.ArtBox.rect,
+        trim: boxes.TrimBox.rect,
+        moves: moves(contentOf(loaded, index)).length,
+        spots: loaded.page(index).resources().has(key('ColorSpace')),
+      };
+    });
+    expect(blank).toStrictEqual({ art: blank?.trim, trim: covered?.trim, moves: 0, spots: false });
+    expect(covered).toStrictEqual({ art: covered?.trim, trim: covered?.trim, moves: 1, spots: true });
+  });
+
+  // ISO 32000-1:2008, 14.11.2.1: an item that reaches 0.004 pt inside the page is a strip of no width at 2 fractional digits, and one of 0.006 pt is 0.01 pt wide.
+  it('decides the ArtBox from its edges as written at fractionDigits', () => {
+    const strip = { rect: [99.99, 10, 100, 20], explicit: true };
+    expect([artBoxOf(0.006, false), artBoxOf(0.006, true)]).toStrictEqual([strip, strip]);
+    expect([artBoxOf(0.004, false), artBoxOf(0.004, true)]).toStrictEqual([
+      { rect: [0, 0, 100, 70], explicit: false },
+      { rect: [0, 0, 100, 70], explicit: true },
+    ]);
+  });
+
+  // A hairline straight up has bounds of no width, inside the page all the same.
+  it('gives a page whose art has no width its TrimBox as its ArtBox among several artboards, and none alone', () => {
+    const hairline: Item = {
+      kind: 'path',
+      geometry: { subpaths: [{ start: [50, 10], segments: [{ kind: 'line', to: [50, 60] }], closed: false }] },
+      stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 0 },
+    };
+    const layers = [{ name: 'Art', items: [hairline] }];
+    const [several, alone] = [renderBoards({ ...boards, layers }), render(model(layers, { width: 100, height: 70, bleed: 3 }))].map(loaded => {
+      const { rect, explicit } = loaded.page(0).boxes().ArtBox;
+      return { rect, explicit, moves: moves(contentOf(loaded, 0)) };
+    });
+    expect(several).toStrictEqual({ rect: [3, 3, 103, 73], explicit: true, moves: ['50 10'] });
+    expect(alone).toStrictEqual({ rect: [0, 0, 106, 76], explicit: false, moves: ['50 10'] });
+  });
+
+  it('embeds a raster that several artboards show once, and one raster in two places of a single artboard twice, as it always has', () => {
+    const raster: Item = {
+      kind: 'raster',
+      width: 1,
+      height: 1,
+      bounds: { x: 50, y: 10, width: 150, height: 20 },
+      color: { space: 'cmyk', samples: Uint8Array.of(1, 2, 3, 4) },
+      alpha: Uint8Array.of(200),
+    };
+    const shared = renderBoards({
+      ...boards,
+      artboards: [
+        { width: 100, height: 70 },
+        { x: 120, width: 60, height: 50 },
+      ],
+      layers: [{ name: 'Art', items: [raster] }],
+    });
+    expect(imagesOf(shared, 0)).toHaveLength(1);
+    expect(imagesOf(shared, 1)).toStrictEqual(imagesOf(shared, 0));
+    const twice = render(model([{ name: 'Art', items: [raster, raster] }]));
+    expect(new Set(imagesOf(twice, 0)).size).toBe(2);
   });
 
   // A page that draws no item has the artboard as its ArtBox, as a single empty artboard does, wherever the artboard lies.
@@ -604,10 +705,5 @@ describe('pages of several artboards', () => {
     const empty: IllustratorDocument = { ...boards, artboards: boards.artboards.slice(0, 2), layers: [{ name: 'Base', items: [filled(10, 10, 40, 30)] }] };
     const boxes = renderBoards(empty).page(1).boxes();
     expect({ art: boxes.ArtBox.rect, trim: boxes.TrimBox.rect }).toStrictEqual({ art: [3, 3, 63, 53], trim: [3, 3, 63, 53] });
-  });
-
-  it('refuses several artboards unless the prepared document admits them', () => {
-    expect(drawBoardsPreparedFromOne).toThrow(UnsupportedFeatureError);
-    expect(drawBoardsPreparedFromOne).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
   });
 });

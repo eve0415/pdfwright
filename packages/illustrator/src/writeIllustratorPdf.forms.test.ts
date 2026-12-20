@@ -1,15 +1,16 @@
-import type { IllustratorDocument, Item, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
-import type { WriteIllustratorPdfOptions } from '../writeIllustratorPdf.ts';
+import type { IllustratorDocument, Item, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from './model/illustratorDocument.ts';
+import type { WriteNativeOptions } from './native/writeNative.ts';
+import type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
 
-import { UnsupportedFeatureError, ValidationError, listColorants, loadDocument, pdfDate, pdfName } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, listColorants, loadDocument, pdfDate, pdfName, pdfString } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
-import { nameBasedUuid } from '../native/nameBasedUuid.ts';
-import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
-
-import { normalizeModel } from './normalizeModel.ts';
-import { readIllustratorPdf } from './readIllustratorPdf.ts';
-import { writeUnchecked } from './writeUnchecked.ts';
+import { nameBasedUuid } from './native/nameBasedUuid.ts';
+import { writeNative } from './native/writeNative.ts';
+import { readNative } from './read/readNative.ts';
+import { normalizeModel } from './testing/normalizeModel.ts';
+import { readIllustratorPdf } from './testing/readIllustratorPdf.ts';
+import { writeIllustratorPdf } from './writeIllustratorPdf.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 0, second: 0, offset: 'Z' });
 const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
@@ -40,9 +41,15 @@ const writeTinyDash = (): void => {
 const openTriangle: PathItem['geometry'] = { subpaths: [{ ...outline, closed: false }] };
 
 describe('writing stroke styles and open subpaths', () => {
-  it('writes the bytes writeIllustratorPdf writes for a document it does not refuse', () => {
-    const document = styled({ cap: 'round' });
-    expect(writeUnchecked(document)).toStrictEqual(writeIllustratorPdf(document));
+  it('writes the same bytes for the closing and stroke style fields at their defaults as without them', () => {
+    const closed = { subpaths: [{ ...outline, closed: true }] };
+    const stroke = { paint: black, width: 10, cap: 'butt', join: 'miter', miterLimit: 10, dash: { array: [], phase: 0 } } as const;
+    expect(writeIllustratorPdf(board([{ kind: 'path', geometry: closed, stroke }]))).toStrictEqual(writeIllustratorPdf(styled({})));
+  });
+
+  // ISO 32000-1:2008, 8.4.3.6: an empty array is a solid line whatever its phase.
+  it('writes an empty dash array with a phase as a solid line', () => {
+    expect(writeIllustratorPdf(styled({ dash: { array: [], phase: 3 } }))).toStrictEqual(writeIllustratorPdf(styled({})));
   });
 
   // Each row differs from every other in the value it reads back; a dash of three lengths with a phase reads back wrong if its lengths or its phase are misplaced.
@@ -176,9 +183,8 @@ const rectangle = (left: number, bottom: number, right: number, top: number): Pa
 // Illustrator on a Japanese system writes the page colorant of the swatch Ｂｌｕｅ in Shift_JIS.
 const blueBytes = Uint8Array.of(0x82, 0x61, 0x82, 0x8c, 0x82, 0x95, 0x82, 0x85);
 const blue: SpotColor = { name: 'Ｂｌｕｅ', nameBytes: blueBytes, alternate: { space: 'cmyk', components: [1, 0.5, 0, 0] } };
-const spotFill = { paint: { kind: 'spot', spot: blue } } as const;
 // Three artboards of different sizes: the first named, the second below and right of it with a default name, the third above and left of it with a name outside ASCII. The Shift_JIS spot paints on every artboard, the second layer only on the first, and the third, with an opacity, only on the third.
-const boards: IllustratorDocument = {
+const boardsIn = (spot: SpotColor): IllustratorDocument => ({
   artboards: [
     { width: 100, height: 70, name: 'Front' },
     { x: 150, y: -40, width: 60, height: 50 },
@@ -189,38 +195,44 @@ const boards: IllustratorDocument = {
     {
       name: 'Base',
       items: [
-        { kind: 'path', geometry: rectangle(10, 10, 40, 30), fill: spotFill },
-        { kind: 'path', geometry: rectangle(160, -30, 190, 0), fill: spotFill },
-        { kind: 'path', geometry: rectangle(-110, 95, -50, 115), fill: spotFill },
+        { kind: 'path', geometry: rectangle(10, 10, 40, 30), fill: { paint: { kind: 'spot', spot } } },
+        { kind: 'path', geometry: rectangle(160, -30, 190, 0), fill: { paint: { kind: 'spot', spot } } },
+        { kind: 'path', geometry: rectangle(-110, 95, -50, 115), fill: { paint: { kind: 'spot', spot } } },
       ],
     },
     { name: 'First only', items: [{ kind: 'path', geometry: rectangle(50, 40, 60, 50), fill: { paint: black } }] },
     {
       name: 'Faded',
       opacity: 0.5,
-      items: [{ kind: 'group', opacity: 0.5, isolated: true, items: [{ kind: 'path', geometry: rectangle(-100, 100, -60, 110), fill: spotFill }] }],
+      items: [
+        {
+          kind: 'group',
+          opacity: 0.5,
+          isolated: true,
+          items: [{ kind: 'path', geometry: rectangle(-100, 100, -60, 110), fill: { paint: { kind: 'spot', spot } } }],
+        },
+      ],
     },
   ],
   lastModified: date,
-};
+});
+const boards = boardsIn(blue);
 const decoder = new TextDecoder();
 
-// The native layer data and the artboard identifiers of a document written behind the refusals.
+// The native layer data and the artboard identifiers of a document.
 const identifiers = (document: IllustratorDocument): { readonly layers: Uint8Array; readonly uuids: ReadonlyArray<string | undefined> } => {
-  const native = readIllustratorPdf(writeUnchecked(document)).native;
+  const native = readIllustratorPdf(writeIllustratorPdf(document)).native;
   // Latin-1 gives one character per byte, so the text's indexes are the native data's.
   const text = new TextDecoder('latin1').decode(native);
   const layers = native.subarray(text.indexOf('%%EndSetup\r') + '%%EndSetup\r'.length, text.indexOf('%%PageTrailer\r'));
   return { layers, uuids: [...text.matchAll(/%_\((\S+)\) \/String \(ArtboardUUID\) ,\r/gu)].map(match => match[1]) };
 };
-const writeBoardsPublicly = (): void => {
-  writeIllustratorPdf(boards);
-};
 
 // The native header's cropmarks and page origin, every artboard's corners and ruler origin in array order, and the first point of every path in layer order.
-const nativePositions = (options: WriteIllustratorPdfOptions) => {
-  const read = readIllustratorPdf(writeUnchecked(boards, options));
-  const native = decoder.decode(read.native);
+const nativePositions = (options: WriteNativeOptions) => {
+  const { bytes } = writeNative(boards, options);
+  const read = readNative(bytes, date);
+  const native = decoder.decode(bytes);
   return {
     cropmarks: read.header.get('%AI3_Cropmarks'),
     pageOrigin: read.header.get('%%PageOrigin'),
@@ -230,13 +242,35 @@ const nativePositions = (options: WriteIllustratorPdfOptions) => {
   };
 };
 
-describe('writing several artboards behind the refusal', () => {
-  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('reads back three artboards written under %s', nativeOrigin => {
-    expect(readIllustratorPdf(writeUnchecked(boards, { nativeOrigin })).document).toStrictEqual(normalizeModel(boards));
+describe('writing several artboards', () => {
+  it('reads back three artboards', () => {
+    expect(readIllustratorPdf(writeIllustratorPdf(boards)).document).toStrictEqual(normalizeModel(boards));
+  });
+
+  // The native copy can be written under a top-left origin too, although the writer refuses that origin for several artboards.
+  it('reads back a native copy of three artboards written under artboard-top-left', () => {
+    // The native copy alone does not hold a colorant's bytes, which are on the page, so the spot has none of its own.
+    const plain = boardsIn({ name: 'Blue', alternate: blue.alternate });
+    expect(readNative(writeNative(plain, { nativeOrigin: 'artboard-top-left' }).bytes, date).document).toStrictEqual(normalizeModel(plain));
+  });
+
+  // ISO 32000-1:2008, 14.11.2.1: a strip 0.004 pt wide at the edge of the page is an ArtBox of no width at 2 fractional digits, which the page does not write.
+  it('writes art that reaches the page by less than fractionDigits hold, on one artboard and on several', () => {
+    const strip = board([{ kind: 'path', geometry: rectangle(119.996, 10, 140, 20), fill: { paint: black } }]);
+    const artBoxes = [strip, { ...strip, artboards: [...strip.artboards, { x: 300, width: 50, height: 50 }] }].map(
+      document =>
+        loadDocument(writeIllustratorPdf(document, { fractionDigits: 2 }))
+          .page(0)
+          .boxes().ArtBox.rect,
+    );
+    expect(artBoxes).toStrictEqual([
+      [0, 0, 120, 100],
+      [0, 0, 120, 100],
+    ]);
   });
 
   it('puts the Shift_JIS page colorant on every page that paints the spot', () => {
-    const loaded = loadDocument(writeUnchecked(boards));
+    const loaded = loadDocument(writeIllustratorPdf(boards));
     expect(listColorants(loaded).map(page => page.colorants.filter(colorant => colorant.kind === 'spot').map(colorant => [...colorant.name]))).toStrictEqual([
       [[...blueBytes]],
       [[...blueBytes]],
@@ -244,17 +278,28 @@ describe('writing several artboards behind the refusal', () => {
     ]);
   });
 
-  // The private data and its LastModified are on the first page alone, which the reader reads.
-  it('attaches the private data to the first page only', () => {
-    const loaded = loadDocument(writeUnchecked(boards));
-    const keys = [0, 1, 2].map(index => {
+  // Illustrator 31.0.1 opens several artboards as editable only when every page refers to one application data dictionary, as its own saves do.
+  it('names one application data dictionary and the same date from every page', () => {
+    const loaded = loadDocument(writeIllustratorPdf(boards));
+    const [first, ...later] = [0, 1, 2].map(index => {
       const page = loaded.get(loaded.page(index).reference);
-      return page.kind === 'dictionary' ? ['PieceInfo', 'LastModified'].filter(name => page.entries.has(pdfName(name).bytes)) : [];
+      const pieceInfo = page.kind === 'dictionary' ? page.entries.get(pdfName('PieceInfo').bytes) : undefined;
+      const illustrator = pieceInfo?.kind === 'dictionary' ? pieceInfo.entries.get(pdfName('Illustrator').bytes) : undefined;
+      const application = illustrator?.kind === 'reference' ? loaded.get(illustrator) : undefined;
+      return {
+        illustrator,
+        application: application?.kind === 'dictionary' ? application.entries.get(pdfName('LastModified').bytes) : undefined,
+        lastModified: page.kind === 'dictionary' ? page.entries.get(pdfName('LastModified').bytes) : undefined,
+      };
     });
-    expect(keys).toStrictEqual([['PieceInfo', 'LastModified'], [], []]);
+    expect(first?.illustrator?.kind).toBe('reference');
+    // ISO 32000-1:2008, 14.5: equal dates on the page and in the application's dictionary say that the native copy is of this page.
+    expect(first?.application).toStrictEqual(first?.lastModified);
+    expect(first?.lastModified).toStrictEqual(pdfString(new TextEncoder().encode('D:20260928120000Z')));
+    expect(later).toStrictEqual([first, first]);
   });
 
-  // Every native y is measured from the first artboard: as the model's under artboard-bottom-left, and moved down by the first artboard's height, 70, under artboard-top-left, for the artboards' corners as for the first point of each path, the third path's (−110, 95) on the third artboard among them. Each ruler origin comes from its own artboard's size.
+  // Every native y is measured from the first artboard: as the model's under artboard-bottom-left, and moved down by the first artboard's height, 70, under artboard-top-left, for the artboards' corners as for the first point of each path, the third path's (−110, 95) on the third artboard among them. Each later ruler origin is offset from the first as the artboards' upper-left corners are, with y increasing downward.
   it.each([
     {
       nativeOrigin: 'artboard-bottom-left',
@@ -262,7 +307,7 @@ describe('writing several artboards behind the refusal', () => {
         cropmarks: '0 0 100 70',
         pageOrigin: '0 70',
         corners: ['0 70', '100 0', '150 10', '210 -40', '-120 120', '-40 90'],
-        rulers: ['8141 8156', '8161 8166', '8151 8176'],
+        rulers: ['8141 8156', '8291 8216', '8021 8106'],
         moves: ['10 10', '160 -30', '-110 95', '50 40', '-100 100'],
       },
     },
@@ -272,7 +317,7 @@ describe('writing several artboards behind the refusal', () => {
         cropmarks: '0 -70 100 0',
         pageOrigin: '0 0',
         corners: ['0 0', '100 -70', '150 -60', '210 -110', '-120 50', '-40 20'],
-        rulers: ['8141.5 8226.5', '8161.5 8216.5', '8151.5 8206.5'],
+        rulers: ['8141.5 8226.5', '8291.5 8286.5', '8021.5 8176.5'],
         moves: ['10 -60', '160 -100', '-110 25', '50 -30', '-100 30'],
       },
     },
@@ -288,8 +333,16 @@ describe('writing several artboards behind the refusal', () => {
     expect(new Set(uuids).size).toBe(3);
   });
 
-  it('leaves the refusal of several artboards on writeIllustratorPdf', () => {
-    expect(writeBoardsPublicly).toThrow(UnsupportedFeatureError);
-    expect(writeBoardsPublicly).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
-  });
+  it.each([
+    { case: 'compatibility 17', options: { compatibility: 'illustrator-17' } },
+    { case: 'a top-left native origin', options: { nativeOrigin: 'artboard-top-left' } },
+  ] as const satisfies Array<{ case: string; options: WriteIllustratorPdfOptions }>)(
+    'refuses several artboards with $case, and writes the first alone',
+    ({ options }) => {
+      const write = (count: number) => () => writeIllustratorPdf({ ...boards, artboards: boards.artboards.slice(0, count) }, options);
+      expect(write(2)).toThrow(UnsupportedFeatureError);
+      expect(write(2)).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
+      expect(write(1)).not.toThrow();
+    },
+  );
 });

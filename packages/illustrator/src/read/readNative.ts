@@ -27,6 +27,7 @@ import type { Length, PdfDate } from '@pdfwright/core';
 
 import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
 
+import { ARTBOARD_LIMIT } from '../model/artboardPages.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { swatchPlate } from '../model/processSwatch.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
@@ -1740,9 +1741,6 @@ const cropmarksOf = (header: ReadonlyMap<string, LineRecord>): NativeBox & { rea
   }
   return { left, bottom, right, top, name: undefined, offset: crop.offset, text: crop.text };
 };
-
-/** The most artboards the reader accepts. */
-export const ARTBOARD_LIMIT = 1000;
 
 const ARTBOARD_ARRAY_END = '%_; (ArtboardArray) ,';
 const ENTRY_POINT = /^%_(\S+) (\S+) \/RealPointRelToROrigin$/u;
