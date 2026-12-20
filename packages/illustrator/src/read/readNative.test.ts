@@ -3095,22 +3095,25 @@ describe('skipped content', () => {
   });
 });
 
-// A group and a clipping group around one path, each ended by its own transparency line under the given blend mode code.
-const blendGroup = (code: number): Array<string> => ['0 Ae', 'u', ...savedPath(second, ['f']), 'U', `${String(code)} 1 0 0 0 Xy`, '0 0 Xd', '6 () XW'];
-const blendClipGroup = (code: number): Array<string> => [
+// A group and a clipping group around one path, each ended by the given transparency line and appearance.
+const groupEndedBy = (line: string, appearance: string): Array<string> => ['0 Ae', 'u', ...savedPath(second, ['f']), 'U', line, '0 0 Xd', appearance];
+const clipGroupEndedBy = (line: string, appearance: string): Array<string> => [
   '0 Ae',
   'q',
   ...savedPath(second, ['f']),
   ...savedPath(third, ['h', 'W', 'n']),
   'Q',
-  `${String(code)} 1 0 2 0 Xy`,
+  line,
   '0 0 Xd',
-  '6 () XW',
+  appearance,
 ];
+// Each ended by its own transparency line under the given blend mode code, the group's with the given isolation operand.
+const blendGroup = (code: string, isolated: '0' | '1'): Array<string> => groupEndedBy(`${code} 1 ${isolated} 0 0 Xy`, '6 () XW');
+const blendClipGroup = (code: string): Array<string> => clipGroupEndedBy(`${code} 1 0 2 0 Xy`, '6 () XW');
 
 // Each construct under the codes 1 and 15, the lowest and highest code above 0.
-const underCodes = <T extends object>(constructs: ReadonlyArray<T>): Array<T & { code: number }> =>
-  constructs.flatMap(construct => [1, 15].map(code => ({ ...construct, code })));
+const underCodes = <T extends object>(constructs: ReadonlyArray<T>): Array<T & { code: string }> =>
+  constructs.flatMap(construct => ['1', '15'].map(code => ({ ...construct, code })));
 
 describe('blend mode codes', () => {
   const kept = filled([first], black);
@@ -3139,42 +3142,39 @@ describe('blend mode codes', () => {
   const objects = [
     {
       name: 'a path',
-      bytes: (code: number) => savedNative([[...blackFill, `${String(code)} 1 0 0 0 Xy`, ...savedPath(second, ['f']), '0 1 0 0 0 Xy', ...keptPath]], date),
+      bytes: (code: string) => savedNative([[...blackFill, `${code} 1 0 0 0 Xy`, ...savedPath(second, ['f']), '0 1 0 0 0 Xy', ...keptPath]], date),
       start: '2 10 m',
       items: [kept],
     },
     {
       name: 'a raster',
-      bytes: (code: number) =>
-        edited(rasterNative, '0 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:', `${String(code)} 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:`),
+      bytes: (code: string) =>
+        edited(rasterNative, '0 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:', `${code} 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:`),
       start: '%AI5_File:',
       items: [kept],
     },
     {
       name: 'a clipping group with a sibling after it',
-      bytes: (code: number) => savedNative([[...blackFill, ...blendClipGroup(code), ...keptPath]], date),
+      bytes: (code: string) => savedNative([[...blackFill, ...blendClipGroup(code), ...keptPath]], date),
       start: '0 Ae\rq',
       items: [kept],
     },
     {
       name: "a clipping group as the layer's only object",
-      bytes: (code: number) => savedNative([[...blackFill, ...blendClipGroup(code)]], date),
+      bytes: (code: string) => savedNative([[...blackFill, ...blendClipGroup(code)]], date),
       start: '0 Ae\rq',
       items: [],
     },
     {
       name: 'the last clipping group after a sibling',
-      bytes: (code: number) => savedNative([[...blackFill, ...keptPath, ...blendClipGroup(code)]], date),
+      bytes: (code: string) => savedNative([[...blackFill, ...keptPath, ...blendClipGroup(code)]], date),
       start: '0 Ae\rq',
       items: [kept],
     },
     {
       name: "a layer's objects",
-      bytes: (code: number) =>
-        savedNative(
-          [[...blackFill, ...savedPath(second, ['f']), '0 Ae', 'u', ...keptPath, 'U', '9 () XW', `${String(code)} 1 0 2 0 Xy`, '0 0 Xd', '7 () XW']],
-          date,
-        ),
+      bytes: (code: string) =>
+        savedNative([[...blackFill, ...savedPath(second, ['f']), '0 Ae', 'u', ...keptPath, 'U', '9 () XW', `${code} 1 0 2 0 Xy`, '0 0 Xd', '7 () XW']], date),
       start: '2 10 m',
       items: [],
     },
@@ -3182,13 +3182,19 @@ describe('blend mode codes', () => {
   const groups = [
     {
       name: 'a group with a sibling after it',
-      bytes: (code: number) => savedNative([[...blackFill, ...blendGroup(code), ...keptPath]], date),
+      bytes: (code: string) => savedNative([[...blackFill, ...blendGroup(code, '0'), ...keptPath]], date),
       start: '0 Ae\ru',
       items: [kept],
     },
     {
       name: 'the last group after a sibling',
-      bytes: (code: number) => savedNative([[...blackFill, ...keptPath, ...blendGroup(code)]], date),
+      bytes: (code: string) => savedNative([[...blackFill, ...keptPath, ...blendGroup(code, '0')]], date),
+      start: '0 Ae\ru',
+      items: [kept],
+    },
+    {
+      name: 'the last isolated group after a sibling',
+      bytes: (code: string) => savedNative([[...blackFill, ...keptPath, ...blendGroup(code, '1')]], date),
       start: '0 Ae\ru',
       items: [kept],
     },
@@ -3199,8 +3205,8 @@ describe('blend mode codes', () => {
     start,
     items,
   }: {
-    bytes: (code: number) => Uint8Array;
-    code: number;
+    bytes: (code: string) => Uint8Array;
+    code: string;
     start: string;
     items: ReadonlyArray<Item>;
   }): void => {
@@ -3218,13 +3224,35 @@ describe('blend mode codes', () => {
 
   it.each(underCodes(groups))('leaves out $name under blend code $code as object transparency', expectLeftOut);
 
-  it.each([...objects, ...groups])('refuses $name under blend code 16 without a reason', ({ bytes }) => {
-    const native = bytes(16);
+  // 16 is one past the highest code; the others spell a code in a form other than a plain decimal integer.
+  it.each([...objects, ...groups].flatMap(construct => ['16', '01', '1.0', '+1', '-0'].map(code => ({ ...construct, code }))))(
+    'refuses $name under the first operand $code without a reason',
+    ({ bytes, code }) => {
+      const native = bytes(code);
+      for (const mode of ['skip', 'refuse'] as const) {
+        const error = thrown(() => readNative(native, date, mode));
+        expect(error).toBeInstanceOf(UnsupportedFeatureError);
+        expect(error).toMatchObject({ reason: undefined });
+        expect(error).toHaveProperty('message', expect.stringMatching(atOffset(lineStart(native, `${code} 1 `))));
+      }
+    },
+  );
+
+  // As the last object of a layer after a sibling, only the shape the writer gives the object's own opacity is the object's line; any other shape may be the layer's too.
+  it.each([
+    { name: "a group in a clipping group's shape", construct: groupEndedBy, line: '3 1 0 2 0 Xy', appearance: '6 () XW' },
+    { name: 'a group with a named appearance', construct: groupEndedBy, line: '3 1 0 0 0 Xy', appearance: '7 (placeholder) XW' },
+    { name: "a clipping group in a group's shape", construct: clipGroupEndedBy, line: '3 1 0 0 0 Xy', appearance: '6 () XW' },
+    { name: 'a clipping group with a fourth operand of 3', construct: clipGroupEndedBy, line: '3 0.28 0 3 0 Xy', appearance: '6 () XW' },
+    { name: 'a clipping group with a fourth operand of 3 at opacity 1', construct: clipGroupEndedBy, line: '3 1 0 3 0 Xy', appearance: '6 () XW' },
+    { name: 'a clipping group with a named appearance', construct: clipGroupEndedBy, line: '3 1 0 2 0 Xy', appearance: '6 (Name) XW' },
+  ])('refuses the blend mode line of $name as the last object after a sibling without a reason', ({ construct, line, appearance }) => {
+    const native = savedNative([[...blackFill, ...keptPath, ...construct(line, appearance)]], date);
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(native, date, mode));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
       expect(error).toMatchObject({ reason: undefined });
-      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(lineStart(native, '16 1 0 '))));
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(native, line))));
     }
   });
 
