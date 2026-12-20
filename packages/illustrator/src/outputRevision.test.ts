@@ -1,7 +1,7 @@
 import type { IllustratorDocument, PathGeometry, ProcessSwatch, SpotColor, Stroke } from '@pdfwright/illustrator';
 
-import { pdfDate } from '@pdfwright/core';
-import { OUTPUT_REVISION, writeIllustratorPdf } from '@pdfwright/illustrator';
+import { cmyk, createDocument, loadDocument, pdfDate, pt, rect } from '@pdfwright/core';
+import { OUTPUT_REVISION, attachIllustratorData, writeIllustratorPdf } from '@pdfwright/illustrator';
 import { assert, expect, it } from 'vitest';
 
 import expected from './outputRevisionHashes.json';
@@ -171,6 +171,19 @@ const rawFrame = (bytes: Uint8Array): Uint8Array => {
   return frame;
 };
 
+// A page core draws at the artboard's size, with the plated artwork's native copy attached and saved in full.
+const attachedPage = (): Uint8Array<ArrayBuffer> => {
+  const page = createDocument();
+  page.addPage({ mediaBox: rect(pt(0), pt(0), pt(40), pt(35)) }).draw(content => {
+    content.fillColor(cmyk(0, 0.24, 0.65, 0.1));
+    content.path(path => path.rect(4.2, 5.6, 20.9, 20));
+    content.fill('nonzero');
+  });
+  const document = loadDocument(page.save().toBytes());
+  const { digest } = attachIllustratorData(document, plated);
+  return document.save({ mode: 'full', fileIdentifier: [digest, digest] }).toBytes();
+};
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 
 it('pins the Illustrator output revision and written PDF bytes', async () => {
@@ -184,6 +197,7 @@ it('pins the Illustrator output revision and written PDF bytes', async () => {
       openPaths: await sha256(writeIllustratorPdf(openPaths)),
       artboards: await sha256(writeIllustratorPdf(severalArtboards)),
       platedCompatibility17: await sha256(writeIllustratorPdf(plated, { compatibility: 'illustrator-17' })),
+      attachedCompatibility17: await sha256(attachedPage()),
     },
     expected.hashes,
     revisionMessage,

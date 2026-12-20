@@ -33,7 +33,7 @@ export interface NativeWriter {
   /** The first `length` bytes, which may end anywhere in the text before the first plane; reaching a plane before `length` throws. */
   prefix: (length: number) => Uint8Array;
   /** The MD5 digest of everything written so far, with each plane counted as its identity rather than its bytes. */
-  digest: () => Uint8Array;
+  digest: () => Uint8Array<ArrayBuffer>;
   /** Everything written so far as compressed runs in order, one for each plane and one for each stretch of text between planes, the text compressed at the level the options give, 6 by default. */
   runs: (options?: DeflateOptions) => Array<FlateRun>;
 }
@@ -158,7 +158,7 @@ export const createNativeWriter = (): NativeWriter => {
     }
     return output;
   };
-  const digest = (): Uint8Array => {
+  const digest = (): Uint8Array<ArrayBuffer> => {
     flush();
     const hash = createMd5();
     for (const chunk of chunks) {
