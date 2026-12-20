@@ -769,3 +769,22 @@ describe('paths that cannot be drawn', () => {
     expect(rowsOf(page, [])).toStrictEqual(['....', '....', '####', '####']);
   });
 });
+
+describe('vertices inside a curve', () => {
+  // The curve turns almost on the spot near (75, 39.5), which each matrix maps near (60, 60), drawn at 10 pixels a unit along x; there a join at each flattened vertex spikes under miter joins and cuts the turn short under bevel joins (ISO 32000-1:2008, 8.4.3.4 and 8.5.3.2).
+  const CURVE = '80 80 m 70 30 80 30 70 60 c S';
+  const blank = render('', 120, 150).rgba;
+
+  it.each([
+    { pen: 'at least a pixel across', matrix: '10 0 0 -10 -690 455', width: '9' },
+    { pen: 'under a pixel across', matrix: '10 0 0 -10 -690 455', width: '0.05' },
+    { pen: 'under a pixel across along one axis only', matrix: '10 0 6 -8 -927 376', width: '0.1' },
+  ])('strokes a tightly turning curve with a pen $pen alike under each join, solid and dashed', ({ matrix, width }) => {
+    for (const dash of ['', '[30 4] 0 d']) {
+      const page = (join: number): Uint8ClampedArray => render(`${matrix} cm ${width} w ${String(join)} j ${dash} ${CURVE}`, 120, 150).rgba;
+      const round = page(1);
+      expect(round).not.toStrictEqual(blank);
+      expect([page(0), page(2)]).toStrictEqual([round, round]);
+    }
+  });
+});
