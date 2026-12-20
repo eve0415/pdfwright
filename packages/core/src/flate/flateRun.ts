@@ -1,11 +1,13 @@
 import type { Md5 } from '../hash/md5.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { DeflateOptions } from './deflate.ts';
+import type { FinalBlock, FlateWarning } from './inflate.ts';
 
-import { borrowBytes } from '../bytes/fixedBytes.ts';
+import { borrowBytes, fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ParseError } from '../error/parseError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { streamBytesFromSpans } from '../object/streamBytes.ts';
 
@@ -13,6 +15,7 @@ import { updateAdler32 } from './adler32.ts';
 import { BitWriter } from './bitWriter.ts';
 import { compressionLevel, writeStored } from './deflate.ts';
 import { writeCompressedBlock } from './deflateBlock.ts';
+import { decodeChunks } from './inflate.ts';
 import { tokenize } from './lz77.ts';
 
 /**
@@ -172,10 +175,76 @@ export const createFlateRunEncoder = (options?: FlateRunOptions): FlateRunEncode
   };
 };
 
+// The blocks of a zlib stream's deflate data as a run's chunks, which the stream's own bytes are shared into wherever they need no change. Positions are in bits from the start of the deflate data.
+const adoptedChunks = (deflate: Uint8Array, block: FinalBlock): Array<Uint8Array> => {
+  const chunks: Array<Uint8Array> = [];
+  const share = (start: number, end: number): void => {
+    if (end > start) {
+      chunks.push(deflate.subarray(start, end));
+    }
+  };
+  const first = Math.floor(block.header / 8);
+  const headerBit = block.header % 8;
+  share(0, first);
+  if (block.type === 0) {
+    // RFC 1951, 3.2.4: LEN follows the 3 header bits at the next byte boundary, so a header at bit 6 or 7 reaches into a second byte. BFINAL, BTYPE 00 and the padding are all cleared, and the bits before the header, of the block before it, are kept.
+    const length = Math.ceil((block.header + 3) / 8);
+    const copy = deflate.slice(first, length);
+    copy.fill(0, 1);
+    copy[0] = (copy[0] ?? 0) & ((1 << headerBit) - 1);
+    chunks.push(copy);
+    share(length, block.end / 8);
+    return chunks;
+  }
+  // A fixed block holds at least its 3 header bits and the 7-bit end-of-block code (RFC 1951, 3.2.6), and a dynamic block its 3 header bits and 14 bits of HLIT, HDIST and HCLEN (RFC 1951, 3.2.7), so either ends past the byte of its header.
+  const header = deflate.slice(first, first + 1);
+  header[0] = (header[0] ?? 0) & ~(1 << headerBit) & 255;
+  chunks.push(header);
+  const whole = Math.floor(block.end / 8);
+  share(first + 1, whole);
+  const endBit = block.end % 8;
+  if (endBit > 0) {
+    const last = deflate.slice(whole, whole + 1);
+    last[0] = (last[0] ?? 0) & ((1 << endBit) - 1);
+    // RFC 1951, 3.2.3 and 3.2.4: an empty stored block that is not final, whose 3 header bits are the zeros above the end, and reach into one more zero byte from bit 6, then LEN 0 and NLEN at the next byte boundary.
+    chunks.push(last, endBit <= 5 ? Uint8Array.of(0, 0, 0xff, 0xff) : Uint8Array.of(0, 0, 0, 0xff, 0xff));
+  }
+  return chunks;
+};
+
+/**
+ * A run of the deflate blocks a zlib stream holds, sharing the stream's bytes, which must stay unchanged; a view of a resizable or shared buffer is copied first.
+ * The stream is inflated once in 64 KiB pieces, each given to `onBytes`, to check it as zlib's inflate would, with its trees (RFC 1950 and 1951). A malformed or truncated stream, a wrong checksum or bytes after it throw ParseError, a preset dictionary UnsupportedFeatureError, and more than `byteLength` bytes ResourceLimitError with reason `max-output-bytes`.
+ */
+export const adoptZlibRun = (data: Uint8Array, byteLength: number, onBytes: (bytes: Uint8Array) => void): FlateRun => {
+  // The bytes retained are the ones scanned, so a buffer copied because it can change cannot change between the scan and the run.
+  const bytes = fixedBytes(data);
+  const hash = createMd5();
+  const warnings: Array<FlateWarning> = [];
+  const chunks = decodeChunks(bytes, byteLength, 'zlib', warnings);
+  let inflated = 0;
+  let step = chunks.next();
+  while (step.done !== true) {
+    hash.update(step.value);
+    inflated += step.value.length;
+    onBytes(step.value);
+    step = chunks.next();
+  }
+  const [warning] = warnings;
+  if (warning !== undefined) {
+    throw new ParseError(`the zlib trailer is refused: ${warning.code}`, warning.offset, 'stream-data');
+  }
+  const deflate = bytes.subarray(2);
+  // RFC 1950, 2.2: the Adler-32 that follows the deflate data, which the decode found equal to that of the bytes inflated.
+  const trailer = Math.ceil(step.value.end / 8);
+  const checksum = new DataView(deflate.buffer, deflate.byteOffset + trailer, 4).getUint32(0);
+  return flateRun({ chunks: adoptedChunks(deflate, step.value), checksum, byteLength: inflated }, hash.digest());
+};
+
 const recordOf = (run: FlateRun): FlateRunRecord => {
   const record = records.get(run);
   if (record === undefined) {
-    throw new InvalidArgumentError('a joined run was not made by createFlateRunEncoder');
+    throw new InvalidArgumentError('a joined run was not made by createFlateRunEncoder or taken from an image plane');
   }
   return record;
 };

@@ -151,7 +151,7 @@ export interface PathItem {
   readonly stroke?: Stroke;
 }
 
-/** One plane of 8-bit raster samples, from the top row down and interleaved by pixel: an array, or an `ImagePlane` that `createImagePlaneEncoder` of `@pdfwright/core` compressed from bands, so that no array has to hold the plane. */
+/** One plane of 8-bit raster samples, from the top row down and interleaved by pixel: an array, or an `ImagePlane` that `createImagePlaneEncoder` of `@pdfwright/core` compressed from bands, so that no array has to hold the plane, or that `imagePlaneFromFlate` made from zlib data without compressing it again. */
 export type RasterSamples = Uint8Array | ImagePlane;
 
 /**

@@ -35,7 +35,7 @@ export const sampleBytes = (samples: RasterSamples): Uint8Array =>
 /** The MD5 digest of the samples, the same whichever way they are held. */
 export const sampleDigest = (samples: RasterSamples): Uint8Array => (isUint8Array(samples) ? md5(samples) : samples.run.md5());
 
-/** Throws ValidationError with reason `illustrator-model` unless the samples fill the layout: an array of as many samples, or a plane `createImagePlaneEncoder` made with its width, height and components. The plane or array is framed by the layout, so another size would make a declared byte count disagree with the bytes written. */
+/** Throws ValidationError with reason `illustrator-model` unless the samples fill the layout: an array of as many samples, or a plane `createImagePlaneEncoder` or `imagePlaneFromFlate` made with its width, height and components. The plane or array is framed by the layout, so another size would make a declared byte count disagree with the bytes written. */
 export const checkPlaneLayout = (samples: RasterSamples, { width, height, components }: PlaneLayout): void => {
   const fits = isUint8Array(samples)
     ? samples.length === width * height * components
