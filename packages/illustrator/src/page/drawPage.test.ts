@@ -7,17 +7,19 @@ import type {
   Item,
   PathGeometry,
   PathItem,
+  RasterItem,
   SpotColor,
   Stroke,
   Subpath,
 } from '../model/illustratorDocument.ts';
-import type { LoadedDocument, PdfObject } from '@pdfwright/core';
+import type { ImagePlane, LoadedDocument, PdfObject } from '@pdfwright/core';
 
 import {
   PdfDictionaryEntries,
   ValidationError,
   contiguousStreamBytes,
   createDocument,
+  createImagePlaneEncoder,
   inflateZlib,
   listColorants,
   loadDocument,
@@ -33,6 +35,7 @@ import {
 import { describe, expect, it } from 'vitest';
 
 import { prepareDocument } from '../model/prepareDocument.ts';
+import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 
 import { drawPage } from './drawPage.ts';
 
@@ -128,6 +131,13 @@ const itemsContent = (items: ReadonlyArray<Item>): string => {
 };
 const outlined = (closed: boolean): PathItem['geometry'] => ({ subpaths: [{ ...outline, closed }] });
 const layerPage = (body: string): string => `q\n1 0 0 1 0 0 cm\n/OC /MC0 BDC\n${body}EMC\nQ\n`;
+
+// One row of `width` pixels, every sample 200.
+const rowPlane = (width: number, components: 1 | 4): ImagePlane => {
+  const encoder = createImagePlaneEncoder({ width, height: 1, components });
+  encoder.push(new Uint8Array(width * components).fill(200));
+  return encoder.finish();
+};
 
 describe('visible Illustrator page', () => {
   it('writes distinct process colors to the fill and stroke channels', () => {
@@ -494,6 +504,51 @@ describe('visible Illustrator page', () => {
     ]);
     expect(() => drawPage(createDocument(), duplicated)).toThrow(ValidationError);
     expect(() => drawPage(createDocument(), duplicated)).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+  });
+
+  describe('a raster that answers differently after validation', () => {
+    const [color, alpha, wider] = [rowPlane(64, 4), rowPlane(64, 1), rowPlane(128, 4)];
+    // Each getter answers as the model was validated until `validated` returns true.
+    it.each([
+      {
+        case: 'width',
+        raster: (validated: () => boolean): RasterItem => ({
+          kind: 'raster',
+          get width() {
+            return validated() ? 1 : 64;
+          },
+          height: 1,
+          bounds: { x: 0, y: 0, width: 64, height: 1 },
+          color: { space: 'cmyk', samples: color },
+          alpha,
+        }),
+      },
+      {
+        case: 'samples',
+        raster: (validated: () => boolean): RasterItem => ({
+          kind: 'raster',
+          width: 64,
+          height: 1,
+          bounds: { x: 0, y: 0, width: 64, height: 1 },
+          color: {
+            space: 'cmyk',
+            get samples() {
+              return validated() ? wider : color;
+            },
+          },
+          alpha,
+        }),
+      },
+    ])('is refused when its $case changes', ({ raster }) => {
+      let validated = false;
+      const changed = model([{ name: 'Art', items: [raster(() => validated)] }]);
+      const prepared = prepareDocument(changed);
+      const draw = () => drawPage(createDocument(), changed, prepared, { compatibility: 'illustrator-17', planes: createRasterPlaneStore() });
+      expect(draw).not.toThrow();
+      validated = true;
+      expect(draw).toThrow(ValidationError);
+      expect(draw).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    });
   });
 });
 

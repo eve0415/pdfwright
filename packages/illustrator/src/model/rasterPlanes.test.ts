@@ -1,4 +1,4 @@
-import { contiguousStreamBytes, createImagePlaneEncoder, inflateZlib, joinFlateRuns, md5 } from '@pdfwright/core';
+import { ValidationError, contiguousStreamBytes, createImagePlaneEncoder, inflateZlib, joinFlateRuns, md5 } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { createRasterPlaneStore, sampleBytes, sampleDigest } from './rasterPlanes.ts';
@@ -27,6 +27,26 @@ describe('the planes of one write', () => {
     const turned = store.plane(samples, { width: 2, height: 3, components: 1 });
     expect([turned.width, turned.height]).toStrictEqual([2, 3]);
     expect(store.plane(plane, layout)).toBe(plane);
+  });
+
+  // A transposed layout holds as many samples, so only a comparison of each dimension refuses it.
+  it.each([
+    { case: 'another width', other: { width: 2, height: 2, components: 1 } },
+    { case: 'another height', other: { width: 3, height: 1, components: 1 } },
+    { case: 'other components', other: { width: 3, height: 2, components: 4 } },
+    { case: 'the transposed size', other: { width: 2, height: 3, components: 1 } },
+  ] as const)('refuse a plane given for $case', ({ other }) => {
+    const plane = compressed();
+    const refused = () => createRasterPlaneStore().plane(plane, other);
+    expect(refused).toThrow(ValidationError);
+    expect(refused).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+  });
+
+  it('refuse a copy of a plane, whose fields could disagree with its run', () => {
+    const copy = { ...compressed() };
+    const refused = () => createRasterPlaneStore().plane(copy, layout);
+    expect(refused).toThrow(ValidationError);
+    expect(refused).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
   });
 
   it('invert a plane once into a run of 255 less each sample', () => {

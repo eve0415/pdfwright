@@ -7,9 +7,11 @@ import {
   createImagePlaneEncoder,
   inflateChunks,
   inflateZlib,
+  isImagePlane,
   joinFlateRuns,
   md5,
   prepareImagePlanes,
+  ValidationError,
 } from '@pdfwright/core';
 
 import { isUint8Array } from '../isUint8Array.ts';
@@ -48,7 +50,7 @@ const invertedRun = (plane: ImagePlane): FlateRun => {
 export interface RasterPlaneStore {
   /** Full-tint samples of a one-component plane, one array for each size. */
   readonly fullTint: (width: number, height: number) => Uint8Array;
-  /** The samples as a compressed plane. */
+  /** The samples as a compressed plane. A plane given as it is must be one `createImagePlaneEncoder` made with the layout's width, height and components, or it throws ValidationError with reason `illustrator-model`. */
   readonly plane: (samples: RasterSamples, layout: PlaneLayout) => ImagePlane;
   /** A run of 255 less each sample of a plane. */
   readonly inverted: (plane: ImagePlane) => FlateRun;
@@ -65,6 +67,10 @@ export const createRasterPlaneStore = (): RasterPlaneStore => {
     fullTint,
     plane: (samples, layout): ImagePlane => {
       if (!isUint8Array(samples)) {
+        // The plane is drawn and framed by the layout, so another size would make the declared byte count disagree with the bytes its run holds.
+        if (!isImagePlane(samples) || samples.width !== layout.width || samples.height !== layout.height || samples.components !== layout.components) {
+          throw new ValidationError('raster plane does not match the raster dimensions', 'illustrator-model');
+        }
         return samples;
       }
       const earlier = planes.get(samples);

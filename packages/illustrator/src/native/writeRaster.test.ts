@@ -1,8 +1,11 @@
 import type { RasterItem, SpotColor } from '../model/illustratorDocument.ts';
 import type { NativeRasterOptions } from './writeRaster.ts';
+import type { ImagePlane } from '@pdfwright/core';
 
-import { ResourceLimitError } from '@pdfwright/core';
+import { ResourceLimitError, ValidationError, createImagePlaneEncoder } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
+
+import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 
 import { nameBasedUuid } from './nameBasedUuid.ts';
 import { createNativeWriter } from './nativeWriter.ts';
@@ -182,5 +185,46 @@ describe('native rasters', () => {
     const refused = () => render(raster, { itemPath: 'layer/0' });
     expect(refused).toThrow(ResourceLimitError);
     expect(refused).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 53 - 1 }));
+  });
+});
+
+const imagePlane = (samples: Uint8Array, width: number, components: 1 | 4): ImagePlane => {
+  const encoder = createImagePlaneEncoder({ width, height: 1, components });
+  encoder.push(samples);
+  return encoder.finish();
+};
+// 64 CMYK pixels whose last bytes read as a native line if the declared byte count ends before them.
+const injected = encoder.encode('\r%INJECTED line\r');
+const colorSamples = Uint8Array.from({ length: 256 }, (_, index) =>
+  index < 256 - injected.length ? index % 251 : (injected[index - 256 + injected.length] ?? 0),
+);
+const alphaSamples = Uint8Array.from({ length: 64 }, (_, index) => 255 - index);
+
+const compatibility = 'illustrator-17';
+const planeRaster = (width: number): RasterItem => ({
+  kind: 'raster',
+  width,
+  height: 1,
+  bounds: { x: 0, y: 0, width: 64, height: 1 },
+  color: { space: 'cmyk', samples: imagePlane(colorSamples, 64, 4) },
+  alpha: imagePlane(alphaSamples, 64, 1),
+});
+
+describe('native rasters at compatibility 17', () => {
+  it('frames a plane by its own size', () => {
+    const bytes = render(planeRaster(64), { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() });
+    const text = latin1(bytes);
+    expect(text).toContain('] 64 1 0 Xh\r');
+    expect(text).toContain('%%BeginData: 259\rXI\n');
+    const start = text.indexOf('XI\n') + 3;
+    expect(bytes.slice(start, start + 320)).toStrictEqual(concat(colorSamples, alphaSamples));
+    expect(text.slice(start + 320)).toMatch(/^%%EndData\rXH\r/u);
+  });
+
+  it('refuses a plane of another size than the raster', () => {
+    const raster = planeRaster(1);
+    const refused = () => render(raster, { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() });
+    expect(refused).toThrow(ValidationError);
+    expect(refused).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
   });
 });
