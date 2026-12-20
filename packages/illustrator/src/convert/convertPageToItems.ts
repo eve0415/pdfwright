@@ -545,7 +545,7 @@ class PageReader {
       alpha === 1 &&
       sameShape(previous.draw.shape, shape);
     const stroke: PageStroke = { kind: 'stroke', chain, shape, paint: colour, approximation, overprint: paint.overprint, alpha, line, transform, paired };
-    // A stroke every placement refuses is written nowhere, so its colorant is not checked against the others.
+    // A stroke whose pen every placement refuses is written nowhere, so its colorant is not checked against the others. One left out as off the canvas or nested too deep still is, as a fill is, since that is known only once its placement is built.
     const written = colour.kind === 'process' || this.matrices.some(matrix => typeof penUnder(stroke, matrix) !== 'string');
     return !written || this.identified(colour) ? stroke : SPOT_IDENTITY;
   }
