@@ -188,7 +188,7 @@ export const dependsOnPath = ({ width, join, dash }: StrokeLine, matrix: AffineM
   return difference > sum * ROUNDING && (dash.length > 0 || (join === 'miter' && width > 0));
 };
 
-/** Whether a stroke of one scale, `penWidth` wide and dashed by `scaledDash`, keeps every dash end within 0.01 pt of where the pen of `matrix` draws it along `geometry`, the stroked path as `matrix` maps it, and every miter join by one of three tests: both miters reach at most 0.01 pt past their bevels, both strokes miter and their tips lie within 0.01 pt of each other, or each mitered tip lies within 0.01 pt of the other stroke's outline along the line from the corner through it (ISO 32000-1:2008, 8.4.3.5); `line` is in user space. */
+/** Whether a stroke of one scale, `penWidth` wide and dashed by `scaledDash`, keeps every dash end within 0.01 pt of where the pen of `matrix` draws it along `geometry`, the stroked path as `matrix` maps it, and every miter join (ISO 32000-1:2008, 8.4.3.5) by one of three tests: both miters reach at most 0.01 pt past their bevels, both strokes miter and their tips lie within 0.01 pt of each other, or each mitered tip lies within 0.01 pt of the other stroke's outline along the line from the corner through it; `line` is in user space. */
 export const keepsStroke = (geometry: PathGeometry, line: StrokeLine, matrix: AffineMatrix): boolean =>
   !dependsOnPath(line, matrix) ||
   ((line.dash.length === 0 || keepsDashes(geometry, singularValues(matrix))) &&
