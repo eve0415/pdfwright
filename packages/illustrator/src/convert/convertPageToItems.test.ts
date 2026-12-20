@@ -13,8 +13,10 @@ import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { convertPageToItems } from './convertPageToItems.ts';
 import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
+import { scaledDash } from './transform.ts';
 
 vi.mock(import('./pathGeometry.ts'), { spy: true });
+vi.mock(import('./transform.ts'), { spy: true });
 
 interface SourcePage {
   readonly content: string;
@@ -990,6 +992,27 @@ describe('convertPageToItems', () => {
       expect(refused('2 j 20 20 m 60 43 l 100 66 l 40 90 l')).toStrictEqual([]);
       // Without the bevels, the three corners themselves move by more.
       expect(refused('20 20 m 100 66 l 40 90 l')).toStrictEqual([{ construct: 'stroke-transform', count: 1 }]);
+    });
+
+    // A dash of 1,000 lengths on 20 strokes in 2 placements: the writer's rule for its phase, or the edge of the canvas, refuses each, for which the two lengths of its range are scaled and not the 1,000.
+    it.each([
+      { case: 'a negative phase', style: `[${'1 '.repeat(1000)}] -1 d`, at: 0, construct: 'stroke-style' },
+      { case: 'a place off the canvas', style: `[${'1 '.repeat(1000)}] 0 d`, at: 9000, construct: 'off-canvas' },
+    ])('scales no long dash for strokes refused for $case', ({ style, at, construct }) => {
+      const content = `0 0 0 1 K ${style} ${`${String(at)} 0 10 10 re S `.repeat(20)}`;
+      vi.mocked(scaledDash).mockClear();
+      const { placements } = convert({ content }, { placements: [AT_ORIGIN, AT_ORIGIN] });
+      expect(placements.map(({ refused }) => refused)).toStrictEqual([[{ construct, count: 20 }], [{ construct, count: 20 }]]);
+      expect(vi.mocked(scaledDash).mock.calls.map(([dash]) => dash.array.length)).toStrictEqual(Array.from({ length: 40 }, () => 2));
+    });
+
+    it('counts a dash against maxItemPoints before scaling it', () => {
+      vi.mocked(scaledDash).mockClear();
+      const page = loadDocument(sourcePdf(stroked(`[${'1 '.repeat(1000)}] 0 d`)));
+      expect(() => convertPageToItems(page, 0, { placements: [AT_ORIGIN], maxItemPoints: 1003 })).toThrow(
+        expect.objectContaining({ reason: 'max-item-points' }),
+      );
+      expect(vi.mocked(scaledDash).mock.calls.map(([dash]) => dash.array.length)).toStrictEqual([2]);
     });
 
     it('maps the path of a stroke again to judge it only under an uneven matrix', () => {

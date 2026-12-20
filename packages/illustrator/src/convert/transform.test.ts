@@ -3,7 +3,7 @@ import type { AffineMatrix } from './convertPageToItems.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { keepsStroke, scaledDash, singularValues } from './transform.ts';
+import { dashRange, keepsStroke, scaledDash, singularValues } from './transform.ts';
 
 describe('singularValues', () => {
   it.each([
@@ -23,6 +23,24 @@ describe('singularValues', () => {
 it('scales exact dash lengths and an exact phase by the mean scale', () => {
   const dash = { array: [{ numerator: 1n, denominator: 2n }, 3], phase: { numerator: 3n, denominator: 4n } };
   expect(scaledDash(dash, [3, 0, 0, 1, 5, 6])).toStrictEqual({ array: [1, 6], phase: 1.5 });
+});
+
+it('gives the shortest positive and the longest dash length, reading each array once', () => {
+  let reads = 0;
+  const counted: Array<number> = [];
+  for (const [at, length] of [3, 0, 0.5, 7, 2].entries()) {
+    Object.defineProperty(counted, at, {
+      get: () => {
+        reads++;
+        return length;
+      },
+    });
+  }
+  expect([dashRange(counted), dashRange(counted)]).toStrictEqual([
+    [0.5, 7],
+    [0.5, 7],
+  ]);
+  expect(reads).toBe(5);
 });
 
 const path = (start: Point, segments: ReadonlyArray<Segment>, closed = true): PathGeometry => ({ subpaths: [{ start, segments, closed }] });

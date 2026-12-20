@@ -35,7 +35,7 @@ import { ItemPoints, convertSettings } from './convertOptions.ts';
 import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsEncloseArea } from './convertText.ts';
 import { ImageReads, defaultSpace, orientation, readPageImage } from './pageImages.ts';
 import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
-import { ACCURACY, compose, dependsOnPath, keepsStroke, penWidth, scaledDash, singularValues } from './transform.ts';
+import { ACCURACY, compose, dashRange, dependsOnPath, keepsStroke, penWidth, scaledDash, singularValues } from './transform.ts';
 
 /** An affine matrix `[a, b, c, d, e, f]`, mapping x y to a·x + c·y + e, b·x + d·y + f (ISO 32000-1:2008, 8.3.4). */
 export type AffineMatrix = readonly [a: number, b: number, c: number, d: number, e: number, f: number];
@@ -87,7 +87,7 @@ export interface ConvertPageToItemsOptions {
   /** The most bytes the whole call may process, the walk and every read of an image together, through one budget of `createBudget` that nests inside a caller's own; past it ResourceLimitError `max-processed-bytes`. By default each read is bounded by the document's limits alone. */
   readonly maxProcessedBytes?: number;
   /**
-   * The most points the items of every placement may hold together, 2,097,152 by default: each control point of each path and clip in the result, each subpath's start included, of each placement's own `clip` and box clip too, four for each raster, and the dash lengths of each stroked paint, counted each time the result holds it and before it is added (CWE-770); the points of a text paint's glyphs are checked against what remains before their outlines are mapped, but for one glyph at a time where an uneven matrix makes a stroke depend on them, and those of a text clip's glyphs are counted from before its outline is mapped for as long as its placement keeps it, including a clip whose paints are later refused, so that text past it throws even where its items would be refused as off the canvas. The model holds a point as an array in a segment object, about 118 to 146 bytes of heap on Node, so the default bounds the result's vector heap at about 250 to 300 MiB, where `maxPathPoints` counts the walk's points once however many placements copy them. Past it, ResourceLimitError `max-item-points`.
+   * The most points the items of every placement may hold together, 2,097,152 by default: each control point of each path and clip in the result, each subpath's start included, of each placement's own `clip` and box clip too, four for each raster, and the dash lengths of each stroked paint, counted each time the result holds it and before it is added, or a dash scaled (CWE-770); the points of a text paint's glyphs are checked against what remains before their outlines are mapped, but for one glyph at a time where an uneven matrix makes a stroke depend on them, and those of a text clip's glyphs are counted from before its outline is mapped for as long as its placement keeps it, including a clip whose paints are later refused, so that text past it throws even where its items would be refused as off the canvas. The model holds a point as an array in a segment object, about 118 to 146 bytes of heap on Node, so the default bounds the result's vector heap at about 250 to 300 MiB, where `maxPathPoints` counts the walk's points once however many placements copy them. Past it, ResourceLimitError `max-item-points`.
    * Neither this nor `maxRasterBytes` bounds the native data `writeIllustratorPdf` writes, which grows with each placement of a raster even when the placements share its samples: about 510 placements of a design with one 300 × 300 image pass `readIllustratorPdf`'s default `maxNativeBytes` of 256 MiB.
    */
   readonly maxItemPoints?: number;
@@ -361,21 +361,37 @@ const keepsShape = ({ shape, line }: PageStroke, matrix: AffineMatrix, pen: Affi
   return shape.every(glyph => glyphGeometries([glyph], matrix).every(geometry => keepsStroke(geometry, line, pen)));
 };
 
-// The stroke as it is written under `matrix`, the page's space to model coordinates, or why it is not: its pen is an ellipse whose edge moves by more than 0.01 pt between its axes (ISO 32000-1:2008, 8.4.3.2) or moves a miter tip or a dash by as much, or the writer refuses its width, miter limit or dash.
-const strokeUnder = (stroke: PageStroke, matrix: AffineMatrix): Stroke | 'stroke-transform' | 'stroke-width' | 'stroke-style' => {
-  const { line, transform, paint, overprint } = stroke;
+// The pen a stroke is written with: its matrix, from user space to model coordinates, and the one width it draws.
+interface Pen {
+  readonly matrix: AffineMatrix;
+  readonly width: number;
+}
+
+// The pen of the stroke under `matrix`, the page's space to model coordinates, or why it is not written: the pen is an ellipse whose edge moves by more than 0.01 pt between its axes (ISO 32000-1:2008, 8.4.3.2), the writer refuses its width, miter limit or dash, or it moves a miter tip or a dash by as much. What takes constant time is judged first, and a dash by its range, so that a long dash costs a refused stroke nothing.
+const penUnder = (stroke: PageStroke, matrix: AffineMatrix): Pen | 'stroke-transform' | 'stroke-width' | 'stroke-style' => {
+  const { line, transform } = stroke;
   // ISO 32000-1:2008, 8.4.3.2: the pen of text too is in user space, which the paint's matrix maps to the page, not in text space.
   const pen = compose(transform, matrix);
   const width = penWidth(line.width, pen);
-  if (width === undefined || !keepsShape(stroke, matrix, pen)) {
+  if (width === undefined) {
     return 'stroke-transform';
   }
   if (exceedsStrokeWidthLimit(width)) {
     return 'stroke-width';
   }
-  const style = strokeStyle(line, pen);
-  return strokeStyleProblem(style) === undefined ? { paint, width, ...(overprint ? { overprint } : null), ...style } : 'stroke-style';
+  const { miterLimit, dash, dashPhase: phase } = line;
+  if (strokeStyleProblem(dash.length === 0 ? { miterLimit } : { miterLimit, dash: scaledDash({ array: dashRange(dash), phase }, pen) }) !== undefined) {
+    return 'stroke-style';
+  }
+  return keepsShape(stroke, matrix, pen) ? { matrix: pen, width } : 'stroke-transform';
 };
+
+const strokeOf = ({ line, paint, overprint }: PageStroke, { matrix, width }: Pen): Stroke => ({
+  paint,
+  width,
+  ...(overprint ? { overprint } : null),
+  ...strokeStyle(line, matrix),
+});
 
 // Reads the page's paints one at a time as fills, strokes and refusals that no placement changes, in paint order. Each clip node and each pair of a clip and a draw of the transparency groups is resolved once, since the walk shares them between paints; a paint that shows nothing is dropped and a refusal kept once per construct with its count, so what is held grows only with what the placements will hold.
 class PageReader {
@@ -530,7 +546,7 @@ class PageReader {
       sameShape(previous.draw.shape, shape);
     const stroke: PageStroke = { kind: 'stroke', chain, shape, paint: colour, approximation, overprint: paint.overprint, alpha, line, transform, paired };
     // A stroke every placement refuses is written nowhere, so its colorant is not checked against the others.
-    const written = colour.kind === 'process' || this.matrices.some(matrix => typeof strokeUnder(stroke, matrix) !== 'string');
+    const written = colour.kind === 'process' || this.matrices.some(matrix => typeof penUnder(stroke, matrix) !== 'string');
     return !written || this.identified(colour) ? stroke : SPOT_IDENTITY;
   }
 
@@ -868,6 +884,13 @@ const rasterOf = (draw: PageRaster, matrix: AffineMatrix): RasterItem | 'image-t
   return { kind: 'raster', width, height, bounds, color, alpha: planes.alpha };
 };
 
+// What one paint adds to a placement, built in steps so that nothing is mapped or scaled for a paint that is then refused.
+interface Paints {
+  readonly outlines: () => ReadonlyArray<PathGeometry>;
+  readonly dashLengths: number;
+  readonly itemsOf: (outlines: ReadonlyArray<PathGeometry>) => ReadonlyArray<PathItem | RasterItem>;
+}
+
 // The items of one placement, built from the page's draws by mapping their coordinates with `matrix`, the page's space to model coordinates, inside a clipping group of the box where `box` is given.
 const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix, box: PathGeometry | undefined, points: ItemPoints): PlacedItems => {
   const { draws, refusals } = page;
@@ -903,21 +926,21 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     return known;
   };
   const placedOnCanvas = onCanvas(placement.clip) && (box === undefined || onCanvas(box));
-  // Adds the items of one paint, all of `kind`, inside their containers, or gives the construct that keeps the writer from writing one of them there and adds none; the items are built once they are known to nest.
+  // Adds the items of one paint, all of `kind`, inside their containers, or gives the construct that keeps the writer from writing one of them there and adds none. Their outlines, a raster's being its rectangle, are built once they are known to nest, and the items from them, with the dash of `dashLengths` lengths their stroke shares, once they are known to be on the canvas and their points are counted.
   const emit = (
     { containers, levels }: Chain,
     kind: 'path' | 'raster',
-    itemsOf: () => ReadonlyArray<PathItem | RasterItem>,
+    { outlines: outlinesOf, dashLengths, itemsOf }: Paints,
     alpha: number,
   ): 'nesting-depth' | 'off-canvas' | undefined => {
     // A path is drawn inside one q of its own, and a raster inside two, its own and the image operator's.
     if (base + levels + PAGE_NESTING[kind] + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
       return 'nesting-depth';
     }
-    const items = itemsOf();
+    const outlines = outlinesOf();
     if (
       !placedOnCanvas ||
-      !items.every(item => onCanvas(item.kind === 'path' ? item.geometry : boundsOutline(item.bounds))) ||
+      !outlines.every(outline => onCanvas(outline)) ||
       containers.some(container => 'id' in container && !areaOfNode(container).onCanvas)
     ) {
       return 'off-canvas';
@@ -927,15 +950,10 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       depth++;
     }
     // The points the items add to the result, counted before they are added: their own, a raster's four corners, the dash lengths of the one stroke a paint's items share, those of each clipping group opened for them, and with the placement's first item those of its clip and box.
-    for (const item of items) {
-      if (item.kind === 'path') {
-        points.countGeometry(item.geometry);
-      } else {
-        points.count(4);
-      }
+    for (const outline of outlines) {
+      points.countGeometry(outline);
     }
-    const [first] = items;
-    points.count(first?.kind === 'path' ? (first.stroke?.dash?.array.length ?? 0) : 0);
+    points.count(dashLengths);
     for (const container of containers.slice(depth)) {
       if ('id' in container) {
         const area = areaOfNode(container);
@@ -963,7 +981,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       open.push({ container, items });
     }
     // ISO 32000-1:2008, 11.4 and 11.6.6: an object at alpha a composites as a group holding it alone at opacity a.
-    (open.at(-1)?.items ?? inner).push(...items.map((item): Item => (alpha < 1 ? { kind: 'group', opacity: alpha, items: [item] } : item)));
+    (open.at(-1)?.items ?? inner).push(...itemsOf(outlines).map((item): Item => (alpha < 1 ? { kind: 'group', opacity: alpha, items: [item] } : item)));
     return undefined;
   };
   for (let at = 0; at < draws.length; at++) {
@@ -977,7 +995,10 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     }
     if (draw.kind === 'image') {
       const raster = rasterOf(draw, matrix);
-      const outcome = typeof raster === 'string' ? raster : emit(draw.chain, 'raster', () => [raster], draw.alpha);
+      const outcome =
+        typeof raster === 'string'
+          ? raster
+          : emit(draw.chain, 'raster', { outlines: () => [boundsOutline(raster.bounds)], dashLengths: 0, itemsOf: () => [raster] }, draw.alpha);
       if (outcome === undefined) {
         approximate(draw);
       } else {
@@ -1003,9 +1024,23 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       return geometriesOf(draw, matrix);
     };
     if (draw.kind === 'stroke') {
-      const stroke = strokeUnder(draw, matrix);
+      const pen = penUnder(draw, matrix);
       const outcome =
-        typeof stroke === 'string' ? stroke : emit(draw.chain, 'path', () => geometries().map(geometry => ({ kind: 'path', geometry, stroke })), draw.alpha);
+        typeof pen === 'string'
+          ? pen
+          : emit(
+              draw.chain,
+              'path',
+              {
+                outlines: geometries,
+                dashLengths: draw.line.dash.length,
+                itemsOf: outlines => {
+                  const stroke = strokeOf(draw, pen);
+                  return outlines.map(geometry => ({ kind: 'path', geometry, stroke }));
+                },
+              },
+              draw.alpha,
+            );
       if (typeof outcome === 'string') {
         refuse(outcome);
       } else {
@@ -1014,24 +1049,33 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       continue;
     }
     const fill = draw.overprint ? { paint: draw.paint, overprint: true } : { paint: draw.paint };
-    const paired = pair === undefined ? undefined : strokeUnder(pair, matrix);
-    if (typeof paired === 'string') {
-      refuse(paired);
+    const pen = pair === undefined ? undefined : penUnder(pair, matrix);
+    if (typeof pen === 'string') {
+      refuse(pen);
     }
-    const stroke = typeof paired === 'string' ? undefined : paired;
-    // A stroke needs the ends of the subpaths it does not close, which make no difference to the fill painted with it (ISO 32000-1:2008, 8.5.3.1); every subpath of a glyph is closed.
-    const outline = stroke !== undefined && 'segments' in draw.shape ? strokeGeometryOf(draw.shape, matrix) : undefined;
+    const stroked = pair === undefined || pen === undefined || typeof pen === 'string' ? undefined : { draw: pair, pen };
     const outcome = emit(
       draw.chain,
       'path',
-      () =>
-        geometries().map(geometry => (stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry: outline ?? geometry, fill, stroke })),
+      {
+        outlines: geometries,
+        dashLengths: stroked?.draw.line.dash.length ?? 0,
+        itemsOf: outlines => {
+          if (stroked === undefined) {
+            return outlines.map(geometry => ({ kind: 'path', geometry, fill }));
+          }
+          const stroke = strokeOf(stroked.draw, stroked.pen);
+          // A stroke needs the ends of the subpaths it does not close, which make no difference to the fill painted with it (ISO 32000-1:2008, 8.5.3.1); every subpath of a glyph is closed.
+          const open = 'segments' in draw.shape ? strokeGeometryOf(draw.shape, matrix) : undefined;
+          return outlines.map(geometry => ({ kind: 'path', geometry: open ?? geometry, fill, stroke }));
+        },
+      },
       draw.alpha,
     );
     if (outcome !== undefined) {
-      refuse(outcome, stroke === undefined ? 1 : 2);
+      refuse(outcome, stroked === undefined ? 1 : 2);
     } else {
-      approximate(draw, stroke === undefined ? undefined : pair);
+      approximate(draw, stroked?.draw);
     }
   }
   for (const { held } of areas.values()) {

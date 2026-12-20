@@ -34,6 +34,24 @@ export const scaledDash = ({ array, phase }: DashPattern, matrix: AffineMatrix):
   return { array: array.map(length => coordinateNumber(length) * scale), phase: coordinateNumber(phase) * scale };
 };
 
+// The shortest positive and the longest length of each dash array read so far.
+const ranges = new WeakMap<ReadonlyArray<number>, readonly [number, number]>();
+
+/** The shortest positive and the longest length of a dash array, which decide whether the writer takes all of them; each array is read once, since the walk shares one between every stroke it is set for (CWE-407). */
+export const dashRange = (array: ReadonlyArray<number>): readonly [number, number] => {
+  let range = ranges.get(array);
+  if (range === undefined) {
+    let [shortest, longest] = [Number.POSITIVE_INFINITY, 0];
+    for (const length of array) {
+      shortest = length > 0 ? Math.min(shortest, length) : shortest;
+      longest = Math.max(longest, length);
+    }
+    range = [shortest, longest];
+    ranges.set(array, range);
+  }
+  return range;
+};
+
 const distance = ([x, y]: Point, [u, v]: Point): number => {
   const dx = coordinateNumber(u) - coordinateNumber(x);
   const dy = coordinateNumber(v) - coordinateNumber(y);
