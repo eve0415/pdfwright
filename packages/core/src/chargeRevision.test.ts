@@ -48,6 +48,7 @@ import expected from './chargeRevisionCharges.json';
 import { keptFormContentPage, keptFormCountPage } from './content/keptFormContentFixture.ts';
 import { imageJpeg } from './document/encodedImageFixture.ts';
 import { largeCidPage, largeCollectionCidPage, largeCollectionCidProvider } from './font/testing/largeCidPage.ts';
+import { nonFiniteOutlinePage } from './font/testing/nonFiniteOutlinePage.ts';
 import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, Q_EIGHT, sof, sos } from './testing/jpegFixture.ts';
 import { syntheticCffTable } from './testing/syntheticCff.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
@@ -323,6 +324,7 @@ const expectedInputs = {
   paintGroupsSource: '2faed7479db7eb822dd93e3601a3be0a0281310b5dc97599a2f6ee4d8a9c9b1a',
   overprintSource: '5121d5d616ce19e44b95053800d225d623ec9937c06c79d3366882e85074b2b9',
   shadingOverprintSource: '15047ebaa543ae32cd57d57cbbca651d58b8af09d1906043c79edc3fc2fb1d49',
+  nonFiniteOutlineSource: '8ec8b8a794fe055242189938f062795b921773db1b970293671144f14eed80c2',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -3980,6 +3982,7 @@ const inputs = {
   paintGroupsSource: paintGroupsSource(),
   overprintSource: overprintSource(),
   shadingOverprintSource: shadingOverprintSource(),
+  nonFiniteOutlineSource: nonFiniteOutlinePage(),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -4953,6 +4956,9 @@ const chargeMeasurements = () => {
         };
       }),
     'walkGeometry.lostTextClip': () => charged(inputs.lostTextClipSource, document => walkGeometry(document, 0, () => undefined)),
+    // Three fonts whose glyph A has an outline point no double holds, filled and clipping under glyphOutlines read: each glyph is unavailable, so that no use of an outline is charged its points.
+    'walkGeometry.nonFiniteOutlines': () =>
+      charged(inputs.nonFiniteOutlineSource, document => walkGeometry(document, 0, () => undefined, { glyphOutlines: 'read' })),
     'walkPaints.optionalContentGroups': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.paintGroupsSource, { parsedObjectCacheBytes: 0 });

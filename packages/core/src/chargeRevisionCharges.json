@@ -1,5 +1,5 @@
 {
-  "revision": 87,
+  "revision": 88,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -101,6 +101,7 @@
     "walkGeometry.glyphOutlinesClip": 7800,
     "walkGeometry.clipGroups": 26742,
     "walkGeometry.lostTextClip": 1882,
+    "walkGeometry.nonFiniteOutlines": 19042,
     "walkPaints.optionalContentGroups": 32226,
     "walkPaints.overprint": 16874,
     "walkPaints.shadingOverprint": 27110,
