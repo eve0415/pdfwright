@@ -45,7 +45,7 @@ interface CheckedOptions {
   readonly level?: DeflateOptions['level'];
 }
 
-// Unknown keys are ignored, as writeIllustratorPdf ignores them; the creator's characters are checked where the native header is written, still before any change.
+// Unknown keys are ignored, as writeIllustratorPdf ignores them.
 const checkOptions = (options: unknown): CheckedOptions => {
   if (options === undefined) {
     return {};
@@ -59,7 +59,8 @@ const checkOptions = (options: unknown): CheckedOptions => {
     throw new InvalidArgumentError('compression level must be from 0 to 9');
   }
   const creator: unknown = 'creator' in options ? options.creator : undefined;
-  if (creator !== undefined && typeof creator !== 'string') {
+  // The rule writeHeader applies, checked here so that the options are refused before the model is read.
+  if (creator !== undefined && (typeof creator !== 'string' || /[^ -~]/u.test(creator))) {
     throw new InvalidArgumentError('creator requires printable ASCII');
   }
   return { ...(creator === undefined ? null : { creator }), ...(checkedLevel === undefined ? null : { level: checkedLevel }) };
@@ -86,11 +87,11 @@ const readPieceInfo = (document: LoadedDocument, value: PdfObject | undefined): 
 /**
  * Writes the Illustrator-native copy of `model` into the page-piece data of the document's only page, in the form of files saved by Illustrator at compatibility 17, and sets the page's `LastModified` to the model's `lastModified`, which the Illustrator entry carries too (ISO 32000-1:2008, 14.5).
  *
- * The function draws nothing and reads neither the page's content nor its resources; it reads only the boxes the size check needs, and changes none of them. The caller keeps the page and the artwork the same: Illustrator opens the native copy in place of the page. A spot whose `nameBytes` are not its name in UTF-8 is recovered by `readIllustratorPdf` only from a page that paints it under those bytes.
+ * The function draws nothing and reads neither the page's content nor its resources; it reads only the boxes the size check needs, and changes none of them. The caller keeps the page and the artwork the same, since a PDF reader shows the page and Illustrator edits the native copy. A spot whose `nameBytes` are not its name in UTF-8 is recovered by `readIllustratorPdf` only from a page that paints it under those bytes.
  *
  * Every check runs before the document changes, in this order: the options, where a value other than an object or undefined, a `level` that is not an integer from 0 to 9 and a `creator` that is not printable ASCII raise `InvalidArgumentError`; the model, which `ValidationError` with reason `illustrator-model` refuses as `writeIllustratorPdf` does, with miter limits and dashes judged at ten fractional digits, since no page is drawn; a model of more than one artboard, `UnsupportedFeatureError` with reason `illustrator-artboards`; a document of other than one page, `ValidationError` with reason `illustrator-page-count`; a page whose TrimBox, reduced to its MediaBox and scaled by its UserUnit, differs from the artboard by more than 0.005 pt on a side, `ValidationError` with reason `illustrator-page-size`; and a page PieceInfo that is not a dictionary, `ParseError`. Unknown option keys are ignored.
  *
- * The Illustrator entry of the page's PieceInfo is replaced and other applications' entries are kept as written, an indirect PieceInfo keeping its object number. The objects of an earlier entry that came from the source file are left as unreferenced objects, since the page or the document can use them too, so a document loaded, attached and saved in full again and again keeps the earlier copies' objects in each save. The streams an earlier call added to the same `LoadedDocument` are deleted, unless the caller has deleted or replaced them.
+ * The Illustrator entry of the page's PieceInfo is replaced and other applications' entries are kept as written, an indirect PieceInfo keeping its object number. The objects of an earlier entry that came from the source file are left as unreferenced objects, since the page or the document can use them too, so a document loaded, attached and saved in full again and again keeps the earlier copies' objects in each save. The streams an earlier call added to the same `LoadedDocument` are deleted, except any the caller has since deleted or set to an object that is not a stream.
  *
  * The caller saves, and passes `digest` as the second string of the file identifier, `document.save({ fileIdentifier: [first, digest] })`, where `first` is the first string of the `ID` in `document.structure.trailer`, or the digest itself when the source has no `ID` (ISO 32000-1:2008, 14.4).
  */

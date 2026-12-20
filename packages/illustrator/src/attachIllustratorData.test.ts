@@ -344,10 +344,15 @@ describe('attachIllustratorData', () => {
       expect(saves(document)).toStrictEqual(untouched);
     });
 
-    it('counts the artboards before the pages, and checks the model before both', () => {
+    it('checks the options, then the model, then the artboards, then the pages', () => {
       expect(() => attachIllustratorData(loadDocument(twoPages), twoArtboards)).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
       const invalidTwoArtboards = { ...twoArtboards, layers: duplicateLayers.layers };
       expect(() => attachIllustratorData(loadDocument(twoPages), invalidTwoArtboards)).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      const refused = (): void => {
+        attachIllustratorData(loadDocument(twoPages), invalidTwoArtboards, { creator: 'Illustrator ®' });
+      };
+      expect(refused).toThrow(InvalidArgumentError);
+      expect(refused).toThrow(/creator/u);
     });
   });
 
