@@ -4,7 +4,7 @@ import type { MissingFont } from '../../font/glyph/fontProvider.ts';
 import type { ReadonlyPdfDirectObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
-import type { FontGlyphOutline, GlyphOutlineFont, GlyphOutlineReaderOptions } from './glyphOutlineReader.ts';
+import type { FontGlyphOutline, GlyphOutlineFont, GlyphOutlineReader, GlyphOutlineReaderOptions } from './glyphOutlineReader.ts';
 import type { PaintGlyphOutline, WalkGeometryOptions } from './walkGeometry.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -13,7 +13,9 @@ import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { writtenForm } from '../../font/writtenForm.ts';
 import { pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
+import { ownedCopy } from '../../object/publicObject.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { dictNumber, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
@@ -542,6 +544,95 @@ describe('what the reader keeps between calls', () => {
     const after = side(read(FONT, [65]).get(65));
     // At 2,048 units to the em, a square of 200 is 97.65625 glyph space units and one of 900 439.453125.
     expect([before, after]).toStrictEqual([97.65625, 439.453125]);
+  });
+});
+
+// A simple TrueType font written directly with a Pad entry of `pad`, an integer or a string, so that each pad gives another written form.
+const padded = (pad: number | string): string => SIMPLE_TRUETYPE.replace(/>>$/u, `/Pad ${typeof pad === 'number' ? String(pad) : `(${pad})`}>>`);
+// The fonts of array 129, written directly, as LoadedDocument.read gives them.
+const arrayFonts = (document: LoadedDocument): ReadonlyArray<GlyphOutlineFont> => {
+  const array = document.read(pdfReference(129, 0));
+  return (array.kind === 'array' ? array.items : []).flatMap(item => (item.kind === 'dictionary' ? [item] : []));
+};
+
+// A reader of a document whose array 129 holds `fonts`, each embedding PROGRAM, and the figure `call` charges after the reader read each of them once for A, in order.
+const chargedAfterEach = (fonts: ReadonlyArray<string>, call: (read: GlyphOutlineReader, fonts: ReadonlyArray<GlyphOutlineFont>) => void): number => {
+  const document = loadDocument(textPdfBytes({ pages: [], objects: [...simpleTrueType(PROGRAM).slice(1), { number: 129, body: `[${fonts.join(' ')}]` }] }));
+  const read = createGlyphOutlineReader(document);
+  const given = arrayFonts(document);
+  for (const font of given) {
+    read(font, [65]);
+  }
+  return charged(document, () => {
+    call(read, given);
+  });
+};
+
+describe('the bounds of what the reader keeps', () => {
+  it('keeps what it read of 1,024 fonts, and reads the first again once 1,025 were read', () => {
+    const figures = [1024, 1025].map(count => {
+      const objects = [...simpleTrueType(PROGRAM).slice(1), ...Array.from({ length: count }, (_, index) => ({ number: 1000 + index, body: SIMPLE_TRUETYPE }))];
+      const document = loadDocument(textPdfBytes({ pages: [], objects }));
+      const read = createGlyphOutlineReader(document);
+      for (let index = 0; index < count; index++) {
+        read(pdfReference(1000 + index, 0), [65]);
+      }
+      return charged(document, () => read(pdfReference(1000, 0), [65]));
+    });
+    // A's 4 points at 16 bytes each, 64; once the reads of the first font were dropped, which drops its program, the program decoded again and A's outline read again, 1,156.
+    expect(figures).toStrictEqual([64, 1156]);
+  });
+
+  it('keeps the keys of 1,024 direct fonts, and reads the first again once 1,025 were read', () => {
+    const figures = [1024, 1025].map(count =>
+      chargedAfterEach(
+        Array.from({ length: count }, (_, index) => padded(index)),
+        (read, fonts) => {
+          const [first] = fonts;
+          if (first !== undefined) {
+            read(first, [65]);
+          }
+        },
+      ),
+    );
+    // As for fonts by reference: the reads of the first font are dropped at the 1,025th font with its key, at the same count.
+    expect(figures).toStrictEqual([64, 1156]);
+  });
+
+  it('keeps the key of a direct font whose written form is 4,194,304 bytes, and not of one a byte longer', () => {
+    // Each call charges the walk that writes the form a processed byte for each step past MAX_COMPARED_FONT_STEPS, about one for each byte of the pad, and A's 64; a font given a new key reads A's outline again, 128 more beside the form's extra byte.
+    const forms: Array<number | undefined> = [];
+    const figures = [4_194_154, 4_194_155].map(pad =>
+      chargedAfterEach([padded('a'.repeat(pad))], (read, fonts) => {
+        const [font] = fonts;
+        if (font !== undefined) {
+          forms.push(writtenForm(ownedCopy(font), Number.MAX_SAFE_INTEGER).bytes?.length);
+          read(font, [65]);
+        }
+      }),
+    );
+    expect([forms, figures]).toStrictEqual([
+      [4_194_304, 4_194_305],
+      [4_190_237, 4_190_366],
+    ]);
+  });
+
+  it('keeps the keys of two direct fonts whose written forms are 4,194,304 bytes together, and drops the first for a byte more', () => {
+    // The first font, kept, is charged A's 64; dropped, it takes a new key and reads A's outline again, 128 more.
+    const forms: Array<number> = [];
+    const figures = [4_193_997, 4_193_998].map(pad =>
+      chargedAfterEach([padded('a'.repeat(10)), padded('a'.repeat(pad))], (read, fonts) => {
+        forms.push(fonts.reduce((total, font) => total + (writtenForm(ownedCopy(font), Number.MAX_SAFE_INTEGER).bytes?.length ?? 0), 0));
+        const [first] = fonts;
+        if (first !== undefined) {
+          read(first, [65]);
+        }
+      }),
+    );
+    expect([forms, figures]).toStrictEqual([
+      [4_194_304, 4_194_305],
+      [64, 192],
+    ]);
   });
 });
 
