@@ -12,12 +12,14 @@ import type {
   Stroke,
   Subpath,
 } from './illustratorDocument.ts';
+import type { Length } from '@pdfwright/core';
 
-import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, formatLength, formatNumber, isImagePlane } from '@pdfwright/core';
+import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, add, formatLength, formatNumber, isImagePlane, pt, subtract } from '@pdfwright/core';
 
 import { isUint8Array } from '../isUint8Array.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 
+import { ARTBOARD_LIMIT, matchesArtboard } from './artboardPages.ts';
 import { coordinateNumber } from './coordinateNumber.ts';
 import { firstArtboard } from './firstArtboard.ts';
 import { plateSpot, swatchNameKey, swatchPlate } from './processSwatch.ts';
@@ -222,6 +224,9 @@ const validateArtboards = (document: IllustratorDocument): void => {
   if (!Array.isArray(artboards) || artboards.length === 0) {
     throw new ValidationError('artboards must be a non-empty array', 'illustrator-model');
   }
+  if (artboards.length > ARTBOARD_LIMIT) {
+    throw new ValidationError(`a document cannot have more than ${String(ARTBOARD_LIMIT)} artboards`, 'illustrator-model');
+  }
   for (const [index, artboard] of document.artboards.entries()) {
     knownFields(artboard, ['x', 'y', 'width', 'height', 'name'], 'artboard');
     const width = coordinate(artboard.width, 'artboard width');
@@ -259,6 +264,29 @@ const fills = (samples: unknown, { width, height }: RasterItem, components: 1 | 
   return isImagePlane(samples) && samples.width === width && samples.height === height && samples.components === components;
 };
 
+const lengthOf = (value: Coordinate): Length => (typeof value === 'number' ? pt(value) : value);
+
+// A side of an artboard as the native copy writes its two corners.
+const nativeSide = (corner: Coordinate, side: Coordinate): Length => {
+  const low = coordinateNumber(corner);
+  return subtract(pt(Number(formatNativeNumber(low + coordinateNumber(side)))), pt(Number(formatNativeNumber(low))));
+};
+
+// The page of each of several artboards has to be its artboard's size as the reader measures both: the TrimBox from its edges as the page writes them, and the artboard from its corners as the native copy does.
+const checkPageSizes = ({ artboards, bleed = 0 }: IllustratorDocument, fractionDigits: number): void => {
+  if (artboards.length < 2) {
+    return;
+  }
+  const sides = typeof bleed === 'number' || 'numerator' in bleed ? { left: bleed, bottom: bleed } : bleed;
+  const written = (value: Length): Length => pt(Number(formatLength(value, fractionDigits)));
+  const pageSide = (edge: Coordinate, side: Coordinate): Length => subtract(written(add(lengthOf(edge), lengthOf(side))), written(lengthOf(edge)));
+  for (const [index, { x = 0, y = 0, width, height }] of artboards.entries()) {
+    if (!matchesArtboard(pageSide(sides.left, width), nativeSide(x, width)) || !matchesArtboard(pageSide(sides.bottom, height), nativeSide(y, height))) {
+      throw new ValidationError(`fractionDigits rounds page ${String(index + 1)} away from the size of its artboard`, 'illustrator-page-size');
+    }
+  }
+};
+
 /** Validates every model value before any output is emitted, with the page's reals written with `fractionDigits` fractional digits, 5 by default. */
 export const validateDocument = (document: IllustratorDocument, fractionDigits = 5): void => {
   knownFields(document, ['artboards', 'bleed', 'layers', 'lastModified', 'title'], 'document');
@@ -283,9 +311,15 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
   for (const artboard of document.artboards) {
     const x = artboard.x ?? 0;
     const y = artboard.y ?? 0;
+    const top = coordinate(y) + coordinate(artboard.height);
     point([x, y]);
-    point([coordinate(x) + coordinate(artboard.width), coordinate(y) + coordinate(artboard.height)]);
+    point([coordinate(x) + coordinate(artboard.width), top]);
+    // The canvas starts at 0 above the artboards, where a RulerOrigin would be negative: up to a point below the highest native coordinate.
+    if (height - top < lowestY) {
+      throw new ValidationError('an artboard reaches above the Illustrator canvas', 'illustrator-model');
+    }
   }
+  checkPageSizes(document, fractionDigits);
   const positive = (value: Coordinate, name: string): number => {
     const number = coordinate(value);
     if (number < 0) {
