@@ -9,6 +9,7 @@ import type {
   PathGeometry,
   PathItem,
   RasterItem,
+  RasterMatrix,
   SpotColor,
   Stroke,
   Subpath,
@@ -1240,6 +1241,17 @@ const sixNumbers = (match: RegExpExecArray | null): ReadonlyArray<number> => {
   return (match ?? []).slice(1).map(Number);
 };
 
+// Whether each page of `artboards`, written at `fractionDigits`, draws the image of a spot raster placed by `matrix`, and whether it paints its spot.
+const spotRasterOn = (matrix: RasterMatrix, artboards: ReadonlyArray<Artboard>, fractionDigits?: number): ReadonlyArray<readonly [boolean, boolean]> => {
+  const gold: SpotColor = { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.3, 0.9, 0.1] } };
+  const raster: Item = { kind: 'raster', width: 3, height: 2, matrix, color: { space: 'spot', spot: gold }, alpha: new Uint8Array(6).fill(255) };
+  const loaded = loadDocument(writeIllustratorPdf(sheet([raster], artboards), fractionDigits === undefined ? {} : { fractionDigits }));
+  const colorants = listColorants(loaded);
+  return artboards.map(
+    (_, index) => [imagesOf(loaded, index).length === 1, colorants[index]?.colorants.some(colorant => colorant.kind === 'spot') === true] as const,
+  );
+};
+
 describe('rasters placed by a matrix', () => {
   // ISO 32000-1:2008, 8.9.4: the matrix is the image's cm; 14.11.2.1: the ArtBox bounds the parallelogram it maps the unit square to.
   it.each([
@@ -1300,5 +1312,46 @@ describe('rasters placed by a matrix', () => {
     const colorants = listColorants(loaded);
     expect([0, 1].map(index => imagesOf(loaded, index).length === 1)).toStrictEqual(on);
     expect([0, 1].map(index => colorants[index]?.colorants.some(colorant => colorant.kind === 'spot'))).toStrictEqual(on);
+  });
+
+  // Its edge from (e, 62) along (10, 10) passes 5e-10 pt to the right of the corner (100, 70) of the second page, written as given at ten digits. Along the edge normal (−10, 10) that is an overlap of 5e-9, below the tolerance 1e-9 × |(−10, 10)| ≈ 1.41e-8 but above an unscaled 1e-9, so the raster only touches that page.
+  it('keeps a turned spot raster off a page it reaches by less than the tolerance scaled by the length of the edge normal', () => {
+    expect(spotRasterOn([10, 10, -5, 5, 92.0000000005, 62], SIDE_BY_SIDE, 10)).toStrictEqual([
+      [true, true],
+      [false, false],
+    ]);
+  });
+
+  // The skew [40 0 60 50 10 10] has b = 0, so its corners are (10, 10), (50, 10), (110, 60) and (70, 60). At y = 20 the parallelogram spans x 22 to 62, so it misses the page x 80 to 200, y 0 to 20, which its bounding box, x 10 to 110, reaches.
+  it('keeps a spot raster skewed along x alone off a page only its bounding box reaches', () => {
+    expect(
+      spotRasterOn(
+        [40, 0, 60, 50, 10, 10],
+        [
+          { width: 100, height: 100 },
+          { x: 80, width: 120, height: 20 },
+        ],
+      ),
+    ).toStrictEqual([
+      [true, true],
+      [false, false],
+    ]);
+  });
+
+  // Turned a quarter turn, the raster spans x 40.0004 to 52.0004, 0.0004 pt into the second page, but written at three digits its corners lie at x = 52, on the edge the pages share.
+  it('keeps a turned spot raster off a page that only its matrix as given reaches and its matrix as written touches', () => {
+    expect(
+      spotRasterOn(
+        [0, 30, -12, 0, 52.0004, 50],
+        [
+          { width: 52, height: 100 },
+          { x: 52, width: 48, height: 100 },
+        ],
+        3,
+      ),
+    ).toStrictEqual([
+      [true, true],
+      [false, false],
+    ]);
   });
 });
