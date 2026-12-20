@@ -52,8 +52,11 @@ class PageUse {
   complete = true;
   // A Type 3 text paint in a colour, whose glyph procedure's paints follow; one no procedure follows paints as walkPaints reports it.
   private pending: PaintEvent | undefined = undefined;
-  // The groups the open marked-content sequences name, by the interpreter's array of them, which it shares between paints until a sequence opens or closes.
-  private readonly markedGroups = new WeakMap<ReadonlyArray<MarkedContent>, ReadonlySet<string>>();
+  // Whether the open marked-content sequences name a group, by the interpreter's array of them, which it shares between paints until a sequence opens or closes.
+  private readonly markedLayered = new WeakMap<ReadonlyArray<MarkedContent>, boolean>();
+  // The lists of groups `groupsOf` gave that are merged into `named` and `painted` already on this page.
+  private readonly namedLists = new WeakSet<ReadonlyArray<string>>();
+  private readonly paintedLists = new WeakSet<ReadonlyArray<string>>();
   // The pairs of marked-content array and OC chain whose paint is recorded already.
   private readonly recorded = new WeakMap<ReadonlyArray<MarkedContent>, WeakSet<ReadonlyArray<PdfDirectObject>>>();
 
@@ -83,9 +86,7 @@ class PageUse {
   }
 
   name(value: PdfDirectObject): void {
-    for (const key of this.reader.groupsOf(value, this.unreadable)) {
-      this.named.add(key);
-    }
+    this.merge(this.named, this.namedLists, this.reader.groupsOf(value, this.unreadable));
   }
 
   paint(event: PaintEvent): void {
@@ -163,33 +164,43 @@ class PageUse {
       this.recorded.set(event.markedContent, chains);
     }
     chains.add(chain);
-    let layered = false;
-    for (const key of this.marked(event.markedContent)) {
-      this.painted.add(key);
-      layered = true;
-    }
+    let layered = this.marked(event.markedContent);
     for (const value of chain) {
-      for (const key of this.reader.groupsOf(value, this.unreadable)) {
-        this.painted.add(key);
-        layered = true;
-      }
+      layered = this.paints(value) || layered;
     }
     this.unlayered ||= !layered;
   }
 
-  private marked(sequences: ReadonlyArray<MarkedContent>): ReadonlySet<string> {
-    let groups = this.markedGroups.get(sequences);
-    if (groups === undefined) {
-      const found = new Set<string>();
+  // Merges the groups of the open sequences into `painted`, once for each array of them, and gives whether they name a group.
+  private marked(sequences: ReadonlyArray<MarkedContent>): boolean {
+    let layered = this.markedLayered.get(sequences);
+    if (layered === undefined) {
+      layered = false;
       for (const { optionalContentValue } of sequences) {
-        for (const key of this.reader.groupsOf(optionalContentValue, this.unreadable)) {
-          found.add(key);
-        }
+        layered = this.paints(optionalContentValue) || layered;
       }
-      groups = found;
-      this.markedGroups.set(sequences, groups);
+      this.markedLayered.set(sequences, layered);
     }
-    return groups;
+    return layered;
+  }
+
+  // Merges the groups of `value` into `painted` and gives whether it names a group, which a list merged already on this page still does.
+  private paints(value: PdfDirectObject | undefined): boolean {
+    const keys = this.reader.groupsOf(value, this.unreadable);
+    this.merge(this.painted, this.paintedLists, keys);
+    return keys.length > 0;
+  }
+
+  // Adds the groups of `keys` to `target` the first time the page gives that list, and charges them to the reader's entry budget then, so that the sequences and forms that give the list again on the page cost nothing and each page costs its distinct lists' groups.
+  private merge(target: Set<string>, merged: WeakSet<ReadonlyArray<string>>, keys: ReadonlyArray<string>): void {
+    if (keys.length === 0 || merged.has(keys)) {
+      return;
+    }
+    merged.add(keys);
+    this.reader.chargeEntries(keys.length);
+    for (const key of keys) {
+      target.add(key);
+    }
   }
 }
 

@@ -158,6 +158,10 @@ const type2Integer = (value: number): Array<number> => {
 const product = (factors: ReadonlyArray<number>): Array<number> =>
   factors.length === 0 ? type2Integer(0) : factors.flatMap((factor, index) => [...type2Integer(factor), ...(index === 0 ? [] : [12, 24])]);
 
+/** Type 2 charstring bytes that push 2 to the power `exponent`, an integer from 0 to 1,023, as a product of integers combined with mul (Adobe Technical Note #5177, 4.5), so that a charstring can hold numbers near the largest double. */
+export const charstringPowerOfTwo = (exponent: number): Array<number> =>
+  product([...Array.from({ length: Math.floor(exponent / 14) }, () => 16_384), 2 ** (exponent % 14)]);
+
 /** A Type 2 charstring that moves to (the product of `x`, the product of `y`), each an empty list for 0, and draws a line 100 units up and one 100 units right from there. */
 export const charstringAt = (x: ReadonlyArray<number>, y: ReadonlyArray<number>): Array<number> => [
   ...product(x),

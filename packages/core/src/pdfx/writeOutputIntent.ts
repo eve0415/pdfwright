@@ -356,11 +356,25 @@ const pageProfileStream = (internals: DocumentInternals, profile: Uint8Array): P
   const { objects } = internals;
   const cache = createInheritedCache();
   const seen = new Set<string>();
+  // Pages that share a ColorSpace dictionary, as kids inheriting their Resources do (ISO 32000-1:2008, 7.7.3.4), search it once: an indirect one by its reference, which a parse made again under cache pressure keeps, and a direct one by its entries, which a parse of its holder makes anew and charges.
+  const searchedReferences = new Set<string>();
+  const searchedEntries = new WeakSet<PdfDictionaryEntries>();
   for (const entry of internals.pages) {
-    const spaces = tolerated(() => objects.deref(effectiveResources(objects, entry, cache)?.get(key('ColorSpace'))));
-    if (spaces?.kind !== 'dictionary') {
+    const spaces = tolerated(() => {
+      const value = effectiveResources(objects, entry, cache)?.get(key('ColorSpace'));
+      if (value?.kind === 'reference') {
+        const text = `${String(value.objectNumber)} ${String(value.generation)}`;
+        if (searchedReferences.has(text)) {
+          return undefined;
+        }
+        searchedReferences.add(text);
+      }
+      return objects.deref(value);
+    });
+    if (spaces?.kind !== 'dictionary' || searchedEntries.has(spaces.entries)) {
       continue;
     }
+    searchedEntries.add(spaces.entries);
     for (const [, value] of spaces.entries.entries()) {
       const found = tolerated(() => {
         const space = objects.deref(value);

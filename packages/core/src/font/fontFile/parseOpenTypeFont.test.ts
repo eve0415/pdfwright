@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { charstringAt, dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
+import { charstringAt, charstringPowerOfTwo, dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { findTable } from '../trueType/sfnt.ts';
@@ -1321,6 +1321,95 @@ describe('glyph ink boxes', () => {
       [0, 0, 100, 100],
       [0, 0, 100, 100],
     ]);
+  });
+
+  it('gives a CFF glyph drawn to the largest double its exact box and outline, and refuses one drawn a double past it in glyphBounds, glyphOutline and inkBounds', () => {
+    // A line of 2^1023 to the right and a second of 2^1023 − 2^(low + 1) or 2^1023 − 2^low, each computed with sub, which ends at the largest double for low 971 and at infinity for low 970, and a line up.
+    const half = charstringPowerOfTwo(1023);
+    const lines = (low: number) => [...MOVE, ...half, 139, 5, ...half, ...charstringPowerOfTwo(low), 12, 11, 139, 5, ...operands(0, 100), 5, 14];
+    const fits = cffOf([[...MOVE, ...SQUARE], lines(971)]);
+    expect(fits.glyphBounds(1)).toStrictEqual([0, 0, Number.MAX_VALUE, 100]);
+    expect(fits.glyphOutline(1)).toStrictEqual({ segments: 'mlllh', points: [0, 0, 2 ** 1023, 0, Number.MAX_VALUE, 0, Number.MAX_VALUE, 100] });
+    const past = cffOf([[...MOVE, ...SQUARE], lines(970)]);
+    for (const call of [() => past.glyphBounds(1), () => past.glyphOutline(1), () => past.inkBounds('A', 12)]) {
+      expect(call).toThrow(ParseError);
+      expect(call).toThrow(expect.objectContaining({ reason: 'font-invalid' }));
+    }
+  });
+
+  it.each([
+    // A curve from 2^1024 − 2^972 whose control points are each a double and whose turning point evaluates to infinity.
+    [
+      'whose turning point evaluates past the largest double',
+      [],
+      [
+        ...charstringPowerOfTwo(1023),
+        ...charstringPowerOfTwo(972),
+        12,
+        11,
+        22,
+        ...charstringPowerOfTwo(1023),
+        22,
+        ...charstringPowerOfTwo(971),
+        139,
+        ...charstringPowerOfTwo(973),
+        12,
+        14,
+        139,
+        ...charstringPowerOfTwo(971),
+        ...operands(9),
+        12,
+        24,
+        12,
+        14,
+        139,
+        8,
+        14,
+      ],
+    ],
+    // A line of 2^1023 − 2^970 called from −5·2^969, after which a summary keeps it as 2^1023 − 2^971, and called again from 2^1023, where the line ends at infinity.
+    [
+      'that calls a subroutine again from where its line ends past the largest double',
+      [[...charstringPowerOfTwo(1023), ...charstringPowerOfTwo(970), 12, 11, 139, 5, 11]],
+      [...charstringPowerOfTwo(969), ...operands(5), 12, 24, 12, 14, 139, 21, 32, 29, ...charstringPowerOfTwo(972), 139, 21, 32, 29, 14],
+    ],
+    // The same subroutine called again from the origin, after which a line of 2^1023 ends at the largest double from the point the summary gives and at infinity from where the line ends.
+    [
+      'that draws past the largest double after calling a subroutine again',
+      [[...charstringPowerOfTwo(1023), ...charstringPowerOfTwo(970), 12, 11, 139, 5, 11]],
+      [
+        ...charstringPowerOfTwo(969),
+        ...operands(5),
+        12,
+        24,
+        12,
+        14,
+        139,
+        21,
+        32,
+        29,
+        ...charstringPowerOfTwo(1023),
+        ...charstringPowerOfTwo(972),
+        12,
+        11,
+        12,
+        14,
+        139,
+        21,
+        32,
+        29,
+        ...charstringPowerOfTwo(1023),
+        139,
+        5,
+        14,
+      ],
+    ],
+  ])('refuses a CFF glyph %s in glyphBounds, glyphOutline and inkBounds alike', (_, globalSubrs, glyph) => {
+    const font = cffOf([[...MOVE, ...SQUARE], glyph], { globalSubrs });
+    for (const call of [() => font.glyphBounds(1), () => font.glyphOutline(1), () => font.inkBounds('A', 12)]) {
+      expect(call).toThrow(ParseError);
+      expect(call).toThrow(expect.objectContaining({ reason: 'font-invalid' }));
+    }
   });
 
   it('refuses a CFF font whose FontMatrix does not scale by unitsPerEm, which it still parses', () => {

@@ -77,7 +77,7 @@ export interface SubroutineCall {
 
 /**
  * What a walk reports as it goes: the path in absolute glyph-space coordinates, each stem hint as its two edges, each hint mask with the charstring it is in, its offset and its bytes, and each subroutine call.
- * A walk with a path or stem callback walks every call; otherwise a subroutine called again in a state it was walked in is not walked again, so its masks and calls are reported on its first walk only.
+ * A walk with a path or stem callback walks every call; otherwise a subroutine called again in a state it was walked in is not walked again, so its masks and calls are reported on its first walk only, unless walkGlyph walks the glyph again without reuse.
  */
 export interface CharstringVisitor {
   readonly moveTo?: (x: number, y: number) => void;
@@ -105,6 +105,7 @@ type Box = [number, number, number, number];
 /** What a subroutine called in one state did, to be reused when it is called again in that state. */
 interface Summary {
   readonly box: Box | undefined;
+  readonly reach: Box | undefined;
   readonly dx: number;
   readonly dy: number;
   readonly stack: ReadonlyArray<number>;
@@ -126,6 +127,8 @@ interface Frame {
   readonly x: number;
   readonly y: number;
   box: Box | undefined;
+  // The box of every point a moveto, line or curve reached, control points included, kept for a walk that may reuse subroutine walks.
+  reach: Box | undefined;
   pure: boolean;
   depth: number;
 }
@@ -153,11 +156,16 @@ const growBox = (box: Box | undefined, x: number, y: number): Box =>
 const unionBox = (box: Box | undefined, other: Box | undefined): Box | undefined =>
   other === undefined ? box : growBox(growBox(box, other[0], other[1]), other[2], other[3]);
 
+// 2^500, and 2^−520, which scales control values past 2^500 below 2^504, so that the discriminant's terms stay below 2^1014 rather than overflow and drop the turning point. A power of two scales exactly, so the roots do not move.
+const EXTREMA_SCALED_PAST = 3.273390607896142e150;
+const EXTREMA_SCALE = 2.913414348125081e-157;
+
 // The values of t in (0, 1) where one coordinate of a cubic Bézier curve with control values p0 to p3 has a turning point: the roots of its derivative, (d0 − 2d1 + d2)t² + 2(d1 − d0)t + d0, where di is p(i+1) − p(i).
 const extrema = (p0: number, p1: number, p2: number, p3: number): Array<number> => {
-  const d0 = p1 - p0;
-  const d1 = p2 - p1;
-  const d2 = p3 - p2;
+  const scale = Math.max(Math.abs(p0), Math.abs(p1), Math.abs(p2), Math.abs(p3)) > EXTREMA_SCALED_PAST ? EXTREMA_SCALE : 1;
+  const d0 = p1 * scale - p0 * scale;
+  const d1 = p2 * scale - p1 * scale;
+  const d2 = p3 * scale - p2 * scale;
   const a = d0 - 2 * d1 + d2;
   const b = 2 * (d1 - d0);
   const roots = a === 0 ? (b === 0 ? [] : [-d0 / b]) : discriminantRoots(a, b, d0);
@@ -174,25 +182,44 @@ const discriminantRoots = (a: number, b: number, c: number): Array<number> => {
   return q === 0 ? [] : [q / a, c / q];
 };
 
+const shifted = (box: Box, x: number, y: number): Box => [box[0] + x, box[1] + y, box[2] + x, box[3] + y];
+
+// 2^1023. A reused summary moves the point by a displacement rounded where it was first walked, so a walk that reuses differs from one that does not by a few units in the last place a step; a point no further than this from the origin is finite in both.
+const REUSE_REACH = 8.98846567431158e307;
+
+const within = (value: number): boolean => Math.abs(value) <= REUSE_REACH;
+
+const boxWithin = (box: Box): boolean => box.every(within);
+
+// Whether a subroutine's summary, moved to start at (x, y), keeps its end, its box and every point it reached within REUSE_REACH of the origin.
+const placesWithin = ({ box, reach, dx, dy }: Summary, x: number, y: number): boolean =>
+  within(x + dx) && within(y + dy) && (box === undefined || boxWithin(shifted(box, x, y))) && (reach === undefined || boxWithin(shifted(reach, x, y)));
+
+// Thrown by a walk that has reused a summary when it reaches a point past REUSE_REACH, with the steps it took, so that walkGlyph walks the glyph again without reuse.
+class WalkAgainError extends Error {
+  readonly steps: number;
+
+  constructor(steps: number) {
+    super('a walk that reused a subroutine walk reaches a point past 2^1023');
+    this.steps = steps;
+  }
+}
+
 const bezier = (t: number, p0: number, p1: number, p2: number, p3: number): number => {
   const s = 1 - t;
   return s * s * s * p0 + 3 * s * s * t * p1 + 3 * s * t * t * p2 + t * t * t * p3;
 };
 
-/**
- * Walks the charstring of `glyph` (Adobe Technical Note #5177), with the subroutines it calls, and reports to `visitor` what it draws and calls; returns the glyph's width and bounds.
- * The width is the Private DICT's nominalWidthX plus the extra first argument of the first stack-clearing operator (hstem, hstemhm, vstem, vstemhm, cntrmask, hintmask, rmoveto, hmoveto, vmoveto or endchar) when it has one, else defaultWidthX (3.1, 4.1 Note 4). Bounds include the turning points of curves.
- * Without a visitor for the path or stems, a subroutine called again in the same state, its operands, the stems declared before it and whether the width, a moveto and a hint mask have been read, is not walked again: its effect is reused, unless it used the transient array or random; at most MAX_REUSED_WALKS such effects are kept.
- * `budget` caps the steps below charstringStepLimit, for a caller that bounds the walks of many glyphs together. `mode` is `strict` by default; `lenient` reads the irregularities CharstringMode names instead of refusing them, and never reuses a subroutine walk.
- * Throws CharstringRefusalError of kind `invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, and a result no double holds; of kind `seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and of kind `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `steps` past charstringStepLimit or `budget`, whichever is smaller.
- */
-export const walkGlyph = (
+// The walk walkGlyph makes, reusing subroutine walks where `reuseAllowed` and its visitor allow, its steps counted from `stepsBefore`, which count against `budget` but not against the walk's own charstringStepLimit.
+const walkCharstring = (
   table: Uint8Array,
   layout: CffLayout,
   glyph: number,
-  visitor: CharstringVisitor = {},
-  budget: number = Number.POSITIVE_INFINITY,
-  mode: CharstringMode = 'strict',
+  visitor: CharstringVisitor,
+  budget: number,
+  mode: CharstringMode,
+  reuseAllowed: boolean,
+  stepsBefore: number,
 ): GlyphWalk => {
   const dict = layout.fontDicts[fdIndexOf(table, layout, glyph)];
   const privateOperators = dict?.privateDict.operators;
@@ -200,9 +227,10 @@ export const walkGlyph = (
   const nominalWidth = privateOperators?.get(NOMINAL_WIDTH_X)?.operands[0] ?? 0;
   const locals = dict?.privateDict.subrs;
   const [glyphStart, glyphEnd] = objectAt(table, layout.charStrings, glyph);
-  const limit = Math.min(charstringStepLimit(glyphEnd - glyphStart), budget);
+  const limit = Math.min(charstringStepLimit(glyphEnd - glyphStart), budget - stepsBefore);
   const lenient = mode === 'lenient';
-  const reuse = !lenient && visitor.moveTo === undefined && visitor.lineTo === undefined && visitor.curveTo === undefined && visitor.stem === undefined;
+  const reuse =
+    reuseAllowed && !lenient && visitor.moveTo === undefined && visitor.lineTo === undefined && visitor.curveTo === undefined && visitor.stem === undefined;
   const summaries = new Map<string, Summary>();
 
   // The argument stack, and for each argument the offsets of the number that pushed it and of the frame it was pushed in, or −1 for a result.
@@ -218,9 +246,11 @@ export const walkGlyph = (
   let masked = false;
   let ended = false;
   let undetermined = false;
+  // Whether the walk has reused a summary, after which a point past REUSE_REACH walks the glyph again without reuse.
+  let reused = false;
   let x = 0;
   let y = 0;
-  let steps = 0;
+  let steps = stepsBefore;
   let serial = 0;
   let seed = 1;
   const refused = (kind: CharstringRefusalKind, message: string, at: number): CharstringRefusalError => new CharstringRefusalError(kind, message, at, steps);
@@ -230,7 +260,7 @@ export const walkGlyph = (
 
   const charge = (count: number, at: number): void => {
     steps += count;
-    if (steps > limit) {
+    if (steps - stepsBefore > limit) {
       throw refused('steps', `the walk of glyph ${String(glyph)} takes more than ${String(limit)} steps`, at);
     }
   };
@@ -277,11 +307,36 @@ export const walkGlyph = (
     pushedIn.length = 0;
   };
 
+  // A point a walk that has reused a summary reaches past REUSE_REACH may leave the doubles in a walk that reuses nothing, or stay within them, so the glyph is walked again without reuse.
+  const settled = (px: number, py: number): void => {
+    if (reused && !(within(px) && within(py))) {
+      throw new WalkAgainError(steps);
+    }
+  };
+
+  // Finite deltas can add up to a point no double holds; such a point is refused before any visitor or box sees it.
+  const finite = (px: number, py: number, at: number): void => {
+    settled(px, py);
+    if (!Number.isFinite(px) || !Number.isFinite(py)) {
+      throw invalid('a charstring moves its point past what a double holds', at);
+    }
+  };
+
+  // A point a moveto, line or curve reaches, which a summary must keep within the doubles wherever it is reused.
+  const reached = (px: number, py: number): void => {
+    if (reuse) {
+      settled(px, py);
+      const frame = top();
+      frame.reach = growBox(frame.reach, px, py);
+    }
+  };
+
   const skipBounds = visitor.skipBounds === true;
-  const point = (px: number, py: number): void => {
+  const point = (px: number, py: number, at: number): void => {
     if (skipBounds) {
       return;
     }
+    finite(px, py, at);
     const frame = top();
     frame.box = growBox(frame.box, px, py);
   };
@@ -302,10 +357,12 @@ export const walkGlyph = (
     begin(at, 'line');
     // A line of zero length draws no ink: FreeType drops it, and with it a contour that has no other segment, so it widens no bounds. A zero-length curve, which FreeType keeps, still does.
     if (dx !== 0 || dy !== 0) {
-      point(x, y);
+      point(x, y, at);
       x += dx;
       y += dy;
-      point(x, y);
+      finite(x, y, at);
+      reached(x, y);
+      point(x, y, at);
     }
     visitor.lineTo?.(x, y);
   };
@@ -320,15 +377,20 @@ export const walkGlyph = (
     const y2 = y1 + dyb;
     const x3 = x2 + dxc;
     const y3 = y2 + dyc;
+    // Each point adds a finite argument to the one before, so a control point past the doubles leaves the end point there too.
+    finite(x3, y3, at);
+    reached(x1, y1);
+    reached(x2, y2);
+    reached(x3, y3);
     if (!skipBounds) {
-      point(x0, y0);
-      point(x3, y3);
+      point(x0, y0, at);
+      point(x3, y3, at);
       // Each turning point widens the box along its own axis only, so it is recorded with the start's other coordinate, which the curve reaches.
       for (const t of extrema(x0, x1, x2, x3)) {
-        point(bezier(t, x0, x1, x2, x3), y0);
+        point(bezier(t, x0, x1, x2, x3), y0, at);
       }
       for (const t of extrema(y0, y1, y2, y3)) {
-        point(x0, bezier(t, y0, y1, y2, y3));
+        point(x0, bezier(t, y0, y1, y2, y3), at);
       }
     }
     x = x3;
@@ -336,10 +398,12 @@ export const walkGlyph = (
     visitor.curveTo?.(x1, y1, x2, y2, x3, y3);
   };
 
-  const moveTo = (dx: number, dy: number): void => {
+  const moveTo = (dx: number, dy: number, at: number): void => {
     moved = true;
     x += dx;
     y += dy;
+    finite(x, y, at);
+    reached(x, y);
     visitor.moveTo?.(x, y);
   };
 
@@ -397,11 +461,13 @@ export const walkGlyph = (
       rootBox = frame.box;
     } else {
       caller.box = unionBox(caller.box, frame.box);
+      caller.reach = unionBox(caller.reach, frame.reach);
       caller.depth = Math.max(caller.depth, frame.depth + 1);
     }
     if (frame.key !== undefined && frame.pure && summaries.size < MAX_REUSED_WALKS) {
       summaries.set(frame.key, {
-        box: frame.box === undefined ? undefined : [frame.box[0] - frame.x, frame.box[1] - frame.y, frame.box[2] - frame.x, frame.box[3] - frame.y],
+        box: frame.box === undefined ? undefined : shifted(frame.box, -frame.x, -frame.y),
+        reach: frame.reach === undefined ? undefined : shifted(frame.reach, -frame.x, -frame.y),
         dx: x - frame.x,
         dy: y - frame.y,
         stack: [...stack],
@@ -419,7 +485,7 @@ export const walkGlyph = (
     if (end - start > MAX_CHARSTRING_LENGTH) {
       throw invalid(`a charstring is longer than ${String(MAX_CHARSTRING_LENGTH)} bytes`, start);
     }
-    frames.push({ owner, end, at: start, serial: serial++, key, x, y, box: undefined, pure: true, depth: 0 });
+    frames.push({ owner, end, at: start, serial: serial++, key, x, y, box: undefined, reach: undefined, pure: true, depth: 0 });
   };
 
   const call = (kind: 'local' | 'global', at: number): void => {
@@ -446,13 +512,18 @@ export const walkGlyph = (
     // Building the key reads every argument, a step each.
     charge(key === undefined ? 0 : stack.length, at);
     const summary = key === undefined ? undefined : summaries.get(key);
-    if (summary !== undefined) {
+    // A summary moved to a point where its end, its box or a point it reached lies past REUSE_REACH is not used: the subroutine is walked, so that its operators decide whether a point leaves the doubles as they would in a walk that reuses nothing.
+    if (summary !== undefined && placesWithin(summary, x, y)) {
+      reused = true;
       if (frames.length + summary.depth > MAX_SUBROUTINE_DEPTH) {
         throw refused('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
       }
       frame.depth = Math.max(frame.depth, summary.depth + 1);
       if (summary.box !== undefined) {
-        frame.box = unionBox(frame.box, [summary.box[0] + x, summary.box[1] + y, summary.box[2] + x, summary.box[3] + y]);
+        frame.box = unionBox(frame.box, shifted(summary.box, x, y));
+      }
+      if (summary.reach !== undefined) {
+        frame.reach = unionBox(frame.reach, shifted(summary.reach, x, y));
       }
       x += summary.dx;
       y += summary.dy;
@@ -573,19 +644,19 @@ export const walkGlyph = (
       case 21:
         readWidth(stack.length === 3);
         expect(count => count === 2, 'rmoveto', at);
-        moveTo(arg(0), arg(1));
+        moveTo(arg(0), arg(1), at);
         clear();
         return next;
       case 22:
         readWidth(stack.length === 2);
         expect(count => count === 1, 'hmoveto', at);
-        moveTo(arg(0), 0);
+        moveTo(arg(0), 0, at);
         clear();
         return next;
       case 4:
         readWidth(stack.length === 2);
         expect(count => count === 1, 'vmoveto', at);
-        moveTo(0, arg(0));
+        moveTo(0, arg(0), at);
         clear();
         return next;
       case 5:
@@ -884,6 +955,32 @@ export const walkGlyph = (
     leave();
   }
   return { width: width ?? defaultWidth, bounds: determined() ? (rootBox ?? 'empty') : 'undetermined', steps, reusable: summaries.size };
+};
+
+/**
+ * Walks the charstring of `glyph` (Adobe Technical Note #5177), with the subroutines it calls, and reports to `visitor` what it draws and calls; returns the glyph's width and bounds.
+ * The width is the Private DICT's nominalWidthX plus the extra first argument of the first stack-clearing operator (hstem, hstemhm, vstem, vstemhm, cntrmask, hintmask, rmoveto, hmoveto, vmoveto or endchar) when it has one, else defaultWidthX (3.1, 4.1 Note 4). Bounds include the turning points of curves.
+ * Without a visitor for the path or stems, a subroutine called again in the same state, its operands, the stems declared before it and whether the width, a moveto and a hint mask have been read, is not walked again: its effect is reused, unless it used the transient array or random, or unless, moved to the point it is called from, its end, its box or a point it reached would lie more than 2^1023 from the origin, when it is walked again; at most MAX_REUSED_WALKS such effects are kept.
+ * A reused effect moves the point by a displacement rounded where the subroutine was first walked, so once a walk has reused one, a point it reaches more than 2^1023 from the origin walks the glyph again from its start without reuse, within charstringStepLimit of its own and the budget left, and the walk decides whether a point leaves the doubles as a walk that reuses nothing does; the second walk reports its hint masks and calls again, and the steps of both are counted.
+ * `budget` caps the steps below charstringStepLimit, for a caller that bounds the walks of many glyphs together. `mode` is `strict` by default; `lenient` reads the irregularities CharstringMode names instead of refusing them, and never reuses a subroutine walk.
+ * Throws CharstringRefusalError of kind `invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, a result no double holds, and a moveto, line or curve whose point or control point no double holds, as finite arguments can sum to, and, where the walk computes bounds, a curve whose turning point evaluates past the largest double; of kind `seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and of kind `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `steps` past charstringStepLimit or `budget`, whichever is smaller.
+ */
+export const walkGlyph = (
+  table: Uint8Array,
+  layout: CffLayout,
+  glyph: number,
+  visitor: CharstringVisitor = {},
+  budget: number = Number.POSITIVE_INFINITY,
+  mode: CharstringMode = 'strict',
+): GlyphWalk => {
+  try {
+    return walkCharstring(table, layout, glyph, visitor, budget, mode, true, 0);
+  } catch (error) {
+    if (!(error instanceof WalkAgainError)) {
+      throw error;
+    }
+    return walkCharstring(table, layout, glyph, visitor, budget, mode, false, error.steps);
+  }
 };
 
 // A glyph box wider or taller than this many ems is taken as damage rather than an outline, as for TrueType glyph boxes, and so is one with an edge, or a top, further than this from the origin.

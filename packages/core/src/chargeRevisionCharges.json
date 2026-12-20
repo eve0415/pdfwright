@@ -1,5 +1,5 @@
 {
-  "revision": 88,
+  "revision": 92,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -101,6 +101,7 @@
     "walkGeometry.glyphOutlinesClip": 7800,
     "walkGeometry.clipGroups": 26742,
     "walkGeometry.lostTextClip": 1882,
+    "walkGeometry.nonFiniteOutlines": 19042,
     "walkPaints.optionalContentGroups": 32226,
     "walkPaints.overprint": 16874,
     "walkPaints.shadingOverprint": 27110,
@@ -165,6 +166,7 @@
     "placePage.selectionStreams": 10577,
     "placePage.selectionForm": 13288,
     "placePage.selectionMembership": 11075,
+    "placePage.selectionFontChain": 1303881,
     "placePage.pagedView": 11646,
     "placePage.pagedCopy": 21301,
     "placePage.pagedViewRenderRefused": 27536,
@@ -194,6 +196,7 @@
     "listOptionalContent.groupsAndOrder": 4803,
     "listOptionalContent.pages": 11018,
     "writeGtsPdfxOutputIntent.pageProfile": 818781,
+    "writeGtsPdfxOutputIntent.sharedColorSpace": 424518,
     "page.geometry": 9545,
     "page.resourcesEntry": 4964,
     "prepareFlateImage.png": 50,

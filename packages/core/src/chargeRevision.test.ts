@@ -48,6 +48,7 @@ import expected from './chargeRevisionCharges.json';
 import { keptFormContentPage, keptFormCountPage } from './content/keptFormContentFixture.ts';
 import { imageJpeg } from './document/encodedImageFixture.ts';
 import { largeCidPage, largeCollectionCidPage, largeCollectionCidProvider } from './font/testing/largeCidPage.ts';
+import { nonFiniteOutlinePage } from './font/testing/nonFiniteOutlinePage.ts';
 import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, Q_EIGHT, sof, sos } from './testing/jpegFixture.ts';
 import { syntheticCffTable } from './testing/syntheticCff.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
@@ -311,6 +312,7 @@ const expectedInputs = {
   optionalContentSource: 'ce3c414518cf95f668c9d4648c2ab7f61ec77be8e6b8d71a15be983eccbeb5f7',
   optionalContentPagesSource: '91741fbbfc93253d5e7d4243b36e594455f4133eb6a7fc97e7bb19bee63494d7',
   pageProfileSource: 'c028ebac8bbb4ee67800dae2f7cd3df60d06c2e8f62fc24559a8c3d3a6a2c69a',
+  sharedColorSpaceSource: 'ffcfc844284b9122b846586b0ca28f3298ef9b9b43cb6b76304397ac8cf0b9b2',
   selfPlacementVersionSource: '1ff5a168df2035ba3e9e506ef7db2d6dcfa1b14e07b783d4ef5949905d354e52',
   selfPlacementPdfDocSource: '49a3b86d4598e5bd98d6815cec741e56a98f9c2f94b4b2091774781ff782deb1',
   mergeAllSource: 'e4bc5060bd94cab5ece7910b9b2c4f23da0ad580bab9aaf353e32b968682c944',
@@ -318,11 +320,13 @@ const expectedInputs = {
   selectionStreamsSource: '46dc657cb82330fe053360c4023bbe269e5572fc1418c515fa6139d6e03f2907',
   selectionFormSource: '05ed3bd3387a57f1a035f3f1b787261886101e4f88a8d2abfd0fef20532b2343',
   selectionMembershipSource: '686b1897c7e325abdbf87a25a57777b9747aca984c171d40c7430c95982fbd1c',
+  selectionFontChainSource: 'd15b80ca4425d2d1a58e01643a89b072236db57a60a69123d8a0b81726d88983',
   clipGroupsSource: '651d692c6786d3af6176994f5b6ed005e3243a7031bdebc624e33a80cc64ee88',
   lostTextClipSource: 'd6da984ec9ac9a73ba727cdf7e6b6d67b1fccbaedc4d8fe4fc919774c9469b3d',
   paintGroupsSource: '2faed7479db7eb822dd93e3601a3be0a0281310b5dc97599a2f6ee4d8a9c9b1a',
   overprintSource: '5121d5d616ce19e44b95053800d225d623ec9937c06c79d3366882e85074b2b9',
   shadingOverprintSource: '15047ebaa543ae32cd57d57cbbca651d58b8af09d1906043c79edc3fc2fb1d49',
+  nonFiniteOutlineSource: '8ec8b8a794fe055242189938f062795b921773db1b970293671144f14eed80c2',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1289,6 +1293,29 @@ const selectionSource = (contents: ReadonlyArray<string>): Uint8Array<ArrayBuffe
     },
   ]).bytes;
 
+// Type 3 font `index` of the chain, whose Resources are object 100 plus `index`.
+const chainFont = (index: number): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</A 9 0 R>>/Encoding<</Type/Encoding/Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1000]/Resources ${String(100 + index)} 0 R>>`;
+// A page showing text in the first of `links` Type 3 fonts written directly, the Resources of each, object 100 plus its index, holding the next in its Font category and a property list no procedure names, and those of the last an indexed colour space; the one procedure, object 9, only selects the next font. A placement under a selection writes the copies of those Resources inside one another, down to the colour space array 4 + 3 * `links` levels deep.
+const fontChainSource = (links: number): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<</F0 ${chainFont(0)}>>>>/Contents 4 0 R>>` },
+        { number: 4, body: streamBody('', 'BT /F0 8 Tf 0 0 1 rg 10 10 Td (A) Tj ET') },
+        { number: 9, body: streamBody('', '1000 0 d0 BT /F0 1 Tf ET') },
+        ...Array.from({ length: links }, (_, index) => ({
+          number: 100 + index,
+          body: `<<${index + 1 < links ? `/Font<</F0 ${chainFont(index + 1)}>>` : '/ColorSpace<</CS[/Indexed/DeviceRGB 0<000000>]>>'}/Properties<</X<<>>>>>>`,
+        })),
+      ],
+    },
+  ]).bytes;
+
 // A page that fills in membership dictionary 40, which lists groups A and B in OCGs and has the visibility expression 41, A and not C, whose second operand is a nested array, for a placement that selects A.
 const selectionMembershipSource = (): Uint8Array<ArrayBuffer> =>
   buildPdf([
@@ -1322,6 +1349,25 @@ const pageProfileSource = (): Uint8Array<ArrayBuffer> =>
     { number: 11, body: flate('/N 4', fograBytes) },
     { number: 12, body: flate('/N 4', outputProfileBytes) },
   ]);
+
+// Two pages that inherit from the page tree root Resources whose ColorSpace is object 4, which names an ICCBased stream holding the FOGRA28L profile under N 4 through the indirect array 10 and a CalGray space through the indirect array 11, and no stream that holds the output profile.
+const sharedColorSpaceSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2/Resources<</ColorSpace 4 0 R>>>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>' },
+        { number: 4, body: '<</CS0 10 0 R/CS1 11 0 R>>' },
+        { number: 5, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>' },
+        { number: 10, body: '[/ICCBased 12 0 R]' },
+        { number: 11, body: '[/CalGray<</WhitePoint[0.9505 1 1.089]>>]' },
+        { number: 12, body: flate('/N 4', fograBytes) },
+      ],
+    },
+  ]).bytes;
 
 // A page that opens a membership dictionary whose OCGs is an indirect array and, inside it, one whose visibility expression VE is reached through a reference (ISO 32000-1:2008, 8.11.2.2, Table 99), each over a fill, so that collecting the groups of each paint reads both again.
 const paintGroupsSource = (): Uint8Array<ArrayBuffer> =>
@@ -3968,6 +4014,7 @@ const inputs = {
   optionalContentSource: optionalContentSource(),
   optionalContentPagesSource: optionalContentPagesSource(),
   pageProfileSource: pageProfileSource(),
+  sharedColorSpaceSource: sharedColorSpaceSource(),
   selfPlacementVersionSource: selfPlacementVersionSource(),
   selfPlacementPdfDocSource: selfPlacementVersionSource('(A)'),
   mergeAllSource: mergeAllSource(),
@@ -3975,11 +4022,13 @@ const inputs = {
   selectionStreamsSource: selectionSource(['/OC /A BDC 0 0 1 rg 0 0 10 10 re f', 'EMC /OC /B BDC 1 0 0 rg 20 0 10 10 re f EMC', '0.5 g 40 0 10 10 re f']),
   selectionFormSource: selectionSource(['/Fm Do /OC /B BDC /Fm Do EMC q 1 0 0 1 20 0 cm /Fm Do Q']),
   selectionMembershipSource: selectionMembershipSource(),
+  selectionFontChainSource: fontChainSource(84),
   clipGroupsSource: clipGroupsSource(),
   lostTextClipSource: lostTextClipSource(),
   paintGroupsSource: paintGroupsSource(),
   overprintSource: overprintSource(),
   shadingOverprintSource: shadingOverprintSource(),
+  nonFiniteOutlineSource: nonFiniteOutlinePage(),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -4953,6 +5002,9 @@ const chargeMeasurements = () => {
         };
       }),
     'walkGeometry.lostTextClip': () => charged(inputs.lostTextClipSource, document => walkGeometry(document, 0, () => undefined)),
+    // Three fonts whose glyph A has an outline point no double holds, filled and clipping under glyphOutlines read: each glyph is unavailable, so that no use of an outline is charged its points.
+    'walkGeometry.nonFiniteOutlines': () =>
+      charged(inputs.nonFiniteOutlineSource, document => walkGeometry(document, 0, () => undefined, { glyphOutlines: 'read' })),
     'walkPaints.optionalContentGroups': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.paintGroupsSource, { parsedObjectCacheBytes: 0 });
@@ -5211,6 +5263,9 @@ const chargeMeasurements = () => {
       charged(inputs.selectionFormSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [pdfReference(20, 0)] } })),
     'placePage.selectionMembership': () =>
       charged(inputs.selectionMembershipSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [pdfReference(20, 0)] } })),
+    // The deepest chain of Type 3 fonts written directly whose copied Resources nest within the default maxNesting; one more font is refused with max-nesting.
+    'placePage.selectionFontChain': () =>
+      charged(inputs.selectionFontChainSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [] } })),
     // The JPEG's data stays in the source and is read again for the read of the save; with 'copy' the placement reads it into the target a page at a time.
     'placePage.pagedView': () => placedPagedCharge('view'),
     'placePage.pagedCopy': () => placedPagedCharge('copy'),
@@ -5366,6 +5421,18 @@ const chargeMeasurements = () => {
       charged(inputs.pageProfileSource, document => {
         const { profile } = writeGtsPdfxOutputIntent(document, { outputProfile: outputProfileBytes, ...conversionOptions.outputIntent });
         expect(profile, 'The intent must share the page space stream that holds the profile.').toStrictEqual(pdfReference(12, 0));
+      }),
+    // The second page reaches object 4 through the reference the first page searched, so with no parsed-object cache the search still parses object 4 and its entries, and decodes object 12, once.
+    'writeGtsPdfxOutputIntent.sharedColorSpace': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.sharedColorSpaceSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            const { profile } = writeGtsPdfxOutputIntent(document, { outputProfile: outputProfileBytes, ...conversionOptions.outputIntent });
+            expect(profile, 'The intent must embed a stream of its own.').toStrictEqual(pdfReference(13, 0));
+          },
+        };
       }),
     ...Object.fromEntries(
       (['geometry', 'resourcesEntry'] as const).map(method => [

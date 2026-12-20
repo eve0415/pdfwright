@@ -1054,7 +1054,7 @@ const usesOptionalContent = (): UnsupportedFeatureError =>
  * Prunes the resource dictionaries that every stream filtered with `filter.plan` reads, `page` being the page's, to the names their kept operations look up, and checks the streams the content uses that are copied unfiltered. Call it once, after the last stream of the page is filtered.
  * A dictionary that a filtered stream reads keeps, of XObject, Font, ExtGState, ColorSpace, Pattern, Shading and Properties, only the entries the operations kept name (7.8.3, Table 33), the names of an inline image's ColorSpace entry included (8.9.7, Table 93), and the default colour spaces DefaultGray, DefaultRGB and DefaultCMYK, which apply without being named (8.6.5.6); a category left empty is left out, and every other key, ProcSet among them, is copied as it is. A renamed Do names a variant, not its source form, so the form's own entry goes unless a kept operation still names it. The names a form without Resources, and a stream copied unfiltered without them, look up count against the page's dictionary, where 7.8.3 and the content interpreter look them up. The Resources of a form whose kept operations name a resource absent from them keep every category whole but Properties, as qpdf's QPDFPageObjectHelper::removeUnreferencedResourcesHelper leaves such a dictionary unpruned, and Properties keeps only the entries the kept operations name, since a property list is reached only by a name that BDC or DP gives (14.6).
  * The streams copied unfiltered are those the kept names reach: the group of a graphics state's soft mask (11.6.5.2, Table 144), a tiling pattern's cell (8.7.3.1, Table 75), the ExtGState of a shading pattern (Table 76), the glyph procedures of a Type 3 font named by Tf or by a graphics state's Font entry (9.6.5, Table 112), and the forms those streams draw. Each is read once with the content reader. One that names a property list of its Properties resources in BDC with the tag OC (8.11.3.2), or draws an XObject that has an OC entry (8.11.3.3), throws UnsupportedFeatureError `optional-content`, since copying it would draw what the selection hides. Otherwise its bytes stay as they are and its own Resources keep every category whole but Properties, which keeps only the entries it names, so that a producer that copied a whole resource dictionary is not refused, whether or not it names a resource absent from them; a dictionary read both as such and by a filtered stream keeps the more of the two.
- * A Type 3 font written directly, in a Font category or in the Font array of a graphics state that the dictionary holds, as itself or as a shading pattern's ExtGState, is written in the copy of that dictionary as a copy of it whose Resources are their copy, the dictionaries and arrays on the way written directly too (7.3.8.1: only streams must be indirect); one whose Resources lead back to the dictionary it is written in, when that copy differs, throws UnsupportedFeatureError `optional-content`, since its copy would have to hold itself. A glyph procedure is read once for each Resources it is read with, since fonts that share it can name different property lists by one name.
+ * A Type 3 font written directly, in a Font category or in the Font array of a graphics state that the dictionary holds, as itself or as a shading pattern's ExtGState, is written in the copy of that dictionary as a copy of it whose Resources are their copy, the dictionaries and arrays on the way written directly too (7.3.8.1: only streams must be indirect); one whose Resources lead back to the dictionary it is written in, when that copy differs, throws UnsupportedFeatureError `optional-content`, since its copy would have to hold itself. Each copy is written directly as the Resources of an object's dictionary, at the second level of arrays and dictionaries, and one that holds such a font must nest, with every value written directly in it, no deeper than the document's maxNesting, so that the placed objects load under it as `loadDocument` reads a parsed value; one that would throws ResourceLimitError `max-nesting` before the copy goes deeper. A glyph procedure is read once for each Resources it is read with, since fonts that share it can name different property lists by one name.
  * The operations and decoded bytes of the streams copied unfiltered count against `filter.budget` as the filtered ones do, and a stream that cannot be decoded throws the ParseError or UnsupportedFeatureError of its decoding.
  */
 export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries | undefined): LayerResources => {
@@ -1314,8 +1314,32 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
   }
   const dictionaries = new Map<PdfDictionaryEntries, PdfDictionaryEntries>();
   const building = new Set<PdfDictionaryEntries>();
-  // The copy of a dictionary, each font written directly in it whose Resources change written as a copy holding their copy. A font whose Resources lead back to the dictionary holding it would hold its own copy, which no direct object can, so it is refused.
-  const copyOf = (resources: PdfDictionaryEntries, level: Pruning): PdfDictionaryEntries => {
+  // The levels of arrays and dictionaries in a value written directly, itself included, kept by the identity of each array and dictionary walked, so that a copy written in the copies holding it is walked once.
+  const heights = new Map<PdfDictionaryEntries | ReadonlyArray<PdfDirectObject>, number>();
+  const heightOf = (value: PdfDirectObject): number => {
+    if (value.kind !== 'dictionary' && value.kind !== 'array') {
+      return 0;
+    }
+    const container = value.kind === 'dictionary' ? value.entries : value.items;
+    const known = heights.get(container);
+    if (known !== undefined) {
+      return known;
+    }
+    let below = 0;
+    for (const item of value.kind === 'dictionary' ? Array.from(value.entries.entries(), ([, entry]) => entry) : value.items) {
+      below = Math.max(below, heightOf(item));
+    }
+    heights.set(container, below + 1);
+    return below + 1;
+  };
+  // A copy whose Resources nest in it deeper than the source's maxNesting could not be read back under it (as parseObject refuses a parsed value), and the walks over the copy recurse once a level.
+  const tooDeepCopy = (): ResourceLimitError =>
+    new ResourceLimitError(
+      'max-nesting',
+      `the copy of a resource dictionary, with the Resources of the Type 3 fonts written directly in it, nests deeper than maxNesting (${String(document.maxNesting)})`,
+    );
+  // The copy of a dictionary, each font written directly in it whose Resources change written as a copy holding their copy. A font whose Resources lead back to the dictionary holding it would hold its own copy, which no direct object can, so it is refused. `depth` is the level of arrays and dictionaries the copy is written at, counted from the object that holds it, and a copy that holds such a font with everything written in it must nest no deeper than maxNesting; a copy already made and reached again is checked where it is written again, by the height of the copy holding it.
+  const copyOf = (resources: PdfDictionaryEntries, level: Pruning, depth: number): PdfDictionaryEntries => {
     const known = dictionaries.get(resources);
     if (known !== undefined) {
       return known;
@@ -1333,7 +1357,12 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
       if (inner === undefined || !changes.has(font.resources)) {
         continue;
       }
-      const copy = copyOf(font.resources, inner);
+      // The font's Resources are written in the font dictionary, which `path` leads to from the entry of the category dictionary.
+      const fontDepth = depth + 3 + font.path.length;
+      if (fontDepth > document.maxNesting) {
+        throw tooDeepCopy();
+      }
+      const copy = copyOf(font.resources, inner, fontDepth);
       const value = replacedAt(lookup(resources, font.category, font.name), font.path, entries => {
         const written = new PdfDictionaryEntries(entries.entries());
         written.set(RESOURCES, { kind: 'dictionary', entries: copy });
@@ -1347,6 +1376,9 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     }
     building.delete(resources);
     const copy = prunedResources(resources, used.get(resources), level, deref, replaced);
+    if (replaced.size > 0 && depth - 1 + heightOf({ kind: 'dictionary', entries: copy }) > document.maxNesting) {
+      throw tooDeepCopy();
+    }
     dictionaries.set(resources, copy);
     return copy;
   };
@@ -1373,8 +1405,9 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     entries.set(step, entry);
     return { kind: 'dictionary', entries };
   };
+  // The copies are written as the Resources entry of a form, a form variant or a holder, each an object whose dictionary is the first level.
   for (const [resources, level] of pruning) {
-    copyOf(resources, level);
+    copyOf(resources, level, 2);
   }
   return { dictionaries, holders: [...holders.values()].filter(({ resources }) => dictionaries.get(resources) !== resources) };
 };

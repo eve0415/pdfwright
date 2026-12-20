@@ -582,6 +582,38 @@ const tilingCell = (number: number, content: string): TestObject => ({
 const warningCodes = (missing: number) =>
   listOptionalContent(pagesFile([{ content: '/X Do '.repeat(missing) }], { ocgs: '10 0 R 0' })).warnings.map(({ code }) => code);
 
+// A file of `groups` groups, from object 1000, that OCProperties OCGs lists and membership dictionary 20 lists, and `pages` pages whose content fills three times inside a sequence under the dictionary.
+const sharedListPages = (groups: number, pages: number) => {
+  const references = Array.from({ length: groups }, (_, index) => `${String(1000 + index)} 0 R`).join(' ');
+  return loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: `<</Type/Catalog/Pages 2 0 R${properties(references, '')}>>` },
+          {
+            number: 2,
+            body: `<</Type/Pages/Kids[${Array.from({ length: pages }, (_, index) => `${String(100 + 2 * index)} 0 R`).join(' ')}]/Count ${String(pages)}>>`,
+          },
+          ...Array.from({ length: pages }, (_, index) => [
+            {
+              number: 100 + 2 * index,
+              body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Properties<</M 20 0 R>>>>/Contents ${String(101 + 2 * index)} 0 R>>`,
+            },
+            { number: 101 + 2 * index, body: streamBody('', `/OC /M BDC ${FILL} EMC `.repeat(3)) },
+          ]).flat(),
+          { number: 20, body: `<</Type/OCMD/OCGs[${references}]>>` },
+          ...Array.from({ length: groups }, (_, index) => ({ number: 1000 + index, body: '<</Type/OCG/Name(G)>>' })),
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+};
+
+// The indexes from 0 to `length` - 1.
+const range = (length: number) => Array.from({ length }, (_, index) => index);
+
 // Two pages, each filling under one group.
 const twoGroupPages = () => pagesFile([{ content: `/OC /A BDC ${FILL} EMC` }, { content: `/OC /C BDC ${FILL} EMC` }]);
 
@@ -744,6 +776,34 @@ describe('listOptionalContent pages', () => {
     });
   });
 
+  // ISO 32000-1:2008, 8.11.3.2 and 8.11.3.3: each sequence and each form OC entry naming membership dictionary 20 names and paints under its groups A and B, however many name it on a page.
+  it('reports the groups of a list that several sequences and a form name on a page once for each page', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 20, body: '<</Type/OCMD/OCGs[10 0 R 11 0 R]>>' },
+      { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 20 0 R/Resources<<>>', FILL) },
+    ];
+    const form = '/XObject<</F 30 0 R>>';
+    const document = pagesFile(
+      [
+        { content: `/OC /M BDC ${FILL} EMC /OC /M BDC ${FILL} EMC /OC /M BDC EMC ${FILL}` },
+        // The form's paint is under no sequence, and its list was merged for the sequence before it, so only the list's groups keep it layered.
+        { content: `/OC /M BDC ${FILL} EMC /F Do`, resources: form },
+        { content: '/OC /C BDC EMC /OC /M BDC EMC /OC /M BDC EMC' },
+        { content: `/OC /B BDC /OC /M BDC ${FILL} EMC ${FILL} EMC` },
+        { content: '/F Do /F Do', resources: form },
+      ],
+      { objects },
+    );
+    expect(pageFields(listOptionalContent(document))).toStrictEqual({
+      groups: [
+        ['A', [0, 1, 2, 3, 4], [0, 1, 3, 4]],
+        ['B', [0, 1, 2, 3, 4], [0, 1, 3, 4]],
+        ['C', [2], []],
+      ],
+      unlayered: [0],
+    });
+  });
+
   // 8.6.8, Table 74: a Pattern space's initial colour paints nothing; 8.7.3.1: a tiling pattern paints its cell.
   it('reads a fill with no pattern chosen as unpainted and a tiling pattern fill by what its cell paints', () => {
     const resources = '/Pattern<</P 50 0 R/E 51 0 R>>';
@@ -885,6 +945,18 @@ describe('listOptionalContent pages', () => {
     expect(() => listOptionalContent(make(), { maxProcessedBytes: 3884 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     // The catalog read alone fits.
     expect(() => listOptionalContent(make(), { pages: [], maxProcessedBytes: 3884 })).not.toThrow();
+  });
+
+  // The walk reads OCProperties OCGs and the membership dictionary's OCGs, 2 x 5,000 entries, and merges the dictionary's 5,000 groups into the groups each page names and into those it paints once, 2 x 5,000 entries for each of 99 pages, however many sequences on the page open it: 1,000,000 entries.
+  it('counts the groups merged for each page against the 1,000,000 entries of optional-content-entries, once for each list on a page', () => {
+    const pages = range(99);
+    const inventory = listOptionalContent(sharedListPages(5000, 100), { pages });
+    expect(inventory.groups.map(({ namedOn, paintedOn }) => [namedOn, paintedOn])).toStrictEqual(range(5000).map(() => [pages, pages]));
+    expect(inventory.unlayeredPaintOn).toStrictEqual([]);
+    expect(() => listOptionalContent(sharedListPages(5000, 100))).toThrow(ResourceLimitError);
+    expect(() => listOptionalContent(sharedListPages(5000, 100))).toThrow(expect.objectContaining({ reason: 'optional-content-entries' }));
+    expect(() => listOptionalContent(sharedListPages(5001, 99))).toThrow(ResourceLimitError);
+    expect(() => listOptionalContent(sharedListPages(5001, 99))).toThrow(expect.objectContaining({ reason: 'optional-content-entries' }));
   });
 
   it('passes at a maxHeldBytes equal to what the catalog read and the page walks hold and refuses one byte less', () => {

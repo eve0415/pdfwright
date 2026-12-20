@@ -9,6 +9,7 @@ import profile from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgb from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import other from '../../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
 import { pdfDate } from '../date/pdfDate.ts';
+import { createBudget } from '../document/budget.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { pageResource } from '../document/inspectSaved.ts';
 import { loadDocument } from '../document/loadDocument.ts';
@@ -1111,5 +1112,53 @@ describe('the processed-bytes budget of replacing an output intent', () => {
       expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
     );
     expect([document.get(pdfReference(1, 0)), comparison(document.save().toBytes(), before)]).toStrictEqual([catalog, [before.byteLength, -1]]);
+  });
+});
+
+// Every kid of the page tree root but the last inherits its Resources, whose ColorSpace, written in object 4 or directly, holds `entries` indirect CalGray arrays and no ICCBased space; the last kid names the stream that holds the profile.
+const sharedSpacesSource = (inheriting: number, entries: number, written: 'indirect' | 'direct'): Uint8Array<ArrayBuffer> => {
+  const kids = Array.from({ length: inheriting }, (_, index) => 100 + index);
+  const spaces = Array.from({ length: entries }, (_, index) => 10 + index);
+  const dictionary = `<<${spaces.map(number => `/CS${String(number)} ${String(number)} 0 R`).join('')}>>`;
+  return buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        {
+          number: 2,
+          body: `<</Type/Pages/Kids[${[...kids, 3].map(number => `${String(number)} 0 R`).join(' ')}]/Count ${String(inheriting + 1)}/Resources<</ColorSpace ${written === 'indirect' ? '4 0 R' : dictionary}>>>>`,
+        },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CS0[/ICCBased 5 0 R]>>>>>>' },
+        { number: 4, body: dictionary },
+        { number: 5, body: streamBody('/N 4/Filter/FlateDecode', latin1Text(deflateZlib(profile))) },
+        ...spaces.map(number => ({ number, body: `[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma ${String(number)}>>]` })),
+        ...kids.map(number => ({ number, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>' })),
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+};
+
+// The processed bytes the call charges a budget of `maxProcessedBytes` on `source` loaded with no parsed-object cache, and the profile and action it returns.
+const sharedSpacesRun = (source: Uint8Array, maxProcessedBytes?: number) => {
+  const document = loadDocument(source, { parsedObjectCacheBytes: 0 });
+  const budget = createBudget([document], maxProcessedBytes === undefined ? {} : { maxProcessedBytes });
+  const { profile: shared, action } = budget.run(() => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' }));
+  return { spent: budget.processedBytes.spent, shared, action };
+};
+
+describe('the page search of a ColorSpace dictionary that pages share', () => {
+  // ISO 32000-1:2008, 7.7.3.4: a page inherits Resources from its page tree node, so every page but the last reaches the one ColorSpace dictionary, which no parsed-object cache keeps between pages.
+  it.each<['indirect' | 'direct', number]>([
+    ['indirect', 437_771],
+    ['direct', 437_475],
+  ])('searches a dictionary written %s once, charging three inheriting pages for its entries once', (written, charge) => {
+    const spent = (inheriting: number, entries: number) => sharedSpacesRun(sharedSpacesSource(inheriting, entries, written)).spent;
+    expect(spent(3, 6) - spent(3, 3)).toBe(spent(1, 6) - spent(1, 3));
+    const source = sharedSpacesSource(3, 3, written);
+    expect(sharedSpacesRun(source, charge)).toStrictEqual({ spent: charge, shared: pdfReference(5, 0), action: 'added' });
+    expect(() => sharedSpacesRun(source, charge - 1)).toThrow(ResourceLimitError);
+    expect(() => sharedSpacesRun(source, charge - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 });
