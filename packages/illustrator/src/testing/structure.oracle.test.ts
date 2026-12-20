@@ -74,19 +74,22 @@ const lockFields = (lines: ReadonlyArray<string>): Map<string, { readonly layer:
 // A line that sets any of the line cap, line join, line width, miter limit and dash, as the reader reads it.
 const STYLE_LINE = /^(?:\S+\s+[JjwM]|\[[^\]]*\]\s*\S+\s+d)(?:\s+(?:\S+\s+[JjwM]|\[[^\]]*\]\s*\S+\s+d))*$/u;
 const PATH_ENDINGS = new Set(['f', 'F', 's', 'S', 'b', 'B']);
-// For each painted path object in the layers, in order, the last stroke style line written before its painting operator.
-const styleLines = (lines: ReadonlyArray<string>): Array<string | undefined> => {
-  const styles: Array<string | undefined> = [];
-  let current: string | undefined;
+const STYLE_SETTING = /(\[[^\]]*\]\s*\S+|\S+)\s+([JjwMd])(?=\s|$)/gu;
+// For each painted path object in the layers, in order, the stroke style in effect at its painting operator, as [operator, operands] in the order J, j, w, M, d: Illustrator writes only the values that change from one path to the next.
+const strokeStyles = (lines: ReadonlyArray<string>): Array<Array<readonly [string, string | undefined]>> => {
+  const styles: Array<Array<readonly [string, string | undefined]>> = [];
+  const current = new Map<string, string>();
   const setupEnd = lines.indexOf('%%EndSetup');
   if (setupEnd === -1) {
     throw new Error('native data has no %%EndSetup');
   }
   for (const line of lines.slice(setupEnd)) {
     if (STYLE_LINE.test(line)) {
-      current = line;
+      for (const [, operands = '', operator = ''] of line.matchAll(STYLE_SETTING)) {
+        current.set(operator, operands);
+      }
     } else if (PATH_ENDINGS.has(line)) {
-      styles.push(current);
+      styles.push(['J', 'j', 'w', 'M', 'd'].map(operator => [operator, current.get(operator)]));
     }
   }
   return styles;
@@ -173,11 +176,11 @@ describe('local Illustrator structure comparison', () => {
     expect(written.find(line => line.startsWith('%AI5_OpenViewLayers: '))).toBe('%AI5_OpenViewLayers: 37277');
   });
 
-  // The save is the stroke-style manual-check file opened and saved again by Illustrator 30.8.2 with editing capabilities, so its paths are the ones the model writes, in the same order.
-  it.skipIf(strokeSample === '')('matches Illustrator stroke style lines path by path', async () => {
-    const observed = styleLines(textLines(tokenizeNative(readIllustratorContainer(await localSource(strokeSample)).native)));
-    const written = styleLines(textLines(tokenizeNative(readIllustratorContainer(writeUnchecked(strokeManualCheckModel())).native)));
-    expect(written).toHaveLength(7);
+  // The save is the stroke-style manual-check file opened and saved again by Illustrator with editing capabilities, so its paths are the ones the model writes, in the same order.
+  it.skipIf(strokeSample === '')('matches the stroke style Illustrator gives each path', async () => {
+    const observed = strokeStyles(textLines(tokenizeNative(readIllustratorContainer(await localSource(strokeSample)).native)));
+    const written = strokeStyles(textLines(tokenizeNative(readIllustratorContainer(writeIllustratorPdf(strokeManualCheckModel())).native)));
+    expect(new Set(written.map(style => JSON.stringify(style))).size).toBe(7);
     expect(observed).toStrictEqual(written);
   });
 

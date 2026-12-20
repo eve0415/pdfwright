@@ -1,4 +1,4 @@
-import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, SpotColor } from '../model/illustratorDocument.ts';
+import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, SpotColor, Stroke } from '../model/illustratorDocument.ts';
 import type { Approximation, ConvertPageToItemsOptions, PageItems, PagePlacement, RefusedConstruct } from './convertPageToItems.ts';
 import type { GeometryClip, GeometryPaint, LoadedDocument } from '@pdfwright/core';
 import type { TestObject } from '@pdfwright/core/testing';
@@ -101,6 +101,10 @@ const membership = (dictionary: string): SourcePage => ({
 // The square drawn by a form, under the clip of its BBox.
 const IN_FORM: Item = { kind: 'clipGroup', clip: rectangle(0, 0, 50, 50), items: [SQUARE_ITEM] };
 const STROKED_SQUARE: PathItem = { kind: 'path', geometry: rectangle(0, 0, 10, 10), stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 1 } };
+const styledSquare = (style: Partial<Stroke>): PathItem => ({
+  ...STROKED_SQUARE,
+  stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 1, ...style },
+});
 
 // Gold, a spot whose components are exact in binary, so that tint × component is exact too.
 const GOLD_FUNCTION = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.25 0.75 0.125]/N 1>>';
@@ -344,15 +348,40 @@ const ROWS: ReadonlyArray<{
     kept: { ...STROKED_SQUARE, geometry: { subpaths: [{ start: [0, 0], segments: [{ kind: 'line', to: [10, 10] }] }] } },
     refuses: stroked('', '0 0 m 10 10 l'),
   },
-  { case: 'round caps, against butt caps', construct: 'stroke-style', converts: stroked('0 J'), kept: STROKED_SQUARE, refuses: stroked('1 J') },
-  { case: 'bevel joins, against miter joins', construct: 'stroke-style', converts: stroked('0 j'), kept: STROKED_SQUARE, refuses: stroked('2 j') },
-  { case: 'a miter limit of 9, against 10', construct: 'stroke-style', converts: stroked('10 M'), kept: STROKED_SQUARE, refuses: stroked('9 M') },
   {
-    case: 'a dash, against an empty dash array with a phase',
+    case: 'a miter limit of 0.9, against 1',
     construct: 'stroke-style',
-    converts: stroked('[] 3 d'),
+    converts: stroked('1 M'),
+    kept: styledSquare({ miterLimit: 1 }),
+    refuses: stroked('0.9 M'),
+  },
+  {
+    case: 'a miter limit of six decimals, against five',
+    construct: 'stroke-style',
+    converts: stroked('1.00001 M'),
+    kept: styledSquare({ miterLimit: 1.00001 }),
+    refuses: stroked('1.000011 M'),
+  },
+  {
+    case: 'a negative dash phase, against 0',
+    construct: 'stroke-style',
+    converts: stroked('[3 2] 0 d'),
+    kept: styledSquare({ dash: { array: [3, 2], phase: 0 } }),
+    refuses: stroked('[3 2] -1 d'),
+  },
+  {
+    case: 'a dash length that rounds to 0, against one of 0.00001',
+    construct: 'stroke-style',
+    converts: stroked('[0.00001 3] 0 d'),
+    kept: styledSquare({ dash: { array: [0.00001, 3], phase: 0 } }),
+    refuses: stroked('[0.000004 3] 0 d'),
+  },
+  {
+    case: 'a closed subpath of a single point under round caps, which paints a dot, against butt caps, under which it paints nothing',
+    construct: 'stroke-style',
+    converts: stroked('', '5 5 m h 0 0 10 10 re'),
     kept: STROKED_SQUARE,
-    refuses: stroked('[3] 0 d'),
+    refuses: stroked('1 J', '5 5 m h 0 0 10 10 re'),
   },
 ];
 
@@ -523,6 +552,13 @@ const ranged = (cyan: number): SourcePage => ({
   resources: '/ColorSpace<</I[/ICCBased 5 0 R]>>',
   objects: [{ number: 5, body: streamBody('/N 4/Range[0 2 0 2 0 2 0 2]', '') }],
 });
+
+// A stroke in Gold in the style given, then a fill in a colorant of the same name with another alternate.
+const strokedThenFilled = (style: string): SourcePage => twice('0 0.25 0.75 0.5', `/A CS 1 SC ${style} 0 0 10 10 re S /B cs 1 sc 20 0 10 10 re f`);
+
+// The constructs each placement refuses and how many items it holds.
+const outcomes = (page: SourcePage, ...placements: ReadonlyArray<PagePlacement>) =>
+  convert(page, { placements }).placements.map(placement => [placement.refused.map(({ construct }) => construct), placement.item?.items.length]);
 
 describe('convertPageToItems', () => {
   it.each(ROWS)('converts or refuses as $construct: $case', ({ construct, converts, kept = SQUARE_ITEM, refuses }) => {
@@ -824,14 +860,94 @@ describe('convertPageToItems', () => {
       ]);
     });
 
+    // The joins are round, since the tip of a right angle's miter moves by √2 times as much.
     it('converts a stroke whose pen edge moves by exactly 0.01 pt at the mean width and refuses one just over', () => {
       // Under x 1.5, y 1 the axes of a pen of width w differ by w × 0.5, so its edge moves by w × 0.5 / 4.
       const stretched = (width: string): PageItems =>
-        convert({ content: `0 0 0 1 K ${width} w 10 10 30 20 re S` }, { placements: [{ matrix: [1.5, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 300, 100) }] });
+        convert({ content: `0 0 0 1 K 1 j ${width} w 10 10 30 20 re S` }, { placements: [{ matrix: [1.5, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 300, 100) }] });
       expect(stretched('0.08').placements[0]?.item?.items).toStrictEqual([
-        { kind: 'path', geometry: rectangle(15, 10, 60, 30), stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 0.1 } },
+        { kind: 'path', geometry: rectangle(15, 10, 60, 30), stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 0.1, join: 'round' } },
       ]);
       expect(stretched('0.0800001').placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'stroke-transform', count: 1 }], approximated: [] }]);
+    });
+
+    it.each([
+      { case: 'round caps', operators: '1 J', style: { cap: 'round' } },
+      { case: 'projecting caps', operators: '2 J', style: { cap: 'projecting' } },
+      { case: 'round joins', operators: '1 j', style: { join: 'round' } },
+      { case: 'bevel joins', operators: '2 j', style: { join: 'bevel' } },
+      { case: 'a miter limit of 9', operators: '9 M', style: { miterLimit: 9 } },
+      { case: 'a dash of three lengths with a phase', operators: '[3 2 1] 1.5 d', style: { dash: { array: [3, 2, 1], phase: 1.5 } } },
+      { case: 'an empty dash with a phase, a solid line', operators: '[] 3 d', style: {} },
+      { case: 'the initial values', operators: '0 J 0 j 10 M [] 0 d', style: {} },
+    ] as const satisfies ReadonlyArray<{ case: string; operators: string; style: Partial<Stroke> }>)('converts a stroke with $case', ({ operators, style }) => {
+      expect(convert(stroked(operators)).placements).toStrictEqual(placed([styledSquare(style)]));
+    });
+
+    // ISO 32000-1:2008, 8.4.3.2, 8.4.3.5 and 8.4.3.6: the width and the dash are lengths in user space, which the matrix in force and the placement both scale, and the miter limit is a ratio, which neither does.
+    it('scales the width, dash lengths and phase of a stroke by the matrix in force and the placement, and not its miter limit', () => {
+      const scaled = convert(
+        { content: '2 0 0 2 0 0 cm 0 0 0 1 K 1.5 w 1 J 2 j 4 M [3 2] 1 d 5 5 10 10 re S' },
+        { placements: [{ matrix: [0, 5, -5, 0, 500, 0], clip: rectangle(0, 0, 500, 500) }] },
+      );
+      expect(scaled.placements[0]?.item?.items).toStrictEqual([
+        {
+          kind: 'path',
+          geometry: turned(350, 50, 450, 150, 50),
+          stroke: {
+            paint: { kind: 'process', cmyk: [0, 0, 0, 1] },
+            width: 15,
+            cap: 'round',
+            join: 'bevel',
+            miterLimit: 4,
+            dash: { array: [30, 20], phase: 10 },
+          },
+        },
+      ]);
+    });
+
+    // Under x 1 + 2⁻¹⁰, y 1 a dash end t along the path moves by up to t · 2⁻¹¹ from where the mean scale puts it, which passes 0.01 pt at t = 20.48. Each subpath starts the pattern anew (ISO 32000-1:2008, 8.4.3.6), and its closing line carries it on.
+    it.each([
+      { case: 'a subpath 20 pt round', path: '0 0 m 0 10 l h', converts: true },
+      { case: 'a subpath 20.6 pt round, 10.3 of them its closing line', path: '0 0 m 0 10.3 l h', converts: false },
+      { case: 'two subpaths 20 pt round', path: '0 0 m 0 10 l h 5 0 m 5 10 l h', converts: true },
+      { case: 'a short subpath before one 20.6 pt round', path: '0 0 m 0 10 l h 5 0 m 5 10.3 l h', converts: false },
+      { case: 'a curve whose control polygon is 20.6 pt round', path: '0 0 m 0 3 0 7 0 10.3 c h', converts: false },
+    ])('converts a dashed stroke an uneven placement scales only while its dashes stay within 0.01 pt: $case', ({ path, converts }) => {
+      const uneven: PagePlacement = { matrix: [1 + 2 ** -10, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 200, 100) };
+      const outcome = (dash: string) => convert({ content: `0 0 0 1 K 0 w ${dash} ${path} S` }, { placements: [uneven] }).placements[0]?.refused;
+      expect(outcome('[3 2] 0 d')).toStrictEqual(converts ? [] : [{ construct: 'stroke-transform', count: 1 }]);
+      expect(outcome('')).toStrictEqual([]);
+    });
+
+    // ISO 32000-1:2008, 8.4.3.5: the source decides between a miter and a bevel by the angle in user space. A right angle's ratio of √2 is below the limit of 1.4143 there and above it at the side corners as stretched, and the tip of the narrow spike lies about 40 pt up.
+    it.each([
+      {
+        case: 'a corner the source miters and the written stroke would bevel',
+        content: '10 w 1.4143 M 100 10 m 140 50 l 100 90 l 60 50 l h S',
+        stretch: 1.001,
+      },
+      { case: 'a miter tip that would move by 0.75 pt', content: '1 w 100 M 99 10 m 100 50 l 101 10 l h S', stretch: 1.039 },
+    ])('refuses an unevenly placed stroke with $case, and converts it mirrored or with round joins', ({ content, stretch }) => {
+      const outcome = (style: string, a: number, e: number) =>
+        convert({ content: `0 0 0 1 K ${style} ${content}` }, { placements: [{ matrix: [a, 0, 0, 1, e, 0], clip: rectangle(0, 0, 200, 100) }] }).placements[0]
+          ?.refused;
+      expect(outcome('', stretch, 0)).toStrictEqual([{ construct: 'stroke-transform', count: 1 }]);
+      expect(outcome('1 j', stretch, 0)).toStrictEqual([]);
+      expect(outcome('', -1, 200)).toStrictEqual([]);
+    });
+
+    it('lists a round-capped dot that is all a stroke paints, and drops it under butt caps, which paint nothing', () => {
+      expect(convert(stroked('1 J', '5 5 m h')).placements).toStrictEqual([
+        { item: undefined, refused: [{ construct: 'stroke-style', count: 1 }], approximated: [] },
+      ]);
+      expect(convert(stroked('', '5 5 m h')).placements).toStrictEqual([{ item: undefined, refused: [], approximated: [] }]);
+    });
+
+    it('keeps the fill B paints with a stroke whose dash the writer refuses', () => {
+      expect(convert({ content: `${CMYK} 0 0 0 1 K [3 2] -1 d ${SQUARE.replace('f', 'B')}` }).placements).toStrictEqual([
+        { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [SQUARE_ITEM] }, refused: [{ construct: 'stroke-style', count: 1 }], approximated: [] },
+      ]);
     });
 
     it('converts a stroke written 14400 pt wide and refuses one wider, keeping the fill B paints with it', () => {
@@ -1055,6 +1171,17 @@ describe('convertPageToItems', () => {
       ]);
       expect(convert(twice('0 0.25 0.75 0.5', `/A cs 1 sc ${SQUARE} /B CS 1 SC 20 0 10 10 re S`)).placements).toStrictEqual([
         { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [GOLD_SQUARE] }, refused: [{ construct: 'spot-identity', count: 1 }], approximated: [] },
+      ]);
+    });
+
+    // The first stroke is refused by the writer's rule for miter limits, then by the placement for its uneven pen, and then by one placement of two.
+    it('takes a colorant from a stroke only where some placement writes it', () => {
+      const uneven: PagePlacement = { matrix: [2, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 400, 100) };
+      expect(outcomes(strokedThenFilled('1.000011 M'), AT_ORIGIN)).toStrictEqual([[['stroke-style'], 1]]);
+      expect(outcomes(strokedThenFilled(''), uneven)).toStrictEqual([[['stroke-transform'], 1]]);
+      expect(outcomes(strokedThenFilled(''), uneven, AT_ORIGIN)).toStrictEqual([
+        [['stroke-transform', 'spot-identity'], undefined],
+        [['spot-identity'], 1],
       ]);
     });
 

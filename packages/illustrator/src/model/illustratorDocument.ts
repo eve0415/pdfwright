@@ -125,7 +125,7 @@ export interface DashPattern {
 /**
  * A path's stroke paint, width and style, knocking out by default.
  *
- * The style defaults are the ones the writer draws: butt caps, miter joins, a miter limit of 10 and a solid line, which are also the defaults of ISO 32000-1:2008, 8.4.1, Table 52. The writer refuses any other value.
+ * The style defaults, butt caps, miter joins, a miter limit of 10 and a solid line, are those of ISO 32000-1:2008, 8.4.1, Table 52.
  */
 export interface Stroke {
   readonly paint: Paint;

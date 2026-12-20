@@ -36,10 +36,6 @@ describe('fields the writer reads but does not write', () => {
   // Each value is one step from the default, and each place is reached through a group, a clipping group's clip or a compound path's second member.
   it.each([
     { case: 'an open subpath', item: stroked({}, false), reason: 'illustrator-open-path' },
-    { case: 'round caps', item: stroked({ cap: 'round' }), reason: 'illustrator-stroke-style' },
-    { case: 'bevel joins', item: stroked({ join: 'bevel' }), reason: 'illustrator-stroke-style' },
-    { case: 'a miter limit of 9.99', item: stroked({ miterLimit: 9.99 }), reason: 'illustrator-stroke-style' },
-    { case: 'a dash', item: stroked({ dash: { array: [1], phase: 0 } }), reason: 'illustrator-stroke-style' },
     {
       case: 'an open clip in a group',
       item: { kind: 'group', items: [{ kind: 'clipGroup', clip: square(false), items: [stroked({})] }] },
@@ -58,19 +54,6 @@ describe('fields the writer reads but does not write', () => {
     expect(write).toThrow(expect.objectContaining({ reason }));
   });
 
-  // Admitting one feature leaves the other refused, so a document with both is refused for the one not admitted.
-  it.each([
-    { admitted: 'illustrator-open-path', reason: 'illustrator-stroke-style' },
-    { admitted: 'illustrator-stroke-style', reason: 'illustrator-open-path' },
-  ] as const)('refuses $reason when only $admitted is admitted', ({ admitted, reason }) => {
-    const prepare = (): void => {
-      prepareDocument(board([stroked({ cap: 'round' }, false)]), undefined, [admitted]);
-    };
-    expect(prepare).toThrow(UnsupportedFeatureError);
-    expect(prepare).toThrow(expect.objectContaining({ reason }));
-    expect(() => prepareDocument(board([stroked({ cap: 'round' }, false)]), undefined, ['illustrator-open-path', 'illustrator-stroke-style'])).not.toThrow();
-  });
-
   // A second artboard that validates on its own, so only the count is refused.
   const twoBoards: IllustratorDocument = {
     ...board([stroked({})]),
@@ -79,6 +62,21 @@ describe('fields the writer reads but does not write', () => {
       { x: 150, y: -20, width: 60, height: 40, name: 'Second' },
     ],
   };
+
+  // Admitting one feature leaves the other refused, so a document with both is refused for the one not admitted.
+  it.each([
+    { admitted: 'illustrator-open-path', reason: 'illustrator-artboards' },
+    { admitted: 'illustrator-artboards', reason: 'illustrator-open-path' },
+  ] as const)('refuses $reason when only $admitted is admitted', ({ admitted, reason }) => {
+    const both = { ...twoBoards, layers: board([stroked({}, false)]).layers };
+    const prepare = (): void => {
+      prepareDocument(both, undefined, [admitted]);
+    };
+    expect(prepare).toThrow(UnsupportedFeatureError);
+    expect(prepare).toThrow(expect.objectContaining({ reason }));
+    expect(() => prepareDocument(both, undefined, ['illustrator-open-path', 'illustrator-artboards'])).not.toThrow();
+  });
+
   it.each([
     { entry: 'writeIllustratorPdf', write: (document: IllustratorDocument) => writeIllustratorPdf(document) },
     { entry: 'writeNative', write: (document: IllustratorDocument) => writeNative(document) },
@@ -97,10 +95,8 @@ describe('fields the writer reads but does not write', () => {
     expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
   });
 
-  // The writer draws a solid line with phase 0, so any other phase is a value it does not write, even on an empty array.
-  it('refuses an empty dash array with a phase other than 0', () => {
-    const document = board([stroked({ dash: { array: [], phase: 3 } })]);
-    expect(() => writeIllustratorPdf(document)).toThrow(UnsupportedFeatureError);
-    expect(() => writeIllustratorPdf(document)).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-style' }));
+  // ISO 32000-1:2008, 8.4.3.6: an empty array is a solid line whatever its phase.
+  it('writes an empty dash array with a phase as a solid line', () => {
+    expect(writeIllustratorPdf(board([stroked({ dash: { array: [], phase: 3 } })]))).toStrictEqual(writeIllustratorPdf(board([stroked({})])));
   });
 });
