@@ -1,12 +1,19 @@
-import type { NativePlane } from './nativeWriter.ts';
+import type { NativePlane, NativeToken, NativeWriter } from './nativeWriter.ts';
+import type { FlateRun } from '@pdfwright/core';
 
 import { InvalidArgumentError, contiguousStreamBytes, createFlateRunEncoder, inflateZlib, joinFlateRuns, md5 } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { escapeNativeString } from './nativeString.ts';
 import { createNativeWriter } from './nativeWriter.ts';
 
 const encoder = new TextEncoder();
+
+// The bytes a single run holds, decompressed through a stream of that run alone.
+const inflated = (runs: ReadonlyArray<FlateRun>): Uint8Array => inflateZlib(contiguousStreamBytes(joinFlateRuns(runs))).data;
+
+const chunkLengths = (writer: NativeWriter): Array<number> => writer.chunks.map(chunk => chunk.byteLength);
 
 const concat = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
   const output = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
@@ -70,14 +77,26 @@ describe('native writer', () => {
     );
   });
 
-  it('gives a prefix of whole pieces of text, and refuses one that ends inside a piece or past a plane', () => {
+  it('gives a prefix that ends anywhere in the text before the first plane, and refuses one past the plane’s start', () => {
+    const writer = createNativeWriter();
+    writer.line('a'.repeat(69_999));
+    writer.plane(inverted(Uint8Array.of(9)));
+    writer.line('z');
+    const whole = writer.finish();
+    for (const length of [0, 1, 65_535, 65_536, 65_537, 70_000]) {
+      expect(writer.prefix(length)).toStrictEqual(whole.slice(0, length));
+    }
+    expect(() => writer.prefix(70_001)).toThrow(InvalidArgumentError);
+  });
+
+  it('gives a prefix that ends inside text not yet joined into a full batch', () => {
     const writer = createNativeWriter();
     writer.line('ab');
-    writer.plane(inverted(Uint8Array.of(9)));
-    expect(writer.prefix(0)).toStrictEqual(new Uint8Array());
-    expect(writer.prefix(3)).toStrictEqual(Uint8Array.of(97, 98, 13));
-    expect(() => writer.prefix(1)).toThrow(InvalidArgumentError);
-    expect(() => writer.prefix(4)).toThrow(InvalidArgumentError);
+    writer.line('cd');
+    expect(writer.prefix(1)).toStrictEqual(Uint8Array.of(97));
+    expect(writer.prefix(4)).toStrictEqual(Uint8Array.of(97, 98, 13, 99));
+    writer.line('e');
+    expect(writer.finish()).toStrictEqual(encoder.encode('ab\rcd\re\r'));
   });
 
   it('keeps writing after finish and returns the same bytes from repeated calls', () => {
@@ -88,6 +107,96 @@ describe('native writer', () => {
     writer.line('b');
     expect(writer.finish()).toStrictEqual(new Uint8Array([97, 13, 98, 13]));
     expect(first).toStrictEqual(new Uint8Array([97, 13]));
+  });
+});
+
+describe('native writer batches', () => {
+  // Text is joined into batches of 65,536 bytes; each case puts the CR, the space or the last token of a line at byte 65,535, 65,536 or 65,537.
+  it.each([
+    { name: 'CR at byte 65,535', tokens: ['x'.repeat(65_534)], lengths: [65_535] },
+    { name: 'CR at byte 65,536', tokens: ['x'.repeat(65_535)], lengths: [65_536] },
+    { name: 'CR at byte 65,537', tokens: ['x'.repeat(65_536)], lengths: [65_536, 1] },
+    { name: 'space at byte 65,535', tokens: ['x'.repeat(65_534), 'y'], lengths: [65_536, 1] },
+    { name: 'space at byte 65,536', tokens: ['x'.repeat(65_535), 'y'], lengths: [65_536, 2] },
+    { name: 'space at byte 65,537', tokens: ['x'.repeat(65_536), 'y'], lengths: [65_536, 3] },
+    { name: 'last token at byte 65,535', tokens: ['x'.repeat(65_533), 'y'], lengths: [65_536] },
+    { name: 'last token at byte 65,536', tokens: ['x'.repeat(65_534), 'y'], lengths: [65_536, 1] },
+    { name: 'last token at byte 65,537', tokens: ['x'.repeat(65_535), 'y'], lengths: [65_536, 2] },
+  ])('keeps every byte of a line with its $name', ({ tokens, lengths }) => {
+    const writer = createNativeWriter();
+    writer.line(...tokens);
+    const expected = encoder.encode(`${tokens.join(' ')}\r`);
+    expect(writer.offset).toBe(expected.length);
+    expect(chunkLengths(writer)).toStrictEqual(lengths);
+    expect(writer.finish()).toStrictEqual(expected);
+    expect(writer.digest()).toStrictEqual(md5(expected));
+    expect(inflated(writer.runs())).toStrictEqual(expected);
+  });
+
+  // `encodeInto` never splits a scalar value, so a string token whose character would cross the batch ends that batch before it; a `{ utf8 }` token is copied across.
+  it.each(['é', '非', '😀'])('writes %s across the end of a batch whole, as a string token and as a utf8 token', character => {
+    const size = encoder.encode(character).length;
+    for (let start = 65_537 - size; start <= 65_535; start++) {
+      const asString = createNativeWriter();
+      asString.raw(new Uint8Array(start).fill(97));
+      expect(asString.offset).toBe(start);
+      asString.line(character);
+      expect(asString.offset).toBe(start + size + 1);
+      expect(chunkLengths(asString)).toStrictEqual([start, size + 1]);
+      expect(asString.finish()).toStrictEqual(concat([new Uint8Array(start).fill(97), encoder.encode(`${character}\r`)]));
+
+      const asUtf8 = createNativeWriter();
+      asUtf8.raw(new Uint8Array(start - 1).fill(97));
+      asUtf8.line({ utf8: character });
+      expect(asUtf8.offset).toBe(start + size + 2);
+      expect(chunkLengths(asUtf8)).toStrictEqual([65_536, start + size + 2 - 65_536]);
+      expect(asUtf8.finish()).toStrictEqual(concat([new Uint8Array(start - 1).fill(97), encoder.encode(`(${character})\r`)]));
+    }
+  });
+
+  it('copies raw bytes shorter than a batch and keeps an array of a whole batch or more as it is', () => {
+    const short = new Uint8Array(65_535).fill(1);
+    const whole = new Uint8Array(65_536).fill(2);
+    const writer = createNativeWriter();
+    writer.line('a');
+    writer.raw(short);
+    writer.raw(whole);
+    expect(writer.offset).toBe(2 + 65_535 + 65_536);
+    expect(writer.chunks.map(chunk => chunk === short || chunk === whole)).toStrictEqual([false, false, true]);
+    expect(chunkLengths(writer)).toStrictEqual([65_536, 1, 65_536]);
+    expect(writer.finish()).toStrictEqual(concat([encoder.encode('a\r'), short, whole]));
+  });
+
+  it('digests text and planes in order, and gives one run for each stretch of text and each plane, with batches before and after each plane', () => {
+    const first = encoder.encode(`${'p'.repeat(69_999)}\r`);
+    const second = encoder.encode(`${'q'.repeat(65_999)}\r`);
+    const third = encoder.encode('r\r');
+    const writer = createNativeWriter();
+    writer.line('p'.repeat(69_999));
+    writer.plane(inverted(Uint8Array.of(1, 2)));
+    writer.line('q'.repeat(65_999));
+    writer.plane(inverted(Uint8Array.of(3)));
+    writer.line('r');
+    expect(chunkLengths(writer)).toStrictEqual([65_536, 4464, 2, 65_536, 464, 1, 2]);
+    expect(writer.finish()).toStrictEqual(concat([first, Uint8Array.of(254, 253), second, Uint8Array.of(252), third]));
+    expect(writer.digest()).toStrictEqual(md5(concat([first, md5(Uint8Array.of(1, 2)), second, md5(Uint8Array.of(3)), third])));
+    expect(writer.runs().map(run => inflated([run]))).toStrictEqual([first, Uint8Array.of(254, 253), second, Uint8Array.of(252), third]);
+  });
+
+  it('leaves the bytes it appended from another writer unchanged when that writer writes on, and writes on itself after them', () => {
+    const inner = createNativeWriter();
+    inner.line('i'.repeat(65_535));
+    inner.line('jk');
+    const outer = createNativeWriter();
+    outer.line('o');
+    outer.append(inner);
+    inner.line('X'.repeat(65_535));
+    inner.line('YZ');
+    outer.line('z');
+    const expected = encoder.encode(`o\r${'i'.repeat(65_535)}\rjk\rz\r`);
+    expect(outer.offset).toBe(expected.length);
+    expect(outer.finish()).toStrictEqual(expected);
+    expect(inner.finish()).toStrictEqual(encoder.encode(`${'i'.repeat(65_535)}\rjk\r${'X'.repeat(65_535)}\rYZ\r`));
   });
 });
 
@@ -114,6 +223,98 @@ describe('properties', () => {
         }
         expect(writer.finish()).toStrictEqual(concat(expected));
       }),
+    );
+  });
+  // Each call's own encoding, kept apart so the reference can join the text, digest the planes by identity and cut the runs at the planes.
+  type Part = { readonly kind: 'text'; readonly bytes: Uint8Array } | { readonly kind: 'plane'; readonly samples: Uint8Array };
+  type Call =
+    | { readonly kind: 'line'; readonly tokens: ReadonlyArray<NativeToken> }
+    | { readonly kind: 'raw'; readonly bytes: Uint8Array }
+    | { readonly kind: 'plane'; readonly samples: Uint8Array };
+
+  // Long tokens put the end of a batch inside ASCII, a two-, three- or four-byte character and an escaped utf8 token.
+  const token: fc.Arbitrary<NativeToken> = fc.oneof(
+    fc.string({ maxLength: 6 }),
+    fc.string({ unit: 'binary', maxLength: 4 }),
+    fc.constantFrom<NativeToken>({ utf8: 'é' }, { utf8: '非' }, { utf8: '😀' }, { utf8: 'a (b) \\' }),
+    fc.constantFrom<NativeToken>(`${'a'.repeat(65_533)}é`, `${'b'.repeat(40_000)}非`, '😀'.repeat(16_383), { utf8: `${'c'.repeat(65_532)}😀` }),
+  );
+  const simpleCall: fc.Arbitrary<Call> = fc.oneof(
+    fc.record({ kind: fc.constant('line'), tokens: fc.array(token, { maxLength: 3 }) }),
+    fc.record({
+      kind: fc.constant('raw'),
+      bytes: fc.oneof(
+        fc.uint8Array({ maxLength: 8 }),
+        fc.constantFrom(65_535, 65_536, 70_000).map(length => new Uint8Array(length).fill(7)),
+      ),
+    }),
+    fc.record({ kind: fc.constant('plane'), samples: fc.uint8Array({ minLength: 1, maxLength: 4 }) }),
+  );
+
+  const run = (writer: NativeWriter, calls: ReadonlyArray<Call>, parts: Array<Part>): void => {
+    for (const entry of calls) {
+      if (entry.kind === 'line') {
+        writer.line(...entry.tokens);
+        const encoded = entry.tokens.map(value => (typeof value === 'string' ? encoder.encode(value) : escapeNativeString(value.utf8)));
+        parts.push({
+          kind: 'text',
+          bytes: concat([...encoded.flatMap((bytes, index) => (index > 0 ? [Uint8Array.of(32), bytes] : [bytes])), Uint8Array.of(13)]),
+        });
+      } else if (entry.kind === 'raw') {
+        writer.raw(entry.bytes);
+        parts.push({ kind: 'text', bytes: entry.bytes });
+      } else {
+        writer.plane(inverted(entry.samples));
+        parts.push({ kind: 'plane', samples: entry.samples });
+      }
+      expect(writer.offset).toBe(concat(parts.map(part => (part.kind === 'text' ? part.bytes : part.samples))).length);
+    }
+  };
+
+  it('agrees with each call’s own encoding on the bytes, offset, digest and runs, across batches, planes and appended writers', () => {
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.oneof(
+            simpleCall.map(entry => [entry]),
+            fc.array(simpleCall, { maxLength: 4 }),
+          ),
+          { maxLength: 6 },
+        ),
+        groups => {
+          const writer = createNativeWriter();
+          const parts: Array<Part> = [];
+          // A group of one call is written directly, and a longer group through another writer that is then appended.
+          for (const group of groups) {
+            if (group.length === 1) {
+              run(writer, group, parts);
+            } else {
+              const inner = createNativeWriter();
+              const innerParts: Array<Part> = [];
+              run(inner, group, innerParts);
+              writer.append(inner);
+              parts.push(...innerParts);
+            }
+          }
+          const stored = parts.map(part => (part.kind === 'text' ? part.bytes : part.samples.map(sample => 255 - sample)));
+          expect(writer.offset).toBe(concat(stored).length);
+          expect(writer.finish()).toStrictEqual(concat(stored));
+          expect(writer.digest()).toStrictEqual(md5(concat(parts.map(part => (part.kind === 'text' ? part.bytes : md5(part.samples))))));
+          // One run for each plane and for each stretch of text between planes that holds a byte.
+          const stretches: Array<Uint8Array> = [];
+          let text: Array<Uint8Array> = [];
+          for (const [index, part] of parts.entries()) {
+            if (part.kind === 'text') {
+              text.push(part.bytes);
+            } else {
+              stretches.push(concat(text), stored[index] ?? new Uint8Array());
+              text = [];
+            }
+          }
+          stretches.push(concat(text));
+          expect(writer.runs().map(entry => inflated([entry]))).toStrictEqual(stretches.filter(bytes => bytes.length > 0));
+        },
+      ),
     );
   });
 });
