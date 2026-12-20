@@ -1,5 +1,5 @@
 import type { StrokeLine } from './dash.ts';
-import type { FlatPath, Point } from './path.ts';
+import type { FlatPath, FlatSubpath, Point } from './path.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -138,6 +138,70 @@ const dashDots: Build = memory => {
   new DashPattern([0, 4], 0).runs([LINE], false, memory);
 };
 
+// A cubic that bends up and back down to y 0 over four units of x, which flattens to four points, three inside it.
+const bend = (x: number) => ({ kind: 'cubic', first: point(x, 0.25), second: point(x + 4, 0.25), end: point(x + 4, 0) }) as const;
+
+// A closed subpath of a line and two bending cubics, and an open subpath of a straight cubic, which flattens to its end alone; the vertices inside each cubic marked when `curveVertices` is set.
+const flattenCurves =
+  (curveVertices: boolean): Build =>
+  memory => {
+    flattenPath(
+      {
+        fillRule: 'nonzero',
+        subpaths: [
+          { start: point(-2, 0), segments: [{ kind: 'line', end: point(0, 0) }, bend(0), bend(4)], closed: true },
+          { start: point(0, 5), segments: [{ kind: 'cubic', first: point(1, 5), second: point(3, 5), end: point(4, 5) }], closed: false },
+        ],
+      },
+      { curveVertices },
+      geometryWork(memory),
+    );
+  };
+
+// Three lines along y 0, whose round-joined outline is the same whichever of its vertices `smooth` marks.
+const ALONG: FlatSubpath = { start: point(0, 0), points: [point(10, 0), point(20, 0), point(30, 0)], closed: false };
+
+const strokeAlong =
+  (smooth?: ReadonlyArray<number>): Build =>
+  memory => {
+    strokePath({ fillRule: 'nonzero', subpaths: [smooth === undefined ? ALONG : { ...ALONG, smooth }] }, { width: 2, join: 'round' }, geometryWork(memory));
+  };
+
+// The axis-aligned line from `from` to `to`, which starts at a vertex inside a curve when `inside` is set.
+const side = (from: Point, to: Point, inside: boolean): StrokeLine => {
+  const length = Math.abs(to.x - from.x) + Math.abs(to.y - from.y);
+  const line = { from, to, direction: point((to.x - from.x) / length, (to.y - from.y) / length), length };
+  return inside ? { ...line, smoothStart: true } : line;
+};
+
+// The open polyline (0, 0), (4, 0), (4, 4), (0, 4), (0, 8), (4, 8), whose vertices (4, 0), (4, 4) and (0, 8) lie inside a curve when `marked` is set, cut into one run.
+const dashMarked =
+  (marked: boolean): Build =>
+  memory => {
+    const lines = [
+      side(point(0, 0), point(4, 0), false),
+      side(point(4, 0), point(4, 4), marked),
+      side(point(4, 4), point(0, 4), marked),
+      side(point(0, 4), point(0, 8), false),
+      side(point(0, 8), point(4, 8), marked),
+    ];
+    new DashPattern([100, 1], 0).runs(lines, false, memory);
+  };
+
+// The closed outline (0, 0), (4, 0), (4, 4), (0, 4), (0, 2) of perimeter 16, whose vertices (4, 0), (4, 4) and (0, 2) lie inside a curve when `marked` is set, cut by the dash [10 2].
+const dashSeamMarked =
+  (marked: boolean): Build =>
+  memory => {
+    const lines = [
+      side(point(0, 0), point(4, 0), false),
+      side(point(4, 0), point(4, 4), marked),
+      side(point(4, 4), point(0, 4), marked),
+      side(point(0, 4), point(0, 2), false),
+      side(point(0, 2), point(0, 0), marked),
+    ];
+    new DashPattern([10, 2], 0).runs(lines, true, memory);
+  };
+
 describe('the records geometry takes before it makes them', () => {
   it('takes 320 bytes for each flattened subpath and 96 for each point it keeps, none for a closing segment or a lone open point', () => {
     // The closed triangle keeps two points, 320 + 2 × 96 = 512, and its closing segment keeps none; the open subpath of one point is skipped.
@@ -174,5 +238,30 @@ describe('the records geometry takes before it makes them', () => {
     expect(taken(strokeDashed, 320 + 864 + 3 * 704)).toStrictEqual({ kept: 3 * 704, under: REFUSED });
     // Runs a run map copies before they are stroked are taken as the runs are, 96 + 2 × 96 each, and given back with them; each butt-capped run 1 wide is still an outline of four points.
     expect(taken(strokeMappedRuns, 320 + 864 + 864 + 3 * 704)).toStrictEqual({ kept: 3 * 704, under: REFUSED });
+  });
+
+  it('takes 128 bytes for each cubic whose vertices inside it a centre line marks, and none for a cubic flattened to its end alone', () => {
+    // The closed subpath keeps the line's end and four points of each bending cubic, 320 + 9 × 96 = 1,184, and the open one the straight cubic's end, 320 + 96 = 416: 1,600.
+    expect(taken(flattenCurves(false), 1600)).toStrictEqual({ kept: 1600, under: REFUSED });
+    // Marked, the vertices inside each bending cubic take 128 more, 1,600 + 2 × 128 = 1,856, and the straight cubic has none.
+    expect(taken(flattenCurves(true), 1856)).toStrictEqual({ kept: 1856, under: REFUSED });
+  });
+
+  it('takes 32 bytes beside the 320 of each line for each vertex inside a curve of the subpath being stroked, until it is stroked', () => {
+    // The three lines, 3 × 320 = 960, are held while their outline of one contour of eight points is made, 8 × 96 + 320 = 1,088, and given back after.
+    expect(taken(strokeAlong(), 960 + 1088)).toStrictEqual({ kept: 1088, under: REFUSED });
+    // Marking (10, 0) and (20, 0) adds 2 × 32 to the lines, and the outline is the same.
+    expect(taken(strokeAlong([0, 2]), 960 + 2 * 32 + 1088)).toStrictEqual({ kept: 1088, under: REFUSED });
+  });
+
+  it('takes 128 bytes for each range of vertices inside a curve a dash run marks, none for a vertex that extends a range, and 128 for each range of the run across a seam', () => {
+    // The one run keeps six points, 96 + 6 × 96 = 672.
+    expect(taken(dashMarked(false), 672)).toStrictEqual({ kept: 672, under: REFUSED });
+    // Marked, (4, 0) opens a range that (4, 4) extends, and (0, 8), after the corner (0, 4), opens a second: 672 + 2 × 128 = 928.
+    expect(taken(dashMarked(true), 928)).toStrictEqual({ kept: 928, under: REFUSED });
+    // The dash cuts 0 to 10, four points to (2, 4), and 12 to 16, three points from (0, 4), 96 + 4 × 96 + 96 + 3 × 96 = 864, and the run across the seam joins them, 96 + 7 × 96 = 768.
+    expect(taken(dashSeamMarked(false), 864 + 768)).toStrictEqual({ kept: 864 + 768, under: REFUSED });
+    // Marked, the first run holds the range of (4, 0) and (4, 4) and the second that of (0, 2), 2 × 128, and the run across the seam both again, 2 × 128.
+    expect(taken(dashSeamMarked(true), 864 + 768 + 4 * 128)).toStrictEqual({ kept: 864 + 768 + 4 * 128, under: REFUSED });
   });
 });

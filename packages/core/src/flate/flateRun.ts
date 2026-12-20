@@ -23,7 +23,11 @@ export interface FlateRun {
   readonly kind: 'FlateRun';
   /** The number of bytes compressed. */
   readonly byteLength: number;
-  /** The MD5 digest of the bytes compressed, a new array on each call. A run made with `md5: false` has none, and the call throws InvalidArgumentError without a reason. */
+  /** The Adler-32 checksum of the bytes compressed (RFC 1950, 8.2 and 9), an unsigned 32-bit integer, 1 for a run of no bytes, with or without a digest. */
+  readonly adler32: number;
+  /** Which digest of the bytes compressed the run holds: `'md5'`, or `'none'` for a run made with `md5: false`. */
+  readonly digest: 'md5' | 'none';
+  /** The MD5 digest of the bytes compressed, a new array on each call. A run whose `digest` is `'none'` has none, and the call throws InvalidArgumentError without a reason; a caller that reads it, such as the Illustrator writer, needs a run made with its digest. */
   readonly md5: () => Uint8Array<ArrayBuffer>;
 }
 
@@ -61,6 +65,8 @@ const flateRun = (record: FlateRunRecord, digest: Uint8Array<ArrayBuffer> | unde
   const run: FlateRun = Object.freeze({
     kind: 'FlateRun',
     byteLength: record.byteLength,
+    adler32: record.checksum,
+    digest: digest === undefined ? 'none' : 'md5',
     md5: () => {
       if (digest === undefined) {
         throw new InvalidArgumentError('the flate run was made with md5: false, so it has no digest');

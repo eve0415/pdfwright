@@ -79,6 +79,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `inline-image-data` — `writeContentOperations` was given an inline image whose data `readContentOperations` would end elsewhere once written.
  * - `color-kind` — `fillColor` or `strokeColor` was given a colour whose `kind` is not DeviceGray, DeviceRGB, DeviceCMYK, Separation or ICCBased; `argument` is `color`.
  * - `optional-content-group-options` — `optionalContentGroup` was given options that are not an object, or a `visible` or `locked` that is not a boolean, which `argument` names.
+ * - `graphics-state-options` — `graphicsState` was given a `blendMode` that is not one of the 16 standard blend modes of ISO 32000-1:2008, Tables 136 and 137; `argument` is `options.blendMode`.
  */
 export type InvalidArgumentReason =
   | 'metadata-history'
@@ -156,7 +157,8 @@ export type InvalidArgumentReason =
   | 'content-operation'
   | 'inline-image-data'
   | 'color-kind'
-  | 'optional-content-group-options';
+  | 'optional-content-group-options'
+  | 'graphics-state-options';
 
 /** A caller supplied an argument or save mode this operation does not accept. */
 export class InvalidArgumentError extends PdfwrightError {

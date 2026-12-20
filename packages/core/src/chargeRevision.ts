@@ -101,5 +101,7 @@
  * They include `createGlyphOutlineReader`'s first call for the codes of a TrueType font, a second call of the same reader, which keeps the font's program, and the first call refused under a `maxHeldBytes` one byte below what it holds.
  * They include, for `placePage` under a selection, each Type 3 font written directly with Resources of its own, read once to find the dictionaries holding it, and each such holder reached from Resources whose copy differs, however long the chain of fonts that leads to them.
  * The revision also covers the array entries the `listOptionalContent` page walks charge against `optional-content-entries`, which no processed-byte figure sees; its entry-limit test pins the walk's entries, with the groups of each distinct list merged into the groups a page names and into those it paints once for each page, at the group and page counts that land them on 1,000,000.
+ * They include `renderPage` of a curve 9 points wide with miter joins that turns almost on the spot, whose vertices inside the curve connect as a round join connects them, each adding the points of its arc to the outline.
+ * They include `renderPage` of a curve 9 points wide with miter joins that turns gently, whose outline is offset along each side and whose vertices inside the curve connect there as a round join connects them.
  */
-export const CHARGE_REVISION: number = 93;
+export const CHARGE_REVISION: number = 94;

@@ -1,5 +1,5 @@
 {
-  "revision": 93,
+  "revision": 94,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -255,7 +255,9 @@
     "renderPage.farRoundJoin": 263719,
     "renderPage.dashedStroke": 4347,
     "renderPage.thinStroke": 1440,
-    "renderPage.unevenThinStroke": 20469,
+    "renderPage.unevenThinStroke": 20533,
+    "renderPage.tightCurveStroke": 10202,
+    "renderPage.curveStroke": 14987,
     "renderPage.segmentLimit": 1049165,
     "renderPage.flateRgbImage": 4492,
     "renderPage.reducedGrayImage": 10839,
