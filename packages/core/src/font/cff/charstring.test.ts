@@ -4,7 +4,7 @@ import type { CffGlyphWalks, CharstringMode, CharstringOwner, CharstringVisitor,
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { syntheticCffTable } from '../../testing/syntheticCff.ts';
+import { charstringPowerOfTwo, syntheticCffTable } from '../../testing/syntheticCff.ts';
 
 import { checkCffTable, objectAt } from './cffTable.ts';
 import {
@@ -923,6 +923,69 @@ describe('walkGlyph with a seac visitor', () => {
   it('is refused as seac by a visitor that has no seac callback, with or without a width', () => {
     expect(refusal(fontOf(program(1, 2, 3, 4, 'endchar')), 'glyph', { moveTo: () => undefined })).toStrictEqual({ kind: 'seac', at: 4 });
     expect(refusal(fontOf(program(7, 1, 2, 3, 4, 'endchar')), 'glyph', { stem: () => undefined }, 'lenient')).toStrictEqual({ kind: 'seac', at: 5 });
+  });
+});
+
+// 2^1023, and the adjacent doubles 2^1023 − 2^971 and 2^1023 − 2^970: added to 2^1023, the first gives the largest double and the second infinity (IEEE 754 round to nearest, ties to even). Each is an operator's result, which the walk takes as finite.
+const HALF: Token = { raw: charstringPowerOfTwo(1023) };
+const FITS: Token = { raw: [...charstringPowerOfTwo(1023), ...charstringPowerOfTwo(971), ...OPERATORS.sub] };
+const PAST: Token = { raw: [...charstringPowerOfTwo(1023), ...charstringPowerOfTwo(970), ...OPERATORS.sub] };
+const MAX = Number.MAX_VALUE;
+const HALF_VALUE = 2 ** 1023;
+
+// For each operator, the tokens before it, given the last argument, the operator, the tokens after it, and the bounds of the glyph when the argument is FITS.
+const OVERFLOWS: ReadonlyArray<
+  readonly [string, (last: Token) => ReadonlyArray<Token>, keyof typeof OPERATORS, ReadonlyArray<Token>, readonly [number, number, number, number]]
+> = [
+  ['rmoveto', last => [HALF, 0, 'rmoveto', last, 0], 'rmoveto', [0, 100, 'rlineto', 'endchar'], [MAX, 0, MAX, 100]],
+  ['hmoveto', last => [HALF, 'hmoveto', last], 'hmoveto', [0, 100, 'rlineto', 'endchar'], [MAX, 0, MAX, 100]],
+  ['vmoveto', last => [HALF, 'vmoveto', last], 'vmoveto', [100, 0, 'rlineto', 'endchar'], [0, MAX, 100, MAX]],
+  ['rlineto', last => [0, 0, 'rmoveto', HALF, 0, 'rlineto', last, 0], 'rlineto', ['endchar'], [0, 0, MAX, 0]],
+  ['vlineto', last => [0, 0, 'rmoveto', HALF, 'vlineto', last], 'vlineto', ['endchar'], [0, 0, 0, MAX]],
+  ['the first control point of rrcurveto', last => [HALF, 0, 'rmoveto', last, 0, -100, 0, -100, 0], 'rrcurveto', ['endchar'], [HALF_VALUE, 0, MAX, 0]],
+  ['the second control point of rrcurveto', last => [0, HALF, 'rmoveto', 0, 0, 0, last, 0, -100], 'rrcurveto', ['endchar'], [0, HALF_VALUE, 0, MAX]],
+  ['the end of rrcurveto', last => [HALF, 0, 'rmoveto', 0, 0, 0, 0, last, 0], 'rrcurveto', ['endchar'], [HALF_VALUE, 0, MAX, 0]],
+];
+
+// The refusals of walks of glyph 1 with each kind of visitor, none, a path visitor that keeps every coordinate it is given, and skipBounds, and in the lenient mode, and the coordinates the path visitors were given.
+const overflowWalks = (font: Font) => {
+  const given: Array<number> = [];
+  const path: CharstringVisitor = {
+    moveTo: (...values) => given.push(...values),
+    lineTo: (...values) => given.push(...values),
+    curveTo: (...values) => given.push(...values),
+  };
+  return {
+    refusals: [refusal(font), refusal(font, 'glyph', path), refusal(font, 'glyph', { skipBounds: true }), refusal(font, 'glyph', path, 'lenient')],
+    given,
+  };
+};
+
+describe('walkGlyph with points past what a double holds', () => {
+  it.each(OVERFLOWS)(
+    'walks %s to the largest double, and refuses it one double past, as invalid at the operator before any visitor is given it',
+    (_, before, operator, after, bounds) => {
+      const fits = fontOf(program(...before(FITS), operator, ...after));
+      expect(walkGlyph(fits.table, fits.layout, 1).bounds).toStrictEqual(bounds);
+      expect(overflowWalks(fits).refusals).toStrictEqual([undefined, undefined, undefined, undefined]);
+      const past = overflowWalks(fontOf(program(...before(PAST), operator, ...after)));
+      const at = program(...before(PAST)).length;
+      expect(past.refusals).toStrictEqual([invalidAt(at), invalidAt(at), invalidAt(at), invalidAt(at)]);
+      expect(past.given.filter(value => !Number.isFinite(value))).toStrictEqual([]);
+    },
+  );
+
+  it('walks again, rather than reuse, a subroutine whose box moved to the point it is called again from leaves the doubles', () => {
+    // The subroutine draws a line of 2^1023 to the right; called twice from the origin, its second line ends at infinity.
+    const font = fontOf(program(0, 0, 'rmoveto', -107, 'callgsubr', -107, 'callgsubr', 'endchar'), { globals: [program(HALF, 0, 'rlineto', 'return')] });
+    const at = program(HALF, 0).length;
+    expect([refusal(font, 'global'), refusal(font, 'global', { moveTo: () => undefined })]).toStrictEqual([invalidAt(at), invalidAt(at)]);
+    // Called from the origin and then from 2^1023 to the left of it, the reused line ends at 0.
+    const back = fontOf(program(0, 0, 'rmoveto', -107, 'callgsubr', HALF, 'neg', 0, 'rmoveto', HALF, 'neg', 0, 'rmoveto', -107, 'callgsubr', 'endchar'), {
+      globals: [program(HALF, 0, 'rlineto', 'return')],
+    });
+    const walk = walkGlyph(back.table, back.layout, 1);
+    expect([walk.bounds, walk.reusable]).toStrictEqual([[-HALF_VALUE, 0, HALF_VALUE, 0], 1]);
   });
 });
 

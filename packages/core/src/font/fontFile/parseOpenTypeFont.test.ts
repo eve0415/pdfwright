@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { charstringAt, dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
+import { charstringAt, charstringPowerOfTwo, dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { findTable } from '../trueType/sfnt.ts';
@@ -1321,6 +1321,20 @@ describe('glyph ink boxes', () => {
       [0, 0, 100, 100],
       [0, 0, 100, 100],
     ]);
+  });
+
+  it('gives a CFF glyph drawn to the largest double its exact box and outline, and refuses one drawn a double past it in glyphBounds, glyphOutline and inkBounds', () => {
+    // A line of 2^1023 to the right and a second of 2^1023 − 2^(low + 1) or 2^1023 − 2^low, each computed with sub, which ends at the largest double for low 971 and at infinity for low 970, and a line up.
+    const half = charstringPowerOfTwo(1023);
+    const lines = (low: number) => [...MOVE, ...half, 139, 5, ...half, ...charstringPowerOfTwo(low), 12, 11, 139, 5, ...operands(0, 100), 5, 14];
+    const fits = cffOf([[...MOVE, ...SQUARE], lines(971)]);
+    expect(fits.glyphBounds(1)).toStrictEqual([0, 0, Number.MAX_VALUE, 100]);
+    expect(fits.glyphOutline(1)).toStrictEqual({ segments: 'mlllh', points: [0, 0, 2 ** 1023, 0, Number.MAX_VALUE, 0, Number.MAX_VALUE, 100] });
+    const past = cffOf([[...MOVE, ...SQUARE], lines(970)]);
+    for (const call of [() => past.glyphBounds(1), () => past.glyphOutline(1), () => past.inkBounds('A', 12)]) {
+      expect(call).toThrow(ParseError);
+      expect(call).toThrow(expect.objectContaining({ reason: 'font-invalid' }));
+    }
   });
 
   it('refuses a CFF font whose FontMatrix does not scale by unitsPerEm, which it still parses', () => {

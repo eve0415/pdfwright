@@ -174,6 +174,12 @@ const discriminantRoots = (a: number, b: number, c: number): Array<number> => {
   return q === 0 ? [] : [q / a, c / q];
 };
 
+// Whether a subroutine's summary, moved to start at (x, y), keeps its end and its box within the doubles.
+const placesFinitely = ({ box, dx, dy }: Summary, x: number, y: number): boolean =>
+  Number.isFinite(x + dx) &&
+  Number.isFinite(y + dy) &&
+  (box === undefined || (Number.isFinite(box[0] + x) && Number.isFinite(box[1] + y) && Number.isFinite(box[2] + x) && Number.isFinite(box[3] + y)));
+
 const bezier = (t: number, p0: number, p1: number, p2: number, p3: number): number => {
   const s = 1 - t;
   return s * s * s * p0 + 3 * s * s * t * p1 + 3 * s * t * t * p2 + t * t * t * p3;
@@ -184,7 +190,7 @@ const bezier = (t: number, p0: number, p1: number, p2: number, p3: number): numb
  * The width is the Private DICT's nominalWidthX plus the extra first argument of the first stack-clearing operator (hstem, hstemhm, vstem, vstemhm, cntrmask, hintmask, rmoveto, hmoveto, vmoveto or endchar) when it has one, else defaultWidthX (3.1, 4.1 Note 4). Bounds include the turning points of curves.
  * Without a visitor for the path or stems, a subroutine called again in the same state, its operands, the stems declared before it and whether the width, a moveto and a hint mask have been read, is not walked again: its effect is reused, unless it used the transient array or random; at most MAX_REUSED_WALKS such effects are kept.
  * `budget` caps the steps below charstringStepLimit, for a caller that bounds the walks of many glyphs together. `mode` is `strict` by default; `lenient` reads the irregularities CharstringMode names instead of refusing them, and never reuses a subroutine walk.
- * Throws CharstringRefusalError of kind `invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, and a result no double holds; of kind `seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and of kind `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `steps` past charstringStepLimit or `budget`, whichever is smaller.
+ * Throws CharstringRefusalError of kind `invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, a result no double holds, and a moveto, line or curve whose point or control point no double holds, as finite arguments can sum to; of kind `seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and of kind `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `steps` past charstringStepLimit or `budget`, whichever is smaller.
  */
 export const walkGlyph = (
   table: Uint8Array,
@@ -277,11 +283,19 @@ export const walkGlyph = (
     pushedIn.length = 0;
   };
 
+  // Finite deltas can add up to a point no double holds; such a point is refused before any visitor or box sees it.
+  const finite = (px: number, py: number, at: number): void => {
+    if (!Number.isFinite(px) || !Number.isFinite(py)) {
+      throw invalid('a charstring moves its point past what a double holds', at);
+    }
+  };
+
   const skipBounds = visitor.skipBounds === true;
-  const point = (px: number, py: number): void => {
+  const point = (px: number, py: number, at: number): void => {
     if (skipBounds) {
       return;
     }
+    finite(px, py, at);
     const frame = top();
     frame.box = growBox(frame.box, px, py);
   };
@@ -302,10 +316,11 @@ export const walkGlyph = (
     begin(at, 'line');
     // A line of zero length draws no ink: FreeType drops it, and with it a contour that has no other segment, so it widens no bounds. A zero-length curve, which FreeType keeps, still does.
     if (dx !== 0 || dy !== 0) {
-      point(x, y);
+      point(x, y, at);
       x += dx;
       y += dy;
-      point(x, y);
+      finite(x, y, at);
+      point(x, y, at);
     }
     visitor.lineTo?.(x, y);
   };
@@ -320,15 +335,17 @@ export const walkGlyph = (
     const y2 = y1 + dyb;
     const x3 = x2 + dxc;
     const y3 = y2 + dyc;
+    // Each point adds a finite argument to the one before, so a control point past the doubles leaves the end point there too.
+    finite(x3, y3, at);
     if (!skipBounds) {
-      point(x0, y0);
-      point(x3, y3);
+      point(x0, y0, at);
+      point(x3, y3, at);
       // Each turning point widens the box along its own axis only, so it is recorded with the start's other coordinate, which the curve reaches.
       for (const t of extrema(x0, x1, x2, x3)) {
-        point(bezier(t, x0, x1, x2, x3), y0);
+        point(bezier(t, x0, x1, x2, x3), y0, at);
       }
       for (const t of extrema(y0, y1, y2, y3)) {
-        point(x0, bezier(t, y0, y1, y2, y3));
+        point(x0, bezier(t, y0, y1, y2, y3), at);
       }
     }
     x = x3;
@@ -336,10 +353,11 @@ export const walkGlyph = (
     visitor.curveTo?.(x1, y1, x2, y2, x3, y3);
   };
 
-  const moveTo = (dx: number, dy: number): void => {
+  const moveTo = (dx: number, dy: number, at: number): void => {
     moved = true;
     x += dx;
     y += dy;
+    finite(x, y, at);
     visitor.moveTo?.(x, y);
   };
 
@@ -446,7 +464,8 @@ export const walkGlyph = (
     // Building the key reads every argument, a step each.
     charge(key === undefined ? 0 : stack.length, at);
     const summary = key === undefined ? undefined : summaries.get(key);
-    if (summary !== undefined) {
+    // A summary moved to a point where its box or end leaves the doubles is not used: the subroutine is walked, so that its operators decide as they would in a walk that reuses nothing.
+    if (summary !== undefined && placesFinitely(summary, x, y)) {
       if (frames.length + summary.depth > MAX_SUBROUTINE_DEPTH) {
         throw refused('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
       }
@@ -573,19 +592,19 @@ export const walkGlyph = (
       case 21:
         readWidth(stack.length === 3);
         expect(count => count === 2, 'rmoveto', at);
-        moveTo(arg(0), arg(1));
+        moveTo(arg(0), arg(1), at);
         clear();
         return next;
       case 22:
         readWidth(stack.length === 2);
         expect(count => count === 1, 'hmoveto', at);
-        moveTo(arg(0), 0);
+        moveTo(arg(0), 0, at);
         clear();
         return next;
       case 4:
         readWidth(stack.length === 2);
         expect(count => count === 1, 'vmoveto', at);
-        moveTo(0, arg(0));
+        moveTo(0, arg(0), at);
         clear();
         return next;
       case 5:
