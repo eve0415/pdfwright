@@ -449,6 +449,33 @@ describe('codes', () => {
     ]);
   });
 
+  it('splits the codes of one call under one count of codespace checks', () => {
+    // 100 four-byte codespace ranges, <FF000000> to <FF630000>, none of which any code below 65,536 falls in, so that each code is checked against every range at each length: 1,000 codes stay under the 10,000,000 checks a call may take, and 65,536 do not.
+    const ranges = Array.from({ length: 100 }, (_, index) => {
+      const bytes = `FF${index.toString(16).padStart(2, '0').toUpperCase()}0000`;
+      return `<${bytes}> <${bytes}>`;
+    });
+    const cmap: TestObject = {
+      number: 124,
+      body: streamBody(
+        '/Type/CMap/CMapName/Reader-H',
+        [
+          '/CIDInit /ProcSet findresource begin 12 dict begin begincmap',
+          '/CIDSystemInfo <</Registry (Adobe) /Ordering (Identity) /Supplement 0>> def /CMapName /Reader-H def /CMapType 1 def',
+          `100 begincodespacerange ${ranges.join(' ')} endcodespacerange`,
+          'endcmap CMapName currentdict /CMap defineresource pop end end',
+        ].join('\n'),
+      ),
+    };
+    const bytes = pageOf('<FF000000> Tj', [...type0(' 124 0 R', '/Subtype/CIDFontType2/CIDToGIDMap/Identity', 'FontFile2', PROGRAM), cmap]);
+    const read = createGlyphOutlineReader(loadDocument(bytes));
+    const few = Array.from({ length: 1000 }, (_, index) => index);
+    const all = Array.from({ length: 65_536 }, (_, index) => index);
+    expect(read(FONT, few).size).toBe(1000);
+    expect(() => read(FONT, all)).toThrow(ResourceLimitError);
+    expect(() => read(FONT, all)).toThrow(expect.objectContaining({ reason: 'codespace-checks' }));
+  });
+
   it('gives font-unreadable for every code of a value that is not a font dictionary', () => {
     const read = createGlyphOutlineReader(loadDocument(pageOf('(A) Tj', [{ number: 120, body: '42' }])));
     expect([...read(FONT, [65, 300])]).toStrictEqual([
