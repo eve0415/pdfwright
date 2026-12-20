@@ -7,7 +7,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
-import { createRasterPlaneStore, sampleBytes, sampleDigest } from '../model/rasterPlanes.ts';
+import { checkPlaneLayout, createRasterPlaneStore, sampleBytes, sampleDigest } from '../model/rasterPlanes.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { nameBasedUuidOfDigest } from './nameBasedUuid.ts';
@@ -32,10 +32,16 @@ const writeUuid = (writer: NativeWriter, key: string, uuid: string): void => {
   writer.line(` /UnicodeString (${key}) ,`);
 };
 
-/** The tokens of a raster's placement matrix as the native copy stores them: the per-pixel scales and the image's top-left corner, with y moved by `yOffset`. */
-export const rasterMatrix = (item: RasterItem, yOffset: number): readonly [string, string, string, string, string, string] => {
-  const scaleX = number(item.bounds.width) / item.width;
-  const scaleY = number(item.bounds.height) / item.height;
+/** The pixel size of a raster, read once so that its samples, byte counts, size lines and scales agree. */
+interface RasterSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+/** The tokens of a raster's placement matrix as the native copy stores them: the per-pixel scales for a raster of `size` and the image's top-left corner, with y moved by `yOffset`. */
+export const rasterMatrix = (item: RasterItem, { width, height }: RasterSize, yOffset: number): readonly [string, string, string, string, string, string] => {
+  const scaleX = number(item.bounds.width) / width;
+  const scaleY = number(item.bounds.height) / height;
   const tx = number(item.bounds.x);
   const ty = number(item.bounds.y) + number(item.bounds.height) + yOffset;
   const zero = formatNativeNumber(0);
@@ -50,14 +56,13 @@ interface NativeColorPlane {
   readonly kind: '0' | '2' | '3';
 }
 
-const colorPlane = (item: RasterItem, planes: RasterPlaneStore, compatibility: NativeCompatibility): NativeColorPlane => {
-  const { color } = item;
+const colorPlane = ({ color }: RasterItem, { width, height }: RasterSize, planes: RasterPlaneStore, compatibility: NativeCompatibility): NativeColorPlane => {
   switch (color.space) {
     case 'cmyk': {
       return { samples: color.samples, components: 4, kind: '0' };
     }
     case 'spot': {
-      return { samples: color.samples ?? planes.fullTint(item.width, item.height), components: 1, kind: compatibility === 'illustrator-17' ? '2' : '3' };
+      return { samples: color.samples ?? planes.fullTint(width, height), components: 1, kind: compatibility === 'illustrator-17' ? '2' : '3' };
     }
     case 'process': {
       return { samples: color.samples, components: 1, kind: '2' };
@@ -95,13 +100,17 @@ const writeColorDeclaration = (writer: NativeWriter, { color }: RasterItem): voi
 export const writeRaster = (writer: NativeWriter, item: RasterItem, options: NativeRasterOptions): void => {
   const compatibility = options.compatibility ?? 'pdf';
   const planes = options.planes ?? createRasterPlaneStore();
-  const { samples, components, kind } = colorPlane(item, planes, compatibility);
+  const { width, height } = item;
+  const { samples, components, kind } = colorPlane(item, { width, height }, planes, compatibility);
   const oneComponent = components === 1;
   // The form of compatibility 17 is written from compressed planes, so its identifiers come from the digests made as those were compressed.
   const nativePlane = (values: RasterSamples, count: 1 | 4, inverted: boolean): NativePlane => {
-    const compressed = () => planes.plane(values, { width: item.width, height: item.height, components: count });
+    const layout = { width, height, components: count };
+    // Every compatibility declares the byte count from the layout, including the one that copies the samples uncompressed.
+    checkPlaneLayout(values, layout);
+    const compressed = () => planes.plane(values, layout);
     return {
-      byteLength: item.width * item.height * count,
+      byteLength: width * height * count,
       identity: compatibility === 'illustrator-17' ? compressed().run.md5() : sampleDigest(values),
       bytes: () => (inverted ? invertedSamples(sampleBytes(values)) : sampleBytes(values)),
       run: () => (inverted ? planes.inverted(compressed()) : compressed().run),
@@ -109,7 +118,7 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   };
   const color = nativePlane(samples, components, kind === '2');
   const alpha = nativePlane(item.alpha, 1, false);
-  const tokens = rasterMatrix(item, options.yOffset ?? 0);
+  const tokens = rasterMatrix(item, { width, height }, options.yOffset ?? 0);
   const matrix = `[ ${tokens.join(' ')} ]`;
   writeRasterFill(writer, item);
   writer.line('0 1 0 0 0 Xy');
@@ -120,7 +129,7 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   // Files saved at compatibility 17 give every embedded raster with an alpha plane the flag 1.
   writer.line(oneComponent || compatibility === 'illustrator-17' ? '() 1 XG' : '() 0 XG');
   writeColorDeclaration(writer, item);
-  const size = `${String(item.width)} ${String(item.height)}`;
+  const size = `${String(width)} ${String(height)}`;
   writer.line(`${matrix} ${size} ${kind} Xh`);
   writer.line(`${matrix} 0 0 ${size} ${size} 8 ${String(components)} 1 ${oneComponent ? '16' : '18'} 1 ${kind} 4 4 0 0`);
   writer.line(`%%BeginData: ${String(3 + color.byteLength)}`);

@@ -7,9 +7,11 @@ import {
   createImagePlaneEncoder,
   inflateChunks,
   inflateZlib,
+  isImagePlane,
   joinFlateRuns,
   md5,
   prepareImagePlanes,
+  ValidationError,
 } from '@pdfwright/core';
 
 import { isUint8Array } from '../isUint8Array.ts';
@@ -33,6 +35,16 @@ export const sampleBytes = (samples: RasterSamples): Uint8Array =>
 /** The MD5 digest of the samples, the same whichever way they are held. */
 export const sampleDigest = (samples: RasterSamples): Uint8Array => (isUint8Array(samples) ? md5(samples) : samples.run.md5());
 
+/** Throws ValidationError with reason `illustrator-model` unless the samples fill the layout: an array of as many samples, or a plane `createImagePlaneEncoder` made with its width, height and components. The plane or array is framed by the layout, so another size would make a declared byte count disagree with the bytes written. */
+export const checkPlaneLayout = (samples: RasterSamples, { width, height, components }: PlaneLayout): void => {
+  const fits = isUint8Array(samples)
+    ? samples.length === width * height * components
+    : isImagePlane(samples) && samples.width === width && samples.height === height && samples.components === components;
+  if (!fits) {
+    throw new ValidationError('raster samples do not match the raster dimensions', 'illustrator-model');
+  }
+};
+
 const invertedRun = (plane: ImagePlane): FlateRun => {
   const encoder = createFlateRunEncoder();
   for (const chunk of inflateChunks(zlibBytes(plane), { maxOutputBytes: plane.run.byteLength, copyInput: false })) {
@@ -48,7 +60,7 @@ const invertedRun = (plane: ImagePlane): FlateRun => {
 export interface RasterPlaneStore {
   /** Full-tint samples of a one-component plane, one array for each size. */
   readonly fullTint: (width: number, height: number) => Uint8Array;
-  /** The samples as a compressed plane. */
+  /** The samples as a compressed plane. Samples that do not fill the layout, as `checkPlaneLayout` judges them, throw ValidationError with reason `illustrator-model`. */
   readonly plane: (samples: RasterSamples, layout: PlaneLayout) => ImagePlane;
   /** A run of 255 less each sample of a plane. */
   readonly inverted: (plane: ImagePlane) => FlateRun;
@@ -64,6 +76,7 @@ export const createRasterPlaneStore = (): RasterPlaneStore => {
   return {
     fullTint,
     plane: (samples, layout): ImagePlane => {
+      checkPlaneLayout(samples, layout);
       if (!isUint8Array(samples)) {
         return samples;
       }

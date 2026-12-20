@@ -1,8 +1,11 @@
 import type { RasterItem, SpotColor } from '../model/illustratorDocument.ts';
 import type { NativeRasterOptions } from './writeRaster.ts';
+import type { ImagePlane } from '@pdfwright/core';
 
-import { ResourceLimitError } from '@pdfwright/core';
+import { ResourceLimitError, ValidationError, createImagePlaneEncoder } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
+
+import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 
 import { nameBasedUuid } from './nameBasedUuid.ts';
 import { createNativeWriter } from './nativeWriter.ts';
@@ -182,5 +185,115 @@ describe('native rasters', () => {
     const refused = () => render(raster, { itemPath: 'layer/0' });
     expect(refused).toThrow(ResourceLimitError);
     expect(refused).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 53 - 1 }));
+  });
+});
+
+const imagePlane = (samples: Uint8Array, width: number, components: 1 | 4): ImagePlane => {
+  const encoder = createImagePlaneEncoder({ width, height: 1, components });
+  encoder.push(samples);
+  return encoder.finish();
+};
+// 64 CMYK pixels whose last bytes read as a native line if the declared byte count ends before them.
+const injected = encoder.encode('\r%INJECTED line\r');
+const colorSamples = Uint8Array.from({ length: 256 }, (_, index) =>
+  index < 256 - injected.length ? index % 251 : (injected[index - 256 + injected.length] ?? 0),
+);
+const alphaSamples = Uint8Array.from({ length: 64 }, (_, index) => 255 - index);
+
+const compatibility = 'illustrator-17';
+const planeRaster = (width: number): RasterItem => ({
+  kind: 'raster',
+  width,
+  height: 1,
+  bounds: { x: 0, y: 0, width: 64, height: 1 },
+  color: { space: 'cmyk', samples: imagePlane(colorSamples, 64, 4) },
+  alpha: imagePlane(alphaSamples, 64, 1),
+});
+
+describe('native rasters at compatibility 17', () => {
+  it('frames a plane by its own size', () => {
+    const bytes = render(planeRaster(64), { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() });
+    const text = latin1(bytes);
+    expect(text).toContain('] 64 1 0 Xh\r');
+    expect(text).toContain('%%BeginData: 259\rXI\n');
+    const start = text.indexOf('XI\n') + 3;
+    expect(bytes.slice(start, start + 320)).toStrictEqual(concat(colorSamples, alphaSamples));
+    expect(text.slice(start + 320)).toMatch(/^%%EndData\rXH\r/u);
+  });
+
+  it('refuses a plane of another size than the raster', () => {
+    const raster = planeRaster(1);
+    const refused = () => render(raster, { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() });
+    expect(refused).toThrow(ValidationError);
+    expect(refused).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+  });
+
+  // The full-tint samples are made for the first width read, so the size lines, scales and byte counts have to come from that read too.
+  it('reads the size of a spot raster without samples once', () => {
+    let reads = 0;
+    const raster: RasterItem = {
+      kind: 'raster',
+      get width() {
+        reads++;
+        return reads === 1 ? 64 : 1;
+      },
+      height: 1,
+      bounds: { x: 0, y: 0, width: 64, height: 1 },
+      color: { space: 'spot', spot: white },
+      alpha: alphaSamples,
+    };
+    const bytes = render(raster, { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() });
+    const text = latin1(bytes);
+    expect(reads).toBe(1);
+    expect(text).toContain('\r[ 1 0 0 1 0 1 ] 64 1 2 Xh\r[ 1 0 0 1 0 1 ] 0 0 64 1 64 1 8 1 1 16 1 2 4 4 0 0\r%%BeginData: 67\rXI\n');
+    expect(text).toContain('\r%_1 /Real (Raster Art Original Scale) ,\r');
+    const start = text.indexOf('XI\n') + 3;
+    expect(bytes.slice(start, start + 128)).toStrictEqual(concat(new Uint8Array(64), alphaSamples));
+    expect(text.slice(start + 128)).toMatch(/^%%EndData\rXH\r/u);
+  });
+});
+
+describe('native rasters framed by one read of their size', () => {
+  const refusals = [
+    { case: 'a plane wider than the raster', width: 1, samples: () => imagePlane(colorSamples, 64, 4), alpha: new Uint8Array(1) },
+    { case: 'a plane narrower than the raster', width: 64, samples: () => imagePlane(new Uint8Array(4), 1, 4), alpha: alphaSamples },
+    { case: 'an array longer than the raster', width: 1, samples: () => colorSamples, alpha: new Uint8Array(1) },
+    { case: 'an array shorter than the raster', width: 64, samples: () => new Uint8Array(4), alpha: alphaSamples },
+  ];
+  it.each((['pdf', 'illustrator-17'] as const).flatMap(compatibility => refusals.map(refusal => ({ ...refusal, compatibility }))))(
+    'refuses $case at compatibility $compatibility',
+    ({ width, samples, alpha, compatibility }) => {
+      const raster: RasterItem = {
+        kind: 'raster',
+        width,
+        height: 1,
+        bounds: { x: 0, y: 0, width: 64, height: 1 },
+        color: { space: 'cmyk', samples: samples() },
+        alpha,
+      };
+      const refused = () => render(raster, { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() });
+      expect(refused).toThrow(ValidationError);
+      expect(refused).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    },
+  );
+
+  // A second read of 2 ** 40 would make the horizontal scale 6 / 2 ** 40, which the native number format rounds to 0.
+  it.each(['pdf', 'illustrator-17'] as const)('declares the scales for the size its samples fill at compatibility %s', compatibility => {
+    let reads = 0;
+    const raster: RasterItem = {
+      kind: 'raster',
+      get width() {
+        reads++;
+        return reads === 1 ? 2 : 2 ** 40;
+      },
+      height: 1,
+      bounds: { x: 0, y: 0, width: 6, height: 1 },
+      color: { space: 'cmyk', samples: Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8) },
+      alpha: Uint8Array.of(255, 128),
+    };
+    const text = latin1(render(raster, { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() }));
+    expect(reads).toBe(1);
+    expect(text).toContain('\r[ 3 0 0 1 0 1 ] 2 1 0 Xh\r[ 3 0 0 1 0 1 ] 0 0 2 1 2 1 8 4 1 18 1 0 4 4 0 0\r%%BeginData: 11\rXI\n');
+    expect(text).toContain('\r%_3 /Real (Raster Art Original Scale) ,\r');
   });
 });
