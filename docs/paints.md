@@ -314,7 +314,7 @@ Beside the values described in [Glyph outlines](#glyph-outlines), the reader giv
 
 - `type3` for every code of a Type 3 font, whose glyphs are content streams with no outline (9.6.5), without reading any outline.
 - `not-a-code` for a code that the font reads as no single code, as above.
-- `font-unreadable` for every code of a font whose strings cannot be split, such as a value that is not a font dictionary, where the walk shows no glyph and warns `font-unreadable`. A Type 0 font whose predefined Encoding CMap is not supplied gives `cid-unknown` for every code instead.
+- `font-unreadable` for every code of a font whose strings cannot be split, such as a value that is not a font dictionary or a Type 0 font whose Encoding is a predefined CMap that was not supplied, where the walk shows the text no glyph and warns `font-unreadable`, or `cmap-unavailable` for the CMap.
 
 The options are those of `walkGeometry` with the same names, meanings and defaults: `fontProvider`, `maxFontBytes`, `cmapProvider`, `maxProcessedBytes`, `maxPathPoints` and `maxHeldBytes`. Each call is an operation on the document, so a budget entry, the document's own limits and `maxProcessedBytes` count it, and the document's `shouldStop` is asked at its start, at every charge and before each code. Each outline counts its points against `maxPathPoints` and is charged 16 processed bytes a point, once for each distinct code. The font's model is loaded at each call without its ToUnicode CMap or the registry-ordering-UCS2 map of its collection, which no outline needs.
 

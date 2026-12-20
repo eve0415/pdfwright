@@ -427,11 +427,25 @@ describe('codes', () => {
     expect([...read(FONT, [66, 65, 66]).keys()]).toStrictEqual([66, 65]);
   });
 
-  it('gives cid-unknown for every code of a Type 0 font whose predefined Encoding CMap is not supplied', () => {
+  it('gives font-unreadable for every code of a Type 0 font whose predefined Encoding CMap is not supplied, where the walk shows its text no glyph', () => {
     const bytes = pageOf('<0041> Tj', type0('/UniJIS-UTF16-H', '/Subtype/CIDFontType2/CIDToGIDMap/Identity', 'FontFile2', PROGRAM));
-    expect([...createGlyphOutlineReader(loadDocument(bytes))(FONT, [0x41, 0x30_42])]).toStrictEqual([
-      [0x41, { kind: 'unavailable', reason: 'cid-unknown' }],
-      [0x30_42, { kind: 'unavailable', reason: 'cid-unknown' }],
+    const paints: Array<unknown> = [];
+    const walk = walkGeometry(
+      loadDocument(bytes),
+      0,
+      item => {
+        paints.push(item.operation === 'clip' ? item.operation : [item.operation, item.glyphs]);
+        return undefined;
+      },
+      READ,
+    );
+    expect([paints, walk.warnings[0]?.code, [...createGlyphOutlineReader(loadDocument(bytes))(FONT, [0x41, 0x30_42])]]).toStrictEqual([
+      [['text-fill', []]],
+      'cmap-unavailable',
+      [
+        [0x41, { kind: 'unavailable', reason: 'font-unreadable' }],
+        [0x30_42, { kind: 'unavailable', reason: 'font-unreadable' }],
+      ],
     ]);
   });
 

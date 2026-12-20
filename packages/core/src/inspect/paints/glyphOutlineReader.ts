@@ -49,7 +49,7 @@ export interface GlyphOutlineReaderOptions {
   readonly fontProvider?: FontProvider;
   /** The most bytes the decoded font programs the reader keeps may count, as `walkGeometry`'s `maxFontBytes`, by default 25,165,824 (24 MiB); a program that alone counts more is not kept, and its glyphs' outlines are unavailable for `not-kept`. */
   readonly maxFontBytes?: number;
-  /** Supplies predefined CMaps other than Identity-H and Identity-V, without which a code whose CID depends on one gives `cid-unknown`. */
+  /** Supplies predefined CMaps other than Identity-H and Identity-V: without the font's Encoding CMap every code gives `font-unreadable`, and without a CMap it uses (usecmap) a code whose CID depends on it gives `cid-unknown`. */
   readonly cmapProvider?: CMapProvider;
   /** The bytes each call may process, as `walkGeometry`'s `maxProcessedBytes` caps a walk, under the document's own limit and any budget the call runs in; past it ResourceLimitError `max-processed-bytes` is thrown. Default: no cap, also when `null`. */
   readonly maxProcessedBytes?: number;
@@ -66,7 +66,7 @@ export type GlyphOutlineFont = PdfReference | { readonly kind: 'dictionary'; rea
  * A code's outline as `walkGeometry` gives it to a glyph of that code under `glyphOutlines: 'read'` (`PaintGlyphOutline`), or why the reader has none where the walk would give no glyph:
  * - `type3`: every code of a Type 3 font, whose glyphs are content streams with no outline (ISO 32000-1:2008, 9.6.5);
  * - `not-a-code`: a code of a simple font past 255, since a simple font's codes are single bytes (9.6.1), or a code no string of one to four bytes reads as one code of a Type 0 font (9.7.6.2 and 9.7.6.3);
- * - `font-unreadable`: every code of a font whose strings cannot be split, such as a value that is not a font dictionary or a Type 0 font whose Encoding cannot be read, where the walk shows no glyph and warns `font-unreadable`.
+ * - `font-unreadable`: every code of a font whose strings cannot be split, such as a value that is not a font dictionary or a Type 0 font whose Encoding cannot be read or is a predefined CMap that was not supplied, where the walk shows the text no glyph and warns `font-unreadable`, or `cmap-unavailable` for the CMap.
  */
 export type FontGlyphOutline = PaintGlyphOutline | { readonly kind: 'unavailable'; readonly reason: 'type3' | 'not-a-code' | 'font-unreadable' };
 
@@ -81,8 +81,6 @@ const UNAVAILABLE = {
   'not-a-code': Object.freeze({ kind: 'unavailable', reason: 'not-a-code' }),
   'font-unreadable': Object.freeze({ kind: 'unavailable', reason: 'font-unreadable' }),
 } as const satisfies Record<ReaderReason, FontGlyphOutline>;
-
-const CID_UNKNOWN: PaintGlyphOutline = Object.freeze({ kind: 'unavailable', reason: 'cid-unknown' });
 
 // The glyph a code selects, why it selects none, or the outline value a code takes without one.
 type CodeGlyph = { readonly kind: 'glyph'; readonly glyph: FontGlyph } | { readonly kind: 'none'; readonly value: FontGlyphOutline };
@@ -257,7 +255,7 @@ class DirectKeys {
  *
  * A font is an indirect font dictionary, keyed as `Tf` keys it, or a font dictionary written directly, which the reader copies and keys by its canonical written form, so that equal dictionaries, whichever object holds them, share what the reader keeps; the reader keeps the keys of 1,024 such forms and 4 MiB of their bytes, least recently used first, and a form seen again once dropped takes a new key. Anything else throws InvalidArgumentError.
  *
- * Codes are read once, before the call starts, each a safe integer from 0 to 4,294,967,295, and at most 65,536 a call, since a font addresses at most 65,536 glyphs (ISO 32000-1:2008, Annex C, Table C.1); any other throws InvalidArgumentError `glyph-code`. A code of a simple font is one byte (9.6.1), past 255 `not-a-code`. A code of a Type 0 font is the shortest big-endian string of one to four bytes that its CMap reads as one valid code of that length (9.7.6.2), failing that the shortest it reads as one invalid code consumed whole (9.7.6.3), whose CID is the notdef mapping or 0, and failing both `not-a-code`; under codespace ranges where one number is valid at two lengths, such as `<41>` and `<0041>`, the shorter is read. A code past the last glyph of the program gives glyph 0's outline, as the walk gives it. Every code of a Type 3 font gives `type3` without any outline read, and every code of a Type 0 font whose predefined Encoding CMap is not supplied `cid-unknown`. The codes of one call split under one count of codespace checks, as a page's do.
+ * Codes are read once, before the call starts, each a safe integer from 0 to 4,294,967,295, and at most 65,536 a call, since a font addresses at most 65,536 glyphs (ISO 32000-1:2008, Annex C, Table C.1); any other throws InvalidArgumentError `glyph-code`. A code of a simple font is one byte (9.6.1), past 255 `not-a-code`. A code of a Type 0 font is the shortest big-endian string of one to four bytes that its CMap reads as one valid code of that length (9.7.6.2), failing that the shortest it reads as one invalid code consumed whole (9.7.6.3), whose CID is the notdef mapping or 0, and failing both `not-a-code`; under codespace ranges where one number is valid at two lengths, such as `<41>` and `<0041>`, the shorter is read. A code past the last glyph of the program gives glyph 0's outline, as the walk gives it. Every code of a Type 3 font gives `type3` without any outline read. The codes of one call split under one count of codespace checks, as a page's do.
  *
  * Each call is an operation on the document: it runs under the smaller of `maxProcessedBytes` and the document's own limit, inside any budget entry it is made in, and asks the document's `shouldStop` at its start, at every charge and before each code. Each outline given counts its points against `maxPathPoints` and is charged 16 processed bytes a point, once for each distinct code; reading charges as `walkGeometry` charges it. The font's model is loaded at each call without its ToUnicode CMap or its collection's UCS2 map, and dropped when the call returns. A `fontProvider` that throws makes the call throw what it threw.
  *
@@ -308,11 +306,11 @@ export const createGlyphOutlineReader = (document: LoadedDocument, options?: Gly
           return result;
         }
         const codespace = { checks: 0 };
-        // A font whose strings cannot be split gives every code the same value: one whose Encoding CMap is predefined and not supplied `cid-unknown`, as a code whose CID depends on such a CMap does, and any other `font-unreadable`.
+        // A font whose strings cannot be split, its Encoding CMap a predefined one not supplied included, gives every code `font-unreadable`, since the walk shows its text no glyph.
         const probe = model.glyphs(new Uint8Array(0), 0, codespace);
         if (probe.kind !== 'glyphs') {
           for (const code of codes) {
-            result.set(code, probe.kind === 'cmap-unavailable' ? CID_UNKNOWN : UNAVAILABLE['font-unreadable']);
+            result.set(code, UNAVAILABLE['font-unreadable']);
           }
           return result;
         }
