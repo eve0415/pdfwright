@@ -312,6 +312,7 @@ const expectedInputs = {
   optionalContentSource: 'ce3c414518cf95f668c9d4648c2ab7f61ec77be8e6b8d71a15be983eccbeb5f7',
   optionalContentPagesSource: '91741fbbfc93253d5e7d4243b36e594455f4133eb6a7fc97e7bb19bee63494d7',
   pageProfileSource: 'c028ebac8bbb4ee67800dae2f7cd3df60d06c2e8f62fc24559a8c3d3a6a2c69a',
+  sharedColorSpaceSource: 'ffcfc844284b9122b846586b0ca28f3298ef9b9b43cb6b76304397ac8cf0b9b2',
   selfPlacementVersionSource: '1ff5a168df2035ba3e9e506ef7db2d6dcfa1b14e07b783d4ef5949905d354e52',
   selfPlacementPdfDocSource: '49a3b86d4598e5bd98d6815cec741e56a98f9c2f94b4b2091774781ff782deb1',
   mergeAllSource: 'e4bc5060bd94cab5ece7910b9b2c4f23da0ad580bab9aaf353e32b968682c944',
@@ -1348,6 +1349,25 @@ const pageProfileSource = (): Uint8Array<ArrayBuffer> =>
     { number: 11, body: flate('/N 4', fograBytes) },
     { number: 12, body: flate('/N 4', outputProfileBytes) },
   ]);
+
+// Two pages that inherit from the page tree root Resources whose ColorSpace is object 4, which names an ICCBased stream holding the FOGRA28L profile under N 4 through the indirect array 10 and a CalGray space through the indirect array 11, and no stream that holds the output profile.
+const sharedColorSpaceSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2/Resources<</ColorSpace 4 0 R>>>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>' },
+        { number: 4, body: '<</CS0 10 0 R/CS1 11 0 R>>' },
+        { number: 5, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>' },
+        { number: 10, body: '[/ICCBased 12 0 R]' },
+        { number: 11, body: '[/CalGray<</WhitePoint[0.9505 1 1.089]>>]' },
+        { number: 12, body: flate('/N 4', fograBytes) },
+      ],
+    },
+  ]).bytes;
 
 // A page that opens a membership dictionary whose OCGs is an indirect array and, inside it, one whose visibility expression VE is reached through a reference (ISO 32000-1:2008, 8.11.2.2, Table 99), each over a fill, so that collecting the groups of each paint reads both again.
 const paintGroupsSource = (): Uint8Array<ArrayBuffer> =>
@@ -3994,6 +4014,7 @@ const inputs = {
   optionalContentSource: optionalContentSource(),
   optionalContentPagesSource: optionalContentPagesSource(),
   pageProfileSource: pageProfileSource(),
+  sharedColorSpaceSource: sharedColorSpaceSource(),
   selfPlacementVersionSource: selfPlacementVersionSource(),
   selfPlacementPdfDocSource: selfPlacementVersionSource('(A)'),
   mergeAllSource: mergeAllSource(),
@@ -5400,6 +5421,18 @@ const chargeMeasurements = () => {
       charged(inputs.pageProfileSource, document => {
         const { profile } = writeGtsPdfxOutputIntent(document, { outputProfile: outputProfileBytes, ...conversionOptions.outputIntent });
         expect(profile, 'The intent must share the page space stream that holds the profile.').toStrictEqual(pdfReference(12, 0));
+      }),
+    // The second page reaches object 4 through the reference the first page searched, so with no parsed-object cache the search still parses object 4 and its entries, and decodes object 12, once.
+    'writeGtsPdfxOutputIntent.sharedColorSpace': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.sharedColorSpaceSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            const { profile } = writeGtsPdfxOutputIntent(document, { outputProfile: outputProfileBytes, ...conversionOptions.outputIntent });
+            expect(profile, 'The intent must embed a stream of its own.').toStrictEqual(pdfReference(13, 0));
+          },
+        };
       }),
     ...Object.fromEntries(
       (['geometry', 'resourcesEntry'] as const).map(method => [

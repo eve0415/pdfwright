@@ -86,6 +86,7 @@
  * They include `listOptionalContent` of three indirect groups, one named through an indirect string, and a default configuration whose Order holds a children array after a group and reaches one labelled array twice.
  * They include `listOptionalContent` of two pages that fill under a group, draw twice a form whose OC entry is a group, open an empty sequence under a membership dictionary, fill outside optional content and draw a printable annotation whose OC entry is a group, walking both pages, the form at each draw and the appearance.
  * They include `writeGtsPdfxOutputIntent` on a page whose ColorSpace resources name three ICCBased streams, one of them twice, of which it decodes the two whose N is 4, each once, and shares the second, which holds the profile.
+ * They include `writeGtsPdfxOutputIntent` with no parsed-object cache on two pages that inherit one indirect ColorSpace dictionary of indirect colour spaces, which it searches once.
  * They include `placePage` of a document into itself whose reached optional content group is named by a string marked as UTF-8 and whose catalog Version is an indirect object the load left unread, which the placement reads to decode the name it reports.
  * They include the same placement of a group named by a string not marked as UTF-8, which leaves the catalog Version unread.
  * They include `walkGeometry` of the page whose `walkPaints` walks they pin, which also charges the points of each path and clipping path the content interpreter records for drawing, and the evaluation at tint 1.0 of each Separation space's tint transform.
@@ -98,4 +99,4 @@
  * They include `placePage` under a selection of a page whose 84 Type 3 fonts written directly each hold the next in their Resources, the deepest such chain whose copy nests within the default maxNesting, one font more being refused.
  * They include `walkGeometry` under `glyphOutlines: 'read'` of a page that fills and clips with a glyph in each of three CFF fonts whose outline has a point no double holds, from a charstring whose lines add up past it, a FontMatrix and a seac accent offset, each unavailable as damaged.
  */
-export const CHARGE_REVISION: number = 90;
+export const CHARGE_REVISION: number = 91;
