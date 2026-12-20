@@ -619,7 +619,7 @@ Ghostscript, MuPDF and Poppler also differ from the specification and from one a
 MuPDF also ignores transfer functions, paints a `None` separation in its alternate space and draws the annotations that do not print, as Poppler does, and Ghostscript paints a DeviceN space of `None` colorants in its alternate space.
 The walk reports these as unknown, and also:
 
-- the paints of a `d1` Type 3 glyph in a stroking render mode where the stroke colour differs from the fill colour, which MuPDF strokes in the stroke colour
+- the paints of a `d1` Type 3 glyph in a stroking render mode where the stroke colour differs from the fill colour, which MuPDF strokes in the stroke colour, as `type3-stroke-colour`
 - the paints of a tiling cell at its own alpha, since MuPDF does not composite a cell at the alpha of the paint that draws it
 
 A page the example rejects may still print white: all three renderers hide a group whose `Intent` the default configuration does not include, which 8.11.2.3 says has no effect.

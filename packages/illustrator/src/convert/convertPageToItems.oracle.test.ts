@@ -7,10 +7,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { loadDocument, pdfDate } from '@pdfwright/core';
-import { buildPdf, streamBody } from '@pdfwright/core/testing';
+import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 
 import { readPlate, renderPlates } from '../../../../scripts/plateOracle.ts';
+import { labelCffProgram, labelTrueTypeProgram } from '../testing/labelFonts.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { convertPageToItems } from './convertPageToItems.ts';
@@ -48,7 +49,15 @@ const designObjects = (): ReadonlyArray<{ readonly number: number; readonly body
   },
 ];
 
-const design = (): Uint8Array =>
+interface Design {
+  readonly content: string;
+  readonly resources: string;
+  readonly objects: () => ReadonlyArray<{ readonly number: number; readonly body: string }>;
+}
+const IMAGES: Design = { content: DESIGN_CONTENT, resources: DESIGN_RESOURCES, objects: designObjects };
+
+// The design as a page of its own, whose objects are numbered from 5.
+const designPage = ({ content, resources, objects }: Design): Uint8Array =>
   buildPdf([
     {
       xref: 'classic',
@@ -56,9 +65,9 @@ const design = (): Uint8Array =>
       objects: [
         { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
         { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<<${DESIGN_RESOURCES}>>>>` },
-        { number: 4, body: streamBody('', DESIGN_CONTENT) },
-        ...designObjects(),
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<<${resources}>>>>` },
+        { number: 4, body: streamBody('', content) },
+        ...objects(),
       ],
     },
   ]).bytes;
@@ -94,8 +103,8 @@ const PLACEMENTS = [
 
 const numbers = (values: AffineMatrix): string => values.map(String).join(' ');
 
-// The sheet as the source draws it: the design as a form XObject, drawn once for each placement under the clip of its outline.
-const sourceSheet = (): Uint8Array => {
+// The sheet as the source draws it: the design as a form XObject, object 99, drawn once for each placement under the clip of its outline.
+const sourceSheet = ({ content, resources, objects }: Design): Uint8Array => {
   const draws = PLACEMENTS.map(({ matrix, box: [left, bottom, right, top] }) => {
     return `q ${String(left)} ${String(bottom)} ${String(right - left)} ${String(top - bottom)} re W n ${numbers(matrix)} cm /P Do Q`;
   });
@@ -106,10 +115,10 @@ const sourceSheet = (): Uint8Array => {
       objects: [
         { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
         { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 300]/Contents 4 0 R/Resources<</XObject<</P 9 0 R>>>>>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 300]/Contents 4 0 R/Resources<</XObject<</P 99 0 R>>>>>>' },
         { number: 4, body: streamBody('', draws.join('\n')) },
-        ...designObjects(),
-        { number: 9, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<${DESIGN_RESOURCES}>>`, DESIGN_CONTENT) },
+        ...objects(),
+        { number: 99, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<${resources}>>`, content) },
       ],
     },
   ]).bytes;
@@ -163,27 +172,74 @@ const compare = async (
   return result;
 };
 
+// Converts four placements of the design, writes them on a sheet of 400 by 300 points, and separates its visible page and the source sheet with Ghostscript at 150 dpi, giving what `compare` gives for the plates; it expects nothing refused or approximated.
+const separated = async (design: Design): Promise<Awaited<ReturnType<typeof compare>>> => {
+  const { placements } = convertPageToItems(loadDocument(designPage(design)), 0, { placements: PLACEMENTS });
+  expect(placements.map(({ refused, approximated }) => [refused, approximated])).toStrictEqual(PLACEMENTS.map(() => [[], []]));
+  const items = placements.flatMap(({ item }): Array<Item> => (item === undefined ? [] : [item]));
+  const converted = writeIllustratorPdf({ artboards: [{ width: 400, height: 300 }], layers: [{ name: 'Sheet', items }], lastModified: date });
+  const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-converted-sheet-'));
+  try {
+    const sourceFile = path.join(directory, 'source.pdf');
+    const convertedFile = path.join(directory, 'converted.pdf');
+    await writeFile(sourceFile, sourceSheet(design));
+    await writeFile(convertedFile, converted);
+    const sourcePlates = await renderPlates(sourceFile, path.join(directory, 'source'), true, 150);
+    const convertedPlates = await renderPlates(convertedFile, path.join(directory, 'converted'), true, 150);
+    return await compare(sourcePlates, convertedPlates, 2);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+};
+
+// A design of outlined text: TrueType l, o and = in DeviceCMYK, filled and stroked in render mode 2; CFF あ, a square with a counter and a cubic side, in Gold at tint 0.5; and a rectangle clipped by TrueType o in render mode 7.
+const WIDTHS = Array.from({ length: 120 - 32 + 1 }, (_, at) =>
+  String(
+    new Map([
+      [0x3d, 500],
+      [0x6c, 375],
+      [0x6f, 437.5],
+    ]).get(at + 32) ?? 0,
+  ),
+).join(' ');
+const TEXT: Design = {
+  content: [
+    '0 0.6 0 0.2 k 0 0 1 0 K BT /T 36 Tf 2 Tr 10 60 Td (lo=) Tj ET',
+    '/S cs 0.5 scn BT /C 40 Tf 10 10 Td <0001> Tj ET',
+    'q BT /T 64 Tf 7 Tr 55 10 Td (o) Tj ET 0.8 0 0 0 k 50 5 45 45 re f Q',
+  ].join('\n'),
+  resources: `/ColorSpace<</S ${GOLD}>>/Font<</T 5 0 R/C 8 0 R>>`,
+  objects: () => [
+    {
+      number: 5,
+      body: `<</Type/Font/Subtype/TrueType/BaseFont/Label/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 120/Widths[${WIDTHS}]/FontDescriptor 6 0 R>>`,
+    },
+    { number: 6, body: '<</Type/FontDescriptor/FontName/Label/Flags 32/Ascent 800/Descent -200/FontFile2 7 0 R>>' },
+    { number: 7, body: streamBody('', latin1Text(labelTrueTypeProgram())) },
+    { number: 8, body: '<</Type/Font/Subtype/Type0/BaseFont/LabelCff/Encoding/Identity-H/DescendantFonts[9 0 R]>>' },
+    {
+      number: 9,
+      body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/LabelCff/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 10 0 R/DW 625>>',
+    },
+    { number: 10, body: '<</Type/FontDescriptor/FontName/LabelCff/Flags 4/Ascent 800/Descent -200/FontFile3 11 0 R>>' },
+    { number: 11, body: streamBody('/Subtype/OpenType', latin1Text(labelCffProgram())) },
+  ],
+};
+
 describe('convertPageToItems render oracle', () => {
   it('converts a sheet of four placements of a design whose visible page Ghostscript separates at 150 dpi as it separates the source sheet', async () => {
-    const { placements } = convertPageToItems(loadDocument(design()), 0, { placements: PLACEMENTS });
-    expect(placements.map(({ refused, approximated }) => [refused, approximated])).toStrictEqual(PLACEMENTS.map(() => [[], []]));
-    const items = placements.flatMap(({ item }): Array<Item> => (item === undefined ? [] : [item]));
-    const converted = writeIllustratorPdf({ artboards: [{ width: 400, height: 300 }], layers: [{ name: 'Sheet', items }], lastModified: date });
-    const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-converted-sheet-'));
-    try {
-      const sourceFile = path.join(directory, 'source.pdf');
-      const convertedFile = path.join(directory, 'converted.pdf');
-      await writeFile(sourceFile, sourceSheet());
-      await writeFile(convertedFile, converted);
-      const sourcePlates = await renderPlates(sourceFile, path.join(directory, 'source'), true, 150);
-      const convertedPlates = await renderPlates(convertedFile, path.join(directory, 'converted'), true, 150);
-      const measured = await compare(sourcePlates, convertedPlates, 2);
-      for (const name of PLATES) {
-        expect(measured[name]?.ink[0]).toBeGreaterThan(0);
-      }
-      expect(Object.fromEntries(PLATES.map(name => [name, measured[name]?.differing]))).toStrictEqual({ Cyan: 0, Magenta: 0, Yellow: 0, Black: 0, Gold: 0 });
-    } finally {
-      await rm(directory, { recursive: true, force: true });
+    const measured = await separated(IMAGES);
+    for (const name of PLATES) {
+      expect(measured[name]?.ink[0]).toBeGreaterThan(0);
     }
+    expect(Object.fromEntries(PLATES.map(name => [name, measured[name]?.differing]))).toStrictEqual({ Cyan: 0, Magenta: 0, Yellow: 0, Black: 0, Gold: 0 });
+  });
+
+  it('converts a sheet of outlined TrueType and CFF text, filled, stroked and clipping, which Ghostscript separates at 150 dpi as it separates the source sheet', async () => {
+    const measured = await separated(TEXT);
+    for (const name of ['Cyan', 'Magenta', 'Yellow', 'Black', 'Gold']) {
+      expect(measured[name]?.ink[0]).toBeGreaterThan(0);
+    }
+    expect(Object.fromEntries(PLATES.map(name => [name, measured[name]?.differing]))).toStrictEqual({ Cyan: 0, Magenta: 0, Yellow: 0, Black: 0, Gold: 0 });
   });
 });

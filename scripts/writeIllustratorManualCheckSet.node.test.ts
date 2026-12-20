@@ -99,6 +99,19 @@ const glyphPaths = (item: Item): ReadonlyArray<unknown> =>
       )
     : [item.kind];
 
+// A converted item: a clipping group as the subpaths of its clip and its items, and a path as glyphPaths gives a glyph's.
+const converted = (item: Item): ReadonlyArray<unknown> =>
+  item.kind === 'clipGroup'
+    ? [item.clip.subpaths.length, item.items.map(converted)]
+    : item.kind === 'path'
+      ? [
+          item.geometry.subpaths.length,
+          item.geometry.fillRule,
+          item.fill?.paint.kind === 'process' ? item.fill.paint.cmyk : undefined,
+          item.stroke?.paint.kind === 'process' ? [item.stroke.paint.cmyk, item.stroke.width] : undefined,
+        ]
+      : [item.kind];
+
 // One copy of the placed design: its octagon, the ramp under its square clip at `bounds`, the spot square, the group of two squares under its form's BBox, and the overprinting bar.
 const placedCopy = (
   raster: readonly [number, number],
@@ -252,10 +265,26 @@ describe('illustrator manual-check file set', () => {
     });
   });
 
-  it('writes the outlined-text variant as four groups of one path for each glyph with an outline, a glyph of several contours as one path', async () => {
+  it('writes the outlined-text variant as four groups of one path for each glyph with an outline, a glyph of several contours as one path, and a layer of converted text', async () => {
     await withManualCheckSet(async directory => {
       const { document } = readIllustratorPdf(await readFile(path.join(directory, '16-outlined-text.pdf')));
-      const [layer] = document.layers;
+      const [layer, convertedLayer] = document.layers;
+      // The placement's clip holding l, o and = filled black and stroked cyan, あ in magenta, and the yellow rectangle under the clip of o.
+      expect([convertedLayer?.name, convertedLayer?.items.map(converted)]).toStrictEqual([
+        'Converted text',
+        [
+          [
+            1,
+            [
+              [1, 'nonzero', [0, 0, 0, 1], [[1, 0, 0, 0], 1]],
+              [2, 'nonzero', [0, 0, 0, 1], [[1, 0, 0, 0], 1]],
+              [2, 'nonzero', [0, 0, 0, 1], [[1, 0, 0, 0], 1]],
+              [2, 'nonzero', [0, 1, 0, 0], undefined],
+              [2, [[1, 'nonzero', [0, 0, 1, 0], undefined]]],
+            ],
+          ],
+        ],
+      ]);
       const black = [0, 0, 0, 1];
       const cyan = [1, 0, 0, 0];
       const magenta = [[0, 1, 0, 0], 1];

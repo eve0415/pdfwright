@@ -80,17 +80,6 @@ const CMYK = '0 0 0 1 k';
 const SQUARE = '0 0 10 10 re f';
 const SQUARE_ITEM: PathItem = { kind: 'path', geometry: rectangle(0, 0, 10, 10), fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } };
 const HELVETICA = '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
-const TYPE3: SourcePage = {
-  content: '',
-  resources: '/Font<</F 5 0 R>>',
-  objects: [
-    {
-      number: 5,
-      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 6 0 R>>/Encoding<</Differences[65/a]>>/FirstChar 65/LastChar 65/Widths[1]/Resources<<>>>>',
-    },
-    { number: 6, body: streamBody('', `1 0 0 1 0 0 d1 ${CMYK} 0 0 1 1 re f`) },
-  ],
-};
 const CMYK_FUNCTION = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>';
 const AXIAL = `<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 10 0]/Function ${CMYK_FUNCTION}>>`;
 const form = (group: string, content: string): TestObject => ({
@@ -141,26 +130,20 @@ const ROWS: ReadonlyArray<{
   readonly refuses: SourcePage;
 }> = [
   {
-    case: 'text shown, against text in render mode 3, which paints nothing',
-    construct: 'text',
+    case: 'text in a font without a program shown, against text in render mode 3, which paints nothing',
+    construct: 'text-outline-not-embedded',
     converts: { content: `BT 3 Tr /F 12 Tf (A) Tj ET ${CMYK} ${SQUARE}`, resources: HELVETICA },
     refuses: { content: 'BT /F 12 Tf (A) Tj ET', resources: HELVETICA },
   },
   {
-    case: 'a Type 3 glyph shown, against one in render mode 3',
-    construct: 'text',
-    converts: { ...TYPE3, content: `BT 3 Tr /F 12 Tf (A) Tj ET ${CMYK} ${SQUARE}` },
-    refuses: { ...TYPE3, content: 'BT /F 12 Tf (A) Tj ET' },
-  },
-  {
-    case: 'a fill under a text clip of render mode 7, against mode 3, which adds none',
-    construct: 'text-clip',
+    case: 'a fill under a text clip of render mode 7 in a font without a program, against mode 3, which adds none',
+    construct: 'text-outline-not-embedded',
     converts: { content: `BT 3 Tr /F 12 Tf (A) Tj ET ${CMYK} ${SQUARE}`, resources: HELVETICA },
     refuses: { content: `BT 7 Tr /F 12 Tf (A) Tj ET ${CMYK} ${SQUARE}`, resources: HELVETICA },
   },
   {
     case: 'a fill under a text clip shown with no font set, whose glyphs are not known, against mode 3',
-    construct: 'text-clip',
+    construct: 'geometry-not-finite',
     converts: { content: `BT 3 Tr (A) Tj ET ${CMYK} ${SQUARE}` },
     refuses: { content: `BT 7 Tr (A) Tj ET ${CMYK} ${SQUARE}` },
   },

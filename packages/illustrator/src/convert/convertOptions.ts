@@ -190,7 +190,7 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
   const maxFilterOutputBytes = read('maxFilterOutputBytes');
   const maxCoefficientBytes = read('maxCoefficientBytes');
   const maxScans = read('maxScans');
-  const { predictorRows, cmapProvider, optionalContent, annotations = 'printable', box = 'CropBox' } = options;
+  const { predictorRows, cmapProvider, fontProvider, maxFontBytes, optionalContent, annotations = 'printable', box = 'CropBox' } = options;
   const boxName: unknown = box;
   if (boxName !== 'MediaBox' && boxName !== 'CropBox' && boxName !== 'BleedBox' && boxName !== 'TrimBox' && boxName !== 'ArtBox') {
     return refuse('options.box', 'must name a page boundary');
@@ -203,9 +203,17 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
   if (rows !== undefined && rows !== 'within-image-row' && rows !== 'any') {
     return refuse('options.predictorRows', 'must be within-image-row or any');
   }
-  const provider: unknown = cmapProvider;
-  if (provider !== undefined && !(isObject(provider) && 'cmap' in provider && typeof provider.cmap === 'function')) {
+  const cmaps: unknown = cmapProvider;
+  if (cmaps !== undefined && !(isObject(cmaps) && 'cmap' in cmaps && typeof cmaps.cmap === 'function')) {
     return refuse('options.cmapProvider', 'must be an object with a cmap function');
+  }
+  const provider: unknown = fontProvider;
+  if (provider !== undefined && typeof provider !== 'function') {
+    return refuse('options.fontProvider', 'must be a function');
+  }
+  const fontBytes: unknown = maxFontBytes;
+  if (fontBytes !== undefined && (typeof fontBytes !== 'number' || !Number.isSafeInteger(fontBytes) || fontBytes < 0)) {
+    return refuse('options.maxFontBytes', 'must be a non-negative safe integer');
   }
   const held = maxHeldBytes === undefined ? null : { maxHeldBytes };
   return {
@@ -213,6 +221,7 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
     box,
     walk: {
       annotations,
+      glyphOutlines: 'read',
       ...held,
       ...(optionalContent === undefined ? null : { optionalContent }),
       ...(cmapProvider === undefined ? null : { cmapProvider }),
@@ -220,6 +229,8 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
       ...(maxContentBytes === undefined ? null : { maxContentBytes }),
       ...(maxGlyphs === undefined ? null : { maxGlyphs }),
       ...(maxPathPoints === undefined ? null : { maxPathPoints }),
+      ...(fontProvider === undefined ? null : { fontProvider }),
+      ...(maxFontBytes === undefined ? null : { maxFontBytes }),
     },
     rows: {
       ...held,
@@ -240,6 +251,7 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
 export class ItemPoints {
   private readonly maxItemPoints: number;
   private counted = 0;
+  private held = 0;
 
   constructor(maxItemPoints: number) {
     this.maxItemPoints = maxItemPoints;
@@ -247,10 +259,26 @@ export class ItemPoints {
 
   /** Counts `points` more, or throws ResourceLimitError `max-item-points` where they would take the call past `maxItemPoints`. */
   count(points: number): void {
-    if (points > this.maxItemPoints - this.counted) {
+    this.ensure(points);
+    this.counted += points;
+  }
+
+  /** Throws ResourceLimitError `max-item-points` where `points` more would take the call past `maxItemPoints` with the points held, counting none of them, so that items can be checked before they are built. */
+  ensure(points: number): void {
+    if (points > this.maxItemPoints - this.counted - this.held) {
       throw new ResourceLimitError('max-item-points', `convertPageToItems: the items' points exceed maxItemPoints (${String(this.maxItemPoints)})`);
     }
-    this.counted += points;
+  }
+
+  /** Holds `points` more against `maxItemPoints` for geometry kept before the result holds it, or throws ResourceLimitError `max-item-points` where they would take the call past it. */
+  hold(points: number): void {
+    this.ensure(points);
+    this.held += points;
+  }
+
+  /** Stops holding `points` that `hold` held, once the result counts their geometry or nothing keeps it. */
+  release(points: number): void {
+    this.held -= points;
   }
 
   /** Counts the control points of a geometry: a subpath's start, and the end point and control points of each of its segments. */
