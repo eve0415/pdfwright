@@ -5,6 +5,7 @@ import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
 import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 import type { NativeWriter } from './nativeWriter.ts';
+import type { DeflateOptions } from '@pdfwright/core';
 
 import { md5 } from '@pdfwright/core';
 
@@ -28,6 +29,8 @@ export interface WriteNativeOptions {
   readonly compatibility?: NativeCompatibility;
   /** The compressed planes of the write, shared with the page; a fresh store is used when omitted. */
   readonly planes?: RasterPlaneStore;
+  /** The deflate level of the text runs `writeNativeRuns` gives, 6 by default; the planes keep the level of the store that made them. */
+  readonly level?: DeflateOptions['level'];
 }
 
 const number = coordinateNumber;
@@ -84,5 +87,5 @@ export const writeNative = (
 /** Serializes the native layer copy as compressed runs, so that no array has to hold it, with its metadata prefix. */
 export const writeNativeRuns = (document: IllustratorDocument, options: WriteNativeOptions, prepared: PreparedDocument): NativeRuns => {
   const { writer, metaDataLength } = writeNativeCopy(document, options, prepared);
-  return { metaData: writer.prefix(metaDataLength), runs: writer.runs() };
+  return { metaData: writer.prefix(metaDataLength), runs: writer.runs(options.level === undefined ? undefined : { level: options.level }) };
 };

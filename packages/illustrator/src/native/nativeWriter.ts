@@ -1,4 +1,4 @@
-import type { FlateRun, FlateRunEncoder } from '@pdfwright/core';
+import type { DeflateOptions, FlateRun, FlateRunEncoder } from '@pdfwright/core';
 
 import { InvalidArgumentError, createFlateRunEncoder, createMd5 } from '@pdfwright/core';
 
@@ -34,8 +34,8 @@ export interface NativeWriter {
   prefix: (length: number) => Uint8Array;
   /** The MD5 digest of everything written so far, with each plane counted as its identity rather than its bytes. */
   digest: () => Uint8Array;
-  /** Everything written so far as compressed runs in order, one for each plane and one for each stretch of text between planes. */
-  runs: () => Array<FlateRun>;
+  /** Everything written so far as compressed runs in order, one for each plane and one for each stretch of text between planes, the text compressed at the level the options give, 6 by default. */
+  runs: (options?: DeflateOptions) => Array<FlateRun>;
 }
 
 // Text is collected into batches of this many bytes, so that a line costs no array of its own.
@@ -166,13 +166,13 @@ export const createNativeWriter = (): NativeWriter => {
     }
     return hash.digest();
   };
-  const runs = (): Array<FlateRun> => {
+  const runs = (options?: DeflateOptions): Array<FlateRun> => {
     flush();
     const output: Array<FlateRun> = [];
     let run: FlateRunEncoder | undefined;
     for (const chunk of chunks) {
       if (isUint8Array(chunk)) {
-        run ??= createFlateRunEncoder();
+        run ??= createFlateRunEncoder(options);
         run.push(chunk);
       } else {
         if (run !== undefined) {
