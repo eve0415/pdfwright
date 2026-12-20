@@ -1,4 +1,4 @@
-import type { ClipGroup, Group, IllustratorDocument, Item, Layer, PathItem, Subpath } from '../model/illustratorDocument.ts';
+import type { ClipGroup, Group, IllustratorDocument, Item, Layer, PathItem, RasterItem, Subpath } from '../model/illustratorDocument.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 import type { FillRuleState } from './writePath.ts';
 
@@ -219,6 +219,14 @@ describe('the transparency line before a clipping path', () => {
       { kind: 'line', to: [1, 1.5] },
     ],
   };
+  const raster: RasterItem<Uint8Array> = {
+    kind: 'raster',
+    width: 1,
+    height: 1,
+    bounds: { x: 0, y: 0, width: 1, height: 1 },
+    color: { space: 'cmyk', samples: Uint8Array.of(1, 2, 3, 4) },
+    alpha: Uint8Array.of(255),
+  };
   const written = (...layers: ReadonlyArray<Layer>): Uint8Array =>
     writeNative({ artboards: [{ width: 10, height: 10 }], layers: [...layers], lastModified: date } satisfies IllustratorDocument).bytes;
   const pathLines = ['4 As', '0 1 0 0 0 Xy', '0 XR'];
@@ -265,6 +273,11 @@ describe('the transparency line before a clipping path', () => {
       name: 'a clipping group whose last item is a path after a group at opacity',
       layers: [{ name: 'G', items: [clip([translucent, path])] }],
       lines: ['%AI5_BeginLayer', 'q', 'u', ...pathLines, 'U', '0 0.5 0 0 0 Xy', ...pathLines, '4 As', 'W', 'Q'],
+    },
+    {
+      name: 'a clipping group whose last item is a raster after a group at opacity',
+      layers: [{ name: 'I', items: [clip([translucent, raster])] }],
+      lines: ['%AI5_BeginLayer', 'q', 'u', ...pathLines, 'U', '0 0.5 0 0 0 Xy', '0 1 0 0 0 Xy', '0 XR', '4 As', 'W', 'Q'],
     },
   ] satisfies ReadonlyArray<{ name: string; layers: ReadonlyArray<Layer>; lines: ReadonlyArray<string> }>;
 
