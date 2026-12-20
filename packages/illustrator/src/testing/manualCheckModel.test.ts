@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { RAW_BLEND_CODES, blendManualCheckModel, lockedManualCheckModel, manualCheckModel } from './manualCheckModel.ts';
+import { coordinateNumber } from '../model/coordinateNumber.ts';
+
+import {
+  MANUAL_CHECK_MATRICES,
+  RAW_BLEND_CODES,
+  blendManualCheckModel,
+  lockedManualCheckModel,
+  manualCheckModel,
+  matrixRasterManualCheckModel,
+} from './manualCheckModel.ts';
 
 const raster = (name: string, index: number) => {
   const layer = manualCheckModel().layers.find(value => value.name === name);
@@ -79,5 +88,17 @@ describe('blend-mode manual-check artwork', () => {
   it('ends the clipping group above the grid with a group under Multiply at opacity 0.5', () => {
     const clip = blendManualCheckModel().layers.at(-1)?.items[0];
     expect(clip?.kind === 'clipGroup' ? clip.items.at(-1) : undefined).toMatchObject({ kind: 'group', opacity: 0.5, blendMode: 'Multiply' });
+  });
+});
+
+describe('matrix-raster manual-check artwork', () => {
+  it('places six CMYK rasters and a one-colour spot plate by matrices, each marked where its top-left corner lands', () => {
+    const items = matrixRasterManualCheckModel().layers.flatMap(layer => layer.items);
+    const rasters = items.flatMap(item => (item.kind === 'raster' ? [{ matrix: item.matrix?.map(coordinateNumber), space: item.color.space }] : []));
+    expect(rasters.map(({ space }) => space)).toStrictEqual(['cmyk', 'cmyk', 'cmyk', 'cmyk', 'cmyk', 'cmyk', 'spot']);
+    expect(rasters.slice(0, 6).map(({ matrix }) => matrix)).toStrictEqual(MANUAL_CHECK_MATRICES);
+    // Each mark is a square of side 6 centred on (e + c, f + d), its first point 3 below and left of it.
+    const marks = items.flatMap(item => (item.kind === 'path' ? [item.geometry.subpaths[0]?.start] : []));
+    expect(marks).toStrictEqual(rasters.map(({ matrix = [] }) => [(matrix[4] ?? 0) + (matrix[2] ?? 0) - 3, (matrix[5] ?? 0) + (matrix[3] ?? 0) - 3]));
   });
 });

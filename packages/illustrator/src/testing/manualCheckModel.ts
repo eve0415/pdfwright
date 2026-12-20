@@ -857,3 +857,68 @@ export const registrationManualCheckModel = (): IllustratorDocument<Uint8Array> 
     lastModified: pdfDate({ year: 2026, month: 12, day: 21, hour: 12, minute: 0, second: 0, offset: 'Z' }),
   };
 };
+
+const COS_30 = Math.sqrt(3) / 2;
+
+// A square of side 6 pt stroked in black around a point, on top of the raster whose corner it marks.
+const cornerMark = (x: number, y: number): Item<Uint8Array> => ({
+  kind: 'path',
+  geometry: {
+    subpaths: [
+      {
+        start: [x - 3, y - 3],
+        segments: [
+          { kind: 'line', to: [x + 3, y - 3] },
+          { kind: 'line', to: [x + 3, y + 3] },
+          { kind: 'line', to: [x - 3, y + 3] },
+        ],
+      },
+    ],
+  },
+  stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 0.5 },
+});
+
+/** The placements of the rasters of `matrixRasterManualCheckModel`, in points: upright, mirrored, a quarter turn anticlockwise, a quarter turn clockwise, 30 degrees anticlockwise and skewed, each 60 pt along its rows and 24 pt along its columns. */
+export const MANUAL_CHECK_MATRICES: ReadonlyArray<readonly [a: number, b: number, c: number, d: number, e: number, f: number]> = [
+  [60, 0, 0, 24, 30, 170],
+  [-60, 0, 0, 24, 210, 170],
+  [0, 60, -24, 0, 290, 150],
+  [0, -60, 24, 0, 330, 210],
+  [60 * COS_30, 30, -12, 24 * COS_30, 60, 40],
+  [60, 0, 16, 24, 170, 50],
+];
+
+/**
+ * Rasters placed by matrices for the Illustrator manual check, on a 400 × 250 pt artboard, on one layer, `Matrices`.
+ * Each of six 3 × 2 pixel CMYK rasters has a cyan top-left pixel, a magenta top-right one, a yellow bottom-left one and a black bottom-right one, with white between, and is placed by one of `MANUAL_CHECK_MATRICES`; a 4 × 2 pixel spot plate of `特色`, each row a ramp from no ink on the left to full tint on the right, is turned 30 degrees anticlockwise. Above each raster a black square of side 6 pt is centred where its top-left corner must land, at (e + c, f + d) of its matrix (ISO 32000-1:2008, 8.9.4).
+ */
+export const matrixRasterManualCheckModel = (): IllustratorDocument<Uint8Array> => {
+  const corners = Uint8Array.of(255, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 255);
+  const plate = [80 * COS_30, 40, -16, 32 * COS_30, 280, 30] as const;
+  const rasters = MANUAL_CHECK_MATRICES.map((matrix): RasterItem<Uint8Array> => ({
+    kind: 'raster',
+    width: 3,
+    height: 2,
+    matrix,
+    color: { space: 'cmyk', samples: corners },
+    alpha: new Uint8Array(6).fill(255),
+  }));
+  const spot: RasterItem<Uint8Array> = {
+    kind: 'raster',
+    width: 4,
+    height: 2,
+    matrix: plate,
+    color: {
+      space: 'spot',
+      spot: { name: '特色', alternate: { space: 'cmyk', components: [0, 0.6, 1, 0.1] } },
+      samples: Uint8Array.of(0, 85, 170, 255, 0, 85, 170, 255),
+    },
+    alpha: new Uint8Array(8).fill(255),
+  };
+  const marks = [...MANUAL_CHECK_MATRICES, plate].map(([, , c, d, e, f]) => cornerMark(e + c, f + d));
+  return {
+    artboards: [{ width: 400, height: 250 }],
+    layers: [{ name: 'Matrices', items: [...rasters, spot, ...marks] }],
+    lastModified: pdfDate({ year: 2026, month: 12, day: 21, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+  };
+};
