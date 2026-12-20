@@ -2,6 +2,7 @@ import type { PagePlacement } from '../convert/convertPageToItems.ts';
 import type {
   IllustratorDocument,
   Item,
+  Layer,
   LineCap,
   LineJoin,
   PathGeometry,
@@ -483,6 +484,29 @@ export const attachedPageManualCheckModel = (): IllustratorDocument<Uint8Array> 
   ],
   lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 12, minute: 0, second: 0, offset: 'Z' }),
 });
+
+// A layer of one rectangle 18 mm wide and 50 mm tall, 10 mm above the artboard's bottom edge, filled with a process colour.
+const filledLayer = (name: string, left: number, cmyk: readonly [number, number, number, number]): Layer<Uint8Array> => ({
+  name,
+  items: [{ kind: 'path', geometry: rectangle([left, 10, left + 18, 60]), fill: { paint: { kind: 'process', cmyk } } }],
+});
+
+/**
+ * Four layers that tell printing apart from showing, for the Illustrator manual check, each holding one rectangle 18 mm wide on a 100 × 70 mm artboard.
+ * From the top of the Layers panel: Prints, shown and printing, black; Does not print, shown and not printing, yellow, the one process plate no other shown layer uses; Hidden, hidden and printing, cyan; and Hidden, prints, hidden and given `printable: false`, which its native copy records as printing, magenta.
+ */
+export const nonPrintingLayerManualCheckModel = (): IllustratorDocument<Uint8Array> => {
+  return {
+    artboards: [{ width: mm(100), height: mm(70) }],
+    layers: [
+      { ...filledLayer('Hidden, prints', 78, [0, 1, 0, 0]), visible: false, printable: false },
+      { ...filledLayer('Hidden', 54, [1, 0, 0, 0]), visible: false },
+      { ...filledLayer('Does not print', 30, [0, 0, 1, 0]), printable: false },
+      filledLayer('Prints', 6, [0, 0, 0, 1]),
+    ],
+    lastModified: pdfDate({ year: 2026, month: 12, day: 21, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+  };
+};
 
 /**
  * Rasters that tint the black process swatch for the Illustrator manual check: a ramp from no ink on the left to black on the right, and a disc with a soft edge on three layers, as a CMYK design, the plate under it and the same plate at 30 %.
