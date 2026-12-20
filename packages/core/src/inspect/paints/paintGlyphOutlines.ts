@@ -30,7 +30,7 @@ const UNAVAILABLE = {
  * With `held`, the outline cache, copies included, takes through `held.outlines` and the program store through `held.programs`.
  */
 export class PaintGlyphOutlines {
-  private readonly reader: FontOutlineReader;
+  readonly reader: FontOutlineReader;
   // The value given for each public copy, made once for each.
   private readonly given = new WeakMap<GlyphOutline, PaintGlyphOutline>();
 

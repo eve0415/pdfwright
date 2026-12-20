@@ -75,7 +75,7 @@ export class GlyphOutlineCache {
   private readonly records = new WeakMap<CachedFont, FontRecord>();
   private nextId = 0;
   private bytes = 0;
-  private readonly held: HeldMirror;
+  private held: HeldMirror;
   private readonly copies: WeakMap<GlyphPath, GlyphOutline> | undefined;
 
   constructor(maxBytes: number = DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, held?: HeldCount, copies: 'none' | 'keep' = 'none') {
@@ -97,6 +97,35 @@ export class GlyphOutlineCache {
   /** Gives back what the cache took through `held`, when its caller drops it. */
   releaseHeld(): void {
     this.held.to(0);
+  }
+
+  /** Takes what the cache counts through `held` in place of the count it took through before, which must have been given back (`releaseHeld`), and from then on as `held` would at construction; undefined takes through nothing. */
+  holdIn(held: HeldCount | undefined): void {
+    this.held = new HeldMirror(held);
+    this.held.to(this.bytes);
+  }
+
+  /** Drops every result kept under the instance key `instance`. */
+  dropFont(instance: string): void {
+    const record = this.fonts.get(instance);
+    if (record === undefined) {
+      return;
+    }
+    const prefix = `${String(record.id)}#`;
+    for (const [key, result] of this.entries) {
+      if (key.startsWith(prefix)) {
+        this.remove(key, result);
+      }
+    }
+    this.held.to(this.bytes);
+  }
+
+  /** Drops every result kept. */
+  clear(): void {
+    for (const [key, result] of this.entries) {
+      this.remove(key, result);
+    }
+    this.held.to(this.bytes);
   }
 
   /** The bytes the kept results and their fonts count for. */
