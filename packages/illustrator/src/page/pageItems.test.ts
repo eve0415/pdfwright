@@ -23,7 +23,7 @@ describe('items on a page', () => {
 
   it.each([
     { case: 'whose corner lies on its row edge', minX: -7088.55, items: [] },
-    { case: 'whose corner lies a thousandth of a point inside its row edge', minX: -7088.551, items: [raster] },
+    { case: 'whose corner lies 0.0008 pt inside its row edge', minX: -7088.551, items: [raster] },
   ])('keeps a turned raster at the scale of the canvas only on a page $case', ({ minX, items }) => {
     expect(onPage(minX)).toStrictEqual(items);
   });
