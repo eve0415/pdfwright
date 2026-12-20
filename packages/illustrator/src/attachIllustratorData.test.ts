@@ -1,10 +1,11 @@
 import type { IllustratorDocument, Item, PathGeometry, ProcessSwatch, RasterItem, RasterSamples, SpotColor } from './model/illustratorDocument.ts';
-import type { ImagePlane, LoadedDocument, PdfDictionaryEntries, PdfObject, PdfReference } from '@pdfwright/core';
+import type { ImagePlane, LoadedDocument, PdfObject, PdfReference } from '@pdfwright/core';
 import type { TestObject, TestObjectStream } from '@pdfwright/core/testing';
 
 import {
   InvalidArgumentError,
   ParseError,
+  PdfDictionaryEntries,
   UnsupportedFeatureError,
   ValidationError,
   cmyk,
@@ -15,6 +16,8 @@ import {
   loadDocument,
   pdfDate,
   pdfDateString,
+  pdfDictionary,
+  pdfInteger,
   pdfName,
   pt,
   rect,
@@ -165,12 +168,15 @@ const names = (entries: PdfDictionaryEntries): Array<string> => [...entries.entr
 
 const pageEntries = (document: LoadedDocument): PdfDictionaryEntries => dictionaryEntries(document, document.page(0).reference);
 
-// The references the Illustrator entry's Private dictionary names, in file order.
-const privateStreams = (document: LoadedDocument): Array<PdfReference> => {
+// The Illustrator entry's Private dictionary.
+const privateEntries = (document: LoadedDocument): PdfDictionaryEntries => {
   const pieces = dictionaryEntries(document, pageEntries(document).get(key('PieceInfo')));
-  const privateData = dictionaryEntries(document, dictionaryEntries(document, pieces.get(key('Illustrator'))).get(key('Private')));
-  return [...privateData.entries()].flatMap(([, value]) => (value.kind === 'reference' ? [value] : []));
+  return dictionaryEntries(document, dictionaryEntries(document, pieces.get(key('Illustrator'))).get(key('Private')));
 };
+
+// The references the Illustrator entry's Private dictionary names, in file order.
+const privateStreams = (document: LoadedDocument): Array<PdfReference> =>
+  [...privateEntries(document).entries()].flatMap(([, value]) => (value.kind === 'reference' ? [value] : []));
 
 // The zlib data behind %AI12_CompressedData, from the blocks after the header block.
 const payload = (pdf: Uint8Array): Uint8Array => {
@@ -448,6 +454,20 @@ describe('attachIllustratorData', () => {
       expect(first.map(reference => reloaded.get(reference).kind)).toStrictEqual(first.map(() => 'null'));
     });
 
+    it('leaves alone an object of the earlier call that the caller set to a dictionary in between', () => {
+      const document = loadDocument(source);
+      attachIllustratorData(document, artwork('First'));
+      const metaData = privateEntries(document).get(key('AIMetaData'));
+      assert(metaData?.kind === 'reference');
+      const mine = pdfDictionary(new PdfDictionaryEntries([[key('Mine'), pdfInteger(1)]]));
+      document.set(metaData, mine);
+      attachIllustratorData(document, artwork('Second'));
+      expect(document.get(metaData)).toStrictEqual(mine);
+      const { full } = saves(document);
+      expect(readIllustratorPdf(full).document).toStrictEqual(normalizeModel(artwork('Second')));
+      expect(loadDocument(full).get(metaData)).toStrictEqual(mine);
+    });
+
     it('replaces the Illustrator entry of a document saved and loaded again, keeping the earlier copy’s objects', () => {
       const once = attached(artwork('First')).full;
       const earlier = privateStreams(loadDocument(once));
@@ -524,6 +544,20 @@ describe('attachIllustratorData', () => {
         );
       }
     });
+  });
+
+  // ISO 32000-1:2008, 7.3.10: a reference to an object that does not exist is null, so either PieceInfo is absent.
+  it.each([
+    { case: 'a null PieceInfo', entries: '/PieceInfo null' },
+    { case: 'a PieceInfo that names a missing object', entries: '/PieceInfo 99 0 R' },
+  ])('writes a direct PieceInfo in place of $case', ({ entries }) => {
+    const { full, incremental } = attached(asciiArtwork, undefined, builtPage({ entries }));
+    for (const saved of [full, incremental]) {
+      expect(readIllustratorPdf(saved).document).toStrictEqual(normalizeModel(asciiArtwork));
+      const pieceInfo = pageEntries(loadDocument(saved)).get(key('PieceInfo'));
+      assert(pieceInfo?.kind === 'dictionary');
+      expect(names(pieceInfo.entries)).toStrictEqual(['Illustrator']);
+    }
   });
 
   describe('other applications’ entries', () => {
