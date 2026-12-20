@@ -12,9 +12,11 @@ import { readIllustratorPdf } from '../read/readIllustratorPdf.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { convertPageToItems } from './convertPageToItems.ts';
-import { areaOf, enclosesArea } from './pathGeometry.ts';
+import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
+import { scaledDash } from './transform.ts';
 
 vi.mock(import('./pathGeometry.ts'), { spy: true });
+vi.mock(import('./transform.ts'), { spy: true });
 
 interface SourcePage {
   readonly content: string;
@@ -553,6 +555,13 @@ const strokedThenFilled = (style: string): SourcePage => twice('0 0.25 0.75 0.5'
 const outcomes = (page: SourcePage, ...placements: ReadonlyArray<PagePlacement>) =>
   convert(page, { placements }).placements.map(placement => [placement.refused.map(({ construct }) => construct), placement.item?.items.length]);
 
+// How often the path of one thin stroke is mapped under a placement's matrix.
+const mapped = (matrix: PagePlacement['matrix']): number => {
+  vi.mocked(strokeGeometryOf).mockClear();
+  convert({ content: '0 0 0 1 K 0.1 w 10 10 30 20 re S' }, { placements: [{ matrix, clip: rectangle(0, 0, 200, 100) }] });
+  return vi.mocked(strokeGeometryOf).mock.calls.length;
+};
+
 // Two sides of a right triangle 10 pt on a side, from `left` along the bottom.
 const corner = (left: number): Subpath => ({
   start: [left, 0],
@@ -964,6 +973,51 @@ describe('convertPageToItems', () => {
         { item: undefined, refused: [{ construct: 'stroke-style', count: 1 }], approximated: [] },
       ]);
       expect(convert(stroked('', '5 5 m h')).placements).toStrictEqual([{ item: undefined, refused: [], approximated: [] }]);
+    });
+
+    // The joints of a circle of four curves turned by 30° and 45° and an anchor on a straight side go straight on but for the rounding of their coordinates, so their miters have no tip to move.
+    it('converts an unevenly placed circle and a path with an anchor on a straight side', () => {
+      const squashed: PagePlacement = { matrix: [1, 0, 0, 0.97, 0, 0], clip: rectangle(0, 0, 200, 97) };
+      const refused = (content: string) => convert({ content: `0 0 0 1 K 1 w ${content} h S` }, { placements: [squashed] }).placements[0]?.refused;
+      const curves = [1, 0, 1, 0.5522847498, 0.5522847498, 1, 0, 1, -0.5522847498, 1, -1, 0.5522847498, -1, 0, -1, -0.5522847498, -0.5522847498, -1, 0, -1];
+      curves.push(0.5522847498, -1, 1, -0.5522847498, 1, 0);
+      const circle = (cos: number, sin: number): string => {
+        const points = Array.from({ length: curves.length / 2 }, (_, at) => {
+          const [x = 0, y = 0] = curves.slice(2 * at, 2 * at + 2);
+          return `${(100 + 40 * (cos * x - sin * y)).toFixed(5)} ${(50 + 40 * (sin * x + cos * y)).toFixed(5)}`;
+        });
+        return points.map((point, at) => (at === 0 ? `${point} m` : at % 3 === 0 ? `${point} c` : point)).join(' ');
+      };
+      expect([refused(circle(0.8660254037844387, 0.5)), refused(circle(Math.SQRT1_2, Math.SQRT1_2))]).toStrictEqual([[], []]);
+      expect(refused('2 j 20 20 m 60 43 l 100 66 l 40 90 l')).toStrictEqual([]);
+      // Without the bevels, the three corners themselves move by more.
+      expect(refused('20 20 m 100 66 l 40 90 l')).toStrictEqual([{ construct: 'stroke-transform', count: 1 }]);
+    });
+
+    // A dash of 1,000 lengths on 20 strokes in 2 placements: the writer's rule for its phase, or the edge of the canvas, refuses each, for which the two lengths of its range are scaled and not the 1,000.
+    it.each([
+      { case: 'a negative phase', style: `[${'1 '.repeat(1000)}] -1 d`, at: 0, construct: 'stroke-style' },
+      { case: 'a place off the canvas', style: `[${'1 '.repeat(1000)}] 0 d`, at: 9000, construct: 'off-canvas' },
+    ])('scales no long dash for strokes refused for $case', ({ style, at, construct }) => {
+      const content = `0 0 0 1 K ${style} ${`${String(at)} 0 10 10 re S `.repeat(20)}`;
+      vi.mocked(scaledDash).mockClear();
+      const { placements } = convert({ content }, { placements: [AT_ORIGIN, AT_ORIGIN] });
+      expect(placements.map(({ refused }) => refused)).toStrictEqual([[{ construct, count: 20 }], [{ construct, count: 20 }]]);
+      expect(vi.mocked(scaledDash).mock.calls.map(([dash]) => dash.array.length)).toStrictEqual(Array.from({ length: 40 }, () => 2));
+    });
+
+    it('counts a dash against maxItemPoints before scaling it', () => {
+      vi.mocked(scaledDash).mockClear();
+      const page = loadDocument(sourcePdf(stroked(`[${'1 '.repeat(1000)}] 0 d`)));
+      expect(() => convertPageToItems(page, 0, { placements: [AT_ORIGIN], maxItemPoints: 1003 })).toThrow(
+        expect.objectContaining({ reason: 'max-item-points' }),
+      );
+      expect(vi.mocked(scaledDash).mock.calls.map(([dash]) => dash.array.length)).toStrictEqual([2]);
+    });
+
+    it('maps the path of a stroke again to judge it only under an uneven matrix', () => {
+      const even = mapped([0.6, 0.8, -0.8, 0.6, 100, 0]);
+      expect(mapped([1, 0, 0, 0.97, 0, 0])).toBe(even + 1);
     });
 
     it('keeps the fill B paints with a stroke whose dash the writer refuses', () => {
