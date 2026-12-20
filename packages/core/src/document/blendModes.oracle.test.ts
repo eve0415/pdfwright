@@ -16,7 +16,7 @@ import { rect } from './rect.ts';
 type Rgb = readonly [number, number, number];
 
 // ISO 32000-1:2008, 11.3.5, Tables 136 and 137: B(cb, cs) for the backdrop cb = (0.8, 0.4, 0.2) and the source cs = (0.4, 0.2, 0.6), as sRGB levels computed by hand, the values of transparency.oracle.test.ts:454 and :460.
-// SoftLight is separable and takes both branches of B and of D in Table 136; Luminosity is non-separable and goes through SetLum in Table 137.
+// SoftLight is separable and takes both branches of B and the cb <= 0.25 branch of D in Table 136; Luminosity is non-separable and goes through SetLum in Table 137.
 const BLOCKS = [
   { mode: 'SoftLight', at: [10, 10], hand: [195.84, 65.28, 63.65] },
   { mode: 'Luminosity', at: [30, 10], hand: [154.53, 52.53, 1.53] },
