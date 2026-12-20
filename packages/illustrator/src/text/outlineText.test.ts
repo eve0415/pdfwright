@@ -87,12 +87,14 @@ const pathPoints = ({ items }: Group): number =>
 const throwsItemPoints = (call: () => Group | undefined): void => {
   expect(call).toThrow(ResourceLimitError);
   expect(call).toThrow(expect.objectContaining({ reason: 'max-item-points' }));
+  expect(call).toThrow(/^outlineText: /u);
 };
 
 const throwsMaxItemPointsArgument = (maxItemPoints: number): void => {
   const call = () => outlineText(TRUE_TYPE, 'o', { fontSize: 16, matrix: [1, 0, 0, 1, 0, 0], fill: BLACK, maxItemPoints });
   expect(call).toThrow(InvalidArgumentError);
   expect(call).toThrow(expect.objectContaining({ argument: 'options.maxItemPoints' }));
+  expect(call).toThrow(/^outlineText: /u);
 };
 
 // The label `oo` dashed by a hairline under a matrix that scales x twice as much as y, which refuses the stroke once a glyph's path is built and checked against the matrix, so that a label refused for its points has built none.
