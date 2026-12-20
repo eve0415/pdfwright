@@ -636,6 +636,23 @@ const SIDE_BY_SIDE: ReadonlyArray<Artboard> = [
   { x: 100, width: 100, height: 70 },
 ];
 
+const WHITE: Fill = { paint: { kind: 'spot', spot: { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } } } };
+const painted = (left: number, bottom: number, right: number, top: number, paint: Fill): PathItem => ({ ...filled(left, bottom, right, top), fill: paint });
+// Black on the first of two artboards side by side and a spot colour on the second.
+const BLACK_LEFT = painted(10, 10, 90, 60, inkBlack);
+const WHITE_RIGHT = painted(110, 10, 190, 60, WHITE);
+// The names of the spot colours each page paints.
+const paintedSpots = (loaded: LoadedDocument): ReadonlyArray<ReadonlyArray<string>> =>
+  listColorants(loaded).map(page =>
+    page.colorants.filter(colorant => colorant.kind === 'spot' && colorant.painted.length > 0).map(colorant => latin1.decode(colorant.name)),
+  );
+// Whether a form XObject that the page draws, at any depth, names a colour space resource.
+const formsNameColorSpace = (loaded: LoadedDocument, resources: PdfDictionaryEntries | undefined): boolean =>
+  [...(dictionaryOf(loaded, resources?.get(key('XObject')))?.entries() ?? [])].some(([, value]) => {
+    const inner = dictionaryOf(loaded, dictionaryOf(loaded, value)?.get(key('Resources')));
+    return inner?.has(key('ColorSpace')) === true || formsNameColorSpace(loaded, inner);
+  });
+
 // How often drawing `count` artboards reads a coordinate of an item that lies off all of them, so that no page draws it.
 const readsFor = (count: number): number => {
   let reads = 0;
@@ -674,6 +691,20 @@ describe('pages of several artboards', () => {
     expect(listColorants(loaded).map(page => page.colorants.some(colorant => colorant.kind === 'spot'))).toStrictEqual([false, true]);
     expect([0, 1].map(index => loaded.page(index).resources().has(key('XObject')))).toStrictEqual([true, true]);
   });
+
+  // A group whose only item is a group keeps of it only what paints on each page, as a group of several items does.
+  it.each([{ case: 'a group', wrap: (inner: Item): Item => ({ kind: 'group', items: [inner] }) }])(
+    'keeps of a group of opacity inside $case on each page only the items that paint there',
+    ({ wrap }) => {
+      const loaded = renderBoards({
+        artboards: SIDE_BY_SIDE,
+        layers: [{ name: 'Art', items: [wrap({ kind: 'group', opacity: 0.5, items: [BLACK_LEFT, WHITE_RIGHT] })] }],
+        lastModified: date,
+      });
+      expect(paintedSpots(loaded)).toStrictEqual([[], ['White']]);
+      expect([0, 1].map(index => formsNameColorSpace(loaded, loaded.page(index).resources()))).toStrictEqual([false, true]);
+    },
+  );
 
   // The second artboard, 50 mm wide at 52 mm, ends at 102 mm: 289.13386 pt as a coordinate, and 147.40157 + 141.73228 = 289.13385 as the page places and sizes it.
   it('draws a line of width 0 on an edge that rounding puts a unit inside it', () => {

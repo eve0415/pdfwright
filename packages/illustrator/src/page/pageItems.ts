@@ -99,8 +99,8 @@ export const itemsOnPage = (measured: ReadonlyArray<MeasuredItem>, page: PageFra
     }
     const kept = itemsOnPage(children, page);
     const keptBounds = unionBounds(kept.map(child => child.bounds));
-    return keptBounds === undefined
-      ? []
-      : [{ item: kept.length === item.items.length ? item : { ...item, items: kept.map(child => child.item) }, bounds: keptBounds }];
+    // The kept items are in order, so they are the group's own only when each is the item at its place; a filtered group inside is another object.
+    const whole = kept.length === item.items.length && kept.every((child, index) => child.item === item.items[index]);
+    return keptBounds === undefined ? [] : [{ item: whole ? item : { ...item, items: kept.map(child => child.item) }, bounds: keptBounds }];
   });
 };
