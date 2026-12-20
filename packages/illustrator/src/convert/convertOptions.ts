@@ -87,14 +87,14 @@ const segment = (value: unknown, argument: string): Segment => {
   return refuse(argument, 'has a segment that is not a line, a curve or a quadratic segment with its points');
 };
 
-// A subpath copied, closed as the writer writes every subpath of a clip.
+// A subpath copied.
 const subpath = (value: unknown, argument: string): Subpath => {
   if (!isObject(value) || !('start' in value) || !('segments' in value)) {
     return refuse(argument, 'has a subpath without a start and segments');
   }
   const closed = 'closed' in value ? value.closed : undefined;
-  if (closed !== undefined && closed !== true) {
-    return refuse(argument, 'has a subpath that is not closed, which the writer refuses');
+  if (closed !== undefined && typeof closed !== 'boolean') {
+    return refuse(argument, 'has a subpath whose closed field is not a boolean');
   }
   const start = point(value.start, argument);
   const { segments } = value;
@@ -103,7 +103,7 @@ const subpath = (value: unknown, argument: string): Subpath => {
   }
   // Array.from visits a hole as undefined, which is refused, where map would skip it.
   const copied: ReadonlyArray<unknown> = segments;
-  return { start, segments: Array.from(copied, entry => segment(entry, argument)) };
+  return { start, segments: Array.from(copied, entry => segment(entry, argument)), ...(closed === false ? { closed } : null) };
 };
 
 // A clip copied as a PathGeometry the writer accepts.

@@ -26,8 +26,7 @@ import { createBudget, walkGeometry } from '@pdfwright/core';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { hasOpenSubpath, hasUnwrittenStrokeStyle } from '../model/unwrittenFeatures.ts';
-import { ARTBOARD_SIZE_LIMIT, canvasRange, exceedsStrokeWidthLimit } from '../model/validateDocument.ts';
+import { ARTBOARD_SIZE_LIMIT, canvasRange, exceedsStrokeWidthLimit, strokeStyleProblem } from '../model/validateDocument.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
 
@@ -36,7 +35,7 @@ import { ItemPoints, convertSettings } from './convertOptions.ts';
 import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsEncloseArea } from './convertText.ts';
 import { ImageReads, defaultSpace, orientation, readPageImage } from './pageImages.ts';
 import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
-import { ACCURACY, compose, penWidth, singularValues } from './transform.ts';
+import { ACCURACY, compose, dashRange, dependsOnPath, keepsStroke, penWidth, scaledDash, singularValues } from './transform.ts';
 
 /** An affine matrix `[a, b, c, d, e, f]`, mapping x y to a·x + c·y + e, b·x + d·y + f (ISO 32000-1:2008, 8.3.4). */
 export type AffineMatrix = readonly [a: number, b: number, c: number, d: number, e: number, f: number];
@@ -88,11 +87,11 @@ export interface ConvertPageToItemsOptions {
   /** The most bytes the whole call may process, the walk and every read of an image together, through one budget of `createBudget` that nests inside a caller's own; past it ResourceLimitError `max-processed-bytes`. By default each read is bounded by the document's limits alone. */
   readonly maxProcessedBytes?: number;
   /**
-   * The most points the items of every placement may hold together, 2,097,152 by default: each control point of each path and clip in the result, each subpath's start included, of each placement's own `clip` and box clip too, and four for each raster, counted each time the result holds it and before it is added (CWE-770); the points of a text paint's glyphs are checked against what remains before their outlines are mapped, and those of a text clip's glyphs are counted from before its outline is mapped for as long as its placement keeps it, including a clip whose paints are later refused, so that text past it throws even where its items would be refused as off the canvas. The model holds a point as an array in a segment object, about 118 to 146 bytes of heap on Node, so the default bounds the result's vector heap at about 250 to 300 MiB, where `maxPathPoints` counts the walk's points once however many placements copy them. Past it, ResourceLimitError `max-item-points`.
+   * The most points the items of every placement may hold together, 2,097,152 by default: each control point of each path and clip in the result, each subpath's start included, of each placement's own `clip` and box clip too, four for each raster, and the dash lengths of each stroked paint, counted each time the result holds it and before it is added, or a dash scaled (CWE-770); the points of a text paint's glyphs are checked against what remains before their outlines are mapped, but for one glyph at a time where an uneven matrix makes a stroke depend on them, and those of a text clip's glyphs are counted from before its outline is mapped for as long as its placement keeps it, including a clip whose paints are later refused, so that text past it throws even where its items would be refused as off the canvas. The model holds a point as an array in a segment object, about 118 to 146 bytes of heap on Node, so the default bounds the result's vector heap at about 250 to 300 MiB, where `maxPathPoints` counts the walk's points once however many placements copy them. Past it, ResourceLimitError `max-item-points`.
    * Neither this nor `maxRasterBytes` bounds the native data `writeIllustratorPdf` writes, which grows with each placement of a raster even when the placements share its samples: about 510 placements of a design with one 300 × 300 image pass `readIllustratorPdf`'s default `maxNativeBytes` of 256 MiB.
    */
   readonly maxItemPoints?: number;
-  /** The most bytes of 8-bit planes the call may allocate for its rasters, 268,435,456 (256 MiB) by default: each image's unpacked samples and alpha, an opaque alpha, each orientation it is permuted into and each colour an image mask is painted in, each counted once however many placements share it and before it is allocated (CWE-770). Past it, ResourceLimitError with reason `max-raster-bytes`. */
+  /** The most bytes of 8-bit planes the call may allocate for its rasters, 268,435,456 (256 MiB) by default: each image's unpacked samples and alpha, an opaque alpha, each orientation it is permuted into and each colour an image mask is painted in, each counted once however many placements share it and before it is allocated, the plane an image or soft mask unpacks into before any of its rows is read (CWE-770). Past it, ResourceLimitError with reason `max-raster-bytes`. */
   readonly maxRasterBytes?: number;
   /** The most bytes the evaluations of the tint transforms of Separation images may count in the call, 256 MiB by default: each evaluation, at tint 1.0 when a transform is built and at each level an image holds that the transform was not yet evaluated at, counts 64 bytes and the decoded bytes of its stream for the transform's function, and for a stitching function one byte for each of its subfunctions and what the costliest of them counts, the one subfunction an evaluation evaluates (ISO 32000-1:2008, 7.10.4), counted before it runs (CWE-400). A transform of 1,000 decoded bytes counts 1,064 bytes an evaluation and at most 256 evaluations, at tint 1.0 and levels 0 to 254, so the default holds about 985 distinct such transforms. Past it, ResourceLimitError with reason `max-tint-evaluation-bytes`. */
   readonly maxTintEvaluationBytes?: number;
@@ -123,9 +122,8 @@ export interface ConvertPageToItemsOptions {
  * - `spot-name`: a Separation, of a paint or an image, whose colorant name `readColorantName` cannot read, or whose text or bytes the writer refuses: an empty name, a name with a C0 control, U+007F or a lone surrogate, or bytes that are more than 127 or hold a NUL (7.3.5; Annex C, Table C.1).
  * - `spot-identity`: a Separation whose colorant has another alternate at tint 1.0 than an earlier converted paint's, or whose name reads as the same text as that of another earlier colorant, which the writer refuses in one document.
  * - `overprint-mode`: a process paint that overprints where the writer's overprint mode 1 would change the plates it leaves (8.6.7): a DeviceCMYK or four-component ICCBased paint under mode 0, or a DeviceGray paint, to which mode 1 does not apply, so that it paints the cyan, magenta and yellow plates at 0 under either mode.
- * - `open-path`: a stroke of an open subpath, which the writer refuses.
- * - `stroke-style`: a stroke, of a path or of text, whose cap, join, miter limit or dash is not the default the writer draws.
- * - `stroke-transform`: a stroke whose pen, under the paint's matrix and the placement, is an ellipse whose edge lies more than 0.01 pt from that of the circle of its mean width, which it is written as (8.4.3.2).
+ * - `stroke-style`: a stroke, of a path or of text, whose miter limit or dash the writer refuses at its default fractionDigits of 5: a miter limit below 1 or with more than five decimals, a negative dash phase, a positive dash length that rounds to 0 as the placement scales it, or one of these numbers with a whole part of more than 15 digits; or a round-capped stroke of a closed subpath of a single point, the dot of which the model cannot hold (8.5.3.2).
+ * - `stroke-transform`: a stroke whose pen, under the paint's matrix and the placement, is an ellipse whose edge lies more than 0.01 pt from that of the circle of its mean width, which it is written as (8.4.3.2); or one whose dashes or miter joins that pen would put elsewhere: a dash end that could lie more than 0.01 pt from where those draw it (8.4.3.6), a miter tip that does, or a corner that those miter and the written stroke bevels, or the other way round, where the spike reaches more than 0.01 pt past the bevel (8.4.3.5).
  * - `stroke-width`: a stroke written wider than the 14400 points the writer writes.
  * - `off-canvas`: a paint with a control point, or under a clip or the placement's clip or box with one, outside -991 to 8192 points on either axis, the part of the Illustrator canvas the writer accepts on every artboard size.
  * - `nesting-depth`: the groups and clipping groups around the item would nest it deeper than the visible page's 28 graphics state levels (ISO 32000-1:2008, Annex C, Table C.1), as the writer draws it on a layer at opacity 1.
@@ -157,7 +155,6 @@ export type RefusedConstruct =
   | 'spot-name'
   | 'spot-identity'
   | 'overprint-mode'
-  | 'open-path'
   | 'stroke-style'
   | 'stroke-transform'
   | 'stroke-width'
@@ -228,7 +225,7 @@ interface PageStroke {
   readonly approximation: Approximation | undefined;
   readonly overprint: boolean;
   readonly alpha: number;
-  readonly width: number;
+  readonly line: PaintLine;
   readonly transform: AffineMatrix;
   // Whether it is the stroke of the fill before it, as `B`, `B*`, `b` and `b*` paint, and text in render modes 2 and 6, both at alpha constant 1.
   readonly paired: boolean;
@@ -276,14 +273,12 @@ const UNKNOWN_CONSTRUCT = {
   'type3-stroke-colour': 'type3-stroke-colour',
 } as const satisfies Record<Exclude<UnknownReason, 'image-samples'>, RefusedConstruct>;
 
-const IDENTITY: AffineMatrix = [1, 0, 0, 1, 0, 0];
-
-// The cap, join, miter limit and dash of a stroke as the model holds them; an empty dash array is a solid line whatever its phase (ISO 32000-1:2008, 8.4.3.6).
-const strokeStyle = (line: PaintLine): Pick<Stroke, 'cap' | 'join' | 'miterLimit' | 'dash'> => ({
-  cap: line.cap === 'projecting-square' ? 'projecting' : line.cap,
-  join: line.join,
-  miterLimit: line.miterLimit,
-  ...(line.dash.length === 0 ? null : { dash: { array: line.dash, phase: line.dashPhase } }),
+// The cap, join, miter limit and dash of a stroke drawn under `matrix` as the model holds them, each only where it differs from the model's default; an empty dash array is a solid line whatever its phase (ISO 32000-1:2008, 8.4.3.6).
+const strokeStyle = (line: PaintLine, matrix: AffineMatrix): Pick<Stroke, 'cap' | 'join' | 'miterLimit' | 'dash'> => ({
+  ...(line.cap === 'butt' ? null : { cap: line.cap === 'projecting-square' ? 'projecting' : line.cap }),
+  ...(line.join === 'miter' ? null : { join: line.join }),
+  ...(line.miterLimit === 10 ? null : { miterLimit: line.miterLimit }),
+  ...(line.dash.length === 0 ? null : { dash: scaledDash({ array: line.dash, phase: line.dashPhase }, matrix) }),
 });
 
 const processCmyk = ({ space, components }: PaintColour): Cmyk | undefined => deviceCmyk(space.family, components);
@@ -354,12 +349,58 @@ const geometriesOf = (draw: PageFill | PageStroke, matrix: AffineMatrix): Readon
   return geometry === undefined ? [] : [geometry];
 };
 
+// Whether every geometry the stroke draws under `matrix` keeps its miter joins and dashes when stroked by `pen` as by one scale; nothing is mapped where that does not depend on it, and the glyphs of text one at a time, so that a refused paint holds none.
+const keepsShape = ({ shape, line }: PageStroke, matrix: AffineMatrix, pen: AffineMatrix): boolean => {
+  if (!dependsOnPath(line, pen)) {
+    return true;
+  }
+  if ('segments' in shape) {
+    const geometry = strokeGeometryOf(shape, matrix);
+    return geometry === undefined || keepsStroke(geometry, line, pen);
+  }
+  return shape.every(glyph => glyphGeometries([glyph], matrix).every(geometry => keepsStroke(geometry, line, pen)));
+};
+
+// The pen a stroke is written with: its matrix, from user space to model coordinates, and the one width it draws.
+interface Pen {
+  readonly matrix: AffineMatrix;
+  readonly width: number;
+}
+
+// The pen of the stroke under `matrix`, the page's space to model coordinates, or why it is not written: the pen is an ellipse whose edge moves by more than 0.01 pt between its axes (ISO 32000-1:2008, 8.4.3.2), the writer refuses its width, miter limit or dash, or it moves a miter tip or a dash by as much. What takes constant time is judged first, and a dash by its range, so that a long dash costs a refused stroke nothing.
+const penUnder = (stroke: PageStroke, matrix: AffineMatrix): Pen | 'stroke-transform' | 'stroke-width' | 'stroke-style' => {
+  const { line, transform } = stroke;
+  // ISO 32000-1:2008, 8.4.3.2: the pen of text too is in user space, which the paint's matrix maps to the page, not in text space.
+  const pen = compose(transform, matrix);
+  const width = penWidth(line.width, pen);
+  if (width === undefined) {
+    return 'stroke-transform';
+  }
+  if (exceedsStrokeWidthLimit(width)) {
+    return 'stroke-width';
+  }
+  const { miterLimit, dash, dashPhase: phase } = line;
+  if (strokeStyleProblem(dash.length === 0 ? { miterLimit } : { miterLimit, dash: scaledDash({ array: dashRange(dash), phase }, pen) }) !== undefined) {
+    return 'stroke-style';
+  }
+  return keepsShape(stroke, matrix, pen) ? { matrix: pen, width } : 'stroke-transform';
+};
+
+const strokeOf = ({ line, paint, overprint }: PageStroke, { matrix, width }: Pen): Stroke => ({
+  paint,
+  width,
+  ...(overprint ? { overprint } : null),
+  ...strokeStyle(line, matrix),
+});
+
 // Reads the page's paints one at a time as fills, strokes and refusals that no placement changes, in paint order. Each clip node and each pair of a clip and a draw of the transparency groups is resolved once, since the walk shares them between paints; a paint that shows nothing is dropped and a refusal kept once per construct with its count, so what is held grows only with what the placements will hold.
 class PageReader {
   readonly draws: Array<PageDraw> = [];
   private readonly document: LoadedDocument;
   private readonly pageIndex: number;
   private readonly reads: ImageReads;
+  // The page's space to model coordinates under each placement.
+  private readonly matrices: ReadonlyArray<AffineMatrix>;
   // How the Default colour spaces around each list of sources a walk shares between paints replace each device space.
   private readonly defaults = new WeakMap<ReadonlyArray<PaintSource>, Map<'DeviceCMYK' | 'DeviceGray', DefaultSpace>>();
   // Each image XObject read, by its object number and generation, and the samples of each colour an image mask is painted in.
@@ -374,7 +415,8 @@ class PageReader {
   private readonly spots = new Map<string, SpotColor>();
   private readonly spotNames = new Map<string, string>();
 
-  constructor(document: LoadedDocument, pageIndex: number, reads: ImageReads) {
+  constructor(document: LoadedDocument, pageIndex: number, reads: ImageReads, matrices: ReadonlyArray<AffineMatrix>) {
+    this.matrices = matrices;
     this.document = document;
     this.pageIndex = pageIndex;
     this.reads = reads;
@@ -481,12 +523,8 @@ class PageReader {
     if (line === undefined) {
       return undefined;
     }
-    // Every subpath of a glyph's outline is closed.
-    const geometry = 'segments' in shape ? strokeGeometryOf(shape, IDENTITY) : undefined;
-    if (geometry !== undefined && hasOpenSubpath(geometry)) {
-      return { kind: 'refused', construct: 'open-path' };
-    }
-    if (hasUnwrittenStrokeStyle(strokeStyle(line))) {
+    // ISO 32000-1:2008, 8.5.3.2: S paints a closed subpath of a single point as a dot under round caps alone, and the model has no subpath without a segment.
+    if (line.cap === 'round' && 'segments' in shape && shape.segments.includes('mh')) {
       return { kind: 'refused', construct: 'stroke-style' };
     }
     if (!shapeEnclosesArea(shape)) {
@@ -506,9 +544,10 @@ class PageReader {
       previous.draw.alpha === 1 &&
       alpha === 1 &&
       sameShape(previous.draw.shape, shape);
-    return this.identified(colour)
-      ? { kind: 'stroke', chain, shape, paint: colour, approximation, overprint: paint.overprint, alpha, width: line.width, transform, paired }
-      : SPOT_IDENTITY;
+    const stroke: PageStroke = { kind: 'stroke', chain, shape, paint: colour, approximation, overprint: paint.overprint, alpha, line, transform, paired };
+    // A stroke whose pen every placement refuses is written nowhere, so its colorant is not checked against the others. One left out as off the canvas or nested too deep still is, as a fill is, since that is known only once its placement is built.
+    const written = colour.kind === 'process' || this.matrices.some(matrix => typeof penUnder(stroke, matrix) !== 'string');
+    return !written || this.identified(colour) ? stroke : SPOT_IDENTITY;
   }
 
   // An image or image mask as a raster, read once for every paint that draws it. The walk qualifies no image's mark with its blend mode or transfer function, since it reads no colour, so the image's own are checked here.
@@ -845,8 +884,12 @@ const rasterOf = (draw: PageRaster, matrix: AffineMatrix): RasterItem | 'image-t
   return { kind: 'raster', width, height, bounds, color, alpha: planes.alpha };
 };
 
-const strokeOf = (stroke: PageStroke, width: number): Stroke =>
-  stroke.overprint ? { paint: stroke.paint, width, overprint: true } : { paint: stroke.paint, width };
+// What one paint adds to a placement, built in steps so that nothing is mapped or scaled for a paint that is then refused.
+interface Paints {
+  readonly outlines: () => ReadonlyArray<PathGeometry>;
+  readonly dashLengths: number;
+  readonly itemsOf: (outlines: ReadonlyArray<PathGeometry>) => ReadonlyArray<PathItem | RasterItem>;
+}
 
 // The items of one placement, built from the page's draws by mapping their coordinates with `matrix`, the page's space to model coordinates, inside a clipping group of the box where `box` is given.
 const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix, box: PathGeometry | undefined, points: ItemPoints): PlacedItems => {
@@ -883,21 +926,21 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     return known;
   };
   const placedOnCanvas = onCanvas(placement.clip) && (box === undefined || onCanvas(box));
-  // Adds the items of one paint, all of `kind`, inside their containers, or gives the construct that keeps the writer from writing one of them there and adds none; the items are built once they are known to nest.
+  // Adds the items of one paint, all of `kind`, inside their containers, or gives the construct that keeps the writer from writing one of them there and adds none. Their outlines, a raster's being its rectangle, are built once they are known to nest, and the items from them, with the dash of `dashLengths` lengths their stroke shares, once they are known to be on the canvas and their points are counted.
   const emit = (
     { containers, levels }: Chain,
     kind: 'path' | 'raster',
-    itemsOf: () => ReadonlyArray<PathItem | RasterItem>,
+    { outlines: outlinesOf, dashLengths, itemsOf }: Paints,
     alpha: number,
   ): 'nesting-depth' | 'off-canvas' | undefined => {
     // A path is drawn inside one q of its own, and a raster inside two, its own and the image operator's.
     if (base + levels + PAGE_NESTING[kind] + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
       return 'nesting-depth';
     }
-    const items = itemsOf();
+    const outlines = outlinesOf();
     if (
       !placedOnCanvas ||
-      !items.every(item => onCanvas(item.kind === 'path' ? item.geometry : boundsOutline(item.bounds))) ||
+      !outlines.every(outline => onCanvas(outline)) ||
       containers.some(container => 'id' in container && !areaOfNode(container).onCanvas)
     ) {
       return 'off-canvas';
@@ -906,14 +949,11 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     while (depth < open.length && depth < containers.length && open[depth]?.container === containers[depth]) {
       depth++;
     }
-    // The points the items add to the result, counted before they are added: their own, a raster's four corners, those of each clipping group opened for them, and with the placement's first item those of its clip and box.
-    for (const item of items) {
-      if (item.kind === 'path') {
-        points.countGeometry(item.geometry);
-      } else {
-        points.count(4);
-      }
+    // The points the items add to the result, counted before they are added: their own, a raster's four corners, the dash lengths of the one stroke a paint's items share, those of each clipping group opened for them, and with the placement's first item those of its clip and box.
+    for (const outline of outlines) {
+      points.countGeometry(outline);
     }
+    points.count(dashLengths);
     for (const container of containers.slice(depth)) {
       if ('id' in container) {
         const area = areaOfNode(container);
@@ -941,17 +981,8 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       open.push({ container, items });
     }
     // ISO 32000-1:2008, 11.4 and 11.6.6: an object at alpha a composites as a group holding it alone at opacity a.
-    (open.at(-1)?.items ?? inner).push(...items.map((item): Item => (alpha < 1 ? { kind: 'group', opacity: alpha, items: [item] } : item)));
+    (open.at(-1)?.items ?? inner).push(...itemsOf(outlines).map((item): Item => (alpha < 1 ? { kind: 'group', opacity: alpha, items: [item] } : item)));
     return undefined;
-  };
-  // The width the stroke is written at, or why it is not: the placement makes its pen an ellipse whose edge moves by more than 0.01 pt between its axes (ISO 32000-1:2008, 8.4.3.2), or the width passes the writer's.
-  const strokeWidth = (stroke: PageStroke): number | 'stroke-transform' | 'stroke-width' => {
-    // ISO 32000-1:2008, 8.4.3.2: the pen of text too is in user space, which the paint's matrix maps to the page, not in text space.
-    const width = penWidth(stroke.width, compose(stroke.transform, matrix));
-    if (width === undefined) {
-      return 'stroke-transform';
-    }
-    return exceedsStrokeWidthLimit(width) ? 'stroke-width' : width;
   };
   for (let at = 0; at < draws.length; at++) {
     const draw = draws[at];
@@ -964,7 +995,10 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     }
     if (draw.kind === 'image') {
       const raster = rasterOf(draw, matrix);
-      const outcome = typeof raster === 'string' ? raster : emit(draw.chain, 'raster', () => [raster], draw.alpha);
+      const outcome =
+        typeof raster === 'string'
+          ? raster
+          : emit(draw.chain, 'raster', { outlines: () => [boundsOutline(raster.bounds)], dashLengths: 0, itemsOf: () => [raster] }, draw.alpha);
       if (outcome === undefined) {
         approximate(draw);
       } else {
@@ -990,11 +1024,23 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       return geometriesOf(draw, matrix);
     };
     if (draw.kind === 'stroke') {
-      const width = strokeWidth(draw);
+      const pen = penUnder(draw, matrix);
       const outcome =
-        typeof width === 'string'
-          ? width
-          : emit(draw.chain, 'path', () => geometries().map(geometry => ({ kind: 'path', geometry, stroke: strokeOf(draw, width) })), draw.alpha);
+        typeof pen === 'string'
+          ? pen
+          : emit(
+              draw.chain,
+              'path',
+              {
+                outlines: geometries,
+                dashLengths: draw.line.dash.length,
+                itemsOf: outlines => {
+                  const stroke = strokeOf(draw, pen);
+                  return outlines.map(geometry => ({ kind: 'path', geometry, stroke }));
+                },
+              },
+              draw.alpha,
+            );
       if (typeof outcome === 'string') {
         refuse(outcome);
       } else {
@@ -1003,21 +1049,33 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       continue;
     }
     const fill = draw.overprint ? { paint: draw.paint, overprint: true } : { paint: draw.paint };
-    const width = pair === undefined ? undefined : strokeWidth(pair);
-    if (typeof width === 'string') {
-      refuse(width);
+    const pen = pair === undefined ? undefined : penUnder(pair, matrix);
+    if (typeof pen === 'string') {
+      refuse(pen);
     }
-    const stroke = pair !== undefined && typeof width === 'number' ? strokeOf(pair, width) : undefined;
+    const stroked = pair === undefined || pen === undefined || typeof pen === 'string' ? undefined : { draw: pair, pen };
     const outcome = emit(
       draw.chain,
       'path',
-      () => geometries().map(geometry => (stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke })),
+      {
+        outlines: geometries,
+        dashLengths: stroked?.draw.line.dash.length ?? 0,
+        itemsOf: outlines => {
+          if (stroked === undefined) {
+            return outlines.map(geometry => ({ kind: 'path', geometry, fill }));
+          }
+          const stroke = strokeOf(stroked.draw, stroked.pen);
+          // A stroke needs the ends of the subpaths it does not close, which make no difference to the fill painted with it (ISO 32000-1:2008, 8.5.3.1); every subpath of a glyph is closed.
+          const open = 'segments' in draw.shape ? strokeGeometryOf(draw.shape, matrix) : undefined;
+          return outlines.map(geometry => ({ kind: 'path', geometry: open ?? geometry, fill, stroke }));
+        },
+      },
       draw.alpha,
     );
     if (outcome !== undefined) {
-      refuse(outcome, stroke === undefined ? 1 : 2);
+      refuse(outcome, stroked === undefined ? 1 : 2);
     } else {
-      approximate(draw, stroke === undefined ? undefined : pair);
+      approximate(draw, stroked?.draw);
     }
   }
   for (const { held } of areas.values()) {
@@ -1036,7 +1094,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
  * Text is converted to outlines, read with `walkGeometry`'s `glyphOutlines: 'read'` from the program `renderPage` draws each glyph from: each glyph with a contour becomes one path, in content order, among the items of the container its paint is in, its outline mapped to the page by the glyph's matrix, every subpath closed, filled by the nonzero winding number rule (ISO 32000-1:2008, 9.2.3) with its quadratic curves kept. Text in render modes 0, 2, 4 and 6 is filled and in modes 1, 2, 5 and 6 stroked (9.3.6, Table 106), modes 2 and 6 giving one path with both for each glyph, under the rules for the colour and the stroke of a path, the pen in user space (8.4.3.2). The clip text in modes 4 to 7 adds becomes a clipping group of every glyph's outline as one path clipped by the nonzero rule, as `renderPage` reads it, written as a compound clip where it has several subpaths. A Type 3 glyph's procedure gives paints of its own (9.6.5), which convert as any other.
  * Colours in DeviceCMYK and four-component ICCBased spaces become process colours of their components, DeviceGray the process colour `0 0 0 1−g` (ISO 32000-1:2008, 10.3.3), and Separation spaces whose alternate is DeviceCMYK or DeviceGray spots named by `readColorantName`, with the colorant's bytes as `nameBytes` where they are not the name in UTF-8, and the alternate at tint 1.0 as the spot's alternate. A colour that keeps every plate but changes its definition is converted and counted in `approximated`; whatever else cannot be written exactly is left out and counted in `refused`, never approximated silently.
  * Each image XObject an image or image mask paint draws is read once with `LoadedDocument.imageRows`, with its soft mask, and unpacked once to 8-bit planes, however many paints and placements draw it: 1, 2, 4 and 8-bit samples through their Decode array (8.9.5.2), Indexed codes through their lookup table (8.6.6.3), and an image mask as the alpha of a raster of its paint's colour (8.9.6.2). It becomes a raster wherever the paint's matrix and the placement draw it upright, turned by a quarter turn or mirrored, with its samples permuted once for each of those eight ways and each placement drawing it one way sharing the same arrays. A DeviceCMYK image gives CMYK samples, a four-component ICCBased image its components, and a Separation image, whose tint transform is read through one `createPdfFunctionReader` for the call, once for each object it is read from or each colour space object it is a direct value in, and evaluated once at each level the samples of the images using it hold, the ink amounts of a spot. Data that is damaged or that the reader does not decode is refused as `image-data`, not thrown.
- * Throws what `walkGeometry` and the reads of an image throw for a limit, ResourceLimitError `max-processed-bytes` past `maxProcessedBytes`, `max-item-points` for points past `maxItemPoints`, `max-raster-bytes` for raster planes past `maxRasterBytes`, `max-tint-evaluation-bytes` for tint transform evaluations past `maxTintEvaluationBytes`, what the function reader the images' tint transforms share throws for a limit, `function-objects` past 65,536 function objects in the call among them, what `walkGeometry` throws for a page it cannot read, what `fontProvider` throws, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError, naming the option, before the document is read, for `placements` that is not an array of objects, a placement matrix that is not six finite numbers with a finite determinant other than 0, a clip that is not a path geometry of closed subpaths the writer accepts, a `box` or `annotations` that names none of their values, a limit that is not a positive safe integer, a `maxFontBytes` that is not a non-negative safe integer, a `predictorRows` other than `within-image-row` and `any`, a `cmapProvider` without a `cmap` function, or a `fontProvider` that is not a function.
+ * Throws what `walkGeometry` and the reads of an image throw for a limit, ResourceLimitError `max-processed-bytes` past `maxProcessedBytes`, `max-item-points` for points past `maxItemPoints`, `max-raster-bytes` for raster planes past `maxRasterBytes`, `max-tint-evaluation-bytes` for tint transform evaluations past `maxTintEvaluationBytes`, what the function reader the images' tint transforms share throws for a limit, `function-objects` past 65,536 function objects in the call among them, what `walkGeometry` throws for a page it cannot read, what `fontProvider` throws, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError, naming the option, before the document is read, for `placements` that is not an array of objects, a placement matrix that is not six finite numbers with a finite determinant other than 0, a clip that is not a path geometry the writer accepts, a `box` or `annotations` that names none of their values, a limit that is not a positive safe integer, a `maxFontBytes` that is not a non-negative safe integer, a `predictorRows` other than `within-image-row` and `any`, a `cmapProvider` without a `cmap` function, or a `fontProvider` that is not a function.
  */
 export const convertPageToItems = (document: LoadedDocument, pageIndex: number, options: ConvertPageToItemsOptions): PageItems => {
   const settings = convertSettings(options);
@@ -1048,7 +1106,9 @@ export const convertPageToItems = (document: LoadedDocument, pageIndex: number, 
 
 const convert = (document: LoadedDocument, pageIndex: number, settings: ConvertSettings): PageItems => {
   const { placements, box, walk: walkOptions, rows, maxItemPoints, maxRasterBytes, maxTintEvaluationBytes } = settings;
-  const page = new PageReader(document, pageIndex, new ImageReads(document, { maxRasterBytes, maxTintEvaluationBytes, rows }));
+  const geometry = document.page(pageIndex).geometry(box);
+  const matrices = placements.map(({ matrix }) => compose(geometry.matrix, matrix));
+  const page = new PageReader(document, pageIndex, new ImageReads(document, { maxRasterBytes, maxTintEvaluationBytes, rows }), matrices);
   const walk = walkGeometry(
     document,
     pageIndex,
@@ -1060,7 +1120,6 @@ const convert = (document: LoadedDocument, pageIndex: number, settings: ConvertS
     },
     walkOptions,
   );
-  const geometry = document.page(pageIndex).geometry(box);
   const { width, height } = geometry;
   const points = new ItemPoints(maxItemPoints);
   return {

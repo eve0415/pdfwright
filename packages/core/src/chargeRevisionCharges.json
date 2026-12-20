@@ -1,5 +1,5 @@
 {
-  "revision": 88,
+  "revision": 90,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -166,6 +166,7 @@
     "placePage.selectionStreams": 10577,
     "placePage.selectionForm": 13288,
     "placePage.selectionMembership": 11075,
+    "placePage.selectionFontChain": 1303881,
     "placePage.pagedView": 11646,
     "placePage.pagedCopy": 21301,
     "placePage.pagedViewRenderRefused": 27536,
@@ -192,8 +193,8 @@
     "checkPdfX4.lzwFilterFoundWithoutCache": 75807,
     "compareDocuments.pages": 11484,
     "readTextString.indirectVersion": 147,
-    "listOptionalContent.groupsAndOrder": 4766,
-    "listOptionalContent.pages": 11012,
+    "listOptionalContent.groupsAndOrder": 4803,
+    "listOptionalContent.pages": 11018,
     "writeGtsPdfxOutputIntent.pageProfile": 818781,
     "page.geometry": 9545,
     "page.resourcesEntry": 4964,

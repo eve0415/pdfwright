@@ -12,7 +12,6 @@ import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 import { prepareDocument } from '../model/prepareDocument.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
-import { refuseArtboards } from '../model/unwrittenFeatures.ts';
 
 import { nameBasedUuidOfDigest } from './nameBasedUuid.ts';
 import { layerXmlIdentifiers } from './nativeString.ts';
@@ -40,7 +39,6 @@ export const writeNativeCopy = (
   options: WriteNativeOptions,
   prepared: PreparedDocument,
 ): { readonly writer: NativeWriter; readonly metaDataLength: number } => {
-  refuseArtboards(document, prepared.admitted);
   const compatibility = options.compatibility ?? 'pdf';
   const planes = options.planes ?? createRasterPlaneStore();
   const layerWriter = createNativeWriter();

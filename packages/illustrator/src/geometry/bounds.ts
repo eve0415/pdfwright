@@ -79,6 +79,15 @@ const subpathBounds = (subpath: Subpath): Bounds => {
   return bounds;
 };
 
+/** The bounds around all of `parts`, or `undefined` for none. */
+export const unionBounds = (parts: ReadonlyArray<Bounds>): Bounds | undefined => {
+  let bounds: Bounds | undefined;
+  for (const part of parts) {
+    bounds = union(bounds, part);
+  }
+  return bounds;
+};
+
 /** Returns the exact geometric bounds of every subpath's cubic segments. */
 export const pathBounds = (geometry: PathGeometry): Bounds => {
   let bounds: Bounds | undefined;
@@ -91,7 +100,8 @@ export const pathBounds = (geometry: PathGeometry): Bounds => {
   return bounds;
 };
 
-type Vector = readonly [number, number];
+/** A displacement or a direction, x and y. */
+export type Vector = readonly [number, number];
 
 interface SegmentTangents {
   readonly start: Vector;
@@ -138,10 +148,16 @@ const segmentTangents = (subpath: Subpath): Array<SegmentTangents> => {
   return segments;
 };
 
-// Each subpath is stroked as its own outline, so its joins are found without reference to the others; a closed subpath joins its last segment to its first, and an open one has caps there instead (ISO 32000-1:2008, 8.5.3.2).
-const miterBounds = (subpath: Subpath, radius: number, miterLimit: number): Bounds => {
-  const [startX, startY] = xy(subpath.start);
-  let stroked: Bounds = { minX: startX, minY: startY, maxX: startX, maxY: startY };
+/** A corner of a subpath: the unit directions the path enters it and leaves it in. */
+export interface Corner {
+  readonly at: Vector;
+  readonly incoming: Vector;
+  readonly outgoing: Vector;
+}
+
+/** The corners of a subpath, where a stroke joins its segments: each subpath is stroked as its own outline, so its joins are found without reference to the others; a closed subpath joins its last segment to its first, and an open one has caps there instead (ISO 32000-1:2008, 8.5.3.2). */
+export const subpathCorners = (subpath: Subpath): Array<Corner> => {
+  const corners: Array<Corner> = [];
   // A segment whose points all coincide has no direction, and ISO 32000-1:2008, 8.5.3.2 speaks only of whole degenerate subpaths, so the join there is taken between the segments with a direction on either side; a renderer that bevels there instead stays inside that miter tip.
   const segments = segmentTangents(subpath).filter(segment => segment.leaving !== undefined);
   for (let index = subpath.closed === false ? 1 : 0; index < segments.length; index++) {
@@ -149,22 +165,38 @@ const miterBounds = (subpath: Subpath, radius: number, miterLimit: number): Boun
     const next = segments[index];
     const incoming = previous?.entering;
     const outgoing = next?.leaving;
-    if (incoming === undefined || outgoing === undefined || next === undefined) {
-      continue;
+    if (incoming !== undefined && outgoing !== undefined && next !== undefined) {
+      corners.push({ at: next.start, incoming, outgoing });
     }
-    const dot = Math.max(-1, Math.min(1, incoming[0] * outgoing[0] + incoming[1] * outgoing[1]));
-    const sinHalf = Math.sqrt((1 + dot) / 2);
+  }
+  return corners;
+};
+
+/** The tip of a miter join from the corner, and the miter length divided by the line width (ISO 32000-1:2008, 8.4.3.5), for a pen of `radius`; undefined where the path goes straight on or turns back, which has no tip. */
+export const miterTip = (
+  { incoming, outgoing }: Pick<Corner, 'incoming' | 'outgoing'>,
+  radius: number,
+): { readonly tip: Vector; readonly ratio: number } | undefined => {
+  const dot = Math.max(-1, Math.min(1, incoming[0] * outgoing[0] + incoming[1] * outgoing[1]));
+  const sinHalf = Math.sqrt((1 + dot) / 2);
+  const cross = incoming[0] * outgoing[1] - incoming[1] * outgoing[0];
+  if (sinHalf === 0 || cross === 0) {
+    return undefined;
+  }
+  const side = cross < 0 ? 1 : -1;
+  const scale = (side * radius) / (1 + dot);
+  return { tip: [scale * (-incoming[1] - outgoing[1]), scale * (incoming[0] + outgoing[0])], ratio: 1 / sinHalf };
+};
+
+const miterBounds = (subpath: Subpath, radius: number, miterLimit: number): Bounds => {
+  const [startX, startY] = xy(subpath.start);
+  let stroked: Bounds = { minX: startX, minY: startY, maxX: startX, maxY: startY };
+  for (const corner of subpathCorners(subpath)) {
+    const miter = miterTip(corner, radius);
     // ISO 32000-1:2008, 8.4.3.4-8.4.3.5: miter joins bevel when the full miter length / line width exceeds the miter limit.
-    if (sinHalf === 0 || 1 / sinHalf > miterLimit) {
-      continue;
+    if (miter !== undefined && miter.ratio <= miterLimit) {
+      stroked = includePoint(stroked, corner.at[0] + miter.tip[0], corner.at[1] + miter.tip[1]);
     }
-    const cross = incoming[0] * outgoing[1] - incoming[1] * outgoing[0];
-    if (cross === 0) {
-      continue;
-    }
-    const side = cross < 0 ? 1 : -1;
-    const scale = (side * radius) / (1 + dot);
-    stroked = includePoint(stroked, next.start[0] + scale * (-incoming[1] - outgoing[1]), next.start[1] + scale * (incoming[0] + outgoing[0]));
   }
   return stroked;
 };
@@ -270,7 +302,8 @@ const writtenGeometry = (geometry: PathGeometry, written: WrittenNumbers): PathG
   subpaths: geometry.subpaths.map(subpath => writtenSubpath(subpath, written)),
 });
 
-const writtenItem = (item: Item, written: WrittenNumbers): Item => {
+/** An item with its points, stroke widths and raster placements replaced by the numbers an output writes for them. */
+export const writtenItem = (item: Item, written: WrittenNumbers): Item => {
   switch (item.kind) {
     case 'path': {
       const geometry = writtenGeometry(item.geometry, written);

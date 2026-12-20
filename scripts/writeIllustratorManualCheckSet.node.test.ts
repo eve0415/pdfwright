@@ -510,10 +510,10 @@ const syntheticExportNative = (): string => {
 const exportPdf = (native: string): Uint8Array => {
   const model = manualCheckModel();
   const document = createDocument();
-  const page = drawPage(document, model);
+  const pages = drawPage(document, model);
   const bytes = Buffer.from(native, 'latin1');
   const endComments = '%%EndComments\r';
-  attachPrivateData(document, page, {
+  attachPrivateData(document, pages, {
     native: { bytes, metaDataLength: native.indexOf(endComments) + endComments.length },
     lastModified: model.lastModified,
     options: { compression: 'zstandard' },

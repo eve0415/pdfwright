@@ -143,6 +143,16 @@ describe('maxItemPoints', () => {
     throwsLimit(() => convert(reopened, { maxItemPoints: 4 + 3 * 4 + 2 * 4 - 1 }), 'max-item-points');
   });
 
+  it('counts the dash lengths each placement scales for each stroke that shares them', () => {
+    const dashed: SourcePage = { content: '0 0 0 1 K [3 2 1] 0 d 10 10 20 20 re S 50 10 20 20 re S' };
+    const limit = 2 * (4 + 2 * (4 + 3));
+    expect(convert(dashed, { placements: stacked(2), maxItemPoints: limit }).placements.map(({ item }) => item?.items.length)).toStrictEqual([2, 2]);
+    throwsLimit(() => convert(dashed, { placements: stacked(2), maxItemPoints: limit - 1 }), 'max-item-points');
+    // A stroke the writer refuses, for its negative phase, is not in the result.
+    const refused: SourcePage = { content: `${dashed.content} [3 2 1] -1 d 90 10 20 20 re S` };
+    expect(convert(refused, { placements: stacked(2), maxItemPoints: limit }).placements.map(({ item }) => item?.items.length)).toStrictEqual([2, 2]);
+  });
+
   it('counts nothing for a placement with nothing painted', () => {
     expect(convert({ content: '' }, { placements: stacked(3), maxItemPoints: 1 }).placements.map(({ item }) => item)).toStrictEqual([
       undefined,
@@ -407,7 +417,7 @@ describe('option validation', () => {
     );
   });
 
-  it('refuses a clip that is not a path geometry of closed subpaths before any read', () => {
+  it('refuses a clip that is not a path geometry before any read', () => {
     const subpath = rectangle(0, 0, 200, 100).subpaths[0];
     const line = { kind: 'line', to: [1, 1] };
     const clips: ReadonlyArray<unknown> = [
@@ -416,8 +426,6 @@ describe('option validation', () => {
       { subpaths: { 0: subpath, length: 1 } },
       { subpaths: [subpath], fillRule: 'winding' },
       { subpaths: [{ start: [0, 0], segments: [] }] },
-      // An open subpath, which the writer refuses.
-      { subpaths: [{ ...subpath, closed: false }] },
       { subpaths: [{ ...subpath, closed: 1 }] },
       { subpaths: [{ start: [0, 0], segments: [{ kind: 'arc', to: [1, 1] }] }] },
       { subpaths: [{ start: [0, 0], segments: [{ ...line, anchor: 'sharp' }] }] },
@@ -431,6 +439,12 @@ describe('option validation', () => {
     expect(clips.map(clip => refusal({ placements: [AT_ORIGIN, { matrix: [1, 0, 0, 1, 0, 0], clip }] }))).toStrictEqual(
       clips.map(() => refusedBeforeAnyRead('options.placements[1].clip')),
     );
+  });
+
+  it('keeps a clip open, and writes it', () => {
+    const clip: PathGeometry = { subpaths: rectangle(0, 0, 200, 100).subpaths.map(subpath => ({ ...subpath, closed: false })) };
+    const item = convert(DESIGN, { placements: [{ matrix: [1, 0, 0, 1, 0, 0], clip }] }).placements[0]?.item;
+    expect(item?.clip).toStrictEqual(clip);
   });
 
   it('takes a clip of exact lengths and quadratic segments', () => {

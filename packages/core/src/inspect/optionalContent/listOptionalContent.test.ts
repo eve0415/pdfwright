@@ -414,10 +414,10 @@ describe('listOptionalContent limits', () => {
     const document = orderFile();
     const budget = createBudget([document]);
     budget.run(() => listOptionalContent(document, { pages: [] }));
-    expect(budget.processedBytes.spent).toBe(2580);
-    expect(() => listOptionalContent(orderFile(), { pages: [], maxProcessedBytes: 2580 })).not.toThrow();
-    expect(() => listOptionalContent(orderFile(), { pages: [], maxProcessedBytes: 2579 })).toThrow(ResourceLimitError);
-    expect(() => listOptionalContent(orderFile(), { pages: [], maxProcessedBytes: 2579 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(budget.processedBytes.spent).toBe(2590);
+    expect(() => listOptionalContent(orderFile(), { pages: [], maxProcessedBytes: 2590 })).not.toThrow();
+    expect(() => listOptionalContent(orderFile(), { pages: [], maxProcessedBytes: 2589 })).toThrow(ResourceLimitError);
+    expect(() => listOptionalContent(orderFile(), { pages: [], maxProcessedBytes: 2589 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   // What the reader keeps counts 192 bytes for each group OCGs lists, the state the configuration keeps and the group the inventory has met.
@@ -440,6 +440,74 @@ describe('listOptionalContent limits', () => {
   it('refuses a copy of a loaded document, which loadDocument did not return', () => {
     expect(() => listOptionalContent({ ...orderFile() })).toThrow(InvalidArgumentError);
     expect(() => listOptionalContent({ ...orderFile() })).toThrow(expect.objectContaining({ argument: 'document' }));
+  });
+});
+
+const LABEL = 'L'.repeat(100);
+
+// Groups 10 and 11 both named by string 30, of 10 bytes, and an Order of two direct arrays both labelled by string 31, of 100 bytes.
+const sharedStringsFile = (options: LoadOptions = {}) =>
+  file(
+    properties('10 0 R 11 0 R', '/Order[[31 0 R 10 0 R][31 0 R 11 0 R]]'),
+    [
+      { number: 10, body: '<</Type/OCG/Name 30 0 R>>' },
+      { number: 11, body: '<</Type/OCG/Name 30 0 R>>' },
+      { number: 30, body: '(Separation)' },
+      { number: 31, body: `(${LABEL})` },
+    ],
+    options,
+  );
+
+describe('listOptionalContent shared strings', () => {
+  it.each([
+    ['the default cache', {}],
+    ['no parsed-object cache', { parsedObjectCacheBytes: 0 }],
+  ])('gives one name and one label for a string several groups and arrays share, under %s', (_name, options) => {
+    const inventory = listOptionalContent(sharedStringsFile(options), { pages: [] });
+    expect(inventory).toStrictEqual({
+      groups: [
+        entry(10, undefined, { name: pdfDoc('Separation'), nameBytes: new TextEncoder().encode('Separation') }),
+        entry(11, undefined, { name: pdfDoc('Separation'), nameBytes: new TextEncoder().encode('Separation') }),
+      ],
+      order: [collection(LABEL, [group(10)]), collection(LABEL, [group(11)])],
+      unlayeredPaintOn: [],
+      complete: true,
+      warnings: [],
+    });
+    const [first, second] = inventory.groups;
+    const [left, right] = inventory.order ?? [];
+    expect(first?.name).toBe(second?.name);
+    expect(left?.kind === 'collection' ? left.label : undefined).toBe(right?.kind === 'collection' ? right.label : undefined);
+    expect(first?.nameBytes).not.toBe(second?.nameBytes);
+  });
+
+  // The language escape is removed into `languages` (ISO 32000-1:2008, 7.9.2.2).
+  it('freezes a shared name and its languages, so that one group cannot change another group’s name', () => {
+    const document = file(properties('10 0 R 11 0 R', ''), [
+      { number: 10, body: '<</Type/OCG/Name 30 0 R>>' },
+      { number: 11, body: '<</Type/OCG/Name 30 0 R>>' },
+      { number: 30, body: '<FEFF001B656E001B0041>' },
+    ]);
+    const [first, second] = listOptionalContent(document, { pages: [] }).groups;
+    assert(first?.name !== undefined);
+    expect([Reflect.set(first.name, 'text', 'B'), Reflect.set(first.name.languages, 0, 'fr')]).toStrictEqual([false, false]);
+    expect(second?.name).toStrictEqual({ text: 'A', encoding: 'utf-16be', languages: ['en'], replaced: 0 });
+  });
+
+  // Each read of a label or a name counts its bytes, a name twice for its copy and its decoding, so that a string shared K times counts K times (CWE-400).
+  it.each([
+    ['the default cache', {}, 2004],
+    ['no parsed-object cache', { parsedObjectCacheBytes: 0 }, 4973],
+  ])('charges each read of a shared label and name under %s', (_name, options, expected) => {
+    const document = sharedStringsFile(options);
+    const budget = createBudget([document]);
+    budget.run(() => listOptionalContent(document, { pages: [] }));
+    expect(budget.processedBytes.spent).toBe(expected);
+    expect(() => listOptionalContent(sharedStringsFile(options), { pages: [], maxProcessedBytes: expected })).not.toThrow();
+    expect(() => listOptionalContent(sharedStringsFile(options), { pages: [], maxProcessedBytes: expected - 1 })).toThrow(ResourceLimitError);
+    expect(() => listOptionalContent(sharedStringsFile(options), { pages: [], maxProcessedBytes: expected - 1 })).toThrow(
+      expect.objectContaining({ reason: 'max-processed-bytes' }),
+    );
   });
 });
 
@@ -811,12 +879,12 @@ describe('listOptionalContent pages', () => {
     const document = make();
     const budget = createBudget([document]);
     budget.run(() => listOptionalContent(document));
-    expect(budget.processedBytes.spent).toBe(3879);
-    expect(() => listOptionalContent(make(), { maxProcessedBytes: 3879 })).not.toThrow();
-    expect(() => listOptionalContent(make(), { maxProcessedBytes: 3878 })).toThrow(ResourceLimitError);
-    expect(() => listOptionalContent(make(), { maxProcessedBytes: 3878 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(budget.processedBytes.spent).toBe(3885);
+    expect(() => listOptionalContent(make(), { maxProcessedBytes: 3885 })).not.toThrow();
+    expect(() => listOptionalContent(make(), { maxProcessedBytes: 3884 })).toThrow(ResourceLimitError);
+    expect(() => listOptionalContent(make(), { maxProcessedBytes: 3884 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     // The catalog read alone fits.
-    expect(() => listOptionalContent(make(), { pages: [], maxProcessedBytes: 3878 })).not.toThrow();
+    expect(() => listOptionalContent(make(), { pages: [], maxProcessedBytes: 3884 })).not.toThrow();
   });
 
   it('passes at a maxHeldBytes equal to what the catalog read and the page walks hold and refuses one byte less', () => {

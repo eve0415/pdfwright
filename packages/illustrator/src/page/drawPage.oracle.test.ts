@@ -13,7 +13,6 @@ import { describe, expect, it } from 'vitest';
 
 import { parsePam, parseTiff, readPlate, renderPlates, renderRgbPixel, sampleIndex } from '../../../../scripts/plateOracle.ts';
 import { readerReports } from '../../../../scripts/readerOracle.ts';
-import { writeUnchecked } from '../testing/writeUnchecked.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 0, second: 0, offset: 'Z' });
@@ -278,7 +277,7 @@ describe('visible-page stroke style render oracle', () => {
       const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-stroke-'));
       try {
         const file = path.join(directory, 'stroke.pdf');
-        await writeFile(file, writeUnchecked(document));
+        await writeFile(file, writeIllustratorPdf(document));
         const gsFile = path.join(directory, 'gs.tif');
         const gsPixel = await renderRgbTiff(
           'gs',
@@ -301,7 +300,7 @@ describe('visible-page stroke style render oracle', () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-stroke-box-'));
     try {
       const file = path.join(directory, 'dashed.pdf');
-      const bytes = writeUnchecked(joined({ cap: 'projecting', join: 'round', dash: { array: [7, 3], phase: 1 } }));
+      const bytes = writeIllustratorPdf(joined({ cap: 'projecting', join: 'round', dash: { array: [7, 3], phase: 1 } }));
       await writeFile(file, bytes);
       const artBox = loadDocument(bytes).page(0).boxes().ArtBox.rect;
       const black = await readPlate(await renderPlates(file, path.join(directory, 'plates'), true), new TextEncoder().encode('Black'));
@@ -615,7 +614,7 @@ describe('several-artboard render oracle', () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-artboards-'));
     try {
       const file = path.join(directory, 'artboards.pdf');
-      await writeFile(file, writeUnchecked(boards));
+      await writeFile(file, writeIllustratorPdf(boards));
       await expect(checkQpdf(file)).resolves.toBe(0);
       const samples: ReadonlyArray<readonly [x: number, y: number]> = [
         [12, 15],

@@ -109,27 +109,39 @@ const artboardArray = (text: string): Array<string> => {
 };
 
 describe('native document data of several artboards', () => {
-  // Under the default origin native coordinates are the model's: each entry's upper-left and lower-right corners are (x, y + h) and (x + w, y), and its ruler origin is (⌊8191.5 − w/2⌋, ⌊8191.5 − h/2⌋) from its own size.
+  // Under the default origin native coordinates are the model's: each entry's upper-left and lower-right corners are (x, y + h) and (x + w, y), the first ruler origin is (⌊8191.5 − 100/2⌋, ⌊8191.5 − 70/2⌋), and each later one lies x right of it and as far below it as its top edge, y + h, lies below the first's at 70.
   it('writes one entry for each artboard, the first alone selected', () => {
     expect(artboardArray(renderAll())).toStrictEqual([
       '%_/Array :',
       ...entry(1, 0, '0 70', '100 0', 'Front', '8141 8156', 1),
-      ...entry(0, 1, '150 10', '210 -40', 'Artboard 2', '8161 8166', 2),
-      ...entry(0, 0, '-120 120', '-40 90', '裏面 ③', '8151 8176', 3),
+      ...entry(0, 1, '150 10', '210 -40', 'Artboard 2', '8291 8216', 2),
+      ...entry(0, 0, '-120 120', '-40 90', '裏面 ③', '8021 8106', 3),
       '%_; (ArtboardArray) ,',
     ]);
     expect(renderAll()).toContain('%_; (ArtboardArray) ,\r%_0 /Int (CropAreaActive) ,\r');
   });
 
-  // Under the top-left origin every native y is moved down by the first artboard's height, 70, not by each artboard's own, and each ruler origin is (8191.5 − w/2, 8191.5 + h/2) from its own size.
+  // Under the top-left origin every native y is moved down by the first artboard's height, 70, not by each artboard's own, and the ruler origins are offset as under the default origin from the first's, (8191.5 − 100/2, 8191.5 + 70/2).
   it('measures every entry from the first artboard under the top-left origin', () => {
     expect(artboardArray(renderAll('artboard-top-left'))).toStrictEqual([
       '%_/Array :',
       ...entry(1, 0, '0 0', '100 -70', 'Front', '8141.5 8226.5', 1),
-      ...entry(0, 1, '150 -60', '210 -110', 'Artboard 2', '8161.5 8216.5', 2),
-      ...entry(0, 0, '-120 50', '-40 20', '裏面 ③', '8151.5 8206.5', 3),
+      ...entry(0, 1, '150 -60', '210 -110', 'Artboard 2', '8291.5 8286.5', 2),
+      ...entry(0, 0, '-120 50', '-40 20', '裏面 ③', '8021.5 8176.5', 3),
       '%_; (ArtboardArray) ,',
     ]);
+  });
+
+  // 8191.5 + 1928 mm / 2, whose sum with the height would lose its last digit before the height is taken away again.
+  it('writes the ruler origin of a first artboard 1928 mm high under the top-left origin from its size alone', () => {
+    const height = mm(1928);
+    const writer = createNativeWriter();
+    writeDocumentData(
+      writer,
+      { artboards: [{ width: 100, height }], layers: [], lastModified: date },
+      { artboardUuids: ['00000000-0000-3000-8000-000000000001'], nativeOrigin: 'artboard-top-left' },
+    );
+    expect(new TextDecoder().decode(writer.finish())).toContain('%_8141.5 10924.0984251969 /RealPoint\r%_ (RulerOrigin) ,\r');
   });
 
   // The three artboards take exactly three identifiers, so two and four are each refused.

@@ -1,6 +1,7 @@
 import type { IllustratorDocument, PathItem } from '../model/illustratorDocument.ts';
 import type { NativeRecord } from '../read/nativeTokenizer.ts';
 import type { ContainerFacts } from './readIllustratorPdf.ts';
+import type { PdfObject } from '@pdfwright/core';
 
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -19,7 +20,6 @@ import { endCommentsLength } from './endComments.ts';
 import { artboardManualCheckModel, openPathManualCheckModel, strokeManualCheckModel } from './manualCheckModel.ts';
 import { normalizeModel } from './normalizeModel.ts';
 import { readIllustratorContainer, readIllustratorPdf } from './readIllustratorPdf.ts';
-import { writeUnchecked } from './writeUnchecked.ts';
 
 const exportsDirectory = env['PDFWRIGHT_ADOBE_EXPORTS_DIR'];
 if (exportsDirectory === undefined) {
@@ -74,19 +74,22 @@ const lockFields = (lines: ReadonlyArray<string>): Map<string, { readonly layer:
 // A line that sets any of the line cap, line join, line width, miter limit and dash, as the reader reads it.
 const STYLE_LINE = /^(?:\S+\s+[JjwM]|\[[^\]]*\]\s*\S+\s+d)(?:\s+(?:\S+\s+[JjwM]|\[[^\]]*\]\s*\S+\s+d))*$/u;
 const PATH_ENDINGS = new Set(['f', 'F', 's', 'S', 'b', 'B']);
-// For each painted path object in the layers, in order, the last stroke style line written before its painting operator.
-const styleLines = (lines: ReadonlyArray<string>): Array<string | undefined> => {
-  const styles: Array<string | undefined> = [];
-  let current: string | undefined;
+const STYLE_SETTING = /(\[[^\]]*\]\s*\S+|\S+)\s+([JjwMd])(?=\s|$)/gu;
+// For each painted path object in the layers, in order, the stroke style in effect at its painting operator, as [operator, operands] in the order J, j, w, M, d: Illustrator writes only the values that change from one path to the next.
+const strokeStyles = (lines: ReadonlyArray<string>): Array<Array<readonly [string, string | undefined]>> => {
+  const styles: Array<Array<readonly [string, string | undefined]>> = [];
+  const current = new Map<string, string>();
   const setupEnd = lines.indexOf('%%EndSetup');
   if (setupEnd === -1) {
     throw new Error('native data has no %%EndSetup');
   }
   for (const line of lines.slice(setupEnd)) {
     if (STYLE_LINE.test(line)) {
-      current = line;
+      for (const [, operands = '', operator = ''] of line.matchAll(STYLE_SETTING)) {
+        current.set(operator, operands);
+      }
     } else if (PATH_ENDINGS.has(line)) {
-      styles.push(current);
+      styles.push(['J', 'j', 'w', 'M', 'd'].map(operator => [operator, current.get(operator)]));
     }
   }
   return styles;
@@ -103,28 +106,51 @@ const pathEndings = (lines: ReadonlyArray<string>): Array<string> => {
   return lines.slice(setupEnd).filter(line => PATH_ENDING_LINES.has(line) || ANCHOR_COUNT_LINE.test(line));
 };
 
-// The artboard array with each identifier's value left out, the header comments and the CropAreaActive line that name an artboard, and the keys of each page's PieceInfo dictionary.
-const ARTBOARD_HEADER_KEYS = ['%AI3_Cropmarks:', '%%PageOrigin:', '%AI3_TemplateBox:', '%AI3_TileBox:'];
+// Illustrator writes some coordinates with more digits than native precision keeps, so every fraction is compared at nine digits.
+const rounded = (line: string): string => line.replaceAll(/-?\d+\.\d+/gu, number => String(Number(Number(number).toFixed(9))));
+// Each artboard's dictionary as its values by key, since Illustrator orders the keys its own way, without the identifier's, which the package derives from the layers' bytes; the header comments and the CropAreaActive line that name an artboard; and for each page the keys of its PieceInfo dictionary and whether its application data is the first page's, named by reference.
+// %AI3_TemplateBox is left out, since Illustrator replaces it when it saves a file of the package again, one of a single artboard too.
+const ARTBOARD_HEADER_KEYS = ['%AI3_Cropmarks:', '%%PageOrigin:', '%AI3_TileBox:'];
 const latin1 = new TextDecoder('latin1');
 const artboardStructure = (pdf: Uint8Array) => {
-  const lines = textLines(tokenizeNative(readIllustratorContainer(pdf).native));
+  const lines = textLines(tokenizeNative(readIllustratorContainer(pdf).native)).map(rounded);
   const end = lines.indexOf('%_; (ArtboardArray) ,');
   const start = lines.lastIndexOf('%_/Array :', end);
   if (start === -1 || end === -1) {
     throw new Error('native data has no artboard array');
   }
+  const artboards: Array<Record<string, string>> = [];
+  let value: Array<string> = [];
+  for (const line of lines.slice(start + 1, end)) {
+    const key = /\((\w+)\) ,$/u.exec(line);
+    if (line === '%_/Dictionary :') {
+      artboards.push({});
+    } else if (key === null) {
+      value.push(line);
+    } else {
+      Object.assign(artboards.at(-1) ?? {}, { [key[1] ?? '']: key[1] === 'ArtboardUUID' ? '' : [...value, line].join('\n') });
+      value = [];
+    }
+    if (line === '%_; ,') {
+      value = [];
+    }
+  }
   const loaded = loadDocument(pdf);
-  const pieceInfo = Array.from({ length: loaded.pageCount }, (_, index) => {
+  const resolved = (entry: PdfObject | undefined): PdfObject | undefined => (entry?.kind === 'reference' ? loaded.get(entry) : entry);
+  const applications = Array.from({ length: loaded.pageCount }, (_, index) => {
     const page = loaded.get(loaded.page(index).reference);
-    const entry = page.kind === 'dictionary' ? page.entries.get(pdfName('PieceInfo').bytes) : undefined;
-    const value = entry?.kind === 'reference' ? loaded.get(entry) : entry;
-    return value?.kind === 'dictionary' ? [...value.entries.entries()].map(([key]) => latin1.decode(key)) : [];
+    const pieceInfo = page.kind === 'dictionary' ? resolved(page.entries.get(pdfName('PieceInfo').bytes)) : undefined;
+    return pieceInfo?.kind === 'dictionary' ? [...pieceInfo.entries.entries()].map(([key, entry]) => [latin1.decode(key), entry] as const) : [];
   });
+  const [[[, first] = []] = []] = applications;
+  const shared = first?.kind === 'reference' ? `${String(first.objectNumber)} ${String(first.generation)}` : undefined;
   return {
-    array: lines.slice(start, end + 1).map(line => line.replace(/^%_\([^)]*\) \/String \(ArtboardUUID\) ,$/u, '%_() /String (ArtboardUUID) ,')),
+    artboards,
     header: lines.filter(line => ARTBOARD_HEADER_KEYS.some(key => line.startsWith(key))),
     cropArea: lines.filter(line => line.endsWith('/Int (CropAreaActive) ,')),
-    pieceInfo,
+    pieceInfo: applications.map(entries =>
+      entries.map(([key, entry]) => [key, entry.kind === 'reference' && `${String(entry.objectNumber)} ${String(entry.generation)}` === shared]),
+    ),
   };
 };
 
@@ -173,29 +199,30 @@ describe('local Illustrator structure comparison', () => {
     expect(written.find(line => line.startsWith('%AI5_OpenViewLayers: '))).toBe('%AI5_OpenViewLayers: 37277');
   });
 
-  // The save is the stroke-style manual-check file opened and saved again by Illustrator 30.8.2 with editing capabilities, so its paths are the ones the model writes, in the same order.
-  it.skipIf(strokeSample === '')('matches Illustrator stroke style lines path by path', async () => {
-    const observed = styleLines(textLines(tokenizeNative(readIllustratorContainer(await localSource(strokeSample)).native)));
-    const written = styleLines(textLines(tokenizeNative(readIllustratorContainer(writeUnchecked(strokeManualCheckModel())).native)));
-    expect(written).toHaveLength(7);
+  // The save is the stroke-style manual-check file opened and saved again by Illustrator with editing capabilities, so its paths are the ones the model writes, in the same order.
+  it.skipIf(strokeSample === '')('matches the stroke style Illustrator gives each path', async () => {
+    const observed = strokeStyles(textLines(tokenizeNative(readIllustratorContainer(await localSource(strokeSample)).native)));
+    const written = strokeStyles(textLines(tokenizeNative(readIllustratorContainer(writeIllustratorPdf(strokeManualCheckModel())).native)));
+    expect(new Set(written.map(style => JSON.stringify(style))).size).toBe(7);
     expect(observed).toStrictEqual(written);
   });
 
-  // The save is the open-path manual-check file opened and saved again by Illustrator 30.8.2 with editing capabilities, so its path objects are the ones the model writes, in the same order.
+  // The save is the open-path manual-check file opened and saved again by Illustrator with editing capabilities, so its path objects are the ones the model writes, in the same order.
   it.skipIf(openPathSample === '')('matches Illustrator anchor counts and path-ending operators path by path', async () => {
     const observed = pathEndings(textLines(tokenizeNative(readIllustratorContainer(await localSource(openPathSample)).native)));
-    const written = pathEndings(textLines(tokenizeNative(readIllustratorContainer(writeUnchecked(openPathManualCheckModel())).native)));
-    expect(written).toStrictEqual(['2 As', 'S', '2 As', 'S', '2 As', 'S', '2 As', 'F', '2 As', 'B', '4 As', 'f', '3 As', 'H', 'W', 'N']);
+    const written = pathEndings(textLines(tokenizeNative(readIllustratorContainer(writeIllustratorPdf(openPathManualCheckModel())).native)));
+    expect(written).toStrictEqual(['3 As', 'S', '3 As', 'S', '3 As', 'S', '3 As', 'F', '3 As', 'B', '4 As', 'f', '4 As', 'H', 'W', 'N']);
     expect(observed).toStrictEqual(written);
   });
 
-  // The save is the artboard manual-check file opened and saved again by Illustrator 30.8.2 with editing capabilities, so its artboards are the ones the model writes, in the same order; the identifiers Illustrator assigns are not compared.
+  // The save is the artboard manual-check file opened and saved again by Illustrator with editing capabilities, so its artboards are the ones the model writes, in the same order.
   it.skipIf(artboardSample === '')(
-    'matches the Illustrator artboard array, the header comments that name an artboard and the PieceInfo keys of each page',
+    'matches the Illustrator artboards, the header comments that name an artboard and the application data each page refers to',
     async () => {
       const observed = artboardStructure(await localSource(artboardSample));
-      const written = artboardStructure(writeUnchecked(artboardManualCheckModel()));
-      expect(written.pieceInfo).toStrictEqual([['Illustrator'], [], []]);
+      const written = artboardStructure(writeIllustratorPdf(artboardManualCheckModel()));
+      expect(written.artboards.map(artboard => Object.keys(artboard).length)).toStrictEqual([11, 11, 11]);
+      expect(written.pieceInfo).toStrictEqual([[['Illustrator', true]], [['Illustrator', true]], [['Illustrator', true]]]);
       expect(observed).toStrictEqual(written);
     },
   );

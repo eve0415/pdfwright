@@ -437,7 +437,7 @@ describe('illustrator document validation', () => {
       expect(outcomeOf(withStart(x, y, artboard))).toBe(outcome);
     });
 
-    // A second artboard's corners are native coordinates on the canvas the first places, so its lower-left corner and its upper-right one, x + 20 and y + 30, meet the same limits as a path point.
+    // A second artboard's corners are native coordinates on the canvas the first places, so its lower-left corner and its upper-right one, x + 20 and y + 30, meet the same limits as a path point, but for the upper edge, which the top of the canvas bounds 1 pt lower.
     it.each([
       { x: -8141, y: 0, outcome: 'accepted' },
       { x: -8141.5, y: 0, outcome: 'model' },
@@ -445,8 +445,8 @@ describe('illustrator document validation', () => {
       { x: 8222.5, y: 0, outcome: 'model' },
       { x: 0, y: -8091, outcome: 'accepted' },
       { x: 0, y: -8091.5, outcome: 'model' },
-      { x: 0, y: 8262, outcome: 'accepted' },
-      { x: 0, y: 8262.5, outcome: 'model' },
+      { x: 0, y: 8261, outcome: 'accepted' },
+      { x: 0, y: 8261.5, outcome: 'model' },
     ] as const)('gives a 20 × 30 second artboard at ($x, $y) the outcome $outcome', ({ x, y, outcome }) => {
       expect(outcomeOf({ ...withItems([], artboard), artboards: [artboard, { x, y, width: 20, height: 30 }] })).toBe(outcome);
     });
@@ -869,5 +869,61 @@ describe('illustrator document validation', () => {
     ] as const)('gives a layer with $case the outcome $outcome', ({ candidate, outcome }) => {
       expect(outcomeOf(candidate)).toBe(outcome);
     });
+  });
+});
+
+const several = (artboards: IllustratorDocument['artboards'], bleed?: IllustratorDocument['bleed']): IllustratorDocument => ({
+  artboards,
+  ...(bleed === undefined ? null : { bleed }),
+  layers: [],
+  lastModified: document.lastModified,
+});
+
+// What validation says of a document: accepted, or the reason of its ValidationError.
+const judged = (candidate: IllustratorDocument, fractionDigits?: number): string => {
+  try {
+    validateDocument(candidate, fractionDigits);
+    return 'accepted';
+  } catch (error) {
+    return error instanceof ValidationError ? String(error.reason) : 'other';
+  }
+};
+
+const grid = (count: number) =>
+  several(Array.from({ length: count }, (_, index) => ({ x: (index % 100) * 12, y: Math.floor(index / 100) * 12, width: 10, height: 10 })));
+
+const reaching = (top: number) =>
+  several([
+    { width: 100, height: 100 },
+    { x: 200, y: top - 50, width: 50, height: 50 },
+  ]);
+
+describe('several artboards', () => {
+  it('accepts 1000 artboards, as the reader does, and refuses 1001', () => {
+    expect([1000, 1001].map(count => judged(grid(count)))).toStrictEqual(['accepted', 'illustrator-model']);
+  });
+
+  // Half of a 100 pt artboard below 8191.5 is 8141.5, so the first one's top edge lies 8141 pt below that of the canvas, and an artboard reaches it with its own top edge at 100 + 8141.
+  it('accepts an artboard whose top edge is that of the canvas, and refuses one above it', () => {
+    expect([8241, 8241.01].map(top => judged(reaching(top)))).toStrictEqual(['accepted', 'illustrator-model']);
+  });
+
+  // The reader takes a page for an artboard up to 0.005 pt from its size. The page writes its TrimBox from the bleed to the bleed plus the size: at 2 digits 100.004 + 0.004 becomes 100.01 and 0.004 becomes 0.
+  it.each([
+    { case: '100.005 at 1 digit', size: 100.005, bleed: 0, fractionDigits: 1, outcome: 'accepted' },
+    { case: '100.006 at 1 digit', size: 100.006, bleed: 0, fractionDigits: 1, outcome: 'illustrator-page-size' },
+    { case: '100.006 at 2 digits', size: 100.006, bleed: 0, fractionDigits: 2, outcome: 'accepted' },
+    { case: '100.3 at 0 digits', size: 100.3, bleed: 0, fractionDigits: 0, outcome: 'illustrator-page-size' },
+    { case: '100.004 with a bleed of 0.004 at 2 digits', size: 100.004, bleed: 0.004, fractionDigits: 2, outcome: 'illustrator-page-size' },
+    { case: '100.004 with a bleed of 0.004 at 3 digits', size: 100.004, bleed: 0.004, fractionDigits: 3, outcome: 'accepted' },
+  ])('judges a page of $case as $outcome on either side', ({ size, bleed, fractionDigits, outcome }) => {
+    const first = { width: 100, height: 100 };
+    for (const second of [
+      { x: 200, width: size, height: 100 },
+      { x: 200, width: 100, height: size },
+    ]) {
+      expect(judged(several([first, second], bleed), fractionDigits)).toBe(outcome);
+    }
+    expect(judged(several([{ width: size, height: size }], bleed), fractionDigits)).toBe('accepted');
   });
 });

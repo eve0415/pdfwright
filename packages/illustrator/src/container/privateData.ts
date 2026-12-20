@@ -1,7 +1,7 @@
 import type { NativeCompression } from '../zstd/frame.ts';
 import type { FlateRun, PdfDate, PdfDocument, PdfPage, PdfReference, StreamBytes } from '@pdfwright/core';
 
-import { InvalidArgumentError, PdfDictionaryEntries, joinFlateRuns, pdfDictionary, pdfInteger, pdfName } from '@pdfwright/core';
+import { InvalidArgumentError, PdfDictionaryEntries, joinFlateRuns, pdfDateString, pdfDictionary, pdfInteger, pdfName, pdfString } from '@pdfwright/core';
 
 import { allocateBytes } from '../allocateBytes.ts';
 import { isUint8Array } from '../isUint8Array.ts';
@@ -120,7 +120,7 @@ interface Container {
   readonly blocks: ReadonlyArray<StreamBytes>;
 }
 
-const attachContainer = (document: PdfDocument, page: PdfPage, { metaData, lastModified, form, blocks }: Container): ReadonlyArray<number> => {
+const attachContainer = (document: PdfDocument, pages: ReadonlyArray<PdfPage>, { metaData, lastModified, form, blocks }: Container): ReadonlyArray<number> => {
   const stream = (data: StreamBytes): PdfReference => document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data });
   const entries = new PdfDictionaryEntries();
   entries.set(pdfName('AIMetaData').bytes, stream(metaData));
@@ -137,12 +137,26 @@ const attachContainer = (document: PdfDocument, page: PdfPage, { metaData, lastM
 
   // ISO 32000-1:2008, 14.5: the page and application entry share one LastModified value for equality comparison.
   const privateReference = document.object(pdfDictionary(entries));
-  page.pieceInfo({ lastModified, data: { Illustrator: { private: privateReference } } });
+  // Illustrator 31.0.1 opened a file of three artboards as editable only when every page referred to one application data dictionary, as its own saves do; with an equal dictionary written on each page it offered to import the pages instead.
+  const application =
+    pages.length > 1
+      ? document.object(
+          pdfDictionary(
+            new PdfDictionaryEntries([
+              [pdfName('LastModified').bytes, pdfString(new TextEncoder().encode(pdfDateString(lastModified)))],
+              [pdfName('Private').bytes, privateReference],
+            ]),
+          ),
+        )
+      : { private: privateReference };
+  for (const page of pages) {
+    page.pieceInfo({ lastModified, data: { Illustrator: application } });
+  }
   return blocks.map(block => block.byteLength);
 };
 
-/** Adds Illustrator page-piece data, including one unfiltered metadata stream and 65536-byte private chunks. */
-export const attachPrivateData = (document: PdfDocument, page: PdfPage, input: PrivateDataInput): PrivateDataLayout => {
+/** Adds Illustrator page-piece data, which every page names, including one unfiltered metadata stream and 65536-byte private chunks. */
+export const attachPrivateData = (document: PdfDocument, pages: ReadonlyArray<PdfPage>, input: PrivateDataInput): PrivateDataLayout => {
   const { native, lastModified, options } = input;
   if (!Number.isInteger(native.metaDataLength) || native.metaDataLength < 0 || native.metaDataLength > native.bytes.length) {
     throw new InvalidArgumentError('metadata length must be within native data');
@@ -152,18 +166,18 @@ export const attachPrivateData = (document: PdfDocument, page: PdfPage, input: P
   wrapped.set(ZSTANDARD_WRAPPER);
   wrapped.set(frame, ZSTANDARD_WRAPPER.length);
   const metaData = native.bytes.slice(0, native.metaDataLength);
-  const blockLengths = attachContainer(document, page, { metaData, lastModified, form: PDF_FORM, blocks: chunked([wrapped]) });
+  const blockLengths = attachContainer(document, pages, { metaData, lastModified, form: PDF_FORM, blocks: chunked([wrapped]) });
   return { blockLengths, frame: { headerDescriptor: frame[4] ?? 0, windowDescriptor: frame[5] ?? 0 } };
 };
 
-/** Adds the page-piece data of a file saved by Illustrator at compatibility 17: a block of header text with a thumbnail, then zlib data behind `%AI12_CompressedData` in 65536-byte chunks, all unfiltered. The chunks are views of the runs. */
+/** Adds the page-piece data of a file saved by Illustrator at compatibility 17, which every page names: a block of header text with a thumbnail, then zlib data behind `%AI12_CompressedData` in 65536-byte chunks, all unfiltered. The chunks are views of the runs. */
 export const attachCompatibility17Data = (
   document: PdfDocument,
-  page: PdfPage,
+  pages: ReadonlyArray<PdfPage>,
   { native, lastModified }: { readonly native: NativeRuns; readonly lastModified: PdfDate },
 ): void => {
   const { metaData, runs } = native;
   const zlib = joinFlateRuns(runs);
   const data = chunked([ZLIB_WRAPPER, ...('spans' in zlib ? zlib.spans : [zlib])]);
-  attachContainer(document, page, { metaData, lastModified, form: COMPATIBILITY_17_FORM, blocks: [thumbnailBlock(metaData), ...data] });
+  attachContainer(document, pages, { metaData, lastModified, form: COMPATIBILITY_17_FORM, blocks: [thumbnailBlock(metaData), ...data] });
 };

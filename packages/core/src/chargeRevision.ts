@@ -94,6 +94,8 @@
  * They include a walk with no parsed-object cache of a page that fills twice in a shading pattern written directly in its resources, whose ExtGState has op and OPM entries that are indirect objects, which the walk reads at each paint for the overprint of the pattern's space.
  * They include `walkGeometry` and `extractText` of a page that shows a string in render mode 7 with no font set, whose clip is charged as a clipping path by the walk and leaves the glyph under it no clip to test.
  * They include `walkGeometry` with no parsed-object cache of a page that draws a form that only clips, whose OC entry is a membership dictionary with an indirect OCGs array, an array the walk reads again for the optional content groups of each clip.
+ * They include the bytes of each Order label and group Name that `listOptionalContent` reads, a label once for each array it labels and a name twice for each group, for its copy and its decoding, however many of them share one string.
+ * They include `placePage` under a selection of a page whose 84 Type 3 fonts written directly each hold the next in their Resources, the deepest such chain whose copy nests within the default maxNesting, one font more being refused.
  * They include `walkGeometry` under `glyphOutlines: 'read'` of a page that fills and clips with a glyph in each of three CFF fonts whose outline has a point no double holds, from a charstring whose lines add up past it, a FontMatrix and a seac accent offset, each unavailable as damaged.
  */
-export const CHARGE_REVISION: number = 88;
+export const CHARGE_REVISION: number = 90;

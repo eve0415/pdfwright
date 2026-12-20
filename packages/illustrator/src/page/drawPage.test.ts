@@ -1,14 +1,27 @@
-import type { Artboard, Bleed, Fill, IllustratorDocument, Item, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
+import type {
+  Artboard,
+  Bleed,
+  Coordinate,
+  Fill,
+  IllustratorDocument,
+  Item,
+  PathGeometry,
+  PathItem,
+  SpotColor,
+  Stroke,
+  Subpath,
+} from '../model/illustratorDocument.ts';
 import type { LoadedDocument, PdfObject } from '@pdfwright/core';
 
 import {
-  contiguousStreamBytes,
   PdfDictionaryEntries,
-  UnsupportedFeatureError,
   ValidationError,
+  contiguousStreamBytes,
   createDocument,
   inflateZlib,
+  listColorants,
   loadDocument,
+  mm,
   pdfArray,
   pdfDate,
   pdfDictionary,
@@ -107,11 +120,10 @@ const model = (
 ): IllustratorDocument =>
   bleed === undefined ? { artboards: [artboard], layers, lastModified: date } : { artboards: [artboard], bleed, layers, lastModified: date };
 
-// The page of a document prepared with open subpaths admitted.
-const openContent = (items: ReadonlyArray<Item>): string => {
+const itemsContent = (items: ReadonlyArray<Item>): string => {
   const opened = model([{ name: 'Art', items }]);
   const document = createDocument();
-  drawPage(document, opened, prepareDocument(opened, undefined, ['illustrator-open-path']));
+  drawPage(document, opened);
   return pageContent(loadDocument(document.save().toBytes()));
 };
 const outlined = (closed: boolean): PathItem['geometry'] => ({ subpaths: [{ ...outline, closed }] });
@@ -147,13 +159,6 @@ describe('visible Illustrator page', () => {
       { rect: [0, 0, 106, 76], explicit: false },
       { rect, explicit: true },
     ]);
-  });
-
-  it('refuses an open subpath before drawing it', () => {
-    const open: PathItem = { ...path, geometry: { subpaths: [{ ...outline, closed: false }] } };
-    const draw = () => drawPage(createDocument(), model([{ name: 'Art', items: [open] }]));
-    expect(draw).toThrow(UnsupportedFeatureError);
-    expect(draw).toThrow(expect.objectContaining({ reason: 'illustrator-open-path' }));
   });
 
   it('places paths and clips in a bleed-offset CMYK page and leaves hidden layers out', () => {
@@ -408,11 +413,11 @@ describe('visible Illustrator page', () => {
 
   describe('stroke styles', () => {
     const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
-    // The page of a document prepared with stroke styles admitted, drawn with `fractionDigits` fractional digits.
+    // The page of a stroke of this style, drawn with `fractionDigits` fractional digits.
     const styledContent = (style: Partial<Stroke>, fractionDigits?: number): string => {
       const styled = model([{ name: 'Art', items: [{ kind: 'path', geometry: path.geometry, stroke: { paint: black, width: 2, ...style } }] }]);
       const document = createDocument(fractionDigits === undefined ? {} : { fractionDigits });
-      drawPage(document, styled, prepareDocument(styled, fractionDigits, ['illustrator-stroke-style']));
+      drawPage(document, styled, prepareDocument(styled, fractionDigits));
       return pageContent(loadDocument(document.save().toBytes()));
     };
 
@@ -458,7 +463,7 @@ describe('visible Illustrator page', () => {
         operator: 'B',
       },
     ] as const)('closes a $case closed subpath with h and leaves an open one without it', ({ paints, setup, operator }) => {
-      const drawn = [true, false].map(closed => openContent([{ kind: 'path', geometry: outlined(closed), ...paints }]));
+      const drawn = [true, false].map(closed => itemsContent([{ kind: 'path', geometry: outlined(closed), ...paints }]));
       const body = (closing: string): string => layerPage(`q\n/GS1 gs\n${setup}10 10 m\n40 10 l\n40 30 l\n10 30 l\n${closing}${operator}\nQ\n`);
       expect(drawn).toStrictEqual([body('h\n'), body('')]);
     });
@@ -476,7 +481,7 @@ describe('visible Illustrator page', () => {
           },
         ],
       };
-      expect(openContent([{ kind: 'clipGroup', clip, items: [] }])).toBe(
+      expect(itemsContent([{ kind: 'clipGroup', clip, items: [] }])).toBe(
         layerPage('q\n10 10 m\n40 10 l\n40 30 l\n10 30 l\n20 15 m\n30 15 l\n25 25 l\nh\nW\nn\nQ\n'),
       );
     });
@@ -527,7 +532,7 @@ const boards: IllustratorDocument = {
 };
 const renderBoards = (document: IllustratorDocument): LoadedDocument => {
   const created = createDocument();
-  drawPage(created, document, prepareDocument(document, undefined, ['illustrator-artboards']));
+  drawPage(created, document, prepareDocument(document));
   return loadDocument(created.save().toBytes());
 };
 const contentOf = (loaded: LoadedDocument, index: number): string =>
@@ -541,11 +546,108 @@ const bboxOf = (form: PdfDictionaryEntries | undefined): Array<number | undefine
   const value = form?.get(key('BBox'));
   return value?.kind === 'array' ? value.items.map(item => (item.kind === 'integer' || item.kind === 'real' ? Number(item.value) : undefined)) : undefined;
 };
-const drawBoardsPreparedFromOne = (): void => {
-  drawPage(createDocument(), boards, prepareDocument({ ...boards, artboards: boards.artboards.slice(0, 1) }));
+
+// The ArtBox at 2 fractional digits of a page whose only item reaches `reach` inside its right edge, with or without a second artboard.
+const artBoxOf = (reach: number, several: boolean) => {
+  const document = model([{ name: 'Art', items: [filled(100 - reach, 10, 120, 20)] }], { width: 100, height: 70 });
+  const created = createDocument({ fractionDigits: 2 });
+  drawPage(created, several ? { ...document, artboards: [...document.artboards, { x: 300, width: 50, height: 50 }] } : document, undefined, {
+    fractionDigits: 2,
+  });
+  const { ArtBox } = loadDocument(created.save().toBytes()).page(0).boxes();
+  return { rect: ArtBox.rect, explicit: ArtBox.explicit };
+};
+
+// The image XObjects a page names.
+const imagesOf = (loaded: LoadedDocument, page: number): Array<string> =>
+  [...(dictionaryOf(loaded, loaded.page(page).resources().get(key('XObject')))?.entries() ?? [])].map(([, value]) => referenceKey(value));
+
+const inkBlack = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
+const upright = (x: Coordinate, paints: Pick<PathItem, 'fill' | 'stroke'>): PathItem => ({
+  kind: 'path',
+  geometry: { subpaths: [{ start: [x, 10], segments: [{ kind: 'line', to: [x, 60] }], closed: false }] },
+  ...paints,
+});
+const HAIRLINE = { stroke: { ...inkBlack, width: 0 } };
+// The first points of the subpaths each page draws of `items` at `fractionDigits`, on artboards `boards`.
+const drawnOn = (items: ReadonlyArray<Item>, artboards: ReadonlyArray<Artboard>, fractionDigits = 5): ReadonlyArray<ReadonlyArray<string>> => {
+  const created = createDocument({ fractionDigits });
+  drawPage(created, { artboards, layers: [{ name: 'Art', items }], lastModified: date }, undefined, { fractionDigits });
+  const loaded = loadDocument(created.save().toBytes());
+  return artboards.map((_, index) => moves(contentOf(loaded, index)));
+};
+const SIDE_BY_SIDE: ReadonlyArray<Artboard> = [
+  { width: 100, height: 70 },
+  { x: 100, width: 100, height: 70 },
+];
+
+// How often drawing `count` artboards reads a coordinate of an item that lies off all of them, so that no page draws it.
+const readsFor = (count: number): number => {
+  let reads = 0;
+  const counted: Coordinate = {
+    get numerator() {
+      reads++;
+      return 5000n;
+    },
+    denominator: 1n,
+  };
+  const artboards = Array.from({ length: count }, (_, index) => ({ x: index * 20, width: 10, height: 10 }));
+  drawnOn([upright(counted, { fill: inkBlack })], artboards);
+  return reads;
 };
 
 describe('pages of several artboards', () => {
+  // ISO 32000-1:2008, 8.4.3.2 and 8.5.3.1: a line of width 0 and a fill without extent paint the pixels they lie on, so one on the edge two artboards share is on both pages, and the area of one of them, which only touches that edge, is not.
+  it.each([
+    { case: 'a line of width 0', mark: upright(100, HAIRLINE), on: [['100 10'], ['100 10']] },
+    { case: 'a fill without width', mark: upright(100, { fill: inkBlack }), on: [['100 10'], ['100 10']] },
+    { case: 'a line of width 0 a ten-thousandth of a point past the edge', mark: upright(100.0001, HAIRLINE), on: [[], ['100.0001 10']] },
+    { case: 'a rectangle of lines of width 0 on one side', mark: { ...filled(100, 5, 190, 65), fill: undefined, ...HAIRLINE }, on: [['100 5'], ['100 5']] },
+    { case: 'a filled rectangle on one side', mark: filled(100, 5, 190, 65), on: [[], ['100 5']] },
+    { case: 'a line of width 2 whose edge is the edge', mark: upright(101, { stroke: { ...inkBlack, width: 2 } }), on: [[], ['101 10']] },
+  ])('draws $case on the pages it paints', ({ mark: { fill, ...mark }, on }) => {
+    expect(drawnOn([fill === undefined ? mark : { ...mark, fill }], SIDE_BY_SIDE)).toStrictEqual(on);
+  });
+
+  it('keeps of a group on each page only the items that paint there, with their spot colours', () => {
+    const background: PathItem = {
+      ...filled(100, 5, 190, 65),
+      fill: { paint: { kind: 'spot', spot: { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } } } },
+    };
+    const group: Item = { kind: 'group', opacity: 0.5, items: [background, { kind: 'group', items: [upright(100, HAIRLINE)] }] };
+    const loaded = renderBoards({ artboards: SIDE_BY_SIDE, layers: [{ name: 'Art', items: [group] }], lastModified: date });
+    expect(listColorants(loaded).map(page => page.colorants.some(colorant => colorant.kind === 'spot'))).toStrictEqual([false, true]);
+    expect([0, 1].map(index => loaded.page(index).resources().has(key('XObject')))).toStrictEqual([true, true]);
+  });
+
+  // The second artboard, 50 mm wide at 52 mm, ends at 102 mm: 289.13386 pt as a coordinate, and 147.40157 + 141.73228 = 289.13385 as the page places and sizes it.
+  it('draws a line of width 0 on an edge that rounding puts a unit inside it', () => {
+    const boards = [
+      { width: mm(50), height: 70 },
+      { x: mm(52), width: mm(50), height: 70 },
+    ];
+    expect(drawnOn([upright(mm(102), HAIRLINE)], boards)).toStrictEqual([[], ['289.13386 10']]);
+  });
+
+  // At 0 digits a stroke 15.4 wide at 110.4 is written 15 wide at 110, and reaches 102.5, inside the page that ends at 103; at 110.6 it is written at 111 and reaches 103.5, though 102.9 as given; and at 110.7 it touches the edge as given.
+  it('draws what reaches the page both as given and as written at fractionDigits', () => {
+    const boards = [
+      { width: 103, height: 70 },
+      { x: 300, width: 50, height: 70 },
+    ];
+    const strokes = [110.4, 110.6, 110.7].map(x => drawnOn([upright(x, { stroke: { ...inkBlack, width: 15.4 } })], boards, 0)[0]);
+    expect(strokes).toStrictEqual([['110 10'], [], []]);
+    // At 110, 14.3 is written 14 wide and touches the edge, and 14.6 is written 15 wide.
+    const widths = [14.3, 14.6].map(width => drawnOn([upright(110, { stroke: { ...inkBlack, width } })], boards, 0)[0]);
+    expect(widths).toStrictEqual([[], ['110 10']]);
+    // Half a point is written as 0 wide, at 103 as given inside by 0.2 and as written on the edge.
+    expect(drawnOn([filled(102.8, 10, 103.2, 20)], boards, 0)[0]).toStrictEqual(['103 10']);
+  });
+
+  it('reads the coordinates of an item as often for twelve artboards as for two', () => {
+    expect(readsFor(12)).toBe(readsFor(2));
+  });
+
   // ISO 32000-1:2008, 14.11.2: each page's MediaBox is its artboard with the bleed around it, its TrimBox the artboard and its ArtBox the art it draws, so the page of an artboard at (x, y) draws the model moved by (3 − x, 3 − y).
   it('draws one page for each artboard, moved by minus its corner, with the items that meet its MediaBox', () => {
     const loaded = renderBoards(boards);
@@ -592,19 +694,108 @@ describe('pages of several artboards', () => {
     expect([formCount(loaded), xObjects(loaded.page(1).resources())]).toStrictEqual([0, []]);
   });
 
-  // An item meets a page's MediaBox when one of its edges lies on the opposite edge of the box, and not when it is half a point beyond: the first page's box is (−3, −3) to (103, 73) and the second's (147, −43) to (213, 13) in model coordinates.
+  // An item paints on a page when it reaches inside the MediaBox as written at 5 fractional digits, and one that only touches an edge paints nothing there: the first page's box is (−3, −3) to (103, 73) and the second's (147, −43) to (213, 13) in model coordinates.
   it.each([
-    { edge: 'left edge at 103', page: 0, item: filled(103, 10, 110, 20), moves: ['10 10', '103 10'] },
-    { edge: 'left edge at 103.5', page: 0, item: filled(103.5, 10, 110, 20), moves: ['10 10'] },
-    { edge: 'right edge at 147', page: 1, item: filled(140, -20, 147, -10), moves: ['160 -30', '140 -20'] },
-    { edge: 'right edge at 146.5', page: 1, item: filled(140, -20, 146.5, -10), moves: ['160 -30'] },
-    { edge: 'top edge at -3', page: 0, item: filled(20, -10, 30, -3), moves: ['10 10', '20 -10'] },
-    { edge: 'top edge at -3.5', page: 0, item: filled(20, -10, 30, -3.5), moves: ['10 10'] },
-    { edge: 'bottom edge at 73', page: 0, item: filled(20, 73, 30, 80), moves: ['10 10', '20 73'] },
-    { edge: 'bottom edge at 73.5', page: 0, item: filled(20, 73.5, 30, 80), moves: ['10 10'] },
+    { edge: 'left edge at 102.99999', page: 0, item: filled(102.99999, 10, 110, 20), moves: ['10 10', '102.99999 10'] },
+    { edge: 'left edge at 102.999999', page: 0, item: filled(102.999999, 10, 110, 20), moves: ['10 10'] },
+    { edge: 'right edge at 147.00001', page: 1, item: filled(140, -20, 147.00001, -10), moves: ['160 -30', '140 -20'] },
+    { edge: 'right edge at 147', page: 1, item: filled(140, -20, 147, -10), moves: ['160 -30'] },
+    { edge: 'top edge at -2.99999', page: 0, item: filled(20, -10, 30, -2.99999), moves: ['10 10', '20 -10'] },
+    { edge: 'top edge at -3', page: 0, item: filled(20, -10, 30, -3), moves: ['10 10'] },
+    { edge: 'bottom edge at 72.99999', page: 0, item: filled(20, 72.99999, 30, 80), moves: ['10 10', '20 72.99999'] },
+    { edge: 'bottom edge at 73', page: 0, item: filled(20, 73, 30, 80), moves: ['10 10'] },
   ])('draws an item whose $edge on page $page as $moves', ({ page, item, moves: expected }) => {
     const edged: IllustratorDocument = { ...boards, layers: [{ name: 'Base', items: [filled(10, 10, 40, 30), filled(160, -30, 190, 0), item] }] };
     expect(moves(contentOf(renderBoards(edged), page))).toStrictEqual(expected);
+  });
+
+  // 52 mm as a sum of the first artboard's 50 and its bleed of 2 differs from the second's corner of 52 in the last binary digit, so the two are compared as the page writes them.
+  it('leaves an item that touches the MediaBox of another artboard off its page, with its spot colour, and gives that page its TrimBox as its ArtBox', () => {
+    const cover: Item = {
+      kind: 'path',
+      geometry: {
+        subpaths: [
+          {
+            start: [mm(52), 0],
+            segments: [
+              { kind: 'line', to: [mm(102), 0] },
+              { kind: 'line', to: [mm(102), mm(50)] },
+              { kind: 'line', to: [mm(52), mm(50)] },
+            ],
+          },
+        ],
+      },
+      fill: { paint: { kind: 'spot', spot: { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } } } },
+    };
+    const loaded = renderBoards({
+      artboards: [
+        { width: mm(50), height: mm(50) },
+        { x: mm(52), width: mm(50), height: mm(50) },
+      ],
+      bleed: mm(2),
+      layers: [{ name: 'Art', items: [cover] }],
+      lastModified: date,
+    });
+    const [blank, covered] = [0, 1].map(index => {
+      const boxes = loaded.page(index).boxes();
+      return {
+        art: boxes.ArtBox.rect,
+        trim: boxes.TrimBox.rect,
+        moves: moves(contentOf(loaded, index)).length,
+        spots: loaded.page(index).resources().has(key('ColorSpace')),
+      };
+    });
+    expect(blank).toStrictEqual({ art: blank?.trim, trim: covered?.trim, moves: 0, spots: false });
+    expect(covered).toStrictEqual({ art: covered?.trim, trim: covered?.trim, moves: 1, spots: true });
+  });
+
+  // ISO 32000-1:2008, 14.11.2.1: an item that reaches 0.004 pt inside the page is a strip of no width at 2 fractional digits, and one of 0.006 pt is 0.01 pt wide.
+  it('decides the ArtBox from its edges as written at fractionDigits', () => {
+    const strip = { rect: [99.99, 10, 100, 20], explicit: true };
+    expect([artBoxOf(0.006, false), artBoxOf(0.006, true)]).toStrictEqual([strip, strip]);
+    expect([artBoxOf(0.004, false), artBoxOf(0.004, true)]).toStrictEqual([
+      { rect: [0, 0, 100, 70], explicit: false },
+      { rect: [0, 0, 100, 70], explicit: true },
+    ]);
+  });
+
+  // A hairline straight up has bounds of no width, inside the page all the same.
+  it('gives a page whose art has no width its TrimBox as its ArtBox among several artboards, and none alone', () => {
+    const hairline: Item = {
+      kind: 'path',
+      geometry: { subpaths: [{ start: [50, 10], segments: [{ kind: 'line', to: [50, 60] }], closed: false }] },
+      stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 0 },
+    };
+    const layers = [{ name: 'Art', items: [hairline] }];
+    const [several, alone] = [renderBoards({ ...boards, layers }), render(model(layers, { width: 100, height: 70, bleed: 3 }))].map(loaded => {
+      const { rect, explicit } = loaded.page(0).boxes().ArtBox;
+      return { rect, explicit, moves: moves(contentOf(loaded, 0)) };
+    });
+    expect(several).toStrictEqual({ rect: [3, 3, 103, 73], explicit: true, moves: ['50 10'] });
+    expect(alone).toStrictEqual({ rect: [0, 0, 106, 76], explicit: false, moves: ['50 10'] });
+  });
+
+  it('embeds a raster that several artboards show once, and one raster in two places of a single artboard twice, as it always has', () => {
+    const raster: Item = {
+      kind: 'raster',
+      width: 1,
+      height: 1,
+      bounds: { x: 50, y: 10, width: 150, height: 20 },
+      color: { space: 'cmyk', samples: Uint8Array.of(1, 2, 3, 4) },
+      alpha: Uint8Array.of(200),
+    };
+    const shared = renderBoards({
+      ...boards,
+      artboards: [
+        { width: 100, height: 70 },
+        { x: 120, width: 60, height: 50 },
+      ],
+      layers: [{ name: 'Art', items: [raster] }],
+    });
+    expect(imagesOf(shared, 0)).toHaveLength(1);
+    expect(imagesOf(shared, 1)).toStrictEqual(imagesOf(shared, 0));
+    const twice = render(model([{ name: 'Art', items: [raster, raster] }]));
+    expect(new Set(imagesOf(twice, 0)).size).toBe(2);
   });
 
   // A page that draws no item has the artboard as its ArtBox, as a single empty artboard does, wherever the artboard lies.
@@ -612,10 +803,5 @@ describe('pages of several artboards', () => {
     const empty: IllustratorDocument = { ...boards, artboards: boards.artboards.slice(0, 2), layers: [{ name: 'Base', items: [filled(10, 10, 40, 30)] }] };
     const boxes = renderBoards(empty).page(1).boxes();
     expect({ art: boxes.ArtBox.rect, trim: boxes.TrimBox.rect }).toStrictEqual({ art: [3, 3, 63, 53], trim: [3, 3, 63, 53] });
-  });
-
-  it('refuses several artboards unless the prepared document admits them', () => {
-    expect(drawBoardsPreparedFromOne).toThrow(UnsupportedFeatureError);
-    expect(drawBoardsPreparedFromOne).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
   });
 });
