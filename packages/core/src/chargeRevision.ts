@@ -98,5 +98,6 @@
  * They include the bytes of each Order label and group Name that `listOptionalContent` reads, a label once for each array it labels and a name twice for each group, for its copy and its decoding, however many of them share one string.
  * They include `placePage` under a selection of a page whose 84 Type 3 fonts written directly each hold the next in their Resources, the deepest such chain whose copy nests within the default maxNesting, one font more being refused.
  * They include `walkGeometry` under `glyphOutlines: 'read'` of a page that fills and clips with a glyph in each of three CFF fonts whose outline has a point no double holds, from a charstring whose lines add up past it, a FontMatrix and a seac accent offset, each unavailable as damaged.
+ * The revision also covers the array entries the `listOptionalContent` page walks charge against `optional-content-entries`, which no processed-byte figure sees; its entry-limit test pins the walk's entries, with the groups of each distinct list merged into the groups a page names and into those it paints once for each page, at the group and page counts that land them on 1,000,000.
  */
-export const CHARGE_REVISION: number = 91;
+export const CHARGE_REVISION: number = 92;
