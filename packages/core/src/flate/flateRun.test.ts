@@ -174,7 +174,7 @@ describe('flate runs', () => {
     expect(runOf(data, { level: 0, md5: true }).md5()).toStrictEqual(md5(data));
   });
 
-  // RFC 1950, 9 gives 0x11e60398 for the ASCII bytes of "Wikipedia".
+  // The Adler-32 (RFC 1950, 2.2 and 9) of the ASCII bytes of "Wikipedia" is 0x11e60398, which zlib's adler32 returns too.
   it.each<{ name: string; options: FlateRunOptions & { piece?: number } }>([
     { name: 'pushed whole', options: {} },
     { name: 'pushed four bytes at a time', options: { piece: 4 } },
