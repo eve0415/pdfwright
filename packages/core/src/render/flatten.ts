@@ -2,15 +2,17 @@ import type { DevicePath, FillRule, FlatPath, FlatSubpath, GeometryWork, HeldRec
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-import { FLAT_SUBPATH_BYTES, MAX_PATH_SEGMENTS, PATH_TOLERANCE, PathSegments, checkPoint } from './path.ts';
+import { FLAT_SUBPATH_BYTES, MAX_PATH_SEGMENTS, PATH_TOLERANCE, PathSegments, SMOOTH_RANGE_BYTES, checkPoint } from './path.ts';
 
 const MAX_DEPTH = 16;
 
-interface FlattenLimits {
+interface FlattenOptions {
   /** Maximum bisections along a branch of a cubic, at most 16 by default. */
   readonly maxDepth?: number;
   /** Maximum emitted line and close segments in a path, at most 65,536 by default. */
   readonly maxSegments?: number;
+  /** Whether each subpath marks, in `smooth`, the points a cubic puts inside itself, for a stroke to connect there without a join; off by default. */
+  readonly curveVertices?: boolean;
 }
 
 const midpoint = (a: Point, b: Point): Point => ({ x: a.x / 2 + b.x / 2, y: a.y / 2 + b.y / 2 });
@@ -62,14 +64,16 @@ export class Flattener {
   private readonly budget: PathSegments;
   private readonly maxDepth: number;
   private readonly held: HeldRecords | undefined;
+  private readonly curveVertices: boolean;
   private points: Array<Point> | undefined;
+  private smooth: Array<number> | undefined;
   private from: Point = { x: 0, y: 0 };
   private readonly emit = (end: Point): void => {
     this.budget.add();
     this.points?.push(end);
   };
 
-  constructor({ maxDepth = MAX_DEPTH, maxSegments = MAX_PATH_SEGMENTS }: FlattenLimits = {}, work?: GeometryWork) {
+  constructor({ maxDepth = MAX_DEPTH, maxSegments = MAX_PATH_SEGMENTS, curveVertices = false }: FlattenOptions = {}, work?: GeometryWork) {
     if (
       !Number.isInteger(maxDepth) ||
       maxDepth < 0 ||
@@ -83,6 +87,7 @@ export class Flattener {
     this.maxDepth = maxDepth;
     this.budget = new PathSegments(maxSegments, work);
     this.held = work?.held;
+    this.curveVertices = curveVertices;
   }
 
   /** Begins a subpath at `start`, closed or not, of `segments` lines and curves. */
@@ -100,6 +105,7 @@ export class Flattener {
     const points: Array<Point> = [];
     this.subpaths.push({ start, points, closed });
     this.points = points;
+    this.smooth = undefined;
     this.from = start;
   }
 
@@ -119,8 +125,24 @@ export class Flattener {
     checkPoint(end);
     checkPoint(first);
     checkPoint(second);
+    const begin = this.points.length;
     cubic(this.emit, this.from, first, second, end, this.maxDepth);
     this.from = end;
+    // Every point the cubic emitted but its end lies inside it.
+    const last = this.points.length - 1;
+    if (this.curveVertices && last > begin) {
+      this.held?.reserve(SMOOTH_RANGE_BYTES);
+      if (this.smooth === undefined) {
+        const index = this.subpaths.length - 1;
+        const record = this.subpaths[index];
+        if (record !== undefined) {
+          this.smooth = [begin, last];
+          this.subpaths[index] = { ...record, smooth: this.smooth };
+        }
+      } else {
+        this.smooth.push(begin, last);
+      }
+    }
   }
 
   path(fillRule: FillRule): FlatPath {
@@ -128,8 +150,8 @@ export class Flattener {
   }
 }
 
-/** Bisects cubics to within one tenth of a device pixel, retaining one point per emitted line and one stack frame per subdivision level, and adding each emitted segment to `work` as it is emitted; through `work.held` it takes FLAT_SUBPATH_BYTES for each subpath and HELD_SEGMENT_BYTES for each point it keeps before keeping them. */
-export const flattenPath = (path: DevicePath, limits: FlattenLimits = {}, work?: GeometryWork): FlatPath => {
+/** Bisects cubics to within one tenth of a device pixel, retaining one point per emitted line and one stack frame per subdivision level, and adding each emitted segment to `work` as it is emitted; through `work.held` it takes FLAT_SUBPATH_BYTES for each subpath and HELD_SEGMENT_BYTES for each point it keeps before keeping them, and under `curveVertices` SMOOTH_RANGE_BYTES for each cubic that puts a point inside itself. */
+export const flattenPath = (path: DevicePath, limits: FlattenOptions = {}, work?: GeometryWork): FlatPath => {
   const flattener = new Flattener(limits, work);
   for (const { start, segments, closed } of path.subpaths) {
     flattener.subpath(start, closed, segments.length);

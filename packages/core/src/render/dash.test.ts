@@ -104,3 +104,32 @@ it('counts each entry the pattern reads and each step it takes as dash steps of 
     ],
   });
 });
+
+const inside = (x: number, y: number, dx: number, dy: number): StrokeLine => ({ ...line(x, y, dx, dy), smoothStart: true });
+
+it('marks the vertices inside a curve that a run passes, counted from the point after its start', () => {
+  // A curve's interior vertices at (4, 0) and (4, 4), then a real corner at (0, 4).
+  const lines = [line(0, 0, 4, 0), inside(4, 0, 0, 4), inside(4, 4, -4, 0), line(0, 4, 0, -4)];
+  expect(new DashPattern([14, 2], 1).runs(lines, false)).toStrictEqual([
+    { points: [p(0, 0), p(4, 0), p(4, 4), p(0, 4), p(0, 3)], closed: false, smooth: [0, 2] },
+    { points: [p(0, 1), p(0, 0)], closed: false },
+  ]);
+});
+
+it('marks no vertex inside a curve where a run starts or ends', () => {
+  const lines = [line(0, 0, 4, 0), inside(4, 0, 0, 4), inside(4, 4, -4, 0)];
+  expect(new DashPattern([4, 4], 0).runs(lines, false)).toStrictEqual([
+    { points: [p(0, 0), p(4, 0)], closed: false },
+    { points: [p(4, 4), p(0, 4)], closed: false },
+  ]);
+});
+
+it('shifts the marks of the run after the seam of a closed subpath and leaves the seam a joint', () => {
+  const lines = [line(0, 0, 4, 0), inside(4, 0, 0, 4), inside(4, 4, -4, 0), line(0, 4, 0, -2), inside(0, 2, 0, -2)];
+  expect(new DashPattern([10, 2], 0).runs(lines, true)).toStrictEqual([
+    { points: [p(0, 4), p(0, 2), p(0, 0), p(4, 0), p(4, 4), p(2, 4)], closed: false, smooth: [0, 1, 2, 4] },
+  ]);
+  expect(new DashPattern([100, 1], 0).runs(lines, true)).toStrictEqual([
+    { points: [p(0, 0), p(4, 0), p(4, 4), p(0, 4), p(0, 2), p(0, 0)], closed: true, smooth: [0, 2, 3, 4] },
+  ]);
+});

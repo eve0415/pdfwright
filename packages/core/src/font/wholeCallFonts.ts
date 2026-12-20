@@ -5,6 +5,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { FontDropListener } from './boundedFonts.ts';
 import type { CMapResolver } from './cmap/cmapResolver.ts';
 import type { DirectFontComparisons } from './directFontValues.ts';
+import type { FontDiagnostics } from './fontCache.ts';
 import type { FontModel } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 import type { Residency, StoredTables } from './loadFont.ts';
@@ -38,6 +39,7 @@ export class WholeCallFonts {
   private readonly source: FontSource & { readonly objects: EditedObjects };
   private readonly cmaps: CMapResolver;
   private readonly includeToUnicodeWarnings: boolean;
+  private readonly unicodeMaps: 'read' | 'skip';
   // In order of use, least recent first.
   private readonly fonts = new Map<string, KeptModel>();
   // The embedded tables of each font, by key.
@@ -53,10 +55,11 @@ export class WholeCallFonts {
   /** No comparison: a whole-call cache reads no font again after an edit. */
   readonly compared: DirectFontComparisons = { comparisons: 0, steps: 0 };
 
-  constructor(source: FontSource & { readonly objects: EditedObjects }, cmaps: CMapResolver, includeToUnicodeWarnings: boolean) {
+  constructor(source: FontSource & { readonly objects: EditedObjects }, cmaps: CMapResolver, diagnostics: FontDiagnostics) {
     this.source = source;
     this.cmaps = cmaps;
-    this.includeToUnicodeWarnings = includeToUnicodeWarnings;
+    this.includeToUnicodeWarnings = diagnostics === 'all';
+    this.unicodeMaps = diagnostics === 'glyph-outlines' ? 'skip' : 'read';
   }
 
   /** Calls `listener` with each model the cache drops, and the bytes the model counted then, until the function returned is called. */
@@ -194,6 +197,7 @@ export class WholeCallFonts {
           cmaps: this.cmaps,
           warnings: [],
           includeToUnicodeWarnings: this.includeToUnicodeWarnings,
+          unicodeMaps: this.unicodeMaps,
           chargesCMapProblems: this.includeToUnicodeWarnings,
           held: counts ? held : nothing,
           counts,

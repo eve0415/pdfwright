@@ -737,6 +737,8 @@ describe('every public entry point that takes a document', () => {
     extractText: document => core.extractText(document, 0),
     walkPaints: document => core.walkPaints(document, 0, () => undefined),
     walkGeometry: document => core.walkGeometry(document, 0, () => undefined),
+    // The padded font 17 parsed for its model.
+    createGlyphOutlineReader: document => core.createGlyphOutlineReader(document)(pdfReference(17, 0), [65]),
     readMetadata: document => core.readMetadata(document),
     readTextString: document => core.readTextString(document, Uint8Array.of(0xef, 0xbb, 0xbf, 0x41)),
     setMetadata: document => core.setMetadata(document, { title: 'New', modificationDate: date }),
@@ -766,6 +768,7 @@ describe('every public entry point that takes a document', () => {
     'createDocument',
     'createFlateRunEncoder',
     'createImagePlaneEncoder',
+    'createMd5',
     'createPdfFunction',
     'createPdfFunctionReader',
     'decodeJpeg',

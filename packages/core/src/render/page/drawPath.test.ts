@@ -769,3 +769,34 @@ describe('paths that cannot be drawn', () => {
     expect(rowsOf(page, [])).toStrictEqual(['....', '....', '####', '####']);
   });
 });
+
+// The warnings of a page 100 by 100 that strokes a curve from (50, 50) bulging to y 2,000, far beyond the page, 9 wide with the line join `join`, under `maxRenderBytes`.
+const farCurve = (join: number, maxRenderBytes: number): RenderedPage['warnings'] =>
+  renderRaw('', `9 w ${String(join)} j 50 50 m 50 2000 2000 2000 2000 50 c S`, 100, 100, '', maxRenderBytes).warnings;
+
+describe('vertices inside a curve', () => {
+  // The curve turns almost on the spot near (75, 39.5), which each matrix maps near (60, 60), drawn at 10 pixels a unit along x; there a join at each flattened vertex spikes under miter joins and cuts the turn short under bevel joins (ISO 32000-1:2008, 8.4.3.4 and 8.5.3.2).
+  const CURVE = '80 80 m 70 30 80 30 70 60 c S';
+  const blank = render('', 120, 150).rgba;
+
+  it.each([
+    { pen: 'at least a pixel across', matrix: '10 0 0 -10 -690 455', width: '9' },
+    { pen: 'under a pixel across', matrix: '10 0 0 -10 -690 455', width: '0.05' },
+    { pen: 'under a pixel across along one axis only', matrix: '10 0 6 -8 -927 376', width: '0.1' },
+  ])('strokes a tightly turning curve with a pen $pen alike under each join, solid and dashed', ({ matrix, width }) => {
+    for (const dash of ['', '[30 4] 0 d']) {
+      const page = (join: number): Uint8ClampedArray => render(`${matrix} cm ${width} w ${String(join)} j ${dash} ${CURVE}`, 120, 150).rgba;
+      const round = page(1);
+      expect(round).not.toStrictEqual(blank);
+      expect([page(0), page(2)]).toStrictEqual([round, round]);
+    }
+  });
+
+  // The far curve's stroke takes the most while its outline is made rather than while the page's part of it is scanned; at 72 pixels per inch the curve flattens to 256 points, 255 inside it.
+  it('takes the records of the vertices inside a curve only under a join that is not round', () => {
+    const detail: unknown = expect.stringContaining('paint 0 is not drawn');
+    const skipped = [{ kind: 'paint-not-drawn', detail, reason: 'max-render-bytes' }];
+    // Under round joins no vertex is marked, and the stroke takes 180,960 bytes at its peak. Under miter joins its outline is the same, and the centre line's marks take 128 and the subpath's lines 32 for each of the 255 vertices: 180,960 + 128 + 255 × 32 = 189,248.
+    expect([farCurve(1, 180_960), farCurve(1, 180_959), farCurve(0, 189_248), farCurve(0, 189_247)]).toStrictEqual([[], skipped, [], skipped]);
+  });
+});

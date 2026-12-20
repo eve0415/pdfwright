@@ -143,7 +143,7 @@ const tiffValues = (...[view, littleEndian, entryOffset]: [DataView, boolean, nu
   });
 };
 
-/** The pixels of an uncompressed 8-bit TIFF as tiffsep and tiff32nc write it; anything else, or strips that do not hold exactly width × height pixels, is refused. */
+/** The pixels of an uncompressed 8-bit TIFF as tiffsep, tiff32nc and tiff24nc write it; anything else, or strips that do not hold exactly width × height pixels, is refused. */
 export const parseTiff = (bytes: Uint8Array): TiffData => {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const littleEndian = bytes[0] === 0x49 && bytes[1] === 0x49;
@@ -238,24 +238,36 @@ export const renderRgbPixel = async (...[pdfFile, output, x, y]: [string, string
   return [image.data[offset] ?? 0, image.data[offset + 1] ?? 0, image.data[offset + 2] ?? 0];
 };
 
-/** The CMYK value of one pixel of page 1 as Ghostscript draws it at 72 dpi with tiff32nc. */
-export const renderGsCmykPixel = async (...[pdfFile, output, x, y]: [string, string, number, number]): Promise<readonly [number, number, number, number]> => {
+// The samples of one pixel of page 1 as Ghostscript draws it at 72 dpi with an uncompressed TIFF device of `samples` samples per pixel.
+const renderGsPixel = async (device: string, samples: number, ...[pdfFile, output, x, y]: [string, string, number, number]): Promise<Array<number>> => {
   await runGhostscript([
     '-q',
     '-dNOPAUSE',
     '-dBATCH',
     '-dFirstPage=1',
     '-dLastPage=1',
-    '-sDEVICE=tiff32nc',
+    `-sDEVICE=${device}`,
     '-sCompression=none',
     '-r72',
     `-sOutputFile=${output}`,
     pdfFile,
   ]);
   const tiff = parseTiff(await readFile(output));
-  if (tiff.samplesPerPixel !== 4) {
-    throw new Error('invalid Ghostscript CMYK TIFF pixel');
+  if (tiff.samplesPerPixel !== samples) {
+    throw new Error(`invalid Ghostscript ${device} pixel`);
   }
   const offset = sampleIndex(tiff, x, y);
-  return [tiff.data[offset] ?? 0, tiff.data[offset + 1] ?? 0, tiff.data[offset + 2] ?? 0, tiff.data[offset + 3] ?? 0];
+  return Array.from({ length: samples }, (_, sample) => tiff.data[offset + sample] ?? 0);
+};
+
+/** The CMYK value of one pixel of page 1 as Ghostscript draws it at 72 dpi with tiff32nc. */
+export const renderGsCmykPixel = async (...[pdfFile, output, x, y]: [string, string, number, number]): Promise<readonly [number, number, number, number]> => {
+  const [c = 0, m = 0, yellow = 0, k = 0] = await renderGsPixel('tiff32nc', 4, pdfFile, output, x, y);
+  return [c, m, yellow, k];
+};
+
+/** The RGB value of one pixel of page 1 as Ghostscript draws it at 72 dpi with tiff24nc. */
+export const renderGsRgbPixel = async (...[pdfFile, output, x, y]: [string, string, number, number]): Promise<readonly [number, number, number]> => {
+  const [r = 0, g = 0, b = 0] = await renderGsPixel('tiff24nc', 3, pdfFile, output, x, y);
+  return [r, g, b];
 };

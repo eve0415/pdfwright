@@ -1,7 +1,7 @@
 import type { FlateRunOptions } from './flateRun.ts';
 
 import fc from 'fast-check';
-import { unzlibSync as inflateFflate } from 'fflate';
+import { unzlibSync as inflateFflate, zlibSync as deflateFflate } from 'fflate';
 import { inflate as inflatePako } from 'pako';
 import { describe, expect, it } from 'vitest';
 
@@ -42,6 +42,8 @@ const threeValues = (length: number): Uint8Array => seededBytes(length, 7).map(b
 // RFC 1951, 3.2.4: a stored block that is not final is a zero byte, LEN and its one's complement NLEN, both least-significant byte first, then LEN bytes of data.
 const storedBlock = (payload: Uint8Array): Uint8Array =>
   concat([Uint8Array.of(0, payload.length & 255, payload.length >>> 8, ~payload.length & 255, (~payload.length >>> 8) & 255), payload]);
+// RFC 1950, 2.2: the last four bytes of a zlib stream are its Adler-32, most significant byte first.
+const checksumOf = (stream: Uint8Array): number => new DataView(stream.buffer, stream.byteOffset + stream.length - 4).getUint32(0);
 const trailer = (data: Uint8Array): Uint8Array => {
   const bytes = Uint8Array.of(3, 0, 0, 0, 0, 0);
   new DataView(bytes.buffer).setUint32(2, adler32(data));
@@ -172,6 +174,33 @@ describe('flate runs', () => {
     expect(runOf(data, { level: 0, md5: true }).md5()).toStrictEqual(md5(data));
   });
 
+  // The Adler-32 (RFC 1950, 2.2 and 9) of the ASCII bytes of "Wikipedia" is 0x11e60398, which zlib's adler32 returns too.
+  it.each<{ name: string; options: FlateRunOptions & { piece?: number } }>([
+    { name: 'pushed whole', options: {} },
+    { name: 'pushed four bytes at a time', options: { piece: 4 } },
+    { name: 'without a digest', options: { md5: false } },
+    { name: 'at level 0', options: { level: 0 } },
+  ])('report the Adler-32 of their bytes, $name', ({ options }) => {
+    expect(runOf(new TextEncoder().encode('Wikipedia'), options).adler32).toBe(0x11_e6_03_98);
+    expect(runOf(new Uint8Array(), options).adler32).toBe(1);
+  });
+
+  // Past one encoder block and past 5,552 bytes, after which zlib reduces the sums, with a checksum whose top bit is set.
+  it('report the Adler-32 that zlib writes for the same bytes, unsigned', () => {
+    const data = seededBytes(BLOCK + 5553, 1);
+    const run = runOf(data, { piece: 5552 });
+    expect(run.adler32).toBe(checksumOf(deflateFflate(data)));
+    expect(run.adler32).toBeGreaterThanOrEqual(0x80_00_00_00);
+  });
+
+  it('tell whether they hold a digest', () => {
+    expect([runOf(foxText()), runOf(foxText(), { md5: true }), runOf(foxText(), { md5: false, level: 0 })].map(run => run.digest)).toStrictEqual([
+      'md5',
+      'md5',
+      'none',
+    ]);
+  });
+
   it.each([{ level: -1 }, { level: 10 }, { level: 1.5 }, { level: '6' }, { md5: 0 }, { md5: 'none' }])('refuses the options %o before any data', options => {
     expect(() => createFlateRunEncoder(invalidOptions(options))).toThrow(InvalidArgumentError);
   });
@@ -215,7 +244,16 @@ describe('properties', () => {
         const stream = zlib(parts.map(data => runOf(data, { piece })));
         const data = concat(parts);
         expect(same(inflateZlib(stream).data, data)).toBe(true);
-        expect(new DataView(stream.buffer, stream.byteOffset + stream.length - 4).getUint32(0)).toBe(adler32(data));
+        expect(checksumOf(stream)).toBe(adler32(data));
+      }),
+    );
+  });
+
+  it('report the checksum their joined stream ends with', () => {
+    fc.assert(
+      fc.property(fc.uint8Array({ maxLength: 20_000 }), fc.integer({ min: 1, max: 6000 }), fc.boolean(), (data, piece, digest) => {
+        const run = runOf(data, { piece, md5: digest });
+        expect(run.adler32).toBe(checksumOf(zlib([run])));
       }),
     );
   });

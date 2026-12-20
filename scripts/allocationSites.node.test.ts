@@ -282,6 +282,7 @@ const ALLOWED = {
     sites: 1,
     why: 'D: one byte for each code point of a JS string already held',
   },
+  'inspect/paints/glyphOutlineReader.ts: new Uint8Array(length)': { sites: 1, why: 'D: a code of at most four bytes (ISO 32000-1:2008, 9.7.6.2)' },
   'inspect/text/alignment.ts: new Int32Array(2 * most)': {
     sites: 2,
     why: 'D: about one entry for each item of a range of the search text and the page clusters, both already held',

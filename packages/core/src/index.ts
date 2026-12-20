@@ -19,7 +19,8 @@ export type { ValidationReason } from './error/validationError.ts';
 export { add, compare, equals, formatLength, inch, mm, multiply, negate, pt, subtract } from './length/length.ts';
 export type { Length } from './length/length.ts';
 export { DEFAULT_FRACTION_DIGITS, formatInteger, formatNumber } from './number/formatNumber.ts';
-export { md5 } from './hash/md5.ts';
+export { createMd5, md5 } from './hash/md5.ts';
+export type { Md5 } from './hash/md5.ts';
 export { adler32 } from './flate/adler32.ts';
 export { createDeflateStream, deflateRaw, deflateZlib } from './flate/deflate.ts';
 export type { DeflateOptions, DeflateStream } from './flate/deflate.ts';
@@ -179,6 +180,8 @@ export type {
   WalkPaintsOptions,
 } from './inspect/paints/walkPaints.ts';
 export { walkGeometry } from './inspect/paints/walkGeometry.ts';
+export { createGlyphOutlineReader } from './inspect/paints/glyphOutlineReader.ts';
+export type { FontGlyphOutline, GlyphOutlineFont, GlyphOutlineReader, GlyphOutlineReaderOptions } from './inspect/paints/glyphOutlineReader.ts';
 export type {
   GeometryClip,
   GeometryPaint,

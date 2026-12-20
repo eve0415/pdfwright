@@ -298,6 +298,37 @@ Values are frozen. The outline cache holds 4 MiB counted of outlines, each with 
 
 Each use of an outline, each glyph given it, counts its points against `maxPathPoints` and is charged 16 processed bytes a point, as `renderPage` charges each glyph it draws; reading the outline is charged as `renderPage` charges it. The fill and the stroke of text in render mode 2 or 6 share their glyphs, so they count and are charged once.
 
+### Reading glyph outlines without a page
+
+`createGlyphOutlineReader(document, options)` returns a reader, `(font, codes) => ReadonlyMap<number, FontGlyphOutline>`, that gives the outlines of the glyphs that character codes select in a font of the document, without a page that shows them. Each code gets the value a glyph of that code gets from `walkGeometry` under `glyphOutlines: 'read'`, read by the same code, so the two agree.
+
+The font is a reference to a font dictionary, read as `Tf` reads one, or a font dictionary written directly, such as one that `LoadedDocument.read` gives for a Font entry of a resource dictionary. The reader copies a direct dictionary and keys it by its canonical written form, so equal dictionaries share what the reader keeps, whichever object holds them. It keeps the keys of 1,024 such forms and 4 MiB of their bytes, dropping the least recently used first, and a form seen again after it was dropped takes a new key. Any other value throws `InvalidArgumentError`.
+
+The codes are read once, before the call starts. Each must be a safe integer from 0 to 4,294,967,295, and a call takes at most 65,536 codes, since a font addresses at most 65,536 glyphs (ISO 32000-1:2008, Annex C, Table C.1); anything else throws `InvalidArgumentError` with reason `glyph-code`. The map holds each distinct code once, in the order the codes first came.
+
+- A simple font reads a code as one byte (9.6.1), so a code past 255 gives `not-a-code`.
+- A Type 0 font reads a code as the shortest big-endian string of one to four bytes that its CMap reads as one valid code of that length (9.7.6.2). Failing that, it takes the shortest string that the CMap reads as one invalid code consumed whole (9.7.6.3), whose CID is the CMap's notdef mapping or 0, and failing both the code gives `not-a-code`. Where one number is valid at two lengths, such as `<41>` and `<0041>`, the shorter is read, since a glyph's `code` in a walk is a number without its length.
+- A code past the last glyph of the program gives the outline of glyph 0, as the walk gives it.
+
+Beside the values described in [Glyph outlines](#glyph-outlines), the reader gives three reasons of its own, for codes the walk would give no glyph:
+
+- `type3` for every code of a Type 3 font, whose glyphs are content streams with no outline (9.6.5), without reading any outline.
+- `not-a-code` for a code that the font reads as no single code, as above.
+- `font-unreadable` for every code of a font whose strings cannot be split, such as a value that is not a font dictionary or a Type 0 font whose Encoding is a predefined CMap that was not supplied, where the walk shows the text no glyph and warns `font-unreadable`, or `cmap-unavailable` for the CMap.
+
+The options are those of `walkGeometry` with the same names, meanings and defaults: `fontProvider`, `maxFontBytes`, `cmapProvider`, `maxProcessedBytes`, `maxPathPoints` and `maxHeldBytes`. Each call is an operation on the document, so a budget entry, the document's own limits and `maxProcessedBytes` count it, and the document's `shouldStop` is asked at its start, at every charge and before each code. Each outline counts its points against `maxPathPoints` and is charged 16 processed bytes a point, once for each distinct code. The font's model is loaded at each call without its ToUnicode CMap or the registry-ordering-UCS2 map of its collection, which no outline needs. A call of the reader from inside one of its own calls, such as from its `fontProvider`, throws `InvalidArgumentError` with reason `glyph-outline-reentry`.
+
+What the reader keeps between calls, until it is dropped:
+
+- The font programs the fonts embed, up to `maxFontBytes`, so that a program is decoded once for repeated calls.
+- The outline cache, 4 MiB counted of outlines with their public copies, and the entries of 1,024 fonts.
+- For each of 1,024 fonts, the objects that its model and outlines read.
+- The keys of the direct dictionaries above.
+
+What it keeps for a font is dropped when an edit made since the font's last call changed an object that the font read, which costs a processed byte for each entry of the document's edit log that the check reads; an edit anywhere else leaves it in place. A program that `fontProvider` gave, its answers, and the entry and outlines of a font it was asked for are released at the end of every call, so each call asks the provider once per font key and request, as a walk does, and what the provider throws propagates unchanged.
+
+Under a `maxHeldBytes`, or the document's own cap, each call counts what the document holds, the font model it loads, the outline cache at 1.1 times what it counts, the programs as they count, and the outline copies its result holds until it returns, once for each copy the outline cache keeps and for every other copy, as a walk counts the copies of a text paint. What the reader kept from earlier calls gives way: it is dropped at the call's start when it does not fit, and the call's other holders make it drop what they need room for as the call runs.
+
 ### Clips
 
 The clip in force is the intersection of a chain of clipping paths ([ISO 32000-1:2008, 8.5.4](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)). A paint's `clip` is the innermost node of that chain, and each node's `parent` is the node it intersects, the outermost having none, so the chain is read through `parent` with no array for each paint.

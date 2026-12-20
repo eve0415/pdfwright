@@ -1,4 +1,4 @@
-import type { FlateRun } from '../flate/flateRun.ts';
+import type { FlateRun, FlateRunOptions } from '../flate/flateRun.ts';
 import type { PreparedImage } from './image.ts';
 
 import { borrowBytes } from '../bytes/fixedBytes.ts';
@@ -38,8 +38,11 @@ const planes = new WeakSet<object>();
 /** Whether a value is an image plane that `createImagePlaneEncoder` made. A copy of one is not, since its fields could disagree with the samples its run holds. */
 export const isImagePlane = (value: unknown): value is ImagePlane => typeof value === 'object' && value !== null && planes.has(value);
 
-/** Starts an image plane of `width` × `height` × `components` samples, so that an image can be compressed without all of its samples in one array. Invalid dimensions or components throw ValidationError without a reason. */
-export const createImagePlaneEncoder = (layout: ImagePlaneLayout): ImagePlaneEncoder => {
+/**
+ * Starts an image plane of `width` × `height` × `components` samples, so that an image can be compressed without all of its samples in one array. Invalid dimensions or components throw ValidationError without a reason, before the options are read.
+ * The options make the plane's run as `createFlateRunEncoder` makes one, at level 6 and with its digest unless they say otherwise, and an invalid level or an `md5` that is not a boolean throws InvalidArgumentError without a reason. A caller that reads the run's `md5()`, such as the Illustrator writer, needs the digest.
+ */
+export const createImagePlaneEncoder = (layout: ImagePlaneLayout, options?: FlateRunOptions): ImagePlaneEncoder => {
   const { width, height, components } = layout;
   const expected = width * height * components;
   if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0 || !Number.isSafeInteger(expected)) {
@@ -49,7 +52,7 @@ export const createImagePlaneEncoder = (layout: ImagePlaneLayout): ImagePlaneEnc
   if (count !== 1 && count !== 3 && count !== 4) {
     throw new ValidationError('an image plane has 1, 3 or 4 components');
   }
-  const encoder = createFlateRunEncoder();
+  const encoder = createFlateRunEncoder(options);
   const nonzero = Array.from({ length: components }, () => false);
   let pushed = 0;
   let finished = false;

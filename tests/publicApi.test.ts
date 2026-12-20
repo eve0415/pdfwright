@@ -32,6 +32,8 @@ import {
   contiguousStreamBytes,
   createBudget,
   createDocument,
+  createGlyphOutlineReader,
+  createMd5,
   decodePng,
   deflateZlib,
   embedFont,
@@ -44,6 +46,7 @@ import {
   listFonts,
   listOptionalContent,
   loadDocument,
+  md5,
   mustPropagate,
   ownedCopy,
   parseOpenTypeFont,
@@ -153,7 +156,9 @@ describe('public API', () => {
         'createDeflateStream',
         'createDocument',
         'createFlateRunEncoder',
+        'createGlyphOutlineReader',
         'createImagePlaneEncoder',
+        'createMd5',
         'createPdfFunction',
         'createPdfFunctionReader',
         'decodeJpeg',
@@ -751,6 +756,34 @@ describe('@pdfwright/core', () => {
     ]);
   });
 
+  it('reads the outline of a code of a font it saved, as the walk of the page that shows the code gives it', () => {
+    const document = createDocument();
+    const handle = embedFont(document, syntheticFont(0));
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+      content.text(text => {
+        text.font(handle, 10);
+        text.show('A');
+      });
+    });
+    const loaded = loadDocument(document.save().toBytes());
+    const walked: Array<readonly [string, number, unknown]> = [];
+    walkGeometry(
+      loaded,
+      0,
+      item => {
+        for (const { font, code, outline } of item.operation === 'clip' ? [] : (item.glyphs ?? [])) {
+          walked.push([font, code, outline]);
+        }
+        return undefined;
+      },
+      { glyphOutlines: 'read' },
+    );
+    const [first] = walked;
+    const [objectNumber, generation] = (first?.[0] ?? '').split('.').map(Number);
+    const read = createGlyphOutlineReader(loaded)(pdfReference(objectNumber ?? 0, generation ?? 0), [first?.[1] ?? 0]);
+    expect([walked.length, [...read]]).toStrictEqual([1, [[first?.[1], first?.[2]]]]);
+  });
+
   it('embeds a font once per document and refuses one whose fsType restricts embedding', () => {
     const document = createDocument();
     const installable = syntheticFont(0);
@@ -949,6 +982,14 @@ describe('@pdfwright/core', () => {
     };
     expect(again).toThrow(ResourceLimitError);
     expect(again).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('hashes input fed in pieces as md5 hashes the pieces joined', () => {
+    // RFC 1321, A.5: the last test string, 80 bytes, fed as 60 and 20 so the second piece completes the first 64-byte block.
+    const input = new TextEncoder().encode('1234567890'.repeat(8));
+    const digest = createMd5().update(input.subarray(0, 60)).update(input.subarray(60)).digest();
+    expect(Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')).toBe('57edf4a22be3c955ac49da2e2107b67a');
+    expect(digest).toStrictEqual(md5(input));
   });
 });
 
@@ -1269,6 +1310,7 @@ it('declares newly allocated bytes with ArrayBuffer backing', () => {
   type IllustratorContents = ReturnType<Illustrator['readIllustratorPdf']>;
 
   expectTypeOf<ReturnType<Core['md5']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<ReturnType<Core['createMd5']>['digest']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Core['deflateRaw']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Core['deflateZlib']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Deflater['push']>>().toEqualTypeOf<Array<Bytes>>();
