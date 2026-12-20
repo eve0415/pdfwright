@@ -33,26 +33,45 @@ export const formatNativePoint = (point: Point, yOffset: number): readonly [stri
   yOffset === 0 ? formatNativeNumber(point[1]) : formatNativeNumber(number(point[1]) + yOffset),
 ];
 
-const needsClosingLine = (subpath: Subpath, yOffset: number): boolean => {
-  const last = subpath.segments.at(-1)?.to;
-  if (last === undefined || subpath.closed === false) {
-    return false;
+interface FormattedPoint {
+  readonly point: Point;
+  readonly text: readonly [string, string];
+}
+
+/** A subpath's start and, when it is closed, its last point, each formatted once for the subpath, and whether a closing line repeats the start. */
+interface SubpathEnds {
+  readonly start: FormattedPoint;
+  readonly last: FormattedPoint | undefined;
+  readonly closingLine: boolean;
+}
+
+// A closed subpath needs a closing line when its last point is written with other numbers than its start.
+const subpathEnds = (subpath: Subpath, yOffset: number): SubpathEnds => {
+  const start = { point: subpath.start, text: formatNativePoint(subpath.start, yOffset) };
+  const lastPoint = subpath.segments.at(-1)?.to;
+  if (lastPoint === undefined || subpath.closed === false) {
+    return { start, last: undefined, closingLine: false };
   }
-  const [startX, startY] = formatNativePoint(subpath.start, yOffset);
-  const [lastX, lastY] = formatNativePoint(last, yOffset);
-  return lastX !== startX || lastY !== startY;
+  const last = lastPoint === subpath.start ? start : { point: lastPoint, text: formatNativePoint(lastPoint, yOffset) };
+  return { start, last, closingLine: last.text[0] !== start.text[0] || last.text[1] !== start.text[1] };
+};
+
+const formatSegmentEnd = (point: Point, ends: SubpathEnds, yOffset: number): readonly [string, string] => {
+  if (point === ends.start.point) {
+    return ends.start.text;
+  }
+  return point === ends.last?.point ? ends.last.text : formatNativePoint(point, yOffset);
 };
 
 // The anchors of a subpath: on a closed one the last point lies on the start and is the same anchor, and on an open one both ends count, as in a save of open paths by Illustrator 31.0.1.
-const anchorCount = (subpath: Subpath, yOffset: number): number =>
-  subpath.segments.length + (subpath.closed === false || needsClosingLine(subpath, yOffset) ? 1 : 0);
+const anchorCount = (subpath: Subpath, ends: SubpathEnds): number => subpath.segments.length + (subpath.closed === false || ends.closingLine ? 1 : 0);
 
 /** Writes a subpath's operators and, for a closed subpath, repeats the first point when its segments do not end there. */
-const writeSubpath = (writer: NativeWriter, subpath: Subpath, yOffset: number): void => {
-  const [startX, startY] = formatNativePoint(subpath.start, yOffset);
+const writeSubpath = (writer: NativeWriter, subpath: Subpath, ends: SubpathEnds, yOffset: number): void => {
+  const [startX, startY] = ends.start.text;
   writer.line(`${startX} ${startY} m`);
   for (const segment of cubicSegments(subpath)) {
-    const [x, y] = formatNativePoint(segment.to, yOffset);
+    const [x, y] = formatSegmentEnd(segment.to, ends, yOffset);
     const smooth = segment.anchor === 'smooth';
     if (segment.kind === 'line') {
       writer.line(`${x} ${y} ${smooth ? 'l' : 'L'}`);
@@ -62,7 +81,7 @@ const writeSubpath = (writer: NativeWriter, subpath: Subpath, yOffset: number): 
       writer.line(`${x1} ${y1} ${x2} ${y2} ${x} ${y} ${smooth ? 'c' : 'C'}`);
     }
   }
-  if (needsClosingLine(subpath, yOffset)) {
+  if (ends.closingLine) {
     writer.line(`${startX} ${startY} L`);
   }
 };
@@ -81,11 +100,12 @@ export const writeNativeGeometry = (writer: NativeWriter, geometry: PathGeometry
     writer.line('*u');
   }
   for (const [index, subpath] of geometry.subpaths.entries()) {
-    writer.line(`${String(anchorCount(subpath, options.yOffset))} As`);
+    const ends = subpathEnds(subpath, options.yOffset);
+    writer.line(`${String(anchorCount(subpath, ends))} As`);
     if (index === 0) {
       options.writeState();
     }
-    writeSubpath(writer, subpath, options.yOffset);
+    writeSubpath(writer, subpath, ends, options.yOffset);
     for (const line of options.ending(subpath.closed ?? true)) {
       writer.line(line);
     }
