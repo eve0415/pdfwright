@@ -7,7 +7,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
-import { createRasterPlaneStore, sampleBytes, sampleDigest } from '../model/rasterPlanes.ts';
+import { checkPlaneLayout, createRasterPlaneStore, sampleBytes, sampleDigest } from '../model/rasterPlanes.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { nameBasedUuidOfDigest } from './nameBasedUuid.ts';
@@ -105,7 +105,10 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   const oneComponent = components === 1;
   // The form of compatibility 17 is written from compressed planes, so its identifiers come from the digests made as those were compressed.
   const nativePlane = (values: RasterSamples, count: 1 | 4, inverted: boolean): NativePlane => {
-    const compressed = () => planes.plane(values, { width, height, components: count });
+    const layout = { width, height, components: count };
+    // Every compatibility declares the byte count from the layout, including the one that copies the samples uncompressed.
+    checkPlaneLayout(values, layout);
+    const compressed = () => planes.plane(values, layout);
     return {
       byteLength: width * height * count,
       identity: compatibility === 'illustrator-17' ? compressed().run.md5() : sampleDigest(values),

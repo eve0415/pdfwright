@@ -254,6 +254,28 @@ describe('native rasters at compatibility 17', () => {
 });
 
 describe('native rasters framed by one read of their size', () => {
+  const refusals = [
+    { case: 'a plane wider than the raster', width: 1, samples: () => imagePlane(colorSamples, 64, 4), alpha: new Uint8Array(1) },
+    { case: 'a plane narrower than the raster', width: 64, samples: () => imagePlane(new Uint8Array(512), 128, 4), alpha: alphaSamples },
+    { case: 'an array longer than the raster', width: 1, samples: () => colorSamples, alpha: new Uint8Array(1) },
+  ];
+  it.each((['pdf', 'illustrator-17'] as const).flatMap(compatibility => refusals.map(refusal => ({ ...refusal, compatibility }))))(
+    'refuses $case at compatibility $compatibility',
+    ({ width, samples, alpha, compatibility }) => {
+      const raster: RasterItem = {
+        kind: 'raster',
+        width,
+        height: 1,
+        bounds: { x: 0, y: 0, width: 64, height: 1 },
+        color: { space: 'cmyk', samples: samples() },
+        alpha,
+      };
+      const refused = () => render(raster, { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() });
+      expect(refused).toThrow(ValidationError);
+      expect(refused).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    },
+  );
+
   // A second read of 2 ** 40 would make the horizontal scale 6 / 2 ** 40, which the native number format rounds to 0.
   it.each(['pdf', 'illustrator-17'] as const)('declares the scales for the size its samples fill at compatibility %s', compatibility => {
     let reads = 0;
