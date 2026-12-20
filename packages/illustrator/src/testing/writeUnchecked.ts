@@ -4,10 +4,10 @@ import type { BufferedSavedPdf } from '@pdfwright/core';
 
 import { saveIllustratorFile } from '../writeIllustratorFile.ts';
 
-/** Writes what `writeIllustratorPdf` writes, with several artboards and open subpaths written rather than refused, for the package's own tests and the files that would confirm their native form in Illustrator. */
+/** Writes what `writeIllustratorPdf` writes, with several artboards written rather than refused, for the package's own tests and the files that would confirm their native form in Illustrator. */
 export const writeUnchecked = (model: IllustratorDocument, options: WriteIllustratorPdfOptions = {}): Uint8Array<ArrayBuffer> =>
   saveUnchecked(model, options).toBytes();
 
 /** Saves what `writeUnchecked` writes. */
 export const saveUnchecked = (model: IllustratorDocument, options: WriteIllustratorPdfOptions = {}): BufferedSavedPdf =>
-  saveIllustratorFile(model, options, ['illustrator-artboards', 'illustrator-open-path']);
+  saveIllustratorFile(model, options, ['illustrator-artboards']);

@@ -417,7 +417,7 @@ describe('option validation', () => {
     );
   });
 
-  it('refuses a clip that is not a path geometry of closed subpaths before any read', () => {
+  it('refuses a clip that is not a path geometry before any read', () => {
     const subpath = rectangle(0, 0, 200, 100).subpaths[0];
     const line = { kind: 'line', to: [1, 1] };
     const clips: ReadonlyArray<unknown> = [
@@ -426,8 +426,6 @@ describe('option validation', () => {
       { subpaths: { 0: subpath, length: 1 } },
       { subpaths: [subpath], fillRule: 'winding' },
       { subpaths: [{ start: [0, 0], segments: [] }] },
-      // An open subpath, which the writer refuses.
-      { subpaths: [{ ...subpath, closed: false }] },
       { subpaths: [{ ...subpath, closed: 1 }] },
       { subpaths: [{ start: [0, 0], segments: [{ kind: 'arc', to: [1, 1] }] }] },
       { subpaths: [{ start: [0, 0], segments: [{ ...line, anchor: 'sharp' }] }] },
@@ -441,6 +439,12 @@ describe('option validation', () => {
     expect(clips.map(clip => refusal({ placements: [AT_ORIGIN, { matrix: [1, 0, 0, 1, 0, 0], clip }] }))).toStrictEqual(
       clips.map(() => refusedBeforeAnyRead('options.placements[1].clip')),
     );
+  });
+
+  it('keeps a clip open, and writes it', () => {
+    const clip: PathGeometry = { subpaths: rectangle(0, 0, 200, 100).subpaths.map(subpath => ({ ...subpath, closed: false })) };
+    const item = convert(DESIGN, { placements: [{ matrix: [1, 0, 0, 1, 0, 0], clip }] }).placements[0]?.item;
+    expect(item?.clip).toStrictEqual(clip);
   });
 
   it('takes a clip of exact lengths and quadratic segments', () => {

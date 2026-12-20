@@ -38,11 +38,8 @@ const writeTinyDash = (): void => {
   writeIllustratorPdf(styled({ dash: { array: [0.004, 0.005], phase: 0 } }), { fractionDigits: 2 });
 };
 const openTriangle: PathItem['geometry'] = { subpaths: [{ ...outline, closed: false }] };
-const writeOpenPublicly = (): void => {
-  writeIllustratorPdf(board([{ kind: 'path', geometry: openTriangle, stroke: { paint: black, width: 1 } }]));
-};
 
-describe('writing stroke styles, and open subpaths behind the refusal', () => {
+describe('writing stroke styles and open subpaths', () => {
   it('writes the bytes writeIllustratorPdf writes for a document it does not refuse', () => {
     const document = styled({ cap: 'round' });
     expect(writeUnchecked(document)).toStrictEqual(writeIllustratorPdf(document));
@@ -145,12 +142,12 @@ describe('writing stroke styles, and open subpaths behind the refusal', () => {
     },
   ] as const satisfies Array<{ case: string; item: Item }>)('reads back $case', ({ item }) => {
     const document = board([item]);
-    expect(readIllustratorPdf(writeUnchecked(document)).document).toStrictEqual(normalizeModel(document));
+    expect(readIllustratorPdf(writeIllustratorPdf(document)).document).toStrictEqual(normalizeModel(document));
   });
 
   // Left open, the triangle's base corners are ends with projecting caps, whose outer corners reach 5√2 from them along both axes (ISO 32000-1:2008, 8.4.3.3), where the closed triangle with round joins reaches 5; the header boxes are computed from the same open subpaths as the ArtBox.
   it('widens the ArtBox and the native header boxes for projecting caps at open ends', () => {
-    const bytes = writeUnchecked(board([{ kind: 'path', geometry: openTriangle, stroke: { paint: black, width: 10, join: 'round', cap: 'projecting' } }]));
+    const bytes = writeIllustratorPdf(board([{ kind: 'path', geometry: openTriangle, stroke: { paint: black, width: 10, join: 'round', cap: 'projecting' } }]));
     const { header } = readIllustratorPdf(bytes);
     expect({
       art: loadDocument(bytes).page(0).boxes().ArtBox.rect,
@@ -161,11 +158,6 @@ describe('writing stroke styles, and open subpaths behind the refusal', () => {
       bounding: '2 2 118 65',
       hiRes: '2.9289321881 2.9289321881 117.0710678119 65',
     });
-  });
-
-  it('leaves the refusal of an open subpath on writeIllustratorPdf', () => {
-    expect(writeOpenPublicly).toThrow(UnsupportedFeatureError);
-    expect(writeOpenPublicly).toThrow(expect.objectContaining({ reason: 'illustrator-open-path' }));
   });
 });
 

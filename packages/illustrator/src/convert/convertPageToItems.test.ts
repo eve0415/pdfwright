@@ -1,4 +1,4 @@
-import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, SpotColor, Stroke } from '../model/illustratorDocument.ts';
+import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
 import type { Approximation, ConvertPageToItemsOptions, PageItems, PagePlacement, RefusedConstruct } from './convertPageToItems.ts';
 import type { GeometryClip, GeometryPaint, LoadedDocument } from '@pdfwright/core';
 import type { TestObject } from '@pdfwright/core/testing';
@@ -342,13 +342,6 @@ const ROWS: ReadonlyArray<{
     refuses: gs('/op true/OPM 0'),
   },
   {
-    case: 'a stroke of an open subpath, against the subpath closed',
-    construct: 'open-path',
-    converts: stroked('', '0 0 m 10 10 l h'),
-    kept: { ...STROKED_SQUARE, geometry: { subpaths: [{ start: [0, 0], segments: [{ kind: 'line', to: [10, 10] }] }] } },
-    refuses: stroked('', '0 0 m 10 10 l'),
-  },
-  {
     case: 'a miter limit of 0.9, against 1',
     construct: 'stroke-style',
     converts: stroked('1 M'),
@@ -559,6 +552,15 @@ const strokedThenFilled = (style: string): SourcePage => twice('0 0.25 0.75 0.5'
 // The constructs each placement refuses and how many items it holds.
 const outcomes = (page: SourcePage, ...placements: ReadonlyArray<PagePlacement>) =>
   convert(page, { placements }).placements.map(placement => [placement.refused.map(({ construct }) => construct), placement.item?.items.length]);
+
+// Two sides of a right triangle 10 pt on a side, from `left` along the bottom.
+const corner = (left: number): Subpath => ({
+  start: [left, 0],
+  segments: [
+    { kind: 'line', to: [left + 10, 0] },
+    { kind: 'line', to: [left + 10, 10] },
+  ],
+});
 
 describe('convertPageToItems', () => {
   it.each(ROWS)('converts or refuses as $construct: $case', ({ construct, converts, kept = SQUARE_ITEM, refuses }) => {
@@ -871,6 +873,21 @@ describe('convertPageToItems', () => {
       expect(stretched('0.0800001').placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'stroke-transform', count: 1 }], approximated: [] }]);
     });
 
+    // ISO 32000-1:2008, 8.5.3.1 and 8.5.3.2: a fill closes every subpath, while a stroke leaves the ends of one that h does not close apart.
+    it('keeps the subpaths a stroke leaves open, alone or painted with a fill under either rule, and closes those of a fill alone', () => {
+      const path = '0 0 m 10 0 l 10 10 l 20 0 m 30 0 l 30 10 l h';
+      const open = [{ ...corner(0), closed: false }, corner(20)];
+      const closed = [corner(0), corner(20)];
+      const black = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
+      const items = (operator: string, style = '') => convert({ content: `${CMYK} 0 0 0 1 K ${style} ${path} ${operator}` }).placements[0]?.item?.items;
+      const stroke = { ...black, width: 1 };
+      expect(items('S')).toStrictEqual([{ kind: 'path', geometry: { subpaths: open }, stroke }]);
+      expect(items('B')).toStrictEqual([{ kind: 'path', geometry: { subpaths: open }, fill: black, stroke }]);
+      expect(items('B*')).toStrictEqual([{ kind: 'path', geometry: { subpaths: open, fillRule: 'evenodd' }, fill: black, stroke }]);
+      expect(items('f')).toStrictEqual([{ kind: 'path', geometry: { subpaths: closed }, fill: black }]);
+      expect(items('B', '0.9 M')).toStrictEqual([{ kind: 'path', geometry: { subpaths: closed }, fill: black }]);
+    });
+
     it.each([
       { case: 'round caps', operators: '1 J', style: { cap: 'round' } },
       { case: 'projecting caps', operators: '2 J', style: { cap: 'projecting' } },
@@ -912,12 +929,17 @@ describe('convertPageToItems', () => {
       { case: 'a subpath 20.6 pt round, 10.3 of them its closing line', path: '0 0 m 0 10.3 l h', converts: false },
       { case: 'two subpaths 20 pt round', path: '0 0 m 0 10 l h 5 0 m 5 10 l h', converts: true },
       { case: 'a short subpath before one 20.6 pt round', path: '0 0 m 0 10 l h 5 0 m 5 10.3 l h', converts: false },
+      { case: 'an open subpath 20.3 pt long', path: '0 0 m 0 20.3 l', converts: true },
+      { case: 'an open subpath 20.6 pt long', path: '0 0 m 0 20.6 l', converts: false },
       { case: 'a curve whose control polygon is 20.6 pt round', path: '0 0 m 0 3 0 7 0 10.3 c h', converts: false },
     ])('converts a dashed stroke an uneven placement scales only while its dashes stay within 0.01 pt: $case', ({ path, converts }) => {
       const uneven: PagePlacement = { matrix: [1 + 2 ** -10, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 200, 100) };
-      const outcome = (dash: string) => convert({ content: `0 0 0 1 K 0 w ${dash} ${path} S` }, { placements: [uneven] }).placements[0]?.refused;
-      expect(outcome('[3 2] 0 d')).toStrictEqual(converts ? [] : [{ construct: 'stroke-transform', count: 1 }]);
-      expect(outcome('')).toStrictEqual([]);
+      const outcome = (dash: string, operator: string) =>
+        convert({ content: `${CMYK} 0 0 0 1 K 0 w ${dash} ${path} ${operator}` }, { placements: [uneven] }).placements[0]?.refused;
+      for (const operator of ['S', 'B']) {
+        expect(outcome('[3 2] 0 d', operator)).toStrictEqual(converts ? [] : [{ construct: 'stroke-transform', count: 1 }]);
+        expect(outcome('', operator)).toStrictEqual([]);
+      }
     });
 
     // ISO 32000-1:2008, 8.4.3.5: the source decides between a miter and a bevel by the angle in user space. A right angle's ratio of √2 is below the limit of 1.4143 there and above it at the side corners as stretched, and the tip of the narrow spike lies about 40 pt up.

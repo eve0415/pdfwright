@@ -343,7 +343,7 @@ export const strokeManualCheckModel = (): IllustratorDocument<Uint8Array> => {
 };
 
 /**
- * Builds open subpaths for the Illustrator open-path check, written only through the internal path that admits them.
+ * Builds open subpaths for the Illustrator open-path check.
  * Each stroked chevron pairs one line cap with one line join (ISO 32000-1:2008, 8.4.3.3 and 8.4.3.4), the two filled paths leave their closing side open, and the clipping path leaves out the left side of its rectangle, which encloses the same area as the closed rectangle (8.5.4).
  */
 export const openPathManualCheckModel = (): IllustratorDocument<Uint8Array> => {

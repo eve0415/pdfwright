@@ -123,6 +123,37 @@ const strokeStyled: IllustratorDocument = {
   ],
 };
 
+const openGeometry: PathGeometry = { subpaths: geometry.subpaths.map(subpath => ({ ...subpath, closed: false })) };
+const openPaths: IllustratorDocument = {
+  ...artwork,
+  layers: [
+    {
+      name: 'Open',
+      items: [
+        { kind: 'path', geometry: openGeometry, stroke: { paint: { kind: 'process', cmyk: [0, 0.3, 0, 0.8] }, width: 1.4, cap: 'projecting' } },
+        {
+          kind: 'path',
+          geometry: {
+            subpaths: [
+              ...openGeometry.subpaths,
+              {
+                start: [12, 9],
+                segments: [
+                  { kind: 'line', to: [19, 9] },
+                  { kind: 'line', to: [16, 15.5] },
+                ],
+              },
+            ],
+          },
+          fill: { paint: { kind: 'process', cmyk: [0.5, 0, 0, 0] } },
+          stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 0.6 },
+        },
+        { kind: 'clipGroup', clip: openGeometry, items: [{ kind: 'path', geometry: openGeometry, fill: { paint: { kind: 'spot', spot: varnish } } }] },
+      ],
+    },
+  ],
+};
+
 const rawFrame = (bytes: Uint8Array): Uint8Array => {
   // The single-segment frame has one raw block and a two-byte content size (RFC 8878, 3.1.1).
   const size = bytes.length - 256;
@@ -145,6 +176,7 @@ it('pins the Illustrator output revision and written PDF bytes', async () => {
       layeredRawBlocks: await sha256(writeIllustratorPdf(artwork, { compression: 'zstandard-raw-blocks', nativeOrigin: 'artboard-top-left' })),
       layeredExternalFrame: await sha256(writeIllustratorPdf(artwork, { compression: { zstandard: rawFrame } })),
       strokeStyles: await sha256(writeIllustratorPdf(strokeStyled)),
+      openPaths: await sha256(writeIllustratorPdf(openPaths)),
       platedCompatibility17: await sha256(writeIllustratorPdf(plated, { compatibility: 'illustrator-17' })),
     },
     expected.hashes,

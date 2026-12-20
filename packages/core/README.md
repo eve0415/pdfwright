@@ -1713,7 +1713,6 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `icc-mpet` — The ICC profile uses multi-process element tags.
 - `icc-version-5` — The ICC profile uses version 5.
 - `illustrator-artboards` — The Illustrator artwork has more than one artboard.
-- `illustrator-open-path` — The Illustrator artwork has an open subpath.
 - `illustrator-raster-process-swatch` — An Illustrator raster tints a process swatch that is not one process colorant at full tint.
 - `illustrator-raster-spot-alternate` — The Illustrator artwork has a spot raster with an RGB alternate.
 - `illustrator-stroke-transform` — A stroke drawn under a matrix would be an ellipse whose edge moves by more than 0.01 pt between its axes, or would move its miter joins or dashes by as much, which an Illustrator stroke of one width and dash cannot draw.

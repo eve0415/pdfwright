@@ -60,7 +60,7 @@ export interface PathGeometry {
 export interface Subpath {
   readonly start: Point;
   readonly segments: ReadonlyArray<Segment>;
-  /** Whether a straight line joins the end back to the start, as `h` does (ISO 32000-1:2008, 8.5.2.1); a fill and a clip enclose the same area either way, and only a stroke differs. `true` by default; the writer refuses `false`. */
+  /** Whether a straight line joins the end back to the start, as `h` does (ISO 32000-1:2008, 8.5.2.1); a fill and a clip enclose the same area either way, and only a stroke differs. `true` by default. */
   readonly closed?: boolean;
 }
 
