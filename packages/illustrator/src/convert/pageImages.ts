@@ -81,11 +81,13 @@ const FUNCTION_TYPE = pdfName('FunctionType').bytes;
 const FUNCTIONS = pdfName('Functions').bytes;
 // What each function object an evaluation may reach counts besides the decoded bytes of its stream.
 const FUNCTION_WEIGHT = 64;
+// What each decoded byte of a calculator program (ISO 32000-1:2008, 7.10.5) counts besides itself while the call holds the program read into words: 36, above the 31.8 bytes of heap a byte of the densest program, procedures nested 15 deep in `{{}if}if` chains, and the 28 of repeated `{}if`, took on Node 26 with its data excluded, measured as heap used after a forced collection with 200 programs of each of 13,323 and 13,331 bytes kept.
+const PROGRAM_BYTES = 36;
 
 const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)}`;
 
 /**
- * What the reads of one call share: the options each read of an image's rows takes; the bytes of the planes it allocates, counted against `maxRasterBytes` before each allocation; the evaluations of tint transforms, each counted against `maxTintEvaluationBytes` before it runs, and the decoded data of each function stream they read, counted against it once as it is decoded; one function reader, through which each object a tint transform reads is fetched and decoded once and each indirect function built once; and each tint transform read from an object, or from a direct value in a colour space read from one, built once and evaluated once at each level however many images use it.
+ * What the reads of one call share: the options each read of an image's rows takes; the bytes of the planes it allocates, counted against `maxRasterBytes` before each allocation; the evaluations of tint transforms, each counted against `maxTintEvaluationBytes` before it runs, and the decoded data of each function stream they read, counted against it once as it is decoded, a calculator program's at PROGRAM_BYTES more for each byte; one function reader, through which each object a tint transform reads is fetched and decoded once and each indirect function built once; and each tint transform read from an object, or from a direct value in a colour space read from one, built once and evaluated once at each level however many images use it.
  */
 export class ImageReads {
   private readonly document: LoadedDocument;
@@ -151,10 +153,12 @@ export class ImageReads {
     );
   }
 
-  // The decoded data of the function stream `reference`, counted against `maxTintEvaluationBytes` once, before it is kept, and decoded capped at the allowance left, or at the document's `maxDecodedBytes` where that is smaller, so that a stream past the allowance is refused as its decode grows past it (CWE-770).
-  private decodeFunctionStream(reference: PdfReference): Uint8Array {
+  // The decoded data of the function stream `reference`, whose dictionary is `dictionary`, counted against `maxTintEvaluationBytes` once, before it is kept, at PROGRAM_BYTES more for each byte where it is a calculator program, and decoded capped at what the allowance left counts for, or at the document's `maxDecodedBytes` where that is smaller, so that a stream past the allowance is refused as its decode grows past it (CWE-770).
+  private decodeFunctionStream(reference: PdfReference, dictionary: ReadonlyPdfDictionary): Uint8Array {
     const { maxDecodedBytes } = this.document.limits;
-    const cap = Math.min(maxDecodedBytes, this.maxTintEvaluationBytes - this.evaluated);
+    // ISO 32000-1:2008, 7.10.1, Table 38: FunctionType 4 is a PostScript calculator function, which the reader builds into words and procedures when it reads the stream.
+    const perByte = numberOf(resolve(this.document, dictionary.get(FUNCTION_TYPE))) === 4 ? 1 + PROGRAM_BYTES : 1;
+    const cap = Math.min(maxDecodedBytes, Math.floor((this.maxTintEvaluationBytes - this.evaluated) / perByte));
     let data: Uint8Array;
     try {
       data = this.document.decodeStream(reference, { maxDecodedBytes: cap }).data;
@@ -164,7 +168,7 @@ export class ImageReads {
       }
       throw error;
     }
-    this.evaluated += data.byteLength;
+    this.evaluated += data.byteLength * perByte;
     return data;
   }
 
@@ -178,7 +182,7 @@ export class ImageReads {
     if (known === undefined) {
       try {
         const object: PdfObject = this.document.get(item);
-        known = object.kind === 'stream' ? { kind: 'stream', dictionary: object.dictionary, data: this.decodeFunctionStream(item) } : object;
+        known = object.kind === 'stream' ? { kind: 'stream', dictionary: object.dictionary, data: this.decodeFunctionStream(item, object.dictionary) } : object;
       } catch (error: unknown) {
         known = { error };
       }
