@@ -1,10 +1,15 @@
+import type { FlateRun, FlateRunOptions } from '../flate/flateRun.ts';
+
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { createFlateRunEncoder, joinFlateRuns } from '../flate/flateRun.ts';
+import { inflateZlib } from '../flate/inflate.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
 import { prepareImage } from './image.ts';
 import { createImagePlaneEncoder, isImagePlane, prepareImagePlanes } from './imagePlane.ts';
@@ -13,8 +18,8 @@ import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
 const samples = (length: number, seed: number): Uint8Array => Uint8Array.from({ length }, (_, index) => (index * seed) & 255);
-const planeOf = (layout: Parameters<typeof createImagePlaneEncoder>[0], data: Uint8Array, piece = data.length) => {
-  const encoder = createImagePlaneEncoder(layout);
+const planeOf = (layout: Parameters<typeof createImagePlaneEncoder>[0], data: Uint8Array, piece = data.length, options?: FlateRunOptions) => {
+  const encoder = createImagePlaneEncoder(layout, options);
   for (let offset = 0; offset < data.length; offset += piece) {
     encoder.push(data.subarray(offset, offset + piece));
   }
@@ -23,6 +28,25 @@ const planeOf = (layout: Parameters<typeof createImagePlaneEncoder>[0], data: Ui
 const cmyk = samples(5 * 3 * 4, 7);
 const alpha = samples(5 * 3, 11);
 const sized = { width: 5, height: 3 } as const;
+// Samples on which levels 0, 1 and 6 write three different runs, where text or an arithmetic sequence gives the same bytes at 1 and 6.
+const gradientLayout = { width: 64, height: 64, components: 4 } as const;
+const gradient = Uint8Array.from({ length: 64 * 64 * 4 }, (_, index) => {
+  const component = index % 4;
+  if (component === 0) {
+    return index & 255;
+  }
+  if (component === 1) {
+    return (index >> 2) & 255;
+  }
+  return component === 2 ? ((index * 3) >> 4) & 255 : (index ^ (index >> 5)) & 31;
+});
+const joined = (run: FlateRun): Uint8Array => contiguousStreamBytes(joinFlateRuns([run]));
+// Options a JavaScript caller can pass although the type does not admit them.
+const invalidOptions = (options: { level?: number; md5?: string }): FlateRunOptions => {
+  // @ts-expect-error -- The type admits only the levels 0 to 9 and a boolean.
+  const given: FlateRunOptions = options;
+  return given;
+};
 
 // The decoded samples and dictionary keys of every image object of a saved file, in object order.
 const imagesOf = (bytes: Uint8Array) => {
@@ -136,6 +160,42 @@ describe('image planes', () => {
       false,
       false,
     ]);
+  });
+
+  it('compress at the level they are given, as a run of the same samples at that level, and at level 6 by default', () => {
+    const levels = [0, 1, 6] as const;
+    const streams = levels.map(level => joined(planeOf(gradientLayout, gradient, 1000, { level }).run));
+    const expected = levels.map(level => {
+      const encoder = createFlateRunEncoder({ level });
+      encoder.push(gradient);
+      return joined(encoder.finish());
+    });
+    expect(streams).toStrictEqual(expected);
+    expect(new Set(streams.map(stream => md5(stream).join(' '))).size).toBe(3);
+    for (const stream of streams) {
+      expect(inflateZlib(stream)).toStrictEqual({ data: gradient, warnings: [] });
+    }
+    expect(joined(planeOf(gradientLayout, gradient).run)).toStrictEqual(streams[2]);
+  });
+
+  it('skip the digest when told to, and keep it by default', () => {
+    const layout = { ...sized, components: 4 } as const;
+    const skipped = planeOf(layout, cmyk, 7, { md5: false });
+    const digest = (): Uint8Array => skipped.run.md5();
+    expect(digest).toThrow(InvalidArgumentError);
+    expect(digest).toThrow(expect.objectContaining({ reason: undefined }));
+    expect(skipped.run.digest).toBe('none');
+    const kept = planeOf(layout, cmyk, 7);
+    expect(kept.run.md5()).toStrictEqual(md5(cmyk));
+    expect(kept.run.digest).toBe('md5');
+    expect(joined(skipped.run)).toStrictEqual(joined(kept.run));
+  });
+
+  it.each([{ level: 10 }, { md5: 'yes' }])('refuse the options %o after a valid layout, and a layout before the options', options => {
+    const create = (layout: { width: number; height: number; components: 1 }) => () => createImagePlaneEncoder(layout, invalidOptions(options));
+    expect(create({ width: 1, height: 1, components: 1 })).toThrow(InvalidArgumentError);
+    expect(create({ width: 1, height: 1, components: 1 })).toThrow(expect.objectContaining({ reason: undefined }));
+    expect(create({ width: 0, height: 1, components: 1 })).toThrow(ValidationError);
   });
 
   it('take clamped samples, and refuse samples that are not bytes', () => {
