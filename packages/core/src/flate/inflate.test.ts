@@ -676,6 +676,12 @@ describe('the final block the chunked decoder reports', () => {
     const data = zlib(fixedBlock(fixedSymbol(0), fixedSymbol(0), fixedSymbol(256)), Uint8Array.of(0, 0));
     expect(drainChunks(decodeChunks(data, 16, 'zlib')).result).toStrictEqual({ header: 0, type: 1, end: 26 });
   });
+
+  // Two stored blocks of 48 bits each put the final fixed block's header at bit 96, past the header of the second block at bit 48.
+  it('reports the last of three blocks', () => {
+    const data = zlib(concat([storedFirst, storedFirst, fixedBlock(fixedSymbol(0), fixedSymbol(256))]), Uint8Array.of(7, 7, 0));
+    expect(drainChunks(decodeChunks(data, 16, 'zlib')).result).toStrictEqual({ header: 96, type: 1, end: 114 });
+  });
 });
 
 describe('zlib trailer warnings', () => {
