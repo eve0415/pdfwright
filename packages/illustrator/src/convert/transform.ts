@@ -89,26 +89,85 @@ const unit = ([x, y]: Vector): Vector => {
   return [x / length, y / length];
 };
 
+const dot = ([x, y]: Vector, [u, v]: Vector): number => x * u + y * v;
+
+// A line that bounds a stroke: a point on it, and its normal, which points out of the stroke.
+type Edge = readonly [point: Vector, normal: Vector];
+
+// The line through `point` along `direction`, its normal pointing away from the corner at 0 0.
+const edge = (point: Vector, [x, y]: Vector): Edge => [point, dot([-y, x], point) < 0 ? [y, -x] : [-y, x]];
+
+// The outer side of a stroke near a corner at 0 0: its miter tip, or undefined where the join bevels, and the lines that bound it there.
+interface OuterSide {
+  readonly tip: Vector | undefined;
+  readonly edges: ReadonlyArray<Edge>;
+}
+
+// The outer side of a stroke `radius` wide on each side of a corner at 0 0 turning from `incoming` to `outgoing`, as `map` takes it to model space, or undefined where the path goes straight on. ISO 32000-1:2008, 8.4.3.2: near the corner the outline follows the edge of each segment, `radius` from it; 8.4.3.5: the miter join extends the two edges to the tip where they meet, or bevels across their ends where the miter ratio passes `limit`.
+const outerSide = (incoming: Vector, outgoing: Vector, radius: number, limit: number, map: (vector: Vector) => Vector): OuterSide | undefined => {
+  const miter = miterTip({ incoming, outgoing }, radius);
+  if (miter === undefined) {
+    return undefined;
+  }
+  // Where the edge of the segment along a direction ends at the corner, on the side of the tip.
+  const end = ([x, y]: Vector): Vector => {
+    const toward = -y * miter.tip[0] + x * miter.tip[1] < 0 ? -radius : radius;
+    return map([-y * toward, x * toward]);
+  };
+  const [first, second] = [end(incoming), end(outgoing)];
+  const edges = [edge(first, map(incoming)), edge(second, map(outgoing))];
+  return miter.ratio > limit
+    ? { tip: undefined, edges: [...edges, edge(first, [second[0] - first[0], second[1] - first[1]])] }
+    : { tip: map(miter.tip), edges };
+};
+
+// How far `tip` lies from where the line from the corner through it leaves `other`: it crosses each edge whose normal n faces it at (n · p) / (n · tip) times the tip, and leaves at the nearest crossing.
+const alongMiter = (tip: Vector, other: OuterSide): number => {
+  const length = Math.sqrt(dot(tip, tip));
+  let exit = Number.POSITIVE_INFINITY;
+  for (const [point, normal] of other.edges) {
+    const toward = dot(normal, tip);
+    if (toward > 0) {
+      exit = Math.min(exit, (dot(normal, point) * length) / toward);
+    }
+  }
+  return Math.abs(length - exit);
+};
+
 // Whether a pen of one scale joins every corner of `geometry`, the stroked path as `matrix` maps it, as the pen `matrix` maps does, within 0.01 pt, apart from where a corner that goes nearly straight on slides along the stroke's own edge. ISO 32000-1:2008, 8.4.3.5: a corner is mitered or beveled by the angle between its segments in user space, where the source measures it, while the written stroke measures it as mapped.
 const keepsMiters = (geometry: PathGeometry, width: number, limit: number, matrix: AffineMatrix): boolean => {
   const [a, b, c, d] = matrix;
   const determinant = a * d - b * c;
   const toUser = ([x, y]: Vector): Vector => unit([(d * x - c * y) / determinant, (a * y - b * x) / determinant]);
   const radius = (width * singularValues(matrix).sum) / 4;
+  const map = ([x, y]: Vector): Vector => [a * x + c * y, b * x + d * y];
   // How far a join reaches past the bevel, which lies half the width over the ratio from the corner: nothing where the path goes straight on or is beveled.
   const spike = (miter: ReturnType<typeof miterTip>): number => (miter === undefined || miter.ratio > limit ? 0 : radius * (miter.ratio - 1 / miter.ratio));
   return geometry.subpaths.every(subpath =>
     subpathCorners(subpath).every(({ incoming, outgoing }) => {
-      const source = miterTip({ incoming: toUser(incoming), outgoing: toUser(outgoing) }, width / 2);
+      const [userIncoming, userOutgoing] = [toUser(incoming), toUser(outgoing)];
+      const source = miterTip({ incoming: userIncoming, outgoing: userOutgoing }, width / 2);
       const written = miterTip({ incoming, outgoing }, radius);
       if (spike(source) <= ACCURACY && spike(written) <= ACCURACY) {
         return true;
       }
-      if (source === undefined || written === undefined || source.ratio > limit || written.ratio > limit) {
-        return false;
+      if (
+        source !== undefined &&
+        written !== undefined &&
+        source.ratio <= limit &&
+        written.ratio <= limit &&
+        distance(map(source.tip), written.tip) <= ACCURACY
+      ) {
+        return true;
       }
-      const [x, y] = source.tip;
-      return distance([a * x + c * y, b * x + d * y], written.tip) <= ACCURACY;
+      const sourceSide = outerSide(userIncoming, userOutgoing, width / 2, limit, map);
+      const writtenSide = outerSide(incoming, outgoing, radius, limit, vector => vector);
+      return (
+        sourceSide !== undefined &&
+        writtenSide !== undefined &&
+        (sourceSide.tip === undefined || alongMiter(sourceSide.tip, writtenSide) <= ACCURACY) &&
+        (writtenSide.tip === undefined || alongMiter(writtenSide.tip, sourceSide) <= ACCURACY)
+      );
     }),
   );
 };

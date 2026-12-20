@@ -1,9 +1,10 @@
 import type { PathGeometry, Point, Segment } from '../model/illustratorDocument.ts';
 import type { AffineMatrix } from './convertPageToItems.ts';
 
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { dashRange, keepsStroke, scaledDash, singularValues } from './transform.ts';
+import { ACCURACY, dashRange, keepsStroke, penWidth, scaledDash, singularValues } from './transform.ts';
 
 describe('singularValues', () => {
   it.each([
@@ -97,10 +98,84 @@ const jointed = (degrees: number): PathGeometry => {
   );
 };
 
+const opened = (start: Point, ...points: ReadonlyArray<Point>): PathGeometry =>
+  path(
+    start,
+    points.map(to => ({ kind: 'line', to })),
+    false,
+  );
+
+// A regular octagon of circumradius 1 about 0 0, its first vertex at 0° or at 22.5°, from the cosines √(2 + √2)/2, √2/2 and √(2 − √2)/2 of 22.5°, 45° and 67.5°.
+const [COS, HALF, SIN] = [Math.sqrt(2 + Math.SQRT2) / 2, Math.SQRT1_2, Math.sqrt(2 - Math.SQRT2) / 2];
+const OCTAGON = [
+  [1, 0],
+  [HALF, HALF],
+  [0, 1],
+  [-HALF, HALF],
+  [-1, 0],
+  [-HALF, -HALF],
+  [0, -1],
+  [HALF, -HALF],
+] as const satisfies Array<Point>;
+const TURNED_OCTAGON = [
+  [COS, SIN],
+  [SIN, COS],
+  [-SIN, COS],
+  [-COS, SIN],
+  [-COS, -SIN],
+  [-SIN, -COS],
+  [SIN, -COS],
+  [COS, -SIN],
+] as const satisfies Array<Point>;
+// The points scaled by 40 about 200 200, y scaled by 0.97 as mapped.
+const at = (u: number, v: number): Point => [200 + 40 * u, 0.97 * (200 + 40 * v)];
+const squashed = (points: ReadonlyArray<readonly [number, number]>): [Point, ...Array<Point>] => {
+  const [[x, y] = [0, 0], ...rest] = points;
+  return [at(x, y), ...rest.map(([u, v]) => at(u, v))];
+};
+
 describe('keepsStroke on miter joins', () => {
-  // ISO 32000-1:2008, 8.4.3.5: past its bevel a miter reaches half the width times sin² over cos of half the turn. Along the diagonal the tip slides by about 0.015 pt, which shows only where the join reaches beyond the stroke's edge: 0.0098 pt at 16° and 0.0104 pt at 16.5°.
-  it('judges a tip that slides along the edge only where the miter reaches more than 0.01 pt past its bevel', () => {
-    expect([0, 1e-6, 16, 16.5].map(degrees => keepsStroke(jointed(degrees), solid(1, 10), SQUASHED))).toStrictEqual([true, true, true, false]);
+  // Along the diagonal each tip slides along the other stroke's edge, about 0.011 pt from the other tip, and lies within 0.01 pt of the other outline along the miter up to a turn of 83.59°: the written tip lies 0.00999 pt past it at 83.5° and just over 0.01 pt at 83.6°.
+  it('keeps a joint whose tip slides along the stroke edge until a tip passes 0.01 pt from the other outline', () => {
+    expect([0, 1e-6, 83.5, 83.6].map(degrees => keepsStroke(jointed(degrees), solid(1, 10), SQUASHED))).toStrictEqual([true, true, true, false]);
+  });
+
+  // ISO 32000-1:2008, 8.4.3.5: past its bevel a miter reaches half the width times sin² over cos of half the turn, here 0.00982 pt at 37.5° and 0.01009 pt at 38° for the source's miter drawn at the written width, while the tips lie 0.013 pt apart and the written tip lies 0.0104 pt past the source outline along the miter.
+  it('keeps a corner whose miters reach at most 0.01 pt past their bevels', () => {
+    // The cosines and sines of 37.5° and 38°.
+    const turns = [
+      [0.7933533402912352, 0.6087614290087207],
+      [0.788010753606722, 0.6156614753256582],
+    ] as const;
+    expect(turns.map(([cos, sin]) => keepsStroke(opened([-40, 0], [0, 0], [40 * cos, 0.8 * 40 * sin]), solid(0.2, 10), [1, 0, 0, 0.8, 0, 0]))).toStrictEqual([
+      true,
+      false,
+    ]);
+  });
+
+  // A corner turning by 120°, whose tips lie 0.00998 pt apart at a width of 1.33 and 0.01006 pt at 1.34, while along the miter the written tip lies twice as far past the source outline.
+  it('keeps a corner whose tip as mapped lies within 0.01 pt of the written tip', () => {
+    const corner = opened([-40, 0], [0, 0], [-20, 0.97 * 20 * Math.sqrt(3)]);
+    expect([1.33, 1.34].map(width => keepsStroke(corner, solid(width, 10), SQUASHED))).toStrictEqual([true, false]);
+  });
+
+  // The tips lie up to 0.0139 pt apart, and each lies within 0.0059 pt of the other outline along the miter with a vertex at 0° and within 0.0081 pt with one at 22.5°.
+  it('keeps the corners of a regular octagon 1 pt wide whose sides scale by 1 and 0.97, either way round', () => {
+    expect([OCTAGON, TURNED_OCTAGON].map(points => keepsStroke(polygon(...squashed(points)), solid(1, 10), SQUASHED))).toStrictEqual([true, true]);
+  });
+
+  // At the diagonal corners the written tip passes the source outline by 0.01 pt along the miter at a width of 1.71496, while the tips lie 0.024 pt apart there.
+  it('refuses the octagon once a tip lies more than 0.01 pt from the other outline along the miter', () => {
+    expect([1.714, 1.715].map(width => keepsStroke(polygon(...squashed(OCTAGON)), solid(width, 10), SQUASHED))).toStrictEqual([true, false]);
+  });
+
+  // One corner of the turned octagon each way: up a vertical side onto a diagonal, where the source tip passes the written outline first, at a width of 1.23721, while the written tip stays within 0.0003 pt of the source outline; and down a diagonal onto a horizontal side, the other way round, at 1.23569.
+  it.each([
+    { case: 'the source tip from the written outline', points: [TURNED_OCTAGON[7], TURNED_OCTAGON[0], TURNED_OCTAGON[1]], widths: [1.237, 1.238] },
+    { case: 'the written tip from the source outline', points: [TURNED_OCTAGON[0], TURNED_OCTAGON[1], TURNED_OCTAGON[2]], widths: [1.235, 1.236] },
+  ])('measures $case', ({ points, widths }) => {
+    const corner = opened(...squashed(points));
+    expect(widths.map(width => keepsStroke(corner, solid(width, 10), SQUASHED))).toStrictEqual([true, false]);
   });
 
   // The tip of a right angle's miter moves by √2 · 0.0075 pt, 0.0106.
@@ -140,5 +215,81 @@ describe('keepsStroke on miter joins', () => {
 
   it('judges a mirrored path as the path itself', () => {
     expect([1, 1.001].map(stretch => mirrored(stretch))).toStrictEqual([true, false]);
+  });
+});
+
+// A margin of 1e-9 keeps rounding from deciding a corner on either side of a limit.
+const clear = (value: number, bound: number): boolean => Math.abs(value - bound) > 1e-9 * bound;
+
+describe('properties', () => {
+  type Vector = readonly [number, number];
+  const unit = ([x, y]: Vector): Vector => [x / Math.sqrt(x * x + y * y), y / Math.sqrt(x * x + y * y)];
+  const apply = ([a, b, c, d]: AffineMatrix, [x, y]: Vector): Vector => [a * x + c * y, b * x + d * y];
+  // ISO 32000-1:2008, 8.4.3.5: a corner turning from `incoming` to `outgoing` meets at an angle φ with cos φ = −incoming · outgoing, and its miter tip lies 1 / sin(φ/2) times half the width from the corner, along the bisector of the two edge normals on the outer side, where the ratio of miter length to width is 1 / sin(φ/2) as well.
+  const miter = (incoming: Vector, outgoing: Vector, radius: number): { readonly tip: Vector; readonly ratio: number } => {
+    const ratio = 1 / Math.sqrt((1 + incoming[0] * outgoing[0] + incoming[1] * outgoing[1]) / 2);
+    const outward = incoming[0] * outgoing[1] - incoming[1] * outgoing[0] > 0 ? 1 : -1;
+    const [x, y] = unit([outward * (incoming[1] + outgoing[1]), -outward * (incoming[0] + outgoing[0])]);
+    return { tip: [radius * ratio * x, radius * ratio * y], ratio };
+  };
+  // A fraction from 0 to 1 in steps of a millionth, spread evenly where a double would favour its bounds.
+  const fraction = fc.integer({ min: 0, max: 1_000_000 }).map(steps => steps / 1_000_000);
+  const between = (low: number, high: number) => fraction.map(part => low + (high - low) * part);
+  // A corner turning left or right by up to 180°, three times in four by 60° or more, where the tip-to-tip clause decides; a pen of 0.05 to 20 pt; a matrix that turns, mirrors or not, scales by 0.1 to 10 and then unevenly by up to what penWidth accepts.
+  const corner = fc
+    .record({
+      heading: between(0, 2 * Math.PI),
+      turn: fc.oneof({ arbitrary: between(Math.PI / 3, Math.PI), weight: 3 }, { arbitrary: between(0, Math.PI / 3), weight: 1 }),
+      left: fc.boolean(),
+      width: fraction.map(part => 0.05 * 400 ** part),
+      limit: between(1, 20),
+      angle: between(0, 2 * Math.PI),
+      mirror: fc.boolean(),
+      scale: fraction.map(part => 0.1 * 100 ** part),
+      uneven: fc.tuple(between(-1, 1), between(-1, 1), between(-1, 1), between(-1, 1)),
+    })
+    .map(({ heading, turn, left, width, limit, angle, mirror, scale, uneven }) => {
+      const reach = 0.04 / width;
+      const side = mirror ? -1 : 1;
+      const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+      const matrix: AffineMatrix = [
+        scale * cos + reach * uneven[0],
+        scale * sin + reach * uneven[1],
+        -side * scale * sin + reach * uneven[2],
+        side * scale * cos + reach * uneven[3],
+        0,
+        0,
+      ];
+      const outgoing = heading + (left ? turn : -turn);
+      const incoming: Vector = [Math.cos(heading), Math.sin(heading)];
+      return { incoming, outgoing: [Math.cos(outgoing), Math.sin(outgoing)] as const, width, limit, matrix };
+    })
+    .filter(({ incoming, outgoing, width, limit, matrix }) => {
+      const written = penWidth(width, matrix);
+      const cross = incoming[0] * outgoing[1] - incoming[1] * outgoing[0];
+      if (written === undefined || Math.abs(cross) < 1e-6 || incoming[0] * outgoing[0] + incoming[1] * outgoing[1] < -0.999) {
+        return false;
+      }
+      const source = miter(incoming, outgoing, width / 2);
+      const target = miter(unit(apply(matrix, incoming)), unit(apply(matrix, outgoing)), written / 2);
+      if (!clear(source.ratio, limit) || !clear(target.ratio, limit)) {
+        return false;
+      }
+      // How far each miter, drawn at the written width, reaches past its bevel, which lies half the width over the ratio from the corner.
+      const spike = ({ ratio }: typeof source): number => (ratio > limit ? 0 : (written / 2) * (ratio - 1 / ratio));
+      const [x, y] = apply(matrix, source.tip);
+      const apart = Math.sqrt((x - target.tip[0]) * (x - target.tip[0]) + (y - target.tip[1]) * (y - target.tip[1]));
+      const spikes = spike(source) <= ACCURACY - 1e-9 && spike(target) <= ACCURACY - 1e-9;
+      return spikes || (source.ratio < limit && target.ratio < limit && apart <= ACCURACY - 1e-9);
+    });
+
+  it('keeps every corner whose tips lie within 0.01 pt of each other or whose miters both reach at most 0.01 pt past their bevels', () => {
+    fc.assert(
+      fc.property(corner, ({ incoming, outgoing, width, limit, matrix }) => {
+        const [x, y] = apply(matrix, incoming);
+        const [u, v] = apply(matrix, outgoing);
+        expect(keepsStroke(opened([-40 * x, -40 * y], [0, 0], [40 * u, 40 * v]), solid(width, limit), matrix)).toBe(true);
+      }),
+    );
   });
 });
