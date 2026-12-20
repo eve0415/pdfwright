@@ -156,11 +156,16 @@ const growBox = (box: Box | undefined, x: number, y: number): Box =>
 const unionBox = (box: Box | undefined, other: Box | undefined): Box | undefined =>
   other === undefined ? box : growBox(growBox(box, other[0], other[1]), other[2], other[3]);
 
+// 2^500, and 2^−520, which scales control values past 2^500 below 2^504, so that the discriminant's terms stay below 2^1014 rather than overflow and drop the turning point. A power of two scales exactly, so the roots do not move.
+const EXTREMA_SCALED_PAST = 3.273390607896142e150;
+const EXTREMA_SCALE = 2.913414348125081e-157;
+
 // The values of t in (0, 1) where one coordinate of a cubic Bézier curve with control values p0 to p3 has a turning point: the roots of its derivative, (d0 − 2d1 + d2)t² + 2(d1 − d0)t + d0, where di is p(i+1) − p(i).
 const extrema = (p0: number, p1: number, p2: number, p3: number): Array<number> => {
-  const d0 = p1 - p0;
-  const d1 = p2 - p1;
-  const d2 = p3 - p2;
+  const scale = Math.max(Math.abs(p0), Math.abs(p1), Math.abs(p2), Math.abs(p3)) > EXTREMA_SCALED_PAST ? EXTREMA_SCALE : 1;
+  const d0 = p1 * scale - p0 * scale;
+  const d1 = p2 * scale - p1 * scale;
+  const d2 = p3 * scale - p2 * scale;
   const a = d0 - 2 * d1 + d2;
   const b = 2 * (d1 - d0);
   const roots = a === 0 ? (b === 0 ? [] : [-d0 / b]) : discriminantRoots(a, b, d0);

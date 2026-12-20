@@ -1003,6 +1003,13 @@ describe('walkGlyph with points past what a double holds', () => {
       invalidAt(at),
     ]);
   });
+
+  it.each([509, 510, 511, 1023])('widens the box to the turning point of a curve whose control values reach 2^%i', exponent => {
+    // The x control values 0, h, 0 and 0 turn at t = 1/3, where the curve reaches 4h/9: 0.4444444444444445·h as 3(1 − t)²t rounds. Past 2^509 the derivative's discriminant overflows unless the values are scaled.
+    const h = { raw: charstringPowerOfTwo(exponent) };
+    const font = fontOf(program(0, 0, 'rmoveto', h, 0, h, 'neg', 0, 0, 0, 'rrcurveto', 'endchar'));
+    expect(walkGlyph(font.table, font.layout, 1).bounds).toStrictEqual([0, 0, 0.4444444444444445 * 2 ** exponent, 0]);
+  });
 });
 
 // The offset of a charstring's first byte in the CFF table.
