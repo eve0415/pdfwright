@@ -1727,6 +1727,28 @@ describe('filterLayers', () => {
         },
       );
 
+      // The pattern, drawn first, holds T, whose Resources are the pruned ones, as does object 1000 through F0; object 1000 differs only because it holds them, so a map keeping one holder for them would leave its copy unpruned.
+      it('writes the pruned Resources into each holder of them when one holder is a font Resources and another a pattern Resources', () => {
+        const fixture = withResources(`/Font<</F0 ${chainFont(0)}>>/Pattern<</P 2020 0 R>>`, [
+          { number: 999, body: streamBody('', '1000 0 d0 BT /F0 1 Tf ET') },
+          { number: 1000, body: `<</Font<</F0 ${chainFont(5)}>>>>` },
+          { number: 1005, body: '<</ColorSpace<</CS[/Indexed/DeviceRGB 0<000000>]>>/Properties<</X<<>>>>>>' },
+          {
+            number: 2020,
+            body: streamBody(
+              `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 4 4]/XStep 4/YStep 4/Resources<</Font<</T ${chainFont(5)}>>>>`,
+              'BT /T 1 Tf (A) Tj ET',
+            ),
+          },
+        ]);
+        const bytes = textPdfBytes({
+          pages: [{ content: `/Pattern cs /P scn 0 0 8 8 re f ${CHAIN_TEXT}`, resources: fixture.resources, mediaBox: '0 0 64 64' }],
+          objects: fixture.objects,
+          catalog: fixture.catalog,
+        });
+        expect(placedChain(bytes, 100)).toStrictEqual([['Font', 'Pattern'], ['Font'], ['ColorSpace']]);
+      });
+
       // A walk that read every font written directly again until nothing more changed would read the 84 entries of the chain once for each of its 84 links.
       it('charges each font written directly once and each holder once while it finds the copies that differ, under a budget of exactly the placement', () => {
         expect(() => {
