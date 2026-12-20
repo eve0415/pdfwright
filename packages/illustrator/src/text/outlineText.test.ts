@@ -458,8 +458,8 @@ describe('outlineText', () => {
       expect(outlined(TRUE_TYPE, 'o', { fontSize: 16, matrix: [1, 0, 0, 1, 0, 0], fill: BLACK, maxItemPoints: Number.MAX_SAFE_INTEGER }).items).toHaveLength(1);
     });
 
-    it('is 2,097,152 by default, which 32 glyphs of 65,535 points and one of 33 pass by one point', () => {
-      // `a` is one contour of 65,535 points on the curve and `b` one of 33.
+    it('is 2,097,152 by default, which 32 glyphs of 65,535 points and one of 32 reach and one of 33 pass by one point', () => {
+      // `a` is one contour of 65,535 points on the curve, `b` one of 33 and `c` one of 32.
       const font = parseOpenTypeFont(
         syntheticTrueType({
           name: 'Points',
@@ -467,15 +467,22 @@ describe('outlineText', () => {
             { advance: 512, box: [0, 0, 512, 512] },
             { advance: 0, contours: [pointRow(65_535)] },
             { advance: 0, contours: [pointRow(33)] },
+            { advance: 0, contours: [pointRow(32)] },
           ],
           characters: [
             [0x61, 1],
             [0x62, 2],
+            [0x63, 3],
           ],
         }),
       );
-      expect([font.glyphOutline(1)?.points.length, font.glyphOutline(2)?.points.length]).toStrictEqual([2 * 65_535, 2 * 33]);
-      throwsItemPoints(() => outlineText(font, `${'a'.repeat(32)}b`, { fontSize: 12, matrix: [1, 0, 0, 1, 100, 100], fill: BLACK }));
+      expect([1, 2, 3].map(glyph => font.glyphOutline(glyph)?.points.length)).toStrictEqual([2 * 65_535, 2 * 33, 2 * 32]);
+      const filledLabel = { fontSize: 12, matrix: [1, 0, 0, 1, 100, 100], fill: BLACK } as const;
+      throwsItemPoints(() => outlineText(font, `${'a'.repeat(32)}b`, filledLabel));
+      // A label within the limit is built, glyph by glyph, which a dashed hairline under a matrix that scales x twice as much as y refuses at the first `a`, before the other 2,031,617 points are built.
+      const dashed = { fontSize: 12, matrix: [2, 0, 0, 1, 100, 100], stroke: { paint: BLACK.paint, width: 0, dash: { array: [3], phase: 0 } } } as const;
+      expect(() => outlineText(font, `${'a'.repeat(32)}c`, dashed)).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-transform' }));
+      throwsItemPoints(() => outlineText(font, `${'a'.repeat(32)}b`, dashed));
     });
   });
 });
