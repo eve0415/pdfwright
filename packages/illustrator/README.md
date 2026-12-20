@@ -147,7 +147,7 @@ The Illustrator entry of the page's PieceInfo is replaced and other applications
 
 The call returns `digest`, 16 bytes of MD5 over the native copy with each raster plane counted as the MD5 digest of its samples, which changes with the native copy and not with `level`. Pass it as the second string of the file identifier, `document.save({ fileIdentifier: [first, digest] })`, where `first` is the first string of the source's `ID` in `document.structure.trailer`, or the digest itself when the source has none (14.4).
 
-A file written this way has not yet been opened in Illustrator. The only files of this container Illustrator has opened are PDF 1.5, which `compatibility: 'illustrator-17'` writes, while a page from another writer can have any version.
+A file written this way has not yet been opened in Illustrator. Manual-check file `17-attached-page.ai`, written by `scripts/writeIllustratorManualCheckSet.ts`, is a page `@pdfwright/core` drew at PDF 1.7 with the native copy of the same artwork attached. The only files of this container Illustrator has opened are PDF 1.5, which `compatibility: 'illustrator-17'` writes, while a page from another writer can have any version.
 
 ## Reading the native data
 
