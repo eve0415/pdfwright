@@ -37,7 +37,7 @@ interface Scene {
 const PAGE_WIDTH = 160;
 const PAGE_HEIGHT = 120;
 
-const ITEM: ReadonlyArray<Operation> = [
+const TIGHT_TURN: ReadonlyArray<Operation> = [
   ['m', 80, 80],
   ['c', 70, 30, 80, 30, 70, 60],
 ];
@@ -49,10 +49,10 @@ const CORNER: ReadonlyArray<Operation> = [
 const plain = { join: 'miter', limit: 10, dash: [], phase: 0, closed: false } as const;
 
 const SCENES: ReadonlyArray<Scene> = [
-  { ...plain, name: 'a tightly turning curve', width: 9, operations: ITEM, lowestOnCurve: true },
-  { ...plain, name: 'the tightly turning curve closed', width: 9, operations: ITEM, closed: true, lowestOnCurve: true },
-  { ...plain, name: 'the tightly turning curve with bevel joins', width: 9, join: 'bevel', operations: ITEM, lowestOnCurve: true },
-  { ...plain, name: 'the tightly turning curve dashed', width: 9, dash: [30, 4], operations: ITEM, lowestOnCurve: true },
+  { ...plain, name: 'a tightly turning curve', width: 9, operations: TIGHT_TURN, lowestOnCurve: true },
+  { ...plain, name: 'the tightly turning curve closed', width: 9, operations: TIGHT_TURN, closed: true, lowestOnCurve: true },
+  { ...plain, name: 'the tightly turning curve with bevel joins', width: 9, join: 'bevel', operations: TIGHT_TURN, lowestOnCurve: true },
+  { ...plain, name: 'the tightly turning curve dashed', width: 9, dash: [30, 4], operations: TIGHT_TURN, lowestOnCurve: true },
   {
     ...plain,
     name: 'a cusp',
@@ -202,7 +202,7 @@ const lowestRow = ({ width, height, ink }: InkImage): number => {
   return -1;
 };
 
-// The worst share either reference gave a correct stroke was 0.40 %, at the real closing joint of the closed curve at 720 pixels per inch, where a curve's end takes its direction from its last flattened chord rather than its tangent; a join drawn at each flattened piece differed by 1.08 % or more on every scene it changed.
+// The worst share either reference gave a correct stroke was 0.40 %, at the real closing joint of the closed curve at 720 pixels per inch, where a curve's end takes its direction from its last flattened chord rather than its tangent; a join drawn at each flattened piece differed by 1.07 % or more on every scene it changed.
 const GROSS_SHARE = 0.0075;
 
 describe.each(RESOLUTIONS)('at %i pixels per inch', pixelsPerInch => {
