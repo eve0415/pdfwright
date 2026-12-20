@@ -71,25 +71,26 @@ const unit = ([x, y]: Vector): Vector => {
   return [x / length, y / length];
 };
 
-// Whether a pen of one scale joins every corner of `geometry`, the stroked path as `matrix` maps it, as the pen `matrix` maps does, within 0.01 pt. ISO 32000-1:2008, 8.4.3.5: a corner is mitered or beveled by the angle between its segments in user space, where the source measures it, while the written stroke measures it as mapped.
+// Whether a pen of one scale joins every corner of `geometry`, the stroked path as `matrix` maps it, as the pen `matrix` maps does, within 0.01 pt, apart from where a corner that goes nearly straight on slides along the stroke's own edge. ISO 32000-1:2008, 8.4.3.5: a corner is mitered or beveled by the angle between its segments in user space, where the source measures it, while the written stroke measures it as mapped.
 const keepsMiters = (geometry: PathGeometry, width: number, limit: number, matrix: AffineMatrix): boolean => {
   const [a, b, c, d] = matrix;
   const determinant = a * d - b * c;
   const toUser = ([x, y]: Vector): Vector => unit([(d * x - c * y) / determinant, (a * y - b * x) / determinant]);
   const radius = (width * singularValues(matrix).sum) / 4;
-  const spike = (ratio: number): number => radius * (ratio - 1 / ratio);
+  // How far a join reaches past the bevel, which lies half the width over the ratio from the corner: nothing where the path goes straight on or is beveled.
+  const spike = (miter: ReturnType<typeof miterTip>): number => (miter === undefined || miter.ratio > limit ? 0 : radius * (miter.ratio - 1 / miter.ratio));
   return geometry.subpaths.every(subpath =>
     subpathCorners(subpath).every(({ incoming, outgoing }) => {
       const source = miterTip({ incoming: toUser(incoming), outgoing: toUser(outgoing) }, width / 2);
       const written = miterTip({ incoming, outgoing }, radius);
-      const sourceMiters = source !== undefined && source.ratio <= limit;
-      const writtenMiters = written !== undefined && written.ratio <= limit;
-      if (sourceMiters && writtenMiters) {
-        const [x, y] = source.tip;
-        return distance([a * x + c * y, b * x + d * y], written.tip) <= ACCURACY;
+      if (spike(source) <= ACCURACY && spike(written) <= ACCURACY) {
+        return true;
       }
-      // Where one miters and the other bevels, they differ by the spike past the bevel, which lies half the width over the ratio from the corner.
-      return (!sourceMiters || spike(source.ratio) <= ACCURACY) && (!writtenMiters || spike(written.ratio) <= ACCURACY);
+      if (source === undefined || written === undefined || source.ratio > limit || written.ratio > limit) {
+        return false;
+      }
+      const [x, y] = source.tip;
+      return distance([a * x + c * y, b * x + d * y], written.tip) <= ACCURACY;
     }),
   );
 };
@@ -97,15 +98,19 @@ const keepsMiters = (geometry: PathGeometry, width: number, limit: number, matri
 // The unevenness, as a part of a matrix's scale, that rounding in composing matrices leaves in one that scales both axes alike.
 const ROUNDING = 2 ** -40;
 
+interface StrokeLine {
+  readonly width: number;
+  readonly join: LineJoin;
+  readonly miterLimit: number;
+  readonly dash: ReadonlyArray<unknown>;
+}
+
 /** Whether a stroke of one scale, `penWidth` wide and dashed by `scaledDash`, keeps every miter join and dash end within 0.01 pt of where the pen of `matrix` draws it along `geometry`, the stroked path as `matrix` maps it; `line` is in user space. */
-export const keepsStroke = (
-  geometry: PathGeometry,
-  { width, join, miterLimit, dash }: { readonly width: number; readonly join: LineJoin; readonly miterLimit: number; readonly dash: ReadonlyArray<unknown> },
-  matrix: AffineMatrix,
-): boolean => {
+export const keepsStroke = (geometry: PathGeometry, line: StrokeLine, matrix: AffineMatrix): boolean => {
   const scales = singularValues(matrix);
   return (
     scales.difference <= scales.sum * ROUNDING ||
-    ((dash.length === 0 || keepsDashes(geometry, scales)) && (join !== 'miter' || width === 0 || keepsMiters(geometry, width, miterLimit, matrix)))
+    ((line.dash.length === 0 || keepsDashes(geometry, scales)) &&
+      (line.join !== 'miter' || line.width === 0 || keepsMiters(geometry, line.width, line.miterLimit, matrix)))
   );
 };

@@ -966,6 +966,25 @@ describe('convertPageToItems', () => {
       expect(convert(stroked('', '5 5 m h')).placements).toStrictEqual([{ item: undefined, refused: [], approximated: [] }]);
     });
 
+    // The joints of a circle of four curves turned by 30° and 45° and an anchor on a straight side go straight on but for the rounding of their coordinates, so their miters have no tip to move.
+    it('converts an unevenly placed circle and a path with an anchor on a straight side', () => {
+      const squashed: PagePlacement = { matrix: [1, 0, 0, 0.97, 0, 0], clip: rectangle(0, 0, 200, 97) };
+      const refused = (content: string) => convert({ content: `0 0 0 1 K 1 w ${content} h S` }, { placements: [squashed] }).placements[0]?.refused;
+      const curves = [1, 0, 1, 0.5522847498, 0.5522847498, 1, 0, 1, -0.5522847498, 1, -1, 0.5522847498, -1, 0, -1, -0.5522847498, -0.5522847498, -1, 0, -1];
+      curves.push(0.5522847498, -1, 1, -0.5522847498, 1, 0);
+      const circle = (cos: number, sin: number): string => {
+        const points = Array.from({ length: curves.length / 2 }, (_, at) => {
+          const [x = 0, y = 0] = curves.slice(2 * at, 2 * at + 2);
+          return `${(100 + 40 * (cos * x - sin * y)).toFixed(5)} ${(50 + 40 * (sin * x + cos * y)).toFixed(5)}`;
+        });
+        return points.map((point, at) => (at === 0 ? `${point} m` : at % 3 === 0 ? `${point} c` : point)).join(' ');
+      };
+      expect([refused(circle(0.8660254037844387, 0.5)), refused(circle(Math.SQRT1_2, Math.SQRT1_2))]).toStrictEqual([[], []]);
+      expect(refused('2 j 20 20 m 60 43 l 100 66 l 40 90 l')).toStrictEqual([]);
+      // Without the bevels, the three corners themselves move by more.
+      expect(refused('20 20 m 100 66 l 40 90 l')).toStrictEqual([{ construct: 'stroke-transform', count: 1 }]);
+    });
+
     it('keeps the fill B paints with a stroke whose dash the writer refuses', () => {
       expect(convert({ content: `${CMYK} 0 0 0 1 K [3 2] -1 d ${SQUARE.replace('f', 'B')}` }).placements).toStrictEqual([
         { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [SQUARE_ITEM] }, refused: [{ construct: 'stroke-style', count: 1 }], approximated: [] },

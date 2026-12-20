@@ -59,7 +59,38 @@ const solid = (width: number, miterLimit: number) => ({ width, join: 'miter', mi
 const spike = (stretch: number): PathGeometry => polygon([99 * stretch, 20], [100 * stretch, 100], [101 * stretch, 20]);
 const mirrored = (stretch: number): boolean => keepsStroke(diamond(-stretch), solid(10, 1.4143), [-stretch, 0, 0, 1, 0, 0]);
 
+// The point `length` from 0 0 at `turn` degrees past the diagonal, y scaled by 0.97 as mapped.
+const diagonal = (length: number, turn: number): Point => {
+  const angle = ((45 + turn) * Math.PI) / 180;
+  return [length * Math.cos(angle), 0.97 * length * Math.sin(angle)];
+};
+
+// An open path up to a joint on the diagonal, where it turns by `degrees`, half before and half after, and on, y scaled by 0.97 as mapped.
+const SQUASHED: AffineMatrix = [1, 0, 0, 0.97, 0, 0];
+const jointed = (degrees: number): PathGeometry => {
+  const [x, y] = diagonal(40, degrees / 2);
+  return path(
+    [-Number(diagonal(40, -degrees / 2)[0]), -Number(diagonal(40, -degrees / 2)[1])],
+    [
+      { kind: 'line', to: [0, 0] },
+      { kind: 'line', to: [x, y] },
+    ],
+    false,
+  );
+};
+
 describe('keepsStroke on miter joins', () => {
+  // ISO 32000-1:2008, 8.4.3.5: past its bevel a miter reaches half the width times sin² over cos of half the turn. Along the diagonal the tip slides by about 0.015 pt, which shows only where the join reaches beyond the stroke's edge: 0.0098 pt at 16° and 0.0104 pt at 16.5°.
+  it('judges a tip that slides along the edge only where the miter reaches more than 0.01 pt past its bevel', () => {
+    expect([0, 1e-6, 16, 16.5].map(degrees => keepsStroke(jointed(degrees), solid(1, 10), SQUASHED))).toStrictEqual([true, true, true, false]);
+  });
+
+  // The tip of a right angle's miter moves by √2 · 0.0075 pt, 0.0106.
+  it('refuses the corners of a rectangle 1 pt wide whose sides scale by 1 and 0.97, and keeps those of one 0.9 pt wide', () => {
+    const rectangle = polygon([20, 19.4], [70, 19.4], [70, 67.9], [20, 67.9]);
+    expect([1, 0.9].map(width => keepsStroke(rectangle, solid(width, 10), SQUASHED))).toStrictEqual([false, true]);
+  });
+
   // ISO 32000-1:2008, 8.4.3.5: the miter length over the width of a right angle is √2, between 1.4138 and 1.4143.
   it.each([
     { case: 'a corner mitered in user space and beveled as mapped', stretch: 1.001, stroke: solid(10, 1.4143), keeps: false },
@@ -83,7 +114,10 @@ describe('keepsStroke on miter joins', () => {
     const [cos, sin] = [0.5150380749100544, 0.8571673007021122];
     const at = (x: number, y: number): Point => [cos * x - sin * y, sin * x + cos * y];
     const square = polygon(at(0, 0), at(30, 40), at(-10, 70), at(-40, 30));
-    expect(keepsStroke(square, solid(10, Math.SQRT2), [cos, sin, -sin, cos, 0, 0])).toBe(true);
+    // The second matrix differs in the last binary digit of one entry, as a product of matrices does.
+    for (const last of [cos, cos + Number.EPSILON / 2]) {
+      expect(keepsStroke(square, solid(10, Math.SQRT2), [cos, sin, -sin, last, 0, 0])).toBe(true);
+    }
   });
 
   it('judges a mirrored path as the path itself', () => {
