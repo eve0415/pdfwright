@@ -29,7 +29,7 @@ export interface AttachIllustratorDataOptions {
 
 /** What `attachIllustratorData` gives back. */
 export interface AttachIllustratorDataResult {
-  /** 16 bytes, the MD5 digest of the native copy with each raster plane counted as the MD5 digest of its samples, for the second string of the file identifier (ISO 32000-1:2008, 14.4). */
+  /** 16 bytes, the MD5 digest of the native copy with each raster plane counted as the MD5 digest of its samples, or, for a plane made with `md5: false`, of its Adler-32 checksum and byte length (RFC 1950, 2.2), for the second string of the file identifier (ISO 32000-1:2008, 14.4). */
   readonly digest: Uint8Array<ArrayBuffer>;
 }
 
