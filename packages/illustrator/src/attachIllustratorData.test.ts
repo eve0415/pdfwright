@@ -273,6 +273,18 @@ describe('attachIllustratorData', () => {
     const integerPieceInfo = builtPage({ entries: '/PieceInfo 5' });
     const selfPieceInfo = builtPage({ entries: '/PieceInfo 3 0 R' });
     const resourcesPieceInfo = builtPage({ entries: '/Resources 5 0 R/PieceInfo 5 0 R', objects: [{ number: 5, body: '<</ProcSet[/PDF]>>' }] });
+    const inheritedResourcesPieceInfo = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/Resources 5 0 R>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/PieceInfo 5 0 R>>' },
+          { number: 5, body: '<</ProcSet[/PDF]>>' },
+        ],
+      },
+    ]).bytes;
     const twoArtboards: IllustratorDocument = {
       ...artwork(),
       artboards: [
@@ -304,6 +316,13 @@ describe('attachIllustratorData', () => {
       { case: 'a PieceInfo that is an integer', pdf: integerPieceInfo, model: artwork(), error: ParseError, field: { offset: 0 } },
       { case: 'a PieceInfo that is the page itself', pdf: selfPieceInfo, model: asciiArtwork, error: ParseError, field: { offset: 0 } },
       { case: 'a PieceInfo that is the page’s resource dictionary', pdf: resourcesPieceInfo, model: asciiArtwork, error: ParseError, field: { offset: 0 } },
+      {
+        case: 'a PieceInfo that is the resource dictionary the page inherits',
+        pdf: inheritedResourcesPieceInfo,
+        model: asciiArtwork,
+        error: ParseError,
+        field: { offset: 0 },
+      },
     ] as const;
 
     it.each(cases)('refuses $case and leaves both saves as an untouched load’s', ({ pdf, model, error, field }) => {
