@@ -18,7 +18,8 @@ export interface ConvertSettings {
   readonly maxTintEvaluationBytes: number;
 }
 
-const DEFAULT_MAX_ITEM_POINTS = 2 ** 21;
+/** The default of `maxItemPoints`, 2,097,152. */
+export const DEFAULT_MAX_ITEM_POINTS: number = 2 ** 21;
 const DEFAULT_MAX_RASTER_BYTES = 2 ** 28;
 const DEFAULT_MAX_TINT_EVALUATION_BYTES = 2 ** 28;
 
@@ -30,13 +31,13 @@ const refuse = (argument: string, message: string): never => refuseIn('convertPa
 
 const isObject = (value: unknown): value is object => typeof value === 'object' && value !== null;
 
-// A limit given, or undefined; anything but a positive safe integer is refused.
-const limit = (value: unknown, name: string): number | undefined => {
+/** A limit given, or undefined; anything but a positive safe integer is refused with InvalidArgumentError naming `caller` and `options.<name>`. */
+export const limit = (value: unknown, name: string, caller = 'convertPageToItems'): number | undefined => {
   if (value === undefined) {
     return undefined;
   }
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
-    return refuse(`options.${name}`, 'must be a positive safe integer');
+    return refuseIn(caller, `options.${name}`, 'must be a positive safe integer');
   }
   return value;
 };
@@ -247,14 +248,17 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
   };
 };
 
-/** The points of the items of a conversion, counted across its placements against `maxItemPoints` before each item is added (CWE-770). */
+/** The points of the items of a call, counted against `maxItemPoints` before each item is built or added (CWE-770): across the placements of `convertPageToItems`, or over the glyphs of an `outlineText` label. */
 export class ItemPoints {
   private readonly maxItemPoints: number;
+  private readonly caller: string;
   private counted = 0;
   private held = 0;
 
-  constructor(maxItemPoints: number) {
+  /** `caller` names the function whose refusal the ResourceLimitError reports. */
+  constructor(maxItemPoints: number, caller: string) {
     this.maxItemPoints = maxItemPoints;
+    this.caller = caller;
   }
 
   /** Counts `points` more, or throws ResourceLimitError `max-item-points` where they would take the call past `maxItemPoints`. */
@@ -266,7 +270,7 @@ export class ItemPoints {
   /** Throws ResourceLimitError `max-item-points` where `points` more would take the call past `maxItemPoints` with the points held, counting none of them, so that items can be checked before they are built. */
   ensure(points: number): void {
     if (points > this.maxItemPoints - this.counted - this.held) {
-      throw new ResourceLimitError('max-item-points', `convertPageToItems: the items' points exceed maxItemPoints (${String(this.maxItemPoints)})`);
+      throw new ResourceLimitError('max-item-points', `${this.caller}: the items' points exceed maxItemPoints (${String(this.maxItemPoints)})`);
     }
   }
 
