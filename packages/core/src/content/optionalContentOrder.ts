@@ -26,8 +26,8 @@ export interface OrderReading {
   readonly count: (entries: number) => void;
   /** Whether a reference names a group the configuration lists; a reference that does not is left out. */
   readonly listed: (reference: PdfReference) => boolean;
-  /** Decodes the bytes of a label. */
-  readonly decode: (bytes: Uint8Array) => TextString;
+  /** Decodes the bytes of a label, given with the item the label was read from, a reference where the label is an indirect string. */
+  readonly decode: (bytes: Uint8Array, item: PdfDirectObject) => TextString;
   /** Told of each array left out: one reached again while it is being read, or an Order that is not an array. */
   readonly leftOut: (why: 'cycle' | 'not-array') => void;
 }
@@ -97,7 +97,7 @@ export const readOptionalContentOrder = (value: PdfDirectObject | undefined, rea
     reading.count(array.items.length);
     const [first] = array.items;
     const labelValue = first === undefined ? undefined : reading.read(first);
-    const label = labelValue?.kind === 'string' ? { text: reading.decode(labelValue.bytes), bytes: labelValue.bytes } : undefined;
+    const label = first !== undefined && labelValue?.kind === 'string' ? { text: reading.decode(labelValue.bytes, first), bytes: labelValue.bytes } : undefined;
     if (key !== undefined) {
       active.add(key);
     }
