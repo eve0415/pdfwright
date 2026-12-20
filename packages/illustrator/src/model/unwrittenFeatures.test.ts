@@ -27,31 +27,10 @@ const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
   lastModified: date,
 });
 const stroked = (style: Partial<Stroke>, closed?: boolean): Item => ({ kind: 'path', geometry: square(closed), stroke: { paint: black, width: 1, ...style } });
-describe('fields the writer reads but does not write', () => {
+describe('default fields and refused artboards', () => {
   it('writes the same bytes for the closing and stroke style fields at their defaults as without them', () => {
     const defaults = writeIllustratorPdf(board([stroked({ cap: 'butt', join: 'miter', miterLimit: 10, dash: { array: [], phase: 0 } }, true)]));
     expect(defaults).toStrictEqual(writeIllustratorPdf(board([stroked({})])));
-  });
-
-  // Each value is one step from the default, and each place is reached through a group, a clipping group's clip or a compound path's second member.
-  it.each([
-    { case: 'an open subpath', item: stroked({}, false), reason: 'illustrator-open-path' },
-    {
-      case: 'an open clip in a group',
-      item: { kind: 'group', items: [{ kind: 'clipGroup', clip: square(false), items: [stroked({})] }] },
-      reason: 'illustrator-open-path',
-    },
-    {
-      case: 'an open second member of a compound path',
-      item: { kind: 'path', geometry: { subpaths: [...square().subpaths, ...square(false).subpaths] }, fill: { paint: black } },
-      reason: 'illustrator-open-path',
-    },
-  ] as const satisfies Array<{ case: string; item: Item; reason: string }>)('refuses $case with $reason', ({ item, reason }) => {
-    const write = (): void => {
-      writeIllustratorPdf(board([item]));
-    };
-    expect(write).toThrow(UnsupportedFeatureError);
-    expect(write).toThrow(expect.objectContaining({ reason }));
   });
 
   // A second artboard that validates on its own, so only the count is refused.
@@ -62,20 +41,6 @@ describe('fields the writer reads but does not write', () => {
       { x: 150, y: -20, width: 60, height: 40, name: 'Second' },
     ],
   };
-
-  // Admitting one feature leaves the other refused, so a document with both is refused for the one not admitted.
-  it.each([
-    { admitted: 'illustrator-open-path', reason: 'illustrator-artboards' },
-    { admitted: 'illustrator-artboards', reason: 'illustrator-open-path' },
-  ] as const)('refuses $reason when only $admitted is admitted', ({ admitted, reason }) => {
-    const both = { ...twoBoards, layers: board([stroked({}, false)]).layers };
-    const prepare = (): void => {
-      prepareDocument(both, undefined, [admitted]);
-    };
-    expect(prepare).toThrow(UnsupportedFeatureError);
-    expect(prepare).toThrow(expect.objectContaining({ reason }));
-    expect(() => prepareDocument(both, undefined, ['illustrator-open-path', 'illustrator-artboards'])).not.toThrow();
-  });
 
   it.each([
     { entry: 'writeIllustratorPdf', write: (document: IllustratorDocument) => writeIllustratorPdf(document) },

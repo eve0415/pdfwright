@@ -16,7 +16,7 @@ import type {
   Subpath,
 } from '../model/illustratorDocument.ts';
 
-import { UnsupportedFeatureError, ValidationError, createDocument, listColorants, loadDocument, md5, mm, pdfDate, pt, rect, rgb } from '@pdfwright/core';
+import { ValidationError, createDocument, listColorants, loadDocument, md5, mm, pdfDate, pt, rect, rgb } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -26,7 +26,6 @@ import { writeNative } from '../native/writeNative.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 import { readIllustratorPdf } from '../testing/readIllustratorPdf.ts';
-import { writeUnchecked } from '../testing/writeUnchecked.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { readNative } from './readNative.ts';
@@ -619,8 +618,8 @@ const anyArtworkNumbers: NumberDomain = { ...anyNumbers, derived: nativeNumbers.
 const lockField = fc.option(fc.boolean(), { nil: undefined }).map(locked => (locked === undefined ? {} : { locked }));
 const anchorField = fc.option(fc.constantFrom<Anchor>('corner', 'smooth'), { nil: undefined }).map(anchor => (anchor === undefined ? {} : { anchor }));
 const overprintField = fc.option(fc.boolean(), { nil: undefined }).map(overprint => (overprint === undefined ? {} : { overprint }));
-// The closing field, absent or set to the default the writer draws, and the stroke style fields, each absent, at its default or at another value; the dash lengths and phase are numbers the native copy stores exactly.
-const closedField = fc.boolean().map(set => (set ? { closed: true } : {}));
+// The closing field and the stroke style fields, each absent, at its default or at another value; the dash lengths and phase are numbers the native copy stores exactly.
+const closedField = fc.option(fc.boolean(), { nil: undefined }).map(closed => (closed === undefined ? {} : { closed }));
 const dashNumber = (min: number): fc.Arbitrary<number> => fc.integer({ min, max: 9 * 1024 }).map(value => value / 1024);
 const styleFields = fc.record(
   {
@@ -752,9 +751,12 @@ const modelsFrom = ({ real, quadratics, derived = real }: NumberDomain): fc.Arbi
   );
 };
 
-const geometry = (value: PathGeometry): PathGeometry => ({ ...value, subpaths: value.subpaths.map(({ start, segments }) => ({ start, segments })) });
+const geometry = (value: PathGeometry): PathGeometry => ({
+  ...value,
+  subpaths: value.subpaths.map(({ start, segments, closed }) => (closed === false ? { start, segments, closed } : { start, segments })),
+});
 
-// Removes every closing field, which the generated models only ever set to the default, and every stroke style field that holds its default.
+// Removes every closing and stroke style field that holds its default.
 const withoutDefaultFields = (items: ReadonlyArray<Item>): Array<Item> =>
   items.map((item): Item => {
     if (item.kind === 'path') {
@@ -775,37 +777,6 @@ const withoutDefaultFields = (items: ReadonlyArray<Item>): Array<Item> =>
     }
     return item.kind === 'group' ? { ...item, items: withoutDefaultFields(item.items) } : item;
   });
-
-// Opens the slot-th subpath of a painted path or of a clip, counting them in paint order through nested groups, and reports whether one was found.
-const withOpenSubpath = (document: IllustratorDocument, slot: number) => {
-  let remaining = slot;
-  let applied = false;
-  const take = (): boolean => {
-    if (applied || remaining > 0) {
-      remaining -= 1;
-      return false;
-    }
-    applied = true;
-    return true;
-  };
-  const open = (geometry: PathGeometry): PathGeometry => ({
-    ...geometry,
-    subpaths: geometry.subpaths.map(subpath => (take() ? { ...subpath, closed: false } : subpath)),
-  });
-  const visit = (items: ReadonlyArray<Item>): Array<Item> =>
-    items.map((item): Item => {
-      if (item.kind === 'path') {
-        return { ...item, geometry: open(item.geometry) };
-      }
-      if (item.kind === 'clipGroup') {
-        return { ...item, clip: open(item.clip), items: visit(item.items) };
-      }
-      return item.kind === 'group' ? { ...item, items: visit(item.items) } : item;
-    });
-  const layers = document.layers.map(layer => ({ ...layer, items: visit(layer.items) }));
-  const changed: IllustratorDocument = { ...document, layers };
-  return { document: changed, applied };
-};
 
 describe('properties', () => {
   it('round trips colorant bytes whose names differ into a model that validates', () => {
@@ -848,32 +819,6 @@ describe('properties', () => {
         const expected = writeIllustratorPdf(bare);
         expect(comparison(writeIllustratorPdf(generated), expected)).toStrictEqual([expected.byteLength, -1]);
         expect(readNative(writeNative(bare).bytes, date).document).toStrictEqual(normalizeModel(generated));
-      }),
-    );
-  });
-
-  it('refuses to write an open subpath anywhere in the artwork, with the reason that names it', () => {
-    fc.assert(
-      fc.property(modelsFrom(nativeNumbers), fc.nat(), (generated, slot) => {
-        const { document, applied } = withOpenSubpath(generated, slot % 8);
-        fc.pre(applied);
-        const write = (): void => {
-          writeIllustratorPdf(document);
-        };
-        expect(write).toThrow(UnsupportedFeatureError);
-        expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-open-path' }));
-        expect(() => writeNative(document)).toThrow(expect.objectContaining({ reason: 'illustrator-open-path' }));
-      }),
-    );
-  });
-
-  // The internal path writes what the public one refuses, so a subpath left open in a path, a compound path's member or a clip at any depth reads back open.
-  it('reads an open subpath anywhere in the artwork back through the internal path', () => {
-    fc.assert(
-      fc.property(modelsFrom(nativeNumbers), fc.nat(), (generated, slot) => {
-        const { document, applied } = withOpenSubpath(generated, slot % 8);
-        fc.pre(applied);
-        expect(readIllustratorPdf(writeUnchecked(document)).document).toStrictEqual(normalizeModel(document));
       }),
     );
   });

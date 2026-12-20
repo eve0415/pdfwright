@@ -6,7 +6,7 @@ import type { AdmittedFeature } from './unwrittenFeatures.ts';
 import { artBounds } from '../geometry/bounds.ts';
 import { documentColors } from '../native/writeHeader.ts';
 
-import { refuseUnwrittenFeatures } from './unwrittenFeatures.ts';
+import { refuseArtboards } from './unwrittenFeatures.ts';
 import { validateDocument } from './validateDocument.ts';
 
 export interface PreparedDocument {
@@ -19,6 +19,6 @@ export interface PreparedDocument {
 /** Validates the document with the page's reals written with `fractionDigits` fractional digits, refuses every value the writer does not write except the `admitted` ones, and computes what both outputs share. */
 export const prepareDocument = (document: IllustratorDocument, fractionDigits?: number, admitted: ReadonlyArray<AdmittedFeature> = []): PreparedDocument => {
   validateDocument(document, fractionDigits);
-  refuseUnwrittenFeatures(document, admitted);
+  refuseArtboards(document, admitted);
   return { bounds: artBounds(document), colors: documentColors(document), admitted };
 };

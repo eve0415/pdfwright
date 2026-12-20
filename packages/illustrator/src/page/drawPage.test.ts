@@ -107,11 +107,10 @@ const model = (
 ): IllustratorDocument =>
   bleed === undefined ? { artboards: [artboard], layers, lastModified: date } : { artboards: [artboard], bleed, layers, lastModified: date };
 
-// The page of a document prepared with open subpaths admitted.
-const openContent = (items: ReadonlyArray<Item>): string => {
+const itemsContent = (items: ReadonlyArray<Item>): string => {
   const opened = model([{ name: 'Art', items }]);
   const document = createDocument();
-  drawPage(document, opened, prepareDocument(opened, undefined, ['illustrator-open-path']));
+  drawPage(document, opened);
   return pageContent(loadDocument(document.save().toBytes()));
 };
 const outlined = (closed: boolean): PathItem['geometry'] => ({ subpaths: [{ ...outline, closed }] });
@@ -147,13 +146,6 @@ describe('visible Illustrator page', () => {
       { rect: [0, 0, 106, 76], explicit: false },
       { rect, explicit: true },
     ]);
-  });
-
-  it('refuses an open subpath before drawing it', () => {
-    const open: PathItem = { ...path, geometry: { subpaths: [{ ...outline, closed: false }] } };
-    const draw = () => drawPage(createDocument(), model([{ name: 'Art', items: [open] }]));
-    expect(draw).toThrow(UnsupportedFeatureError);
-    expect(draw).toThrow(expect.objectContaining({ reason: 'illustrator-open-path' }));
   });
 
   it('places paths and clips in a bleed-offset CMYK page and leaves hidden layers out', () => {
@@ -458,7 +450,7 @@ describe('visible Illustrator page', () => {
         operator: 'B',
       },
     ] as const)('closes a $case closed subpath with h and leaves an open one without it', ({ paints, setup, operator }) => {
-      const drawn = [true, false].map(closed => openContent([{ kind: 'path', geometry: outlined(closed), ...paints }]));
+      const drawn = [true, false].map(closed => itemsContent([{ kind: 'path', geometry: outlined(closed), ...paints }]));
       const body = (closing: string): string => layerPage(`q\n/GS1 gs\n${setup}10 10 m\n40 10 l\n40 30 l\n10 30 l\n${closing}${operator}\nQ\n`);
       expect(drawn).toStrictEqual([body('h\n'), body('')]);
     });
@@ -476,7 +468,7 @@ describe('visible Illustrator page', () => {
           },
         ],
       };
-      expect(openContent([{ kind: 'clipGroup', clip, items: [] }])).toBe(
+      expect(itemsContent([{ kind: 'clipGroup', clip, items: [] }])).toBe(
         layerPage('q\n10 10 m\n40 10 l\n40 30 l\n10 30 l\n20 15 m\n30 15 l\n25 25 l\nh\nW\nn\nQ\n'),
       );
     });

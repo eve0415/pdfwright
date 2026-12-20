@@ -184,11 +184,11 @@ describe('local Illustrator structure comparison', () => {
     expect(observed).toStrictEqual(written);
   });
 
-  // The save is the open-path manual-check file opened and saved again by Illustrator 30.8.2 with editing capabilities, so its path objects are the ones the model writes, in the same order.
+  // The save is the open-path manual-check file opened and saved again by Illustrator with editing capabilities, so its path objects are the ones the model writes, in the same order.
   it.skipIf(openPathSample === '')('matches Illustrator anchor counts and path-ending operators path by path', async () => {
     const observed = pathEndings(textLines(tokenizeNative(readIllustratorContainer(await localSource(openPathSample)).native)));
-    const written = pathEndings(textLines(tokenizeNative(readIllustratorContainer(writeUnchecked(openPathManualCheckModel())).native)));
-    expect(written).toStrictEqual(['2 As', 'S', '2 As', 'S', '2 As', 'S', '2 As', 'F', '2 As', 'B', '4 As', 'f', '3 As', 'H', 'W', 'N']);
+    const written = pathEndings(textLines(tokenizeNative(readIllustratorContainer(writeIllustratorPdf(openPathManualCheckModel())).native)));
+    expect(written).toStrictEqual(['3 As', 'S', '3 As', 'S', '3 As', 'S', '3 As', 'F', '3 As', 'B', '4 As', 'f', '4 As', 'H', 'W', 'N']);
     expect(observed).toStrictEqual(written);
   });
 

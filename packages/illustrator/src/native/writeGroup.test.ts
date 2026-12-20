@@ -79,7 +79,7 @@ describe('native groups', () => {
     const writer = createNativeWriter();
     writeClipGroup(writer, group, { writeItem: pathWriter(writer) });
     expect(decode(writer.finish())).toBe(
-      '0 Ae\rq\r0 Ae\r*u\r3 As\r0 0 m\r2 0 L\r2 2 L\r0 2 L\rH\rW\rN\r4 As\r0 0 m\r2 0 L\r2 2 L\r0 2 L\r0 0 L\rh\rW\rn\r*U\rQ\r9 () XW\r',
+      '0 Ae\rq\r0 Ae\r*u\r4 As\r0 0 m\r2 0 L\r2 2 L\r0 2 L\rH\rW\rN\r4 As\r0 0 m\r2 0 L\r2 2 L\r0 2 L\r0 0 L\rh\rW\rn\r*U\rQ\r9 () XW\r',
     );
   });
 

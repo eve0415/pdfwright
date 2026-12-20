@@ -26,7 +26,6 @@ import { createBudget, walkGeometry } from '@pdfwright/core';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { hasOpenSubpath } from '../model/unwrittenFeatures.ts';
 import { ARTBOARD_SIZE_LIMIT, canvasRange, exceedsStrokeWidthLimit, strokeStyleProblem } from '../model/validateDocument.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
@@ -123,7 +122,6 @@ export interface ConvertPageToItemsOptions {
  * - `spot-name`: a Separation, of a paint or an image, whose colorant name `readColorantName` cannot read, or whose text or bytes the writer refuses: an empty name, a name with a C0 control, U+007F or a lone surrogate, or bytes that are more than 127 or hold a NUL (7.3.5; Annex C, Table C.1).
  * - `spot-identity`: a Separation whose colorant has another alternate at tint 1.0 than an earlier converted paint's, or whose name reads as the same text as that of another earlier colorant, which the writer refuses in one document.
  * - `overprint-mode`: a process paint that overprints where the writer's overprint mode 1 would change the plates it leaves (8.6.7): a DeviceCMYK or four-component ICCBased paint under mode 0, or a DeviceGray paint, to which mode 1 does not apply, so that it paints the cyan, magenta and yellow plates at 0 under either mode.
- * - `open-path`: a stroke of an open subpath, which the writer refuses.
  * - `stroke-style`: a stroke, of a path or of text, whose miter limit or dash the writer refuses at its default fractionDigits of 5: a miter limit below 1 or with more than five decimals, a negative dash phase, a positive dash length that rounds to 0 as the placement scales it, or one of these numbers with a whole part of more than 15 digits; or a round-capped stroke of a closed subpath of a single point, the dot of which the model cannot hold (8.5.3.2).
  * - `stroke-transform`: a stroke whose pen, under the paint's matrix and the placement, is an ellipse whose edge lies more than 0.01 pt from that of the circle of its mean width, which it is written as (8.4.3.2); or one whose dashes or miter joins that pen would put elsewhere: a dash end that could lie more than 0.01 pt from where those draw it (8.4.3.6), a miter tip that does, or a corner that those miter and the written stroke bevels, or the other way round, where the spike reaches more than 0.01 pt past the bevel (8.4.3.5).
  * - `stroke-width`: a stroke written wider than the 14400 points the writer writes.
@@ -157,7 +155,6 @@ export type RefusedConstruct =
   | 'spot-name'
   | 'spot-identity'
   | 'overprint-mode'
-  | 'open-path'
   | 'stroke-style'
   | 'stroke-transform'
   | 'stroke-width'
@@ -275,8 +272,6 @@ const UNKNOWN_CONSTRUCT = {
   'geometry-not-finite': 'geometry-not-finite',
   'type3-stroke-colour': 'type3-stroke-colour',
 } as const satisfies Record<Exclude<UnknownReason, 'image-samples'>, RefusedConstruct>;
-
-const IDENTITY: AffineMatrix = [1, 0, 0, 1, 0, 0];
 
 // The cap, join, miter limit and dash of a stroke drawn under `matrix` as the model holds them, each only where it differs from the model's default; an empty dash array is a solid line whatever its phase (ISO 32000-1:2008, 8.4.3.6).
 const strokeStyle = (line: PaintLine, matrix: AffineMatrix): Pick<Stroke, 'cap' | 'join' | 'miterLimit' | 'dash'> => ({
@@ -508,11 +503,6 @@ class PageReader {
     const { line } = paint;
     if (line === undefined) {
       return undefined;
-    }
-    // Every subpath of a glyph's outline is closed.
-    const geometry = 'segments' in shape ? strokeGeometryOf(shape, IDENTITY) : undefined;
-    if (geometry !== undefined && hasOpenSubpath(geometry)) {
-      return { kind: 'refused', construct: 'open-path' };
     }
     // ISO 32000-1:2008, 8.5.3.2: S paints a closed subpath of a single point as a dot under round caps alone, and the model has no subpath without a segment.
     if (line.cap === 'round' && 'segments' in shape && shape.segments.includes('mh')) {
@@ -1026,10 +1016,13 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       refuse(paired);
     }
     const stroke = typeof paired === 'string' ? undefined : paired;
+    // A stroke needs the ends of the subpaths it does not close, which make no difference to the fill painted with it (ISO 32000-1:2008, 8.5.3.1); every subpath of a glyph is closed.
+    const outline = stroke !== undefined && 'segments' in draw.shape ? strokeGeometryOf(draw.shape, matrix) : undefined;
     const outcome = emit(
       draw.chain,
       'path',
-      () => geometries().map(geometry => (stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry, fill, stroke })),
+      () =>
+        geometries().map(geometry => (stroke === undefined ? { kind: 'path', geometry, fill } : { kind: 'path', geometry: outline ?? geometry, fill, stroke })),
       draw.alpha,
     );
     if (outcome !== undefined) {
@@ -1054,7 +1047,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
  * Text is converted to outlines, read with `walkGeometry`'s `glyphOutlines: 'read'` from the program `renderPage` draws each glyph from: each glyph with a contour becomes one path, in content order, among the items of the container its paint is in, its outline mapped to the page by the glyph's matrix, every subpath closed, filled by the nonzero winding number rule (ISO 32000-1:2008, 9.2.3) with its quadratic curves kept. Text in render modes 0, 2, 4 and 6 is filled and in modes 1, 2, 5 and 6 stroked (9.3.6, Table 106), modes 2 and 6 giving one path with both for each glyph, under the rules for the colour and the stroke of a path, the pen in user space (8.4.3.2). The clip text in modes 4 to 7 adds becomes a clipping group of every glyph's outline as one path clipped by the nonzero rule, as `renderPage` reads it, written as a compound clip where it has several subpaths. A Type 3 glyph's procedure gives paints of its own (9.6.5), which convert as any other.
  * Colours in DeviceCMYK and four-component ICCBased spaces become process colours of their components, DeviceGray the process colour `0 0 0 1−g` (ISO 32000-1:2008, 10.3.3), and Separation spaces whose alternate is DeviceCMYK or DeviceGray spots named by `readColorantName`, with the colorant's bytes as `nameBytes` where they are not the name in UTF-8, and the alternate at tint 1.0 as the spot's alternate. A colour that keeps every plate but changes its definition is converted and counted in `approximated`; whatever else cannot be written exactly is left out and counted in `refused`, never approximated silently.
  * Each image XObject an image or image mask paint draws is read once with `LoadedDocument.imageRows`, with its soft mask, and unpacked once to 8-bit planes, however many paints and placements draw it: 1, 2, 4 and 8-bit samples through their Decode array (8.9.5.2), Indexed codes through their lookup table (8.6.6.3), and an image mask as the alpha of a raster of its paint's colour (8.9.6.2). It becomes a raster wherever the paint's matrix and the placement draw it upright, turned by a quarter turn or mirrored, with its samples permuted once for each of those eight ways and each placement drawing it one way sharing the same arrays. A DeviceCMYK image gives CMYK samples, a four-component ICCBased image its components, and a Separation image, whose tint transform is read through one `createPdfFunctionReader` for the call, once for each object it is read from or each colour space object it is a direct value in, and evaluated once at each level the samples of the images using it hold, the ink amounts of a spot. Data that is damaged or that the reader does not decode is refused as `image-data`, not thrown.
- * Throws what `walkGeometry` and the reads of an image throw for a limit, ResourceLimitError `max-processed-bytes` past `maxProcessedBytes`, `max-item-points` for points past `maxItemPoints`, `max-raster-bytes` for raster planes past `maxRasterBytes`, `max-tint-evaluation-bytes` for tint transform evaluations past `maxTintEvaluationBytes`, what the function reader the images' tint transforms share throws for a limit, `function-objects` past 65,536 function objects in the call among them, what `walkGeometry` throws for a page it cannot read, what `fontProvider` throws, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError, naming the option, before the document is read, for `placements` that is not an array of objects, a placement matrix that is not six finite numbers with a finite determinant other than 0, a clip that is not a path geometry of closed subpaths the writer accepts, a `box` or `annotations` that names none of their values, a limit that is not a positive safe integer, a `maxFontBytes` that is not a non-negative safe integer, a `predictorRows` other than `within-image-row` and `any`, a `cmapProvider` without a `cmap` function, or a `fontProvider` that is not a function.
+ * Throws what `walkGeometry` and the reads of an image throw for a limit, ResourceLimitError `max-processed-bytes` past `maxProcessedBytes`, `max-item-points` for points past `maxItemPoints`, `max-raster-bytes` for raster planes past `maxRasterBytes`, `max-tint-evaluation-bytes` for tint transform evaluations past `maxTintEvaluationBytes`, what the function reader the images' tint transforms share throws for a limit, `function-objects` past 65,536 function objects in the call among them, what `walkGeometry` throws for a page it cannot read, what `fontProvider` throws, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError, naming the option, before the document is read, for `placements` that is not an array of objects, a placement matrix that is not six finite numbers with a finite determinant other than 0, a clip that is not a path geometry the writer accepts, a `box` or `annotations` that names none of their values, a limit that is not a positive safe integer, a `maxFontBytes` that is not a non-negative safe integer, a `predictorRows` other than `within-image-row` and `any`, a `cmapProvider` without a `cmap` function, or a `fontProvider` that is not a function.
  */
 export const convertPageToItems = (document: LoadedDocument, pageIndex: number, options: ConvertPageToItemsOptions): PageItems => {
   const settings = convertSettings(options);

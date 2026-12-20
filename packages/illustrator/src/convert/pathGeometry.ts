@@ -61,8 +61,11 @@ export const areaOf = (path: PaintPath, matrix: Matrix): PathGeometry | undefine
   return path.rule === 'even-odd' ? { subpaths, fillRule: 'evenodd' } : { subpaths };
 };
 
-/** A stroke geometry mapped by `matrix`, with each subpath that `h` does not close marked open; undefined for a path without a segment. */
+/** The geometry of a stroke, or of a fill painted with one, mapped by `matrix`, with each subpath that `h` does not close marked open, which a fill closes by itself; undefined for a path without a segment. */
 export const strokeGeometryOf = (path: PaintPath, matrix: Matrix): PathGeometry | undefined => {
   const subpaths: Array<Subpath> = subpathsOf(path, matrix).map(({ start, segments, closed }) => (closed ? { start, segments } : { start, segments, closed }));
-  return subpaths.length === 0 ? undefined : { subpaths };
+  if (subpaths.length === 0) {
+    return undefined;
+  }
+  return path.rule === 'even-odd' ? { subpaths, fillRule: 'evenodd' } : { subpaths };
 };
