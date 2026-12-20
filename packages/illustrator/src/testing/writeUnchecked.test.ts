@@ -30,24 +30,21 @@ const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
 const styled = (style: Partial<Stroke>): IllustratorDocument => board([{ kind: 'path', geometry: triangle, stroke: { paint: black, width: 10, ...style } }]);
 // The page's ArtBox and the native header's two bounding boxes of the triangle stroked with round joins and projecting caps.
 const boxes = (style: Partial<Stroke>) => {
-  const bytes = writeUnchecked(styled({ join: 'round', cap: 'projecting', ...style }));
+  const bytes = writeIllustratorPdf(styled({ join: 'round', cap: 'projecting', ...style }));
   const { header } = readIllustratorPdf(bytes);
   return { art: loadDocument(bytes).page(0).boxes().ArtBox.rect, bounding: header.get('%%BoundingBox'), hiRes: header.get('%%HiResBoundingBox') };
 };
 const writeTinyDash = (): void => {
-  writeUnchecked(styled({ dash: { array: [0.004, 0.005], phase: 0 } }), { fractionDigits: 2 });
-};
-const writeRoundCaps = (): void => {
-  writeIllustratorPdf(styled({ cap: 'round' }));
+  writeIllustratorPdf(styled({ dash: { array: [0.004, 0.005], phase: 0 } }), { fractionDigits: 2 });
 };
 const openTriangle: PathItem['geometry'] = { subpaths: [{ ...outline, closed: false }] };
 const writeOpenPublicly = (): void => {
   writeIllustratorPdf(board([{ kind: 'path', geometry: openTriangle, stroke: { paint: black, width: 1 } }]));
 };
 
-describe('writing stroke styles and open subpaths behind the refusals', () => {
-  it('writes the bytes writeIllustratorPdf writes for a document at the default style', () => {
-    const document = styled({});
+describe('writing stroke styles, and open subpaths behind the refusal', () => {
+  it('writes the bytes writeIllustratorPdf writes for a document it does not refuse', () => {
+    const document = styled({ cap: 'round' });
     expect(writeUnchecked(document)).toStrictEqual(writeIllustratorPdf(document));
   });
 
@@ -65,7 +62,7 @@ describe('writing stroke styles and open subpaths behind the refusals', () => {
     { case: 'every style', style: { cap: 'projecting', join: 'round', miterLimit: 4, dash: { array: [5, 1], phase: 2 } } },
   ] as const satisfies Array<{ case: string; style: Partial<Stroke> }>)('reads back $case', ({ style }) => {
     const document = styled(style);
-    expect(readIllustratorPdf(writeUnchecked(document)).document).toStrictEqual(normalizeModel(document));
+    expect(readIllustratorPdf(writeIllustratorPdf(document)).document).toStrictEqual(normalizeModel(document));
   });
 
   it('reads back a compound path whose members share one style', () => {
@@ -87,7 +84,7 @@ describe('writing stroke styles and open subpaths behind the refusals', () => {
         stroke: { paint: black, width: 2, cap: 'round', join: 'bevel', miterLimit: 3, dash: { array: [5, 1], phase: 2 } },
       },
     ]);
-    expect(readIllustratorPdf(writeUnchecked(document)).document).toStrictEqual(normalizeModel(document));
+    expect(readIllustratorPdf(writeIllustratorPdf(document)).document).toStrictEqual(normalizeModel(document));
   });
 
   // A dash with projecting caps reaches 5√2 from the path where a dash ends, beyond the 5 that the same stroke without a dash reaches (ISO 32000-1:2008, 8.4.3.3), so the ArtBox and the native header's boxes widen with it.
@@ -103,7 +100,7 @@ describe('writing stroke styles and open subpaths behind the refusals', () => {
   it('refuses a dash whose lengths all round to 0 at the page precision before writing', () => {
     expect(writeTinyDash).toThrow(ValidationError);
     expect(writeTinyDash).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
-    expect(() => writeUnchecked(styled({ dash: { array: [0.004, 0.005], phase: 0 } }), { fractionDigits: 3 })).not.toThrow();
+    expect(() => writeIllustratorPdf(styled({ dash: { array: [0.004, 0.005], phase: 0 } }), { fractionDigits: 3 })).not.toThrow();
   });
 
   // The base corners' miter ratio is 1/sin 22.5° ≈ 2.613 (ISO 32000-1:2008, 8.4.3.5), so a limit of 2.6 that the page wrote as 3 would miter corners that the native copy and the ArtBox bevel, and one of 2.62 written as 2.6 would bevel corners they miter.
@@ -112,7 +109,7 @@ describe('writing stroke styles and open subpaths behind the refusals', () => {
     { miterLimit: 2.62, fractionDigits: 1 },
   ])('refuses a miter limit of $miterLimit that $fractionDigits fractional digits would round, before writing', ({ miterLimit, fractionDigits }) => {
     const write = (): void => {
-      writeUnchecked(styled({ miterLimit }), { fractionDigits });
+      writeIllustratorPdf(styled({ miterLimit }), { fractionDigits });
     };
     expect(write).toThrow(ValidationError);
     expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
@@ -122,7 +119,7 @@ describe('writing stroke styles and open subpaths behind the refusals', () => {
     { miterLimit: 2.6, fractionDigits: 1 },
   ])('reads back a miter limit of $miterLimit that $fractionDigits fractional digits write exactly', ({ miterLimit, fractionDigits }) => {
     const document = styled({ miterLimit });
-    expect(readIllustratorPdf(writeUnchecked(document, { fractionDigits })).document).toStrictEqual(normalizeModel(document));
+    expect(readIllustratorPdf(writeIllustratorPdf(document, { fractionDigits })).document).toStrictEqual(normalizeModel(document));
   });
 
   // Each open subpath reads back with closed: false and without the closing line a closed one gains, so a writer that closed it, or wrote it closed, reads back different.
@@ -166,12 +163,9 @@ describe('writing stroke styles and open subpaths behind the refusals', () => {
     });
   });
 
-  it.each([
-    { case: 'a stroke style', write: writeRoundCaps, reason: 'illustrator-stroke-style' },
-    { case: 'an open subpath', write: writeOpenPublicly, reason: 'illustrator-open-path' },
-  ])('leaves the refusal of $case on writeIllustratorPdf', ({ write, reason }) => {
-    expect(write).toThrow(UnsupportedFeatureError);
-    expect(write).toThrow(expect.objectContaining({ reason }));
+  it('leaves the refusal of an open subpath on writeIllustratorPdf', () => {
+    expect(writeOpenPublicly).toThrow(UnsupportedFeatureError);
+    expect(writeOpenPublicly).toThrow(expect.objectContaining({ reason: 'illustrator-open-path' }));
   });
 });
 

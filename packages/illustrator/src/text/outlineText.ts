@@ -1,11 +1,11 @@
 import type { AffineMatrix } from '../convert/convertPageToItems.ts';
-import type { Fill, Group, PathItem, Point, Segment, Stroke, Subpath } from '../model/illustratorDocument.ts';
+import type { Fill, Group, PathGeometry, PathItem, Point, Segment, Stroke, Subpath } from '../model/illustratorDocument.ts';
 import type { GlyphOutline, OpenTypeFont, TextGlyph } from '@pdfwright/core';
 
 import { InvalidArgumentError, UnsupportedFeatureError } from '@pdfwright/core';
 
 import { matrixOf } from '../convert/convertOptions.ts';
-import { penWidth } from '../convert/transform.ts';
+import { keepsStroke, penWidth, scaledDash } from '../convert/transform.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 
 /** How `outlineText` sets a label and paints its glyphs. */
@@ -16,7 +16,7 @@ export interface OutlineTextOptions {
   readonly matrix: AffineMatrix;
   /** The fill of every glyph. At least one of `fill` and `stroke` is required. */
   readonly fill?: Fill;
-  /** The stroke of every glyph, its width in the run's space: it is written at its width times the mean of `matrix`'s two scales, or refused where `matrix` scales it unevenly. */
+  /** The stroke of every glyph, its width and dash in the run's space: they are written times the mean of `matrix`'s two scales, or refused where `matrix` scales them unevenly. */
   readonly stroke?: Stroke;
   /** As `show`'s option of that name: attached marks placed over their base, the default, or drawn after it at their nominal advances. */
   readonly marks?: 'place' | 'leave';
@@ -69,7 +69,7 @@ const subpathsOf = (outline: GlyphOutline, glyph: TextGlyph, scale: number, matr
  *
  * `font.textGlyphs` lays the string out as `show` does, and each glyph's `font.glyphOutline`, multiplied by fontSize divided by unitsPerEm, is placed at the glyph's origin and mapped by `matrix`. Every subpath is closed and filled by the nonzero winding number rule, as glyph outlines are filled (ISO 32000-1:2008, 9.2.3), and TrueType's quadratic curves are kept as quadratic segments. A glyph of several contours is one path of several subpaths, which the writer writes as a compound path. The coordinates are exact, before the writer rounds them to its fractionDigits.
  *
- * The stroke is written at its width times the mean of the two scales `matrix` applies, the singular values of its linear part. Where those scales differ, the pen would be an ellipse, which an Illustrator stroke of one width cannot draw: when its edge moves by more than 0.01 pt between the pen's two axes, the label is refused (ISO 32000-1:2008, 8.4.3.2), as `convertPageToItems` refuses such a stroke. Every other refusal of the writer still applies when the group is written, so a stroke style other than the default is refused there.
+ * The stroke's width and its dash lengths and phase are written times the mean of the two scales `matrix` applies, the singular values of its linear part. Where those scales differ, the pen would be an ellipse, which an Illustrator stroke of one width cannot draw: when its edge moves by more than 0.01 pt between the pen's two axes (ISO 32000-1:2008, 8.4.3.2), or that would move a miter tip, the spike of a miter join that becomes a bevel or the other way round, or the end of a dash by as much (8.4.3.5, 8.4.3.6), the label is refused, as `convertPageToItems` refuses such a stroke. Every other refusal of the writer still applies when the group is written.
  *
  * Throws InvalidArgumentError when neither `fill` nor `stroke` is given, or for a `matrix` that is not six finite numbers with a finite determinant other than 0; UnsupportedFeatureError with reason `illustrator-stroke-transform` for a stroke `matrix` would distort as above; and whatever `font.textGlyphs` and `font.glyphOutline` throw, such as InvalidArgumentError for a fontSize that is not a finite number of 0 or more and MissingGlyphError for an unmapped character.
  */
@@ -88,8 +88,15 @@ export const outlineText = (font: OpenTypeFont, text: string, options: OutlineTe
         'illustrator-stroke-transform',
       );
     }
-    pen = { ...stroke, width };
+    pen = { ...stroke, width, ...(stroke.dash === undefined ? null : { dash: scaledDash(stroke.dash, matrix) }) };
   }
+  // The stroke in the run's space, as `keepsStroke` takes it.
+  const line = stroke && {
+    width: coordinateNumber(stroke.width),
+    join: stroke.join ?? 'miter',
+    miterLimit: stroke.miterLimit ?? 10,
+    dash: stroke.dash?.array ?? [],
+  };
   const glyphs = font.textGlyphs(text, fontSize, { ...(marks === undefined ? null : { marks }), ...(missingGlyph === undefined ? null : { missingGlyph }) });
   const scale = fontSize / font.unitsPerEm;
   // glyphOutline reads a glyph again on every call, so each glyph of the label is read once.
@@ -99,9 +106,16 @@ export const outlineText = (font: OpenTypeFont, text: string, options: OutlineTe
     const outline = outlines.has(glyph.glyphId) ? outlines.get(glyph.glyphId) : font.glyphOutline(glyph.glyphId);
     outlines.set(glyph.glyphId, outline);
     if (outline !== undefined) {
+      const geometry: PathGeometry = { subpaths: subpathsOf(outline, glyph, scale, matrix), fillRule: 'nonzero' };
+      if (line !== undefined && !keepsStroke(geometry, line, matrix)) {
+        throw new UnsupportedFeatureError(
+          'outlineText: the matrix moves a miter join or a dash of the stroke by more than 0.01 pt',
+          'illustrator-stroke-transform',
+        );
+      }
       items.push({
         kind: 'path',
-        geometry: { subpaths: subpathsOf(outline, glyph, scale, matrix), fillRule: 'nonzero' },
+        geometry,
         ...(fill === undefined ? null : { fill }),
         ...(pen === undefined ? null : { stroke: pen }),
       });

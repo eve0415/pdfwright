@@ -250,6 +250,14 @@ describe('render modes', () => {
   });
 });
 
+it('carries the stroke style of text, its width and dash scaled by the transformation matrix and not by the text matrix', () => {
+  const result = convert({ content: '2 0 0 2 0 0 cm 1 0 0 0 K 1 J 2 j 4 M [3 2] 1 d BT /T 8 Tf 1 Tr 3 0 0 3 5 10 Tm (l) Tj ET' });
+  expect([refused(result), items(result)?.map(item => (item.kind === 'path' ? item.stroke : undefined))]).toStrictEqual([
+    [],
+    [{ ...inks([1, 0, 0, 0]), width: 2, cap: 'round', join: 'bevel', miterLimit: 4, dash: { array: [6, 4], phase: 2 } }],
+  ]);
+});
+
 // The l at 16 points in render mode `mode` under an ExtGState of `entries`, filled in yellow and stroked in cyan.
 const alphas = (entries: string, mode = 2): PageItems =>
   convert({ content: `/G gs 0 0 1 0 k 1 0 0 0 K BT /T 16 Tf ${String(mode)} Tr 10 20 Td (l) Tj ET`, resources: `${FONTS}/ExtGState<</G<<${entries}>>>>` });
@@ -518,10 +526,22 @@ const ROWS: ReadonlyArray<{
     refuses: [{ content: '0 0 0 1 k BT /D 10 Tf 20 20 Td (C) Tj ET', objects: [...TRUE_TYPE, ...CFF, ...TYPE3_WITHOUT_C] }],
   },
   {
-    case: 'a text stroke with round joins, against miter joins',
+    case: 'a text stroke with a negative dash phase, against a phase of 1',
     construct: 'stroke-style',
-    converts: [{ content: '0 j BT /T 16 Tf 1 Tr (l) Tj ET' }],
-    refuses: [{ content: '1 j BT /T 16 Tf 1 Tr (l) Tj ET' }],
+    converts: [{ content: '[3 2] 1 d BT /T 16 Tf 1 Tr (l) Tj ET' }],
+    refuses: [{ content: '[3 2] -1 d BT /T 16 Tf 1 Tr (l) Tj ET' }],
+  },
+  {
+    case: 'a dashed hairline around text an uneven transformation matrix scales, against a solid one',
+    construct: 'stroke-transform',
+    converts: [{ content: '2 0 0 1 0 0 cm 0 w BT /T 16 Tf 1 Tr (l) Tj ET' }],
+    refuses: [{ content: '2 0 0 1 0 0 cm 0 w [3 2] 0 d BT /T 16 Tf 1 Tr (l) Tj ET' }],
+  },
+  {
+    case: 'text corners beveled in user space and mitered as mapped, against round joins',
+    construct: 'stroke-transform',
+    converts: [{ content: '0.999 0.001 0.001 0.999 0 0 cm 1 j 1.414 M BT /T 16 Tf 1 Tr (l) Tj ET' }],
+    refuses: [{ content: '0.999 0.001 0.001 0.999 0 0 cm 1.414 M BT /T 16 Tf 1 Tr (l) Tj ET' }],
   },
   {
     case: 'a glyph whose matrix overflows under a finite transformation matrix, against one under a matrix scaled back',

@@ -305,7 +305,7 @@ export const lockedManualCheckModel = (): IllustratorDocument<Uint8Array> => {
 };
 
 /**
- * Builds closed paths with each stroke style for the Illustrator stroke-style check, written only through the internal path that admits them.
+ * Builds closed paths with each stroke style for the Illustrator stroke-style check.
  * The triangles' apexes join at about 53° and their base corners at about 63°, miter ratios of about 2.24 and 1.90 (ISO 32000-1:2008, 8.4.3.5), so a miter limit of 2 bevels the apex and miters the base.
  */
 export const strokeManualCheckModel = (): IllustratorDocument<Uint8Array> => {

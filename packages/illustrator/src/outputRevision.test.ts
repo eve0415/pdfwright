@@ -1,4 +1,4 @@
-import type { IllustratorDocument, PathGeometry, ProcessSwatch, SpotColor } from '@pdfwright/illustrator';
+import type { IllustratorDocument, PathGeometry, ProcessSwatch, SpotColor, Stroke } from '@pdfwright/illustrator';
 
 import { pdfDate } from '@pdfwright/core';
 import { OUTPUT_REVISION, writeIllustratorPdf } from '@pdfwright/illustrator';
@@ -109,6 +109,20 @@ const plated: IllustratorDocument = {
   ],
 };
 
+const strokes: ReadonlyArray<Omit<Stroke, 'paint'>> = [
+  { width: 1.3, cap: 'round', dash: { array: [3.1, 2.7, 0.4], phase: 1.9 } },
+  { width: 0.8, cap: 'projecting', dash: { array: [4, 1.5], phase: 0 } },
+  { width: 2.2, join: 'round' },
+  { width: 1.7, join: 'bevel', overprint: true },
+  { width: 2.6, miterLimit: 1.25 },
+];
+const strokeStyled: IllustratorDocument = {
+  ...artwork,
+  layers: [
+    { name: 'Strokes', items: strokes.map(style => ({ kind: 'path', geometry, stroke: { paint: { kind: 'process', cmyk: [0.2, 0, 0, 0.9] }, ...style } })) },
+  ],
+};
+
 const rawFrame = (bytes: Uint8Array): Uint8Array => {
   // The single-segment frame has one raw block and a two-byte content size (RFC 8878, 3.1.1).
   const size = bytes.length - 256;
@@ -130,6 +144,7 @@ it('pins the Illustrator output revision and written PDF bytes', async () => {
       layered: await sha256(writeIllustratorPdf(artwork, { info: { title: 'Layered proof' } })),
       layeredRawBlocks: await sha256(writeIllustratorPdf(artwork, { compression: 'zstandard-raw-blocks', nativeOrigin: 'artboard-top-left' })),
       layeredExternalFrame: await sha256(writeIllustratorPdf(artwork, { compression: { zstandard: rawFrame } })),
+      strokeStyles: await sha256(writeIllustratorPdf(strokeStyled)),
       platedCompatibility17: await sha256(writeIllustratorPdf(plated, { compatibility: 'illustrator-17' })),
     },
     expected.hashes,

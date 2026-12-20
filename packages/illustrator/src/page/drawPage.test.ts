@@ -408,11 +408,11 @@ describe('visible Illustrator page', () => {
 
   describe('stroke styles', () => {
     const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
-    // The page of a document prepared with stroke styles admitted, drawn with `fractionDigits` fractional digits.
+    // The page of a stroke of this style, drawn with `fractionDigits` fractional digits.
     const styledContent = (style: Partial<Stroke>, fractionDigits?: number): string => {
       const styled = model([{ name: 'Art', items: [{ kind: 'path', geometry: path.geometry, stroke: { paint: black, width: 2, ...style } }] }]);
       const document = createDocument(fractionDigits === undefined ? {} : { fractionDigits });
-      drawPage(document, styled, prepareDocument(styled, fractionDigits, ['illustrator-stroke-style']));
+      drawPage(document, styled, prepareDocument(styled, fractionDigits));
       return pageContent(loadDocument(document.save().toBytes()));
     };
 
