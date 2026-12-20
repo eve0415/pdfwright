@@ -3920,6 +3920,16 @@ describe('registration', () => {
     expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, passer) });
   });
 
+  it('refuses the first of two kept spots with the registration name, at its line', () => {
+    const bytes = savedNative(
+      [[...blackFill, passer, ...savedPath(first, ['f']), registrationFill('0', '[Passer]'), ...savedPath(second, ['f']), passer, ...savedPath(third, ['f'])]],
+      date,
+    );
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, passer) });
+  });
+
   it('reads a spot with the registration name when only a hidden object paints registration', () => {
     const bytes = savedNative(
       [[...blackFill, passer, ...savedPath(first, ['f']), '1 Xw', registrationFill('0', '[Passer]'), ...savedPath(second, ['f']), '0 Xw']],
