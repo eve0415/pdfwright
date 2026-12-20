@@ -195,6 +195,7 @@ describe('outlineText', () => {
             locked: false,
             opacity: 1,
             isolated: false,
+            blendMode: 'Normal',
             items: [
               written(
                 [

@@ -1322,6 +1322,7 @@ describe('@pdfwright/illustrator', () => {
             locked: false,
             opacity: 1,
             isolated: false,
+            blendMode: 'Normal',
             items: [
               {
                 kind: 'path',

@@ -1,7 +1,7 @@
 /**
  * For the documents this package's revision test pins, identical input and options produce identical bytes in every supported runtime while this revision stays the same.
  *
- * The pinned artwork contains clipping, isolated groups, layer opacity and locking, spot and process paths, and CMYK and spot rasters.
+ * The pinned artwork contains clipping, isolated groups, a group under Multiply, layer opacity and locking, spot and process paths, and CMYK and spot rasters.
  * `layered` uses built-in Zstandard compression, `layeredRawBlocks` uses raw blocks with an artboard top-left origin, and `layeredExternalFrame` normalizes a supplied single-segment Zstandard frame.
  * `strokeStyles` strokes closed paths with each line cap and join, a miter limit below the default and dashes with phases.
  * `openPaths` strokes, fills and clips by open subpaths, one beside a closed subpath.

@@ -20,6 +20,7 @@ import type {
   Stroke,
   Subpath,
 } from '../model/illustratorDocument.ts';
+import type { CodedBlendMode } from '../native/blendModeCodes.ts';
 import type { NativeOrigin } from '../native/nativeOrigin.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 import type { RefusedNativeKind, SkipLog, SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
@@ -33,6 +34,7 @@ import { swatchPlate } from '../model/processSwatch.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
+import { blendModeOfCode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
 
 import { matchLiteralLine, parseNativeLiteral, parseNativeLiteralBytes, tokenizeNative } from './nativeTokenizer.ts';
@@ -583,7 +585,7 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
   return entries.length > 0;
 };
 
-// The first operand of an Xy line is a blend mode code, written as a decimal integer from 0, Normal, to 15, one for each of the sixteen blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137. Which name each code stands for is Illustrator's mapping and is not read here: a code other than 0 leaves what the line applies to out, and any other first operand is unknown grammar.
+// The first operand of an Xy line is a blend mode code, written as a decimal integer from 0, Normal, to 15, one for each of the sixteen blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137. A group's own line under the code of a blend mode whose code is known reads as that blend mode; a code other than 0 leaves anything else the line applies to out, as it does a group under a code whose mode is not confirmed, and any other first operand is unknown grammar.
 const TRANSPARENCY_LINE = /^(?:[0-9]|1[0-5]) (\S+) (\S+) (\S+) (\S+) Xy$/u;
 const CLIP_OR_LAYER_OPACITY = /^0 (\S+) 0 2 0 Xy$/u;
 // The layer trailer's transparency line under any blend mode code, so that the layer's own line ends the layer's items whatever its code.
@@ -1126,6 +1128,7 @@ const isWriterLayerTrailer = (cursor: Cursor): boolean => {
 interface Appearance {
   readonly opacity: number;
   readonly isolated: boolean;
+  readonly blendMode: CodedBlendMode;
 }
 
 // Whether a line starts an object: a path, a group, clipping group, compound path or plugin art after its Ae flag, a raster, a text object, or a sublayer.
@@ -1153,7 +1156,7 @@ interface ItemScope {
  * Reads what follows a group's `U`, a clipping group's `Q` or another object that ends the same way: art dictionaries, then either `9 () XW`, or state lines and `0 0 Xd` with an `n () XW` line, in which case a transparency line among those state lines belongs to the object, as the writer's `0 a k 0 0 Xy` does. State lines not followed by `0 0 Xd` set state for the objects after the object, except a transparency line other than the neutral one, which is refused, since it may belong to the object. A named appearance, `n (name) XW`, or a transparency a group cannot hold leaves the object out.
  */
 const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip', scope: ItemScope['ending'], first: boolean): Appearance | Unholdable => {
-  const neutral = { opacity: 1, isolated: false };
+  const neutral = { opacity: 1, isolated: false, blendMode: 'Normal' } as const;
   state.loose = false;
   state.named = false;
   while (peekLine(cursor) === '%_/ArtDictionary :') {
@@ -1207,7 +1210,7 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
     state.ambiguous.add('transparency');
   }
   const line = transparency === undefined || transparency.text === '0 1 0 0 0 Xy' ? undefined : transparency;
-  const group = line === undefined ? null : /^0 (\S+) ([01]) 0 0 Xy$/u.exec(line.text);
+  const group = line === undefined ? null : /^((?:[0-9]|1[0-5])) (\S+) ([01]) 0 0 Xy$/u.exec(line.text);
   if (line !== undefined && kind === 'clip' && appearance.text === '6 () XW') {
     const clipOpacity = CLIP_OR_LAYER_OPACITY.exec(line.text)?.[1];
     if (clipOpacity !== undefined) {
@@ -1216,13 +1219,15 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
         throw new ParseError('native clipping group opacity is outside 0 to 1', line.offset);
       }
       // The page applies ca and CA to a non-isolated, non-knockout transparency form containing the clip (ISO 32000-1:2008, 11.6.6).
-      return { opacity: real(clipOpacity, line.offset), isolated: false };
+      return { opacity: real(clipOpacity, line.offset), isolated: false, blendMode: 'Normal' };
     }
   }
   // A line under a blend mode code other than 0 in the shape the writer gives the object's opacity is the object's own, as that line is under the code 0, so it leaves the object alone out.
   const ownBlend = line !== undefined && appearance.text === '6 () XW' && (kind === 'clip' ? CLIP_BLEND : GROUP_BLEND).test(line.text);
+  // A group's line under the code 0 in that shape is the group's own whatever appearance follows it.
+  const own = ownBlend || (kind === 'group' && group?.[1] === '0');
   // Other unsupported transparency at layer end is ambiguous when it could apply to earlier siblings too.
-  if (line !== undefined && (kind === 'clip' || group === null) && !ownBlend && scope === 'layer' && !first && endsLayer(cursor)) {
+  if (line !== undefined && !own && scope === 'layer' && !first && endsLayer(cursor)) {
     throw unsupported(`unsupported native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${line.text}`, line.offset);
   }
   if (named) {
@@ -1232,8 +1237,9 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   if (line === undefined) {
     return neutral;
   }
-  if (kind === 'group' && group !== null) {
-    return { opacity: real(group[1], line.offset), isolated: group[2] === '1' };
+  const blendMode = kind === 'group' && group !== null ? blendModeOfCode(Number(group[1])) : undefined;
+  if (group !== null && blendMode !== undefined) {
+    return { opacity: real(group[2], line.offset), isolated: group[3] === '1', blendMode };
   }
   return { skip: 'object-transparency', description: `native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${line.text}` };
 };

@@ -2,7 +2,7 @@ import type { ClipGroup, Group, IllustratorDocument, Item, Layer, PathItem, Subp
 import type { NativeWriter } from './nativeWriter.ts';
 import type { FillRuleState } from './writePath.ts';
 
-import { pdfDate } from '@pdfwright/core';
+import { UnsupportedFeatureError, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { readNative } from '../read/readNative.ts';
@@ -39,6 +39,12 @@ const square: Subpath = {
   ],
 };
 const path: PathItem = { kind: 'path', geometry: { subpaths: [square] }, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } };
+
+const groupBytes = (group: Group): Uint8Array => {
+  const writer = createNativeWriter();
+  writeGroup(writer, group, { writeItem: pathWriter(writer) });
+  return writer.finish();
+};
 
 describe('native groups', () => {
   it('writes the clipping path after its content', () => {
@@ -119,6 +125,60 @@ describe('native groups', () => {
     expect(decode(writer.finish())).toBe(`0 Ae\ru\r${paths(path)}U\r${trailer}`);
   });
 
+  // The native code of each blend mode whose code is known, written out rather than taken from the writer's table.
+  it.each([
+    ['Normal', '0'],
+    ['Multiply', '1'],
+    ['Screen', '2'],
+    ['Overlay', '3'],
+    ['ColorDodge', '6'],
+    ['ColorBurn', '7'],
+    ['Difference', '10'],
+    ['Exclusion', '11'],
+    ['Hue', '12'],
+    ['Saturation', '13'],
+    ['Color', '14'],
+    ['Luminosity', '15'],
+  ] as const)('writes the trailer of a group under %s with the code %s', (blendMode, code) => {
+    const trailers = [
+      { opacity: 0.4, isolated: true },
+      { opacity: 0.4, isolated: false },
+      { opacity: 1, isolated: false },
+    ].map(transparency => {
+      const writer = createNativeWriter();
+      writeGroup(writer, { kind: 'group', ...transparency, blendMode, items: [path] }, { writeItem: pathWriter(writer) });
+      return decode(writer.finish());
+    });
+    const trailer = (line: string): string => `0 Ae\ru\r${paths(path)}U\r${line}\r0 0 Xd\r6 () XW\r`;
+    // At opacity 1 and not isolated only a mode other than Normal writes a trailer.
+    expect(trailers).toStrictEqual([
+      trailer(`${code} 0.4 1 0 0 Xy`),
+      trailer(`${code} 0.4 0 0 0 Xy`),
+      blendMode === 'Normal' ? `0 Ae\ru\r${paths(path)}U\r` : trailer(`${code} 1 0 0 0 Xy`),
+    ]);
+  });
+
+  it('writes a group under Normal as it writes one with no blend mode', () => {
+    for (const transparency of [{}, { opacity: 0.4 }, { isolated: true }]) {
+      expect(groupBytes({ kind: 'group', ...transparency, blendMode: 'Normal', items: [path] })).toStrictEqual(
+        groupBytes({ kind: 'group', ...transparency, items: [path] }),
+      );
+    }
+  });
+
+  it.each(['Darken', 'Lighten', 'HardLight', 'SoftLight'] as const)(
+    'refuses a group under %s, whose native code is not confirmed, before writing a line',
+    blendMode => {
+      const writer = createNativeWriter();
+      const write = (): void => {
+        writeGroup(writer, { kind: 'group', blendMode, items: [path] }, { writeItem: pathWriter(writer) });
+      };
+      expect(write).toThrow(UnsupportedFeatureError);
+      expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-blend-mode' }));
+      expect(writer.finish()).toStrictEqual(new Uint8Array());
+    },
+  );
+
   it('writes each item it holds in order before the clipping path or the group end', () => {
     const cyan: PathItem = { ...path, fill: { paint: { kind: 'process', cmyk: [1, 0, 0, 0] } } };
     const magenta: PathItem = { ...path, fill: { paint: { kind: 'process', cmyk: [0, 1, 0, 0] } } };
@@ -195,6 +255,11 @@ describe('the transparency line before a clipping path', () => {
       name: 'a clipping group whose last item is a neutral group holding a group at opacity',
       layers: [{ name: 'F', items: [clip([{ kind: 'group', items: [path, translucent] }])] }],
       lines: ['%AI5_BeginLayer', 'q', 'u', ...pathLines, 'u', ...pathLines, 'U', '0 0.5 0 0 0 Xy', 'U', '4 As', '0 1 0 0 0 Xy', 'W', 'Q'],
+    },
+    {
+      name: 'a clipping group whose last item is an opaque group under Multiply',
+      layers: [{ name: 'H', items: [clip([{ kind: 'group', blendMode: 'Multiply', items: [path] }])] }],
+      lines: ['%AI5_BeginLayer', 'q', 'u', ...pathLines, 'U', '1 1 0 0 0 Xy', '4 As', '0 1 0 0 0 Xy', 'W', 'Q'],
     },
     {
       name: 'a clipping group whose last item is a path after a group at opacity',

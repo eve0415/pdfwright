@@ -31,6 +31,7 @@ import {
   pdfName,
   pdfNameFromBytes,
   pdfReal,
+  walkGeometry,
 } from '@pdfwright/core';
 import { renderPage } from '@pdfwright/core/render';
 import { describe, expect, it } from 'vitest';
@@ -141,6 +142,51 @@ const rowPlane = (width: number, components: 1 | 4): ImagePlane => {
   encoder.push(new Uint8Array(width * components).fill(200));
   return encoder.finish();
 };
+
+// A rectangle 10 high from x0 to x1, filled with a process colour.
+const band = (x0: number, x1: number, cmyk: readonly [number, number, number, number]): PathItem => ({
+  kind: 'path',
+  geometry: {
+    subpaths: [
+      {
+        start: [x0, 0],
+        segments: [
+          { kind: 'line', to: [x1, 0] },
+          { kind: 'line', to: [x1, 10] },
+          { kind: 'line', to: [x0, 10] },
+        ],
+      },
+    ],
+  },
+  fill: { paint: { kind: 'process', cmyk } },
+});
+
+// Each paint's operation, blend mode and alpha, and the transparency groups it is drawn in, as a reader of the page sees them.
+const paintsOf = (loaded: LoadedDocument): Array<unknown> => {
+  const paints: Array<unknown> = [];
+  walkGeometry(loaded, 0, paint => {
+    if (paint.operation !== 'clip') {
+      paints.push({
+        operation: paint.operation,
+        blendMode: paint.blendMode,
+        alpha: paint.alpha,
+        groups: paint.transparencyGroups.map(({ alpha, isolated, knockout, blendMode }) => ({ alpha, isolated, knockout, blendMode })),
+      });
+    }
+    return undefined;
+  });
+  return paints;
+};
+
+const pageBytes = (items: ReadonlyArray<Item>): Uint8Array => {
+  const document = createDocument();
+  drawPage(document, model([{ name: 'Art', items }]));
+  return document.save().toBytes();
+};
+
+// The page of a 30 by 10 artboard holding the items, rendered at 72 pixels per inch, one pixel to the point.
+const bandPixels = (items: ReadonlyArray<Item>): Uint8ClampedArray =>
+  renderPage(render(model([{ name: 'Art', items }], { width: 30, height: 10 })), 0, { size: { kind: 'resolution', pixelsPerInch: 72 } }).rgba;
 
 describe('visible Illustrator page', () => {
   it('writes distinct process colors to the fill and stroke channels', () => {
@@ -415,6 +461,56 @@ describe('visible Illustrator page', () => {
     // ISO 32000-1:2008, 8.4.5 and Table 58: ca and CA in a graphics state parameter dictionary are the constant fill and stroke alpha.
     // The page sets the layer opacity before drawing the layer form, the layer form sets the group opacity before drawing the group form, and the group form sets none.
     expect(alphasByForm(loaded)).toStrictEqual([[0.3], [0.5], []]);
+  });
+
+  describe('group blend modes', () => {
+    // ISO 32000-1:2008, 11.3.5, Tables 136 and 137, less the four whose native code is not confirmed.
+    const modes = [
+      'Normal',
+      'Multiply',
+      'Screen',
+      'Overlay',
+      'ColorDodge',
+      'ColorBurn',
+      'Difference',
+      'Exclusion',
+      'Hue',
+      'Saturation',
+      'Color',
+      'Luminosity',
+    ] as const;
+
+    it.each(modes.flatMap(blendMode => [true, false].map(isolated => ({ blendMode, isolated }))))(
+      'composites a group under $blendMode, isolated $isolated, as a whole and leaves the next path under Normal at alpha 1',
+      ({ blendMode, isolated }) => {
+        const blended: Item = { kind: 'group', opacity: 0.4, isolated, blendMode, items: [band(0, 10, [0, 1, 0, 0])] };
+        const loaded = render(model([{ name: 'Art', items: [blended, band(10, 20, [1, 0, 0, 0])] }], { width: 30, height: 10 }));
+        // ISO 32000-1:2008, 11.6.6: the blend mode and alpha at Do apply to the group as a whole and are reset inside it.
+        expect(paintsOf(loaded)).toStrictEqual([
+          { operation: 'fill', blendMode, alpha: 0.4, groups: [{ alpha: 0.4, isolated, knockout: false, blendMode }] },
+          { operation: 'fill', blendMode: 'Normal', alpha: 1, groups: [] },
+        ]);
+      },
+    );
+
+    it('writes Normal as it writes a group with no blend mode', () => {
+      expect(pageBytes([{ kind: 'group', opacity: 0.4, blendMode: 'Normal', items: [path] }])).toStrictEqual(
+        pageBytes([{ kind: 'group', opacity: 0.4, items: [path] }]),
+      );
+    });
+
+    it('multiplies each stripe by the square a non-isolated group under Multiply holds, and paints the square alone over paper', () => {
+      const stripes = [band(0, 10, [0.05, 0.62, 0.9, 0]), band(10, 20, [0.85, 0.45, 0.03, 0.1])];
+      const magenta = band(5, 25, [0.12, 0.78, 0.07, 0.04]);
+      const backdrop = bandPixels(stripes);
+      const source = bandPixels([magenta]);
+      // The renderer blends in sRGB (docs/rendering.md): Multiply gives the product of the backdrop's and the source's bytes over the stripes, and over paper, whose bytes are 255, the source's.
+      const expected = backdrop.map((value, index) => (index % 4 === 3 ? 255 : Math.round((value * (source[index] ?? 0)) / 255)));
+      const multiplied = bandPixels([...stripes, { kind: 'group', blendMode: 'Multiply', items: [magenta] }]);
+      expect(multiplied).toStrictEqual(expected);
+      // Under Normal the square would cover both stripes, so the fixture tells Multiply from it.
+      expect(bandPixels([...stripes, { kind: 'group', items: [magenta] }])).not.toStrictEqual(multiplied);
+    });
   });
 
   it.each([

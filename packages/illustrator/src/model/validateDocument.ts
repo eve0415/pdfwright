@@ -17,6 +17,7 @@ import type { Length } from '@pdfwright/core';
 import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, add, formatLength, formatNumber, isImagePlane, pt, subtract } from '@pdfwright/core';
 
 import { isUint8Array } from '../isUint8Array.ts';
+import { isCodedBlendMode, isUnconfirmedBlendMode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 
 import { ARTBOARD_LIMIT, matchesArtboard } from './artboardPages.ts';
@@ -177,6 +178,16 @@ const knownFields = (value: unknown, names: ReadonlyArray<string>, context: stri
       throw new UnsupportedFeatureError(`${context} field ${name} is unsupported`);
     }
   }
+};
+// ISO 32000-1:2008, 11.3.5, Tables 136 and 137 name the 16 standard blend modes; the native codes of four of them are not confirmed.
+const groupBlendMode = (value: unknown): void => {
+  if (value === undefined || isCodedBlendMode(value)) {
+    return;
+  }
+  if (isUnconfirmedBlendMode(value)) {
+    throw new UnsupportedFeatureError(`group blend mode ${value} has no confirmed native code`, 'illustrator-blend-mode');
+  }
+  throw new ValidationError('group blendMode must be one of the 16 standard blend modes', 'illustrator-model');
 };
 // What a one-component raster's samples give, `'ink'` when absent.
 const sampleForm = (value: unknown): 'ink' | 'complement' => {
@@ -582,8 +593,9 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
           break;
         }
         case 'group': {
-          knownFields(item, ['kind', 'locked', 'opacity', 'isolated', 'items'], 'group');
+          knownFields(item, ['kind', 'locked', 'opacity', 'isolated', 'blendMode', 'items'], 'group');
           optionalBoolean(item.locked, 'group locked');
+          groupBlendMode(item.blendMode);
           if (item.items.length === 0) {
             throw new ValidationError('group cannot be empty', 'illustrator-model');
           }

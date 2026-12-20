@@ -1,13 +1,13 @@
 {
   "revision": 6,
   "hashes": {
-    "layered": "c550e742d915f586611b27d6e6a2655b3d271bd468bfbb609d16b3b1c961c906",
-    "layeredRawBlocks": "87533dc0f47735bcea073c31a5a6672993697c6764c502130aeb2634e71cda05",
-    "layeredExternalFrame": "b35d34f510d203a13fb144f89631570bb4e730cb9b5be2048c63c1388612e0fe",
+    "layered": "c8e68800143b3f15ef4ab04c612d2b4a8edb478aae35109edad0b61bbff8ac25",
+    "layeredRawBlocks": "300b56db1ec4d63f3a33403cd660c86764538b9489d4a15ea94da072737f8a72",
+    "layeredExternalFrame": "4d574ee147f10fb726ac9bc50c8380a4057cb2a7ecc4b0ecd6722176ae3bd783",
     "strokeStyles": "8fd1919453eeb0720ee7742683ab43447053858a3a80a02e7cb5b8fbedba2d2c",
     "openPaths": "00539a2781485c9e25079c97d79c2f43b257b53af278d249fa98514484a99585",
-    "artboards": "55f8eec6e07a4abe8ff3454fc3fa416cae12ff3f5cbb906302dd738572a7107b",
-    "platedCompatibility17": "93655db07e87d480ab1e2eb8b08b0b10ccfe57fc5c5197d81dc7919d9744c9fa",
-    "attachedCompatibility17": "b8d9b990c4c858031d83bb39f854b054d8007fda8ccc4938ebb0b5612d580858"
+    "artboards": "76fff38da8f2db03ced7516b681104fbc9d996eaecc8857240f4d0b9612716ab",
+    "platedCompatibility17": "069fb9137737b1e9c4047aa6902737de4064471f44ae255f238b97b6bf7b6d2f",
+    "attachedCompatibility17": "631f11270e923b4c19c3535f630ec1e86d54b054e33ac1377f03b9e9a2cb2bde"
   }
 }
