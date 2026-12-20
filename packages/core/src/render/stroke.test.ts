@@ -315,7 +315,7 @@ type Join = NonNullable<StrokeStyle['join']>;
 const joins: ReadonlyArray<Join> = ['miter', 'bevel', 'round'];
 
 it('connects vertices inside a curve as a round join does, whatever the join, and keeps the join where a coincident vertex is not inside one', () => {
-  // The turn at (50, 0) has a miter ratio of 8.56, under the default limit of 10; at (64, 10) the ratio is 11.33, past it.
+  // The turn at (50, 0) has a miter ratio of 8.58 toward (8, 10), under the default limit of 10, and 11.33 toward (-6, 10), past it.
   for (const end of [p(8, 10), p(-6, 10)]) {
     const unmarked = subpath(p(0, 0), p(50, 0), end, p(end.x + 40, end.y + 2));
     const marked = { ...unmarked, smooth: [0, 2] };
