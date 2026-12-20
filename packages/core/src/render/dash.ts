@@ -2,19 +2,23 @@ import type { GeometryWork, HeldRecords, Point } from './path.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-import { HELD_SEGMENT_BYTES } from './path.ts';
+import { HELD_SEGMENT_BYTES, SMOOTH_RANGE_BYTES } from './path.ts';
 
 export interface StrokeLine {
   readonly from: Point;
   readonly to: Point;
   readonly direction: Point;
   readonly length: number;
+  /** Set when `from` is a vertex inside one curve, where the line connects to the line before it without a join. */
+  readonly smoothStart?: true;
 }
 
 export interface StrokeRun {
   readonly points: ReadonlyArray<Point>;
   readonly closed: boolean;
   readonly direction?: Point;
+  /** Pairs [from, to) of indexes into the points after the first of the vertices inside one curve, present once the run passes one. */
+  readonly smooth?: ReadonlyArray<number>;
 }
 
 interface DashPosition {
@@ -121,12 +125,14 @@ export class DashPattern {
 
   /**
    * Retains one point per on-dash fragment endpoint, bounded by 65,536 fragments and zero-length entries per stroke.
-   * Each run is taken through `held` before it is made, at DASH_RUN_BYTES and HELD_SEGMENT_BYTES for each point it keeps, and so is the run that joins the last run to the first across the seam of a closed subpath.
+   * Each run is taken through `held` before it is made, at DASH_RUN_BYTES and HELD_SEGMENT_BYTES for each point it keeps and SMOOTH_RANGE_BYTES for each range of vertices inside a curve it marks, and so is the run that joins the last run to the first across the seam of a closed subpath.
+   * A run marks the line ends it continues past where the next line's `smoothStart` is set.
    */
   runs(lines: ReadonlyArray<StrokeLine>, closed: boolean, held?: HeldRecords): ReadonlyArray<StrokeRun> {
     let position = this.initial;
     const runs: Array<StrokeRun> = [];
     let points: Array<Point> | undefined;
+    let smooth: Array<number> | undefined;
     let seamStart: StrokeRun | undefined;
     let seamEnd: StrokeRun | undefined;
     let startsAtSeam = false;
@@ -134,7 +140,8 @@ export class DashPattern {
     const finish = (endsAtSeam: boolean): void => {
       if (points !== undefined) {
         // The run keeps its points in an array of their own number, so that it holds none of the spare slots of the array they were gathered in.
-        const run = { points: points.slice(), closed: false };
+        const run: StrokeRun = smooth === undefined ? { points: points.slice(), closed: false } : { points: points.slice(), closed: false, smooth };
+        smooth = undefined;
         runs.push(run);
         if (startsAtSeam) {
           seamStart = run;
@@ -183,6 +190,19 @@ export class DashPattern {
           }
           held?.reserve(HELD_SEGMENT_BYTES);
           points.push(to);
+          if (endsLine && !endsDash && lines[index + 1]?.smoothStart === true) {
+            // Ranges index the points after the run's first, as strokeRun reads them.
+            const at = points.length - 2;
+            if (smooth === undefined) {
+              held?.reserve(SMOOTH_RANGE_BYTES);
+              smooth = [at, at + 1];
+            } else if (smooth.at(-1) === at) {
+              smooth[smooth.length - 1] = at + 1;
+            } else {
+              held?.reserve(SMOOTH_RANGE_BYTES);
+              smooth.push(at, at + 1);
+            }
+          }
         }
         if (endsDash) {
           finish(last && endsLine);
@@ -200,10 +220,16 @@ export class DashPattern {
     }
     if (closed && seamStart !== undefined && seamEnd !== undefined) {
       if (seamStart === seamEnd) {
-        return runs.map(run => (run === seamStart ? { points: run.points, closed: true } : run));
+        return runs.map(run => (run === seamStart ? { ...run, closed: true } : run));
       }
-      held?.reserve(DASH_RUN_BYTES + (seamEnd.points.length + seamStart.points.length) * HELD_SEGMENT_BYTES);
-      const merged = { points: [...seamEnd.points, ...seamStart.points.slice(1)], closed: false };
+      const before = seamEnd.smooth ?? [];
+      const after = seamStart.smooth ?? [];
+      const ranges = (before.length + after.length) / 2;
+      held?.reserve(DASH_RUN_BYTES + (seamEnd.points.length + seamStart.points.length) * HELD_SEGMENT_BYTES + ranges * SMOOTH_RANGE_BYTES);
+      const points = [...seamEnd.points, ...seamStart.points.slice(1)];
+      // The second run's points follow the first's, whose last is the second's first.
+      const shift = seamEnd.points.length - 1;
+      const merged: StrokeRun = ranges === 0 ? { points, closed: false } : { points, closed: false, smooth: [...before, ...after.map(index => index + shift)] };
       return runs.flatMap(run => (run === seamEnd ? [] : [run === seamStart ? merged : run]));
     }
     return runs;
