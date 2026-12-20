@@ -321,6 +321,7 @@ const expectedInputs = {
   selectionFormSource: '05ed3bd3387a57f1a035f3f1b787261886101e4f88a8d2abfd0fef20532b2343',
   selectionMembershipSource: '686b1897c7e325abdbf87a25a57777b9747aca984c171d40c7430c95982fbd1c',
   selectionFontChainSource: 'd15b80ca4425d2d1a58e01643a89b072236db57a60a69123d8a0b81726d88983',
+  selectionDeepFontChainSource: 'fc87ad46b0b2b79da723b7ed656e7971b051b2d7b383427a401a737a07ae6ea0',
   clipGroupsSource: '651d692c6786d3af6176994f5b6ed005e3243a7031bdebc624e33a80cc64ee88',
   lostTextClipSource: 'd6da984ec9ac9a73ba727cdf7e6b6d67b1fccbaedc4d8fe4fc919774c9469b3d',
   paintGroupsSource: '2faed7479db7eb822dd93e3601a3be0a0281310b5dc97599a2f6ee4d8a9c9b1a',
@@ -1296,8 +1297,8 @@ const selectionSource = (contents: ReadonlyArray<string>): Uint8Array<ArrayBuffe
 // Type 3 font `index` of the chain, whose Resources are object 100 plus `index`.
 const chainFont = (index: number): string =>
   `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</A 9 0 R>>/Encoding<</Type/Encoding/Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1000]/Resources ${String(100 + index)} 0 R>>`;
-// A page showing text in the first of `links` Type 3 fonts written directly, the Resources of each, object 100 plus its index, holding the next in its Font category and a property list no procedure names, and those of the last an indexed colour space; the one procedure, object 9, only selects the next font. A placement under a selection writes the copies of those Resources inside one another, down to the colour space array 4 + 3 * `links` levels deep.
-const fontChainSource = (links: number): Uint8Array<ArrayBuffer> =>
+// A page showing text in the first of `links` Type 3 fonts written directly, the Resources of each, object 100 plus its index, holding the next in its Font category and a property list no procedure names, and those of the last an indexed colour space; with `pruned` 'deepest' only the last hold the property list. The one procedure, object 9, only selects the next font. A placement under a selection writes the copies of those Resources inside one another, down to the colour space array 4 + 3 * `links` levels deep.
+const fontChainSource = (links: number, pruned: 'every' | 'deepest' = 'every'): Uint8Array<ArrayBuffer> =>
   buildPdf([
     {
       xref: 'classic',
@@ -1310,7 +1311,10 @@ const fontChainSource = (links: number): Uint8Array<ArrayBuffer> =>
         { number: 9, body: streamBody('', '1000 0 d0 BT /F0 1 Tf ET') },
         ...Array.from({ length: links }, (_, index) => ({
           number: 100 + index,
-          body: `<<${index + 1 < links ? `/Font<</F0 ${chainFont(index + 1)}>>` : '/ColorSpace<</CS[/Indexed/DeviceRGB 0<000000>]>>'}/Properties<</X<<>>>>>>`,
+          body:
+            index + 1 < links
+              ? `<</Font<</F0 ${chainFont(index + 1)}>>${pruned === 'every' ? '/Properties<</X<<>>>>' : ''}>>`
+              : '<</ColorSpace<</CS[/Indexed/DeviceRGB 0<000000>]>>/Properties<</X<<>>>>>>',
         })),
       ],
     },
@@ -4023,6 +4027,7 @@ const inputs = {
   selectionFormSource: selectionSource(['/Fm Do /OC /B BDC /Fm Do EMC q 1 0 0 1 20 0 cm /Fm Do Q']),
   selectionMembershipSource: selectionMembershipSource(),
   selectionFontChainSource: fontChainSource(84),
+  selectionDeepFontChainSource: fontChainSource(84, 'deepest'),
   clipGroupsSource: clipGroupsSource(),
   lostTextClipSource: lostTextClipSource(),
   paintGroupsSource: paintGroupsSource(),
@@ -5266,6 +5271,9 @@ const chargeMeasurements = () => {
     // The deepest chain of Type 3 fonts written directly whose copied Resources nest within the default maxNesting; one more font is refused with max-nesting.
     'placePage.selectionFontChain': () =>
       charged(inputs.selectionFontChainSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [] } })),
+    // The same chain with only its deepest Resources pruned, discovered from the page down, so that each holder above them is found to differ only once the one below it is.
+    'placePage.selectionDeepFontChain': () =>
+      charged(inputs.selectionDeepFontChainSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [] } })),
     // The JPEG's data stays in the source and is read again for the read of the save; with 'copy' the placement reads it into the target a page at a time.
     'placePage.pagedView': () => placedPagedCharge('view'),
     'placePage.pagedCopy': () => placedPagedCharge('copy'),
