@@ -36,6 +36,7 @@ import {
   createMd5,
   decodePng,
   deflateZlib,
+  deterministicAtanDegrees,
   embedFont,
   extractText,
   glyphClustersFromShaping,
@@ -168,6 +169,7 @@ describe('public API', () => {
         'decodePng',
         'deflateRaw',
         'deflateZlib',
+        'deterministicAtanDegrees',
         'embedFont',
         'equals',
         'extractText',
@@ -1002,6 +1004,12 @@ describe('@pdfwright/core', () => {
     const digest = createMd5().update(input.subarray(0, 60)).update(input.subarray(60)).digest();
     expect(Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')).toBe('57edf4a22be3c955ac49da2e2107b67a');
     expect(digest).toStrictEqual(md5(input));
+  });
+
+  it('gives the angle of a direction with a negative x counterclockwise from the positive x axis, in [0, 360)', () => {
+    // Math.atan2 gives these two directions as 135 and −135 degrees; the export takes the second into [0, 360).
+    expect(deterministicAtanDegrees(1, -1)).toBe(135);
+    expect(deterministicAtanDegrees(-1, -1)).toBe(225);
   });
 });
 

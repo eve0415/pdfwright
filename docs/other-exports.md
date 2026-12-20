@@ -14,6 +14,7 @@
 - The length helpers `add`, `compare`, `equals`, `formatLength`, `inch`, `mm`, `multiply`, `negate`, `pt` and `subtract` use the `Length` type.
 - `parsePdfDate`, `pdfDate`, `pdfDateFromDate` and `pdfDateString` handle PDF date values.
 - `readTextString` decodes the bytes of a text string of a loaded document, as [Metadata](metadata.md#how-info-text-strings-are-decoded) describes.
+- `deterministicAtanDegrees` gives the angle of a direction in degrees, in [0, 360), with the same value in every runtime.
 - `CORE_BOX_TOLERANCE` is the glyph-cover tolerance in ems.
 
 ## PDF functions

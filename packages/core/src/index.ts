@@ -22,6 +22,7 @@ export { DEFAULT_FRACTION_DIGITS, formatInteger, formatNumber } from './number/f
 export { createMd5, md5 } from './hash/md5.ts';
 export type { Md5 } from './hash/md5.ts';
 export { adler32 } from './flate/adler32.ts';
+export { deterministicAtanDegrees } from './function/deterministicMath.ts';
 export { createDeflateStream, deflateRaw, deflateZlib } from './flate/deflate.ts';
 export type { DeflateOptions, DeflateStream } from './flate/deflate.ts';
 export { createFlateRunEncoder, joinFlateRuns } from './flate/flateRun.ts';
