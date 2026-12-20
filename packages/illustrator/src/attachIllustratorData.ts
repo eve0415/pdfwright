@@ -1,5 +1,5 @@
 import type { IllustratorDocument } from './model/illustratorDocument.ts';
-import type { DeflateOptions, LoadedDocument, PdfObject, PdfReference } from '@pdfwright/core';
+import type { DeflateOptions, LoadedDocument, PdfReference } from '@pdfwright/core';
 
 import {
   InvalidArgumentError,
@@ -73,7 +73,16 @@ interface PieceInfo {
 }
 
 // ISO 32000-1:2008, 14.5 and 7.7.3.3, Table 30: PieceInfo is a dictionary, direct or indirect; 7.3.10: a reference to an object that does not exist is null, so null and such a reference are no PieceInfo.
-const readPieceInfo = (document: LoadedDocument, value: PdfObject | undefined): PieceInfo => {
+// A PieceInfo that names the page itself or the page's resource dictionary is not a page-piece dictionary of its own, and writing the Illustrator entry into it would change the page.
+const readPieceInfo = (document: LoadedDocument, page: PdfReference, pageEntries: PdfDictionaryEntries): PieceInfo => {
+  const value = pageEntries.get(key('PieceInfo'));
+  const resources = pageEntries.get(key('Resources'));
+  if (
+    value?.kind === 'reference' &&
+    (value.objectNumber === page.objectNumber || (resources?.kind === 'reference' && value.objectNumber === resources.objectNumber))
+  ) {
+    throw new ParseError('the page PieceInfo is the page or its resources', 0);
+  }
   const object = value?.kind === 'reference' ? document.get(value) : value;
   if (object === undefined || object.kind === 'null') {
     return { entries: new PdfDictionaryEntries(), reference: undefined };
@@ -89,7 +98,7 @@ const readPieceInfo = (document: LoadedDocument, value: PdfObject | undefined): 
  *
  * The function draws nothing and reads neither the page's content nor its resources; it reads only the boxes the size check needs, and changes none of them. The caller keeps the page and the artwork the same, since a PDF reader shows the page and Illustrator edits the native copy. A spot whose `nameBytes` are not its name in UTF-8 is recovered by `readIllustratorPdf` only from a page that paints it under those bytes.
  *
- * Every check runs before the document changes, in this order: the options, where a value other than an object or undefined, a `level` that is not an integer from 0 to 9 and a `creator` that is not printable ASCII raise `InvalidArgumentError`; the model, which `ValidationError` with reason `illustrator-model` refuses as `writeIllustratorPdf` does, with miter limits and dashes judged at ten fractional digits, since no page is drawn; a model of more than one artboard, `UnsupportedFeatureError` with reason `illustrator-artboards`; a document of other than one page, `ValidationError` with reason `illustrator-page-count`; a page whose TrimBox, reduced to its MediaBox and scaled by its UserUnit, differs from the artboard by more than 0.005 pt on a side, `ValidationError` with reason `illustrator-page-size`; and a page PieceInfo that is not a dictionary, `ParseError`. Unknown option keys are ignored.
+ * Every check runs before the document changes, in this order: the options, where a value other than an object or undefined, a `level` that is not an integer from 0 to 9 and a `creator` that is not printable ASCII raise `InvalidArgumentError`; the model, which `ValidationError` with reason `illustrator-model` refuses as `writeIllustratorPdf` does, with miter limits and dashes judged at ten fractional digits, since no page is drawn; a model of more than one artboard, `UnsupportedFeatureError` with reason `illustrator-artboards`; a document of other than one page, `ValidationError` with reason `illustrator-page-count`; a page whose TrimBox, reduced to its MediaBox and scaled by its UserUnit, differs from the artboard by more than 0.005 pt on a side, `ValidationError` with reason `illustrator-page-size`; and a page PieceInfo that is not a dictionary, or that names the page or its resource dictionary, `ParseError`. Unknown option keys are ignored.
  *
  * The Illustrator entry of the page's PieceInfo is replaced and other applications' entries are kept as written, an indirect PieceInfo keeping its object number. The objects of an earlier entry that came from the source file are left as unreferenced objects, since the page or the document can use them too, so a document loaded, attached and saved in full again and again keeps the earlier copies' objects in each save. The streams an earlier call added to the same `LoadedDocument` are deleted, except any the caller has since deleted or set to an object that is not a stream.
  *
@@ -118,7 +127,7 @@ export const attachIllustratorData = (
   if (pageObject.kind !== 'dictionary') {
     throw new ParseError('the page is not a dictionary', 0);
   }
-  const pieceInfo = readPieceInfo(document, pageObject.entries.get(key('PieceInfo')));
+  const pieceInfo = readPieceInfo(document, page.reference, pageObject.entries);
   const deflate = level === undefined ? {} : { level };
   const { writer, metaDataLength } = writeNativeCopy(
     model,
