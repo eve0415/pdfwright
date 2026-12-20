@@ -21,6 +21,7 @@ import {
   blendManualCheckModel,
   manualCheckModel,
   nonPrintingLayerManualCheckModel,
+  registrationManualCheckModel,
 } from '../packages/illustrator/src/testing/manualCheckModel.ts';
 import { normalizeModel } from '../packages/illustrator/src/testing/normalizeModel.ts';
 import { readIllustratorContainer, readIllustratorPdf } from '../packages/illustrator/src/testing/readIllustratorPdf.ts';
@@ -380,6 +381,23 @@ describe('illustrator manual-check file set', () => {
       expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 4, firstOffset: native.indexOf('0 Ae\ru\r', native.indexOf('(4 raw) Ln')) }]);
       // The clipping path after the group under Multiply carries the neutral line.
       expect(native).toContain('U\r1 0.5 0 0 0 Xy\r0 0 Xd\r6 () XW\r4 As\r0 1 0 0 0 Xy\r');
+    });
+  });
+
+  it('writes the registration variant, which lists the registration swatch once and reads back with its registration paints', async () => {
+    await withManualCheckSet(async (directory, names) => {
+      expect(names).toContain('20-registration.pdf');
+      const read = readIllustratorPdf(await readFile(path.join(directory, '20-registration.pdf')));
+      const native = latin1.decode(read.native);
+      expect(occurrences(native, '%%CMYKProcessColor: 1 1 1 1 ([Registration])\r')).toBe(1);
+      expect(occurrences(native, '0 0 Pb\r1 1 1 1 ([Registration]) 0 Xs\r([Registration])\rPc\r')).toBe(1);
+      expect(read.document).toStrictEqual(normalizeModel(registrationManualCheckModel()));
+      expect(read.document.layers[1]?.items.map(item => (item.kind === 'path' ? [item.fill?.paint, item.stroke?.paint] : []))).toStrictEqual([
+        ...Array.from({ length: 4 }, () => [undefined, { kind: 'registration', tint: 1 }]),
+        [{ kind: 'registration', tint: 1 - 0.7 }, undefined],
+        [undefined, { kind: 'registration', tint: 1 }],
+      ]);
+      expect(read.skipped).toStrictEqual([]);
     });
   });
 
