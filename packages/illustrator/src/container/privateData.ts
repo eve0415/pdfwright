@@ -1,5 +1,5 @@
 import type { NativeCompression } from '../zstd/frame.ts';
-import type { FlateRun, PdfDate, PdfDocument, PdfPage, PdfReference, StreamBytes } from '@pdfwright/core';
+import type { FlateRun, PdfDate, PdfDocument, PdfObject, PdfPage, PdfReference, StreamBytes } from '@pdfwright/core';
 
 import { InvalidArgumentError, PdfDictionaryEntries, joinFlateRuns, pdfDateString, pdfDictionary, pdfInteger, pdfName, pdfString } from '@pdfwright/core';
 
@@ -85,7 +85,7 @@ const chunked = (spans: ReadonlyArray<Uint8Array>): Array<StreamBytes> => {
 };
 
 /** The keys that tell one form of the container from another. */
-interface ContainerForm {
+export interface ContainerForm {
   readonly blockKey: 'AIPDFPrivateData' | 'AIPrivateData';
   readonly containerVersion: number;
   readonly creatorVersion: number;
@@ -113,15 +113,30 @@ const COMPATIBILITY_17_FORM = {
   countsOneBlock: true,
 } as const satisfies ContainerForm;
 
-interface Container {
+/** What a container holds, apart from the date the page-piece data carries. */
+export interface ContainerContent {
   readonly metaData: Uint8Array;
-  readonly lastModified: PdfDate;
   readonly form: ContainerForm;
   readonly blocks: ReadonlyArray<StreamBytes>;
 }
 
-const attachContainer = (document: PdfDocument, pages: ReadonlyArray<PdfPage>, { metaData, lastModified, form, blocks }: Container): ReadonlyArray<number> => {
-  const stream = (data: StreamBytes): PdfReference => document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data });
+/** Adds an indirect object to the document that will hold it, as `PdfDocument.object` and `LoadedDocument.object` do. */
+export type AddObject = (value: PdfObject) => PdfReference;
+
+/** The objects a container adds: its Private dictionary and each stream it names. */
+export interface ContainerObjects {
+  readonly private: PdfReference;
+  readonly streams: ReadonlyArray<PdfReference>;
+}
+
+/** Adds the container's streams, metadata first and then each block in order, and the Private dictionary that names them. */
+export const addContainerObjects = (object: AddObject, { metaData, form, blocks }: ContainerContent): ContainerObjects => {
+  const streams: Array<PdfReference> = [];
+  const stream = (data: StreamBytes): PdfReference => {
+    const reference = object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data });
+    streams.push(reference);
+    return reference;
+  };
   const entries = new PdfDictionaryEntries();
   entries.set(pdfName('AIMetaData').bytes, stream(metaData));
   for (const [index, block] of blocks.entries()) {
@@ -134,9 +149,12 @@ const attachContainer = (document: PdfDocument, pages: ReadonlyArray<PdfPage>, {
   }
   entries.set(pdfName('RoundtripStreamType').bytes, pdfInteger(form.roundtripStreamType));
   entries.set(pdfName('RoundtripVersion').bytes, pdfInteger(form.roundtripVersion));
+  return { private: object(pdfDictionary(entries)), streams };
+};
 
+const attachContainer = (document: PdfDocument, pages: ReadonlyArray<PdfPage>, content: ContainerContent, lastModified: PdfDate): ReadonlyArray<number> => {
   // ISO 32000-1:2008, 14.5: the page and application entry share one LastModified value for equality comparison.
-  const privateReference = document.object(pdfDictionary(entries));
+  const privateReference = addContainerObjects(value => document.object(value), content).private;
   // Illustrator 31.0.1 opened a file of three artboards as editable only when every page referred to one application data dictionary, as its own saves do; with an equal dictionary written on each page it offered to import the pages instead.
   const application =
     pages.length > 1
@@ -152,7 +170,7 @@ const attachContainer = (document: PdfDocument, pages: ReadonlyArray<PdfPage>, {
   for (const page of pages) {
     page.pieceInfo({ lastModified, data: { Illustrator: application } });
   }
-  return blocks.map(block => block.byteLength);
+  return content.blocks.map(block => block.byteLength);
 };
 
 /** Adds Illustrator page-piece data, which every page names, including one unfiltered metadata stream and 65536-byte private chunks. */
@@ -166,18 +184,22 @@ export const attachPrivateData = (document: PdfDocument, pages: ReadonlyArray<Pd
   wrapped.set(ZSTANDARD_WRAPPER);
   wrapped.set(frame, ZSTANDARD_WRAPPER.length);
   const metaData = native.bytes.slice(0, native.metaDataLength);
-  const blockLengths = attachContainer(document, pages, { metaData, lastModified, form: PDF_FORM, blocks: chunked([wrapped]) });
+  const blockLengths = attachContainer(document, pages, { metaData, form: PDF_FORM, blocks: chunked([wrapped]) }, lastModified);
   return { blockLengths, frame: { headerDescriptor: frame[4] ?? 0, windowDescriptor: frame[5] ?? 0 } };
 };
 
-/** Adds the page-piece data of a file saved by Illustrator at compatibility 17, which every page names: a block of header text with a thumbnail, then zlib data behind `%AI12_CompressedData` in 65536-byte chunks, all unfiltered. The chunks are views of the runs. */
+/** The container of a file saved by Illustrator at compatibility 17: a block of header text with a thumbnail, then zlib data behind `%AI12_CompressedData` in 65536-byte chunks, all unfiltered. The chunks are views of the runs. */
+export const compatibility17Content = ({ metaData, runs }: NativeRuns): ContainerContent => {
+  const zlib = joinFlateRuns(runs);
+  const data = chunked([ZLIB_WRAPPER, ...('spans' in zlib ? zlib.spans : [zlib])]);
+  return { metaData, form: COMPATIBILITY_17_FORM, blocks: [thumbnailBlock(metaData), ...data] };
+};
+
+/** Adds the page-piece data of a file saved by Illustrator at compatibility 17, as `compatibility17Content` makes it, which every page names. */
 export const attachCompatibility17Data = (
   document: PdfDocument,
   pages: ReadonlyArray<PdfPage>,
   { native, lastModified }: { readonly native: NativeRuns; readonly lastModified: PdfDate },
 ): void => {
-  const { metaData, runs } = native;
-  const zlib = joinFlateRuns(runs);
-  const data = chunked([ZLIB_WRAPPER, ...('spans' in zlib ? zlib.spans : [zlib])]);
-  attachContainer(document, pages, { metaData, lastModified, form: COMPATIBILITY_17_FORM, blocks: [thumbnailBlock(metaData), ...data] });
+  attachContainer(document, pages, compatibility17Content(native), lastModified);
 };

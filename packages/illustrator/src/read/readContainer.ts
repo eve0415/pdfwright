@@ -6,19 +6,16 @@ import {
   ResourceLimitError,
   UnsupportedFeatureError,
   ValidationError,
-  compare,
   contiguousStreamBytes,
   inflateZlib,
   listColorants,
   loadDocument,
-  multiply,
   pdfName,
-  pt,
-  subtract,
 } from '@pdfwright/core';
 
 import { allocateBytes } from '../allocateBytes.ts';
 import { isUint8Array } from '../isUint8Array.ts';
+import { pageTrimSize } from '../model/artboardPages.ts';
 import { spotNameKey } from '../model/spotName.ts';
 import { contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from '../zstd/frameLayout.ts';
 
@@ -396,22 +393,7 @@ export const readIllustratorContainer = (
       : undefined,
     native,
     pageCount: loaded.pageCount,
-    // ISO 32000-1:2008, 14.11.2: the TrimBox, which defaults to the CropBox, bounds the finished page, reduced to its intersection with the MediaBox; 7.7.3.4: UserUnit scales its default units.
-    pageTrimSize: index => {
-      const page = loaded.page(index);
-      // Each edge is the exact decimal the number was read as, so the sides are exact however far the page lies from the origin.
-      const [left, bottom, right, top] = page.box('TrimBox').rect.map(edge => pt(edge));
-      const [mediaLeft, mediaBottom, mediaRight, mediaTop] = page.box('MediaBox').rect.map(edge => pt(edge));
-      const userUnit = page.userUnit();
-      const side = (low: Length, high: Length, mediaLow: Length, mediaHigh: Length): Length => {
-        const length = subtract(compare(high, mediaHigh) < 0 ? high : mediaHigh, compare(low, mediaLow) > 0 ? low : mediaLow);
-        return multiply(compare(length, pt(0)) > 0 ? length : pt(0), userUnit);
-      };
-      return [
-        side(left ?? pt(0), right ?? pt(0), mediaLeft ?? pt(0), mediaRight ?? pt(0)),
-        side(bottom ?? pt(0), top ?? pt(0), mediaBottom ?? pt(0), mediaTop ?? pt(0)),
-      ] as const;
-    },
+    pageTrimSize: index => pageTrimSize(loaded.page(index)),
     pageSpotColorants: indexes => {
       const names = new Map<string, Uint8Array>();
       const pages = listColorants(loaded, { pages: indexes });
