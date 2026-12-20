@@ -744,6 +744,34 @@ describe('listOptionalContent pages', () => {
     });
   });
 
+  // ISO 32000-1:2008, 8.11.3.2 and 8.11.3.3: each sequence and each form OC entry naming membership dictionary 20 names and paints under its groups A and B, however many name it on a page.
+  it('reports the groups of a list that several sequences and a form name on a page once for each page', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 20, body: '<</Type/OCMD/OCGs[10 0 R 11 0 R]>>' },
+      { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 20 0 R/Resources<<>>', FILL) },
+    ];
+    const form = '/XObject<</F 30 0 R>>';
+    const document = pagesFile(
+      [
+        { content: `/OC /M BDC ${FILL} EMC /OC /M BDC ${FILL} EMC /OC /M BDC EMC ${FILL}` },
+        // The form's paint is under no sequence, and its list was merged for the sequence before it, so only the list's groups keep it layered.
+        { content: `/OC /M BDC ${FILL} EMC /F Do`, resources: form },
+        { content: '/OC /C BDC EMC /OC /M BDC EMC /OC /M BDC EMC' },
+        { content: `/OC /B BDC /OC /M BDC ${FILL} EMC ${FILL} EMC` },
+        { content: '/F Do /F Do', resources: form },
+      ],
+      { objects },
+    );
+    expect(pageFields(listOptionalContent(document))).toStrictEqual({
+      groups: [
+        ['A', [0, 1, 2, 3, 4], [0, 1, 3, 4]],
+        ['B', [0, 1, 2, 3, 4], [0, 1, 3, 4]],
+        ['C', [2], []],
+      ],
+      unlayered: [0],
+    });
+  });
+
   // 8.6.8, Table 74: a Pattern space's initial colour paints nothing; 8.7.3.1: a tiling pattern paints its cell.
   it('reads a fill with no pattern chosen as unpainted and a tiling pattern fill by what its cell paints', () => {
     const resources = '/Pattern<</P 50 0 R/E 51 0 R>>';
