@@ -15,6 +15,7 @@ import type {
   Point,
   ProcessSwatch,
   RasterItem,
+  RasterMatrix,
   RasterPlacement,
   Segment,
   SpotColor,
@@ -1046,6 +1047,18 @@ const tintedSwatch = (process: ReadonlyArray<string>, state: LayerState, offset:
   return painted && name !== '' && nameBytes === undefined && swatchPlate(cmyk) !== undefined ? { name, cmyk } : undefined;
 };
 
+// Whether a matrix read has no area as the native copy would write it again, where an entry the native copy cannot write is out of range.
+const matrixWithoutArea = (matrix: RasterMatrix, size: { readonly width: number; readonly height: number }, offset: number): boolean => {
+  try {
+    return rasterWithoutArea(matrix, size);
+  } catch (error) {
+    if (error instanceof InvalidArgumentError) {
+      throw new ParseError('native raster matrix is out of range', offset);
+    }
+    throw error;
+  }
+};
+
 const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> | Unholdable => {
   const transparency = used(state, 'transparency', cursor.at()).value;
   // A raster has no opacity, blending or knockout in the model; the alpha-is-shape line paints as the neutral one does outside a knockout group (ISO 32000-1:2008, 11.6.4.3).
@@ -1107,7 +1120,7 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
         { bounds: { x: left, y: top - d, width: a, height: d } }
       : { matrix: [a, b, c, d, left - c, top - d] };
   // A placement without area, singular as its tokens give it or as the matrix read would be written, cannot be held.
-  if (placement.matrix !== undefined && (singularMatrix([scaleX, skewY, skewX, scaleY]) || rasterWithoutArea(placement.matrix, { width, height }))) {
+  if (placement.matrix !== undefined && (singularMatrix([scaleX, skewY, skewX, scaleY]) || matrixWithoutArea(placement.matrix, { width, height }, at))) {
     unholdable ??= { skip: 'raster-transform', description: 'native raster placed without area' };
   }
   // The size line repeats the pixel size, then gives 8 bits per component and the component count, 4 for CMYK and 1 for a spot plate.

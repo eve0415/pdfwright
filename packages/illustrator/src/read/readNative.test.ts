@@ -2998,6 +2998,13 @@ describe('skipped content', () => {
       expect(readNative(bytes, date).document.layers[0]?.items).toStrictEqual([{ ...turned, locked: false, matrix: [0, 30, -12, 0, 52, 50] }]);
     });
 
+    it('refuses a native raster matrix whose entry the native copy cannot write', () => {
+      const bytes = edited(nativeBytes, '[ 3 0 0 4 1 6 ] 1 1 0 Xh', '[ 1e15 1 0 4 1 6 ] 1 1 0 Xh');
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ offset: offsetOf(bytes, '[ 1e15 1') });
+    });
+
     it('reads an upright native raster by its bounds', () => {
       const read = readNative(nativeBytes, date);
       const clip = read.document.layers[1]?.items[4];
