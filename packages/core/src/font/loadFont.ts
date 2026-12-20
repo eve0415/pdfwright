@@ -156,6 +156,8 @@ export interface LoadContext {
   readonly cmaps: CMapResolver;
   readonly warnings: Array<FontWarning | CMapWarnings>;
   readonly includeToUnicodeWarnings: boolean;
+  // Whether the load reads the ToUnicode CMap and the registry-ordering-UCS2 map, which a cache that reads glyph outlines alone skips (FontCache `glyph-outlines`).
+  readonly unicodeMaps: 'read' | 'skip';
   // Whether reading the model's warnings charges one byte for each UTF-16 code unit of the warning each CMap problem it reads gives; renderPage's cache does not, since renderPage reads no ToUnicode problem and charges each Encoding CMap problem as the warning it reads it as.
   readonly chargesCMapProblems: boolean;
   // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
@@ -339,7 +341,7 @@ interface Loaded {
 // ISO 32000-1:2008, 9.10.3: a ToUnicode CMap is a stream; any other value is not defined there and reads as unreadable.
 const readToUnicode = (context: LoadContext, dictionary: PdfDictionaryEntries): Pick<Loaded, 'toUnicode' | 'toUnicodeState'> => {
   const value = dictionary.get(TO_UNICODE);
-  if (value === undefined) {
+  if (value === undefined || context.unicodeMaps === 'skip') {
     return { toUnicode: undefined, toUnicodeState: 'absent' };
   }
   // The resolver reads the CMap through the document, not through this font's source, and keeps it as first parsed; the stream's own object is what an edit that replaces it with another kind of value changes.
@@ -939,7 +941,7 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   }
   const gids = gidsOf(context, descendant);
   const mapName = collectionMapName(context, { result, encodingName, descendant });
-  const ucs2 = mapName === undefined ? undefined : unicodeMapOf(context, mapName, loaded.toUnicodeState);
+  const ucs2 = mapName === undefined || context.unicodeMaps === 'skip' ? undefined : unicodeMapOf(context, mapName, loaded.toUnicodeState);
   let parts: CompositeParts | undefined;
   if (result.kind === 'cmap') {
     const metrics = descendant === undefined ? undefined : metricsOf(context, descendant.dictionary);

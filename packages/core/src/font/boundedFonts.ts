@@ -4,6 +4,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { CMapResolver } from './cmap/cmapResolver.ts';
 import type { DirectFontComparisons, KeptDirectValue } from './directFontValues.ts';
+import type { FontDiagnostics } from './fontCache.ts';
 import type { FontModel } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 import type { CidMetrics, LoadContext, MetricsSlot, ReadRecorder, Residency, StoredTables } from './loadFont.ts';
@@ -49,6 +50,7 @@ export class BoundedFonts implements ReadRecorder {
   private readonly source: FontSource & { readonly objects: EditedObjects };
   private readonly cmaps: CMapResolver;
   private readonly includeToUnicodeWarnings: boolean;
+  private readonly unicodeMaps: 'read' | 'skip';
   // In order of use, least recent first.
   private readonly fonts = new Map<string, KeptFont>();
   // Whether the cache forgot a record, or dropped a model without keeping its record, so that a font read with no record may have been read before.
@@ -87,7 +89,7 @@ export class BoundedFonts implements ReadRecorder {
   constructor(
     source: FontSource & { readonly objects: EditedObjects },
     cmaps: CMapResolver,
-    includeToUnicodeWarnings: boolean,
+    diagnostics: FontDiagnostics,
     held?: HeldCount,
     keptHeld?: HeldCount,
     programsHeld?: HeldCount,
@@ -97,7 +99,8 @@ export class BoundedFonts implements ReadRecorder {
     this.heldKept = new HeldMirror(keptHeld);
     this.heldPrograms = programsHeld === undefined ? undefined : new TakenCount(programsHeld);
     this.cmaps = cmaps;
-    this.includeToUnicodeWarnings = includeToUnicodeWarnings;
+    this.includeToUnicodeWarnings = diagnostics === 'all';
+    this.unicodeMaps = diagnostics === 'glyph-outlines' ? 'skip' : 'read';
     this.compared = this.values.compared;
     this.firstRevision = source.objects.objectRevision;
     this.revised = this.firstRevision;
@@ -259,6 +262,7 @@ export class BoundedFonts implements ReadRecorder {
       cmaps: this.cmaps,
       warnings: [],
       includeToUnicodeWarnings: this.includeToUnicodeWarnings,
+      unicodeMaps: this.unicodeMaps,
       chargesCMapProblems: this.includeToUnicodeWarnings,
       held,
       counts: true,

@@ -17,6 +17,11 @@ import { WholeCallFonts } from './wholeCallFonts.ts';
  */
 export type FontRetention = 'least-recently-used' | 'whole-call';
 
+/**
+ * What a FontCache's loads read beside the glyphs: `all` reads the ToUnicode CMap and the registry-ordering-UCS2 map and reports their problems; `rendering` reads them without reporting the ToUnicode CMap's problems; `glyph-outlines` reads neither, for a caller that reads no text, so that a model's `toUnicodeText` gives undefined, its `toUnicode` is `absent` and no CMap provider is asked for a `-UCS2` map (ISO 32000-1:2008, 9.10.2 and 9.10.3).
+ */
+export type FontDiagnostics = 'all' | 'rendering' | 'glyph-outlines';
+
 // The fonts a FontCache keeps under its retention: BoundedFonts for `least-recently-used`, WholeCallFonts for `whole-call`.
 interface FontKeeping {
   font(value: PdfDirectObject, key: string, read: FontRead): FontModel;
@@ -49,15 +54,14 @@ export class FontCache {
     source: FontSource & { readonly objects: EditedObjects },
     provider: CMapProvider | undefined,
     retention: FontRetention,
-    diagnostics: 'all' | 'rendering' = 'all',
+    diagnostics: FontDiagnostics = 'all',
     held?: HeldCount,
     keptHeld?: HeldCount,
     programsHeld?: HeldCount,
   ) {
     const cmaps = new CMapResolver(source, provider);
-    const includeToUnicodeWarnings = diagnostics === 'all';
-    this.whole = retention === 'whole-call' ? new WholeCallFonts(source, cmaps, includeToUnicodeWarnings) : undefined;
-    this.keeping = this.whole ?? new BoundedFonts(source, cmaps, includeToUnicodeWarnings, held, keptHeld, programsHeld);
+    this.whole = retention === 'whole-call' ? new WholeCallFonts(source, cmaps, diagnostics) : undefined;
+    this.keeping = this.whole ?? new BoundedFonts(source, cmaps, diagnostics, held, keptHeld, programsHeld);
     this.compared = this.keeping.compared;
   }
 
