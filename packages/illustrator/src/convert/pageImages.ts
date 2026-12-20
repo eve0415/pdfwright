@@ -405,6 +405,7 @@ const plane = (
   const output = reads.allocate(length, what);
   let y = 0;
   let coded = true;
+  let kept = false;
   try {
     for (const row of rows) {
       for (let x = 0; coded && y < height && x < width; x++) {
@@ -412,15 +413,16 @@ const plane = (
       }
       y++;
     }
-  } catch (error: unknown) {
-    reads.release(length);
-    throw error;
+    if (y < height) {
+      return 'image-data';
+    }
+    kept = true;
+    return coded ? output : 'image-samples';
+  } finally {
+    if (!kept) {
+      reads.release(length);
+    }
   }
-  if (y < height) {
-    reads.release(length);
-    return 'image-data';
-  }
-  return coded ? output : 'image-samples';
 };
 
 // The samples of `source`, `components` bytes a sample, `width` across and `height` down, permuted into `orientation`.
