@@ -49,7 +49,7 @@ const render = (document: IllustratorDocument, spots?: ReadonlyArray<SpotColor>)
   if (spots === undefined) {
     writePalette(writer, document);
   } else {
-    writePalette(writer, document, { spots, swatches: [] });
+    writePalette(writer, document, { spots, swatches: [], registration: false });
   }
   return new TextDecoder().decode(writer.finish());
 };
@@ -103,5 +103,43 @@ describe('palette of several artboards', () => {
     const two = { ...one, artboards: [...one.artboards, { x: 150, y: 0, width: 50, height: 40 }] };
     expect(paletteOf(two)).toStrictEqual(paletteOf(one));
     expect(new TextDecoder().decode(paletteOf(two))).toContain('Pc');
+  });
+});
+
+describe('registration swatch', () => {
+  it('writes the registration swatch right after 0 0 Pb, before the process swatches and the spots', () => {
+    const document = documentWith([cut]);
+    const marks: IllustratorDocument = {
+      ...document,
+      registrationName: '[Passer]',
+      layers: [
+        ...document.layers,
+        {
+          name: 'Marks',
+          items: [
+            {
+              kind: 'raster',
+              width: 1,
+              height: 1,
+              bounds: { x: 0, y: 0, width: 1, height: 1 },
+              color: { space: 'process', swatch: { name: 'K', cmyk: [0, 0, 0, 1] }, samples: Uint8Array.of(9) },
+              alpha: Uint8Array.of(255),
+            },
+            {
+              kind: 'path',
+              geometry: { subpaths: [{ start: [0, 0], segments: [{ kind: 'line', to: [10, 0] }] }] },
+              stroke: { paint: { kind: 'registration', tint: 0.3 }, width: 1 },
+            },
+          ],
+        },
+      ],
+    };
+    expect(render(marks)).toBe(
+      `%AI5_BeginPalette\r0 0 Pb\r1 1 1 1 ([Passer]) 0 Xs\r([Passer])\rPc\r0 0 0 1 (K) 0 0 Xk\r(K)\rPc\r${swatch(cut)}PB\r%AI5_EndPalette\r`,
+    );
+  });
+
+  it('writes no registration swatch for a document that paints none', () => {
+    expect(render({ ...documentWith([cut]), registrationName: '[Passer]' })).toBe(palette([cut]));
   });
 });

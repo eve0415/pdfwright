@@ -22,6 +22,8 @@ export interface NativeLayerOptions {
   readonly planes?: RasterPlaneStore;
   /** The transparency line the native stream has last written, shared by every layer of one stream; a fresh neutral state is used when omitted. */
   readonly transparencyState?: TransparencyState;
+  /** The name of the registration swatch a registration paint names, `'[Registration]'` when omitted. */
+  readonly registrationName?: string | undefined;
 }
 
 interface ItemPosition {
@@ -32,6 +34,7 @@ interface ItemPosition {
   readonly transparencyState: TransparencyState;
   readonly compatibility: NativeCompatibility;
   readonly planes: RasterPlaneStore;
+  readonly registrationName: string | undefined;
 }
 
 const encoder = new TextEncoder();
@@ -56,7 +59,7 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
   };
   switch (item.kind) {
     case 'path': {
-      writePath(writer, item, { yOffset: position.yOffset, fillRuleState: position.fillRuleState });
+      writePath(writer, item, { yOffset: position.yOffset, fillRuleState: position.fillRuleState, registrationName: position.registrationName });
       position.transparencyState.value = 'neutral';
       break;
     }
@@ -129,6 +132,7 @@ export const writeLayer = (writer: NativeWriter, layer: Layer, options: NativeLa
       transparencyState,
       compatibility,
       planes,
+      registrationName: options.registrationName,
     });
   }
   if (layer.opacity !== undefined && layer.opacity !== 1) {

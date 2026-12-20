@@ -65,7 +65,7 @@ describe('native header comments', () => {
       ...document,
       layers: [{ name: 'Ink', items: [{ ...rectangle, fill: { paint: { kind: 'process', cmyk: [0, 1e-10, 0.25, 0.5] } } }] }],
     };
-    expect(documentColors(model)).toStrictEqual({ spots: [], swatches: [], process: ['Magenta', 'Yellow', 'Black'] });
+    expect(documentColors(model)).toStrictEqual({ spots: [], swatches: [], process: ['Magenta', 'Yellow', 'Black'], registration: false });
   });
 
   it('writes the observed artboard formulas and ends metadata at EndComments CR', () => {
@@ -383,7 +383,70 @@ describe('document colours', () => {
       ['Cyan', 'Black'],
     ],
   ] as const)('%s', (_name, layers, spots, process) => {
-    expect(documentColors({ ...document, layers })).toStrictEqual({ spots, swatches: [], process });
+    expect(documentColors({ ...document, layers })).toStrictEqual({ spots, swatches: [], process, registration: false });
+  });
+});
+
+const registration = (tint: number): Paint => ({ kind: 'registration', tint });
+const black: PathItem = { ...rectangle, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } };
+const registrationFill = (tint: number): PathItem => ({ ...rectangle, fill: { paint: registration(tint) } });
+const headerLines = (model: IllustratorDocument): ReadonlyArray<string> => {
+  const writer = createNativeWriter();
+  writeHeader(writer, model);
+  return new TextDecoder().decode(writer.finish()).split('\r');
+};
+const processLine = (model: IllustratorDocument): string | undefined => headerLines(model).find(line => line.startsWith('%%DocumentProcessColors:'));
+
+describe('registration in the header', () => {
+  it('lists the registration swatch first, with a raster swatch after it', () => {
+    const model: IllustratorDocument = {
+      ...document,
+      registrationName: '[Passer]',
+      layers: [{ name: 'Marks', items: [rectangle, tint('K', [0, 0, 0, 1], 1), { ...rectangle, stroke: { paint: registration(1), width: 1 } }] }],
+    };
+    const lines = headerLines(model);
+    const from = lines.indexOf('%%DocumentCustomColors: (White)');
+    expect(lines.slice(from, from + 5)).toStrictEqual([
+      '%%DocumentCustomColors: (White)',
+      '%%CMYKCustomColor: 0.2 0 0 0 (White)',
+      '%%CMYKProcessColor: 1 1 1 1 ([Passer])',
+      '%%+ 0 0 0 1 (K)',
+      expect.stringMatching(/^%AI3_Cropmarks: /u),
+    ]);
+  });
+
+  it('names the registration swatch [Registration] by default', () => {
+    expect(headerLines({ ...document, layers: [{ name: 'Marks', items: [registrationFill(1)] }] })).toContain('%%CMYKProcessColor: 1 1 1 1 ([Registration])');
+  });
+
+  it('lists all four plates for a visible registration fill at 0.3 beside a black-only document', () => {
+    expect(processLine({ ...document, layers: [{ name: 'Ink', items: [black] }] })).toBe('%%DocumentProcessColors: Black');
+    expect(processLine({ ...document, layers: [{ name: 'Ink', items: [black, registrationFill(0.3)] }] })).toBe(
+      '%%DocumentProcessColors: Cyan Magenta Yellow Black',
+    );
+  });
+
+  it.each([
+    {
+      case: 'only on a hidden layer',
+      layers: [
+        { name: 'Ink', items: [black] },
+        { name: 'Marks', visible: false, items: [registrationFill(1)] },
+      ],
+    },
+    { case: 'only at tint 0', layers: [{ name: 'Ink', items: [black, registrationFill(0)] }] },
+  ])('adds no plate for registration $case, but lists its swatch', ({ layers }) => {
+    const lines = headerLines({ ...document, layers });
+    expect(lines.filter(line => line.startsWith('%%DocumentProcessColors:') || line.startsWith('%%CMYKProcessColor:'))).toStrictEqual([
+      '%%DocumentProcessColors: Black',
+      '%%CMYKProcessColor: 1 1 1 1 ([Registration])',
+    ]);
+  });
+
+  it('writes no registration line for a document that does not paint it, whatever its registration name', () => {
+    const lines = headerLines({ ...document, registrationName: '[Passer]', layers: [{ name: 'Ink', items: [black, tint('K', [0, 0, 0, 1], 1)] }] });
+    expect(lines.filter(line => line.includes('1 1 1 1') || line.includes('Passer'))).toStrictEqual([]);
+    expect(lines).toContain('%%CMYKProcessColor: 0 0 0 1 (K)');
   });
 });
 

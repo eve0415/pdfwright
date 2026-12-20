@@ -1012,3 +1012,86 @@ describe('several artboards', () => {
     expect(judged(several([{ width: size, height: size }], bleed), fractionDigits)).toBe('accepted');
   });
 });
+
+const registrationPath = (channel: 'fill' | 'stroke', tint: number | undefined): PathItem => {
+  const paint = tint === undefined ? { kind: 'registration' as const } : { kind: 'registration' as const, tint };
+  return channel === 'fill' ? fillPath({ paint }) : { kind: 'path', geometry: { subpaths: [square] }, stroke: { paint, width: 1 } };
+};
+const registrationLine: PathItem = registrationPath('stroke', 1);
+
+const namedSpot = (name: string): SpotColor => ({ name, alternate: { space: 'cmyk', components: [0, 0, 0.2, 0] } });
+
+describe('registration', () => {
+  it.each([
+    { channel: 'fill', tint: 0 },
+    { channel: 'fill', tint: 0.3 },
+    { channel: 'fill', tint: 1 },
+    { channel: 'fill', tint: undefined },
+    { channel: 'stroke', tint: 0 },
+    { channel: 'stroke', tint: 0.3 },
+    { channel: 'stroke', tint: 1 },
+    { channel: 'stroke', tint: undefined },
+  ] as const)('accepts a registration $channel at tint $tint', ({ channel, tint }) => {
+    expect(outcomeOf(withItems([registrationPath(channel, tint)]))).toBe('accepted');
+  });
+
+  it.each([
+    { channel: 'fill', tint: -1e-12 },
+    { channel: 'fill', tint: 1 + 2 ** -52 },
+    { channel: 'stroke', tint: -1e-12 },
+    { channel: 'stroke', tint: 1 + 2 ** -52 },
+    { channel: 'fill', tint: Number.NaN },
+  ] as const)('refuses a registration $channel at tint $tint as a model error', ({ channel, tint }) => {
+    const validate = validates(withItems([registrationPath(channel, tint)]));
+    expect(validate).toThrow(ValidationError);
+    expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+  });
+
+  it('refuses an unknown field on a registration paint as unsupported', () => {
+    const paint = { kind: 'registration', tint: 1 };
+    Object.defineProperty(paint, 'spot', { value: spot, enumerable: true });
+    expect(validates(withUntypedItems([{ kind: 'path', geometry: { subpaths: [square] }, fill: { paint } }]))).toThrow(UnsupportedFeatureError);
+  });
+
+  it.each([
+    { case: 'a localized name', name: '[レジストレーション]', outcome: 'accepted' },
+    { case: 'a name of one space', name: ' ', outcome: 'accepted' },
+    { case: 'an empty name', name: '', outcome: 'model' },
+    { case: 'a number', name: 1, outcome: 'model' },
+    { case: 'a bell (U+0007)', name: 'Reg\u0007', outcome: 'model' },
+    { case: 'a delete (U+007F)', name: 'Reg\u007F', outcome: 'model' },
+    { case: 'a lone surrogate', name: 'Reg\uD83D', outcome: 'model' },
+  ] as const)('gives a registrationName of $case the outcome $outcome', ({ name, outcome }) => {
+    expect(outcomeOf(corrupt(withItems([registrationLine]), 'registrationName', name))).toBe(outcome);
+  });
+
+  it.each([
+    { case: 'a spot fill named [Registration]', items: [spotPath(namedSpot('[Registration]'))], registrationName: undefined, outcome: 'model' },
+    { case: 'a process swatch named [Registration]', items: [tinted('[Registration]', [0, 0, 0, 1])], registrationName: undefined, outcome: 'model' },
+    {
+      case: 'a spot raster named [Registration]',
+      items: [{ ...raster, color: { space: 'spot' as const, spot: namedSpot('[Registration]') } }],
+      registrationName: undefined,
+      outcome: 'model',
+    },
+    { case: 'a spot fill named the custom registration name', items: [spotPath(namedSpot('Passer'))], registrationName: 'Passer', outcome: 'model' },
+    { case: 'a process swatch named the custom registration name', items: [tinted('Passer', [0, 0, 0, 1])], registrationName: 'Passer', outcome: 'model' },
+    {
+      case: 'a spot named [Registration] beside a custom name',
+      items: [spotPath(namedSpot('[Registration]'))],
+      registrationName: 'Passer',
+      outcome: 'accepted',
+    },
+    { case: 'a spot named [Registration] with a suffix', items: [spotPath(namedSpot('[Registration] '))], registrationName: undefined, outcome: 'accepted' },
+  ])('gives $case the outcome $outcome whether or not a path paints registration', ({ items, registrationName, outcome }) => {
+    for (const painted of [items, [...items, registrationLine]]) {
+      const candidate = withItems(painted);
+      expect(outcomeOf(registrationName === undefined ? candidate : { ...candidate, registrationName })).toBe(outcome);
+    }
+  });
+
+  it('refuses a raster in registration as unsupported', () => {
+    const validate = validates(withUntypedItems([{ ...raster, color: { space: 'registration', samples: new Uint8Array(2) } }]));
+    expect(validate).toThrow(UnsupportedFeatureError);
+  });
+});

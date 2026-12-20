@@ -2,18 +2,27 @@ import type { IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 import type { DocumentColors } from './writeHeader.ts';
 
+import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
+
 import { documentColors } from './writeHeader.ts';
+import { writeRegistrationPaint } from './writePath.ts';
 import { writeSpotPaint } from './writeSpotPaint.ts';
 import { writeSwatchFill } from './writeSwatchFill.ts';
 
-/** Writes the observed palette of process and spot swatches without a locale-specific registration swatch. */
+/** Writes the palette: the registration swatch under the document's registration name, only when a path paints registration, since Illustrator localizes that name and holds its own registration swatch in every document, then the process swatches that rasters tint and the spots. */
 export const writePalette = (
   writer: NativeWriter,
   document: IllustratorDocument,
-  { spots, swatches }: Pick<DocumentColors, 'spots' | 'swatches'> = documentColors(document),
+  { spots, swatches, registration }: Pick<DocumentColors, 'spots' | 'swatches' | 'registration'> = documentColors(document),
 ): void => {
   writer.line('%AI5_BeginPalette');
   writer.line('0 0 Pb');
+  if (registration) {
+    const name = document.registrationName ?? DEFAULT_REGISTRATION_NAME;
+    writeRegistrationPaint(writer, name, 1, 'fill');
+    writer.line({ utf8: name });
+    writer.line('Pc');
+  }
   for (const swatch of swatches) {
     writeSwatchFill(writer, swatch);
     writer.line({ utf8: swatch.name });

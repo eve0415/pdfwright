@@ -39,9 +39,15 @@ export interface DrawPageOptions {
   readonly fractionDigits?: number;
 }
 
+/** The Separation colour spaces of one document's pages: one per spot colorant, and the single one of the colorant All that registration paints in. */
+interface Separations {
+  readonly spot: (spot: SpotColor) => Separation;
+  readonly registration: () => Separation;
+}
+
 interface PageResources {
   readonly document: PdfDocument;
-  readonly separation: (spot: SpotColor) => Separation;
+  readonly separation: Separations;
   readonly planes: RasterPlaneStore;
   readonly compatibility: NativeCompatibility;
   readonly bbox: PdfRect;
@@ -92,10 +98,10 @@ const drawStrokeStyle = (content: ContentBuilder, { cap, join, miterLimit, dash 
   }
 };
 
-const drawPath = (content: ContentBuilder, item: PathItem, separation: (spot: SpotColor) => Separation): void => {
+const drawPath = (content: ContentBuilder, item: PathItem, separation: Separations): void => {
   const setPaint = (paint: Paint, channel: 'fill' | 'stroke'): void => {
-    const color = paint.kind === 'process' ? cmyk(...paint.cmyk) : separation(paint.spot);
-    const tint = paint.kind === 'spot' ? (paint.tint ?? 1) : undefined;
+    const color = paint.kind === 'process' ? cmyk(...paint.cmyk) : paint.kind === 'spot' ? separation.spot(paint.spot) : separation.registration();
+    const tint = paint.kind === 'process' ? undefined : (paint.tint ?? 1);
     if (channel === 'fill') {
       if (tint === undefined) {
         content.fillColor(color);
@@ -143,7 +149,7 @@ const rasterColor = (
     }
     case 'spot': {
       return {
-        colorSpace: resources.separation(color.spot),
+        colorSpace: resources.separation.spot(color.spot),
         samples: color.samples ?? resources.planes.fullTint(item.width, item.height),
         complement: color.samplesAre === 'complement',
       };
@@ -153,7 +159,7 @@ const rasterColor = (
       if (plate === undefined) {
         throw new UnsupportedFeatureError('a raster can tint a process swatch of one plate only', 'illustrator-raster-process-swatch');
       }
-      return { colorSpace: resources.separation(plateSpot(color.swatch, plate)), samples: color.samples, complement: color.samplesAre === 'complement' };
+      return { colorSpace: resources.separation.spot(plateSpot(color.swatch, plate)), samples: color.samples, complement: color.samplesAre === 'complement' };
     }
     default: {
       throw new UnsupportedFeatureError('unknown Illustrator raster colour space');
@@ -250,7 +256,7 @@ export const drawPage = (
   }
   const { left, right, top, bottom } = bleedSides(model);
   const spots = new Map<string, Separation>();
-  const separation = (spot: SpotColor): Separation => {
+  const spotSeparation = (spot: SpotColor): Separation => {
     const name = pageColorantBytes(spot);
     const key = spotNameKey(name);
     let value = spots.get(key);
@@ -265,6 +271,15 @@ export const drawPage = (
       spots.set(key, value);
     }
     return value;
+  };
+  // ISO 32000-1:2008, 8.6.6.4: the colorant All paints its tint on every separation, process and spot, and the alternate, full ink on all four process colorants, stands in where separations are not produced. A spot can never name All, so this space is kept apart from theirs.
+  let all: Separation | undefined;
+  const separation: Separations = {
+    spot: spotSeparation,
+    registration: () => {
+      all ??= document.separation({ name: 'All', alternate: cmyk(1, 1, 1, 1), allow: 'All' });
+      return all;
+    },
   };
   // core creates a new group on each call, so each layer's group is created where the first page names it and named again by every later page.
   const groups = new Map<number, PdfOptionalContentGroup>();

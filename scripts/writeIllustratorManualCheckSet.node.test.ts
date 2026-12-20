@@ -85,7 +85,7 @@ const summary = (item: Item): ItemSummary => {
       const paint = item.fill?.paint;
       return paint?.kind === 'spot'
         ? { spot: paint.spot.name, bytes: [...(paint.spot.nameBytes ?? [])] }
-        : { cmyk: paint?.cmyk, overprint: item.fill?.overprint };
+        : { cmyk: paint?.kind === 'registration' ? undefined : paint?.cmyk, overprint: item.fill?.overprint };
     }
   }
 };

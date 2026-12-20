@@ -5,6 +5,7 @@ import type {
   Fill,
   IllustratorDocument,
   Item,
+  Paint,
   PathGeometry,
   PathItem,
   RasterItem,
@@ -32,6 +33,7 @@ import {
   pdfNameFromBytes,
   pdfReal,
   walkGeometry,
+  walkPaints,
 } from '@pdfwright/core';
 import { renderPage } from '@pdfwright/core/render';
 import { describe, expect, it } from 'vitest';
@@ -187,6 +189,20 @@ const pageBytes = (items: ReadonlyArray<Item>): Uint8Array => {
 // The page of a 30 by 10 artboard holding the items, rendered at 72 pixels per inch, one pixel to the point.
 const bandPixels = (items: ReadonlyArray<Item>): Uint8ClampedArray =>
   renderPage(render(model([{ name: 'Art', items }], { width: 30, height: 10 })), 0, { size: { kind: 'resolution', pixelsPerInch: 72 } }).rgba;
+
+const registration = (tint: number): Paint => ({ kind: 'registration', tint });
+// Registration fills and strokes at tints 0, 0.3 and 1, the fill at 0.3 overprinting, then a spot fill.
+const registrationItems: ReadonlyArray<Item> = [
+  { kind: 'path', geometry: path.geometry, fill: { paint: registration(0) } },
+  { kind: 'path', geometry: path.geometry, fill: { paint: registration(0.3), overprint: true } },
+  { kind: 'path', geometry: path.geometry, stroke: { paint: registration(0), width: 1 } },
+  { kind: 'path', geometry: path.geometry, fill: { paint: registration(1) }, stroke: { paint: registration(1), width: 1 } },
+  {
+    kind: 'path',
+    geometry: path.geometry,
+    fill: { paint: { kind: 'spot', spot: { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.3, 0.9, 0.1] } } } },
+  },
+];
 
 describe('visible Illustrator page', () => {
   it('writes distinct process colors to the fill and stroke channels', () => {
@@ -426,6 +442,64 @@ describe('visible Illustrator page', () => {
         ),
       ]),
     ]);
+  });
+
+  describe('registration', () => {
+    // ISO 32000-1:2008, 8.6.6.4: the colorant All puts the tint on every separation, so a tint of 0 still paints, and knocks out every plate.
+    it('paints each tint, 0 included, in the Separation of All with the overprint of its channel', () => {
+      const paints: Array<unknown> = [];
+      walkPaints(render(model([{ name: 'Art', items: registrationItems }])), 0, paint => {
+        const colour = paint.mark === 'colour' ? paint.colour : undefined;
+        const space = colour?.space;
+        paints.push({
+          operation: paint.operation,
+          colorant: space?.family === 'Separation' ? space.colorant : space?.family,
+          tint: colour?.components,
+          overprint: paint.overprint,
+        });
+        return undefined;
+      });
+      expect(paints).toStrictEqual([
+        { operation: 'fill', colorant: 'All', tint: [0], overprint: false },
+        { operation: 'fill', colorant: 'All', tint: [0.3], overprint: true },
+        { operation: 'stroke', colorant: 'All', tint: [0], overprint: false },
+        { operation: 'fill', colorant: 'All', tint: [1], overprint: false },
+        { operation: 'stroke', colorant: 'All', tint: [1], overprint: false },
+        { operation: 'fill', colorant: 'Gold', tint: [1], overprint: false },
+      ]);
+    });
+
+    it('lists All as the colorant kind all, beside the spot', () => {
+      const [page] = listColorants(render(model([{ name: 'Art', items: registrationItems }])));
+      expect(page?.colorants.map(colorant => [colorant.kind, latin1.decode(colorant.name)])).toStrictEqual([
+        ['all', 'All'],
+        ['spot', 'Gold'],
+      ]);
+    });
+
+    it('shares one Separation of All, with the alternate full on every process colorant, between fill and stroke', () => {
+      const loaded = render(model([{ name: 'Art', items: registrationItems }]));
+      const spaces = [...(dictionaryOf(loaded, loaded.page(0).resources().get(key('ColorSpace')))?.entries() ?? [])].map(([, value]) =>
+        resolved(loaded, value),
+      );
+      expect(spaces[0]).toStrictEqual(
+        pdfArray([
+          pdfName('Separation'),
+          pdfName('All'),
+          pdfName('DeviceCMYK'),
+          pdfDictionary(
+            new PdfDictionaryEntries([
+              [key('FunctionType'), pdfInteger(2)],
+              [key('Domain'), pdfArray([pdfInteger(0), pdfInteger(1)])],
+              [key('C0'), pdfArray([pdfInteger(0), pdfInteger(0), pdfInteger(0), pdfInteger(0)])],
+              [key('C1'), pdfArray([pdfInteger(1), pdfInteger(1), pdfInteger(1), pdfInteger(1)])],
+              [key('N'), pdfInteger(1)],
+            ]),
+          ),
+        ]),
+      );
+      expect(spaces).toHaveLength(2);
+    });
   });
 
   it('sets fill and stroke overprint on their own channels', () => {
