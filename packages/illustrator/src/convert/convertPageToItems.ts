@@ -1121,7 +1121,7 @@ const convert = (document: LoadedDocument, pageIndex: number, settings: ConvertS
     walkOptions,
   );
   const { width, height } = geometry;
-  const points = new ItemPoints(maxItemPoints);
+  const points = new ItemPoints(maxItemPoints, 'convertPageToItems');
   return {
     placements: placements.map(placement => {
       const [a, b, c, d, e, f] = placement.matrix;

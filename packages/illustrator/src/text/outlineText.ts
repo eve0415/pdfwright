@@ -4,7 +4,7 @@ import type { GlyphOutline, OpenTypeFont, TextGlyph } from '@pdfwright/core';
 
 import { InvalidArgumentError, UnsupportedFeatureError } from '@pdfwright/core';
 
-import { matrixOf } from '../convert/convertOptions.ts';
+import { DEFAULT_MAX_ITEM_POINTS, ItemPoints, limit, matrixOf } from '../convert/convertOptions.ts';
 import { keepsStroke, penWidth, scaledDash } from '../convert/transform.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 
@@ -22,6 +22,8 @@ export interface OutlineTextOptions {
   readonly marks?: 'place' | 'leave';
   /** As `show`'s option of that name: `throw`, the default, throws MissingGlyphError for a character the font maps to no glyph, and `notdef` draws glyph 0 (.notdef) in its place. */
   readonly missingGlyph?: 'throw' | 'notdef';
+  /** The most points the label's paths may hold, a positive safe integer, 2,097,152 by default as `convertPageToItems` takes it: each subpath's start and the end and control points of each segment, counted for every glyph each time the label shows it. */
+  readonly maxItemPoints?: number;
 }
 
 // The point of a glyph's outline at x y in font units, placed at the glyph's origin and mapped by the matrix.
@@ -71,7 +73,7 @@ const subpathsOf = (outline: GlyphOutline, glyph: TextGlyph, scale: number, matr
  *
  * The stroke's width and its dash lengths and phase are written times the mean of the two scales `matrix` applies, the singular values of its linear part. Where those scales differ, the pen would be an ellipse, which an Illustrator stroke of one width cannot draw: when its edge moves by more than 0.01 pt between the pen's two axes (ISO 32000-1:2008, 8.4.3.2), or that would move a miter tip, the spike of a miter join that becomes a bevel or the other way round, or the end of a dash by as much (8.4.3.5, 8.4.3.6), the label is refused, as `convertPageToItems` refuses such a stroke. Every other refusal of the writer still applies when the group is written.
  *
- * Throws InvalidArgumentError when neither `fill` nor `stroke` is given, or for a `matrix` that is not six finite numbers with a finite determinant other than 0; UnsupportedFeatureError with reason `illustrator-stroke-transform` for a stroke `matrix` would distort as above; and whatever `font.textGlyphs` and `font.glyphOutline` throw, such as InvalidArgumentError for a fontSize that is not a finite number of 0 or more and MissingGlyphError for an unmapped character.
+ * Throws InvalidArgumentError when neither `fill` nor `stroke` is given, for a `matrix` that is not six finite numbers with a finite determinant other than 0, or for a `maxItemPoints` that is not a positive safe integer; ResourceLimitError with reason `max-item-points` when the label's glyphs hold more points than `maxItemPoints`, counted from their outlines before any path is built; UnsupportedFeatureError with reason `illustrator-stroke-transform` for a stroke `matrix` would distort as above; and whatever `font.textGlyphs` and `font.glyphOutline` throw, such as InvalidArgumentError for a fontSize that is not a finite number of 0 or more and MissingGlyphError for an unmapped character.
  */
 export const outlineText = (font: OpenTypeFont, text: string, options: OutlineTextOptions): Group | undefined => {
   const { fontSize, fill, stroke, marks, missingGlyph } = options;
@@ -79,6 +81,7 @@ export const outlineText = (font: OpenTypeFont, text: string, options: OutlineTe
     throw new InvalidArgumentError('outlineText: options must have a fill, a stroke or both', undefined, 'options');
   }
   const matrix = matrixOf(options.matrix, 'options.matrix', 'outlineText');
+  const points = new ItemPoints(limit(options.maxItemPoints, 'maxItemPoints', 'outlineText') ?? DEFAULT_MAX_ITEM_POINTS, 'outlineText');
   let pen: Stroke | undefined;
   if (stroke !== undefined) {
     const width = penWidth(coordinateNumber(stroke.width), matrix);
@@ -99,12 +102,16 @@ export const outlineText = (font: OpenTypeFont, text: string, options: OutlineTe
   };
   const glyphs = font.textGlyphs(text, fontSize, { ...(marks === undefined ? null : { marks }), ...(missingGlyph === undefined ? null : { missingGlyph }) });
   const scale = fontSize / font.unitsPerEm;
-  // glyphOutline reads a glyph again on every call, so each glyph of the label is read once.
+  // glyphOutline reads a glyph again on every call, so each glyph of the label is read once. A path holds one point for each pair of an outline's coordinates, so the label's points are counted from its outlines, each time a glyph is shown, before any path is built.
   const outlines = new Map<number, GlyphOutline | undefined>();
+  for (const { glyphId } of glyphs) {
+    const outline = outlines.has(glyphId) ? outlines.get(glyphId) : font.glyphOutline(glyphId);
+    outlines.set(glyphId, outline);
+    points.count(outline === undefined ? 0 : outline.points.length / 2);
+  }
   const items: Array<PathItem> = [];
   for (const glyph of glyphs) {
-    const outline = outlines.has(glyph.glyphId) ? outlines.get(glyph.glyphId) : font.glyphOutline(glyph.glyphId);
-    outlines.set(glyph.glyphId, outline);
+    const outline = outlines.get(glyph.glyphId);
     if (outline !== undefined) {
       const geometry: PathGeometry = { subpaths: subpathsOf(outline, glyph, scale, matrix), fillRule: 'nonzero' };
       if (line !== undefined && !keepsStroke(geometry, line, matrix)) {

@@ -427,7 +427,7 @@ Every limit of `walkGeometry` and of `LoadedDocument.imageRows` is forwarded, on
 | `maxScans`               | 500                         | a JPEG's scans                                                                                                                              | `max-scans`                                   |
 | `predictorRows`          | `within-image-row`          | a predictor row longer than the image row                                                                                                   | `predictor-row-bytes`                         |
 | `maxProcessedBytes`      | the document's limits alone | the bytes the walk and every image read process together                                                                                    | `max-processed-bytes`                         |
-| `maxItemPoints`          | 2,097,152                   | every point of the result across placements, with each placement's clips, four for a raster, and dash lengths                               | `max-item-points`                             |
+| `maxItemPoints`          | 2,097,152                   | every point of the result across placements, with each placement's clips, four for a raster, and dash lengths; an `outlineText` label       | `max-item-points`                             |
 | `maxRasterBytes`         | 268,435,456                 | the 8-bit planes of the rasters, each shared array and each orientation once                                                                | `max-raster-bytes`                            |
 | `maxTintEvaluationBytes` | 268,435,456                 | the evaluations of the tint transforms of Separation images and the function streams they decode, a calculator program's at 37 bytes a byte | `max-tint-evaluation-bytes`                   |
 
@@ -550,12 +550,14 @@ interface OutlineTextOptions {
   readonly stroke?: Stroke;
   readonly marks?: 'place' | 'leave';
   readonly missingGlyph?: 'throw' | 'notdef';
+  readonly maxItemPoints?: number;
 }
 ```
 
 - `font.textGlyphs` lays the string out as `show` does, with its `marks` and `missingGlyph` options, and each glyph's `font.glyphOutline` is scaled by `fontSize` divided by unitsPerEm, placed at the glyph's origin and mapped by `matrix` from the run's space, in points with y up and the run's origin at 0 0, to model coordinates. The paths come in the order `show` draws the glyphs, a placed mark before its base. A label none of whose glyphs has an outline, such as one of spaces, gives `undefined`, since the writer refuses an empty group.
 - Each path holds one closed subpath for each contour of its glyph, filled by the nonzero winding number rule as glyph outlines are filled (ISO 32000-1:2008, 9.2.3), and keeps TrueType's quadratic curves, which the writer writes as the cubic curves through the same points. The coordinates are exact until the writer rounds them to its `fractionDigits`.
 - Every path takes `fill`, `stroke` or both, and one of them is required. The stroke's width and dash are in the run's space and are written times the mean of the two scales of `matrix`; a matrix that would move the edge of the pen by more than 0.01 pt between its axes, or a miter tip or the end of a dash by as much, raises `UnsupportedFeatureError` with reason `illustrator-stroke-transform`, as `convertPageToItems` refuses such a stroke (ISO 32000-1:2008, 8.4.3.2). The writer's other refusals apply when the group is written.
+- `maxItemPoints`, 2,097,152 by default as for `convertPageToItems`, bounds the points of the label's paths: each glyph's outline points count each time the label shows the glyph, and a label that holds more raises `ResourceLimitError` with reason `max-item-points` before any path is built (CWE-770). A limit that is not a positive safe integer raises `InvalidArgumentError` naming `options.maxItemPoints`.
 - A glyph of two or more contours, such as `o` with its counter, is one path of several subpaths, which the writer writes as a compound path. Manual-check file `16-outlined-text.pdf`, written by `scripts/writeIllustratorManualCheckSet.ts`, holds labels in a TrueType and a CFF font, with counters, placed marks, a stroked label and a turned one, on its layer `Outlined text`. In a manual check in Illustrator 31.0.1 on 2026-12-20, a file of that layer alone opened and was saved without a message, its appearance intact, and the saved copy read back with the same groups, compound paths and paints and every point within 0.00000001 pt; the layer `Converted text` was added since and has not been opened.
 
 ## Checked structure

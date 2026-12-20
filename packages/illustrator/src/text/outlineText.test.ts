@@ -1,16 +1,18 @@
 import type { AffineMatrix } from '../convert/convertPageToItems.ts';
-import type { Fill, Item, PathItem, Point, Segment } from '../model/illustratorDocument.ts';
+import type { Fill, Group, Item, PathItem, Point, Segment } from '../model/illustratorDocument.ts';
 import type { OutlineTextOptions } from './outlineText.ts';
 import type { OpenTypeFont } from '@pdfwright/core';
 
 import {
   InvalidArgumentError,
   MissingGlyphError,
+  ResourceLimitError,
   UnsupportedFeatureError,
   cmyk,
   createDocument,
   embedFont,
   loadDocument,
+  parseOpenTypeFont,
   pdfDate,
   pt,
   rect,
@@ -19,6 +21,7 @@ import { renderPage } from '@pdfwright/core/render';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
+import { syntheticTrueType } from '../../../core/src/testing/syntheticTrueType.ts';
 import { readIllustratorPdf } from '../read/readIllustratorPdf.ts';
 import { labelCff, labelTrueType } from '../testing/labelFonts.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
@@ -66,6 +69,43 @@ const dashedHairline = (array: ReadonlyArray<number>) =>
 
 // The l stroked with miter joins up to just past a right angle's ratio of √2.
 const mitered = (matrix: AffineMatrix) => outlineText(TRUE_TYPE, 'l', { fontSize: 16, matrix, stroke: { paint: BLACK.paint, width: 4, miterLimit: 1.4143 } });
+
+// The points of a group's paths as the model holds them: each subpath's start, and the end and control points of each segment.
+const pathPoints = ({ items }: Group): number =>
+  items.reduce(
+    (total, item) =>
+      total +
+      (item.kind === 'path'
+        ? item.geometry.subpaths.reduce(
+            (sum, { segments }) => sum + 1 + segments.reduce((count, { kind }) => count + (kind === 'curve' ? 3 : kind === 'quadratic' ? 2 : 1), 0),
+            0,
+          )
+        : 0),
+    0,
+  );
+
+const throwsItemPoints = (call: () => Group | undefined): void => {
+  expect(call).toThrow(ResourceLimitError);
+  expect(call).toThrow(expect.objectContaining({ reason: 'max-item-points' }));
+};
+
+const throwsMaxItemPointsArgument = (maxItemPoints: number): void => {
+  const call = () => outlineText(TRUE_TYPE, 'o', { fontSize: 16, matrix: [1, 0, 0, 1, 0, 0], fill: BLACK, maxItemPoints });
+  expect(call).toThrow(InvalidArgumentError);
+  expect(call).toThrow(expect.objectContaining({ argument: 'options.maxItemPoints' }));
+};
+
+// The label `oo` dashed by a hairline under a matrix that scales x twice as much as y, which refuses the stroke once a glyph's path is built and checked against the matrix, so that a label refused for its points has built none.
+const dashedLabel = (maxItemPoints: number) =>
+  outlineText(TRUE_TYPE, 'oo', {
+    fontSize: 16,
+    matrix: [2, 0, 0, 1, 10, 10],
+    stroke: { paint: BLACK.paint, width: 0, dash: { array: [3], phase: 0 } },
+    maxItemPoints,
+  });
+
+// One contour of `length` points on the curve, 1,024 to a row.
+const pointRow = (length: number) => Array.from({ length }, (_, index) => [index % 1024, Math.floor(index / 1024), true] as const);
 
 describe('outlineText', () => {
   it("places each glyph's outline at its origin and the matrix, marks before their base, quadratic curves kept, one path for each glyph", () => {
@@ -386,5 +426,56 @@ describe('outlineText', () => {
     expect(differing(labels(0))).toBe(0);
     // (192 − 64) units at 64 points and 1,024 units to the em is 8 pt.
     expect(differing(labels(8))).toBeGreaterThan(0);
+  });
+
+  describe('maxItemPoints', () => {
+    // `o` is two contours of a start and four quadratic curves, 2 × (1 + 4 × 2) = 18 points; `l` a start and three lines, 4; `=` two bars of 4; a space none.
+    it.each([
+      { text: 'o l=o', points: 48 },
+      { text: 'ooo', points: 54 },
+    ])("counts each glyph's points each time the label shows it: $text holds $points", ({ text, points }) => {
+      const options = { fontSize: 16, matrix: [1, 0, 0, 1, 10, 20], fill: BLACK } as const;
+      const group = outlined(TRUE_TYPE, text, { ...options, maxItemPoints: points });
+      expect(group).toStrictEqual(outlined(TRUE_TYPE, text, options));
+      expect(pathPoints(group)).toBe(points);
+      throwsItemPoints(() => outlineText(TRUE_TYPE, text, { ...options, maxItemPoints: points - 1 }));
+    });
+
+    it('refuses the label whole before it builds the path of any glyph', () => {
+      throwsItemPoints(() => dashedLabel(35));
+      expect(() => dashedLabel(36)).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-transform' }));
+    });
+
+    it('takes a positive safe integer, checked before the label is laid out', () => {
+      for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) {
+        throwsMaxItemPointsArgument(value);
+      }
+      // 一 is mapped to no glyph, which a limit that is refused does not reach.
+      expect(() => outlineText(TRUE_TYPE, '一', { fontSize: 16, matrix: [1, 0, 0, 1, 0, 0], fill: BLACK, maxItemPoints: 0 })).toThrow(
+        expect.objectContaining({ argument: 'options.maxItemPoints' }),
+      );
+      expect(outlineText(TRUE_TYPE, ' ', { fontSize: 16, matrix: [1, 0, 0, 1, 0, 0], fill: BLACK, maxItemPoints: 1 })).toBeUndefined();
+      expect(outlined(TRUE_TYPE, 'o', { fontSize: 16, matrix: [1, 0, 0, 1, 0, 0], fill: BLACK, maxItemPoints: Number.MAX_SAFE_INTEGER }).items).toHaveLength(1);
+    });
+
+    it('is 2,097,152 by default, which 32 glyphs of 65,535 points and one of 33 pass by one point', () => {
+      // `a` is one contour of 65,535 points on the curve and `b` one of 33.
+      const font = parseOpenTypeFont(
+        syntheticTrueType({
+          name: 'Points',
+          glyphs: [
+            { advance: 512, box: [0, 0, 512, 512] },
+            { advance: 0, contours: [pointRow(65_535)] },
+            { advance: 0, contours: [pointRow(33)] },
+          ],
+          characters: [
+            [0x61, 1],
+            [0x62, 2],
+          ],
+        }),
+      );
+      expect([font.glyphOutline(1)?.points.length, font.glyphOutline(2)?.points.length]).toStrictEqual([2 * 65_535, 2 * 33]);
+      throwsItemPoints(() => outlineText(font, `${'a'.repeat(32)}b`, { fontSize: 12, matrix: [1, 0, 0, 1, 100, 100], fill: BLACK }));
+    });
   });
 });
