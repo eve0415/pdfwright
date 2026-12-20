@@ -30,7 +30,7 @@ import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatur
 
 import { ARTBOARD_LIMIT } from '../model/artboardPages.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
-import { swatchNameKey, swatchPlate } from '../model/processSwatch.ts';
+import { swatchPlate } from '../model/processSwatch.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
@@ -324,7 +324,8 @@ interface RegistrationNames {
   first: { readonly key: string; readonly name: string } | undefined;
   /** Whether a retained path paints registration. */
   painted: boolean;
-  readonly kept: Array<{ readonly key: string; readonly offset: number }>;
+  readonly keptSpots: Map<SpotColor, number>;
+  readonly keptSwatches: Map<ProcessSwatch, number>;
 }
 
 // Registration: the CMYK components 1 1 1 1, the name of the registration swatch and a tint counted down from full ink, as the spot operators count it, in the colorant All on the page (ISO 32000-1:2008, 8.6.6.4). Illustrator has one registration swatch, so every registration paint names it alike.
@@ -1674,11 +1675,13 @@ const checkKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, offsets: Readonl
   }
 };
 
-// Records whether the retained items paint registration, and the page colorant bytes of each retained spot and the UTF-8 name of each retained process swatch with its definition's offset.
+// Records whether the retained items paint registration, and each retained spot and process swatch with its definition's offset.
 const noteKeptNames = (items: ReadonlyArray<Item<Uint8Array>>, state: LayerState): void => {
   const { registration } = state;
   const spot = (color: SpotColor): void => {
-    registration.kept.push({ key: spotNameKey(pageColorantBytes(color)), offset: state.spotOffsets.get(color) ?? 0 });
+    if (!registration.keptSpots.has(color)) {
+      registration.keptSpots.set(color, state.spotOffsets.get(color) ?? 0);
+    }
   };
   for (const item of items) {
     if (item.kind === 'path') {
@@ -1693,7 +1696,10 @@ const noteKeptNames = (items: ReadonlyArray<Item<Uint8Array>>, state: LayerState
       if (item.color.space === 'spot') {
         spot(item.color.spot);
       } else if (item.color.space === 'process') {
-        registration.kept.push({ key: swatchNameKey(item.color.swatch.name), offset: state.swatchOffsets.get(item.color.swatch) ?? 0 });
+        const { swatch } = item.color;
+        if (!registration.keptSwatches.has(swatch)) {
+          registration.keptSwatches.set(swatch, state.swatchOffsets.get(swatch) ?? 0);
+        }
       }
     } else {
       noteKeptNames(item.items, state);
@@ -1701,14 +1707,19 @@ const noteKeptNames = (items: ReadonlyArray<Item<Uint8Array>>, state: LayerState
   }
 };
 
-// The registration name a document read gives, when retained art paints registration under a name other than the default. Illustrator names each swatch of a document once, so a retained spot or process swatch of that name is refused; a file that paints no registration names no registration swatch, so none is refused there.
-const keptRegistrationName = ({ first, painted, kept }: RegistrationNames): string | undefined => {
+// The registration name a document read gives, when retained art paints registration under a name other than the default. Illustrator names each swatch of a document once, so a retained spot or process swatch whose decoded name is that name is refused, as the model's validation refuses it; a file that paints no registration names no registration swatch, so none is refused there.
+const keptRegistrationName = ({ first, painted, keptSpots, keptSwatches }: RegistrationNames): string | undefined => {
   if (first === undefined || !painted) {
     return undefined;
   }
-  const clash = kept.filter(entry => entry.key === first.key).toSorted((left, right) => left.offset - right.offset)[0];
+  let clash: number | undefined;
+  for (const [color, offset] of [...keptSpots, ...keptSwatches]) {
+    if (color.name === first.name && (clash === undefined || offset < clash)) {
+      clash = offset;
+    }
+  }
   if (clash !== undefined) {
-    throw new ParseError('a native spot or process swatch has the registration name', clash.offset, 'native-spot-identity');
+    throw new ParseError('a native spot or process swatch has the registration name', clash, 'native-spot-identity');
   }
   return first.name === DEFAULT_REGISTRATION_NAME ? undefined : first.name;
 };
@@ -2175,7 +2186,7 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupporte
   const spans = layerSpans(records);
   refuseOutsideLayers(records, spans);
   const spots: SpotAlternates = new Map();
-  const registration: RegistrationNames = { first: undefined, painted: false, kept: [] };
+  const registration: RegistrationNames = { first: undefined, painted: false, keptSpots: new Map(), keptSwatches: new Map() };
   const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log, spots, registration));
   const title = header.get('%%Title');
   const registrationName = keptRegistrationName(registration);

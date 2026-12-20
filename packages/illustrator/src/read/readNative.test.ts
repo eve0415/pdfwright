@@ -3930,6 +3930,18 @@ describe('registration', () => {
     expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, passer) });
   });
 
+  // The spot's bell (U+0007) decodes to U+FFFD, so its name is the registration name though its bytes differ.
+  it('refuses a kept spot whose bytes decode to the registration name, at the spot', () => {
+    const bell = String.raw`0 0 0.2 0 (Reg\007) 0 x`;
+    const bytes = savedNative(
+      [[...blackFill, bell, ...savedPath(first, ['f']), registrationFill('0', String.raw`Reg\357\277\275`), ...savedPath(second, ['f'])]],
+      date,
+    );
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, bell) });
+  });
+
   it('reads a spot with the registration name when only a hidden object paints registration', () => {
     const bytes = savedNative(
       [[...blackFill, passer, ...savedPath(first, ['f']), '1 Xw', registrationFill('0', '[Passer]'), ...savedPath(second, ['f']), '0 Xw']],
