@@ -143,7 +143,7 @@ const ROWS: ReadonlyArray<{
   },
   {
     case: 'a fill under a text clip shown with no font set, whose glyphs are not known, against mode 3',
-    construct: 'text-clip',
+    construct: 'geometry-not-finite',
     converts: { content: `BT 3 Tr (A) Tj ET ${CMYK} ${SQUARE}` },
     refuses: { content: `BT 7 Tr (A) Tj ET ${CMYK} ${SQUARE}` },
   },
