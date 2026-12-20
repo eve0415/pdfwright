@@ -12,6 +12,7 @@ import type {
   PathItem,
   Point,
   RasterItem,
+  RasterSamples,
   Segment,
   SpotColor,
   Stroke,
@@ -20,6 +21,7 @@ import type {
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
+import { invertedSamples } from '../model/invertedSamples.ts';
 import { sampleBytes } from '../model/rasterPlanes.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 
@@ -104,6 +106,10 @@ const path = (value: PathItem): PathItem => {
   throw new Error('path has no paint');
 };
 
+// One-component samples as ink amounts, as the reader gives them.
+const inkAmounts = (samples: RasterSamples, samplesAre: 'ink' | 'complement' | undefined): Uint8Array =>
+  samplesAre === 'complement' ? invertedSamples(sampleBytes(samples)) : new Uint8Array(sampleBytes(samples));
+
 const raster = (value: RasterItem): RasterItem<Uint8Array> => {
   const scaleX = number(rawNumber(value.bounds.width) / value.width);
   const scaleY = number(rawNumber(value.bounds.height) / value.height);
@@ -114,12 +120,20 @@ const raster = (value: RasterItem): RasterItem<Uint8Array> => {
     value.color.space === 'cmyk'
       ? { space: 'cmyk' as const, samples: new Uint8Array(sampleBytes(value.color.samples)) }
       : value.color.space === 'process'
-        ? { space: 'process' as const, swatch: value.color.swatch, samples: new Uint8Array(sampleBytes(value.color.samples)) }
+        ? {
+            space: 'process' as const,
+            swatch: value.color.swatch,
+            samples: inkAmounts(value.color.samples, value.color.samplesAre),
+            samplesAre: 'ink' as const,
+          }
         : {
             space: 'spot' as const,
             spot: spot(value.color.spot),
             samples:
-              value.color.samples === undefined ? new Uint8Array(value.width * value.height).fill(255) : new Uint8Array(sampleBytes(value.color.samples)),
+              value.color.samples === undefined
+                ? new Uint8Array(value.width * value.height).fill(255)
+                : inkAmounts(value.color.samples, value.color.samplesAre),
+            samplesAre: 'ink' as const,
           };
   return {
     kind: 'raster',

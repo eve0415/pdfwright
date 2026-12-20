@@ -1103,12 +1103,12 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   // Files saved by Illustrator at compatibility 17 store a one-component raster of kind 2 as 255 less the Separation samples the page draws, which are ink amounts (ISO 32000-1:2008, 8.6.6.4, NOTE 5); by default this package writes a spot raster as kind 3 with the page's samples.
   const samples = matrix[9] === '2' ? invertedSamples(data.color) : data.color;
   if (swatch !== undefined) {
-    return { kind: 'raster', locked, width, height, bounds, color: { space: 'process', swatch, samples }, alpha };
+    return { kind: 'raster', locked, width, height, bounds, color: { space: 'process', swatch, samples, samplesAre: 'ink' }, alpha };
   }
   if (fill?.kind !== 'spot') {
     return { kind: 'raster', locked, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha };
   }
-  return { kind: 'raster', locked, width, height, bounds, color: { space: 'spot', spot: fill.spot, samples }, alpha };
+  return { kind: 'raster', locked, width, height, bounds, color: { space: 'spot', spot: fill.spot, samples, samplesAre: 'ink' }, alpha };
 };
 
 const isWriterLayerTrailer = (cursor: Cursor): boolean => {

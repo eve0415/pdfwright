@@ -841,8 +841,50 @@ describe('illustrator document validation', () => {
         outcome: 'model',
       },
       { case: 'samples that are neither', candidate: withUntypedItems([{ ...raster, alpha: [255, 0] }]), outcome: 'model' },
+      ...(['ink', 'complement'] as const).flatMap(samplesAre => [
+        {
+          case: `spot samples that are ${samplesAre}`,
+          candidate: withItems([{ ...raster, color: { space: 'spot', spot: varnish, samples: new Uint8Array(2), samplesAre } }]),
+          outcome: 'accepted',
+        },
+        {
+          case: `process samples that are ${samplesAre}`,
+          candidate: withItems([{ ...raster, color: { space: 'process', swatch: { name: 'K', cmyk: [0, 0, 0, 1] }, samples: new Uint8Array(2), samplesAre } }]),
+          outcome: 'accepted',
+        },
+      ]),
+      {
+        case: 'spot samples that are negative',
+        candidate: withUntypedItems([{ ...raster, color: { space: 'spot', spot: varnish, samples: new Uint8Array(2), samplesAre: 'negative' } }]),
+        outcome: 'model',
+      },
+      {
+        case: 'process samples that are negative',
+        candidate: withUntypedItems([
+          { ...raster, color: { space: 'process', swatch: { name: 'K', cmyk: [0, 0, 0, 1] }, samples: new Uint8Array(2), samplesAre: 'negative' } },
+        ]),
+        outcome: 'model',
+      },
+      // Absent samples are the full tint whatever they would be the complement of.
+      {
+        case: 'no spot samples that are complement',
+        candidate: withItems([{ ...raster, color: { space: 'spot', spot: varnish, samplesAre: 'complement' } }]),
+        outcome: 'model',
+      },
+      {
+        case: 'no spot samples that are ink',
+        candidate: withItems([{ ...raster, color: { space: 'spot', spot: varnish, samplesAre: 'ink' } }]),
+        outcome: 'accepted',
+      },
     ] as const)('gives a raster with $case the outcome $outcome', ({ candidate, outcome }) => {
       expect(outcomeOf(candidate)).toBe(outcome);
+    });
+
+    // The field is not one of a CMYK raster's, so it is refused as every unknown field is, whichever value it has.
+    it.each(['ink', 'complement'])('refuses CMYK samples that are %s as an unsupported field', samplesAre => {
+      const refused = validates(withUntypedItems([{ ...raster, color: { space: 'cmyk', samples: new Uint8Array(8), samplesAre } }]));
+      expect(refused).toThrow(UnsupportedFeatureError);
+      expect(refused).toThrow(expect.objectContaining({ reason: undefined }));
     });
   });
 

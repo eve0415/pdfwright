@@ -12,7 +12,7 @@ export type NativeToken = string | { readonly utf8: string };
 /** A raster plane as the native copy stores it, made in an array or as a compressed run only when it is asked for. */
 export interface NativePlane {
   readonly byteLength: number;
-  /** The MD5 digest of the samples the plane holds, which differ from its bytes when they are stored inverted. */
+  /** The MD5 digest the plane's identifier is made from: of the samples the raster gives, which differ from the plane's bytes when they are stored inverted, or, for a plane made without a digest, of its Adler-32 checksum and byte length. */
   readonly identity: Uint8Array;
   readonly bytes: () => Uint8Array;
   readonly run: () => FlateRun;

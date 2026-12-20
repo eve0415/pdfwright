@@ -1259,8 +1259,12 @@ describe('grammar of files saved by Illustrator', () => {
       const bytes = writeNative(model).bytes;
       const kindTwo = edited(edited(bytes, '] 4 1 3 Xh', '] 4 1 2 Xh'), '8 1 1 16 1 3 4 4 0 0', '8 1 1 16 1 2 4 4 0 0');
       const rasterOf = (native: Uint8Array): Item | undefined => readNative(native, date).document.layers[0]?.items[0];
-      expect(rasterOf(bytes)).toStrictEqual({ ...raster, locked: false, color: { ...raster.color, spot: white } });
-      expect(rasterOf(kindTwo)).toStrictEqual({ ...raster, locked: false, color: { ...raster.color, samples: Uint8Array.of(255, 214, 52, 0) } });
+      expect(rasterOf(bytes)).toStrictEqual({ ...raster, locked: false, color: { ...raster.color, spot: white, samplesAre: 'ink' } });
+      expect(rasterOf(kindTwo)).toStrictEqual({
+        ...raster,
+        locked: false,
+        color: { ...raster.color, samples: Uint8Array.of(255, 214, 52, 0), samplesAre: 'ink' },
+      });
     });
 
     it('refuses a spot raster whose name bytes differ from the fill even when both decode to the same text', () => {

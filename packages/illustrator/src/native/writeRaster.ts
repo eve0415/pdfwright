@@ -7,7 +7,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
-import { checkPlaneLayout, createRasterPlaneStore, sampleBytes, sampleDigest } from '../model/rasterPlanes.ts';
+import { checkPlaneLayout, createRasterPlaneStore, runIdentity, sampleBytes, sampleIdentity } from '../model/rasterPlanes.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { nameBasedUuidOfDigest } from './nameBasedUuid.ts';
@@ -54,18 +54,25 @@ interface NativeColorPlane {
   readonly components: 1 | 4;
   /** The placement line's kind: 0 for CMYK, 3 for a one-component plate whose ink amounts are stored as given, and 2 for one stored as 255 less each ink amount. */
   readonly kind: '0' | '2' | '3';
+  /** Whether the samples give 255 less each ink amount. */
+  readonly complement: boolean;
 }
 
 const colorPlane = ({ color }: RasterItem, { width, height }: RasterSize, planes: RasterPlaneStore, compatibility: NativeCompatibility): NativeColorPlane => {
   switch (color.space) {
     case 'cmyk': {
-      return { samples: color.samples, components: 4, kind: '0' };
+      return { samples: color.samples, components: 4, kind: '0', complement: false };
     }
     case 'spot': {
-      return { samples: color.samples ?? planes.fullTint(width, height), components: 1, kind: compatibility === 'illustrator-17' ? '2' : '3' };
+      return {
+        samples: color.samples ?? planes.fullTint(width, height),
+        components: 1,
+        kind: compatibility === 'illustrator-17' ? '2' : '3',
+        complement: color.samplesAre === 'complement',
+      };
     }
     case 'process': {
-      return { samples: color.samples, components: 1, kind: '2' };
+      return { samples: color.samples, components: 1, kind: '2', complement: color.samplesAre === 'complement' };
     }
     default: {
       throw new UnsupportedFeatureError('unknown Illustrator raster colour space');
@@ -101,23 +108,29 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   const compatibility = options.compatibility ?? 'pdf';
   const planes = options.planes ?? createRasterPlaneStore();
   const { width, height } = item;
-  const { samples, components, kind } = colorPlane(item, { width, height }, planes, compatibility);
+  const { samples, components, kind, complement } = colorPlane(item, { width, height }, planes, compatibility);
   const oneComponent = components === 1;
-  // The form of compatibility 17 is written from compressed planes, so its identifiers come from the digests made as those were compressed.
-  const nativePlane = (values: RasterSamples, count: 1 | 4, inverted: boolean): NativePlane => {
+  // The identity of a plane and the role its identifier is made under, which names what the identity digests, so that equal digests of samples of opposite meaning, or of a checksum and of samples, give different identifiers (RFC 9562, 6.5).
+  const nativePlane = (values: RasterSamples, count: 1 | 4, role: string, inverted: boolean): { readonly plane: NativePlane; readonly role: string } => {
     const layout = { width, height, components: count };
     // Every compatibility declares the byte count from the layout, including the one that copies the samples uncompressed.
     checkPlaneLayout(values, layout);
     const compressed = () => planes.plane(values, layout);
+    // The form of compatibility 17 is written from compressed planes, so its identifiers come from the digests made as those were compressed; a plane made without a digest is identified by its checksum in both forms, so that it is not inflated for its identifier.
+    const { digest, checksum } = compatibility === 'illustrator-17' ? runIdentity(compressed().run) : sampleIdentity(values);
     return {
-      byteLength: width * height * count,
-      identity: compatibility === 'illustrator-17' ? compressed().run.md5() : sampleDigest(values),
-      bytes: () => (inverted ? invertedSamples(sampleBytes(values)) : sampleBytes(values)),
-      run: () => (inverted ? planes.inverted(compressed()) : compressed().run),
+      plane: {
+        byteLength: width * height * count,
+        identity: digest,
+        bytes: () => (inverted ? invertedSamples(sampleBytes(values)) : sampleBytes(values)),
+        run: () => (inverted ? planes.inverted(compressed()) : compressed().run),
+      },
+      role: checksum ? `${role}-adler32` : role,
     };
   };
-  const color = nativePlane(samples, components, kind === '2');
-  const alpha = nativePlane(item.alpha, 1, false);
+  // Kind 2 stores 255 less each ink amount, so ink samples are inverted for it and complement samples stored as they are, and kind 3 the other way round.
+  const color = nativePlane(samples, components, complement ? 'raster-color-complement' : 'raster-color', (kind === '2') !== complement);
+  const alpha = nativePlane(item.alpha, 1, 'raster-alpha', false);
   const tokens = rasterMatrix(item, { width, height }, options.yOffset ?? 0);
   const matrix = `[ ${tokens.join(' ')} ]`;
   writeRasterFill(writer, item);
@@ -132,10 +145,10 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   const size = `${String(width)} ${String(height)}`;
   writer.line(`${matrix} ${size} ${kind} Xh`);
   writer.line(`${matrix} 0 0 ${size} ${size} 8 ${String(components)} 1 ${oneComponent ? '16' : '18'} 1 ${kind} 4 4 0 0`);
-  writer.line(`%%BeginData: ${String(3 + color.byteLength)}`);
+  writer.line(`%%BeginData: ${String(3 + color.plane.byteLength)}`);
   writer.raw(encoder.encode('XI\n'));
-  writer.plane(color);
-  writer.plane(alpha);
+  writer.plane(color.plane);
+  writer.plane(alpha.plane);
   writer.line('%%EndData');
   writer.line('XH');
   if (compatibility === 'pdf') {
@@ -147,8 +160,8 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   writer.line(oneComponent ? 'F' : 'N');
   writer.line('%_/ArtDictionary :');
   writer.line(`%_${tokens[0]} /Real (Raster Art Original Scale) ,`);
-  writeUuid(writer, 'AI24 ImageRawDataUUID', nameBasedUuidOfDigest('raster-color', color.identity, options.itemPath));
-  writeUuid(writer, 'AI24 ImageAlphaRawDataUUID', nameBasedUuidOfDigest('raster-alpha', alpha.identity, options.itemPath));
+  writeUuid(writer, 'AI24 ImageRawDataUUID', nameBasedUuidOfDigest(color.role, color.plane.identity, options.itemPath));
+  writeUuid(writer, 'AI24 ImageAlphaRawDataUUID', nameBasedUuidOfDigest(alpha.role, alpha.plane.identity, options.itemPath));
   writer.line('%_;');
   writer.line('%_');
 };

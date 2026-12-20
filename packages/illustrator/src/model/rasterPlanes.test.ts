@@ -1,24 +1,81 @@
-import type { FlateRun } from '@pdfwright/core';
+import type { FlateRun, FlateRunOptions } from '@pdfwright/core';
 
-import { ValidationError, contiguousStreamBytes, createImagePlaneEncoder, inflateZlib, joinFlateRuns, md5 } from '@pdfwright/core';
+import {
+  ValidationError,
+  contiguousStreamBytes,
+  createImagePlaneEncoder,
+  deflateZlib,
+  imagePlaneFromFlate,
+  inflateZlib,
+  joinFlateRuns,
+  md5,
+} from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { storedBlockData } from '../testing/storedDeflate.ts';
 
-import { createRasterPlaneStore, sampleBytes, sampleDigest } from './rasterPlanes.ts';
+import { complementHasInk, createRasterPlaneStore, runIdentity, sampleBytes, sampleIdentity } from './rasterPlanes.ts';
 
 const samples = Uint8Array.of(0, 41, 203, 255, 7, 9);
 const layout = { width: 3, height: 2, components: 1 } as const;
-const compressed = () => {
-  const encoder = createImagePlaneEncoder(layout);
-  encoder.push(samples);
+const compressed = (
+  options?: FlateRunOptions,
+  values = samples,
+  size: { readonly width: number; readonly height: number; readonly components: 1 } = layout,
+) => {
+  const encoder = createImagePlaneEncoder(size, options);
+  encoder.push(values);
   return encoder.finish();
 };
+// The MD5 digest of a checksum as 4 bytes and a length as 8 bytes, most significant first, written out byte by byte.
+const checksumDigest = (checksum: ReadonlyArray<number>, length: ReadonlyArray<number>): Uint8Array => md5(Uint8Array.from([...checksum, ...length]));
 
 describe('raster samples', () => {
   it('read the same from an array and from a compressed plane', () => {
     expect([sampleBytes(samples), sampleBytes(compressed())]).toStrictEqual([samples, samples]);
-    expect([sampleDigest(samples), sampleDigest(compressed())]).toStrictEqual([md5(samples), md5(samples)]);
+    const identity = { digest: md5(samples), checksum: false };
+    expect([sampleIdentity(samples), sampleIdentity(compressed()), runIdentity(compressed().run)]).toStrictEqual([identity, identity, identity]);
+  });
+
+  // The Adler-32 (RFC 1950, 2.2 and 9) of the ASCII bytes of "Wikipedia" is 0x11e60398, which zlib's adler32 returns too.
+  it('identify a plane made without a digest by the digest of its checksum and length', () => {
+    const wikipedia = new TextEncoder().encode('Wikipedia');
+    const line = { width: 9, height: 1, components: 1 } as const;
+    const plane = compressed({ md5: false }, wikipedia, line);
+    const expected = { digest: checksumDigest([0x11, 0xe6, 0x03, 0x98], [0, 0, 0, 0, 0, 0, 0, 9]), checksum: true };
+    expect([sampleIdentity(plane), runIdentity(plane.run)]).toStrictEqual([expected, expected]);
+    expect(sampleIdentity(compressed({ md5: false, level: 1 }, wikipedia, line))).toStrictEqual(expected);
+    const changed = wikipedia.with(8, 0x62);
+    expect(sampleIdentity(compressed({ md5: false }, changed, line)).digest).not.toStrictEqual(expected.digest);
+  });
+});
+
+describe('complement samples', () => {
+  // 255 less each sample is an ink amount, so a sample below 255 puts ink down, wherever it is; a plane all of whose samples are 0 has nonzero [false] and is solid.
+  it.each([
+    { case: 'all 0', values: [0, 0, 0, 0, 0, 0], ink: true },
+    { case: 'all 255', values: [255, 255, 255, 255, 255, 255], ink: false },
+    { case: 'all 255 but the last, 254', values: [255, 255, 255, 255, 255, 254], ink: true },
+    { case: 'all 255 but the first, 254', values: [254, 255, 255, 255, 255, 255], ink: true },
+  ])('put ink down when $case: $ink', ({ values, ink }) => {
+    const array = Uint8Array.from(values);
+    expect([complementHasInk(array), complementHasInk(compressed(undefined, array))]).toStrictEqual([ink, ink]);
+  });
+
+  it('find a sample below 255 past the first inflated piece', () => {
+    const size = { width: 300, height: 300, components: 1 } as const;
+    const values = new Uint8Array(300 * 300).fill(255);
+    expect(complementHasInk(compressed(undefined, values, size))).toBe(false);
+    values[values.length - 1] = 254;
+    expect(complementHasInk(compressed(undefined, values, size))).toBe(true);
+  });
+
+  // The plane shares the zlib data it was made from, so data that no longer inflates shows whether the plane was read.
+  it('list a plane all of whose samples are 0 without reading it', () => {
+    const data = deflateZlib(new Uint8Array(4096));
+    const plane = imagePlaneFromFlate({ width: 64, height: 64, components: 1 }, data);
+    data.fill(0xff);
+    expect(complementHasInk(plane)).toBe(true);
   });
 });
 
@@ -81,8 +138,9 @@ describe('the planes of one write', () => {
   it('make one image for one pair of planes, and another when either differs', () => {
     const store = createRasterPlaneStore();
     const [first, second] = [compressed(), compressed()];
-    const image = store.image(first, second);
-    expect(store.image(first, second)).toBe(image);
-    expect([store.image(second, second), store.image(first, first)].includes(image)).toBe(false);
+    const image = store.image(first, second, 'default');
+    expect(store.image(first, second, 'default')).toBe(image);
+    expect([store.image(second, second, 'default'), store.image(first, first, 'default'), store.image(first, second, 'inverted')].includes(image)).toBe(false);
+    expect(store.image(first, second, 'inverted')).toBe(store.image(first, second, 'inverted'));
   });
 });

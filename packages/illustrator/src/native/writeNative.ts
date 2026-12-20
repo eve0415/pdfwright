@@ -47,7 +47,7 @@ export const writeNativeCopy = (
     writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset, compatibility, planes });
   }
   // The first artboard's identifier is derived with an empty path, as when the writer wrote one artboard, and each later one's with its index in the artboards.
-  // The form of PDFs saved with editing capabilities digests the layers' bytes, rasters included; the form of compatibility 17 digests them with each raster plane counted as the MD5 digest of its samples, so that the identifier needs no second read of them.
+  // The form of PDFs saved with editing capabilities digests the layers' bytes, rasters included; the form of compatibility 17 digests them with each raster plane counted as its identity, the MD5 digest of its samples or, for a plane made without a digest, of its checksum and length, so that the identifier needs no second read of them.
   const layers = compatibility === 'pdf' ? layerWriter.finish() : undefined;
   const layersDigest = layers === undefined ? layerWriter.digest() : md5(layers);
   const artboardUuids = document.artboards.map((_artboard, index) => nameBasedUuidOfDigest('artboard', layersDigest, index === 0 ? '' : String(index)));

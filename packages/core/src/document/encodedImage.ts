@@ -90,7 +90,8 @@ export interface ImageEncoding {
   readonly data: StreamBytes;
   readonly filter: 'FlateDecode' | 'DCTDecode';
   readonly decodeParms?: PredictorParameters;
-  readonly invertedCmyk?: boolean;
+  /** Whether every component's samples are inverted, 0 meaning 1, which the image dictionary undoes with Decode [1 0] for each component. */
+  readonly inverted?: boolean;
   readonly progressive?: boolean;
 }
 
@@ -248,7 +249,7 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
         context.meter.charge(row.length);
       }
     }
-    return { data, filter: 'DCTDecode', invertedCmyk: jpeg.invertedCmyk, progressive: jpeg.progressive };
+    return { data, filter: 'DCTDecode', inverted: jpeg.invertedCmyk, progressive: jpeg.progressive };
   } catch (error: unknown) {
     if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
       throw new InvalidArgumentError('encoded image data is malformed or uses an unsupported encoding', 'invalid-image-data');

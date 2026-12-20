@@ -356,9 +356,17 @@ export const imageObject = (image: ImageRecord, softMaskObjectNumber?: number): 
     // ISO 32000-1:2008, 8.9.5.2 and 8.6.6.4 NOTE 5: Separation samples are ink amounts, with 255 mapping to tint 1.
     dictionary.set(pdfName('Decode').bytes, pdfArray([pdfInteger(0), pdfInteger(1)]));
   }
-  if (image.invertedCmyk === true) {
-    // ISO 32000-1:2008, 7.4.8 and 8.9.5.1: Decode reverses Adobe's inverted CMYK samples after DCT decoding.
-    dictionary.set(pdfName('Decode').bytes, pdfArray([1, 0, 1, 0, 1, 0, 1, 0].map(pdfInteger)));
+  if (image.inverted === true) {
+    // ISO 32000-1:2008, 8.9.5.2, Table 89: Decode [1 0] for each component maps a sample of 0 to 1, which reverses inverted samples, such as Adobe's inverted CMYK after DCT decoding (7.4.8).
+    const components = image.colorSpace === 'DeviceCMYK' ? 4 : image.colorSpace === 'DeviceRGB' ? 3 : 1;
+    dictionary.set(
+      pdfName('Decode').bytes,
+      pdfArray(
+        Array.from({ length: components }, () => [1, 0])
+          .flat()
+          .map(pdfInteger),
+      ),
+    );
   }
   if (image.decodeParms !== undefined) {
     dictionary.set(pdfName('DecodeParms').bytes, imageDecodeParmsObject(image.decodeParms));

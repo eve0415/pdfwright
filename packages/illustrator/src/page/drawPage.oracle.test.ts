@@ -410,6 +410,68 @@ describe('visible-page render oracle', () => {
     }
   });
 
+  // ISO 32000-1:2008, 8.9.5.2: the page draws complement samples through Decode [1 0], which Ghostscript's separations honour. Rendered at 72 dpi, where each sample is one pixel, since a reduced image averages samples before its decode applies.
+  it.each(['pdf', 'illustrator-17'] as const)(
+    'separates complement spot and process rasters into the plates of their ink amounts at 1:1, in the form of %s',
+    async compatibility => {
+      const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-complement-'));
+      try {
+        const ink = Uint8Array.of(0, 3, 40, 200, 251, 130);
+        const alpha = Uint8Array.of(255, 128, 7, 255, 60, 200);
+        const varnish: SpotColor = { name: 'Varnish', alternate: { space: 'cmyk', components: [0.1, 0.6, 0.2, 0] } };
+        const document = (samples: Uint8Array, samplesAre: 'ink' | 'complement'): IllustratorDocument => ({
+          artboards: [{ width: 6, height: 2 }],
+          lastModified: date,
+          layers: [
+            {
+              name: 'Rasters',
+              items: [
+                {
+                  kind: 'raster',
+                  width: 3,
+                  height: 2,
+                  bounds: { x: 0, y: 0, width: 3, height: 2 },
+                  color: { space: 'spot', spot: varnish, samples, samplesAre },
+                  alpha,
+                },
+                {
+                  kind: 'raster',
+                  width: 3,
+                  height: 2,
+                  bounds: { x: 3, y: 0, width: 3, height: 2 },
+                  color: { space: 'process', swatch: { name: 'K', cmyk: [0, 0, 0, 1] }, samples, samplesAre },
+                  alpha,
+                },
+              ],
+            },
+          ],
+        });
+        const plates = async (name: string, model: IllustratorDocument) => {
+          const file = path.join(directory, `${name}.pdf`);
+          await writeFile(file, writeIllustratorPdf(model, { compatibility }));
+          const files = await renderPlates(file, path.join(directory, name), true);
+          return Promise.all(
+            ['Varnish', 'Black'].map(async plate => {
+              const read = await readPlate(files, new TextEncoder().encode(plate));
+              return Array.from({ length: read.height }, (_, y) => Array.from({ length: read.width }, (_unused, x) => read.inkAt(x, y)));
+            }),
+          );
+        };
+        const complement = ink.map(sample => 255 - sample);
+        const inkPlates = await plates('ink', document(ink, 'ink'));
+        expect(inkPlates.map(plate => [plate.length, plate[0]?.length])).toStrictEqual([
+          [2, 6],
+          [2, 6],
+        ]);
+        expect(await plates('complement', document(complement, 'complement'))).toStrictEqual(inkPlates);
+        // The complements drawn as ink amounts give other plates, so the equality above can fail.
+        expect(await plates('complement-as-ink', document(complement, 'ink'))).not.toStrictEqual(inkPlates);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('renders a spot raster without samples at full tint under its alpha', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-full-tint-'));
     try {

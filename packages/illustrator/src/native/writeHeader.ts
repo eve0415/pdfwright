@@ -11,6 +11,7 @@ import { isUint8Array } from '../isUint8Array.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 import { PROCESS_PLATES, swatchNameKey, swatchPlate } from '../model/processSwatch.ts';
+import { complementHasInk } from '../model/rasterPlanes.ts';
 
 import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
 import { nativeArtBounds } from './nativeArtBounds.ts';
@@ -96,10 +97,20 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
           if (item.color.space === 'spot') {
             spots.set(swatchNameKey(item.color.spot.name), item.color.spot);
           } else if (item.color.space === 'process') {
-            const { swatch, samples } = item.color;
+            const { swatch, samples, samplesAre } = item.color;
             swatches.set(swatchNameKey(swatch.name), swatch);
             const plate = swatchPlate(swatch.cmyk);
-            if (visible && plate !== undefined && (isUint8Array(samples) ? samples.some(sample => sample > 0) : samples.nonzero[0] === true)) {
+            // Ink amounts put ink where a sample is above 0, and their complements where one is below 255, which a plane does not record, so a plane of complements that is not all 0 is read only for a plate not yet listed: inflated in full once to check the stream, and again up to its first sample below 255.
+            if (
+              visible &&
+              plate !== undefined &&
+              !used.has(plate) &&
+              (samplesAre === 'complement'
+                ? complementHasInk(samples)
+                : isUint8Array(samples)
+                  ? samples.some(sample => sample > 0)
+                  : samples.nonzero[0] === true)
+            ) {
               used.add(plate);
             }
           } else if (visible) {

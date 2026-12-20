@@ -178,6 +178,13 @@ const knownFields = (value: unknown, names: ReadonlyArray<string>, context: stri
     }
   }
 };
+// What a one-component raster's samples give, `'ink'` when absent.
+const sampleForm = (value: unknown): 'ink' | 'complement' => {
+  if (value !== undefined && value !== 'ink' && value !== 'complement') {
+    throw new ValidationError('raster samplesAre must be ink or complement', 'illustrator-model');
+  }
+  return value ?? 'ink';
+};
 const knownVariant = (kind: string, names: ReadonlyArray<string>, context: string): void => {
   if (!names.includes(kind)) {
     throw new UnsupportedFeatureError(`${context} kind is unsupported`);
@@ -524,13 +531,18 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
         throw new ValidationError('CMYK sample length does not match dimensions', 'illustrator-model');
       }
     } else if (item.color.space === 'process') {
-      knownFields(item.color, ['space', 'swatch', 'samples'], 'process raster');
+      knownFields(item.color, ['space', 'swatch', 'samples', 'samplesAre'], 'process raster');
+      sampleForm(item.color.samplesAre);
       checkSwatch(item.color.swatch);
       if (!fills(item.color.samples, item, 1)) {
         throw new ValidationError('process sample length does not match dimensions', 'illustrator-model');
       }
     } else {
-      knownFields(item.color, ['space', 'spot', 'samples'], 'spot raster');
+      knownFields(item.color, ['space', 'spot', 'samples', 'samplesAre'], 'spot raster');
+      // Absent samples are the full tint whatever they would be the complement of, so the form would change nothing and hide a missing plane.
+      if (sampleForm(item.color.samplesAre) === 'complement' && item.color.samples === undefined) {
+        throw new ValidationError('a spot raster without samples cannot give them as complements', 'illustrator-model');
+      }
       checkSpot(item.color.spot);
       if (item.color.spot.alternate.space === 'rgb') {
         throw new UnsupportedFeatureError('spot rasters require a CMYK alternate', 'illustrator-raster-spot-alternate');

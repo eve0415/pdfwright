@@ -93,7 +93,7 @@ const imagePlane = ({ width, height, components }: CheckedLayout, run: FlateRun,
 
 /**
  * Starts an image plane of `width` × `height` × `components` samples, so that an image can be compressed without all of its samples in one array. Invalid dimensions or components throw ValidationError without a reason, before the options are read.
- * The options make the plane's run as `createFlateRunEncoder` makes one, at level 6 and with its digest unless they say otherwise, and an invalid level or an `md5` that is not a boolean throws InvalidArgumentError without a reason. A caller that reads the run's `md5()`, such as the Illustrator writer, needs the digest.
+ * The options make the plane's run as `createFlateRunEncoder` makes one, at level 6 and with its digest unless they say otherwise, and an invalid level or an `md5` that is not a boolean throws InvalidArgumentError without a reason. The Illustrator writer accepts a plane made with `md5: false`, whose run's `md5()` throws InvalidArgumentError, and identifies it by the MD5 digest of its Adler-32 checksum and byte length (RFC 1950, 2.2) rather than of its samples.
  */
 export const createImagePlaneEncoder = (layout: ImagePlaneLayout, options?: FlateRunOptions): ImagePlaneEncoder => {
   const checked = checkedLayout(layout);
@@ -166,16 +166,30 @@ export const imagePlaneFromFlate = (layout: ImagePlaneLayout, data: Uint8Array):
 
 /**
  * An image of compressed planes, to attach with `document.image({ source, colorSpace })`, with no sample compressed again.
- * The soft mask is a plane of one component with its own dimensions (ISO 32000-1:2008, 11.6.5.3, Table 145). A soft mask with other components, or a value that is not an ImagePlane, throws ValidationError without a reason.
+ * The soft mask is a plane of one component with its own dimensions (ISO 32000-1:2008, 11.6.5.3, Table 145). A soft mask with other components, or a value that is not an ImagePlane, throws ValidationError without a reason, and a `colorDecode` other than `'default'` or `'inverted'` InvalidArgumentError with reason `invalid-image-options`.
  */
-export const prepareImagePlanes = ({ color, softMask }: { readonly color: ImagePlane; readonly softMask?: ImagePlane | undefined }): PreparedImage => {
+export const prepareImagePlanes = ({
+  color,
+  softMask,
+  colorDecode,
+}: {
+  readonly color: ImagePlane;
+  readonly softMask?: ImagePlane | undefined;
+  /** `'default'`, the default, maps the samples 0 to 255 onto 0 to 1 (ISO 32000-1:2008, 8.9.5.2, Table 90); `'inverted'` writes Decode [1 0] for each component, so that 0 means 1, such as samples that give 255 less each ink amount of a Separation. */
+  readonly colorDecode?: 'default' | 'inverted' | undefined;
+}): PreparedImage => {
   if (!isImagePlane(color) || (softMask !== undefined && !isImagePlane(softMask))) {
     throw new ValidationError('an image plane was not made by createImagePlaneEncoder or imagePlaneFromFlate');
   }
   if (softMask !== undefined && softMask.components !== 1) {
     throw new ValidationError('a soft mask has one component');
   }
+  const decode: unknown = colorDecode;
+  if (decode !== undefined && decode !== 'default' && decode !== 'inverted') {
+    throw new InvalidArgumentError("an image plane's colour decode is 'default' or 'inverted'", 'invalid-image-options');
+  }
   return createPreparedImage({
+    ...(decode === 'inverted' ? { inverted: true } : null),
     width: color.width,
     height: color.height,
     components: color.components,
