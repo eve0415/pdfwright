@@ -134,7 +134,7 @@ const alongMiter = (tip: Vector, other: OuterSide): number => {
   return Math.abs(length - exit);
 };
 
-// Whether a pen of one scale joins every corner of `geometry`, the stroked path as `matrix` maps it, as the pen `matrix` maps does, within 0.01 pt, apart from where a corner that goes nearly straight on slides along the stroke's own edge. ISO 32000-1:2008, 8.4.3.5: a corner is mitered or beveled by the angle between its segments in user space, where the source measures it, while the written stroke measures it as mapped.
+// Whether a pen of one scale joins every corner of `geometry`, the stroked path as `matrix` maps it, as the pen `matrix` maps does, within 0.01 pt. A corner is kept where both miters reach at most 0.01 pt past their bevels, where both strokes miter and their tips lie within 0.01 pt of each other, or where each mitered tip lies within 0.01 pt of the other stroke's outline along the line from the corner through it, so that a tip sliding along the stroke's own edge does not count as moved; a beveled stroke has no tip there, and its bevel bounds its outline. The distance is taken along the miter because a right angle 1 pt wide at 1 by 0.97 has each tip 0.0075 pt from the other outline at the nearest point, as near as its straight edges, while its tips lie 0.0106 pt apart, and the tip-to-tip test stays because the distance along the miter overstates the painted move at sharp corners, where a sideways offset of the tip is multiplied along a narrow wedge. ISO 32000-1:2008, 8.4.3.5: a corner is mitered or beveled by the angle between its segments in user space, where the source measures it, while the written stroke measures it as mapped.
 const keepsMiters = (geometry: PathGeometry, width: number, limit: number, matrix: AffineMatrix): boolean => {
   const [a, b, c, d] = matrix;
   const determinant = a * d - b * c;
@@ -188,7 +188,7 @@ export const dependsOnPath = ({ width, join, dash }: StrokeLine, matrix: AffineM
   return difference > sum * ROUNDING && (dash.length > 0 || (join === 'miter' && width > 0));
 };
 
-/** Whether a stroke of one scale, `penWidth` wide and dashed by `scaledDash`, keeps every miter join and dash end within 0.01 pt of where the pen of `matrix` draws it along `geometry`, the stroked path as `matrix` maps it; `line` is in user space. */
+/** Whether a stroke of one scale, `penWidth` wide and dashed by `scaledDash`, keeps every dash end within 0.01 pt of where the pen of `matrix` draws it along `geometry`, the stroked path as `matrix` maps it, and every miter join by one of three tests: both miters reach at most 0.01 pt past their bevels, both strokes miter and their tips lie within 0.01 pt of each other, or each mitered tip lies within 0.01 pt of the other stroke's outline along the line from the corner through it (ISO 32000-1:2008, 8.4.3.5); `line` is in user space. */
 export const keepsStroke = (geometry: PathGeometry, line: StrokeLine, matrix: AffineMatrix): boolean =>
   !dependsOnPath(line, matrix) ||
   ((line.dash.length === 0 || keepsDashes(geometry, singularValues(matrix))) &&
