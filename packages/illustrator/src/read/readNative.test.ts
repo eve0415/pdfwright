@@ -3081,6 +3081,159 @@ describe('skipped content', () => {
   });
 });
 
+// A group and a clipping group around one path, each ended by its own transparency line under the given blend mode code.
+const blendGroup = (code: number): Array<string> => ['0 Ae', 'u', ...savedPath(second, ['f']), 'U', `${String(code)} 1 0 0 0 Xy`, '0 0 Xd', '6 () XW'];
+const blendClipGroup = (code: number): Array<string> => [
+  '0 Ae',
+  'q',
+  ...savedPath(second, ['f']),
+  ...savedPath(third, ['h', 'W', 'n']),
+  'Q',
+  `${String(code)} 1 0 2 0 Xy`,
+  '0 0 Xd',
+  '6 () XW',
+];
+
+// Each construct under the codes 1 and 15, the lowest and highest code above 0.
+const underCodes = <T extends object>(constructs: ReadonlyArray<T>): Array<T & { code: number }> =>
+  constructs.flatMap(construct => [1, 15].map(code => ({ ...construct, code })));
+
+describe('blend mode codes', () => {
+  const kept = filled([first], black);
+  const keptPath = savedPath(first, ['f']);
+  const rasterNative = writeNative({
+    artboards: [{ width: 100, height: 70 }],
+    layers: [
+      {
+        name: 'Layer 1',
+        items: [
+          {
+            kind: 'raster',
+            width: 1,
+            height: 1,
+            bounds: { x: 5, y: 6, width: 7, height: 8 },
+            color: { space: 'cmyk', samples: Uint8Array.of(1, 2, 3, 4) },
+            alpha: Uint8Array.of(255),
+          },
+          kept,
+        ],
+      },
+    ],
+    lastModified: date,
+  }).bytes;
+  // Opacity 1 separates the rule from its nearest wrong version, a reader that drops the code: under the code 0, Normal, each of these lines is neutral or an opacity of 1.
+  const objects = [
+    {
+      name: 'a path',
+      bytes: (code: number) => savedNative([[...blackFill, `${String(code)} 1 0 0 0 Xy`, ...savedPath(second, ['f']), '0 1 0 0 0 Xy', ...keptPath]], date),
+      start: '2 10 m',
+      items: [kept],
+    },
+    {
+      name: 'a raster',
+      bytes: (code: number) =>
+        edited(rasterNative, '0 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:', `${String(code)} 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:`),
+      start: '%AI5_File:',
+      items: [kept],
+    },
+    {
+      name: 'a clipping group with a sibling after it',
+      bytes: (code: number) => savedNative([[...blackFill, ...blendClipGroup(code), ...keptPath]], date),
+      start: '0 Ae\rq',
+      items: [kept],
+    },
+    {
+      name: "a clipping group as the layer's only object",
+      bytes: (code: number) => savedNative([[...blackFill, ...blendClipGroup(code)]], date),
+      start: '0 Ae\rq',
+      items: [],
+    },
+    {
+      name: 'the last clipping group after a sibling',
+      bytes: (code: number) => savedNative([[...blackFill, ...keptPath, ...blendClipGroup(code)]], date),
+      start: '0 Ae\rq',
+      items: [kept],
+    },
+    {
+      name: "a layer's objects",
+      bytes: (code: number) =>
+        savedNative(
+          [[...blackFill, ...savedPath(second, ['f']), '0 Ae', 'u', ...keptPath, 'U', '9 () XW', `${String(code)} 1 0 2 0 Xy`, '0 0 Xd', '7 () XW']],
+          date,
+        ),
+      start: '2 10 m',
+      items: [],
+    },
+  ];
+  const groups = [
+    {
+      name: 'a group with a sibling after it',
+      bytes: (code: number) => savedNative([[...blackFill, ...blendGroup(code), ...keptPath]], date),
+      start: '0 Ae\ru',
+      items: [kept],
+    },
+    {
+      name: 'the last group after a sibling',
+      bytes: (code: number) => savedNative([[...blackFill, ...keptPath, ...blendGroup(code)]], date),
+      start: '0 Ae\ru',
+      items: [kept],
+    },
+  ];
+  const expectLeftOut = ({
+    bytes,
+    code,
+    start,
+    items,
+  }: {
+    bytes: (code: number) => Uint8Array;
+    code: number;
+    start: string;
+    items: ReadonlyArray<Item>;
+  }): void => {
+    const native = bytes(code);
+    const read = readNative(native, date);
+    expect(read.document.layers.map(layer => layer.items)).toStrictEqual([items]);
+    expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: startOf(native, start) }]);
+    const error = refusal(native);
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-object-transparency' });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(native, start))));
+  };
+
+  it.each(underCodes(objects))('leaves out $name under blend code $code as object transparency', expectLeftOut);
+
+  it.each(underCodes(groups))('leaves out $name under blend code $code as object transparency', expectLeftOut);
+
+  it.each([...objects, ...groups])('refuses $name under blend code 16 without a reason', ({ bytes }) => {
+    const native = bytes(16);
+    for (const mode of ['skip', 'refuse'] as const) {
+      const error = thrown(() => readNative(native, date, mode));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(lineStart(native, '16 1 0 '))));
+    }
+  });
+
+  it('reads a layer with no object under a blend code with its opacity and nothing left out', () => {
+    const native = savedNative([[...blackFill, '15 0.6 0 2 0 Xy', '0 0 Xd', '7 () XW']], date);
+    const read = readNative(native, date, 'refuse');
+    expect(read.document.layers.map(({ opacity, items }) => ({ opacity, items }))).toStrictEqual([{ opacity: 0.6, items: [] }]);
+    expect(read.skipped).toStrictEqual([]);
+  });
+
+  it("counts a layer's objects once under its blend code, in place of what was counted inside", () => {
+    const native = savedNative([[...blackFill, ...savedText, ...keptPath, '3 0.6 0 2 0 Xy', '0 0 Xd', '7 () XW']], date);
+    const read = readNative(native, date);
+    expect(read.document.layers.map(({ opacity, items }) => ({ opacity, items }))).toStrictEqual([{ opacity: 0.6, items: [] }]);
+    expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: offsetOf(native, '/AI11Text :') }]);
+    // A refusal inside the layer comes first, as inside a group left out whole.
+    const error = refusal(native);
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-text' });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(native, '/AI11Text :'))));
+  });
+});
+
 // Native data with `count` artboards in a row, 200 points apart.
 const many = (count: number): Uint8Array =>
   withArtboards(

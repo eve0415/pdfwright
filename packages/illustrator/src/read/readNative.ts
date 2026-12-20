@@ -583,8 +583,14 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
   return entries.length > 0;
 };
 
-const TRANSPARENCY_LINE = /^0 (\S+) (\S+) (\S+) (\S+) Xy$/u;
+// The first operand of an Xy line is a blend mode code, written as a decimal integer from 0, Normal, to 15, one for each of the sixteen blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137. Which name each code stands for is Illustrator's mapping and is not read here: a code other than 0 leaves what the line applies to out, and any other first operand is unknown grammar.
+const TRANSPARENCY_LINE = /^(?:[0-9]|1[0-5]) (\S+) (\S+) (\S+) (\S+) Xy$/u;
 const CLIP_OR_LAYER_OPACITY = /^0 (\S+) 0 2 0 Xy$/u;
+// The layer trailer's transparency line under any blend mode code, so that the layer's own line ends the layer's items whatever its code.
+const LAYER_TRANSPARENCY = /^(?:[0-9]|1[0-5]) \S+ 0 2 0 Xy$/u;
+// A clipping group's and a group's own transparency line under a blend mode code other than 0, in the shape the writer gives their opacity.
+const CLIP_BLEND = /^(?:[1-9]|1[0-5]) \S+ 0 2 0 Xy$/u;
+const GROUP_BLEND = /^(?:[1-9]|1[0-5]) \S+ [01] 0 0 Xy$/u;
 
 const transparencyOf = ({ text, offset }: LineRecord): Transparency => {
   if (text === '0 1 0 0 0 Xy') {
@@ -1109,7 +1115,7 @@ const isWriterLayerTrailer = (cursor: Cursor): boolean => {
   const next = cursor.peekOffset(1);
   const appearance = cursor.peekOffset(2);
   return (
-    CLIP_OR_LAYER_OPACITY.test(peekLine(cursor) ?? '') &&
+    LAYER_TRANSPARENCY.test(peekLine(cursor) ?? '') &&
     next?.kind === 'line' &&
     next.text === '0 0 Xd' &&
     appearance?.kind === 'line' &&
@@ -1213,8 +1219,10 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
       return { opacity: real(clipOpacity, line.offset), isolated: false };
     }
   }
+  // A line under a blend mode code other than 0 in the shape the writer gives the object's opacity is the object's own, as that line is under the code 0, so it leaves the object alone out.
+  const ownBlend = line !== undefined && appearance.text === '6 () XW' && (kind === 'clip' ? CLIP_BLEND : GROUP_BLEND).test(line.text);
   // Other unsupported transparency at layer end is ambiguous when it could apply to earlier siblings too.
-  if (line !== undefined && (kind === 'clip' || group === null) && scope === 'layer' && !first && endsLayer(cursor)) {
+  if (line !== undefined && (kind === 'clip' || group === null) && !ownBlend && scope === 'layer' && !first && endsLayer(cursor)) {
     throw unsupported(`unsupported native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${line.text}`, line.offset);
   }
   if (named) {
@@ -1236,6 +1244,8 @@ type ClipRead = { readonly geometry: PathGeometry } | Unholdable;
 interface ScopeItems {
   readonly items: Array<Item<Uint8Array>>;
   readonly clip: ClipRead | undefined;
+  /** The offset of the first line after the state lines that start the scope, where its first object starts, or undefined when the scope holds no object. */
+  readonly first: number | undefined;
 }
 
 // Checks that a clipping path ends its clipping group's items, as the last object before Q.
@@ -1406,6 +1416,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
   let previous: Previous | undefined;
   // Whether a line other than an art dictionary stands between the previous object and the cursor.
   let apart = false;
+  let first: number | undefined;
   // A named appearance belongs to the object right before it, which is left out whole, with any construct counted inside it; an object already left out for a kind of its own stays counted under that kind.
   const leaveOutPrevious = (last: Previous): void => {
     previous = { ...last, kept: false, named: true, emptied: false };
@@ -1425,12 +1436,13 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       throw unsupported(cursor.done() ? 'native items are unterminated' : 'unexpected raster bytes in layer', offset);
     }
     if ((ending === 'layer' && (line === 'LB' || isWriterLayerTrailer(cursor))) || (ending === 'group' && line === 'U')) {
-      return { items, clip: undefined };
+      return { items, clip: undefined, first };
     }
     if (consumeStateLine(cursor, state)) {
       apart ||= line !== '%_/ArtDictionary :';
       continue;
     }
+    first ??= offset;
     if (line === '%AI5_BeginLayer') {
       throw unsupported('sublayers are unsupported', offset);
     }
@@ -1469,7 +1481,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       log.refuse(left.skip, offset, left.description);
       if (drawn.clip !== undefined) {
         finishClipItems(cursor, ending, drawnAt);
-        return { items, clip: left };
+        return { items, clip: left, first };
       }
       log.skip(left.skip, offset, left.description);
       previous = { offset, mark, kept: false, named: false, emptied: false };
@@ -1514,7 +1526,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
         finishClipItems(cursor, ending, read.at);
       }
       // A clipping path is never left out alone: the clipping group goes with it.
-      return { items, clip: hidden ? HIDDEN : read.clip };
+      return { items, clip: hidden ? HIDDEN : read.clip, first };
     }
     if (hidden || 'skip' in read) {
       const { skip, description } = 'skip' in read && !hidden ? read : HIDDEN;
@@ -1650,7 +1662,9 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
     expectLine(cursor, '0 Xw');
   }
   const state = initialLayerState(itemLock);
-  const { items } = parseItems(cursor, { ending: 'layer', depth: 0 }, state, log);
+  const mark = log.mark();
+  const read = parseItems(cursor, { ending: 'layer', depth: 0 }, state, log);
+  let { items } = read;
   if (state.wrapsClip) {
     checkModelDepth(items, state.groupOffsets, 0);
   }
@@ -1661,6 +1675,12 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   if (isWriterLayerTrailer(cursor)) {
     const trailer = cursor.takeRecord();
     opacity = real(trailer.text.split(' ')[1], trailer.offset);
+    // The model has no layer blend mode, so the layer's objects are left out as one construct, as a group's are under its blend mode; a layer with no object paints nothing either way.
+    if (!CLIP_OR_LAYER_OPACITY.test(trailer.text) && read.first !== undefined) {
+      log.rollback(mark);
+      log.skip('object-transparency', read.first, `native layer transparency ${trailer.text}`);
+      items = [];
+    }
     expectLine(cursor, '0 0 Xd');
     expectLine(cursor, '7 () XW');
   }
