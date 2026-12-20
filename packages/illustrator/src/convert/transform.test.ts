@@ -178,8 +178,8 @@ describe('keepsStroke on miter joins', () => {
     expect(widths.map(width => keepsStroke(corner, solid(width, 10), SQUASHED))).toStrictEqual([true, false]);
   });
 
-  // ISO 32000-1:2008, 8.4.3.5: the source's miter ratio at an octagon's corner is 1 / sin 67.5°, 1.0823922002923938, and bevels only past it; one binary digit below it the source bevels while the written stroke, whose ratio as mapped is smaller, still miters, its tip about 0.08 pt past the source bevel.
-  it('keeps an octagon corner at the miter limit and refuses it one binary digit below', () => {
+  // ISO 32000-1:2008, 8.4.3.5: the source's miter ratio at an octagon's corner is 1 / sin 67.5°, which the corner's points give as 1.0823922002923938, one unit in the last place below the nearest double, and the source bevels only past it; one unit in the last place below that limit the source bevels while the written stroke, whose ratio as mapped is smaller, still miters, its tip about 0.08 pt past the source bevel.
+  it('keeps an octagon corner at the miter limit and refuses it one unit in the last place below', () => {
     const corner = opened(...squashed([OCTAGON[0], OCTAGON[1], OCTAGON[2]]));
     expect([1.0823922002923938, 1.0823922002923936].map(limit => keepsStroke(corner, solid(1, limit), SQUASHED))).toStrictEqual([true, false]);
   });
