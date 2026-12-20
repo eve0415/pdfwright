@@ -94,5 +94,6 @@
  * They include a walk with no parsed-object cache of a page that fills twice in a shading pattern written directly in its resources, whose ExtGState has op and OPM entries that are indirect objects, which the walk reads at each paint for the overprint of the pattern's space.
  * They include `walkGeometry` and `extractText` of a page that shows a string in render mode 7 with no font set, whose clip is charged as a clipping path by the walk and leaves the glyph under it no clip to test.
  * They include `walkGeometry` with no parsed-object cache of a page that draws a form that only clips, whose OC entry is a membership dictionary with an indirect OCGs array, an array the walk reads again for the optional content groups of each clip.
+ * They include the bytes of each Order label and group Name that `listOptionalContent` reads, a label once for each array it labels and a name twice for each group, for its copy and its decoding, however many of them share one string.
  */
-export const CHARGE_REVISION: number = 87;
+export const CHARGE_REVISION: number = 88;

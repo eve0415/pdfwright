@@ -52,6 +52,7 @@ See [a cap on one call](../packages/core/README.md#a-cap-on-one-call).
 See [what `maxHeldBytes` bounds](rendering.md#what-maxheldbytes-bounds).
 
 `listOptionalContent` takes `maxHeldBytes` too, and its `maxProcessedBytes` and `maxHeldBytes` bound the catalog read and every page walk together; with `pages: []` it reads no content stream.
+Its `maxProcessedBytes` counts the bytes of each `Order` label it reads, once for each array the label labels, and the bytes of each group `Name` twice, for the copy it returns and for its decoding.
 
 ### Limits
 
@@ -195,7 +196,7 @@ An entry that is not a reference to a dictionary of Type `OCG` is left out with 
 | Field                     | What it reads                                                                                                                                                                                                                                                                                                                                                            |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `reference`               | The group's object number and generation, which an `OptionalContentSelection` takes to turn the group on.                                                                                                                                                                                                                                                                |
-| `name`, `nameBytes`       | `Name` (Table 98), decoded as `readTextString` decodes it for the document, and a copy of its bytes; both `undefined` when `Name` is missing or not a string.                                                                                                                                                                                                            |
+| `name`, `nameBytes`       | `Name` (Table 98), decoded as `readTextString` decodes it for the document, frozen, with its `languages`, and shared by every name and label read from the same string, and a copy of its bytes; both `undefined` when `Name` is missing or not a string.                                                                                                                |
 | `defaultState`            | The state under the default configuration: `BaseState`, then `ON`, then `OFF`, so a group both arrays list is off (8.11.4.5). It is the state `renderPage`, `walkPaints`, `extractText` and `listColorants` apply by default, and a `BaseState` of `OFF`, which Table 101 does not allow in the default configuration, is applied with a warning, as renderers apply it. |
 | `locked`                  | Whether the default configuration's `Locked` array lists the group (Table 101).                                                                                                                                                                                                                                                                                          |
 | `intents`                 | `Intent`, a name or an array of names, `['View']` when absent (Table 98).                                                                                                                                                                                                                                                                                                |
@@ -219,6 +220,7 @@ A node is a `group`, with `children`, or a `collection`, with a `label` that is 
 - A reference to a group `OCGs` does not list, and any other item, is left out, so an array after such a reference is a collection.
 
 The node lists are frozen, and an array that the file reaches from several places through one indirect object gives one list, shared by every node that holds it, so the tree stays linear in the size of the file.
+A label is frozen, with its `languages`, and labels and group names read from one string object share one label.
 A walk that visits every place a list is reached can still take time exponential in the file's size, so a caller that walks a tree from an untrusted file keeps a set of the lists it has visited.
 An array reached again while it is being read is left out, with an `optional-content` warning.
 Since each list is shared, a list read where it leads back to an array being read keeps that cut wherever else the file reaches it.
