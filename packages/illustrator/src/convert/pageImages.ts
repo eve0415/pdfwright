@@ -575,26 +575,36 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   if (typeof alpha === 'string') {
     return alpha;
   }
-  const samples =
-    model.kind === 'indexed'
-      ? plane(reads, rows, 4, 'raster samples', (codes, output, at) => {
-          const index = tables[0]?.[codes(0)];
-          if (index === undefined) {
-            return false;
-          }
-          output.set(model.lookup.subarray(index * 4, index * 4 + 4), at);
-          return true;
-        })
-      : plane(reads, rows, components, 'raster samples', (codes, output, at) => {
-          for (let component = 0; component < components; component++) {
-            const level = tables[component]?.[codes(component)];
-            if (level === undefined) {
+  // The alpha is given back where the samples are refused as damaged or truncated, as the samples are.
+  let samples: Uint8Array | 'image-data' | 'image-samples';
+  try {
+    samples =
+      model.kind === 'indexed'
+        ? plane(reads, rows, 4, 'raster samples', (codes, output, at) => {
+            const index = tables[0]?.[codes(0)];
+            if (index === undefined) {
               return false;
             }
-            output[at + component] = level;
-          }
-          return true;
-        });
+            output.set(model.lookup.subarray(index * 4, index * 4 + 4), at);
+            return true;
+          })
+        : plane(reads, rows, components, 'raster samples', (codes, output, at) => {
+            for (let component = 0; component < components; component++) {
+              const level = tables[component]?.[codes(component)];
+              if (level === undefined) {
+                return false;
+              }
+              output[at + component] = level;
+            }
+            return true;
+          });
+  } catch (error: unknown) {
+    reads.release(alpha.alpha.length);
+    throw error;
+  }
+  if (samples === 'image-data') {
+    reads.release(alpha.alpha.length);
+  }
   if (typeof samples === 'string') {
     return samples;
   }

@@ -894,23 +894,37 @@ describe('convertPageToItems images', () => {
       expect(reserved(through)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     });
 
-    // A 2 by 2 image mask whose data ends after its first row, or a 1 by 2 image whose 1 by 2 soft mask does, followed by BLACK_PAGE's image at x 100.
-    const BLACK_AT_100 = cmykRaster([0, 0, 0, 255], [255], { x: 100, y: 40, width: 20, height: 30 }, [1, 1]);
+    // A 2 by 2 image mask whose data ends after its first row, a 1 by 2 image whose 1 by 2 soft mask does, or a 1 by 2 image whose own data does, followed by an image J at x 100 whose planes take `limit` bytes.
+    const ONE_AT_100 = {
+      next: imageObject(7, `${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255]),
+      kept: cmykRaster([0, 0, 0, 255], [255], { x: 100, y: 40, width: 20, height: 30 }, [1, 1]),
+      limit: 5,
+    };
     it.each([
-      { case: 'an image mask', image: imageObject(5, '/Width 2/Height 2/ImageMask true', [0x40]), objects: [] },
+      { case: 'an image mask', image: imageObject(5, '/Width 2/Height 2/ImageMask true', [0x40]), objects: [], ...ONE_AT_100 },
       {
         case: 'a soft mask',
         image: imageObject(5, '/Width 1/Height 2/ColorSpace/DeviceCMYK/BitsPerComponent 8/SMask 6 0 R', [0, 0, 0, 255, 0, 0, 0, 255]),
         objects: [imageObject(6, '/Width 1/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8', [128])],
+        ...ONE_AT_100,
       },
-    ])('refuses $case whose data ends early as image-data and gives its plane back to the next image', ({ image, objects }) => {
+      // The image's 2 bytes of alpha and 8 of samples are reserved before its rows are read, so J's 10 bytes of planes are the least the call can pass with.
+      {
+        case: 'a colour image',
+        image: imageObject(5, '/Width 1/Height 2/ColorSpace/DeviceCMYK/BitsPerComponent 8', [0, 0, 0, 255]),
+        objects: [],
+        next: imageObject(7, '/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceCMYK', [0, 0, 0, 255, 255, 0, 0, 0]),
+        kept: cmykRaster([0, 0, 0, 255, 255, 0, 0, 0], [255, 255], { x: 100, y: 40, width: 20, height: 30 }, [2, 1]),
+        limit: 10,
+      },
+    ])('refuses $case whose data ends early as image-data and gives its planes back to the next image', ({ image, objects, next, kept, limit }) => {
       const page: SourcePage = {
         content: 'q 0 0 0 1 k 20 0 0 30 10 40 cm /I Do Q q 20 0 0 30 100 40 cm /J Do Q',
         resources: '/XObject<</I 5 0 R/J 7 0 R>>',
-        objects: [image, ...objects, imageObject(7, `${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255])],
+        objects: [image, ...objects, next],
       };
-      expect(convert(page, { maxRasterBytes: 5 }).placements).toStrictEqual(placed([BLACK_AT_100], [{ construct: 'image-data', count: 1 }]));
-      const past = (): PageItems => convert(page, { maxRasterBytes: 4 });
+      expect(convert(page, { maxRasterBytes: limit }).placements).toStrictEqual(placed([kept], [{ construct: 'image-data', count: 1 }]));
+      const past = (): PageItems => convert(page, { maxRasterBytes: limit - 1 });
       expect(past).toThrow(ResourceLimitError);
       expect(past).toThrow(expect.objectContaining({ reason: 'max-raster-bytes' }));
     });
