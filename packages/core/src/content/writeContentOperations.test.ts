@@ -88,6 +88,27 @@ const refusal = (operations: ReadonlyArray<WrittenContentOperation>, options?: W
 const content = (index = 0): Refusal => ({ reason: 'content-operation', operation: String(index) });
 const imageData = (index = 0): Refusal => ({ reason: 'inline-image-data', operation: String(index) });
 
+// A caller without type checking, such as one passing parsed JSON, can give any value; each case follows a valid operation, so that the refusal names the index of the operation that holds the value.
+const untypedRefusal = (operator: string, operand: unknown): Refusal =>
+  // @ts-expect-error -- a caller without type checking can pass any value.
+  refusal([operation('q'), { operator, operands: [operand] }]);
+const untypedImageRefusal = (data: unknown): Refusal =>
+  // @ts-expect-error -- a caller without type checking can pass any value.
+  refusal([operation('q'), { operator: 'BI', operands: [], inlineImage: { parameters: [], data } }]);
+// Operations that hold bytes in every place an operation can: a string, a name, a dictionary key, an invalid token, a stray delimiter and inline image data.
+const everyByteField = (bytes: (text: string) => Uint8Array): Array<WrittenContentOperation> => [
+  {
+    operator: 'n',
+    operands: [
+      { kind: 'string', bytes: bytes('a(b'), encoding: 'literal' },
+      { kind: 'name', bytes: bytes('N') },
+      { kind: 'dictionary', entries: parsedDictionaryEntries([[bytes('K'), { kind: 'invalid', bytes: bytes('foo'), reason: 'unknown-keyword' }]]) },
+      { kind: 'stray-delimiter', bytes: bytes('}') },
+    ],
+  },
+  { operator: 'BI', operands: [], inlineImage: { parameters: [], data: bytes('xy') } },
+];
+
 describe('writeContentOperations', () => {
   it('writes every operand kind with one space between tokens and a line feed after each operation', () => {
     expect(
@@ -261,6 +282,61 @@ describe('writeContentOperations', () => {
     }
     expect(levels).toBe(16_384);
     expect(refusal([operation('d', nested(16_385))])).toEqual(content());
+  });
+
+  describe('operands of a caller without type checking', () => {
+    const injected = [-7, ...latin1Bytes(' 0 0 1 rg 0 0 99 99 re f '), -8];
+
+    it('refuses string bytes in an Int8Array or a number array, whose negative bytes the literal-string escaper would write as operators', () => {
+      expect(untypedRefusal('Tj', { kind: 'string', bytes: Int8Array.from(injected), encoding: 'literal' })).toEqual(content(1));
+      expect(untypedRefusal('Tj', { kind: 'string', bytes: injected, encoding: 'literal' })).toEqual(content(1));
+      expect(untypedRefusal('Tj', { kind: 'string', bytes: Int8Array.from(injected), encoding: 'hex' })).toEqual(content(1));
+    });
+
+    it('refuses name bytes in a Uint16Array or a number array, whose byte 0x10E the name escaper would write as a null that ends the name', () => {
+      expect(untypedRefusal('BDC', { kind: 'name', bytes: Uint16Array.of(0x1_0e, 0x4d, 0x43) })).toEqual(content(1));
+      expect(untypedRefusal('BDC', { kind: 'name', bytes: [0x1_0e, 0x4d, 0x43] })).toEqual(content(1));
+      expect(untypedRefusal('BDC', { kind: 'array', items: [{ kind: 'name', bytes: [0x4f] }] })).toEqual(content(1));
+      expect(untypedRefusal('BDC', { kind: 'dictionary', entries: new Map([[Uint16Array.of(0x1_0e, 0x4d, 0x43), integer(1)]]) })).toEqual(content(1));
+      expect(untypedRefusal('BDC', { kind: 'dictionary', entries: new Map([[[0x4f], integer(1)]]) })).toEqual(content(1));
+    });
+
+    it('refuses invalid and stray-delimiter bytes that are not a Uint8Array, such as [41.5]', () => {
+      expect(untypedRefusal('i', { kind: 'invalid', bytes: [0x31, 0x2e, 0x2e, 0x32], reason: 'malformed-number' })).toEqual(content(1));
+      expect(untypedRefusal('s', { kind: 'stray-delimiter', bytes: [41.5] })).toEqual(content(1));
+      expect(untypedRefusal('s', { kind: 'stray-delimiter', bytes: [0x29] })).toEqual(content(1));
+    });
+
+    it('refuses an integer, real, boolean or reference field of another type, and a value of no operand kind', () => {
+      expect(untypedRefusal('n', { kind: 'integer', value: '1' })).toEqual(content(1));
+      expect(untypedRefusal('n', { kind: 'real', value: '1' })).toEqual(content(1));
+      expect(untypedRefusal('n', { kind: 'real', value: { numerator: 1, denominator: 1n } })).toEqual(content(1));
+      expect(untypedRefusal('n', { kind: 'real', value: { numerator: 1n, denominator: 1 } })).toEqual(content(1));
+      expect(untypedRefusal('n', { kind: 'boolean', value: 'false' })).toEqual(content(1));
+      expect(untypedRefusal('n', { kind: 'reference', objectNumber: '1', generation: 0 })).toEqual(content(1));
+      expect(untypedRefusal('n', { kind: 'reference', objectNumber: 1, generation: '0' })).toEqual(content(1));
+      expect(untypedRefusal('n', { kind: 'operator', bytes: latin1Bytes('Do') })).toEqual(content(1));
+      expect(untypedRefusal('n', { kind: 'array', items: [{ kind: 'stray-delimiter', bytes: latin1Bytes(')') }] })).toEqual(content(1));
+      expect(untypedRefusal('n', { kind: 'array', items: [null] })).toEqual(content(1));
+      expect(untypedRefusal('n', 'name')).toEqual(content(1));
+    });
+
+    it('writes a real whose value is a length, which serializeObject accepts too', () => {
+      expect(written([operation('n', { kind: 'real', value: pt(1.5) })])).toBe('1.5 n\n');
+    });
+
+    it('refuses inline image data that is not a Uint8Array before the image is written', () => {
+      expect(untypedImageRefusal(Int8Array.of(0x61))).toEqual(content(1));
+      expect(untypedImageRefusal([0x61])).toEqual(content(1));
+      expect(untypedImageRefusal('a')).toEqual(content(1));
+    });
+
+    it('writes bytes in a Uint8Array subclass as it writes the same bytes in a Uint8Array', () => {
+      class Bytes extends Uint8Array {}
+      const text = String.raw`(a\(b) /N <</K foo>> } n` + '\nBI ID xy\nEI\n';
+      expect(written(everyByteField(bytes => Bytes.from(latin1Bytes(bytes))))).toBe(text);
+      expect(roundTrip(everyByteField(bytes => latin1Bytes(bytes)))).toBe(text);
+    });
   });
 
   describe('inline images', () => {

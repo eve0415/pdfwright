@@ -4,6 +4,7 @@ import type { WriteMode } from '../serialize/serializeObject.ts';
 import type { ContentOperand, ContentOperation } from './contentOperations.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { DEFAULT_WALK_LIMITS, ValueWalk } from '../object/valueWalk.ts';
@@ -85,16 +86,71 @@ const checkInvalid = (value: Extract<PdfDirectObject, { kind: 'invalid' }>, nest
   }
 };
 
-const checkName = (bytes: Uint8Array, index: number): void => {
-  if (nameSpellingLength(bytes) > DEFAULT_MAX_TOKEN_BYTES) {
+const checkName = (bytes: unknown, index: number): void => {
+  if (!isUint8Array(bytes)) {
+    refuse(index, 'has a name whose bytes are not a Uint8Array');
+  } else if (nameSpellingLength(bytes) > DEFAULT_MAX_TOKEN_BYTES) {
     refuse(index, `has a name longer than the reader's token cap of ${String(DEFAULT_MAX_TOKEN_BYTES)} bytes`);
   }
 };
 
+const DIRECT_KINDS: ReadonlySet<unknown> = new Set(['null', 'boolean', 'integer', 'real', 'name', 'string', 'array', 'dictionary', 'reference', 'invalid']);
+
+// A Length, an exact rational of two bigints, as `serializeObject` writes one; it refuses a denominator that is not positive.
+const isLengthValue = (value: unknown): boolean =>
+  typeof value === 'object' &&
+  value !== null &&
+  'numerator' in value &&
+  'denominator' in value &&
+  typeof value.numerator === 'bigint' &&
+  typeof value.denominator === 'bigint';
+
+// Whether each field the writer reads of a value is of the JavaScript type its kind gives it, so that a caller without type checking cannot make the escapers write bytes other than the ones the value holds; ranges are left to the writer, which refuses an unsafe integer or a reference number that is not one, a real that is not finite and a hole.
+const fieldsFit = (value: PdfDirectObject): boolean => {
+  const kind: unknown = value.kind;
+  if (!DIRECT_KINDS.has(kind)) {
+    return false;
+  }
+  switch (value.kind) {
+    case 'boolean': {
+      const field: unknown = value.value;
+      return typeof field === 'boolean';
+    }
+    case 'integer': {
+      const field: unknown = value.value;
+      return typeof field === 'number';
+    }
+    case 'real': {
+      const field: unknown = value.value;
+      return typeof field === 'number' || isLengthValue(field);
+    }
+    case 'reference': {
+      const objectNumber: unknown = value.objectNumber;
+      const generation: unknown = value.generation;
+      return typeof objectNumber === 'number' && typeof generation === 'number';
+    }
+    case 'string':
+    case 'invalid': {
+      return isUint8Array(value.bytes);
+    }
+    default: {
+      return true;
+    }
+  }
+};
+
+// Whether an operand is a stray delimiter, read without trusting it to be an object.
+const isStray = (operand: ContentOperand): operand is Extract<ContentOperand, { kind: 'stray-delimiter' }> => {
+  const value: unknown = operand;
+  return typeof value === 'object' && value !== null && 'kind' in value && value.kind === 'stray-delimiter';
+};
+
 // Walks an operand on a stack of its own, so nesting of any depth is checked, counting values as the reader does, the operand itself included and dictionary keys not; the count stops the walk past the limit, so a cyclic operand ends too.
 const checkOperand = (operand: ContentOperand, index: number): void => {
-  if (operand.kind === 'stray-delimiter') {
-    if (!STRAY_SPELLINGS.has(latin1(operand.bytes))) {
+  if (isStray(operand)) {
+    if (!isUint8Array(operand.bytes)) {
+      refuse(index, 'has a stray delimiter whose bytes are not a Uint8Array');
+    } else if (!STRAY_SPELLINGS.has(latin1(operand.bytes))) {
       refuse(index, 'has a stray delimiter other than ), >, ], >>, { and }');
     }
     return;
@@ -109,6 +165,10 @@ const checkOperand = (operand: ContentOperand, index: number): void => {
     }
     if (++values > CONTENT_VALUE_LIMIT.max) {
       refuse(index, `has an operand of more than ${String(CONTENT_VALUE_LIMIT.max)} values`);
+    }
+    const object: unknown = value;
+    if (typeof object !== 'object' || object === null || !fieldsFit(value)) {
+      refuse(index, 'has a value of no operand kind, or one whose fields are not of the types its kind gives them');
     }
     if (value.kind === 'invalid') {
       checkInvalid(value, nested, index);
@@ -320,7 +380,7 @@ const checkFractionDigits = (options: unknown): number | undefined => {
  * A list `readContentOperations` yields round-trips, except an inline image that ran to the end of its stream with no EI and whose data past its measured length is white space, which written with EI would read back shorter and is refused. A comment is at most two bytes longer than the operation it precedes, so that the output stays a constant factor of the operations, and an image whose measured position no such comment keeps from ending its data is refused too.
  * A dictionary entry whose value is null reads back absent (7.3.7), and the operands the reader returns after the last operator have no place in the input.
  *
- * Throws InvalidArgumentError with reason `content-operation`, naming the operation's index, for an operation whose bytes would read back as different operations or past a limit of the reader that no option raises: an operator that does not lex as one keyword of its spelling, or is `true`, `false` or `null`; `R` after two operands written as integers, a real written with no decimal point included, which reads back as a reference; an `invalid` operand that does not lex as one invalid token of its reason, or, inside an array or dictionary, as a keyword the parser keeps; an inline image on an operator other than BI; a BI without an image followed by an `ID` operation; a name whose escaped spelling is longer than 65,536 bytes; more than 16,384 operands, or parameters, in one operation; and an operand of more than 16,384 values, itself included and dictionary keys not.
+ * Throws InvalidArgumentError with reason `content-operation`, naming the operation's index, for an operation whose bytes would read back as different operations or past a limit of the reader that no option raises: an operator that does not lex as one keyword of its spelling, or is `true`, `false` or `null`; `R` after two operands written as integers, a real written with no decimal point included, which reads back as a reference; an `invalid` operand that does not lex as one invalid token of its reason, or, inside an array or dictionary, as a keyword the parser keeps; an inline image on an operator other than BI; a BI without an image followed by an `ID` operation; a name whose escaped spelling is longer than 65,536 bytes; more than 16,384 operands, or parameters, in one operation; an operand of more than 16,384 values, itself included and dictionary keys not; and, from a caller without type checking, a string, name, invalid or stray-delimiter operand, a dictionary key or inline image data whose bytes are not a Uint8Array, an integer or reference whose numbers are not numbers, a real whose value is neither a number nor a Length, a boolean whose value is not a boolean, and a value of no operand kind.
  * Throws InvalidArgumentError with reason `inline-image-data`, naming the operation's index, for an inline image whose data `readContentOperations` would end elsewhere in the output, such as Flate data holding white space, EI and white space.
  * Throws InvalidArgumentError with `argument` `options` or `options.fractionDigits` for options that are not an object or a `fractionDigits` that is not undefined, null or an integer from 0 to 10, and as `serializeObject` throws for a value it cannot write, such as an integer that is not safe, a real that is not finite or an array with a hole (`sparse-array`); a value that contains itself passes the 16,384 values first.
  * No document is read, so nothing counts toward a document's operation limits.
@@ -361,6 +421,9 @@ export const writeContentOperations = (
       head.moveTo(output);
     } else {
       const { parameters, data } = inlineImage;
+      if (!isUint8Array(data)) {
+        refuse(index, 'has inline image data that is not a Uint8Array');
+      }
       checkOperands(parameters, index);
       writeOperands(head, parameters, mode, index);
       head.writeAscii(' ID');
