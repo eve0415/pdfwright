@@ -1153,7 +1153,7 @@ describe('the page search of a ColorSpace dictionary that pages share', () => {
   it.each<['indirect' | 'direct', number]>([
     ['indirect', 437_771],
     ['direct', 437_475],
-  ])('searches an %s dictionary once, charging three inheriting pages for its entries once', (written, charge) => {
+  ])('searches a dictionary written %s once, charging three inheriting pages for its entries once', (written, charge) => {
     const spent = (inheriting: number, entries: number) => sharedSpacesRun(sharedSpacesSource(inheriting, entries, written)).spent;
     expect(spent(3, 6) - spent(3, 3)).toBe(spent(1, 6) - spent(1, 3));
     const source = sharedSpacesSource(3, 3, written);
