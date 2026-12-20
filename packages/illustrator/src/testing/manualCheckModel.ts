@@ -812,3 +812,48 @@ export const blendManualCheckModel = (): IllustratorDocument<Uint8Array> => {
     lastModified: pdfDate({ year: 2026, month: 12, day: 21, hour: 12, minute: 0, second: 0, offset: 'Z' }),
   };
 };
+
+// The two lines of a crop mark at the artboard corner (x, y), each 4 mm long and 5 mm in from the corner, `sx` and `sy` pointing into the artboard.
+const cropMark = (x: number, y: number, sx: 1 | -1, sy: 1 | -1): PathGeometry => ({
+  subpaths: [
+    { start: point(x + sx * 5, y), segments: [{ kind: 'line', to: point(x + sx * 5, y + sy * 4) }], closed: false },
+    { start: point(x, y + sy * 5), segments: [{ kind: 'line', to: point(x + sx * 4, y + sy * 5) }], closed: false },
+  ],
+});
+
+/**
+ * Registration artwork for the Illustrator manual check on a 100 × 70 mm artboard, under the default registration name.
+ * The bottom layer, `Spot`, holds a rectangle filled with the spot `特色` over the left half; the top layer, `Registration`, holds crop marks at the four corners stroked in registration at 0.25 pt and 100 %, a square filled in registration at 30 % that lies half over the spot rectangle, and a square stroked in registration at 1 pt and 100 % beside it.
+ */
+export const registrationManualCheckModel = (): IllustratorDocument<Uint8Array> => {
+  const registration = { kind: 'registration', tint: 1 } as const;
+  const marks = [cropMark(0, 0, 1, 1), cropMark(100, 0, -1, 1), cropMark(100, 70, -1, -1), cropMark(0, 70, 1, -1)].map((geometry): Item<Uint8Array> => ({
+    kind: 'path',
+    geometry,
+    stroke: { paint: registration, width: 0.25 },
+  }));
+  return {
+    artboards: [{ width: mm(100), height: mm(70) }],
+    layers: [
+      {
+        name: 'Spot',
+        items: [
+          {
+            kind: 'path',
+            geometry: rectangle([0, 0, 50, 70]),
+            fill: { paint: { kind: 'spot', spot: { name: '特色', alternate: { space: 'cmyk', components: [0, 0.6, 1, 0.1] } } } },
+          },
+        ],
+      },
+      {
+        name: 'Registration',
+        items: [
+          ...marks,
+          { kind: 'path', geometry: rectangle([40, 25, 60, 45]), fill: { paint: { kind: 'registration', tint: 0.3 } } },
+          { kind: 'path', geometry: rectangle([70, 25, 90, 45]), stroke: { paint: registration, width: 1 } },
+        ],
+      },
+    ],
+    lastModified: pdfDate({ year: 2026, month: 12, day: 21, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+  };
+};

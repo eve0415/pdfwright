@@ -160,6 +160,29 @@ const severalArtboards: IllustratorDocument = {
   artboards: [...artwork.artboards, { x: 20, y: -50.5, width: 35, height: 45 }, { name: '裏', x: -30.25, y: 10, width: 50, height: 20 }],
 };
 
+// A localized registration name, a registration fill at 0.3 and stroke at 1, a spot fill and a raster that tints a process swatch, so that the header and palette list registration before the swatch and the spot.
+const registration: IllustratorDocument = {
+  ...artwork,
+  registrationName: '[レジストレーション]',
+  layers: [
+    {
+      name: 'Marks',
+      items: [
+        { kind: 'path', geometry, fill: { paint: { kind: 'spot', spot: varnish } } },
+        {
+          kind: 'raster',
+          width: 3,
+          height: 2,
+          bounds: { x: 6, y: 8, width: 21, height: 15 },
+          color: { space: 'process', swatch: black, samples: plateAlpha },
+          alpha: plateAlpha,
+        },
+        { kind: 'path', geometry, fill: { paint: { kind: 'registration', tint: 0.3 } }, stroke: { paint: { kind: 'registration', tint: 1 }, width: 0.25 } },
+      ],
+    },
+  ],
+};
+
 const rawFrame = (bytes: Uint8Array): Uint8Array => {
   // The single-segment frame has one raw block and a two-byte content size (RFC 8878, 3.1.1).
   const size = bytes.length - 256;
@@ -199,6 +222,7 @@ it('pins the Illustrator output revision and written PDF bytes', async () => {
       artboards: await sha256(writeIllustratorPdf(severalArtboards)),
       platedCompatibility17: await sha256(writeIllustratorPdf(plated, { compatibility: 'illustrator-17' })),
       attachedCompatibility17: await sha256(attachedPage()),
+      registration: await sha256(writeIllustratorPdf(registration)),
     },
     expected.hashes,
     revisionMessage,

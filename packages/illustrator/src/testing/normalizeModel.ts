@@ -23,6 +23,7 @@ import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { sampleBytes } from '../model/rasterPlanes.ts';
+import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 
 const number = (value: Coordinate): number => Number(formatNativeNumber(value));
@@ -75,8 +76,15 @@ const paint = (value: Paint): Paint => {
     return { kind: 'process', cmyk: cmyk(value.cmyk) };
   }
   const nativeTint = number(1 - (value.tint ?? 1));
-  return { kind: 'spot', spot: spot(value.spot), tint: 1 - nativeTint };
+  return value.kind === 'registration' ? { kind: 'registration', tint: 1 - nativeTint } : { kind: 'spot', spot: spot(value.spot), tint: 1 - nativeTint };
 };
+
+const paintsRegistration = (items: ReadonlyArray<Item>): boolean =>
+  items.some(value =>
+    value.kind === 'path'
+      ? value.fill?.paint.kind === 'registration' || value.stroke?.paint.kind === 'registration'
+      : value.kind !== 'raster' && paintsRegistration(value.items),
+  );
 
 const fill = (value: Fill): Fill => ({ paint: paint(value.paint), overprint: value.overprint ?? false });
 const dash = (value: DashPattern | undefined): DashPattern =>
@@ -205,11 +213,17 @@ const bleedSides = (bleed: Bleed): Bleed =>
     ? { top: number(bleed), right: number(bleed), bottom: number(bleed), left: number(bleed) }
     : { top: number(bleed.top), right: number(bleed.right), bottom: number(bleed.bottom), left: number(bleed.left) };
 
-/** Materializes defaults and the native writer's decimal rounding for comparison with its reader. */
-export const normalizeModel = (document: IllustratorDocument): IllustratorDocument<Uint8Array> => ({
-  artboards: document.artboards.map(artboard),
-  bleed: bleedSides(document.bleed ?? 0),
-  layers: document.layers.map(layer),
-  lastModified: document.lastModified,
-  title: document.title ?? '',
-});
+/** Materializes defaults and the native writer's decimal rounding for comparison with its reader, which gives a registration name only when a path paints registration under a name other than the default. */
+export const normalizeModel = (document: IllustratorDocument): IllustratorDocument<Uint8Array> => {
+  const normalized: IllustratorDocument<Uint8Array> = {
+    artboards: document.artboards.map(artboard),
+    bleed: bleedSides(document.bleed ?? 0),
+    layers: document.layers.map(layer),
+    lastModified: document.lastModified,
+    title: document.title ?? '',
+  };
+  const { registrationName } = document;
+  return registrationName === undefined || registrationName === DEFAULT_REGISTRATION_NAME || !document.layers.some(value => paintsRegistration(value.items))
+    ? normalized
+    : { ...normalized, registrationName };
+};

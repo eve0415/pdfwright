@@ -289,8 +289,11 @@ const sampleOf = (component: number): number | undefined => {
   return Math.abs(component - level / 255) <= TINT_TOLERANCE ? level : undefined;
 };
 
+// The paints a page colour converts to: the converter refuses a Separation of All, which registration would paint, as an unsupported colour space.
+type ConvertedPaint = Extract<Paint, { readonly kind: 'process' | 'spot' }>;
+
 // A paint's colour as the model holds it, with the approximation made, or the construct that refuses it.
-type Converted = { readonly paint: Paint; readonly approximation: Approximation | undefined } | { readonly construct: RefusedConstruct };
+type Converted = { readonly paint: ConvertedPaint; readonly approximation: Approximation | undefined } | { readonly construct: RefusedConstruct };
 
 const convertColour = (paint: GeometryPaint & { readonly mark: 'colour' }): Converted => {
   const { colour, overprint, overprintMode } = paint;
@@ -676,7 +679,7 @@ class PageReader {
   }
 
   // Whether the writer can hold the paint's spot beside those converted so far, which it then holds too: one alternate for each colorant's bytes, and one set of bytes for each name.
-  private identified(paint: Paint): boolean {
+  private identified(paint: ConvertedPaint): boolean {
     if (paint.kind === 'process') {
       return true;
     }

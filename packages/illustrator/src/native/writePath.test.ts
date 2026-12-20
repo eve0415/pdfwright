@@ -51,6 +51,32 @@ describe('native paths', () => {
     expect(render({ kind: 'path', geometry: rectangle.geometry, ...paint })).toContain(`4 As\r${expected}0 1 0 0 0 Xy\r`);
   });
 
+  // Tint 0.3 writes 0.7, so a written tint and a written complement differ.
+  it.each([
+    { tint: 0, fill: '1 1 1 1 ([Registration]) 1 Xs', stroke: '1 1 1 1 ([Registration]) 1 XS' },
+    { tint: 0.3, fill: '1 1 1 1 ([Registration]) 0.7 Xs', stroke: '1 1 1 1 ([Registration]) 0.7 XS' },
+    { tint: 1, fill: '1 1 1 1 ([Registration]) 0 Xs', stroke: '1 1 1 1 ([Registration]) 0 XS' },
+    { tint: undefined, fill: '1 1 1 1 ([Registration]) 0 Xs', stroke: '1 1 1 1 ([Registration]) 0 XS' },
+  ])('writes a registration fill and stroke at tint $tint', ({ tint, fill, stroke }) => {
+    const paint = tint === undefined ? { kind: 'registration' as const } : { kind: 'registration' as const, tint };
+    expect(render({ kind: 'path', geometry: rectangle.geometry, fill: { paint }, stroke: { paint, width: 1 } })).toContain(
+      `4 As\r0 O\r${fill}\r0 R\r${stroke}\r0 1 0 0 0 Xy\r`,
+    );
+  });
+
+  it('writes a registration paint under the name it is given, in UTF-8', () => {
+    const lines = render(
+      {
+        kind: 'path',
+        geometry: rectangle.geometry,
+        fill: { paint: { kind: 'registration', tint: 0.3 } },
+        stroke: { paint: { kind: 'registration' }, width: 1 },
+      },
+      { registrationName: '[Repère (1)]' },
+    ).split('\r');
+    expect(lines.slice(2, 5)).toStrictEqual([String.raw`1 1 1 1 ([Repère \(1\)]) 0.7 Xs`, '0 R', String.raw`1 1 1 1 ([Repère \(1\)]) 0 XS`]);
+  });
+
   it('writes a smooth line anchor as l', () => {
     const smooth: PathItem = {
       kind: 'path',

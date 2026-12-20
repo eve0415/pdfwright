@@ -380,6 +380,28 @@ it('round trips RGB spot fills and strokes with their native CMYK components and
   expect(writeNative(result.document).bytes).toStrictEqual(result.native);
 });
 
+describe('registration', () => {
+  it('reads registration fills and strokes at tints 0, 0.3 and 1 under a localized name beside a spot fill, leaving nothing out', () => {
+    const tints = [0, 0.3, 1];
+    const model: IllustratorDocument = {
+      ...board([
+        ...tints.map((tint): Item => ({ kind: 'path', geometry: { subpaths: [outline] }, fill: { paint: { kind: 'registration', tint } } })),
+        ...tints.map((tint): Item => ({ kind: 'path', geometry: { subpaths: [outline] }, stroke: { paint: { kind: 'registration', tint }, width: 0.25 } })),
+        {
+          kind: 'path',
+          geometry: { subpaths: [outline] },
+          fill: { paint: { kind: 'spot', spot: { name: '特色', alternate: { space: 'cmyk', components: [0, 0.5, 1, 0] } } } },
+        },
+      ]),
+      registrationName: '[レジストレーション]',
+    };
+    const result = readIllustratorPdf(writeIllustratorPdf(model));
+    expect(result.document).toStrictEqual(normalizeModel(model));
+    expect(result.document.registrationName).toBe('[レジストレーション]');
+    expect(result.skipped).toStrictEqual([]);
+  });
+});
+
 describe('spot colour names', () => {
   it('preserves the bytes in path fills, strokes, raster colorants and PDF Separations', () => {
     // Split the high byte range so both names fit into the PDF name limit.
@@ -693,6 +715,7 @@ const modelsFrom = ({ real, quadratics, derived = real }: NumberDomain): fc.Arbi
     fc
       .tuple(spotArbitrary, fc.option(unit, { nil: undefined }))
       .map(([spot, tint]): Paint => (tint === undefined ? { kind: 'spot', spot } : { kind: 'spot', spot, tint })),
+    fc.option(unit, { nil: undefined }).map((tint): Paint => (tint === undefined ? { kind: 'registration' } : { kind: 'registration', tint })),
   );
   const fillArbitrary = fc.tuple(paintArbitrary, overprintField).map(([paint, overprint]): Fill => ({ paint, ...overprint }));
   const strokeArbitrary = fc
@@ -771,6 +794,7 @@ const modelsFrom = ({ real, quadratics, derived = real }: NumberDomain): fc.Arbi
         .map(layers => layers.map((layer, index) => ({ ...layer, name: `Layer ${String(index)}` }))),
       lastModified: fc.constant(date),
       title: titleArbitrary,
+      registrationName: fc.constantFrom('[Registration]', '[レジストレーション]', 'Passer (1)'),
     },
     { requiredKeys: ['artboards', 'layers', 'lastModified'] },
   );

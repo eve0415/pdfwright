@@ -27,6 +27,9 @@ import { plateSpot, swatchNameKey, swatchPlate } from './processSwatch.ts';
 import { sameAlternate } from './spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from './spotName.ts';
 
+/** The name Illustrator's registration swatch has when a document gives no `registrationName`. */
+export const DEFAULT_REGISTRATION_NAME = '[Registration]';
+
 /** The deepest group and clipping-group nesting a document may have, counted from a layer's own items; the reader holds native data to the same limit. */
 export const GROUP_NESTING_LIMIT = 128;
 
@@ -307,7 +310,10 @@ const checkPageSizes = ({ artboards, bleed = 0 }: IllustratorDocument, fractionD
 
 /** Validates every model value before any output is emitted, with the page's reals written with `fractionDigits` fractional digits, 5 by default. */
 export const validateDocument = (document: IllustratorDocument, fractionDigits = 5): void => {
-  knownFields(document, ['artboards', 'bleed', 'layers', 'lastModified', 'title'], 'document');
+  knownFields(document, ['artboards', 'bleed', 'layers', 'lastModified', 'title', 'registrationName'], 'document');
+  if (document.registrationName !== undefined) {
+    nativeName(document.registrationName, 'registrationName');
+  }
   const lastModified: unknown = document.lastModified;
   if (typeof lastModified !== 'object' || lastModified === null) {
     throw new ValidationError('lastModified must be a PDF date', 'illustrator-model');
@@ -392,8 +398,12 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
     swatches.set(key, swatch);
   };
-  // Checked once every spot and swatch is known: Illustrator names each swatch of a document once, whether spot or process, and the page paints a process-swatch raster in the Separation of its plate, which a spot of that colorant shares.
+  // Checked once every spot and swatch is known: Illustrator names each swatch of a document once, whether spot or process, and holds its registration swatch in every document, whether or not a path paints it; the page paints a process-swatch raster in the Separation of its plate, which a spot of that colorant shares.
   const checkSwatchesAgainstSpots = (): void => {
+    const registrationName = document.registrationName ?? DEFAULT_REGISTRATION_NAME;
+    if (spotNames.has(registrationName) || [...swatches.values()].some(swatch => swatch.name === registrationName)) {
+      throw new ValidationError('a spot or process swatch cannot have the registration name', 'illustrator-model');
+    }
     for (const swatch of swatches.values()) {
       if (spotNames.has(swatch.name)) {
         throw new ValidationError('a process swatch and a spot cannot have one name', 'illustrator-model');
@@ -407,11 +417,16 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
   };
   const checkPaint = (paint: Paint): void => {
-    knownVariant(paint.kind, ['process', 'spot'], 'paint');
+    knownVariant(paint.kind, ['process', 'spot', 'registration'], 'paint');
     if (paint.kind === 'process') {
       knownFields(paint, ['kind', 'cmyk'], 'process paint');
       for (const component of paint.cmyk) {
         unitInterval(component, 'CMYK component');
+      }
+    } else if (paint.kind === 'registration') {
+      knownFields(paint, ['kind', 'tint'], 'registration paint');
+      if (paint.tint !== undefined) {
+        unitInterval(paint.tint, 'registration tint');
       }
     } else {
       knownFields(paint, ['kind', 'spot', 'tint'], 'spot paint');

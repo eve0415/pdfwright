@@ -19,6 +19,8 @@ export interface IllustratorDocument<Samples extends RasterSamples = RasterSampl
   readonly lastModified: PdfDate;
   /** The native header's `%%Title`, written as UTF-8; any text without C0 controls, U+007F or lone surrogates; defaults to empty. */
   readonly title?: string;
+  /** The name of Illustrator's registration swatch, which Illustrator localizes, `'[Registration]'` by default; written in UTF-8 only when a path paints registration, and like a spot name non-empty, without C0 controls, U+007F or lone surrogates. No spot or process swatch may have this name. */
+  readonly registrationName?: string;
 }
 
 /** An artboard: its lower-left corner in model coordinates, 0 0 by default and always for the first artboard, its size in points and an optional name. */
@@ -105,10 +107,15 @@ export interface ProcessSwatch {
   readonly cmyk: readonly [c: number, m: number, y: number, k: number];
 }
 
-/** A process CMYK colour with components from 0 to 1, or a spot colour at a tint from 0 to 1, 1 by default. */
+/**
+ * A process CMYK colour with components from 0 to 1, a spot colour at a tint from 0 to 1, 1 by default, or the registration colour at a tint from 0 to 1, 1 by default, which paths alone take.
+ *
+ * The page paints registration in the Separation colour space of the colorant All, which puts the tint on every plate, process and spot (ISO 32000-1:2008, 8.6.6.4), so even tint 0 knocks out every plate under a knockout paint. Overprint is passed through, but since All names every colorant, an overprinting registration paint leaves no plate unchanged (8.6.7).
+ */
 export type Paint =
   | { readonly kind: 'process'; readonly cmyk: readonly [c: number, m: number, y: number, k: number] }
-  | { readonly kind: 'spot'; readonly spot: SpotColor; readonly tint?: number };
+  | { readonly kind: 'spot'; readonly spot: SpotColor; readonly tint?: number }
+  | { readonly kind: 'registration'; readonly tint?: number };
 
 /** A path's fill paint, knocking out by default. */
 export interface Fill {

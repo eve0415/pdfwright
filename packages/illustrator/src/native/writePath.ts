@@ -3,6 +3,7 @@ import type { NativeWriter } from './nativeWriter.ts';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
+import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { writeSpotPaint } from './writeSpotPaint.ts';
@@ -16,6 +17,8 @@ export interface NativePathOptions {
   readonly yOffset?: number;
   /** Updated to the fill rule this path selects; a fresh state is used when omitted. */
   readonly fillRuleState?: FillRuleState;
+  /** The name of the registration swatch a registration paint names, `'[Registration]'` when omitted. */
+  readonly registrationName?: string | undefined;
 }
 
 interface NativeGeometryOptions {
@@ -115,9 +118,16 @@ export const writeNativeGeometry = (writer: NativeWriter, geometry: PathGeometry
   }
 };
 
-const writePaint = (writer: NativeWriter, paint: Paint, channel: 'fill' | 'stroke'): void => {
+/** Writes a registration fill or stroke, or the palette's full-tint registration swatch: the CMYK components 1 1 1 1, the swatch name and the tint counted down from full ink, as the spot operators count it. */
+export const writeRegistrationPaint = (writer: NativeWriter, name: string, tint: number, channel: 'fill' | 'stroke'): void => {
+  writer.line('1 1 1 1', { utf8: name }, formatNativeNumber(1 - tint), channel === 'fill' ? 'Xs' : 'XS');
+};
+
+const writePaint = (writer: NativeWriter, paint: Paint, channel: 'fill' | 'stroke', registrationName: string): void => {
   if (paint.kind === 'process') {
     writer.line(...paint.cmyk.map(component => formatNativeNumber(component)), channel === 'fill' ? 'k' : 'K');
+  } else if (paint.kind === 'registration') {
+    writeRegistrationPaint(writer, registrationName, paint.tint ?? 1, channel);
   } else {
     writeSpotPaint(writer, paint.spot, paint.tint ?? 1, channel);
   }
@@ -152,6 +162,7 @@ export const strokeStyleLine = (stroke: Stroke | undefined): string => {
  */
 export const writePath = (writer: NativeWriter, item: PathItem, options: NativePathOptions = {}): void => {
   const rule = item.geometry.fillRule ?? 'nonzero';
+  const registrationName = options.registrationName ?? DEFAULT_REGISTRATION_NAME;
   let operators: readonly [closed: string, open: string] = ['b', 'B'];
   if (item.fill === undefined) {
     operators = ['s', 'S'];
@@ -161,11 +172,11 @@ export const writePath = (writer: NativeWriter, item: PathItem, options: NativeP
   const writeState = (): void => {
     if (item.fill !== undefined) {
       writer.line(item.fill.overprint === true ? '1 O' : '0 O');
-      writePaint(writer, item.fill.paint, 'fill');
+      writePaint(writer, item.fill.paint, 'fill', registrationName);
     }
     if (item.stroke !== undefined) {
       writer.line(item.stroke.overprint === true ? '1 R' : '0 R');
-      writePaint(writer, item.stroke.paint, 'stroke');
+      writePaint(writer, item.stroke.paint, 'stroke', registrationName);
     }
     writer.line('0 1 0 0 0 Xy');
     writer.line(strokeStyleLine(item.stroke));

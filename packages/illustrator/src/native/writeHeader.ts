@@ -12,6 +12,7 @@ import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 import { PROCESS_PLATES, swatchNameKey, swatchPlate } from '../model/processSwatch.ts';
 import { complementHasInk } from '../model/rasterPlanes.ts';
+import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
 
 import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
 import { nativeArtBounds } from './nativeArtBounds.ts';
@@ -29,6 +30,8 @@ export interface DocumentColors {
   /** The process swatches that rasters tint, in the order of their names' UTF-8 bytes. */
   readonly swatches: ReadonlyArray<ProcessSwatch>;
   readonly process: ReadonlyArray<string>;
+  /** Whether a path paints registration, on a visible layer or not, so that the header and the palette list the registration swatch. */
+  readonly registration: boolean;
 }
 
 const encoder = new TextEncoder();
@@ -43,9 +46,18 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
   const spots = new Map<string, SpotColor>();
   const swatches = new Map<string, ProcessSwatch>();
   const used = new Set<string>();
+  let registration = false;
   const paint = (value: Paint, visible: boolean): void => {
     if (value.kind === 'spot') {
       spots.set(swatchNameKey(value.spot.name), value.spot);
+    } else if (value.kind === 'registration') {
+      registration = true;
+      // Registration puts its tint on every plate (ISO 32000-1:2008, 8.6.6.4).
+      if (visible && (value.tint ?? 1) > 0) {
+        for (const plate of PROCESS_PLATES) {
+          used.add(plate);
+        }
+      }
     } else if (visible) {
       for (const [index, component] of value.cmyk.entries()) {
         if (component > 0) {
@@ -136,6 +148,7 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
     spots: inNameOrder(spots),
     swatches: inNameOrder(swatches),
     process: PROCESS_PLATES.filter(name => used.has(name)),
+    registration,
   };
 };
 
@@ -155,9 +168,16 @@ const writeSpotComments = (writer: NativeWriter, spots: ReadonlyArray<SpotColor>
   }
 };
 
-const writeSwatchComments = (writer: NativeWriter, swatches: ReadonlyArray<ProcessSwatch>): void => {
-  for (const [index, { name, cmyk }] of swatches.entries()) {
-    writer.line(index === 0 ? '%%CMYKProcessColor:' : '%%+', ...cmyk.map(component => formatNativeNumber(component)), { utf8: name });
+// The registration swatch, when a path paints it, comes first, and the process swatches that rasters tint follow.
+const writeSwatchComments = (writer: NativeWriter, swatches: ReadonlyArray<ProcessSwatch>, registrationName: string | undefined): void => {
+  let prefix = '%%CMYKProcessColor:';
+  if (registrationName !== undefined) {
+    writer.line(prefix, '1 1 1 1', { utf8: registrationName });
+    prefix = '%%+';
+  }
+  for (const { name, cmyk } of swatches) {
+    writer.line(prefix, ...cmyk.map(component => formatNativeNumber(component)), { utf8: name });
+    prefix = '%%+';
   }
 };
 
@@ -234,7 +254,7 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   writer.line('%%Canvassize: 16383');
   writer.line(`%%BoundingBox: ${String(minX)} ${String(minY)} ${String(maxX)} ${String(maxY)}`);
   writer.line(`%%HiResBoundingBox: ${hiRes.minX} ${hiRes.minY} ${hiRes.maxX} ${hiRes.maxY}`);
-  const { spots, swatches, process } = colors;
+  const { spots, swatches, process, registration } = colors;
   if (process.length > 0) {
     writer.line(`%%DocumentProcessColors: ${process.join(' ')}`);
   }
@@ -243,7 +263,7 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   writer.line('%AI3_ColorUsage: Color');
   writer.line('%AI7_ImageSettings: 0');
   writeSpotComments(writer, spots);
-  writeSwatchComments(writer, swatches);
+  writeSwatchComments(writer, swatches, registration ? (document.registrationName ?? DEFAULT_REGISTRATION_NAME) : undefined);
   writer.line(`%AI3_Cropmarks: 0 ${topLeft ? formatNativeNumber(-height) : '0'} ${formatNativeNumber(width)} ${topLeft ? '0' : formatNativeNumber(height)}`);
   const templateX = 8191.5 - rulerX;
   const templateY = topLeft ? rulerY - 8191.5 : rulerY + height - 8191.5;

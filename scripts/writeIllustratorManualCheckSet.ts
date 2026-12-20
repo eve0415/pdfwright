@@ -26,6 +26,7 @@ import {
   outlinedTextManualCheckModel,
   placedArtworkManualCheckModel,
   processRasterManualCheckModel,
+  registrationManualCheckModel,
   strokeManualCheckModel,
 } from '../packages/illustrator/src/testing/manualCheckModel.ts';
 import { readIllustratorContainer } from '../packages/illustrator/src/testing/readIllustratorPdf.ts';
@@ -51,6 +52,7 @@ const FILENAMES = [
   '17-attached-page.ai',
   '18-non-printing-layer.ai',
   '19-blend-modes.pdf',
+  '20-registration.pdf',
 ] as const;
 const CHECKLIST = `# Illustrator 30.8.2 manual check
 
@@ -74,6 +76,7 @@ Every file must open with the artboard in view. For each file, record the initia
 - \`17-attached-page.ai\`: This file has its own artwork, a page drawn by \`@pdfwright/core\` at PDF 1.7 with no optional content, to which \`attachIllustratorData\` attached the native copy of the same artwork. It must open with no dialog offering to import the page and no date-mismatch dialog. Check two layers in panel order, Attached cut line and Attached artwork, names the drawn page does not hold, so they can only come from the native copy. Check that the artboard is 100 × 70 mm and that each shape lies where the drawn page shows it, comparing with the file in a PDF viewer: an orange rectangle in the lower left, a raster of four squares, cyan, magenta, yellow and black, on the right, and a frame 5 mm inside the artboard's edges. Check that the Swatches panel lists Cut as a spot colour. Save a copy with Preserve Illustrator Editing Capabilities and reopen it: all of this stays the same. If the page is imported instead, record it; at PDF 1.7 that leaves open whether the version or the container is the cause, since the only files of this container Illustrator has opened are PDF 1.5.
 - \`18-non-printing-layer.ai\`: This file has its own artwork, four unlabelled rectangles, told apart by colour and position, that \`@pdfwright/core\` drew on a page with no optional content, to which \`attachIllustratorData\` attached the native copy, as for 17. It must open with no dialog offering to import the page. Check four layers in panel order: \`Prints\`, \`Does not print\`, \`Hidden\` and \`Hidden, prints\`. \`Prints\` holds a black rectangle on the left and \`Does not print\` a yellow one beside it; \`Hidden\` and \`Hidden, prints\` have their eyes off and, once shown, hold a cyan and a magenta rectangle to the right. Check that the Layers panel names \`Does not print\` in italics, that its Layer Options show Print cleared and Show set, and that the Layer Options of the other three show Print set; \`Hidden, prints\` was given as not printing, and its native copy records it as printing because it is hidden. Save a copy with Preserve Illustrator Editing Capabilities and read it with \`readIllustratorPdf\`: the four layers must keep the same shown and printing flags, and a refusal of that read is the finding to report. Record that copy's \`%AI5_OpenViewLayers\`, \`%%DocumentProcessColors\` and \`%%BoundingBox\` lines.
 - \`19-blend-modes.pdf\`: This file has its own artwork, a 4 by 4 grid of magenta squares, each a group on a layer of its own over an orange and a blue stripe, and a clipping group above the grid. Check eighteen layers in panel order: \`Clipped Multiply 50%\`, then the layers of the grid from \`15 Luminosity\` down to \`0 Normal\`, then \`Backdrop\`. Select each square's group and record the blend mode and opacity the Transparency panel shows. Codes 0, 1, 3, 7 and 15 must show Normal, Multiply, Overlay, Color Burn and Luminosity at 100%; codes 2, 6, 10, 11, 12, 13 and 14 should show Screen, Color Dodge, Difference, Exclusion, Hue, Saturation and Color, and are recorded either way. For \`4 raw\`, \`5 raw\`, \`8 raw\` and \`9 raw\`, record which of Darken, Lighten, Hard Light and Soft Light each shows: their codes are written only in the native copy, so on the visible page, and in a viewer, those four squares are drawn under Normal at 99.6%, 99.7%, 99.8% and 99.9% opacity. In \`Clipped Multiply 50%\`, check that the clipping path shows Normal at 100% in the Transparency panel, that the group inside the clip group shows Multiply at 50%, and that the magenta rectangle stays clipped to the clipping path's rectangle. Then save a copy with Preserve Illustrator Editing Capabilities and keep it.
+- \`20-registration.pdf\`: This file has its own artwork: on a 100 × 70 mm artboard, the layer \`Spot\` holds a rectangle filled with the spot \`特色\` over the left half, and the layer \`Registration\` above it holds crop marks at the four corners stroked in registration at 0.25 pt and 100 %, a square filled in registration at 30 % lying half over the spot rectangle, and a square stroked in registration at 1 pt and 100 %, all under the registration name \`[Registration]\`. Check that the Swatches panel lists one registration swatch, record the name Illustrator shows for it, and check that no second swatch named \`[Registration]\` appears; if one does, record it, since the name written for registration then needs revisiting for that language. Select the 30 % square and check that the Color panel shows the registration swatch at 30 %. In Separations Preview, check that the crop marks and both squares show on Cyan, Magenta, Yellow, Black and 特色, the half of the 30 % square outside the spot rectangle and the marks on the right included. Then save a copy with Preserve Illustrator Editing Capabilities and read it with \`readIllustratorPdf\`: the paths must keep the same paints, and a refusal of that read is the finding to report.
 `;
 
 /** Re-encodes the native data as a single-segment Zstandard frame that declares its 4-byte content size (RFC 8878, 3.1.1.1.1 and 3.1.1.1.4). */
@@ -235,6 +238,7 @@ export const writeManualCheckSet = async (directory: string): Promise<ReadonlyAr
     attachedPage(attachedPageManualCheckModel()),
     nonPrintingLayerPage(nonPrintingLayerManualCheckModel()),
     blendModesPdf(),
+    writeIllustratorPdf(registrationManualCheckModel()),
   ];
   await Promise.all(
     FILENAMES.map(async (filename, index) => {
