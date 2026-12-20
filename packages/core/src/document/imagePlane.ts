@@ -93,7 +93,7 @@ const imagePlane = ({ width, height, components }: CheckedLayout, run: FlateRun,
 
 /**
  * Starts an image plane of `width` × `height` × `components` samples, so that an image can be compressed without all of its samples in one array. Invalid dimensions or components throw ValidationError without a reason, before the options are read.
- * The options make the plane's run as `createFlateRunEncoder` makes one, at level 6 and with its digest unless they say otherwise, and an invalid level or an `md5` that is not a boolean throws InvalidArgumentError without a reason. A caller that reads the run's `md5()`, such as the Illustrator writer, needs the digest.
+ * The options make the plane's run as `createFlateRunEncoder` makes one, at level 6 and with its digest unless they say otherwise, and an invalid level or an `md5` that is not a boolean throws InvalidArgumentError without a reason. The Illustrator writer accepts a plane made with `md5: false`, whose run's `md5()` throws InvalidArgumentError, and identifies it by the MD5 digest of its Adler-32 checksum and byte length (RFC 1950, 2.2) rather than of its samples.
  */
 export const createImagePlaneEncoder = (layout: ImagePlaneLayout, options?: FlateRunOptions): ImagePlaneEncoder => {
   const checked = checkedLayout(layout);

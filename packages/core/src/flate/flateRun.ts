@@ -30,7 +30,7 @@ export interface FlateRun {
   readonly adler32: number;
   /** Which digest of the bytes compressed the run holds: `'md5'`, or `'none'` for a run made with `md5: false`. */
   readonly digest: 'md5' | 'none';
-  /** The MD5 digest of the bytes compressed, a new array on each call. A run whose `digest` is `'none'` has none, and the call throws InvalidArgumentError without a reason; a caller that reads it, such as the Illustrator writer, needs a run made with its digest. */
+  /** The MD5 digest of the bytes compressed, a new array on each call. A run whose `digest` is `'none'` has none, and the call throws InvalidArgumentError without a reason. The Illustrator writer accepts such a run and identifies it by the MD5 digest of its Adler-32 checksum and byte length (RFC 1950, 2.2) rather than of its bytes. */
   readonly md5: () => Uint8Array<ArrayBuffer>;
 }
 
