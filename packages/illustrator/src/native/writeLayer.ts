@@ -2,14 +2,14 @@ import type { Item, Layer } from '../model/illustratorDocument.ts';
 import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
 import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeWriter } from './nativeWriter.ts';
-import type { FillRuleState, NativePointFormatter } from './writePath.ts';
+import type { FillRuleState } from './writePath.ts';
 
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { escapeNativeString } from './nativeString.ts';
 import { writeClipGroup, writeGroup } from './writeGroup.ts';
-import { createPointFormatter, writePath } from './writePath.ts';
+import { writePath } from './writePath.ts';
 import { writeRaster } from './writeRaster.ts';
 
 export interface NativeLayerOptions {
@@ -17,8 +17,6 @@ export interface NativeLayerOptions {
   /** The layer's XMLUID, unique in its document; see `layerXmlIdentifiers`. */
   readonly xmlIdentifier: string;
   readonly yOffset?: number;
-  /** Shared by every layer of one write so that a point is formatted once; a fresh formatter is used when omitted. */
-  readonly formatPoint?: NativePointFormatter;
   readonly compatibility?: NativeCompatibility;
   readonly planes?: RasterPlaneStore;
 }
@@ -28,7 +26,6 @@ interface ItemPosition {
   readonly yOffset: number;
   readonly lockState: { value: boolean };
   readonly fillRuleState: FillRuleState;
-  readonly formatPoint: NativePointFormatter;
   readonly compatibility: NativeCompatibility;
   readonly planes: RasterPlaneStore;
 }
@@ -55,7 +52,7 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
   };
   switch (item.kind) {
     case 'path': {
-      writePath(writer, item, { yOffset: position.yOffset, fillRuleState: position.fillRuleState, formatPoint: position.formatPoint });
+      writePath(writer, item, { yOffset: position.yOffset, fillRuleState: position.fillRuleState });
       break;
     }
     case 'raster': {
@@ -69,7 +66,6 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
         writeItem: writeChild,
         yOffset: position.yOffset,
         fillRuleState: position.fillRuleState,
-        formatPoint: position.formatPoint,
       });
       break;
     }
@@ -111,7 +107,6 @@ export const writeLayer = (writer: NativeWriter, layer: Layer, options: NativeLa
   writer.line('0 Xw');
   const lockState = { value: locked && (visible !== 0 || layer.items.length === 0) };
   const fillRuleState: FillRuleState = { value: undefined };
-  const formatPoint = options.formatPoint ?? createPointFormatter();
   const compatibility = options.compatibility ?? 'pdf';
   const planes = options.planes ?? createRasterPlaneStore();
   for (const [index, item] of layer.items.entries()) {
@@ -120,7 +115,6 @@ export const writeLayer = (writer: NativeWriter, layer: Layer, options: NativeLa
       yOffset: options.yOffset ?? 0,
       lockState,
       fillRuleState,
-      formatPoint,
       compatibility,
       planes,
     });

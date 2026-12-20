@@ -1,6 +1,13 @@
+import type { IllustratorDocument, Item, Layer, Point, Segment } from '../model/illustratorDocument.ts';
+
+import { pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
+import { prepareDocument } from '../model/prepareDocument.ts';
+
 import { createNativeWriter } from './nativeWriter.ts';
+import { writeLayer } from './writeLayer.ts';
+import { writeNativeRuns } from './writeNative.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';
 
@@ -34,6 +41,35 @@ const LINES = 216_000;
 // A coordinate with ten fractional digits, as the native path lines write them.
 const coordinate = (index: number, scale: number): string => (index * scale).toFixed(10);
 
+const PATHS = 6000;
+const SEGMENTS = 12;
+
+// 6,000 closed paths of 12 cubic segments, each point its own object and the last segment ending on the start object: 216,000 point objects.
+const generatedItems = (): Array<Item> => {
+  const items: Array<Item> = [];
+  for (let index = 0; index < PATHS; index++) {
+    const x = 20 + (index % 80) * 7.123456789;
+    const y = 20 + Math.floor(index / 80) * 3.987654321;
+    const start: Point = [x, y];
+    const segments: Array<Segment> = [];
+    for (let segment = 1; segment <= SEGMENTS; segment++) {
+      segments.push({
+        kind: 'curve',
+        control1: [x + segment * 0.1111111, y - 0.3333333],
+        control2: [x - 0.7777777, y + segment * 0.2222222],
+        to: segment === SEGMENTS ? start : [x + segment * 0.2468013 + index * 1e-7, y - segment * 0.1357924],
+      });
+    }
+    items.push({
+      kind: 'path',
+      geometry: { subpaths: [{ start, segments }] },
+      fill: { paint: { kind: 'process', cmyk: [0.1, 0.2, 0.3, 0.4] } },
+      stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 0.5 },
+    });
+  }
+  return items;
+};
+
 describe('native writer memory', () => {
   it('holds at most four times the text of 216,000 path lines it has written', () => {
     const before = heldBytes();
@@ -49,5 +85,39 @@ describe('native writer memory', () => {
     const text = writer.offset;
     expect(text).toBeGreaterThan(7_000_000);
     expect(held).toBeLessThanOrEqual(4 * text);
+  });
+
+  it('holds at most four times the layer text while writing 216,000 path points through writeNativeRuns', () => {
+    const items = generatedItems();
+    let sampling = false;
+    let baseline = 0;
+    let largest = 0;
+    const layer: Layer = {
+      name: 'Art',
+      // Every pass over the layer reads its items: the preparation, the layer text and the header's bounds.
+      get items(): ReadonlyArray<Item> {
+        if (sampling) {
+          largest = Math.max(largest, heldBytes() - baseline);
+        }
+        return items;
+      },
+    };
+    const document: IllustratorDocument = {
+      artboards: [{ width: 600, height: 400 }],
+      layers: [layer],
+      lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 0, minute: 0, second: 0, offset: 'Z' }),
+    };
+    const text = ((): number => {
+      const writer = createNativeWriter();
+      writeLayer(writer, layer, { index: 0, xmlIdentifier: '', compatibility: 'illustrator-17' });
+      return writer.offset;
+    })();
+    baseline = heldBytes();
+    sampling = true;
+    const runs = writeNativeRuns(document, { compatibility: 'illustrator-17' }, prepareDocument(document));
+    sampling = false;
+    expect(runs.runs.length).toBeGreaterThan(0);
+    expect(text).toBeGreaterThan(6_000_000);
+    expect(largest).toBeLessThanOrEqual(4 * text);
   });
 });

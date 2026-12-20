@@ -20,7 +20,6 @@ import { writeDocumentData } from './writeDocumentData.ts';
 import { writeHeader } from './writeHeader.ts';
 import { writeLayer } from './writeLayer.ts';
 import { writePalette } from './writePalette.ts';
-import { createPointFormatter } from './writePath.ts';
 
 export interface WriteNativeOptions {
   readonly creator?: string;
@@ -43,10 +42,9 @@ export const writeNativeCopy = (
   const planes = options.planes ?? createRasterPlaneStore();
   const layerWriter = createNativeWriter();
   const yOffset = options.nativeOrigin === 'artboard-top-left' ? -number(firstArtboard(document).height) : 0;
-  const formatPoint = createPointFormatter();
   const xmlIdentifiers = layerXmlIdentifiers(document.layers.map(layer => layer.name));
   for (const [index, layer] of document.layers.entries()) {
-    writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset, formatPoint, compatibility, planes });
+    writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset, compatibility, planes });
   }
   // The first artboard's identifier is derived with an empty path, as when the writer wrote one artboard, and each later one's with its index in the artboards.
   // The form of PDFs saved with editing capabilities digests the layers' bytes, rasters included; the form of compatibility 17 digests them with each raster plane counted as the MD5 digest of its samples, so that the identifier needs no second read of them.
@@ -54,7 +52,7 @@ export const writeNativeCopy = (
   const layersDigest = layers === undefined ? layerWriter.digest() : md5(layers);
   const artboardUuids = document.artboards.map((_artboard, index) => nameBasedUuidOfDigest('artboard', layersDigest, index === 0 ? '' : String(index)));
   const writer = createNativeWriter();
-  const metaDataLength = writeHeader(writer, document, { ...options, prepared, formatPoint });
+  const metaDataLength = writeHeader(writer, document, { ...options, prepared });
   writer.line('%%BeginProlog');
   writer.line('%%EndProlog');
   writer.line('%%BeginSetup');

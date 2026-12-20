@@ -3,7 +3,6 @@ import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 import type { NativeWriter } from './nativeWriter.ts';
-import type { NativePointFormatter } from './writePath.ts';
 
 import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from '@pdfwright/core';
 
@@ -22,8 +21,6 @@ export interface HeaderOptions {
   readonly nativeOrigin?: NativeOrigin;
   readonly compatibility?: NativeCompatibility;
   readonly prepared?: PreparedDocument;
-  /** Shared with the layers of the same write so that a point is formatted once. */
-  readonly formatPoint?: NativePointFormatter;
 }
 
 export interface DocumentColors {
@@ -199,7 +196,7 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   // Without art the boxes are the artboard as the cropmarks store it, which a document read back has.
   const storedWidth = Number(formatNativeNumber(width));
   const storedHeight = Number(formatNativeNumber(height));
-  const art = nativeArtBounds(document.layers, topLeft ? -height : 0, options.formatPoint) ?? {
+  const art = nativeArtBounds(document.layers, topLeft ? -height : 0) ?? {
     minX: 0,
     minY: topLeft ? -storedHeight : 0,
     maxX: storedWidth,

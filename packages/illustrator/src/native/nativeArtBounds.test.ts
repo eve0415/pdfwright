@@ -1,10 +1,8 @@
 import type { Item, Layer } from '../model/illustratorDocument.ts';
-import type { NativePointFormatter } from './writePath.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import { nativeArtBounds } from './nativeArtBounds.ts';
-import { createPointFormatter } from './writePath.ts';
 
 const square = (left: number): Item => ({
   kind: 'path',
@@ -37,17 +35,5 @@ describe('native art bounds', () => {
     };
     expect(nativeArtBounds([{ name: 'Visible', items: [square(0)] }, hidden], 0)).toStrictEqual({ minX: 0, minY: 0, maxX: 10, maxY: 10 });
     expect(reads).toBe(0);
-  });
-
-  it('formats each point through the formatter it is given and bounds the same as without one', () => {
-    const layers = [{ name: 'Visible', items: [square(0), square(20.5)] }];
-    const format = createPointFormatter();
-    let calls = 0;
-    const counting: NativePointFormatter = (point, yOffset) => {
-      calls++;
-      return format(point, yOffset);
-    };
-    expect(nativeArtBounds(layers, -50, counting)).toStrictEqual(nativeArtBounds(layers, -50));
-    expect(calls).toBe(8);
   });
 });
