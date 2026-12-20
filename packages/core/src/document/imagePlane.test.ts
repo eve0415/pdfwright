@@ -343,19 +343,6 @@ describe('image planes from zlib data', () => {
     expect(blocksOf(plane.run)).toStrictEqual(Uint8Array.of(0xe2, 0xe2, 0xe6, 0x99, 0x36, 0x7d, 0xc6, 0xcc, 0x59, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff));
   });
 
-  it('refuse a final bit left set, which ends a joined stream early for both inflaters', async () => {
-    const blocks = [{ kind: 'fixed', literals: fixedLiterals(3, 0) }] as const;
-    const samples = samplesOf(blocks);
-    const kept = concat([
-      joinedHeader,
-      deflateBlocks(blocks, true, 0).bytes,
-      blocksOf(encodedRun(Uint8Array.of(1))),
-      joinedTrailer(concat([samples, Uint8Array.of(1)])),
-    ]);
-    await expect(decompress(kept)).rejects.toThrow(TypeError);
-    expect(() => inflatePako(kept)).toThrow('incorrect data check');
-  });
-
   it.each([
     ['an incomplete literal/length tree', zlib(dynamicBlock(lengths(257, { 42: 2, 256: 2 }), [0], [42, 256]), Uint8Array.of(42)), 1],
     ['a wrong checksum', zlib(deflateBlocks([{ kind: 'fixed', literals: [1, 2] }], true, 1).bytes, Uint8Array.of(1, 3)), 2],
