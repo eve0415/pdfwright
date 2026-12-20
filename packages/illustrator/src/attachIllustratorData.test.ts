@@ -307,27 +307,26 @@ describe('attachIllustratorData', () => {
       expect(saves(document)).toStrictEqual(untouched);
     });
 
-    // InvalidArgumentError carries no reason here, as core's own refusal of a level carries none, so the message names the option.
     const optionCases = [
       {
         case: 'a creator that is not ASCII',
         options: { creator: 'Illustrator ®' },
-        field: /creator/u,
+        field: { argument: 'options.creator' },
       },
       {
         case: 'level 10',
         options: { level: 10 },
-        field: /level/u,
+        field: { argument: 'options.level' },
       },
       {
         case: 'level 1.5',
         options: { level: 1.5 },
-        field: /level/u,
+        field: { argument: 'options.level' },
       },
       {
         case: 'options that are not an object',
         options: 'fast',
-        field: /options/u,
+        field: { argument: 'options' },
       },
     ] as const;
 
@@ -340,19 +339,33 @@ describe('attachIllustratorData', () => {
         attachIllustratorData(document, artwork(), supplied);
       };
       expect(call).toThrow(InvalidArgumentError);
-      expect(call).toThrow(field);
+      expect(call).toThrow(expect.objectContaining(field));
       expect(saves(document)).toStrictEqual(untouched);
     });
 
     it('checks the options, then the model, then the artboards, then the pages', () => {
-      expect(() => attachIllustratorData(loadDocument(twoPages), twoArtboards)).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
-      const invalidTwoArtboards = { ...twoArtboards, layers: duplicateLayers.layers };
-      expect(() => attachIllustratorData(loadDocument(twoPages), invalidTwoArtboards)).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
-      const refused = (): void => {
-        attachIllustratorData(loadDocument(twoPages), invalidTwoArtboards, { creator: 'Illustrator ®' });
+      const artboards = (): void => {
+        attachIllustratorData(loadDocument(twoPages), twoArtboards);
       };
-      expect(refused).toThrow(InvalidArgumentError);
-      expect(refused).toThrow(/creator/u);
+      expect(artboards).toThrow(UnsupportedFeatureError);
+      expect(artboards).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
+      const invalidTwoArtboards = { ...twoArtboards, layers: duplicateLayers.layers };
+      const invalid = (): void => {
+        attachIllustratorData(loadDocument(twoPages), invalidTwoArtboards);
+      };
+      expect(invalid).toThrow(ValidationError);
+      expect(invalid).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      for (const [options, argument] of [
+        [{ creator: 'Illustrator ®' }, 'options.creator'],
+        [{ level: 10 }, 'options.level'],
+      ] as const) {
+        const refused = (): void => {
+          // @ts-expect-error -- level 10 is outside the type, as an untyped caller can pass it.
+          attachIllustratorData(loadDocument(twoPages), invalidTwoArtboards, options);
+        };
+        expect(refused).toThrow(InvalidArgumentError);
+        expect(refused).toThrow(expect.objectContaining({ argument }));
+      }
     });
   });
 
@@ -392,7 +405,11 @@ describe('attachIllustratorData', () => {
     const tenDigits = 14_142_135_624 / 1e10;
     const elevenDigits = 141_421_356_237 / 1e11;
     expect(attachIllustratorData(loadDocument(source), mitered(tenDigits)).digest).toHaveLength(16);
-    expect(() => writeIllustratorPdf(mitered(tenDigits))).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    const written = (): void => {
+      writeIllustratorPdf(mitered(tenDigits));
+    };
+    expect(written).toThrow(ValidationError);
+    expect(written).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
     const refused = (): void => {
       attachIllustratorData(loadDocument(source), mitered(elevenDigits));
     };

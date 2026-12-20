@@ -51,17 +51,17 @@ const checkOptions = (options: unknown): CheckedOptions => {
     return {};
   }
   if (typeof options !== 'object' || options === null) {
-    throw new InvalidArgumentError('options must be an object');
+    throw new InvalidArgumentError('options must be an object', undefined, 'options');
   }
   const level: unknown = 'level' in options ? options.level : undefined;
   const checkedLevel = LEVELS.find(candidate => candidate === level);
   if (level !== undefined && checkedLevel === undefined) {
-    throw new InvalidArgumentError('compression level must be from 0 to 9');
+    throw new InvalidArgumentError('compression level must be from 0 to 9', undefined, 'options.level');
   }
   const creator: unknown = 'creator' in options ? options.creator : undefined;
   // The rule writeHeader applies, checked here so that the options are refused before the model is read.
   if (creator !== undefined && (typeof creator !== 'string' || /[^ -~]/u.test(creator))) {
-    throw new InvalidArgumentError('creator requires printable ASCII');
+    throw new InvalidArgumentError('creator requires printable ASCII', undefined, 'options.creator');
   }
   return { ...(creator === undefined ? null : { creator }), ...(checkedLevel === undefined ? null : { level: checkedLevel }) };
 };
