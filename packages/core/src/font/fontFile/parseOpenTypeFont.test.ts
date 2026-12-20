@@ -1367,6 +1367,43 @@ describe('glyph ink boxes', () => {
         14,
       ],
     ],
+    // A line of 2^1023 − 2^970 called from −5·2^969, after which a summary keeps it as 2^1023 − 2^971, and called again from 2^1023, where the line ends at infinity.
+    [
+      'that calls a subroutine again from where its line ends past the largest double',
+      [[...charstringPowerOfTwo(1023), ...charstringPowerOfTwo(970), 12, 11, 139, 5, 11]],
+      [...charstringPowerOfTwo(969), ...operands(5), 12, 24, 12, 14, 139, 21, 32, 29, ...charstringPowerOfTwo(972), 139, 21, 32, 29, 14],
+    ],
+    // The same subroutine called again from the origin, after which a line of 2^1023 ends at the largest double from the point the summary gives and at infinity from where the line ends.
+    [
+      'that draws past the largest double after calling a subroutine again',
+      [[...charstringPowerOfTwo(1023), ...charstringPowerOfTwo(970), 12, 11, 139, 5, 11]],
+      [
+        ...charstringPowerOfTwo(969),
+        ...operands(5),
+        12,
+        24,
+        12,
+        14,
+        139,
+        21,
+        32,
+        29,
+        ...charstringPowerOfTwo(1023),
+        ...charstringPowerOfTwo(972),
+        12,
+        11,
+        12,
+        14,
+        139,
+        21,
+        32,
+        29,
+        ...charstringPowerOfTwo(1023),
+        139,
+        5,
+        14,
+      ],
+    ],
   ])('refuses a CFF glyph %s in glyphBounds, glyphOutline and inkBounds alike', (_, globalSubrs, glyph) => {
     const font = cffOf([[...MOVE, ...SQUARE], glyph], { globalSubrs });
     for (const call of [() => font.glyphBounds(1), () => font.glyphOutline(1), () => font.inkBounds('A', 12)]) {

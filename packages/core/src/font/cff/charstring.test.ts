@@ -1037,6 +1037,65 @@ describe('walkGlyph with points past what a double holds', () => {
       undefined,
     ]);
   });
+
+  it('walks again, rather than reuse, a subroutine whose curve turns past the largest double from the point it is called again from', () => {
+    // Called from the origin, the curve ends at −12·2^971; two hmovetos of 2^1023 and 2^1023 + 10·2^971 take the point to 2^1024 − 2^972.
+    const font = fontOf(
+      program(
+        0,
+        0,
+        'rmoveto',
+        -107,
+        'callgsubr',
+        HALF,
+        'hmoveto',
+        HALF,
+        { raw: charstringPowerOfTwo(972) },
+        5,
+        'mul',
+        'add',
+        'hmoveto',
+        -107,
+        'callgsubr',
+        'endchar',
+      ),
+      { globals: [program(...CURVE, 'rrcurveto', 'return')] },
+    );
+    const at = program(...CURVE).length;
+    expect([refusal(font, 'global'), refusal(font, 'global', path), refusal(font, 'global', path, 'lenient')]).toStrictEqual([
+      invalidAt(at),
+      invalidAt(at),
+      invalidAt(at),
+    ]);
+  });
+
+  // 2^1023 − 2^972 and −5·2^969, from which a line of 2^1023 − 2^970 ends at 2^1023 − 2^972, so that the displacement a summary keeps is the rounded 2^1023 − 2^971.
+  const NEAR = [HALF, { raw: charstringPowerOfTwo(972) }, 'sub'] as const;
+  const DRIFT = [{ raw: charstringPowerOfTwo(969) }, 5, 'mul', 'neg'] as const;
+  const LINE = program(PAST, 0, 'rlineto', 'return');
+
+  it('walks again, rather than reuse, a subroutine whose rounded displacement would end past the largest double from the point it is called again from', () => {
+    // Called again from 2^1023, the reused displacement ends at the largest double, and the line itself at infinity.
+    const font = fontOf(program(...DRIFT, 0, 'rmoveto', -107, 'callgsubr', { raw: charstringPowerOfTwo(972) }, 0, 'rmoveto', -107, 'callgsubr', 'endchar'), {
+      globals: [LINE],
+    });
+    const at = program(PAST, 0).length;
+    expect([refusal(font, 'global'), refusal(font, 'global', { moveTo: () => undefined })]).toStrictEqual([invalidAt(at), invalidAt(at)]);
+  });
+
+  it('walks a glyph again without reuse, reporting its calls again, once a walk that reused a subroutine reaches a point past 2^1023', () => {
+    // Called again from the origin, the reused line ends at 2^1023 − 2^971 and the line itself at 2^1023 − 2^970; a line of 2^1023 from there ends at the largest double in the walk that reuses, and at infinity in one that does not.
+    const before = [...DRIFT, 0, 'rmoveto', -107, 'callgsubr', ...NEAR, 'neg', 0, 'rmoveto', -107, 'callgsubr', HALF, 0] as const;
+    const font = fontOf(program(...before, 'rlineto', 'endchar'), { globals: [LINE] });
+    const at = program(...before).length;
+    const calls: Array<number> = [];
+    expect([refusal(font, 'glyph', { call: ({ index }) => calls.push(index) }), refusal(font, 'glyph', { moveTo: () => undefined })]).toStrictEqual([
+      invalidAt(at),
+      invalidAt(at),
+    ]);
+    // Two calls in the walk that reuses, and two in the walk again.
+    expect(calls).toStrictEqual([0, 0, 0, 0]);
+  });
 });
 
 // The offset of a charstring's first byte in the CFF table.
