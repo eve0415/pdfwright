@@ -492,6 +492,20 @@ const letters = (length: number, nullAt?: number): Uint8Array => {
 };
 const name = (bytes: Uint8Array): PdfDirectObject => ({ kind: 'name', bytes });
 const keyed = (key: Uint8Array): PdfDirectObject => pdfDictionary(parsedDictionaryEntries([[key, pdfInteger(1)]]));
+// A caller without type checking can pass any value.
+const untyped = (value: unknown): PdfDirectObject => {
+  // @ts-expect-error -- a value of any type, as such a caller passes it
+  const object: PdfDirectObject = value;
+  return object;
+};
+// A value that holds bytes in every place a direct object can: literal and hexadecimal strings, a name, a dictionary key and an invalid token.
+const everyByteKind = (bytes: (text: string) => Uint8Array): PdfDirectObject =>
+  pdfArray([
+    { kind: 'string', bytes: bytes('a(b'), encoding: 'literal' },
+    { kind: 'string', bytes: bytes('AB'), encoding: 'hex' },
+    { kind: 'name', bytes: bytes('N') },
+    pdfDictionary(parsedDictionaryEntries([[bytes('K'), { kind: 'invalid', bytes: bytes('foo'), reason: 'unknown-keyword' }]])),
+  ]);
 
 // serializeObject's outputs and refusals for these inputs were recorded before the as-read mode was added.
 describe('as-read mode', () => {
@@ -576,6 +590,39 @@ describe('as-read mode', () => {
     // Callers outside TypeScript can pass options that are not an object; a value with no real never reads them.
     // @ts-expect-error -- options of the wrong type, as such a caller passes them
     expect(ascii(serializeObject(value, options))).toBe('[/A 1 0 R <</A 1>>]');
+  });
+
+  describe('bytes of a caller without type checking', () => {
+    const injected = [-7, ...new TextEncoder().encode(' 0 0 1 rg '), -8];
+    const unfit = [
+      ['an Int8Array string', untyped({ kind: 'string', bytes: Int8Array.from(injected), encoding: 'literal' })],
+      ['a number-array string', untyped({ kind: 'string', bytes: injected, encoding: 'hex' })],
+      ['a Uint16Array name', untyped({ kind: 'name', bytes: Uint16Array.of(0x1_0e, 0x4d, 0x43) })],
+      ['a Uint16Array dictionary key', untyped({ kind: 'dictionary', entries: new Map([[Uint16Array.of(0x1_0e, 0x4d, 0x43), pdfInteger(1)]]) })],
+      ['a number-array invalid token', untyped({ kind: 'invalid', bytes: [0x66, 0x6f, 0x6f], reason: 'unknown-keyword' })],
+    ] as const;
+
+    it.each(unfit)('refuses %s in both modes, nested and below the depth where containers go on a stack of their own', (_, value) => {
+      for (const write of [writeAtTen, (inner: PdfDirectObject) => writeAsRead(inner)]) {
+        expect(() => write(value)).toThrow(InvalidArgumentError);
+        expect(() => write(value)).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
+        expect(() => write(pdfArray([value]))).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
+      }
+      expect(() => writeWith(nested(value, 2), { ...DEFAULT_WALK_LIMITS, recursionDepth: 1 })).toThrow(
+        expect.objectContaining({ reason: 'invalid-stream-data' }),
+      );
+      expect(() => writeAsRead(nested(value, 2), undefined, { ...DEFAULT_WALK_LIMITS, recursionDepth: 1 })).toThrow(
+        expect.objectContaining({ reason: 'invalid-stream-data' }),
+      );
+    });
+
+    it('writes bytes in a Uint8Array subclass as it writes the same bytes in a Uint8Array', () => {
+      class Bytes extends Uint8Array {}
+      const plain = everyByteKind(text => new TextEncoder().encode(text));
+      const subclassed = everyByteKind(text => Bytes.from(new TextEncoder().encode(text)));
+      const text = String.raw`[(a\(b) <4142> /N <</K foo>>]`;
+      expect([writeAtTen(subclassed), writeAsRead(subclassed), writeAtTen(plain), writeAsRead(plain)]).toStrictEqual([text, text, text, text]);
+    });
   });
 
   it('writes as read below the depth where containers go on a stack of their own', () => {
