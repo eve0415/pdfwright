@@ -68,7 +68,7 @@ const model: IllustratorDocument = {
 describe('native layer round trips', () => {
   it('writes the same native bytes after reading its own output', () => {
     const first = writeNative(model);
-    expect(md5(first.bytes).toHex()).toBe('9aff2ab672b728088ac75179c0a9a139');
+    expect(md5(first.bytes).toHex()).toBe('64f624591449fc135af3ed2dd984c697');
     const read = readNative(first.bytes, date);
     const second = writeNative(read.document);
     expect(second.bytes).toStrictEqual(first.bytes);

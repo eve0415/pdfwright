@@ -69,7 +69,7 @@ const printableTitled: IllustratorDocument = { ...pinned, title: printable };
 
 describe('single-artboard output', () => {
   it.each([
-    { name: 'the example document', bytes: () => writeIllustratorPdfExample(), digest: '408f71a3ff2d8e8e6d870eedc2478663' },
+    { name: 'the example document', bytes: () => writeIllustratorPdfExample(), digest: '8a56790312897ee177537b181e538173' },
     { name: 'a named artboard with bleed sides', bytes: () => writeIllustratorPdf(pinned), digest: 'eca5dac4a0055dc49b1c6a3d82afd092' },
     {
       name: 'a named artboard with bleed sides from the top-left origin',

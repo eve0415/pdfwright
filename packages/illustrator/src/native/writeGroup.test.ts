@@ -1,12 +1,16 @@
-import type { ClipGroup, Group, Item, PathItem, Subpath } from '../model/illustratorDocument.ts';
+import type { ClipGroup, Group, IllustratorDocument, Item, Layer, PathItem, Subpath } from '../model/illustratorDocument.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 import type { FillRuleState } from './writePath.ts';
 
+import { pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
+
+import { readNative } from '../read/readNative.ts';
 
 import { createNativeWriter } from './nativeWriter.ts';
 import { writeClipGroup, writeGroup } from './writeGroup.ts';
 import { writeLayer } from './writeLayer.ts';
+import { writeNative } from './writeNative.ts';
 import { writePath } from './writePath.ts';
 
 const decode = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
@@ -135,5 +139,84 @@ describe('native groups', () => {
     writeClipGroup(writer, { kind: 'clipGroup', clip: path.geometry, items: [] }, { writeItem: pathWriter(writer), fillRuleState: state });
     expect(decode(writer.finish())).toBe(`0 Ae\rq\r4 As\r${xr}0 0 m\r2 0 L\r2 2 L\r0 2 L\r0 0 L\rh\rW\rn\rQ\r9 () XW\r`);
     expect(state.value).toBe('nonzero');
+  });
+});
+
+// The lines that open and close layers, groups, clipping groups and compound paths, each anchor count, transparency line and fill rule line, and the W of each clipping path, in stream order.
+const outline = (bytes: Uint8Array): Array<string> =>
+  decode(bytes)
+    .split('\r')
+    .filter(line => /^(?:%AI5_BeginLayer|q|Q|u|U|\*u|\*U|W|\d+ As|\S+ \S+ \S+ \S+ \S+ Xy|\d XR)$/u.test(line));
+
+describe('the transparency line before a clipping path', () => {
+  const date = pdfDate({ year: 2026, month: 12, day: 21, hour: 9, minute: 0, second: 0, offset: 'Z' });
+  const translucent: Group = { kind: 'group', opacity: 0.5, items: [path] };
+  const clip = (items: ReadonlyArray<Item>): ClipGroup => ({ kind: 'clipGroup', clip: path.geometry, items });
+  const inner: Subpath = {
+    start: [0.5, 0.5],
+    segments: [
+      { kind: 'line', to: [1.5, 0.5] },
+      { kind: 'line', to: [1, 1.5] },
+    ],
+  };
+  const written = (...layers: ReadonlyArray<Layer>): Uint8Array =>
+    writeNative({ artboards: [{ width: 10, height: 10 }], layers: [...layers], lastModified: date } satisfies IllustratorDocument).bytes;
+  const pathLines = ['4 As', '0 1 0 0 0 Xy', '0 XR'];
+  const cases = [
+    {
+      name: 'a clipping group whose last item is a group at opacity',
+      layers: [{ name: 'A', items: [clip([path, translucent])] }],
+      lines: ['%AI5_BeginLayer', 'q', ...pathLines, 'u', ...pathLines, 'U', '0 0.5 0 0 0 Xy', '4 As', '0 1 0 0 0 Xy', 'W', 'Q'],
+    },
+    {
+      name: 'an empty clipping group after a sibling group at opacity',
+      layers: [{ name: 'B', items: [translucent, clip([])] }],
+      lines: ['%AI5_BeginLayer', 'u', ...pathLines, 'U', '0 0.5 0 0 0 Xy', 'q', '4 As', '0 1 0 0 0 Xy', 'W', 'Q'],
+    },
+    {
+      name: 'nested clipping groups, whose inner clipping path leaves the line neutral for the outer one',
+      layers: [{ name: 'C', items: [clip([clip([translucent])])] }],
+      lines: ['%AI5_BeginLayer', 'q', 'q', 'u', ...pathLines, 'U', '0 0.5 0 0 0 Xy', '4 As', '0 1 0 0 0 Xy', 'W', 'Q', '4 As', 'W', 'Q'],
+    },
+    {
+      name: 'an empty clipping group first in a layer after a layer at opacity',
+      layers: [
+        { name: 'D1', opacity: 0.5, items: [path] },
+        { name: 'D2', items: [clip([])] },
+      ],
+      lines: ['%AI5_BeginLayer', ...pathLines, '0 0.5 0 2 0 Xy', '%AI5_BeginLayer', 'q', '4 As', '0 1 0 0 0 Xy', '0 XR', 'W', 'Q'],
+    },
+    {
+      name: 'a compound clipping path after a group at opacity',
+      layers: [{ name: 'E', items: [{ kind: 'clipGroup', clip: { subpaths: [square, inner], fillRule: 'evenodd' }, items: [translucent] }] }],
+      lines: ['%AI5_BeginLayer', 'q', 'u', ...pathLines, 'U', '0 0.5 0 0 0 Xy', '*u', '4 As', '0 1 0 0 0 Xy', '1 XR', 'W', '3 As', 'W', '*U', 'Q'],
+    },
+    {
+      name: 'a clipping group whose last item is a neutral group holding a group at opacity',
+      layers: [{ name: 'F', items: [clip([{ kind: 'group', items: [path, translucent] }])] }],
+      lines: ['%AI5_BeginLayer', 'q', 'u', ...pathLines, 'u', ...pathLines, 'U', '0 0.5 0 0 0 Xy', 'U', '4 As', '0 1 0 0 0 Xy', 'W', 'Q'],
+    },
+    {
+      name: 'a clipping group whose last item is a path after a group at opacity',
+      layers: [{ name: 'G', items: [clip([translucent, path])] }],
+      lines: ['%AI5_BeginLayer', 'q', 'u', ...pathLines, 'U', '0 0.5 0 0 0 Xy', ...pathLines, '4 As', 'W', 'Q'],
+    },
+  ] satisfies ReadonlyArray<{ name: string; layers: ReadonlyArray<Layer>; lines: ReadonlyArray<string> }>;
+
+  it.each(cases)('writes the neutral line inside the clipping path only where the last line written is not neutral: $name', ({ layers, lines }) => {
+    expect(outline(written(...layers))).toStrictEqual(lines);
+  });
+
+  it.each(cases)('reads $name back under refuse and writes the same bytes again', ({ layers }) => {
+    const bytes = written(...layers);
+    const read = readNative(bytes, date, 'refuse');
+    expect(read.skipped).toStrictEqual([]);
+    expect(writeNative(read.document).bytes).toStrictEqual(bytes);
+  });
+
+  it("writes the line after the anchor count and before the clipping path's points", () => {
+    expect(decode(written({ name: 'A', items: [clip([translucent])] }))).toContain(
+      'U\r0 0.5 0 0 0 Xy\r0 0 Xd\r6 () XW\r4 As\r0 1 0 0 0 Xy\r0 0 m\r2 0 L\r2 2 L\r0 2 L\r0 0 L\rh\rW\rn\rQ\r9 () XW\r',
+    );
   });
 });

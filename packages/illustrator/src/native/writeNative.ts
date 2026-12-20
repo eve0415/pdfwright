@@ -5,6 +5,7 @@ import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
 import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 import type { NativeWriter } from './nativeWriter.ts';
+import type { TransparencyState } from './writeGroup.ts';
 
 import { md5 } from '@pdfwright/core';
 
@@ -43,8 +44,10 @@ export const writeNativeCopy = (
   const layerWriter = createNativeWriter();
   const yOffset = options.nativeOrigin === 'artboard-top-left' ? -number(firstArtboard(document).height) : 0;
   const xmlIdentifiers = layerXmlIdentifiers(document.layers.map(layer => layer.name));
+  // A transparency line stays in effect across layers until another replaces it, so one state follows the whole stream.
+  const transparencyState: TransparencyState = { value: 'neutral' };
   for (const [index, layer] of document.layers.entries()) {
-    writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset, compatibility, planes });
+    writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset, compatibility, planes, transparencyState });
   }
   // The first artboard's identifier is derived with an empty path, as when the writer wrote one artboard, and each later one's with its index in the artboards.
   // The form of PDFs saved with editing capabilities digests the layers' bytes, rasters included; the form of compatibility 17 digests them with each raster plane counted as its identity, the MD5 digest of its samples or, for a plane made without a digest, of its checksum and length, so that the identifier needs no second read of them.
