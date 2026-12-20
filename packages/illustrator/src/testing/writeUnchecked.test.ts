@@ -1,7 +1,7 @@
 import type { IllustratorDocument, Item, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
 import type { WriteIllustratorPdfOptions } from '../writeIllustratorPdf.ts';
 
-import { UnsupportedFeatureError, ValidationError, listColorants, loadDocument, pdfDate, pdfName } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, listColorants, loadDocument, pdfDate, pdfName, pdfString } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { nameBasedUuid } from '../native/nameBasedUuid.ts';
@@ -244,14 +244,19 @@ describe('writing several artboards behind the refusal', () => {
     ]);
   });
 
-  // Illustrator 31.0.1 names one private data object from every page of a save of several artboards.
-  it('names the same private data and date from every page', () => {
+  // Illustrator 31.0.1 opens several artboards as editable only when every page refers to one application data dictionary, as its own saves do.
+  it('names one application data dictionary and the same date from every page', () => {
     const loaded = loadDocument(writeUnchecked(boards));
     const [first, ...later] = [0, 1, 2].map(index => {
       const page = loaded.get(loaded.page(index).reference);
-      return page.kind === 'dictionary' ? ['PieceInfo', 'LastModified'].map(name => page.entries.get(pdfName(name).bytes)) : [];
+      const pieceInfo = page.kind === 'dictionary' ? page.entries.get(pdfName('PieceInfo').bytes) : undefined;
+      return {
+        illustrator: pieceInfo?.kind === 'dictionary' ? pieceInfo.entries.get(pdfName('Illustrator').bytes) : undefined,
+        lastModified: page.kind === 'dictionary' ? page.entries.get(pdfName('LastModified').bytes) : undefined,
+      };
     });
-    expect(first).toStrictEqual([expect.objectContaining({ kind: 'dictionary' }), expect.objectContaining({ kind: 'string' })]);
+    expect(first?.illustrator?.kind).toBe('reference');
+    expect(first?.lastModified).toStrictEqual(pdfString(new TextEncoder().encode('D:20260928120000Z')));
     expect(later).toStrictEqual([first, first]);
   });
 

@@ -1,7 +1,7 @@
 import type { NativeCompression } from '../zstd/frame.ts';
 import type { FlateRun, PdfDate, PdfDocument, PdfPage, PdfReference, StreamBytes } from '@pdfwright/core';
 
-import { InvalidArgumentError, PdfDictionaryEntries, joinFlateRuns, pdfDictionary, pdfInteger, pdfName } from '@pdfwright/core';
+import { InvalidArgumentError, PdfDictionaryEntries, joinFlateRuns, pdfDateString, pdfDictionary, pdfInteger, pdfName, pdfString } from '@pdfwright/core';
 
 import { allocateBytes } from '../allocateBytes.ts';
 import { isUint8Array } from '../isUint8Array.ts';
@@ -137,8 +137,20 @@ const attachContainer = (document: PdfDocument, pages: ReadonlyArray<PdfPage>, {
 
   // ISO 32000-1:2008, 14.5: the page and application entry share one LastModified value for equality comparison.
   const privateReference = document.object(pdfDictionary(entries));
+  // Illustrator 31.0.1 opened a file of three artboards as editable only when every page referred to one application data dictionary, as its own saves do; with an equal dictionary written on each page it offered to import the pages instead.
+  const application =
+    pages.length > 1
+      ? document.object(
+          pdfDictionary(
+            new PdfDictionaryEntries([
+              [pdfName('LastModified').bytes, pdfString(new TextEncoder().encode(pdfDateString(lastModified)))],
+              [pdfName('Private').bytes, privateReference],
+            ]),
+          ),
+        )
+      : { private: privateReference };
   for (const page of pages) {
-    page.pieceInfo({ lastModified, data: { Illustrator: { private: privateReference } } });
+    page.pieceInfo({ lastModified, data: { Illustrator: application } });
   }
   return blocks.map(block => block.byteLength);
 };
