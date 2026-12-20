@@ -320,7 +320,7 @@ const forms = [
   { itemPath: 'layer/0', compatibility: 'pdf' },
   { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() },
 ] as const satisfies ReadonlyArray<NativeRasterOptions>;
-// RFC 1950, 9: the Adler-32 checksum of "Wikipedia" is 0x11E60398; its length, 9, follows as 8 bytes.
+// The Adler-32 (RFC 1950, 2.2 and 9) of the ASCII bytes of "Wikipedia" is 0x11e60398, which zlib's adler32 returns too; its length, 9, follows as 8 bytes.
 const wikipedia = encoder.encode('Wikipedia');
 const wikipediaDigest = md5(Uint8Array.of(0x11, 0xe6, 0x03, 0x98, 0, 0, 0, 0, 0, 0, 0, 9));
 const wikipediaRaster = (samplesAre?: 'ink' | 'complement'): RasterItem =>

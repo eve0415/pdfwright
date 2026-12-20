@@ -37,7 +37,7 @@ describe('raster samples', () => {
     expect([sampleIdentity(samples), sampleIdentity(compressed()), runIdentity(compressed().run)]).toStrictEqual([identity, identity, identity]);
   });
 
-  // RFC 1950, 9: the Adler-32 checksum of the ASCII string "Wikipedia" is 0x11E60398.
+  // The Adler-32 (RFC 1950, 2.2 and 9) of the ASCII bytes of "Wikipedia" is 0x11e60398, which zlib's adler32 returns too.
   it('identify a plane made without a digest by the digest of its checksum and length', () => {
     const wikipedia = new TextEncoder().encode('Wikipedia');
     const line = { width: 9, height: 1, components: 1 } as const;
