@@ -171,6 +171,8 @@ const layer = (value: Layer, index: number): Layer<Uint8Array> => {
   return {
     name: value.name,
     visible: value.visible ?? true,
+    // The writer records a hidden layer as printing.
+    printable: value.visible === false ? true : (value.printable ?? true),
     locked: value.locked ?? false,
     opacity: number(value.opacity ?? 1),
     color,

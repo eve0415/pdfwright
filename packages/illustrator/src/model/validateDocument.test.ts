@@ -866,6 +866,11 @@ describe('illustrator document validation', () => {
       { case: 'the colour [0, 1.5, 0]', candidate: coloured([0, 1.5, 0]), outcome: 'model' },
       { case: 'the colour [0, 0, -1]', candidate: coloured([0, 0, -1]), outcome: 'model' },
       { case: 'an empty name', candidate: { ...document, layers: [{ name: '', items: [path] }] }, outcome: 'model' },
+      { case: 'printing off on a shown layer', candidate: { ...document, layers: [{ ...layer, printable: false }] }, outcome: 'accepted' },
+      { case: 'printing off on a hidden layer', candidate: { ...document, layers: [{ ...layer, visible: false, printable: false }] }, outcome: 'accepted' },
+      { case: 'printing on', candidate: { ...document, layers: [{ ...layer, printable: true }] }, outcome: 'accepted' },
+      { case: 'printing given as the string false', candidate: corrupt(document, 'layers', [{ ...layer, printable: 'false' }]), outcome: 'model' },
+      { case: 'printing given as 0', candidate: corrupt(document, 'layers', [{ ...layer, printable: 0 }]), outcome: 'model' },
     ] as const)('gives a layer with $case the outcome $outcome', ({ candidate, outcome }) => {
       expect(outcomeOf(candidate)).toBe(outcome);
     });

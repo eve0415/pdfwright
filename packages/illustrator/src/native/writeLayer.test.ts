@@ -69,6 +69,20 @@ describe('native layers', () => {
     expect(text).toContain(`%_;\r%_\r${expected}`);
   });
 
+  // With the lock set, the third field is 0 while the fourth varies, so a printing flag written in the wrong field shows. A hidden layer's native copy always records it as printing.
+  it.each([
+    ['a shown printing layer', { printable: true }, '1 1 1 1 0 0 1'],
+    ['a shown printing locked layer', { printable: true, locked: true }, '1 1 0 1 0 0 1'],
+    ['a shown layer that does not print', { printable: false }, '1 1 1 0 0 0 1'],
+    ['a shown locked layer that does not print', { printable: false, locked: true }, '1 1 0 0 0 0 1'],
+    ['a hidden printing layer', { visible: false, printable: true }, '0 1 1 1 0 0 0'],
+    ['a hidden printing locked layer', { visible: false, printable: true, locked: true }, '0 1 0 1 0 0 0'],
+    ['a hidden layer that does not print', { visible: false, printable: false }, '0 1 1 1 0 0 0'],
+    ['a hidden locked layer that does not print', { visible: false, printable: false, locked: true }, '0 1 0 1 0 0 0'],
+  ] as const)('writes the layer state line of %s', (_name, state, flags) => {
+    expect(render({ name: 'A', ...state, items: [] }).split('\r')[1]).toBe(`${flags} 0 79 128 255 0 50 0 Lb`);
+  });
+
   it('writes the lock state before a locked group and resets it for an unlocked child', () => {
     expect(render({ name: 'A', items: [{ kind: 'group', locked: true, items: [path] }] })).toContain('\r0 A\r0 Xw\r1 A\r0 Ae\ru\r0 A\r4 As\r');
   });

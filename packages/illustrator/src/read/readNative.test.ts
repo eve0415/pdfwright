@@ -347,7 +347,7 @@ const unsupportedRows = [
   },
   { name: 'cropmarks whose bottom and top are both 0', needle: '%AI3_Cropmarks: 0 0 100 70', replacement: '%AI3_Cropmarks: 0 0 100 0', at: '%AI3_Cropmarks' },
   { name: 'a layer state whose second field is not 1', needle: designLb, replacement: '1 0 1 1 0 0 1 1 255 79 79 0 50 0 Lb', at: '1 0 1 1 0 0 1 1' },
-  { name: 'a layer state whose fourth field is not 1', needle: designLb, replacement: '1 1 1 0 0 0 1 1 255 79 79 0 50 0 Lb', at: '1 1 1 0 0 0 1 1' },
+  { name: 'a layer state whose fourth field is neither 0 nor 1', needle: designLb, replacement: '1 1 1 2 0 0 1 1 255 79 79 0 50 0 Lb', at: '1 1 1 2 0 0 1 1' },
   { name: 'a layer state whose thirteenth field is not 50', needle: designLb, replacement: '1 1 1 1 0 0 1 1 255 79 79 0 49 0 Lb', at: '1 1 1 1 0 0 1 1' },
   { name: 'a layer state with a sixteenth field', needle: designLb, replacement: `${designLb} 0`, at: '1 1 1 1 0 0 1 1' },
   { name: 'an unknown group opener', needle: '0 Ae\ru\r', replacement: '0 Ae\rv\r', at: 'v\r4 As' },
@@ -394,6 +394,55 @@ describe('layer spans', () => {
     expect(layerSpans([other, begin, other, end])).toStrictEqual([{ start: 1, end: 3 }]);
     expect(() => layerSpans([other, begin, other])).toThrow(ParseError);
     expect(() => layerSpans([other, begin, other])).toThrow(expect.objectContaining({ offset: 4 }));
+  });
+});
+
+describe('layer printing', () => {
+  const hiddenLb = '0 1 1 1 0 0 0 0 79 128 255 0 50 0 Lb';
+  const normalized = normalizeModel(document);
+  const withPrinting = (hidden: boolean, design: boolean): IllustratorDocument<Uint8Array> => ({
+    ...normalized,
+    layers: normalized.layers.map((layer, index) => ({ ...layer, printable: index === 0 ? hidden : design })),
+  });
+
+  it.each([
+    { case: 'a shown layer whose fourth field is 1', needle: designLb, replacement: designLb, expected: withPrinting(true, true) },
+    {
+      case: 'a shown layer whose fourth field is 0',
+      needle: designLb,
+      replacement: '1 1 1 0 0 0 1 1 255 79 79 0 50 0 Lb',
+      expected: withPrinting(true, false),
+    },
+    // A file from another writer may mark a hidden layer as not printing, which this writer never does.
+    {
+      case: 'a hidden layer whose fourth field is 0',
+      needle: hiddenLb,
+      replacement: '0 1 1 0 0 0 0 0 79 128 255 0 50 0 Lb',
+      expected: withPrinting(false, true),
+    },
+  ])('reads $case', ({ needle, replacement, expected }) => {
+    const read = readNative(edited(nativeBytes, needle, replacement), date, 'refuse');
+    expect(read.document).toStrictEqual(expected);
+    expect(read.skipped).toStrictEqual([]);
+  });
+
+  it('reads back whether each layer prints, keeping a hidden layer printing', () => {
+    const states = [
+      { name: 'Shown printing', printable: true },
+      { name: 'Shown not printing', printable: false, locked: true },
+      { name: 'Hidden printing', visible: false, printable: true },
+      { name: 'Hidden not printing', visible: false, printable: false },
+    ] as const;
+    const model: IllustratorDocument = { ...document, layers: states.map(state => ({ ...state, items: [] })) };
+    const read = readNative(writeNative(model).bytes, date, 'refuse');
+    // A hidden layer's native copy always records it as printing, so the last layer reads back printing.
+    expect(read.document.layers.map(layer => [layer.name, layer.visible, layer.printable])).toStrictEqual([
+      ['Shown printing', true, true],
+      ['Shown not printing', true, false],
+      ['Hidden printing', false, true],
+      ['Hidden not printing', false, true],
+    ]);
+    expect(read.document).toStrictEqual(normalizeModel(model));
   });
 });
 
@@ -2602,7 +2651,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, ...savedPath(first, ['f']), ...clipBody, ...clipOpacityTrailer, '0 Xw', ...artDictionary]], date);
     const { document: read, skipped } = readNative(bytes, date, 'refuse');
     expect(read.layers).toStrictEqual([
-      { name: 'Layer 1', visible: true, locked: false, opacity: 1, color: [79, 128, 255], items: [kept, clipWithOpacity(0.42)] },
+      { name: 'Layer 1', visible: true, locked: false, printable: true, opacity: 1, color: [79, 128, 255], items: [kept, clipWithOpacity(0.42)] },
     ]);
     expect(skipped).toStrictEqual([]);
   });

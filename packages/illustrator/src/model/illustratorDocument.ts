@@ -30,10 +30,16 @@ export interface Artboard {
   readonly name?: string;
 }
 
-/** A top-level layer, visible, unlocked and opaque by default, with an RGB Layers-panel colour that defaults by position. */
+/** A top-level layer, visible, printing, unlocked and opaque by default, with an RGB Layers-panel colour that defaults by position. */
 export interface Layer<Samples extends RasterSamples = RasterSamples> {
   readonly name: string;
   readonly visible?: boolean;
+  /**
+   * Whether Illustrator prints the layer, true by default.
+   * A hidden layer's native copy always records it as printing, so `false` on a hidden layer is not kept, and the layer prints once it is shown.
+   * `writeIllustratorPdf` refuses `false` on a shown layer with `UnsupportedFeatureError` reason `illustrator-layer-print`, because its page cannot mark a layer as not printing; `attachIllustratorData` writes it.
+   */
+  readonly printable?: boolean;
   readonly locked?: boolean;
   readonly opacity?: number;
   readonly color?: readonly [red: number, green: number, blue: number];
