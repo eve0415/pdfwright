@@ -1,11 +1,13 @@
-import type { Coordinate, IllustratorDocument } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { NativeOrigin } from '../native/nativeOrigin.ts';
 import type { ContainerFacts, ContainerLoadOptions, NativePayloadCompression, ZstandardDecompressor } from './readContainer.ts';
 import type { NativeReadResult } from './readNative.ts';
 import type { SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
-import type { Length, PdfDate } from '@pdfwright/core';
+import type { PdfDate } from '@pdfwright/core';
 
-import { InvalidArgumentError, ParseError, ValidationError, compare, negate, parsePdfDate, pt, subtract } from '@pdfwright/core';
+import { InvalidArgumentError, ParseError, ValidationError, parsePdfDate } from '@pdfwright/core';
+
+import { matchesArtboard } from '../model/artboardPages.ts';
 
 import { withPageColorantBytes } from './pageColorantNames.ts';
 import { readIllustratorContainer } from './readContainer.ts';
@@ -69,14 +71,6 @@ const pageDate = (bytes: Uint8Array): PdfDate => {
   return parsed.date;
 };
 
-// A page is its artboard's size when each side differs by at most half of 0.01 point, the limit included, so a page size written with two fractional digits still matches; the difference is exact.
-const PAGE_SIZE_TOLERANCE = pt(0.005);
-
-const withinTolerance = (page: Length, model: Coordinate): boolean => {
-  const difference = subtract(page, typeof model === 'number' ? pt(model) : model);
-  return compare(difference, PAGE_SIZE_TOLERANCE) <= 0 && compare(negate(difference), PAGE_SIZE_TOLERANCE) <= 0;
-};
-
 // Artboard i is page i, so native data with several artboards needs one page for each, each the size of its artboard; native data with one artboard is read whatever the pages are.
 const checkPages = (facts: ContainerFacts, artboards: IllustratorDocument['artboards']): void => {
   if (artboards.length < 2) {
@@ -87,7 +81,7 @@ const checkPages = (facts: ContainerFacts, artboards: IllustratorDocument['artbo
   }
   for (const [index, artboard] of artboards.entries()) {
     const [width, height] = facts.pageTrimSize(index);
-    if (!withinTolerance(width, artboard.width) || !withinTolerance(height, artboard.height)) {
+    if (!matchesArtboard(width, artboard.width) || !matchesArtboard(height, artboard.height)) {
       throw new ValidationError(`page ${String(index + 1)} is not the size of artboard ${String(index + 1)}`, 'illustrator-page-size');
     }
   }

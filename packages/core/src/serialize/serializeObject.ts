@@ -2,6 +2,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { formatLength } from '../length/length.ts';
 import { MAX_INTEGER, formatInteger, formatNumber, formatShortestReal } from '../number/formatNumber.ts';
@@ -39,6 +40,13 @@ const writeEscape = (writer: ByteWriter, letter: number): void => {
   writer.writeByte(letter);
 };
 
+// The escapers write each element as one byte, so the bytes of a name, a string or an invalid token from a caller without type checking, such as a negative or a 16-bit element, would be written as other bytes, which can end the token early.
+const checkBytes = (bytes: unknown): void => {
+  if (!isUint8Array(bytes)) {
+    throw new InvalidArgumentError('the bytes of a name, a string or an invalid token must be a Uint8Array', 'invalid-stream-data');
+  }
+};
+
 // ISO 32000-1:2008, 7.3.5 requires hexadecimal escapes for nonregular name bytes and for NUMBER SIGN.
 const escapedInName = (byte: number): boolean => byte < 0x21 || byte > 0x7e || DELIMITERS.includes(String.fromCodePoint(byte));
 
@@ -65,12 +73,14 @@ const writeNameBytes = (writer: ByteWriter, bytes: Uint8Array): void => {
 };
 
 export const writeName = (writer: ByteWriter, bytes: Uint8Array): void => {
+  checkBytes(bytes);
   assertNameBytes(bytes);
   writeNameBytes(writer, bytes);
 };
 
 const writeNameWith = (writer: ByteWriter, bytes: Uint8Array, mode: WriteMode): void => {
   if (mode.kind === 'as-read') {
+    checkBytes(bytes);
     writeNameBytes(writer, bytes);
   } else {
     writeName(writer, bytes);
@@ -106,6 +116,7 @@ export const realToken = (object: Extract<PdfDirectObject, { kind: 'real' }>, mo
 };
 
 const writeString = (writer: ByteWriter, bytes: Uint8Array, encoding: 'literal' | 'hex'): void => {
+  checkBytes(bytes);
   if (encoding === 'hex') {
     // ISO 32000-1:2008, 7.3.4.3 encloses pairs of hexadecimal digits in angle brackets.
     writer.writeByte(0x3c);
@@ -152,6 +163,7 @@ export const needsSpace = (object: PdfDirectObject): boolean =>
   object.kind === 'invalid';
 
 const writeInvalid = (writer: ByteWriter, bytes: Uint8Array): void => {
+  checkBytes(bytes);
   // ISO 32000-1:2008, 7.2.2: "A sequence of consecutive regular characters comprises a single token." Anything else would change the tokens around it.
   if (bytes.length === 0 || !bytes.every(byte => isRegular(byte))) {
     throw new InvalidArgumentError('an invalid token must be one run of regular characters');
@@ -355,6 +367,7 @@ export const writePdfObject = (writer: ByteWriter, object: PdfObject, options: S
  * Serializes a PDF object into one contiguous array using the selected real-number precision.
  * Integer objects accept any safe integer, including values outside the range for pdfInteger.
  * Other integer values raise InvalidArgumentError. Invalid segmented stream data raises InvalidArgumentError with reason `invalid-stream-data`.
+ * A name, a dictionary key, a string or an invalid token whose bytes are not a Uint8Array, such as an Int8Array or an array of numbers from a caller without type checking, raises InvalidArgumentError `invalid-stream-data`.
  * An array or dictionary that contains itself raises InvalidArgumentError `cyclic-object`, an array with a hole or an undefined item raises InvalidArgumentError `sparse-array`, and shared arrays and dictionaries that expand past the limits the README gives raise ResourceLimitError `repeated-values`.
  */
 export const serializeObject = (object: PublicPdfObject, options: SerializeOptions): Uint8Array<ArrayBuffer> => serializeValue(object, options);

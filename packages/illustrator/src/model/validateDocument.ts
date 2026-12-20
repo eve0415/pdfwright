@@ -12,12 +12,14 @@ import type {
   Stroke,
   Subpath,
 } from './illustratorDocument.ts';
+import type { Length } from '@pdfwright/core';
 
-import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, formatLength, formatNumber, isImagePlane } from '@pdfwright/core';
+import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, add, formatLength, formatNumber, isImagePlane, pt, subtract } from '@pdfwright/core';
 
 import { isUint8Array } from '../isUint8Array.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 
+import { ARTBOARD_LIMIT, matchesArtboard } from './artboardPages.ts';
 import { coordinateNumber } from './coordinateNumber.ts';
 import { firstArtboard } from './firstArtboard.ts';
 import { plateSpot, swatchNameKey, swatchPlate } from './processSwatch.ts';
@@ -32,6 +34,43 @@ export const ARTBOARD_SIZE_LIMIT = 14_400;
 
 /** Whether a stroke width, in points, is wider than the writer writes. */
 export const exceedsStrokeWidthLimit = (width: number): boolean => width > 14_400;
+
+// Whether the native copy can write a number, whose whole part it holds to 15 significant digits.
+const fitsNative = (value: Coordinate): boolean => {
+  try {
+    formatNativeNumber(value);
+    return true;
+  } catch (error) {
+    if (error instanceof InvalidArgumentError) {
+      return false;
+    }
+    throw error;
+  }
+};
+
+/** Why the writer does not write a stroke's miter limit or dash with the page's reals at `fractionDigits` fractional digits, or undefined where it does: the page has to write the miter limit exactly, so that the page, the native copy and the bounds hold one limit (ISO 32000-1:2008, 8.4.3.5), and no positive dash length as 0, which would draw an empty dash where the native copy draws one (8.4.3.6), and the native copy's numbers hold 15 digits. */
+export const strokeStyleProblem = ({ miterLimit = 10, dash }: Pick<Stroke, 'miterLimit' | 'dash'>, fractionDigits = 5): string | undefined => {
+  if (!(miterLimit >= 1)) {
+    return 'miter limit must be a finite number of at least 1';
+  }
+  if (![miterLimit, ...(dash === undefined ? [] : [dash.phase, ...dash.array])].every(value => fitsNative(value))) {
+    return 'a miter limit, dash length or dash phase exceeds the native number budget';
+  }
+  if (Number(formatNumber(miterLimit, fractionDigits)) !== miterLimit) {
+    return 'miter limit must be written exactly at fractionDigits';
+  }
+  if (dash === undefined) {
+    return undefined;
+  }
+  const written = dash.array.map(entry => Number(typeof entry === 'number' ? formatNumber(entry, fractionDigits) : formatLength(entry, fractionDigits)));
+  if (written.length > 0 && written.every(entry => entry === 0)) {
+    return 'dash lengths cannot all round to 0';
+  }
+  if (dash.array.some((entry, index) => written[index] === 0 && (typeof entry === 'number' ? entry > 0 : entry.numerator > 0n))) {
+    return 'a positive dash length cannot round to 0';
+  }
+  return coordinateNumber(dash.phase) < 0 ? 'dash phase cannot be negative' : undefined;
+};
 
 /** The lowest and highest native coordinate on one axis of the Illustrator canvas, whose 16383 points the first artboard's size along that axis centres it in; a coordinate outside them is refused. */
 export const canvasRange = (artboardSize: number): readonly [number, number] => {
@@ -185,6 +224,9 @@ const validateArtboards = (document: IllustratorDocument): void => {
   if (!Array.isArray(artboards) || artboards.length === 0) {
     throw new ValidationError('artboards must be a non-empty array', 'illustrator-model');
   }
+  if (artboards.length > ARTBOARD_LIMIT) {
+    throw new ValidationError(`a document cannot have more than ${String(ARTBOARD_LIMIT)} artboards`, 'illustrator-model');
+  }
   for (const [index, artboard] of document.artboards.entries()) {
     knownFields(artboard, ['x', 'y', 'width', 'height', 'name'], 'artboard');
     const width = coordinate(artboard.width, 'artboard width');
@@ -213,18 +255,6 @@ const validateHeader = (document: IllustratorDocument): void => {
   validateArtboards(document);
 };
 
-// The native copy writes at most 15 significant digits, so a value whose whole part needs more cannot be written there.
-const nativeNumber = (value: Coordinate, name: string): void => {
-  try {
-    formatNativeNumber(value);
-  } catch (error) {
-    if (error instanceof InvalidArgumentError) {
-      throw new ValidationError(`${name} exceeds the native number budget`, 'illustrator-model');
-    }
-    throw error;
-  }
-};
-
 // Whether samples are as many bytes as their plane needs, or a compressed plane of its size and components.
 const fills = (samples: unknown, { width, height }: RasterItem, components: 1 | 4): boolean => {
   if (isUint8Array(samples)) {
@@ -232,6 +262,29 @@ const fills = (samples: unknown, { width, height }: RasterItem, components: 1 | 
   }
   // A copy of a plane is no ImagePlane, so a plane's size is the size of the samples its run holds.
   return isImagePlane(samples) && samples.width === width && samples.height === height && samples.components === components;
+};
+
+const lengthOf = (value: Coordinate): Length => (typeof value === 'number' ? pt(value) : value);
+
+// A side of an artboard as the native copy writes its two corners.
+const nativeSide = (corner: Coordinate, side: Coordinate): Length => {
+  const low = coordinateNumber(corner);
+  return subtract(pt(Number(formatNativeNumber(low + coordinateNumber(side)))), pt(Number(formatNativeNumber(low))));
+};
+
+// The page of each of several artboards has to be its artboard's size as the reader measures both: the TrimBox from its edges as the page writes them, and the artboard from its corners as the native copy does.
+const checkPageSizes = ({ artboards, bleed = 0 }: IllustratorDocument, fractionDigits: number): void => {
+  if (artboards.length < 2) {
+    return;
+  }
+  const sides = typeof bleed === 'number' || 'numerator' in bleed ? { left: bleed, bottom: bleed } : bleed;
+  const written = (value: Length): Length => pt(Number(formatLength(value, fractionDigits)));
+  const pageSide = (edge: Coordinate, side: Coordinate): Length => subtract(written(add(lengthOf(edge), lengthOf(side))), written(lengthOf(edge)));
+  for (const [index, { x = 0, y = 0, width, height }] of artboards.entries()) {
+    if (!matchesArtboard(pageSide(sides.left, width), nativeSide(x, width)) || !matchesArtboard(pageSide(sides.bottom, height), nativeSide(y, height))) {
+      throw new ValidationError(`fractionDigits rounds page ${String(index + 1)} away from the size of its artboard`, 'illustrator-page-size');
+    }
+  }
 };
 
 /** Validates every model value before any output is emitted, with the page's reals written with `fractionDigits` fractional digits, 5 by default. */
@@ -258,9 +311,15 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
   for (const artboard of document.artboards) {
     const x = artboard.x ?? 0;
     const y = artboard.y ?? 0;
+    const top = coordinate(y) + coordinate(artboard.height);
     point([x, y]);
-    point([coordinate(x) + coordinate(artboard.width), coordinate(y) + coordinate(artboard.height)]);
+    point([coordinate(x) + coordinate(artboard.width), top]);
+    // The canvas starts at 0 above the artboards, where a RulerOrigin would be negative. The first artboard's is rounded down to a whole point and the highest native coordinate up, so this lies less than 2 pt below that coordinate.
+    if (height - top < lowestY) {
+      throw new ValidationError('an artboard reaches above the Illustrator canvas', 'illustrator-model');
+    }
   }
+  checkPageSizes(document, fractionDigits);
   const positive = (value: Coordinate, name: string): number => {
     const number = coordinate(value);
     if (number < 0) {
@@ -402,7 +461,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       checkStrokeStyle(item.stroke);
     }
   };
-  // ISO 32000-1:2008, 8.4.3.3 to 8.4.3.6: three cap and join styles, a miter limit of at least 1 that the page writes exactly, so the page, the native copy and the bounds miter the same joins, dash lengths that are not negative, not all 0 as the page writes them, and not written as 0 where they are positive, so the page does not draw an empty dash where the native copy draws one, and a phase that is not negative.
+  // ISO 32000-1:2008, 8.4.3.3 to 8.4.3.6: three cap and join styles, dash lengths that are not negative, and a miter limit and dash `strokeStyleProblem` finds nothing against.
   const checkStrokeStyle = ({ cap, join, miterLimit, dash }: Stroke): void => {
     const capValue: unknown = cap;
     if (capValue !== undefined && capValue !== 'butt' && capValue !== 'round' && capValue !== 'projecting') {
@@ -413,14 +472,8 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       throw new ValidationError('line join must be miter, round or bevel', 'illustrator-model');
     }
     const limit: unknown = miterLimit;
-    if (limit !== undefined && (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 1)) {
+    if (limit !== undefined && (typeof limit !== 'number' || !Number.isFinite(limit))) {
       throw new ValidationError('miter limit must be a finite number of at least 1', 'illustrator-model');
-    }
-    if (miterLimit !== undefined) {
-      nativeNumber(miterLimit, 'miter limit');
-      if (Number(formatNumber(miterLimit, fractionDigits)) !== miterLimit) {
-        throw new ValidationError('miter limit must be written exactly at fractionDigits', 'illustrator-model');
-      }
     }
     if (dash !== undefined) {
       knownFields(dash, ['array', 'phase'], 'dash pattern');
@@ -430,19 +483,12 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       }
       for (const entry of dash.array) {
         positive(entry, 'dash length');
-        nativeNumber(entry, 'dash length');
       }
-      const written = dash.array.map(entry => Number(typeof entry === 'number' ? formatNumber(entry, fractionDigits) : formatLength(entry, fractionDigits)));
-      if (written.length > 0 && written.every(entry => entry === 0)) {
-        throw new ValidationError('dash lengths cannot all round to 0', 'illustrator-model');
-      }
-      if (dash.array.some((entry, index) => written[index] === 0 && (typeof entry === 'number' ? entry > 0 : entry.numerator > 0n))) {
-        throw new ValidationError('a positive dash length cannot round to 0', 'illustrator-model');
-      }
-      if (coordinate(dash.phase, 'dash phase') < 0) {
-        throw new ValidationError('dash phase cannot be negative', 'illustrator-model');
-      }
-      nativeNumber(dash.phase, 'dash phase');
+      coordinate(dash.phase, 'dash phase');
+    }
+    const problem = strokeStyleProblem({ ...(miterLimit === undefined ? null : { miterLimit }), ...(dash === undefined ? null : { dash }) }, fractionDigits);
+    if (problem !== undefined) {
+      throw new ValidationError(problem, 'illustrator-model');
     }
   };
   const checkRaster = (item: RasterItem): void => {

@@ -276,24 +276,25 @@ describe('native open subpaths', () => {
   const process = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
   const points = '10 10 m\r30 10 L\r30 20 L\r10 20 L\r';
 
-  // A closed subpath gets a closing line and a lowercase operator; the same points left open get neither, with one anchor fewer.
+  // A closed subpath gets a closing line and a lowercase operator; the same points left open get neither, and have as many anchors.
   it.each([
     { case: 'filled', paints: { fill: { paint: process } }, closed: 'f', open: 'F' },
     { case: 'stroked', paints: { stroke: { paint: process, width: 1 } }, closed: 's', open: 'S' },
     { case: 'filled and stroked', paints: { fill: { paint: process }, stroke: { paint: process, width: 1 } }, closed: 'b', open: 'B' },
   ] as const)('ends a $case subpath with $closed when closed and $open when open', ({ paints, closed, open }) => {
     const written = [true, false].map(isClosed => render({ kind: 'path', geometry: outline(isClosed), ...paints }));
-    expect(written.map(text => text.slice(0, 5))).toStrictEqual(['4 As\r', '3 As\r']);
+    expect(written.map(text => text.slice(0, 5))).toStrictEqual(['4 As\r', '4 As\r']);
     expect(written.map(text => text.slice(text.indexOf('0 XR\r') + 5))).toStrictEqual([`${points}10 10 L\r${closed}\r`, `${points}${open}\r`]);
   });
 
+  // Both ends of an open subpath are anchors even where they share a point, so it has one more than the closed one.
   it('leaves an open subpath whose last point is its start without a closing line', () => {
     const loop: PathItem = {
       kind: 'path',
       geometry: { subpaths: [{ ...sides, segments: [...sides.segments, { kind: 'line', to: [10, 10] }], closed: false }] },
       stroke: { paint: process, width: 1 },
     };
-    expect(render(loop)).toMatch(/^4 As\r[^]*\r10 10 m\r30 10 L\r30 20 L\r10 20 L\r10 10 L\rS\r$/u);
+    expect(render(loop)).toMatch(/^5 As\r[^]*\r10 10 m\r30 10 L\r30 20 L\r10 20 L\r10 10 L\rS\r$/u);
   });
 
   it('ends each member of a compound path by its own closing', () => {
@@ -320,7 +321,7 @@ describe('native open subpaths', () => {
       },
       stroke: { paint: process, width: 1 },
     };
-    expect(render(compound)).toMatch(/\r2 As\r[^]*\r0 0 m\r5 0 L\r5 5 L\rS\r3 As\r1 1 m\r2 1 L\r2 2 L\r1 1 L\rs\r\*U\r$/u);
+    expect(render(compound)).toMatch(/\r3 As\r[^]*\r0 0 m\r5 0 L\r5 5 L\rS\r3 As\r1 1 m\r2 1 L\r2 2 L\r1 1 L\rs\r\*U\r$/u);
   });
 });
 

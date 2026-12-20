@@ -305,7 +305,7 @@ export const lockedManualCheckModel = (): IllustratorDocument<Uint8Array> => {
 };
 
 /**
- * Builds closed paths with each stroke style for the Illustrator stroke-style check, written only through the internal path that admits them.
+ * Builds closed paths with each stroke style for the Illustrator stroke-style check.
  * The triangles' apexes join at about 53° and their base corners at about 63°, miter ratios of about 2.24 and 1.90 (ISO 32000-1:2008, 8.4.3.5), so a miter limit of 2 bevels the apex and miters the base.
  */
 export const strokeManualCheckModel = (): IllustratorDocument<Uint8Array> => {
@@ -343,7 +343,7 @@ export const strokeManualCheckModel = (): IllustratorDocument<Uint8Array> => {
 };
 
 /**
- * Builds open subpaths for the Illustrator open-path check, written only through the internal path that admits them.
+ * Builds open subpaths for the Illustrator open-path check.
  * Each stroked chevron pairs one line cap with one line join (ISO 32000-1:2008, 8.4.3.3 and 8.4.3.4), the two filled paths leave their closing side open, and the clipping path leaves out the left side of its rectangle, which encloses the same area as the closed rectangle (8.5.4).
  */
 export const openPathManualCheckModel = (): IllustratorDocument<Uint8Array> => {
@@ -418,7 +418,7 @@ export const openPathManualCheckModel = (): IllustratorDocument<Uint8Array> => {
 };
 
 /**
- * Three artboards of different sizes at different positions for the Illustrator 30.8.2 manual check of several artboards, which `writeIllustratorPdf` refuses: Front, 100 × 70 mm, at the origin; Back, 60 × 50 mm, 20 mm right of Front and 30 mm lower; and 帯 ラベル, 80 × 30 mm, 20 mm above Front and 10 mm left of it. Each layer draws on every artboard, so a page that misplaces an artboard shows another artboard's artwork.
+ * Three artboards of different sizes at different positions for the Illustrator manual check of several artboards: Front, 100 × 70 mm, at the origin; Back, 60 × 50 mm, 20 mm right of Front and 30 mm lower; and 帯 ラベル, 80 × 30 mm, 20 mm above Front and 10 mm left of it. Each layer draws on every artboard, so a page that misplaces an artboard shows another artboard's artwork.
  */
 export const artboardManualCheckModel = (): IllustratorDocument<Uint8Array> => {
   const artboards = [

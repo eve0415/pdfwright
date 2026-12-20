@@ -3,11 +3,12 @@ import type { PieceData, PieceDataEntries } from './pieceInfo.ts';
 import { describe, expect, it } from 'vitest';
 
 import { compareDocuments } from '../compare/compareDocuments.ts';
-import { pdfDate } from '../date/pdfDate.ts';
+import { pdfDate, pdfDateObject } from '../date/pdfDate.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
@@ -69,6 +70,36 @@ describe('page-piece data and indirect objects', () => {
     expect(pdf).toContain(`/LastModified(D:20240302010405Z)/PieceInfo<</Illustrator<</LastModified(D:20240302010405Z)`);
     expect(pdf).toContain('stream\nprivate raw bytes (unchanged)\nendstream');
     expect(pdf).toContain('/Private 3 0 R');
+  });
+
+  // ISO 32000-1:2008, 14.5, Table 318: the value of an application's entry is a data dictionary, which can be indirect (7.3.10), so two pages can name one; the entry beside it is still written on the page.
+  it('names one indirect data dictionary from two pages', () => {
+    const document = createDocument();
+    const shared = document.object(
+      pdfDictionary(
+        new PdfDictionaryEntries([
+          [pdfName('LastModified').bytes, pdfDateObject(lastModified)],
+          [pdfName('Private').bytes, pdfInteger(7)],
+        ]),
+      ),
+    );
+    for (const value of [1, 2]) {
+      document.addPage({ mediaBox: rect(pt(0), pt(0), pt(20), pt(20)) }).pieceInfo({ lastModified, data: { App: shared, Own: piece(value) } });
+    }
+    const pdf = ascii(document.save().toBytes());
+    const named = `/App ${String(shared.objectNumber)} 0 R`;
+    expect(pdf.match(/\/PieceInfo<<.*?>>>>/gu)).toStrictEqual([
+      `/PieceInfo<<${named}/Own<</${date}/Private 1>>>>`,
+      `/PieceInfo<<${named}/Own<</${date}/Private 2>>>>`,
+    ]);
+    expect(pdf).toContain(`${String(shared.objectNumber)} 0 obj\n<</${date}/Private 7>>\nendobj`);
+  });
+
+  it('writes data that carries a kind other than reference as the data it is', () => {
+    const tagged = { kind: 'dictionary', private: pdfInteger(7) } as const;
+    const document = createDocument();
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(20), pt(20)) }).pieceInfo({ lastModified, data: { App: tagged } });
+    expect(ascii(document.save().toBytes())).toContain(`/PieceInfo<</App<</${date}/Private 7>>>>`);
   });
 
   it('writes form and document data, with the document date in Info ModDate', () => {

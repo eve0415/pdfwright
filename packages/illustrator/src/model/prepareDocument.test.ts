@@ -13,7 +13,6 @@ describe('prepared Illustrator documents', () => {
     expect(prepareDocument(document)).toStrictEqual({
       bounds: { minX: 0, minY: 0, maxX: 23, maxY: 41 },
       colors: { spots: [], swatches: [], process: [] },
-      admitted: [],
     });
     const prepare = () => prepareDocument({ ...document, layers: [{ name: 'Ink', opacity: 1 + Number.EPSILON, items: [] }] });
     expect(prepare).toThrow(ValidationError);

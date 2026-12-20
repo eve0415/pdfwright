@@ -1,3 +1,4 @@
+import type { AffineMatrix } from '../convert/convertPageToItems.ts';
 import type { Fill, Item, PathItem, Point, Segment } from '../model/illustratorDocument.ts';
 import type { OutlineTextOptions } from './outlineText.ts';
 import type { OpenTypeFont } from '@pdfwright/core';
@@ -58,6 +59,13 @@ const outlined = (font: OpenTypeFont, text: string, options: OutlineTextOptions)
   }
   return group;
 };
+
+// A hairline whose pen no matrix distorts, dashed by `array`, under a matrix that scales x twice as much as y.
+const dashedHairline = (array: ReadonlyArray<number>) =>
+  outlineText(TRUE_TYPE, 'o', { fontSize: 16, matrix: [2, 0, 0, 1, 10, 10], stroke: { paint: BLACK.paint, width: 0, dash: { array, phase: 0 } } });
+
+// The l stroked with miter joins up to just past a right angle's ratio of √2.
+const mitered = (matrix: AffineMatrix) => outlineText(TRUE_TYPE, 'l', { fontSize: 16, matrix, stroke: { paint: BLACK.paint, width: 4, miterLimit: 1.4143 } });
 
 describe('outlineText', () => {
   it("places each glyph's outline at its origin and the matrix, marks before their base, quadratic curves kept, one path for each glyph", () => {
@@ -256,11 +264,30 @@ describe('outlineText', () => {
     expect(outlineText(TRUE_TYPE, 'o', { fontSize: 16, matrix: [2, 0, 0, 1, 10, 10], fill: BLACK })?.items).toHaveLength(1);
   });
 
-  it('leaves a stroke style to the writer, which refuses one other than the default', () => {
-    const group = outlined(TRUE_TYPE, 'o', { fontSize: 16, matrix: [1, 0, 0, 1, 10, 10], stroke: { paint: BLACK.paint, width: 1, cap: 'round' } });
-    expect(group.items).toMatchObject([{ stroke: { cap: 'round', width: 1 } }]);
-    expect(() => write([group])).toThrow(UnsupportedFeatureError);
-    expect(() => write([group])).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-style' }));
+  // The dash is measured in the run's space as the width is, and the miter limit is a ratio (ISO 32000-1:2008, 8.4.3.5 and 8.4.3.6).
+  it('writes a stroke style with its dash times the scale of the matrix and its miter limit as given', () => {
+    const style = { cap: 'round', join: 'bevel', miterLimit: 4 } as const;
+    const stroke = { paint: BLACK.paint, width: 0.25, ...style, dash: { array: [3, { numerator: 1n, denominator: 2n }], phase: 0.75 } } as const;
+    const group = outlined(TRUE_TYPE, 'o', { fontSize: 16, matrix: [0, 2, -2, 0, 50, 10], stroke });
+    const written = { paint: BLACK.paint, width: 0.5, ...style, dash: { array: [6, 1], phase: 1.5 } };
+    expect(group.items.map(item => (item.kind === 'path' ? item.stroke : undefined))).toStrictEqual([written]);
+    expect(readIllustratorPdf(write([group]), { zstandard: decompress }).document.layers[0]?.items).toMatchObject([
+      { kind: 'group', items: [{ kind: 'path', stroke: written }] },
+    ]);
+  });
+
+  it('refuses a dashed stroke whose dashes the matrix scales unevenly, and not the same stroke solid', () => {
+    expect(() => dashedHairline([3])).toThrow(UnsupportedFeatureError);
+    expect(() => dashedHairline([3])).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-transform' }));
+    expect(dashedHairline([])?.items).toHaveLength(1);
+  });
+
+  // The l is a rectangle, whose corners are right angles in the run's space, of a miter length √2 times the width (ISO 32000-1:2008, 8.4.3.5), which the matrix narrows and widens.
+  it('refuses a stroke whose corners the matrix turns from miters into bevels, and not one a mirror draws', () => {
+    const skewed: AffineMatrix = [1, 0.001, 0.001, 1, 10, 10];
+    expect(() => mitered(skewed)).toThrow(UnsupportedFeatureError);
+    expect(() => mitered(skewed)).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-transform' }));
+    expect(mitered([-2, 0, 0, 2, 50, 10])?.items).toMatchObject([{ stroke: { width: 8 } }]);
   });
 
   it('returns undefined for a label whose glyphs have no outline, which the writer would refuse as an empty group', () => {

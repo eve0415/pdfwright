@@ -23,11 +23,12 @@ export interface WriteIllustratorPdfOptions {
 }
 
 /**
- * Saves one PDF page with each visible layer as optional content, and the Illustrator-native layer copy in its page-piece data.
+ * Saves one PDF page for each artboard with each visible layer as optional content, and the Illustrator-native layer copy in the page-piece data every page names.
+ * A document of several artboards raises UnsupportedFeatureError with reason `illustrator-artboards` under `compatibility` `'illustrator-17'` or `nativeOrigin` `'artboard-top-left'`.
  * `toStream()` gives the file in chunks, so that it can be sent on without one array that holds it; leave the chunks unchanged, as `BufferedSavedPdf` describes.
  */
 export const saveIllustratorPdf = (model: IllustratorDocument, options: WriteIllustratorPdfOptions = {}): BufferedSavedPdf =>
-  saveIllustratorFile(model, options, []);
+  saveIllustratorFile(model, options);
 
 /** The bytes `saveIllustratorPdf` saves, joined in one array. */
 export const writeIllustratorPdf = (model: IllustratorDocument, options: WriteIllustratorPdfOptions = {}): Uint8Array<ArrayBuffer> =>

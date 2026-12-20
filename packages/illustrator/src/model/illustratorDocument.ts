@@ -8,7 +8,7 @@ export type Point = readonly [x: Coordinate, y: Coordinate];
 /** Bleed around an artboard, the same on every side or per side, in points. */
 export type Bleed = Coordinate | { readonly top: Coordinate; readonly right: Coordinate; readonly bottom: Coordinate; readonly left: Coordinate };
 
-/** Print-production artwork on one or more artboards, written as one visible PDF page per artboard and an Illustrator-native layer copy. The writer writes one artboard and refuses more. `Samples` is how its rasters hold their samples: in arrays, as the reader gives them, or also as compressed planes, as the writer takes them. */
+/** Print-production artwork on one or more artboards, written as one visible PDF page per artboard and an Illustrator-native layer copy. `Samples` is how its rasters hold their samples: in arrays, as the reader gives them, or also as compressed planes, as the writer takes them. */
 export interface IllustratorDocument<Samples extends RasterSamples = RasterSamples> {
   /** At least one artboard; artboard i is PDF page i. Every point in the layers is measured from the first artboard's lower-left corner, with y increasing upward. */
   readonly artboards: ReadonlyArray<Artboard>;
@@ -60,7 +60,7 @@ export interface PathGeometry {
 export interface Subpath {
   readonly start: Point;
   readonly segments: ReadonlyArray<Segment>;
-  /** Whether a straight line joins the end back to the start, as `h` does (ISO 32000-1:2008, 8.5.2.1); a fill and a clip enclose the same area either way, and only a stroke differs. `true` by default; the writer refuses `false`. */
+  /** Whether a straight line joins the end back to the start, as `h` does (ISO 32000-1:2008, 8.5.2.1); a fill and a clip enclose the same area either way, and only a stroke differs. `true` by default. */
   readonly closed?: boolean;
 }
 
@@ -125,7 +125,7 @@ export interface DashPattern {
 /**
  * A path's stroke paint, width and style, knocking out by default.
  *
- * The style defaults are the ones the writer draws: butt caps, miter joins, a miter limit of 10 and a solid line, which are also the defaults of ISO 32000-1:2008, 8.4.1, Table 52. The writer refuses any other value.
+ * The style defaults, butt caps, miter joins, a miter limit of 10 and a solid line, are those of ISO 32000-1:2008, 8.4.1, Table 52.
  */
 export interface Stroke {
   readonly paint: Paint;

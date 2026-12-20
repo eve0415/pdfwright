@@ -4,6 +4,8 @@ import type {
   FillRule,
   IllustratorDocument,
   Item,
+  LineCap,
+  LineJoin,
   Paint,
   PathGeometry,
   PathItem,
@@ -14,7 +16,7 @@ import type {
   Subpath,
 } from '../model/illustratorDocument.ts';
 
-import { UnsupportedFeatureError, ValidationError, createDocument, listColorants, loadDocument, md5, mm, pdfDate, pt, rect, rgb } from '@pdfwright/core';
+import { ValidationError, createDocument, listColorants, loadDocument, md5, mm, pdfDate, pt, rect, rgb } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -24,7 +26,6 @@ import { writeNative } from '../native/writeNative.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 import { readIllustratorPdf } from '../testing/readIllustratorPdf.ts';
-import { writeUnchecked } from '../testing/writeUnchecked.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { readNative } from './readNative.ts';
@@ -617,10 +618,16 @@ const anyArtworkNumbers: NumberDomain = { ...anyNumbers, derived: nativeNumbers.
 const lockField = fc.option(fc.boolean(), { nil: undefined }).map(locked => (locked === undefined ? {} : { locked }));
 const anchorField = fc.option(fc.constantFrom<Anchor>('corner', 'smooth'), { nil: undefined }).map(anchor => (anchor === undefined ? {} : { anchor }));
 const overprintField = fc.option(fc.boolean(), { nil: undefined }).map(overprint => (overprint === undefined ? {} : { overprint }));
-// The stroke style and closing fields, absent or set to the default the writer draws.
-const closedField = fc.boolean().map(set => (set ? { closed: true } : {}));
-const defaultStyleFields = fc.record(
-  { cap: fc.constant('butt' as const), join: fc.constant('miter' as const), miterLimit: fc.constant(10), dash: fc.constant({ array: [], phase: 0 }) },
+// The closing field and the stroke style fields, each absent, at its default or at another value; the dash lengths and phase are numbers the native copy stores exactly.
+const closedField = fc.option(fc.boolean(), { nil: undefined }).map(closed => (closed === undefined ? {} : { closed }));
+const dashNumber = (min: number): fc.Arbitrary<number> => fc.integer({ min, max: 9 * 1024 }).map(value => value / 1024);
+const styleFields = fc.record(
+  {
+    cap: fc.constantFrom<LineCap>('butt', 'round', 'projecting'),
+    join: fc.constantFrom<LineJoin>('miter', 'round', 'bevel'),
+    miterLimit: fc.constantFrom(1, 2.5, 10),
+    dash: fc.oneof(fc.constant({ array: [], phase: 0 }), fc.record({ array: fc.array(dashNumber(1), { minLength: 1, maxLength: 4 }), phase: dashNumber(0) })),
+  },
   { requiredKeys: [] },
 );
 // One alternate per spot name, because the model refuses one name with two alternates.
@@ -664,7 +671,7 @@ const modelsFrom = ({ real, quadratics, derived = real }: NumberDomain): fc.Arbi
   );
   const fillArbitrary = fc.tuple(paintArbitrary, overprintField).map(([paint, overprint]): Fill => ({ paint, ...overprint }));
   const strokeArbitrary = fc
-    .tuple(paintArbitrary, real(0, 10), overprintField, defaultStyleFields)
+    .tuple(paintArbitrary, real(0, 10), overprintField, styleFields)
     .map(([paint, width, overprint, style]): Stroke => ({ paint, width, ...overprint, ...style }));
   const pathArbitrary = fc
     .tuple(geometryArbitrary, fillArbitrary, fc.option(strokeArbitrary, { nil: undefined }), fc.boolean(), lockField)
@@ -744,77 +751,32 @@ const modelsFrom = ({ real, quadratics, derived = real }: NumberDomain): fc.Arbi
   );
 };
 
-const geometry = (value: PathGeometry): PathGeometry => ({ ...value, subpaths: value.subpaths.map(({ start, segments }) => ({ start, segments })) });
+const geometry = (value: PathGeometry): PathGeometry => ({
+  ...value,
+  subpaths: value.subpaths.map(({ start, segments, closed }) => (closed === false ? { start, segments, closed } : { start, segments })),
+});
 
-// Removes every closing and stroke style field, which the generated models only ever set to the default.
+// Removes every closing and stroke style field that holds its default.
 const withoutDefaultFields = (items: ReadonlyArray<Item>): Array<Item> =>
   items.map((item): Item => {
     if (item.kind === 'path') {
       if (item.stroke === undefined) {
         return { ...item, geometry: geometry(item.geometry) };
       }
-      const { paint, width, overprint } = item.stroke;
-      return { ...item, geometry: geometry(item.geometry), stroke: overprint === undefined ? { paint, width } : { paint, width, overprint } };
+      const { cap = 'butt', join = 'miter', miterLimit = 10, dash, ...rest } = item.stroke;
+      const style = {
+        ...(cap === 'butt' ? null : { cap }),
+        ...(join === 'miter' ? null : { join }),
+        ...(miterLimit === 10 ? null : { miterLimit }),
+        ...(dash === undefined || dash.array.length === 0 ? null : { dash }),
+      };
+      return { ...item, geometry: geometry(item.geometry), stroke: { ...rest, ...style } };
     }
     if (item.kind === 'clipGroup') {
       return { ...item, clip: geometry(item.clip), items: withoutDefaultFields(item.items) };
     }
     return item.kind === 'group' ? { ...item, items: withoutDefaultFields(item.items) } : item;
   });
-
-/** One value the writer refuses: an open subpath of a painted path or of a clip, or a stroke style other than the default. */
-type NonDefault = { readonly kind: 'open' } | { readonly kind: 'style'; readonly style: Partial<Pick<Stroke, 'cap' | 'join' | 'miterLimit' | 'dash'>> };
-const nonDefaultArbitrary: fc.Arbitrary<NonDefault> = fc.oneof(
-  fc.constant({ kind: 'open' } as const),
-  fc
-    .oneof(
-      fc.constantFrom<Partial<Pick<Stroke, 'cap' | 'join' | 'miterLimit' | 'dash'>>>(
-        { cap: 'round' },
-        { cap: 'projecting' },
-        { join: 'round' },
-        { join: 'bevel' },
-        { miterLimit: 4 },
-        { miterLimit: 1 },
-      ),
-      fc.tuple(fc.array(fc.integer({ min: 1, max: 9 }), { minLength: 1, maxLength: 4 }), fc.nat(5)).map(([array, phase]) => ({ dash: { array, phase } })),
-    )
-    .map(style => ({ kind: 'style', style }) as const),
-);
-
-// Applies the value to the slot-th place that can hold it, counting places in paint order through nested groups, and reports whether one was found.
-const withNonDefault = (document: IllustratorDocument, value: NonDefault, slot: number) => {
-  let remaining = slot;
-  let applied = false;
-  const take = (): boolean => {
-    if (applied || remaining > 0) {
-      remaining -= 1;
-      return false;
-    }
-    applied = true;
-    return true;
-  };
-  const open = (geometry: PathGeometry): PathGeometry => ({
-    ...geometry,
-    subpaths: geometry.subpaths.map(subpath => (value.kind === 'open' && take() ? { ...subpath, closed: false } : subpath)),
-  });
-  const visit = (items: ReadonlyArray<Item>): Array<Item> =>
-    items.map((item): Item => {
-      if (item.kind === 'path') {
-        const geometry = open(item.geometry);
-        if (value.kind === 'style' && item.stroke !== undefined && take()) {
-          return { ...item, geometry, stroke: { ...item.stroke, ...value.style } };
-        }
-        return { ...item, geometry };
-      }
-      if (item.kind === 'clipGroup') {
-        return { ...item, clip: open(item.clip), items: visit(item.items) };
-      }
-      return item.kind === 'group' ? { ...item, items: visit(item.items) } : item;
-    });
-  const layers = document.layers.map(layer => ({ ...layer, items: visit(layer.items) }));
-  const changed: IllustratorDocument = { ...document, layers };
-  return { document: changed, applied };
-};
 
 describe('properties', () => {
   it('round trips colorant bytes whose names differ into a model that validates', () => {
@@ -849,7 +811,7 @@ describe('properties', () => {
     );
   });
 
-  // The fields this package reads but does not write leave its output as it was when they hold their defaults, and every place one can hold another value is refused.
+  // The closing and stroke style fields leave the output as it is without them when they hold their defaults.
   it('writes the same bytes whether the closing and stroke style fields are absent or hold their defaults', () => {
     fc.assert(
       fc.property(modelsFrom(nativeNumbers), generated => {
@@ -857,33 +819,6 @@ describe('properties', () => {
         const expected = writeIllustratorPdf(bare);
         expect(comparison(writeIllustratorPdf(generated), expected)).toStrictEqual([expected.byteLength, -1]);
         expect(readNative(writeNative(bare).bytes, date).document).toStrictEqual(normalizeModel(generated));
-      }),
-    );
-  });
-
-  it('refuses to write an open subpath or a stroke style other than the default anywhere in the artwork, with the reason that names it', () => {
-    fc.assert(
-      fc.property(modelsFrom(nativeNumbers), nonDefaultArbitrary, fc.nat(), (generated, value, slot) => {
-        const { document, applied } = withNonDefault(generated, value, slot % 8);
-        fc.pre(applied);
-        const reason = value.kind === 'open' ? 'illustrator-open-path' : 'illustrator-stroke-style';
-        const write = (): void => {
-          writeIllustratorPdf(document);
-        };
-        expect(write).toThrow(UnsupportedFeatureError);
-        expect(write).toThrow(expect.objectContaining({ reason }));
-        expect(() => writeNative(document)).toThrow(expect.objectContaining({ reason }));
-      }),
-    );
-  });
-
-  // The internal path writes what the public one refuses, so a subpath left open in a path, a compound path's member or a clip at any depth reads back open.
-  it('reads an open subpath anywhere in the artwork back through the internal path', () => {
-    fc.assert(
-      fc.property(modelsFrom(nativeNumbers), fc.nat(), (generated, slot) => {
-        const { document, applied } = withNonDefault(generated, { kind: 'open' }, slot % 8);
-        fc.pre(applied);
-        expect(readIllustratorPdf(writeUnchecked(document)).document).toStrictEqual(normalizeModel(document));
       }),
     );
   });
