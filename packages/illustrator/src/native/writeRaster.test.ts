@@ -227,4 +227,27 @@ describe('native rasters at compatibility 17', () => {
     expect(refused).toThrow(ValidationError);
     expect(refused).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
   });
+
+  // The full-tint samples are made for the first width read, so the size lines and byte counts have to come from that read too.
+  it('reads the size of a spot raster without samples once', () => {
+    let reads = 0;
+    const raster: RasterItem = {
+      kind: 'raster',
+      get width() {
+        reads++;
+        return reads === 1 ? 64 : 1;
+      },
+      height: 1,
+      bounds: { x: 0, y: 0, width: 64, height: 1 },
+      color: { space: 'spot', spot: white },
+      alpha: alphaSamples,
+    };
+    const bytes = render(raster, { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() });
+    const text = latin1(bytes);
+    expect(text).toContain('] 64 1 2 Xh\r');
+    expect(text).toContain('%%BeginData: 67\rXI\n');
+    const start = text.indexOf('XI\n') + 3;
+    expect(bytes.slice(start, start + 128)).toStrictEqual(concat(new Uint8Array(64), alphaSamples));
+    expect(text.slice(start + 128)).toMatch(/^%%EndData\rXH\r/u);
+  });
 });
