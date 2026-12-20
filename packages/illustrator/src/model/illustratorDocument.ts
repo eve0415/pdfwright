@@ -195,7 +195,7 @@ export interface Group<Samples extends RasterSamples = RasterSamples> {
   readonly isolated?: boolean;
   /**
    * The blend mode the group is composited with as a whole, one of the 16 standard blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137, `'Normal'` when omitted.
-   * Its items are blended inside the group under Normal (11.6.6). `'Darken'`, `'Lighten'`, `'HardLight'` and `'SoftLight'`, whose native codes are not confirmed, raise `UnsupportedFeatureError` with reason `illustrator-blend-mode`, and any other value `ValidationError` with reason `illustrator-model`, before anything is written.
+   * Inside the group the blend mode starts again at Normal, its initial value (11.6.6). `'Darken'`, `'Lighten'`, `'HardLight'` and `'SoftLight'`, whose native codes are not confirmed, raise `UnsupportedFeatureError` with reason `illustrator-blend-mode`, and any other value `ValidationError` with reason `illustrator-model`, before anything is written.
    */
   readonly blendMode?: NonNullable<GraphicsStateOptions['blendMode']>;
   readonly items: ReadonlyArray<Item<Samples>>;

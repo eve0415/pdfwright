@@ -44,7 +44,7 @@ export const writeNativeCopy = (
   const layerWriter = createNativeWriter();
   const yOffset = options.nativeOrigin === 'artboard-top-left' ? -number(firstArtboard(document).height) : 0;
   const xmlIdentifiers = layerXmlIdentifiers(document.layers.map(layer => layer.name));
-  // A transparency line stays in effect across layers until another replaces it, so one state follows the whole stream.
+  // Which object Illustrator applies a transparency line to is not known, so one state follows the whole stream, across layers.
   const transparencyState: TransparencyState = { value: 'neutral' };
   for (const [index, layer] of document.layers.entries()) {
     writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset, compatibility, planes, transparencyState });
