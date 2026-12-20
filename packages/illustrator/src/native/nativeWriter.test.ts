@@ -123,14 +123,19 @@ describe('native writer batches', () => {
     { name: 'last token at byte 65,536', tokens: ['x'.repeat(65_534), 'y'], lengths: [65_536, 1] },
     { name: 'last token at byte 65,537', tokens: ['x'.repeat(65_535), 'y'], lengths: [65_536, 2] },
   ])('keeps every byte of a line with its $name', ({ tokens, lengths }) => {
-    const writer = createNativeWriter();
-    writer.line(...tokens);
+    // `chunks` and `finish()` flush the batch, so `digest()` and `runs()` each read a writer of their own.
+    const written = (): NativeWriter => {
+      const writer = createNativeWriter();
+      writer.line(...tokens);
+      return writer;
+    };
+    const writer = written();
     const expected = encoder.encode(`${tokens.join(' ')}\r`);
     expect(writer.offset).toBe(expected.length);
     expect(chunkLengths(writer)).toStrictEqual(lengths);
     expect(writer.finish()).toStrictEqual(expected);
-    expect(writer.digest()).toStrictEqual(md5(expected));
-    expect(inflated(writer.runs())).toStrictEqual(expected);
+    expect(written().digest()).toStrictEqual(md5(expected));
+    expect(inflated(written().runs())).toStrictEqual(expected);
   });
 
   // `encodeInto` never splits a scalar value, so a string token whose character would cross the batch ends that batch before it; a `{ utf8 }` token is copied across.
