@@ -15,6 +15,7 @@ import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
 import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { documentVersion } from '../../document/documentVersion.ts';
 import { HeldBytes } from '../../document/heldBytes.ts';
+import { currentMeter } from '../../document/operation.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
@@ -45,7 +46,7 @@ const PDF_1_7 = 17;
 /** One optional content group that OCProperties OCGs lists (ISO 32000-1:2008, 8.11.2.1 and 8.11.4.2). */
 export interface OptionalContentGroupEntry {
   readonly reference: PdfReference;
-  /** The group's Name decoded as `readTextString` decodes it for the document; undefined when Name is missing or not a string. */
+  /** The group's Name decoded as `readTextString` decodes it for the document; undefined when Name is missing or not a string. Frozen, with its `languages`, and one object shared by every name and label of the inventory read from the same string object. */
   readonly name: TextString | undefined;
   /** A copy of the bytes of the Name string, in an array of its own that the caller may change; undefined when `name` is. */
   readonly nameBytes: Uint8Array<ArrayBuffer> | undefined;
@@ -69,7 +70,7 @@ export interface OptionalContentGroupEntry {
 
 /**
  * A node of the default configuration's Order tree (ISO 32000-1:2008, Table 101): a group, with the array that follows it as its `children`, or a collection, an array that follows no group, with the text string that is its first element as its `label`.
- * Node lists are frozen; an array that the file reaches from several places through one indirect object gives one list, shared by every node that holds it.
+ * Node lists are frozen; an array that the file reaches from several places through one indirect object gives one list, shared by every node that holds it. A label is frozen, with its `languages`, and labels and group names read from one string object share one label.
  */
 export type OptionalContentOrderNode =
   | { readonly kind: 'group'; readonly reference: PdfReference; readonly children: ReadonlyArray<OptionalContentOrderNode> }
@@ -237,12 +238,27 @@ const readInventory = (parts: DocumentInternals, reads: Reads): Catalog => {
     }
   }
   let version: number | undefined;
-  const decode = (bytes: Uint8Array): TextString => {
-    if (!utf8Marked(bytes)) {
-      return decodeTextString(bytes, PDF_1_7);
+  // Each string decoded, by reference where it is an indirect object and by its bytes where it is direct, so that a string the file shares gives one TextString however many labels and names read it, also when the parsed-object cache has dropped it and a read parses it again.
+  const byReference = new Map<string, TextString>();
+  const byBytes = new WeakMap<Uint8Array, TextString>();
+  const decode = (bytes: Uint8Array, item: PdfDirectObject | undefined): TextString => {
+    // Each read counts the string's bytes, as mergeOptionalContent counts each label it reads, so that a string shared by many labels and names counts once for each (CWE-400).
+    currentMeter().charge(bytes.length);
+    const key = item?.kind === 'reference' ? keyOf(item) : undefined;
+    const known = key === undefined ? byBytes.get(bytes) : byReference.get(key);
+    if (known !== undefined) {
+      return known;
     }
-    version ??= documentVersion(parts);
-    return decodeTextString(bytes, version);
+    const decoded = decodeTextString(bytes, utf8Marked(bytes) ? (version ??= documentVersion(parts)) : PDF_1_7);
+    // TextString is mutable, so the one that every label and name sharing the string holds is frozen.
+    Object.freeze(decoded.languages);
+    const text = Object.freeze(decoded);
+    if (key === undefined) {
+      byBytes.set(bytes, text);
+    } else {
+      byReference.set(key, text);
+    }
+    return text;
   };
   const { intents: used, states } = configuration;
   // Each group met, by reference, true for one listed as a group.
@@ -333,14 +349,22 @@ const groupEntry = (
     readonly reference: PdfReference;
     readonly entries: PdfDictionaryEntries;
     readonly failed: (failure: Failure) => void;
-    readonly decode: (bytes: Uint8Array) => TextString;
+    readonly decode: (bytes: Uint8Array, item: PdfDirectObject | undefined) => TextString;
     readonly locked: boolean;
   },
   defaultState: 'on' | 'off',
   used: ReadonlySet<string> | 'all',
 ): Catalog['groups'][number] => {
-  const nameValue = reads.read(entries.get(NAME), failed);
-  const nameBytes = nameValue?.kind === 'string' ? copiedBytes(nameValue.bytes, 'an optional content group name') : undefined;
+  const nameItem = entries.get(NAME);
+  const nameValue = reads.read(nameItem, failed);
+  let name: TextString | undefined;
+  let nameBytes: Uint8Array<ArrayBuffer> | undefined;
+  if (nameValue?.kind === 'string') {
+    // The copy counts the name's bytes, and decoding them counts them again.
+    currentMeter().charge(nameValue.bytes.length);
+    nameBytes = copiedBytes(nameValue.bytes, 'an optional content group name');
+    name = decode(nameValue.bytes, nameItem);
+  }
   // ISO 32000-1:2008, Table 98: Intent defaults to View.
   const intents = reads.names(entries.get(INTENT), failed) ?? ['View'];
   const usage = reads.dictionary(entries.get(USAGE), failed);
@@ -351,7 +375,7 @@ const groupEntry = (
   };
   return {
     reference: { kind: 'reference', objectNumber: reference.objectNumber, generation: reference.generation },
-    name: nameBytes === undefined ? undefined : decode(nameBytes),
+    name,
     nameBytes,
     defaultState,
     locked,
@@ -367,7 +391,7 @@ const groupEntry = (
  * A document without OCProperties has no groups and no order. An OCGs entry that is not a reference, or that names an object other than a dictionary of Type OCG, is left out with an `optional-content` warning, and a free or stale reference is left out; an object that cannot be read is left out with a `content-unreadable` warning and makes `complete` false. The default configuration's own problems, such as a BaseState of OFF, are warned as `renderPage` and the inspections warn them.
  * In the Order tree, an array without a label right after a listed group is that group's children, any other array is a collection, and a reference to a group OCGs does not list is left out, so an array after it is a collection; an array reached again while it is being read is left out with an `optional-content` warning. Since each list is shared, a list read where it leads back to an array being read keeps that cut wherever else the file reaches it.
  * Unless `pages` is empty, it then walks the content of each page `pages` selects, every page by default, with the appearances of its printable annotations by default, to fill each group's `namedOn` and `paintedOn` and the inventory's `unlayeredPaintOn` (ISO 32000-1:2008, 8.11.3.2 and 8.11.3.3). Optional content is not applied, so a group off by default still reads as painted, and every draw of a form is walked and counted against the limits. A paint leaves a mark as `walkPaints` judges it before resolving a colour, with optional content not applied: a path fill or stroke, a shading, an image or image mask, and text in render modes 0 to 2 and 4 to 6 paint, and so does Type 3 text in mode 7, since only mode 3 affects text in a Type 3 font (9.3.6); a path that only clips, text in mode 3 and other text in mode 7, a paint at alpha 0 (11.3.3), a paint in a soft mask's group and a paint with no pattern chosen in a Pattern space leave none, but an image or image mask leaves one at any alpha of its own, unless a transparency group it is in has alpha 0, and a paint in a Type 3 glyph procedure leaves none only when both alpha constants are 0. An annotation without an appearance to walk paints nothing. Damaged content of a page becomes warnings, whose detail starts with the page index, and makes `complete` false.
- * A value that loadDocument did not return, a `pages` that is not an array of page indexes, an `annotations` outside its type, or a `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` that is not a non-negative safe integer, throws InvalidArgumentError. Content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits throws ResourceLimitError. More than 1,000,000 array entries read by the catalog read, or by the page walks, throws ResourceLimitError `optional-content-entries`, an Order that nests more than 32 arrays throws ResourceLimitError `optional-content-order-depth`, and a read past `maxProcessedBytes` or a reservation past `maxHeldBytes` throws ResourceLimitError `max-processed-bytes` or `max-held-bytes`.
+ * A value that loadDocument did not return, a `pages` that is not an array of page indexes, an `annotations` outside its type, or a `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` that is not a non-negative safe integer, throws InvalidArgumentError. Content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits throws ResourceLimitError. Each read of an Order label counts the label's bytes against `maxProcessedBytes`, and each group's Name counts its bytes twice, for the copy in `nameBytes` and for its decoding, however many labels and names share one string. More than 1,000,000 array entries read by the catalog read, or by the page walks, throws ResourceLimitError `optional-content-entries`, an Order that nests more than 32 arrays throws ResourceLimitError `optional-content-order-depth`, and a read past `maxProcessedBytes` or a reservation past `maxHeldBytes` throws ResourceLimitError `max-processed-bytes` or `max-held-bytes`.
  */
 export const listOptionalContent = (document: LoadedDocument, options: ListOptionalContentOptions = {}): OptionalContentInventory =>
   withCappedDocumentOperation(document, processedBytesCap('listOptionalContent', options), () => {
