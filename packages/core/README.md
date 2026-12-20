@@ -1519,7 +1519,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `max-source-read-bytes` — Bytes one operation asks the `read` of a loaded document's RandomAccessSource for, bounded by maxSourceReadBytes.
 - `max-structure-bytes` — Bytes one placement processes reading source objects it does not copy, bounded by maxStructureBytes.
 - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
-- `max-tint-evaluation-bytes` — Bytes the tint transform evaluations of the Separation images that `convertPageToItems` of `@pdfwright/illustrator` converts count in one call, bounded by maxTintEvaluationBytes.
+- `max-tint-evaluation-bytes` — Bytes the tint transform evaluations of the Separation images that `convertPageToItems` of `@pdfwright/illustrator` converts count in one call, with the decoded data of the function streams the call holds for them, bounded by maxTintEvaluationBytes.
 - `max-token-bytes` — Source bytes of a name, number or keyword, bounded by maxTokenBytes.
 - `max-vertical-lookups` — Distinct lookups a font's vert features name, bounded by maxVerticalLookups.
 - `max-vertical-substitutions` — Glyphs the Coverage tables of the single substitutions of a font's vert lookups cover in all, bounded by maxVerticalSubstitutions.
