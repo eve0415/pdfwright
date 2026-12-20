@@ -228,7 +228,7 @@ describe('native rasters at compatibility 17', () => {
     expect(refused).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
   });
 
-  // The full-tint samples are made for the first width read, so the size lines and byte counts have to come from that read too.
+  // The full-tint samples are made for the first width read, so the size lines, scales and byte counts have to come from that read too.
   it('reads the size of a spot raster without samples once', () => {
     let reads = 0;
     const raster: RasterItem = {
@@ -244,10 +244,33 @@ describe('native rasters at compatibility 17', () => {
     };
     const bytes = render(raster, { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() });
     const text = latin1(bytes);
-    expect(text).toContain('] 64 1 2 Xh\r');
-    expect(text).toContain('%%BeginData: 67\rXI\n');
+    expect(reads).toBe(1);
+    expect(text).toContain('\r[ 1 0 0 1 0 1 ] 64 1 2 Xh\r[ 1 0 0 1 0 1 ] 0 0 64 1 64 1 8 1 1 16 1 2 4 4 0 0\r%%BeginData: 67\rXI\n');
+    expect(text).toContain('\r%_1 /Real (Raster Art Original Scale) ,\r');
     const start = text.indexOf('XI\n') + 3;
     expect(bytes.slice(start, start + 128)).toStrictEqual(concat(new Uint8Array(64), alphaSamples));
     expect(text.slice(start + 128)).toMatch(/^%%EndData\rXH\r/u);
+  });
+});
+
+describe('native rasters framed by one read of their size', () => {
+  // A second read of 2 ** 40 would make the horizontal scale 6 / 2 ** 40, which the native number format rounds to 0.
+  it.each(['pdf', 'illustrator-17'] as const)('declares the scales for the size its samples fill at compatibility %s', compatibility => {
+    let reads = 0;
+    const raster: RasterItem = {
+      kind: 'raster',
+      get width() {
+        reads++;
+        return reads === 1 ? 2 : 2 ** 40;
+      },
+      height: 1,
+      bounds: { x: 0, y: 0, width: 6, height: 1 },
+      color: { space: 'cmyk', samples: Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8) },
+      alpha: Uint8Array.of(255, 128),
+    };
+    const text = latin1(render(raster, { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() }));
+    expect(reads).toBe(1);
+    expect(text).toContain('\r[ 3 0 0 1 0 1 ] 2 1 0 Xh\r[ 3 0 0 1 0 1 ] 0 0 2 1 2 1 8 4 1 18 1 0 4 4 0 0\r%%BeginData: 11\rXI\n');
+    expect(text).toContain('\r%_3 /Real (Raster Art Original Scale) ,\r');
   });
 });

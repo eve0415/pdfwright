@@ -32,10 +32,16 @@ const writeUuid = (writer: NativeWriter, key: string, uuid: string): void => {
   writer.line(` /UnicodeString (${key}) ,`);
 };
 
-/** The tokens of a raster's placement matrix as the native copy stores them: the per-pixel scales and the image's top-left corner, with y moved by `yOffset`. */
-export const rasterMatrix = (item: RasterItem, yOffset: number): readonly [string, string, string, string, string, string] => {
-  const scaleX = number(item.bounds.width) / item.width;
-  const scaleY = number(item.bounds.height) / item.height;
+/** The pixel size of a raster, read once so that its samples, byte counts, size lines and scales agree. */
+interface RasterSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+/** The tokens of a raster's placement matrix as the native copy stores them: the per-pixel scales for a raster of `size` and the image's top-left corner, with y moved by `yOffset`. */
+export const rasterMatrix = (item: RasterItem, { width, height }: RasterSize, yOffset: number): readonly [string, string, string, string, string, string] => {
+  const scaleX = number(item.bounds.width) / width;
+  const scaleY = number(item.bounds.height) / height;
   const tx = number(item.bounds.x);
   const ty = number(item.bounds.y) + number(item.bounds.height) + yOffset;
   const zero = formatNativeNumber(0);
@@ -48,12 +54,6 @@ interface NativeColorPlane {
   readonly components: 1 | 4;
   /** The placement line's kind: 0 for CMYK, 3 for a one-component plate whose ink amounts are stored as given, and 2 for one stored as 255 less each ink amount. */
   readonly kind: '0' | '2' | '3';
-}
-
-/** The pixel size of a raster, read once so that its samples, byte counts and size lines agree. */
-interface RasterSize {
-  readonly width: number;
-  readonly height: number;
 }
 
 const colorPlane = ({ color }: RasterItem, { width, height }: RasterSize, planes: RasterPlaneStore, compatibility: NativeCompatibility): NativeColorPlane => {
@@ -115,7 +115,7 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   };
   const color = nativePlane(samples, components, kind === '2');
   const alpha = nativePlane(item.alpha, 1, false);
-  const tokens = rasterMatrix(item, options.yOffset ?? 0);
+  const tokens = rasterMatrix(item, { width, height }, options.yOffset ?? 0);
   const matrix = `[ ${tokens.join(' ')} ]`;
   writeRasterFill(writer, item);
   writer.line('0 1 0 0 0 Xy');
