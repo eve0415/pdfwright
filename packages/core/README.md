@@ -108,7 +108,7 @@ A soft mask is a plane of one component with its own dimensions.
 `FlateRun.md5()` of a run made without its digest throws `InvalidArgumentError`, and so does `createFlateRunEncoder` for another level or an `md5` that is not a boolean.
 Level 0 stores the bytes as they are, for data that does not compress.
 Runs of different levels join into one stream, whose zlib header always names the default algorithm, because its FLEVEL field is a hint that decompression does not need (RFC 1950, 2.2).
-An image plane's run is always made at level 6 and with its digest.
+`createImagePlaneEncoder(layout, { level, md5 })` makes a plane's run with the same options, checked after the layout, and with none at level 6 and with its digest; the Illustrator writer reads `md5()` of every raster plane, so a plane it writes needs its digest.
 
 Encoded data goes through `prepareFlateImage` for a zlib stream and `prepareJpegImage` for a JPEG, each returning the same `PreparedImage`, with `bytes` below holding the complete zlib stream:
 
