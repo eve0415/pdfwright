@@ -7,7 +7,9 @@ import type {
   PathItem,
   Point,
   ProcessSwatch,
+  RasterBounds,
   RasterItem,
+  RasterMatrix,
   SpotColor,
   Stroke,
   Subpath,
@@ -19,11 +21,13 @@ import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, add, fo
 import { isUint8Array } from '../isUint8Array.ts';
 import { isCodedBlendMode, isUnconfirmedBlendMode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
+import { rasterMatrix } from '../native/writeRaster.ts';
 
 import { ARTBOARD_LIMIT, matchesArtboard } from './artboardPages.ts';
 import { coordinateNumber } from './coordinateNumber.ts';
 import { firstArtboard } from './firstArtboard.ts';
 import { plateSpot, swatchNameKey, swatchPlate } from './processSwatch.ts';
+import { matrixCorners, singularMatrix } from './rasterMatrix.ts';
 import { sameAlternate } from './spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from './spotName.ts';
 
@@ -74,6 +78,15 @@ export const strokeStyleProblem = ({ miterLimit = 10, dash }: Pick<Stroke, 'mite
     return 'a positive dash length cannot round to 0';
   }
   return coordinateNumber(dash.phase) < 0 ? 'dash phase cannot be negative' : undefined;
+};
+
+/** Whether a raster of `size` pixels placed by `matrix` has no area: its 2×2 part is singular as given, or as the native copy writes it, whose first four tokens do not depend on the native origin. */
+export const rasterWithoutArea = (matrix: RasterMatrix, size: { readonly width: number; readonly height: number }): boolean => {
+  const tokens = rasterMatrix({ matrix }, size, 0);
+  // A token holds at most 15 significant digits, so the number it parses to prints as the token itself.
+  return (
+    singularMatrix([matrix[0], matrix[1], matrix[2], matrix[3]]) || singularMatrix([Number(tokens[0]), Number(tokens[1]), Number(tokens[2]), Number(tokens[3])])
+  );
 };
 
 /** The lowest and highest native coordinate on one axis of the Illustrator canvas, whose 16383 points the first artboard's size along that axis centres it in; a coordinate outside them is refused. */
@@ -524,21 +537,12 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       throw new ValidationError(problem, 'illustrator-model');
     }
   };
-  const checkRaster = (item: RasterItem): void => {
-    knownFields(item, ['kind', 'locked', 'width', 'height', 'bounds', 'color', 'alpha'], 'raster');
-    optionalBoolean(item.locked, 'raster locked');
-    knownFields(item.bounds, ['x', 'y', 'width', 'height'], 'raster bounds');
-    if (!Number.isSafeInteger(item.width) || !Number.isSafeInteger(item.height) || item.width <= 0 || item.height <= 0) {
-      throw new ValidationError('raster dimensions must be positive integers', 'illustrator-model');
-    }
-    const pixels = item.width * item.height;
-    if (!Number.isSafeInteger(pixels)) {
-      throw new ValidationError('raster pixel count is too large', 'illustrator-model');
-    }
-    const x = coordinate(item.bounds.x);
-    const y = coordinate(item.bounds.y);
-    const rasterWidth = positive(item.bounds.width, 'raster width');
-    const rasterHeight = positive(item.bounds.height, 'raster height');
+  const checkBounds = (item: RasterItem, bounds: RasterBounds): void => {
+    knownFields(bounds, ['x', 'y', 'width', 'height'], 'raster bounds');
+    const x = coordinate(bounds.x);
+    const y = coordinate(bounds.y);
+    const rasterWidth = positive(bounds.width, 'raster width');
+    const rasterHeight = positive(bounds.height, 'raster height');
     if (rasterWidth === 0 || rasterHeight === 0) {
       throw new ValidationError('raster placement must have positive size', 'illustrator-model');
     }
@@ -547,6 +551,42 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
     point([x, y]);
     point([x + rasterWidth, y + rasterHeight]);
+  };
+  // Every corner of the parallelogram is checked against the canvas, since a turned raster's extremes can lie at any of them.
+  const checkMatrix = (item: RasterItem & { readonly matrix: RasterMatrix }): void => {
+    const { matrix } = item;
+    const entries: unknown = matrix;
+    if (!Array.isArray(entries) || entries.length !== 6) {
+      throw new ValidationError('raster matrix must have six entries', 'illustrator-model');
+    }
+    for (const entry of matrix) {
+      coordinate(entry, 'raster matrix entry');
+    }
+    for (const corner of matrixCorners(matrix)) {
+      point(corner);
+    }
+    if (rasterWithoutArea(matrix, item)) {
+      throw new ValidationError('raster matrix must have area as given and as the native copy writes it', 'illustrator-model');
+    }
+  };
+  const checkRaster = (item: RasterItem): void => {
+    knownFields(item, ['kind', 'locked', 'width', 'height', 'bounds', 'matrix', 'color', 'alpha'], 'raster');
+    optionalBoolean(item.locked, 'raster locked');
+    if ((item.bounds === undefined) === (item.matrix === undefined)) {
+      throw new ValidationError('raster requires exactly one of bounds and matrix', 'illustrator-model');
+    }
+    if (!Number.isSafeInteger(item.width) || !Number.isSafeInteger(item.height) || item.width <= 0 || item.height <= 0) {
+      throw new ValidationError('raster dimensions must be positive integers', 'illustrator-model');
+    }
+    const pixels = item.width * item.height;
+    if (!Number.isSafeInteger(pixels)) {
+      throw new ValidationError('raster pixel count is too large', 'illustrator-model');
+    }
+    if (item.matrix === undefined) {
+      checkBounds(item, item.bounds);
+    } else {
+      checkMatrix(item);
+    }
     if (!fills(item.alpha, item, 1)) {
       throw new ValidationError('raster alpha length does not match dimensions', 'illustrator-model');
     }
