@@ -18,9 +18,12 @@ import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { renderPage } from '../render/renderPage.ts';
 
+import { cmyk as cmykColor } from './color.ts';
 import { prepareImage } from './image.ts';
 import { createImagePlaneEncoder, imagePlaneFromFlate, isImagePlane, prepareImagePlanes } from './imagePlane.ts';
+import { objectText, pageResource, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -470,5 +473,86 @@ describe('image planes from zlib data', () => {
         }),
       );
     });
+  });
+});
+
+// Ink amounts with no sample in common with their complements, so that a missed or doubled inversion matches neither.
+const ink = Uint8Array.of(0, 3, 40, 200, 251, 130);
+const complement = ink.map(sample => 255 - sample);
+const line = { width: 6, height: 1 } as const;
+
+// The dictionary of each image the page draws, in drawing order, and the page rendered at 72 ppi, where a 6 by 1 pt image fills 6 by 1 pixels and is not reduced.
+const written = (
+  sources: ReadonlyArray<{
+    readonly color: ImagePlane;
+    readonly colorDecode?: 'default' | 'inverted';
+    readonly space: 'Varnish' | 'DeviceCMYK' | 'DeviceGray';
+  }>,
+) => {
+  const document = createDocument();
+  const varnish = document.separation({ name: 'Varnish', alternate: cmykColor(0.1, 0.6, 0.2, 0) });
+  const images = sources.map(({ color, colorDecode, space }) =>
+    document.image({
+      source: prepareImagePlanes(colorDecode === undefined ? { color } : { color, colorDecode }),
+      colorSpace: space === 'Varnish' ? varnish : space,
+    }),
+  );
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(6), pt(1)) }).draw(content => {
+    for (const image of images) {
+      content.image(image, [6, 0, 0, 1, 0, 0]);
+    }
+  });
+  const saved = document.save();
+  const loaded = reload(saved);
+  return {
+    dictionaries: images.map((_, index) => objectText(pageResource(loaded, 0, 'XObject', `Im${String(index + 1)}`))),
+    rgba: renderPage(loadDocument(saved.toBytes()), 0, { size: { kind: 'resolution', pixelsPerInch: 72 } }).rgba,
+  };
+};
+
+// The image dictionaries as written, with the Length of each plane's run.
+const entries = (space: string, length: number, decode: string) =>
+  `<</Type/XObject/Subtype/Image/Width 6/Height 1/BitsPerComponent 8/Filter/FlateDecode/ColorSpace${space}${decode}/Length ${String(length)}>>`;
+
+describe('the colour decode of image planes', () => {
+  it('writes Decode [1 0] for each component when inverted, and keeps the default decode otherwise', () => {
+    const one = planeOf({ ...line, components: 1 }, complement);
+    const four = planeOf({ width: 6, height: 1, components: 4 }, samples(24, 7));
+    const inverted = written([
+      { color: one, colorDecode: 'inverted', space: 'Varnish' },
+      { color: four, colorDecode: 'inverted', space: 'DeviceCMYK' },
+      { color: one, colorDecode: 'inverted', space: 'DeviceGray' },
+    ]).dictionaries;
+    const varnish = '[/Separation /Varnish /DeviceCMYK <</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.1 0.6 0.2 0]/N 1>>]';
+    expect(inverted).toStrictEqual([
+      entries(varnish, 20, '/Decode[1 0]'),
+      entries('/DeviceCMYK', 38, '/Decode[1 0 1 0 1 0 1 0]'),
+      entries('/DeviceGray', 20, '/Decode[1 0]'),
+    ]);
+    for (const colorDecode of [undefined, 'default'] as const) {
+      expect(
+        written([
+          { color: one, ...(colorDecode === undefined ? null : { colorDecode }), space: 'Varnish' },
+          { color: four, ...(colorDecode === undefined ? null : { colorDecode }), space: 'DeviceCMYK' },
+          { color: one, ...(colorDecode === undefined ? null : { colorDecode }), space: 'DeviceGray' },
+        ]).dictionaries,
+      ).toStrictEqual([entries(varnish, 20, '/Decode[0 1]'), entries('/DeviceCMYK', 38, ''), entries('/DeviceGray', 20, '')]);
+    }
+  });
+
+  // ISO 32000-1:2008, 8.9.5.2: under Decode [1 0] a sample c is the tint (255 - c) / 255, the tint of the ink amount 255 - c under the default. Rendered at 1:1, so that no reduction averages the samples before the decode applies.
+  it('renders complement samples under the inverted decode as the ink amounts under the default, and differently under the default', () => {
+    const inkPixels = written([{ color: planeOf({ ...line, components: 1 }, ink), space: 'Varnish' }]).rgba;
+    const complementPlane = planeOf({ ...line, components: 1 }, complement);
+    expect(written([{ color: complementPlane, colorDecode: 'inverted', space: 'Varnish' }]).rgba).toStrictEqual(inkPixels);
+    expect(written([{ color: complementPlane, space: 'Varnish' }]).rgba).not.toStrictEqual(inkPixels);
+  });
+
+  it.each([['invert'], [true], [null]])('refuses the colour decode %j', value => {
+    const color = planeOf({ ...line, components: 1 }, ink);
+    // @ts-expect-error -- The type takes 'default' or 'inverted', and a JavaScript caller can pass anything.
+    expect(() => prepareImagePlanes({ color, colorDecode: value })).toThrow(InvalidArgumentError);
+    // @ts-expect-error -- As above.
+    expect(() => prepareImagePlanes({ color, colorDecode: value })).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
   });
 });
