@@ -26,7 +26,7 @@ export interface MissingFont {
   readonly ordering: string | undefined;
 }
 
-/** Called with each font whose program cannot be drawn, once per font key and request in a page, and so again for a font only when an edit made during the call changed what it is asked with, returning a font program to draw it from, or undefined for none. */
+/** Called with each font whose program cannot be drawn, once per font key and request in a page or a call, and so again for a font only when an edit made during the call changed what it is asked with, returning a font program to draw it from, or undefined for none. */
 export type FontProvider = (font: MissingFont) => Uint8Array | undefined;
 
 /** Carries what a fontProvider threw out of the interpretation, so that no reader on the way treats it as damaged content or a skipped object; renderPage throws the error it carries. */

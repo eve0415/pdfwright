@@ -27,8 +27,10 @@ export class FontPrograms<Value> {
   private held = 0;
   private pinnedBytes = 0;
   // The buffers that values pinned under a Uint8Array key lie in.
-  private readonly pinnedBuffers = new WeakSet<ArrayBufferLike>();
-  private readonly heldBytes: HeldMirror;
+  private pinnedBuffers = new WeakSet<ArrayBufferLike>();
+  private heldBytes: HeldMirror;
+  // The bytes the count the store takes through can still take, which the store keeps its values within by dropping unpinned ones (`holdIn`).
+  private room: (() => number) | undefined = undefined;
 
   constructor(maxBytes: number = DEFAULT_FONT_PROGRAM_BYTES, held?: HeldCount) {
     this.maxBytes = maxBytes;
@@ -38,6 +40,16 @@ export class FontPrograms<Value> {
   /** Gives back what the store took through `held`, when its caller drops it. */
   releaseHeld(): void {
     this.heldBytes.to(0);
+  }
+
+  /**
+   * Takes what the kept values count through `held` in place of the count the store took through before, which must have been given back (`releaseHeld`), and from then on as `held` would at construction; undefined takes through nothing.
+   * With `room`, the bytes `held` can still take, a value added or grown, or bytes reserved, also drop unpinned values least recently used first until they fit within that room, so that values kept from earlier calls give way to those a call reads; past them the count refuses as it would.
+   */
+  holdIn(held: HeldCount | undefined, room?: () => number): void {
+    this.heldBytes = new HeldMirror(held);
+    this.heldBytes.to(this.held);
+    this.room = room;
   }
 
   /** The bytes the kept values count for. */
@@ -135,6 +147,40 @@ export class FontPrograms<Value> {
     this.heldBytes.to(this.held);
   }
 
+  /** Drops unpinned values least recently used first until the store counts `bytes` fewer, or none is left. */
+  shed(bytes: number): void {
+    const target = this.held - bytes;
+    for (const [key, held] of this.entries) {
+      if (this.held <= target) {
+        break;
+      }
+      if (!held.pinned) {
+        this.remove(key, held);
+      }
+    }
+    this.heldBytes.to(this.held);
+  }
+
+  /** Drops every pinned value, and with them the buffers they kept alive. */
+  dropPinned(): void {
+    for (const [key, held] of this.entries) {
+      if (held.pinned) {
+        this.remove(key, held);
+      }
+    }
+    this.pinnedBuffers = new WeakSet();
+    this.heldBytes.to(this.held);
+  }
+
+  /** Drops the value kept under `key`, if any. */
+  delete(key: string | Uint8Array): void {
+    const held = this.entries.get(key);
+    if (held !== undefined) {
+      this.remove(key, held);
+      this.heldBytes.to(this.held);
+    }
+  }
+
   private remove(key: string | Uint8Array, held: Held<Value>): void {
     this.entries.delete(key);
     this.held -= held.bytes;
@@ -150,8 +196,10 @@ export class FontPrograms<Value> {
     if (fixed + bytes > this.maxBytes) {
       return false;
     }
+    // What the values may count once `bytes` are added, as far as the count they are taken through has room.
+    const bound = Math.min(this.maxBytes, this.room === undefined ? Number.POSITIVE_INFINITY : this.held + this.room());
     for (const [key, held] of this.entries) {
-      if (this.held + bytes <= this.maxBytes) {
+      if (this.held + bytes <= bound) {
         break;
       }
       if (!held.pinned && key !== keep) {
