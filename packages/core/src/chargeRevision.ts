@@ -95,5 +95,6 @@
  * They include `walkGeometry` and `extractText` of a page that shows a string in render mode 7 with no font set, whose clip is charged as a clipping path by the walk and leaves the glyph under it no clip to test.
  * They include `walkGeometry` with no parsed-object cache of a page that draws a form that only clips, whose OC entry is a membership dictionary with an indirect OCGs array, an array the walk reads again for the optional content groups of each clip.
  * They include the bytes of each Order label and group Name that `listOptionalContent` reads, a label once for each array it labels and a name twice for each group, for its copy and its decoding, however many of them share one string.
+ * They include `placePage` under a selection of a page whose 84 Type 3 fonts written directly each hold the next in their Resources, the deepest such chain whose copy nests within the default maxNesting, one font more being refused.
  */
-export const CHARGE_REVISION: number = 88;
+export const CHARGE_REVISION: number = 89;

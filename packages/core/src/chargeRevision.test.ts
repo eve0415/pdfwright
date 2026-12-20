@@ -318,6 +318,7 @@ const expectedInputs = {
   selectionStreamsSource: '46dc657cb82330fe053360c4023bbe269e5572fc1418c515fa6139d6e03f2907',
   selectionFormSource: '05ed3bd3387a57f1a035f3f1b787261886101e4f88a8d2abfd0fef20532b2343',
   selectionMembershipSource: '686b1897c7e325abdbf87a25a57777b9747aca984c171d40c7430c95982fbd1c',
+  selectionFontChainSource: 'd15b80ca4425d2d1a58e01643a89b072236db57a60a69123d8a0b81726d88983',
   clipGroupsSource: '651d692c6786d3af6176994f5b6ed005e3243a7031bdebc624e33a80cc64ee88',
   lostTextClipSource: 'd6da984ec9ac9a73ba727cdf7e6b6d67b1fccbaedc4d8fe4fc919774c9469b3d',
   paintGroupsSource: '2faed7479db7eb822dd93e3601a3be0a0281310b5dc97599a2f6ee4d8a9c9b1a',
@@ -1285,6 +1286,29 @@ const selectionSource = (contents: ReadonlyArray<string>): Uint8Array<ArrayBuffe
           number: 30,
           body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</Properties<</A 20 0 R>>>>', '/OC /A BDC 0 0 1 1 re f EMC 0 g 2 2 1 1 re f'),
         },
+      ],
+    },
+  ]).bytes;
+
+// Type 3 font `index` of the chain, whose Resources are object 100 plus `index`.
+const chainFont = (index: number): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</A 9 0 R>>/Encoding<</Type/Encoding/Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1000]/Resources ${String(100 + index)} 0 R>>`;
+// A page showing text in the first of `links` Type 3 fonts written directly, the Resources of each, object 100 plus its index, holding the next in its Font category and a property list no procedure names, and those of the last an indexed colour space; the one procedure, object 9, only selects the next font. A placement under a selection writes the copies of those Resources inside one another, down to the colour space array 4 + 3 * `links` levels deep.
+const fontChainSource = (links: number): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<</F0 ${chainFont(0)}>>>>/Contents 4 0 R>>` },
+        { number: 4, body: streamBody('', 'BT /F0 8 Tf 0 0 1 rg 10 10 Td (A) Tj ET') },
+        { number: 9, body: streamBody('', '1000 0 d0 BT /F0 1 Tf ET') },
+        ...Array.from({ length: links }, (_, index) => ({
+          number: 100 + index,
+          body: `<<${index + 1 < links ? `/Font<</F0 ${chainFont(index + 1)}>>` : '/ColorSpace<</CS[/Indexed/DeviceRGB 0<000000>]>>'}/Properties<</X<<>>>>>>`,
+        })),
       ],
     },
   ]).bytes;
@@ -3975,6 +3999,7 @@ const inputs = {
   selectionStreamsSource: selectionSource(['/OC /A BDC 0 0 1 rg 0 0 10 10 re f', 'EMC /OC /B BDC 1 0 0 rg 20 0 10 10 re f EMC', '0.5 g 40 0 10 10 re f']),
   selectionFormSource: selectionSource(['/Fm Do /OC /B BDC /Fm Do EMC q 1 0 0 1 20 0 cm /Fm Do Q']),
   selectionMembershipSource: selectionMembershipSource(),
+  selectionFontChainSource: fontChainSource(84),
   clipGroupsSource: clipGroupsSource(),
   lostTextClipSource: lostTextClipSource(),
   paintGroupsSource: paintGroupsSource(),
@@ -5211,6 +5236,9 @@ const chargeMeasurements = () => {
       charged(inputs.selectionFormSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [pdfReference(20, 0)] } })),
     'placePage.selectionMembership': () =>
       charged(inputs.selectionMembershipSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [pdfReference(20, 0)] } })),
+    // The deepest chain of Type 3 fonts written directly whose copied Resources nest within the default maxNesting; one more font is refused with max-nesting.
+    'placePage.selectionFontChain': () =>
+      charged(inputs.selectionFontChainSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [] } })),
     // The JPEG's data stays in the source and is read again for the read of the save; with 'copy' the placement reads it into the target a page at a time.
     'placePage.pagedView': () => placedPagedCharge('view'),
     'placePage.pagedCopy': () => placedPagedCharge('copy'),
