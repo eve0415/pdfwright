@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { storedBlockData } from '../testing/storedDeflate.ts';
 
-import { complementHasInk, createRasterPlaneStore, sampleBytes, sampleDigest } from './rasterPlanes.ts';
+import { complementHasInk, createRasterPlaneStore, runIdentity, sampleBytes, sampleIdentity } from './rasterPlanes.ts';
 
 const samples = Uint8Array.of(0, 41, 203, 255, 7, 9);
 const layout = { width: 3, height: 2, components: 1 } as const;
@@ -18,11 +18,26 @@ const compressed = (
   encoder.push(values);
   return encoder.finish();
 };
+// The MD5 digest of a checksum as 4 bytes and a length as 8 bytes, most significant first, written out byte by byte.
+const checksumDigest = (checksum: ReadonlyArray<number>, length: ReadonlyArray<number>): Uint8Array => md5(Uint8Array.from([...checksum, ...length]));
 
 describe('raster samples', () => {
   it('read the same from an array and from a compressed plane', () => {
     expect([sampleBytes(samples), sampleBytes(compressed())]).toStrictEqual([samples, samples]);
-    expect([sampleDigest(samples), sampleDigest(compressed())]).toStrictEqual([md5(samples), md5(samples)]);
+    const identity = { digest: md5(samples), checksum: false };
+    expect([sampleIdentity(samples), sampleIdentity(compressed()), runIdentity(compressed().run)]).toStrictEqual([identity, identity, identity]);
+  });
+
+  // RFC 1950, 9: the Adler-32 checksum of the ASCII string "Wikipedia" is 0x11E60398.
+  it('identify a plane made without a digest by the digest of its checksum and length', () => {
+    const wikipedia = new TextEncoder().encode('Wikipedia');
+    const line = { width: 9, height: 1, components: 1 } as const;
+    const plane = compressed({ md5: false }, wikipedia, line);
+    const expected = { digest: checksumDigest([0x11, 0xe6, 0x03, 0x98], [0, 0, 0, 0, 0, 0, 0, 9]), checksum: true };
+    expect([sampleIdentity(plane), runIdentity(plane.run)]).toStrictEqual([expected, expected]);
+    expect(sampleIdentity(compressed({ md5: false, level: 1 }, wikipedia, line))).toStrictEqual(expected);
+    const changed = wikipedia.with(8, 0x62);
+    expect(sampleIdentity(compressed({ md5: false }, changed, line)).digest).not.toStrictEqual(expected.digest);
   });
 });
 

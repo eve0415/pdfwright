@@ -32,8 +32,30 @@ const zlibBytes = (plane: ImagePlane): Uint8Array => contiguousStreamBytes(joinF
 export const sampleBytes = (samples: RasterSamples): Uint8Array =>
   isUint8Array(samples) ? samples : inflateZlib(zlibBytes(samples), { maxOutputBytes: samples.run.byteLength }).data;
 
-/** The MD5 digest of the samples, the same whichever way they are held. */
-export const sampleDigest = (samples: RasterSamples): Uint8Array => (isUint8Array(samples) ? md5(samples) : samples.run.md5());
+/** The MD5 digest a raster's identifiers are made from, and whether it is the digest of a checksum rather than of the samples. */
+export interface SampleIdentity {
+  readonly digest: Uint8Array;
+  readonly checksum: boolean;
+}
+
+/**
+ * The identity of a run's samples: its MD5 digest, or, for a run made without one, the MD5 digest of its Adler-32 checksum as 4 bytes and its byte length as 8 bytes, each most significant byte first (RFC 1950, 2.2 and 8.2), so that the samples are not inflated again to digest them.
+ * One changed sample always changes the checksum, but compensating changes can keep it, such as +1 and −1 at two samples 65,521 bytes apart.
+ */
+export const runIdentity = (run: FlateRun): SampleIdentity => {
+  if (run.digest === 'md5') {
+    return { digest: run.md5(), checksum: false };
+  }
+  const bytes = new Uint8Array(12);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, run.adler32);
+  view.setBigUint64(4, BigInt(run.byteLength));
+  return { digest: md5(bytes), checksum: true };
+};
+
+/** The identity of the samples, the same whichever way they are held when a plane has its digest. */
+export const sampleIdentity = (samples: RasterSamples): SampleIdentity =>
+  isUint8Array(samples) ? { digest: md5(samples), checksum: false } : runIdentity(samples.run);
 
 /** Whether samples of 255 less each ink amount put ink anywhere: whether a sample is below 255. A plane all of whose samples are 0 is solid without being read; any other is inflated until its first sample below 255. */
 export const complementHasInk = (samples: RasterSamples): boolean => {

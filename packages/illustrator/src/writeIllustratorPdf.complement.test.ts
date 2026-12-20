@@ -165,4 +165,17 @@ describe('one-component rasters of complement samples', () => {
     expect(complementIdentifier).toMatch(/^[0-9a-f-]{36}$/u);
     expect(complementIdentifier).not.toBe(inkIdentifier);
   });
+
+  // Neither the native copy nor the page reads a digest of such a plane: core shares a soft mask by comparing its bytes.
+  it.each(forms)('write colour and alpha planes made without a digest, in the form of %s', compatibility => {
+    const document = documentOf([
+      rasterOf('process', planeOf(complement, { md5: false }), 'complement', planeOf(alpha, { md5: false })),
+      rasterOf('spot', planeOf(ink, { md5: false }), 'ink', planeOf(alpha, { md5: false })),
+    ]);
+    const bytes = writeIllustratorPdf(document, { compatibility });
+    expect(readIllustratorPdf(bytes).document).toStrictEqual(normalizeModel(document));
+    expect(pixels(bytes)).toStrictEqual(
+      pixels(writeIllustratorPdf(documentOf([rasterOf('process', ink, 'ink'), rasterOf('spot', ink, 'ink')]), { compatibility })),
+    );
+  });
 });

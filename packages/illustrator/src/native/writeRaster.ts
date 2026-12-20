@@ -7,7 +7,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
-import { checkPlaneLayout, createRasterPlaneStore, sampleBytes, sampleDigest } from '../model/rasterPlanes.ts';
+import { checkPlaneLayout, createRasterPlaneStore, runIdentity, sampleBytes, sampleIdentity } from '../model/rasterPlanes.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { nameBasedUuidOfDigest } from './nameBasedUuid.ts';
@@ -110,21 +110,22 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   const { width, height } = item;
   const { samples, components, kind, complement } = colorPlane(item, { width, height }, planes, compatibility);
   const oneComponent = components === 1;
-  // The identity of a plane and the role its identifier is made under, which names what the identity digests, so that equal digests of samples of opposite meaning give different identifiers (RFC 9562, 6.5).
+  // The identity of a plane and the role its identifier is made under, which names what the identity digests, so that equal digests of samples of opposite meaning, or of a checksum and of samples, give different identifiers (RFC 9562, 6.5).
   const nativePlane = (values: RasterSamples, count: 1 | 4, role: string, inverted: boolean): { readonly plane: NativePlane; readonly role: string } => {
     const layout = { width, height, components: count };
     // Every compatibility declares the byte count from the layout, including the one that copies the samples uncompressed.
     checkPlaneLayout(values, layout);
     const compressed = () => planes.plane(values, layout);
+    // The form of compatibility 17 is written from compressed planes, so its identifiers come from the digests made as those were compressed; a plane made without a digest is identified by its checksum in both forms, so that it is not inflated for its identifier.
+    const { digest, checksum } = compatibility === 'illustrator-17' ? runIdentity(compressed().run) : sampleIdentity(values);
     return {
       plane: {
         byteLength: width * height * count,
-        // The form of compatibility 17 is written from compressed planes, so its identifiers come from the digests made as those were compressed.
-        identity: compatibility === 'illustrator-17' ? compressed().run.md5() : sampleDigest(values),
+        identity: digest,
         bytes: () => (inverted ? invertedSamples(sampleBytes(values)) : sampleBytes(values)),
         run: () => (inverted ? planes.inverted(compressed()) : compressed().run),
       },
-      role,
+      role: checksum ? `${role}-adler32` : role,
     };
   };
   // Kind 2 stores 255 less each ink amount, so ink samples are inverted for it and complement samples stored as they are, and kind 3 the other way round.

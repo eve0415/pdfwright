@@ -2,7 +2,7 @@ import type { RasterItem, RasterSamples, SpotColor } from '../model/illustratorD
 import type { NativeRasterOptions } from './writeRaster.ts';
 import type { FlateRunOptions, ImagePlane } from '@pdfwright/core';
 
-import { ResourceLimitError, ValidationError, createImagePlaneEncoder, md5 } from '@pdfwright/core';
+import { ResourceLimitError, ValidationError, contiguousStreamBytes, createImagePlaneEncoder, joinFlateRuns, md5 } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { isUint8Array } from '../isUint8Array.ts';
@@ -320,6 +320,14 @@ const forms = [
   { itemPath: 'layer/0', compatibility: 'pdf' },
   { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() },
 ] as const satisfies ReadonlyArray<NativeRasterOptions>;
+// RFC 1950, 9: the Adler-32 checksum of "Wikipedia" is 0x11E60398; its length, 9, follows as 8 bytes.
+const wikipedia = encoder.encode('Wikipedia');
+const wikipediaDigest = md5(Uint8Array.of(0x11, 0xe6, 0x03, 0x98, 0, 0, 0, 0, 0, 0, 0, 9));
+const wikipediaRaster = (samplesAre?: 'ink' | 'complement'): RasterItem =>
+  spotRaster(lineOf(wikipedia, { md5: false }), samplesAre, lineOf(wikipedia, { md5: false }));
+// Samples on which levels 1 and 6 write different runs.
+const varied = Uint8Array.from({ length: 4096 }, (_, index) => (index ^ (index >> 5)) & 31);
+const opaque = lineOf(new Uint8Array(4096).fill(255));
 
 describe('raster identifiers', () => {
   it.each(forms)('give ink samples with a digest the digest of the ink amounts, as arrays and as planes, at compatibility $compatibility', form => {
@@ -341,5 +349,27 @@ describe('raster identifiers', () => {
   it.each(forms)('tell an all-zero ink plate from an all-zero complement plate at one path, at compatibility $compatibility', form => {
     const zeros = new Uint8Array(6);
     expect(uuids(render(spotRaster(zeros, 'complement'), form)).color).not.toBe(uuids(render(spotRaster(zeros, 'ink'), form)).color);
+  });
+
+  it.each(forms)('give planes made without a digest the digest of their checksum and length, at compatibility $compatibility', form => {
+    expect([uuids(render(wikipediaRaster(), form)), uuids(render(wikipediaRaster('complement'), form)).color]).toStrictEqual([
+      {
+        color: nameBasedUuidOfDigest('raster-color-adler32', wikipediaDigest, 'layer/0'),
+        alpha: nameBasedUuidOfDigest('raster-alpha-adler32', wikipediaDigest, 'layer/0'),
+      },
+      nameBasedUuidOfDigest('raster-color-complement-adler32', wikipediaDigest, 'layer/0'),
+    ]);
+  });
+
+  it.each(forms)('tell planes made without a digest apart by one sample, and not by their compression level, at compatibility $compatibility', form => {
+    const [fast, standard, changed] = [
+      lineOf(varied, { md5: false, level: 1 }),
+      lineOf(varied, { md5: false, level: 6 }),
+      lineOf(varied.with(4000, (varied[4000] ?? 0) + 1), { md5: false }),
+    ];
+    expect(contiguousStreamBytes(joinFlateRuns([fast.run]))).not.toStrictEqual(contiguousStreamBytes(joinFlateRuns([standard.run])));
+    const identifiers = [fast, standard, changed].map(plane => uuids(render(spotRaster(plane, 'ink', opaque), form)).color);
+    expect(identifiers[0]).toBe(identifiers[1]);
+    expect(identifiers[2]).not.toBe(identifiers[1]);
   });
 });
