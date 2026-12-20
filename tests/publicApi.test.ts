@@ -953,6 +953,14 @@ describe('@pdfwright/core', () => {
     expect(again).toThrow(ResourceLimitError);
     expect(again).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
+
+  it('hashes input fed in pieces as md5 hashes the pieces joined', () => {
+    // RFC 1321, A.5: the last test string, 80 bytes, fed as 60 and 20 so the second piece completes the first 64-byte block.
+    const input = new TextEncoder().encode('1234567890'.repeat(8));
+    const digest = createMd5().update(input.subarray(0, 60)).update(input.subarray(60)).digest();
+    expect(Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')).toBe('57edf4a22be3c955ac49da2e2107b67a');
+    expect(digest).toStrictEqual(md5(input));
+  });
 });
 
 describe('@pdfwright/core/render', () => {
@@ -986,14 +994,6 @@ describe('@pdfwright/core/render', () => {
     const png = decodePng(encodePng(page));
     expect([png.width, png.height, png.colorType, png.bitDepth, [...png.samples]]).toStrictEqual([3, 2, 'rgb', 8, rgb]);
     expect([...pngToRgba8(png)]).toStrictEqual(rgba);
-  });
-
-  it('hashes input fed in pieces as md5 hashes the pieces joined', () => {
-    // RFC 1321, A.5: the last test string, 80 bytes, fed as 60 and 20 so the second piece completes the first 64-byte block.
-    const input = new TextEncoder().encode('1234567890'.repeat(8));
-    const digest = createMd5().update(input.subarray(0, 60)).update(input.subarray(60)).digest();
-    expect(Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')).toBe('57edf4a22be3c955ac49da2e2107b67a');
-    expect(digest).toStrictEqual(md5(input));
   });
 
   it('reduces the rows of an image read with imageRows, its layout fields copied into the options', () => {
