@@ -35,6 +35,8 @@ export interface FlatSubpath {
   readonly start: Point;
   readonly points: ReadonlyArray<Point>;
   readonly closed: boolean;
+  /** Pairs [from, to) of indexes into `points` of the vertices the flattening put inside one curve, present only on a stroke's centre line once a curve puts one there. */
+  readonly smooth?: ReadonlyArray<number>;
 }
 
 export interface FlatPath {
@@ -91,6 +93,9 @@ export class HeldTally implements HeldRecords {
 
 /** The bytes the record of a flattened subpath holds beside the points it adds as segments: an object of three fields, its start point and its points array, about 162 bytes in V8 while the array is empty and about 314 once its first backing store of 17 slots is made. */
 export const FLAT_SUBPATH_BYTES = 320;
+
+/** The bytes a pair of indexes that marks vertices inside a curve holds in the pairs of a flattened subpath or a dash run, with the slack of their array: about 104 bytes in V8 for a subpath's only pair, which also copies the subpath's record to hold the array, about 72 for a dash run's only pair, and about 21 for each pair after the first. */
+export const SMOOTH_RANGE_BYTES = 128;
 
 /** The bytes a point record of a path's subpaths holds: an object of two numbers, each a number of its own, about 72 bytes in V8, and the slack of the arrays that hold them. */
 export const SUBPATH_POINT_BYTES = 80;

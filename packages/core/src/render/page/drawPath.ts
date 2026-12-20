@@ -199,8 +199,8 @@ interface StrokeSource {
   readonly bytes: number;
   /** The box of every point and control point mapped by `matrix`, undefined for a path of none or one with a NaN coordinate; throws RangeError for another coordinate that is not finite. */
   box(matrix: Matrix): Bounds | undefined;
-  /** The path mapped by `matrix` and flattened as flattenPath flattens it, the records it makes taken through `work.held`. */
-  flatten(matrix: Matrix, work: GeometryWork): FlatPath;
+  /** The path mapped by `matrix` and flattened as flattenPath flattens it, marking the vertices inside each curve when `curveVertices` is set, the records it makes taken through `work.held`. */
+  flatten(matrix: Matrix, work: GeometryWork, curveVertices: boolean): FlatPath;
 }
 
 // Subpaths as they were given, mapped into records of their own, taken at subpathBytes, to be flattened.
@@ -224,15 +224,15 @@ const subpathSource = (subpaths: ReadonlyArray<PathSubpath>): StrokeSource => ({
     }
     return box.finiteBounds();
   },
-  flatten: (matrix, work) => {
+  flatten: (matrix, work, curveVertices) => {
     work.held?.reserve(subpathBytes(subpaths));
-    return flattenPath({ subpaths: mapSubpaths(subpaths, matrix), fillRule: 'nonzero' }, {}, work);
+    return flattenPath({ subpaths: mapSubpaths(subpaths, matrix), fillRule: 'nonzero' }, { curveVertices }, work);
   },
 });
 
-/** Flattens a recorded path's points mapped by `matrix` as flattenPath flattens the subpaths mapRawPath makes of it, reading each point from the path's typed arrays as it is needed, so that only the flattened points are made; they are taken through `work.held` as they are emitted. */
-export const flattenRawPath = (path: RawPath, [a, b, c, d, e, f]: Matrix, rule: FillRule, work: GeometryWork): FlatPath => {
-  const flattener = new Flattener({}, work);
+/** Flattens a recorded path's points mapped by `matrix` as flattenPath flattens the subpaths mapRawPath makes of it, marking the vertices inside each curve when `curveVertices` is set, reading each point from the path's typed arrays as it is needed, so that only the flattened points are made; they are taken through `work.held` as they are emitted. */
+export const flattenRawPath = (path: RawPath, [a, b, c, d, e, f]: Matrix, rule: FillRule, work: GeometryWork, curveVertices = false): FlatPath => {
+  const flattener = new Flattener({ curveVertices }, work);
   const map = (x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
   walkRaw(path, {
     subpath: (x, y, { closed, segments }) => {
@@ -267,7 +267,7 @@ const rawSource = (path: RawPath): StrokeSource => ({
     });
     return box.finiteBounds();
   },
-  flatten: (matrix, work) => flattenRawPath(path, matrix, 'nonzero', work),
+  flatten: (matrix, work, curveVertices) => flattenRawPath(path, matrix, 'nonzero', work, curveVertices),
 });
 
 // A stroke outline in device space, with the coverage mode its overlaps need.
@@ -327,10 +327,12 @@ const strokeOutline = (surface: FillSurface, source: StrokeSource, toDevice: Mat
   const dashed = line.dash.length > 0;
   // The flattened centre line is unreachable once its outline is made, so it is taken through a tally of its own and given back then; its segments are added to `work`, a throw included.
   const centre = new HeldTally(work.held);
+  // A round join already connects a curve's vertices as the stroke does inside a curve, so only other joins need them marked.
+  const curveVertices = join !== 'round';
   const flatten = (matrix: Matrix): FlatPath => {
     const centreWork = geometryWork(centre);
     try {
-      return source.flatten(matrix, centreWork);
+      return source.flatten(matrix, centreWork, curveVertices);
     } finally {
       work.segments += centreWork.segments;
     }
@@ -363,6 +365,9 @@ const minorDirection = ([a, b, c, d]: Matrix): Point => {
   const x = Math.sqrt(xx);
   return { x, y: -q / spread / x };
 };
+
+// A mapped run keeps the marks of the vertices inside a curve of the run it was mapped from, which index its points alike.
+const withSmooth = (run: StrokeRun, smooth: StrokeRun['smooth']): StrokeRun => (smooth === undefined ? run : { ...run, smooth });
 
 // The outline strokeOutline makes of the centre line `flatten` gives, under the matrix `toDevice`, whose 2 × 2 part divided by its largest entry is `normalised` and whose singular values are s ≥ t.
 const strokeCentre = (
@@ -405,10 +410,13 @@ const strokeCentre = (
     const dash = line.dash.map(length => length * s);
     // The runs are cut in scaled user space and stroked in device space, each zero-length run keeping its direction, so that a square cap orients its dot along the path (8.4.3.6 and 8.5.3.2).
     const linear: Matrix = [unscale[0], unscale[1], unscale[2], unscale[3], 0, 0];
-    const mapRun = ({ points, closed, direction }: StrokeRun): StrokeRun =>
-      direction === undefined
-        ? { points: points.map(point => mapPoint(unscale, point)), closed }
-        : { points: points.map(point => mapPoint(unscale, point)), closed, direction: unitOf(mapPoint(linear, direction)) };
+    const mapRun = ({ points, closed, direction, smooth }: StrokeRun): StrokeRun =>
+      withSmooth(
+        direction === undefined
+          ? { points: points.map(point => mapPoint(unscale, point)), closed }
+          : { points: points.map(point => mapPoint(unscale, point)), closed, direction: unitOf(mapPoint(linear, direction)) },
+        smooth,
+      );
     return strokePath(scaled, { width: 1, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s, runMap: mapRun }, work);
   }
   if (!Number.isFinite(k)) {
@@ -430,10 +438,13 @@ const strokeCentre = (
   const scaled = flatten([s, 0, 0, s, 0, 0]);
   const dash = line.dash.map(length => length * s);
   const runToPen: Matrix = [major.x, width * t * minor.x, major.y, width * t * minor.y, 0, 0];
-  const runMap = ({ points, closed, direction }: StrokeRun): StrokeRun =>
-    direction === undefined
-      ? { points: points.map(point => mapPoint(runToPen, point)), closed }
-      : { points: points.map(point => mapPoint(runToPen, point)), closed, direction: unitOf(mapPoint(runToPen, direction)) };
+  const runMap = ({ points, closed, direction, smooth }: StrokeRun): StrokeRun =>
+    withSmooth(
+      direction === undefined
+        ? { points: points.map(point => mapPoint(runToPen, point)), closed }
+        : { points: points.map(point => mapPoint(runToPen, point)), closed, direction: unitOf(mapPoint(runToPen, direction)) },
+      smooth,
+    );
   return strokePath(scaled, { width: k, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s, runMap, pointMap }, work);
 };
 
@@ -690,7 +701,7 @@ const rawFillPart = (surface: FillSurface, path: RawPath, matrix: Matrix, rule: 
  * Paints a recorded path (ISO 32000-1:2008, 8.5.3) with its user-space points mapped by the path's matrix and then `device`: filled by its rule (8.5.3.3), stroked with the line parameters (8.5.3.2), or both as one object, as paintSources paints them.
  * checkRecordedSegments refuses a path of too many segments from its verbs, before any point is read, unless nothing would be drawn, so that a path the interpreter gives without its points past `maxDrawnPathSegments` is refused as it would be with them.
  * The path's points are read from its typed arrays as each part needs them: the fill as rawFillPart makes it, and the stroke's control box and flattened path straight from the arrays, so that no subpath records of the stroke are made.
- * What one paint takes from the memory beside its coverage buffers, each record taken before it is made, is then, for a path of p points and n verbs: the fill's mapped subpaths, SUBPATH_POINT_BYTES × p + SUBPATH_RECORD_BYTES × n, given back once flattened, unless rawFillPart flattens it straight from the arrays; the guard band's copies, given back once flattened; FLAT_SUBPATH_BYTES for each flattened subpath and outline contour and HELD_SEGMENT_BYTES for each point it keeps, held until the part is scanned; the stroke's flattened centre line, given back once its outline is made, and STROKE_LINE_BYTES for each segment, and the dash runs, of the subpath being stroked; and CROSSING_BYTES for each edge an overlapping scan keeps.
+ * What one paint takes from the memory beside its coverage buffers, each record taken before it is made, is then, for a path of p points and n verbs: the fill's mapped subpaths, SUBPATH_POINT_BYTES × p + SUBPATH_RECORD_BYTES × n, given back once flattened, unless rawFillPart flattens it straight from the arrays; the guard band's copies, given back once flattened; FLAT_SUBPATH_BYTES for each flattened subpath and outline contour and HELD_SEGMENT_BYTES for each point it keeps, held until the part is scanned; the stroke's flattened centre line, with SMOOTH_RANGE_BYTES for each curve whose inside vertices it marks for a join that is not round, given back once its outline is made, and STROKE_LINE_BYTES for each segment and SMOOTH_LINE_BYTES for each vertex inside a curve, and the dash runs, of the subpath being stroked; and CROSSING_BYTES for each edge an overlapping scan keeps.
  * Measured on Node 26, at the peak of a page of 1238 × 1650 pixels, what is taken is at least what is held, by 1.01 to 2.33 times over fills, strokes and dashed strokes of up to 65,530 segments, once a paint of the same kind has run, since the first holds up to 0.18 MiB more of the code compiled for it whatever the path's size: a fill of 65,000 subpaths of one line each, mostly beyond the page, holds 30.09 MiB when 31.85 MiB is taken, each subpath's mapped records about 296 bytes against 304 taken and its guard band copy about 670 against 775, and a dashed stroke that passes 65,536 dash steps holds about 8.1 MiB when 9 MiB is taken. Beside a full-page rectangle on a page of 2,041,050 pixels, whose coverage takes 2 MiB, a fill of one subpath of 65,530 cubics inside the page takes 16 MiB at its peak and one mostly beyond the page 27 MiB, a fill of 5,040 subpaths of 12 lines 16 MiB, and a fill and stroke of 32,760 cubics 21 MiB, each within the default 32 MiB, so that a path the segment limit admits is drawn unless its subpaths are mostly of one segment each.
  */
 export const paintRawPath = (
