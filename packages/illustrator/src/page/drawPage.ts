@@ -226,7 +226,7 @@ const meets = (item: Item, [left, bottom, right, top]: Box): boolean => {
 };
 
 /**
- * Draws one CMYK page for each artboard, in the order of the artboards, with the visible layers as optional content, and returns the first page, which carries the private data.
+ * Draws one CMYK page for each artboard, in the order of the artboards, with the visible layers as optional content, and returns the pages, each of which carries the private data.
  *
  * Each page's MediaBox is its artboard with the bleed around it and its TrimBox the artboard (ISO 32000-1:2008, 14.11.2), and its content is the layers moved by minus the artboard's corner. Each layer is one optional content group for the whole document, which every page's content names. With several artboards, each page draws only the items whose bounds meet its MediaBox, and its ArtBox encloses those items; a single artboard's page draws every item.
  */
@@ -235,7 +235,7 @@ export const drawPage = (
   model: IllustratorDocument,
   prepared?: PreparedDocument,
   { planes = createRasterPlaneStore(), compatibility = 'pdf' }: DrawPageOptions = {},
-): PdfPage => {
+): ReadonlyArray<PdfPage> => {
   if (prepared === undefined) {
     validateDocument(model);
     refuseArtboards(model);
@@ -349,9 +349,8 @@ export const drawPage = (
   if (groups.size > 0) {
     document.optionalContentOrder([...groups.values()].toReversed());
   }
-  const [first] = pages;
-  if (first === undefined) {
+  if (pages.length === 0) {
     throw new ValidationError('a document needs at least one artboard', 'illustrator-model');
   }
-  return first;
+  return pages;
 };

@@ -1019,7 +1019,7 @@ describe('properties', () => {
           const metaDataLength = Math.floor(fraction * bytes.length);
           const document = createDocument();
           const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
-          attachPrivateData(document, page, { native: { bytes, metaDataLength }, lastModified: date, options: { compression } });
+          attachPrivateData(document, [page], { native: { bytes, metaDataLength }, lastModified: date, options: { compression } });
           const facts = readIllustratorContainer(document.save().toBytes(), decompress);
           const frame = compression === 'zstandard' ? encodeZstandardFrame(bytes) : encodeRawFrame(bytes);
           const total = 20 + frame.length;

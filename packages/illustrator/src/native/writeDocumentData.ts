@@ -30,7 +30,9 @@ const bleedSides = (
 /**
  * Writes the minimal document-data dictionary with one entry for each artboard in the artboard array and optional bleed keys.
  *
- * Every entry is written by the rule of the one-artboard dictionary recorded from Illustrator 30.8.2 saves: its corners as `PositionPoint1` and `PositionPoint2` in native coordinates, measured from the first artboard under either native origin; its name, or `Artboard n` as a default name; its `RulerOrigin` from its own width and height as the first artboard's is; and its `ArtboardUUID`. Only the first is selected. No save records the entries of a second or later artboard.
+ * Every entry is written by the rule of the one-artboard dictionary recorded from Illustrator 30.8.2 saves: its corners as `PositionPoint1` and `PositionPoint2` in native coordinates, measured from the first artboard under either native origin; its name, or `Artboard n` as a default name; its `RulerOrigin`; and its `ArtboardUUID`. Only the first is selected.
+ *
+ * `RulerOrigin` is the artboard's upper-left corner on the canvas, whose y increases downward: the first artboard's is placed by its size, and each later one's lies as far from it as the artboards' corners lie from each other, as in a save of three artboards by Illustrator 31.0.1.
  */
 export const writeDocumentData = (writer: NativeWriter, document: IllustratorDocument, options: DocumentDataOptions): void => {
   if (options.artboardUuids.length !== document.artboards.length) {
@@ -38,7 +40,12 @@ export const writeDocumentData = (writer: NativeWriter, document: IllustratorDoc
   }
   const topLeft = options.nativeOrigin === 'artboard-top-left';
   // Native y is the model's, moved down by the first artboard's height under a top-left origin.
-  const yOffset = topLeft ? -number(firstArtboard(document).height) : 0;
+  const first = firstArtboard(document);
+  const firstWidth = number(first.width);
+  const firstHeight = number(first.height);
+  const yOffset = topLeft ? -firstHeight : 0;
+  const rulerX = topLeft ? 8191.5 - firstWidth / 2 : Math.floor(8191.5 - firstWidth / 2);
+  const rulerY = topLeft ? 8191.5 + firstHeight / 2 : Math.floor(8191.5 - firstHeight / 2);
   const data = createSerializedDictionaryWriter(writer);
   writer.line('%AI9_BeginDocumentData');
   data.open('Document');
@@ -50,8 +57,6 @@ export const writeDocumentData = (writer: NativeWriter, document: IllustratorDoc
     const y = number(artboard.y ?? 0);
     const width = number(artboard.width);
     const height = number(artboard.height);
-    const rulerX = topLeft ? 8191.5 - width / 2 : Math.floor(8191.5 - width / 2);
-    const rulerY = topLeft ? 8191.5 + height / 2 : Math.floor(8191.5 - height / 2);
     data.open('Dictionary');
     data.bool('IsArtboardSelected', index === 0);
     data.bool('IsArtboardDefaultName', artboard.name === undefined);
@@ -67,7 +72,7 @@ export const writeDocumentData = (writer: NativeWriter, document: IllustratorDoc
     data.real('PAR', 1);
     data.unicodeString('Name', artboard.name ?? `Artboard ${String(index + 1)}`);
     data.int('DisplayMark', 0);
-    data.point('RulerOrigin', [rulerX, rulerY], 'RealPoint');
+    data.point('RulerOrigin', [rulerX + x, rulerY + (firstHeight - (y + height))], 'RealPoint');
     const uuid = options.artboardUuids[index];
     if (uuid === undefined) {
       throw mismatch();

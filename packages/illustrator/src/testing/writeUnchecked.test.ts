@@ -244,17 +244,18 @@ describe('writing several artboards behind the refusal', () => {
     ]);
   });
 
-  // The private data and its LastModified are on the first page alone, which the reader reads.
-  it('attaches the private data to the first page only', () => {
+  // Illustrator 31.0.1 names one private data object from every page of a save of several artboards.
+  it('names the same private data and date from every page', () => {
     const loaded = loadDocument(writeUnchecked(boards));
-    const keys = [0, 1, 2].map(index => {
+    const [first, ...later] = [0, 1, 2].map(index => {
       const page = loaded.get(loaded.page(index).reference);
-      return page.kind === 'dictionary' ? ['PieceInfo', 'LastModified'].filter(name => page.entries.has(pdfName(name).bytes)) : [];
+      return page.kind === 'dictionary' ? ['PieceInfo', 'LastModified'].map(name => page.entries.get(pdfName(name).bytes)) : [];
     });
-    expect(keys).toStrictEqual([['PieceInfo', 'LastModified'], [], []]);
+    expect(first).toStrictEqual([expect.objectContaining({ kind: 'dictionary' }), expect.objectContaining({ kind: 'string' })]);
+    expect(later).toStrictEqual([first, first]);
   });
 
-  // Every native y is measured from the first artboard: as the model's under artboard-bottom-left, and moved down by the first artboard's height, 70, under artboard-top-left, for the artboards' corners as for the first point of each path, the third path's (−110, 95) on the third artboard among them. Each ruler origin comes from its own artboard's size.
+  // Every native y is measured from the first artboard: as the model's under artboard-bottom-left, and moved down by the first artboard's height, 70, under artboard-top-left, for the artboards' corners as for the first point of each path, the third path's (−110, 95) on the third artboard among them. Each later ruler origin is offset from the first as the artboards' upper-left corners are, with y increasing downward.
   it.each([
     {
       nativeOrigin: 'artboard-bottom-left',
@@ -262,7 +263,7 @@ describe('writing several artboards behind the refusal', () => {
         cropmarks: '0 0 100 70',
         pageOrigin: '0 70',
         corners: ['0 70', '100 0', '150 10', '210 -40', '-120 120', '-40 90'],
-        rulers: ['8141 8156', '8161 8166', '8151 8176'],
+        rulers: ['8141 8156', '8291 8216', '8021 8106'],
         moves: ['10 10', '160 -30', '-110 95', '50 40', '-100 100'],
       },
     },
@@ -272,7 +273,7 @@ describe('writing several artboards behind the refusal', () => {
         cropmarks: '0 -70 100 0',
         pageOrigin: '0 0',
         corners: ['0 0', '100 -70', '150 -60', '210 -110', '-120 50', '-40 20'],
-        rulers: ['8141.5 8226.5', '8161.5 8216.5', '8151.5 8206.5'],
+        rulers: ['8141.5 8226.5', '8291.5 8286.5', '8021.5 8176.5'],
         moves: ['10 -60', '160 -100', '-110 25', '50 -30', '-100 30'],
       },
     },

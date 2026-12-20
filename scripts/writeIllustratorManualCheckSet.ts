@@ -80,8 +80,8 @@ const coordinate = (value: Coordinate): number => (typeof value === 'number' ? v
 
 const makePdf = (model: IllustratorDocument, native: NativeData, options: PrivateDataOptions): Uint8Array => {
   const document = createDocument();
-  const page = drawPage(document, model);
-  attachPrivateData(document, page, { native, lastModified: model.lastModified, options });
+  const pages = drawPage(document, model);
+  attachPrivateData(document, pages, { native, lastModified: model.lastModified, options });
   return document.save().toBytes();
 };
 
