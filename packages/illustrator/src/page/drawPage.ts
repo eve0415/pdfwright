@@ -161,7 +161,7 @@ const rasterColor = (
   }
 };
 
-// The form of compatibility 17 shares each compressed plane with the native copy, and rasters of the same planes share one image. The other form compresses arrays of ink amounts for the page alone, and takes a plane as it is. Complement samples always go through the planes, which the native copy shares, and their Separation image has Decode [1 0], so that it paints the ink amounts (ISO 32000-1:2008, 8.9.5.2 and 8.6.6.4).
+// The form of compatibility 17 shares each compressed plane with the native copy, and rasters of the same planes share one image. The other form compresses arrays of ink amounts for the page alone, and takes a plane as it is. Complement samples always go through the planes, which the native copy of compatibility 17 shares, and their Separation image has Decode [1 0], so that it paints the ink amounts (ISO 32000-1:2008, 8.9.5.2 and 8.6.6.4).
 const rasterImage = (item: RasterItem, resources: PageResources): PdfImage => {
   const { document, planes, compatibility } = resources;
   const { width, height, alpha } = item;

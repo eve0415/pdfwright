@@ -57,7 +57,7 @@ export const runIdentity = (run: FlateRun): SampleIdentity => {
 export const sampleIdentity = (samples: RasterSamples): SampleIdentity =>
   isUint8Array(samples) ? { digest: md5(samples), checksum: false } : runIdentity(samples.run);
 
-/** Whether samples of 255 less each ink amount put ink anywhere: whether a sample is below 255. A plane all of whose samples are 0 is solid without being read; any other is inflated until its first sample below 255. */
+/** Whether samples of 255 less each ink amount put ink anywhere: whether a sample is below 255. A plane all of whose samples are 0 is solid without being read; any other is inflated in full once to check the stream, since `inflateChunks` checks the whole stream before it yields, and then again up to its first sample below 255. */
 export const complementHasInk = (samples: RasterSamples): boolean => {
   if (isUint8Array(samples)) {
     return samples.some(sample => sample < 255);

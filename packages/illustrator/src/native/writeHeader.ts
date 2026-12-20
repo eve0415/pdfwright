@@ -100,7 +100,7 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
             const { swatch, samples, samplesAre } = item.color;
             swatches.set(swatchNameKey(swatch.name), swatch);
             const plate = swatchPlate(swatch.cmyk);
-            // Ink amounts put ink where a sample is above 0, and their complements where one is below 255, which a plane does not record, so a plane of complements is read only for a plate not yet listed.
+            // Ink amounts put ink where a sample is above 0, and their complements where one is below 255, which a plane does not record, so a plane of complements that is not all 0 is read only for a plate not yet listed: inflated in full once to check the stream, and again up to its first sample below 255.
             if (
               visible &&
               plate !== undefined &&
