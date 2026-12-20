@@ -1,13 +1,15 @@
-import type { Bounds, FlatPath, FlatSubpath, Point } from './path.ts';
+import type { Bounds, DevicePath, FlatPath, FlatSubpath, PathSegment, Point } from './path.ts';
 import type { CoverageMode } from './scan.ts';
 import type { StrokeStyle } from './stroke.ts';
 
-import { expect, it } from 'vitest';
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
 
 import { operationBudgets, withBudgets } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-import { geometryWork } from './path.ts';
+import { flattenPath } from './flatten.ts';
+import { PATH_TOLERANCE, geometryWork } from './path.ts';
 import { RenderMemory } from './renderMemory.ts';
 import { scanCoverage } from './scan.ts';
 import { strokePath } from './stroke.ts';
@@ -307,4 +309,105 @@ it('bisects a round dot 16 times and refuses a radius that needs a 17th bisectio
   const beyond = () => dot(250_658_593.9968887);
   expect(beyond).toThrow(ResourceLimitError);
   expect(beyond).toThrow(expect.objectContaining({ reason: 'render-path-segments' }));
+});
+
+type Join = NonNullable<StrokeStyle['join']>;
+const joins: ReadonlyArray<Join> = ['miter', 'bevel', 'round'];
+
+it('connects vertices inside a curve as a round join does, whatever the join, and keeps the join where a coincident vertex is not inside one', () => {
+  // The turn at (50, 0) has a miter ratio of 8.56, under the default limit of 10; at (64, 10) the ratio is 11.33, past it.
+  for (const end of [p(8, 10), p(-6, 10)]) {
+    const unmarked = subpath(p(0, 0), p(50, 0), end, p(end.x + 40, end.y + 2));
+    const marked = { ...unmarked, smooth: [0, 2] };
+    const round = strokePath(path(unmarked), { width: 2, join: 'round' });
+    expect(strokePath(path(unmarked), { width: 2, join: 'miter' })).not.toStrictEqual(round);
+    expect(strokePath(path(unmarked), { width: 2, join: 'bevel' })).not.toStrictEqual(round);
+    for (const join of joins) {
+      expect(strokePath(path(marked), { width: 2, join })).toStrictEqual(round);
+    }
+  }
+  // A vertex inside a curve that coincides with the curve's end, which is not inside it, is a joint, whichever of the two comes first.
+  const corner = strokePath(path(subpath(p(0, 0), p(50, 0), p(8, 10))), { width: 2, join: 'miter' });
+  const tip = 50 + (Math.sqrt(1864) + 42) / 10;
+  expect(corner.subpaths.flatMap(({ start, points }) => [start, ...points]).filter(({ x }) => x > 51)).toStrictEqual([p(tip, -1)]);
+  for (const smooth of [
+    [0, 1],
+    [1, 2],
+  ]) {
+    expect(strokePath(path({ ...subpath(p(0, 0), p(50, 0), p(50, 0), p(8, 10)), smooth }), { width: 2, join: 'miter' })).toStrictEqual(corner);
+  }
+});
+
+const curve = (start: Point, closed: boolean, ...segments: ReadonlyArray<PathSegment>): DevicePath => ({
+  fillRule: 'nonzero',
+  subpaths: [{ start, closed, segments }],
+});
+const cubicTo = (x1: number, y1: number, x2: number, y2: number, x3: number, y3: number): PathSegment => ({
+  kind: 'cubic',
+  first: p(x1, y1),
+  second: p(x2, y2),
+  end: p(x3, y3),
+});
+const contours = ({ subpaths }: FlatPath): ReadonlyArray<ReadonlyArray<Point>> => subpaths.map(({ start, points }) => [start, ...points]);
+const distance = (a: Point, b: Point): number => Math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
+
+const missing = (from: ReadonlyArray<ReadonlyArray<Point>>, other: ReadonlyArray<ReadonlyArray<Point>>): ReadonlyArray<Point> => {
+  const kept = other.flat();
+  return from.flat().filter(point => !kept.some(({ x, y }) => x === point.x && y === point.y));
+};
+
+// The points the miter outline keeps that the round outline lacks, each true when it lies farther than the radius and the flattening tolerance from a corner; those the round outline keeps that the miter outline lacks, each true when it lies at the radius from a corner; and the two outlines without them.
+const joinsAt = (input: DevicePath, corners: ReadonlyArray<Point>, style: StrokeStyle) => {
+  const flat = flattenPath(input, { curveVertices: true });
+  const radius = style.width / 2;
+  const miter = contours(strokePath(flat, { ...style, join: 'miter' }));
+  const round = contours(strokePath(flat, { ...style, join: 'round' }));
+  const tips = missing(miter, round);
+  const arcs = missing(round, miter);
+  const near = (point: Point, reach: (gap: number) => boolean): boolean => corners.some(corner => reach(distance(point, corner)));
+  const shared = (contour: ReadonlyArray<Point>): ReadonlyArray<Point> => contour.filter(point => !tips.includes(point) && !arcs.includes(point));
+  return {
+    tips: tips.map(point => near(point, gap => gap > radius + PATH_TOLERANCE && gap < radius * 10)),
+    arcs: arcs.map(point => near(point, gap => Math.abs(gap - radius) < 1e-9)),
+    miter: miter.map(shared),
+    round: round.map(shared),
+  };
+};
+
+it('keeps the join at the corner between two curves and connects the vertices inside each as a round join does', () => {
+  const input = curve(p(10, 30), false, cubicTo(30, 90, 60, 90, 80, 30), cubicTo(100, 90, 130, 90, 150, 30));
+  const { tips, arcs, miter, round } = joinsAt(input, [p(80, 30)], { width: 6 });
+  expect(tips).toStrictEqual([true]);
+  expect(arcs.length > 1 && arcs.every(Boolean)).toBe(true);
+  expect(miter).toStrictEqual(round);
+  // A dash longer than the path strokes the same outline: the corner after the vertices inside the first curve keeps its join.
+  const flat = flattenPath(input, { curveVertices: true });
+  expect(strokePath(flat, { width: 6, dash: [500, 1] }).subpaths).toStrictEqual(strokePath(flat, { width: 6 }).subpaths);
+});
+
+it('keeps the joins where a closed curve meets its closing segment', () => {
+  const { tips, arcs, miter, round } = joinsAt(curve(p(80, 80), true, cubicTo(70, 30, 80, 30, 70, 60)), [p(80, 80), p(70, 60)], { width: 9 });
+  expect(tips).toStrictEqual([true, true]);
+  expect(arcs.length > 2 && arcs.every(Boolean)).toBe(true);
+  expect(miter).toStrictEqual(round);
+});
+
+it('strokes a cusp and a loop as round joins stroke them', () => {
+  for (const input of [curve(p(30, 20), false, cubicTo(130, 110, 30, 110, 130, 20)), curve(p(20, 20), false, cubicTo(170, 110, -10, 110, 140, 20))]) {
+    const flat = flattenPath(input, { curveVertices: true });
+    expect(strokePath(flat, { width: 9, join: 'miter' })).toStrictEqual(strokePath(flat, { width: 9, join: 'round' }));
+  }
+});
+
+describe('properties', () => {
+  it('strokes a single open curve with butt caps under every join as under round joins', () => {
+    const coordinate = fc.integer({ min: 0, max: 200 });
+    const point = fc.record({ x: coordinate, y: coordinate });
+    fc.assert(
+      fc.property(point, point, point, point, fc.integer({ min: 1, max: 24 }), fc.constantFrom(...joins), (start, first, second, end, width, join) => {
+        const flat = flattenPath(curve(start, false, { kind: 'cubic', first, second, end }), { curveVertices: true });
+        expect(strokePath(flat, { width, join })).toStrictEqual(strokePath(flat, { width, join: 'round' }));
+      }),
+    );
+  });
 });

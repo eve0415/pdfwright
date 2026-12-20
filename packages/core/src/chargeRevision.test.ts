@@ -157,6 +157,7 @@ const expectedInputs = {
   dashedStrokeSource: 'de7c402cd8f55289ee2b2eefa29354bc2f2bca9bb89ecfa48e0e074ec0b55252',
   thinStrokeSource: '603d124ba9fd2fcc0445910068c9b15865d69d5b34565ab735f7c1cc87dddad3',
   unevenThinStrokeSource: 'ffefd91ba1539ae092f47ba3e69844dc9e2fa463447e47978decc905d9f4dc7c',
+  tightCurveStrokeSource: '539dde1160b79c779bc8f6e54b3df1a4b4a39a07b4a17ca2965018342a4bd6fd',
   segmentLimitSource: '8ad4651634a3e68c0a47eb211c269955bdd5d365e5049b02c3247eadff54152b',
   flateRgbImageSource: '01ef11f8902c166a0e096ac4a9d864c794d610d1ffdae5ffa53da48cfb26ef26',
   reducedGrayImageSource: 'f49ccc7f2fa195f1b8f012a786a8f55dcf1b0ede3c869004e9522fe0495b44bb',
@@ -2378,6 +2379,9 @@ const unevenThinStrokeSource = (): Uint8Array<ArrayBuffer> =>
     '0 0 1 RG q 1 0 0.6 0.8 10 15 cm 0.9 w 2 J 2 j [1.3 0.7] 0.4 d -6 2 m -2 -7 3 8 7 -1 c h S Q q 0.28 0.96 -0.96 0.28 20 15 cm 1 w 0 J 1 j [2.5 1.5] 1 d -6 2 m -2 -7 3 8 7 -1 c h S Q q 1.7 0.9 -0.2 0.4 30 15 cm 0.9 w 0 J 1 j [2.5 1.5] 1 d -6 2 m -2 -7 3 8 7 -1 c h S Q',
   );
 
+// A curve 9 points wide with miter joins that turns almost on the spot: each vertex the flattening puts inside it connects as a round join connects, whose arc adds its points to the outline.
+const tightCurveStrokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 RG 9 w 0 j 80 80 m 70 30 80 30 70 60 c S', [], '0 0 100 100');
+
 // The same right angle dashed [3 2] from a phase of 1: the dash pattern reads its two entries and takes a step for each dash and gap along the two sides.
 const dashedStrokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 RG 2 w [3 2] 1 d 4 4 m 36 4 l 36 26 l S');
 
@@ -3914,6 +3918,7 @@ const inputs = {
   dashedStrokeSource: dashedStrokeSource(),
   thinStrokeSource: thinStrokeSource(),
   unevenThinStrokeSource: unevenThinStrokeSource(),
+  tightCurveStrokeSource: tightCurveStrokeSource(),
   segmentLimitSource: segmentLimitSource(),
   flateRgbImageSource: flateRgbImageSource(),
   reducedGrayImageSource: reducedGrayImageSource(),
@@ -5536,6 +5541,7 @@ const chargeMeasurements = () => {
     'renderPage.dashedStroke': () => rendered(inputs.dashedStrokeSource),
     'renderPage.thinStroke': () => rendered(inputs.thinStrokeSource),
     'renderPage.unevenThinStroke': () => rendered(inputs.unevenThinStrokeSource),
+    'renderPage.tightCurveStroke': () => rendered(inputs.tightCurveStrokeSource),
     'renderPage.segmentLimit': () => rendered(inputs.segmentLimitSource),
     'renderPage.flateRgbImage': () => drawn(inputs.flateRgbImageSource),
     'renderPage.reducedGrayImage': () => drawn(inputs.reducedGrayImageSource),
