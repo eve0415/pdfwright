@@ -196,7 +196,7 @@ const adoptedChunks = (deflate: Uint8Array, block: FinalBlock): Array<Uint8Array
     share(length, block.end / 8);
     return chunks;
   }
-  // A block with codes holds at least its 3 header bits and a 7-bit end-of-block code (RFC 1951, 3.2.6), so it ends past the byte of its header.
+  // A fixed block holds at least its 3 header bits and the 7-bit end-of-block code (RFC 1951, 3.2.6), and a dynamic block its 3 header bits and 14 bits of HLIT, HDIST and HCLEN (RFC 1951, 3.2.7), so either ends past the byte of its header.
   const header = deflate.slice(first, first + 1);
   header[0] = (header[0] ?? 0) & ~(1 << headerBit) & 255;
   chunks.push(header);
