@@ -238,14 +238,13 @@ const readInventory = (parts: DocumentInternals, reads: Reads): Catalog => {
     }
   }
   let version: number | undefined;
-  // Each string decoded, by reference where it is an indirect object and by its bytes where it is direct, so that a string the file shares gives one TextString however many labels and names read it, also when the parsed-object cache has dropped it and a read parses it again.
+  // Each indirect string decoded, by reference, since only an indirect string can be read from several places, so that every label and name it gives shares one TextString, also when the parsed-object cache has dropped it and a read parses it again.
   const byReference = new Map<string, TextString>();
-  const byBytes = new WeakMap<Uint8Array, TextString>();
   const decode = (bytes: Uint8Array, item: PdfDirectObject | undefined): TextString => {
     // Each read counts the string's bytes, as mergeOptionalContent counts each label it reads, so that a string shared by many labels and names counts once for each (CWE-400).
     currentMeter().charge(bytes.length);
     const key = item?.kind === 'reference' ? keyOf(item) : undefined;
-    const known = key === undefined ? byBytes.get(bytes) : byReference.get(key);
+    const known = key === undefined ? undefined : byReference.get(key);
     if (known !== undefined) {
       return known;
     }
@@ -253,9 +252,7 @@ const readInventory = (parts: DocumentInternals, reads: Reads): Catalog => {
     // TextString is mutable, so the one that every label and name sharing the string holds is frozen.
     Object.freeze(decoded.languages);
     const text = Object.freeze(decoded);
-    if (key === undefined) {
-      byBytes.set(bytes, text);
-    } else {
+    if (key !== undefined) {
       byReference.set(key, text);
     }
     return text;
