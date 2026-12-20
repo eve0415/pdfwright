@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { withOperation } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { writtenForm } from '../../font/writtenForm.ts';
@@ -21,7 +22,7 @@ import { dictNumber, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
-import { createGlyphOutlineReader } from './glyphOutlineReader.ts';
+import { createGlyphOutlineReader, DirectKeys } from './glyphOutlineReader.ts';
 import { walkGeometry } from './walkGeometry.ts';
 
 // A square of side `size` from the origin, as a TrueType contour of on-curve points.
@@ -583,7 +584,25 @@ describe('the bounds of what the reader keeps', () => {
     expect(figures).toStrictEqual([64, 1156]);
   });
 
-  it('keeps the keys of 1,024 direct fonts, and reads the first again once 1,025 were read', () => {
+  it('keeps the key of the first of 1,024 direct forms, and gives it a new key once 1,025 were keyed', () => {
+    const keys = [1024, 1025].map(count => {
+      const document = loadDocument(
+        textPdfBytes({ pages: [], objects: [{ number: 129, body: `[${Array.from({ length: count }, (_, index) => padded(index)).join(' ')}]` }] }),
+      );
+      const forms = arrayFonts(document).map(font => ownedCopy(font));
+      return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+        const directKeys = new DirectKeys();
+        for (const form of forms) {
+          directKeys.keyOf(form);
+        }
+        const [first] = forms;
+        return first === undefined ? undefined : directKeys.keyOf(first);
+      });
+    });
+    expect(keys).toStrictEqual(['direct:glyph-outlines:0', 'direct:glyph-outlines:1025']);
+  });
+
+  it('reads a direct font again once 1,025 direct fonts were read, as the reads of 1,024 fonts are kept', () => {
     const figures = [1024, 1025].map(count =>
       chargedAfterEach(
         Array.from({ length: count }, (_, index) => padded(index)),
@@ -595,7 +614,7 @@ describe('the bounds of what the reader keeps', () => {
         },
       ),
     );
-    // As for fonts by reference: the reads of the first font are dropped at the 1,025th font with its key, at the same count.
+    // Each direct form takes a key of its own, so the reads of the first font are dropped at the 1,025th font as for fonts by reference, whether or not its key is kept.
     expect(figures).toStrictEqual([64, 1156]);
   });
 

@@ -208,7 +208,7 @@ const glyphOf = (model: FontModel, code: number, codespace: { checks: number }):
 };
 
 // The keys of direct font dictionaries by their canonical written form, least recently used first, with the bytes of the forms they keep.
-class DirectKeys {
+export class DirectKeys {
   private readonly keys = new Map<string, string>();
   private bytes = 0;
   private next = 0;
