@@ -780,6 +780,8 @@ describe('convertPageToItems images', () => {
     // A stitching function over object 7 below tint 0.5 and Gold's Type 2 function above it: an evaluation counts 64, one for each of the two subfunctions, and the costlier of them, 64 and the program's bytes, not both.
     const STITCHED = `<</FunctionType 3/Domain[0 1]/Functions[7 0 R ${GOLD_FUNCTION}]/Bounds[0.5]/Encode[0 0.5 0.5 1]>>`;
     const STITCHED_WEIGHT = 64 + 2 + 64 + PROGRAM.length;
+    // The evaluations and the program's bytes, which the call decodes once for both transforms.
+    const DISTINCT_COUNTED = 5 * STITCHED_WEIGHT + PROGRAM.length;
     // Images 10 and 11, 2 by 1, each with its own direct colour space and stitching function, so that nothing they read is kept between them: each transform is evaluated at tint 1.0 and at the levels its image holds but 255, which is tint 1.0, five evaluations in all.
     const DISTINCT_PAGE: SourcePage = {
       content: 'q 20 0 0 30 10 40 cm /I10 Do Q q 20 0 0 30 100 40 cm /I11 Do Q',
@@ -791,14 +793,14 @@ describe('convertPageToItems images', () => {
       ],
     };
 
-    it('counts each evaluation of a direct stitching function at 64, one for each subfunction and its costliest subfunction, five of them within five times that and throwing one byte short', () => {
-      expect(convert(DISTINCT_PAGE, { maxTintEvaluationBytes: 5 * STITCHED_WEIGHT }).placements).toStrictEqual(
+    it('counts each evaluation of a direct stitching function at 64, one for each subfunction and its costliest subfunction, five of them and the program decoded once within what they count and throwing one byte short', () => {
+      expect(convert(DISTINCT_PAGE, { maxTintEvaluationBytes: DISTINCT_COUNTED }).placements).toStrictEqual(
         placed([
           raster({ space: 'spot', spot: GOLD, samples: new Uint8Array([0, 128]) }, opaque(2), AT_10_40, [2, 1]),
           raster({ space: 'spot', spot: GOLD, samples: new Uint8Array([64, 255]) }, opaque(2), { x: 100, y: 40, width: 20, height: 30 }, [2, 1]),
         ]),
       );
-      const past = (): PageItems => convert(DISTINCT_PAGE, { maxTintEvaluationBytes: 5 * STITCHED_WEIGHT - 1 });
+      const past = (): PageItems => convert(DISTINCT_PAGE, { maxTintEvaluationBytes: DISTINCT_COUNTED - 1 });
       expect(past).toThrow(ResourceLimitError);
       expect(past).toThrow(expect.objectContaining({ reason: 'max-tint-evaluation-bytes' }));
     });
@@ -819,19 +821,73 @@ describe('convertPageToItems images', () => {
       };
     };
 
-    // The processed bytes a conversion of `count` such images charges, within exactly the bytes count + 1 evaluations count.
+    // The processed bytes a conversion of `count` such images charges, within exactly the bytes count + 1 evaluations and the program, decoded once, count.
     const processedShared = (count: number): number => {
       const document = loadDocument(sourcePdf(sharedSpace(count)));
       const budget = createBudget([document]);
-      budget.run(() => convertPageToItems(document, 0, { placements: [AT_ORIGIN], maxTintEvaluationBytes: (count + 1) * LONG_WEIGHT }));
+      budget.run(() => convertPageToItems(document, 0, { placements: [AT_ORIGIN], maxTintEvaluationBytes: (count + 1) * LONG_WEIGHT + LONG_PROGRAM.length }));
       return budget.processedBytes.spent;
     };
-    const pastShared = (): PageItems => convert(sharedSpace(200), { maxTintEvaluationBytes: 201 * LONG_WEIGHT - 1 });
+    const pastShared = (): PageItems => convert(sharedSpace(200), { maxTintEvaluationBytes: 201 * LONG_WEIGHT + LONG_PROGRAM.length - 1 });
 
     it('builds a direct transform once for every image whose space is one object, so that 200 images evaluate it 201 times and charge the reads of their own data alone', () => {
       expect([processedShared(1), processedShared(200)]).toStrictEqual([44_652, 539_014]);
       expect(pastShared).toThrow(ResourceLimitError);
       expect(pastShared).toThrow(expect.objectContaining({ reason: 'max-tint-evaluation-bytes' }));
+    });
+
+    // A 1 by 1 image at tint 1.0 whose transform stitches Type 0 functions at objects 7, 8 and 9, 2 samples of Gold's alternate each with data that decodes to 100, 200 and 300 bytes from ASCIIHexDecode text twice as long, and Gold's Type 2 function last, the only one its one evaluation, at tint 1.0, runs.
+    const SAMPLED_PAGE = drawn(
+      `${ONE_BY_ONE}/ColorSpace${separation('Gold', `/DeviceCMYK <</FunctionType 3/Domain[0 1]/Functions[7 0 R 8 0 R 9 0 R ${GOLD_FUNCTION}]/Bounds[0.25 0.5 0.75]/Encode[0 1 0 1 0 1 0 1]>>`)}`,
+      [255],
+      {
+        objects: (
+          [
+            [7, 100],
+            [8, 200],
+            [9, 300],
+          ] as const
+        ).map(([number, bytes]) => ({
+          number,
+          body: streamBody(
+            '/FunctionType 0/Domain[0 1]/Range[0 1 0 1 0 1 0 1]/Size[2]/BitsPerSample 8/Filter/ASCIIHexDecode',
+            hex([0, 0, 0, 0, 0, 64, 191, 32, ...Array.from({ length: bytes - 8 }, () => 7)]),
+          ),
+        })),
+      },
+    );
+    // The decoded bytes of the three streams, each counted once, and the one evaluation: 64, one for each of the four subfunctions and the costliest of them, 64 and 300.
+    const SAMPLED_DECODED = 100 + 200 + 300;
+    const SAMPLED_COUNTED = SAMPLED_DECODED + 64 + 4 + 64 + 300;
+
+    // The reason of the ResourceLimitError a conversion of the page throws within `maxTintEvaluationBytes`, the document loaded with `load`, and the reason of its cause where that is one too.
+    const sampledRefusal = (
+      maxTintEvaluationBytes: number,
+      load: { readonly maxDecodedBytes?: number } = {},
+    ): { readonly reason: string; readonly cause: unknown } => {
+      try {
+        convertDocument(loadDocument(sourcePdf(SAMPLED_PAGE), load), { maxTintEvaluationBytes });
+      } catch (error: unknown) {
+        if (error instanceof ResourceLimitError) {
+          return { reason: error.reason, cause: error.cause instanceof ResourceLimitError ? error.cause.reason : error.cause };
+        }
+        throw error;
+      }
+      return expect.fail('the conversion did not throw');
+    };
+
+    it('counts the decoded data of every subfunction stream a stitching transform holds besides its evaluations, passing within what they count and throwing one byte short', () => {
+      expect(convert(SAMPLED_PAGE, { maxTintEvaluationBytes: SAMPLED_COUNTED }).placements).toStrictEqual(placed([GOLD_RASTER]));
+      expect(sampledRefusal(SAMPLED_COUNTED - 1)).toStrictEqual({ reason: 'max-tint-evaluation-bytes', cause: undefined });
+    });
+
+    it('decodes each subfunction stream capped at the allowance left, refusing the stream past it from its decode', () => {
+      expect(sampledRefusal(SAMPLED_DECODED)).toStrictEqual({ reason: 'max-tint-evaluation-bytes', cause: undefined });
+      expect(sampledRefusal(SAMPLED_DECODED - 1)).toStrictEqual({ reason: 'max-tint-evaluation-bytes', cause: 'max-decoded-bytes' });
+    });
+
+    it("leaves a refusal of the document's maxDecodedBytes, smaller than the allowance left, as the decode throws it", () => {
+      expect(sampledRefusal(SAMPLED_COUNTED, { maxDecodedBytes: 299 })).toStrictEqual({ reason: 'max-decoded-bytes', cause: undefined });
     });
 
     it.each([-1, 1.5, Number.POSITIVE_INFINITY])('refuses a maxTintEvaluationBytes of %s', maxTintEvaluationBytes => {

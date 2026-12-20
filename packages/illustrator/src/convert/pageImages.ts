@@ -85,7 +85,7 @@ const FUNCTION_WEIGHT = 64;
 const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)}`;
 
 /**
- * What the reads of one call share: the options each read of an image's rows takes; the bytes of the planes it allocates, counted against `maxRasterBytes` before each allocation; the evaluations of tint transforms, each counted against `maxTintEvaluationBytes` before it runs; one function reader, through which each object a tint transform reads is fetched and decoded once and each indirect function built once; and each tint transform read from an object, or from a direct value in a colour space read from one, built once and evaluated once at each level however many images use it.
+ * What the reads of one call share: the options each read of an image's rows takes; the bytes of the planes it allocates, counted against `maxRasterBytes` before each allocation; the evaluations of tint transforms, each counted against `maxTintEvaluationBytes` before it runs, and the decoded data of each function stream they read, counted against it once as it is decoded; one function reader, through which each object a tint transform reads is fetched and decoded once and each indirect function built once; and each tint transform read from an object, or from a direct value in a colour space read from one, built once and evaluated once at each level however many images use it.
  */
 export class ImageReads {
   private readonly document: LoadedDocument;
@@ -136,16 +136,39 @@ export class ImageReads {
   /** The outputs of `transform` at `tint`, counted at `weight`, or ResourceLimitError `max-tint-evaluation-bytes` where the evaluation would take the call past `maxTintEvaluationBytes`. */
   evaluate(transform: PdfFunction, weight: number, tint: number): ReadonlyArray<number> {
     if (weight > this.maxTintEvaluationBytes - this.evaluated) {
-      throw new ResourceLimitError(
-        'max-tint-evaluation-bytes',
-        `convertPageToItems: tint transform evaluations exceed maxTintEvaluationBytes (${String(this.maxTintEvaluationBytes)} bytes)`,
-      );
+      throw this.pastTintEvaluationBytes();
     }
     this.evaluated += weight;
     return transform([tint]);
   }
 
-  // The object a reference in a function graph names, with a stream's data decoded, fetched once for the call, as is the error its fetch throws.
+  private pastTintEvaluationBytes(cause?: ResourceLimitError): ResourceLimitError {
+    return new ResourceLimitError(
+      'max-tint-evaluation-bytes',
+      `convertPageToItems: tint transform evaluations and the function streams they decode exceed maxTintEvaluationBytes (${String(this.maxTintEvaluationBytes)} bytes)`,
+      undefined,
+      cause === undefined ? undefined : { cause },
+    );
+  }
+
+  // The decoded data of the function stream `reference`, counted against `maxTintEvaluationBytes` once, before it is kept, and decoded capped at the allowance left, or at the document's `maxDecodedBytes` where that is smaller, so that a stream past the allowance is refused as its decode grows past it (CWE-770).
+  private decodeFunctionStream(reference: PdfReference): Uint8Array {
+    const { maxDecodedBytes } = this.document.limits;
+    const cap = Math.min(maxDecodedBytes, this.maxTintEvaluationBytes - this.evaluated);
+    let data: Uint8Array;
+    try {
+      data = this.document.decodeStream(reference, { maxDecodedBytes: cap }).data;
+    } catch (error: unknown) {
+      if (error instanceof ResourceLimitError && error.reason === 'max-decoded-bytes' && cap < maxDecodedBytes) {
+        throw this.pastTintEvaluationBytes(error);
+      }
+      throw error;
+    }
+    this.evaluated += data.byteLength;
+    return data;
+  }
+
+  // The object a reference in a function graph names, with a stream's data decoded and counted, fetched once for the call, as is the error its fetch throws.
   private object(item: PdfDirectObject): PdfObject {
     if (item.kind !== 'reference') {
       return item;
@@ -155,7 +178,7 @@ export class ImageReads {
     if (known === undefined) {
       try {
         const object: PdfObject = this.document.get(item);
-        known = object.kind === 'stream' ? { kind: 'stream', dictionary: object.dictionary, data: this.document.decodeStream(item).data } : object;
+        known = object.kind === 'stream' ? { kind: 'stream', dictionary: object.dictionary, data: this.decodeFunctionStream(item) } : object;
       } catch (error: unknown) {
         known = { error };
       }
