@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { lockedManualCheckModel, manualCheckModel } from './manualCheckModel.ts';
+import { RAW_BLEND_CODES, blendManualCheckModel, lockedManualCheckModel, manualCheckModel } from './manualCheckModel.ts';
 
 const raster = (name: string, index: number) => {
   const layer = manualCheckModel().layers.find(value => value.name === name);
@@ -40,5 +40,44 @@ describe('locked manual-check artwork', () => {
       { name: 'Locked object', items: [{ locked: true }] },
       { name: 'Locked and hidden', locked: true, visible: false, items: [{}] },
     ]);
+  });
+});
+
+describe('blend-mode manual-check artwork', () => {
+  it('gives each code from 0 to 15 a layer whose one group is opaque and not isolated, under its mode or, for an unconfirmed code, under Normal at the opacity that marks it', () => {
+    const { layers } = blendManualCheckModel();
+    const cells = layers
+      .slice(1, -1)
+      .map(({ name, items }) => [name, items.map(item => (item.kind === 'group' ? [item.opacity, item.isolated, item.blendMode] : item.kind))]);
+    expect(cells).toStrictEqual([
+      ['0 Normal', [[1, false, 'Normal']]],
+      ['1 Multiply', [[1, false, 'Multiply']]],
+      ['2 Screen', [[1, false, 'Screen']]],
+      ['3 Overlay', [[1, false, 'Overlay']]],
+      ['4 raw', [[0.996, false, undefined]]],
+      ['5 raw', [[0.997, false, undefined]]],
+      ['6 ColorDodge', [[1, false, 'ColorDodge']]],
+      ['7 ColorBurn', [[1, false, 'ColorBurn']]],
+      ['8 raw', [[0.998, false, undefined]]],
+      ['9 raw', [[0.999, false, undefined]]],
+      ['10 Difference', [[1, false, 'Difference']]],
+      ['11 Exclusion', [[1, false, 'Exclusion']]],
+      ['12 Hue', [[1, false, 'Hue']]],
+      ['13 Saturation', [[1, false, 'Saturation']]],
+      ['14 Color', [[1, false, 'Color']]],
+      ['15 Luminosity', [[1, false, 'Luminosity']]],
+    ]);
+    expect(RAW_BLEND_CODES).toStrictEqual([
+      [4, 0.996],
+      [5, 0.997],
+      [8, 0.998],
+      [9, 0.999],
+    ]);
+    expect([layers[0]?.name, layers.at(-1)?.name]).toStrictEqual(['Backdrop', 'Clipped Multiply 50%']);
+  });
+
+  it('ends the clipping group above the grid with a group under Multiply at opacity 0.5', () => {
+    const clip = blendManualCheckModel().layers.at(-1)?.items[0];
+    expect(clip?.kind === 'clipGroup' ? clip.items.at(-1) : undefined).toMatchObject({ kind: 'group', opacity: 0.5, blendMode: 'Multiply' });
   });
 });

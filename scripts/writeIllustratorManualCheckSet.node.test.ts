@@ -16,7 +16,12 @@ import { comparison } from '../packages/core/src/testing/byteComparison.ts';
 import { attachPrivateData } from '../packages/illustrator/src/container/privateData.ts';
 import { writeNative } from '../packages/illustrator/src/native/writeNative.ts';
 import { drawPage } from '../packages/illustrator/src/page/drawPage.ts';
-import { attachedPageManualCheckModel, manualCheckModel, nonPrintingLayerManualCheckModel } from '../packages/illustrator/src/testing/manualCheckModel.ts';
+import {
+  attachedPageManualCheckModel,
+  blendManualCheckModel,
+  manualCheckModel,
+  nonPrintingLayerManualCheckModel,
+} from '../packages/illustrator/src/testing/manualCheckModel.ts';
 import { normalizeModel } from '../packages/illustrator/src/testing/normalizeModel.ts';
 import { readIllustratorContainer, readIllustratorPdf } from '../packages/illustrator/src/testing/readIllustratorPdf.ts';
 
@@ -358,6 +363,23 @@ describe('illustrator manual-check file set', () => {
       ]);
       expect(read.document).toStrictEqual(normalizeModel(nonPrintingLayerManualCheckModel()));
       expect(read.skipped).toStrictEqual([]);
+    });
+  });
+
+  it('writes the blend-mode variant with each unconfirmed code in its group trailer, which the reader leaves out, and the other groups under their modes', async () => {
+    await withManualCheckSet(async (directory, names) => {
+      expect(names).toContain('19-blend-modes.pdf');
+      const read = readIllustratorPdf(await readFile(path.join(directory, '19-blend-modes.pdf')));
+      const native = latin1.decode(read.native);
+      // Each code replaces the one trailer that the opacity marking its group gave, and no marking opacity is left.
+      expect(['4', '5', '8', '9'].map(code => occurrences(native, `U\r${code} 1 0 0 0 Xy\r0 0 Xd\r6 () XW\r`))).toStrictEqual([1, 1, 1, 1]);
+      expect(['0.996', '0.997', '0.998', '0.999'].map(opacity => occurrences(native, ` ${opacity} `))).toStrictEqual([0, 0, 0, 0]);
+      const model = blendManualCheckModel();
+      const kept = { ...model, layers: model.layers.map(layer => (layer.name.endsWith(' raw') ? { ...layer, items: [] } : layer)) };
+      expect(read.document).toStrictEqual(normalizeModel(kept));
+      expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 4, firstOffset: native.indexOf('0 Ae\ru\r', native.indexOf('(4 raw) Ln')) }]);
+      // The clipping path after the group under Multiply carries the neutral line.
+      expect(native).toContain('U\r1 0.5 0 0 0 Xy\r0 0 Xd\r6 () XW\r4 As\r0 1 0 0 0 Xy\r');
     });
   });
 

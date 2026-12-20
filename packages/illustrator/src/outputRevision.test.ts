@@ -64,6 +64,7 @@ const artwork: IllustratorDocument = {
           },
           stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 0.8] }, width: 1.3 },
         },
+        { kind: 'group', blendMode: 'Multiply', items: [{ kind: 'path', geometry, fill: { paint: { kind: 'process', cmyk: [0.3, 0.05, 0, 0] } } }] },
       ],
     },
     {

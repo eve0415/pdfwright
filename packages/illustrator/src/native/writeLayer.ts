@@ -2,6 +2,7 @@ import type { Item, Layer } from '../model/illustratorDocument.ts';
 import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
 import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeWriter } from './nativeWriter.ts';
+import type { TransparencyState } from './writeGroup.ts';
 import type { FillRuleState } from './writePath.ts';
 
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
@@ -19,6 +20,8 @@ export interface NativeLayerOptions {
   readonly yOffset?: number;
   readonly compatibility?: NativeCompatibility;
   readonly planes?: RasterPlaneStore;
+  /** The transparency line the native stream has last written, shared by every layer of one stream; a fresh neutral state is used when omitted. */
+  readonly transparencyState?: TransparencyState;
 }
 
 interface ItemPosition {
@@ -26,6 +29,7 @@ interface ItemPosition {
   readonly yOffset: number;
   readonly lockState: { value: boolean };
   readonly fillRuleState: FillRuleState;
+  readonly transparencyState: TransparencyState;
   readonly compatibility: NativeCompatibility;
   readonly planes: RasterPlaneStore;
 }
@@ -53,12 +57,14 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
   switch (item.kind) {
     case 'path': {
       writePath(writer, item, { yOffset: position.yOffset, fillRuleState: position.fillRuleState });
+      position.transparencyState.value = 'neutral';
       break;
     }
     case 'raster': {
       writeRaster(writer, item, { itemPath: position.path, yOffset: position.yOffset, compatibility: position.compatibility, planes: position.planes });
-      // The raster's state lines end with 0 XR.
+      // The raster's state lines hold the neutral Xy line and end with 0 XR.
       position.fillRuleState.value = 'nonzero';
+      position.transparencyState.value = 'neutral';
       break;
     }
     case 'clipGroup': {
@@ -66,11 +72,12 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
         writeItem: writeChild,
         yOffset: position.yOffset,
         fillRuleState: position.fillRuleState,
+        transparencyState: position.transparencyState,
       });
       break;
     }
     case 'group': {
-      writeGroup(writer, item, { writeItem: writeChild, yOffset: position.yOffset });
+      writeGroup(writer, item, { writeItem: writeChild, yOffset: position.yOffset, transparencyState: position.transparencyState });
       break;
     }
     default: {
@@ -110,6 +117,7 @@ export const writeLayer = (writer: NativeWriter, layer: Layer, options: NativeLa
   writer.line('0 Xw');
   const lockState = { value: locked && (visible !== 0 || layer.items.length === 0) };
   const fillRuleState: FillRuleState = { value: undefined };
+  const transparencyState = options.transparencyState ?? { value: 'neutral' };
   const compatibility = options.compatibility ?? 'pdf';
   const planes = options.planes ?? createRasterPlaneStore();
   for (const [index, item] of layer.items.entries()) {
@@ -118,6 +126,7 @@ export const writeLayer = (writer: NativeWriter, layer: Layer, options: NativeLa
       yOffset: options.yOffset ?? 0,
       lockState,
       fillRuleState,
+      transparencyState,
       compatibility,
       planes,
     });
@@ -126,6 +135,7 @@ export const writeLayer = (writer: NativeWriter, layer: Layer, options: NativeLa
     writer.line(`0 ${formatNativeNumber(layer.opacity)} 0 2 0 Xy`);
     writer.line('0 0 Xd');
     writer.line('7 () XW');
+    transparencyState.value = 'other';
   }
   writer.line('LB');
   writer.line('%AI5_EndLayer--');

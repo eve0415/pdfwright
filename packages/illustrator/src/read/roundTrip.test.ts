@@ -68,7 +68,7 @@ const model: IllustratorDocument = {
 describe('native layer round trips', () => {
   it('writes the same native bytes after reading its own output', () => {
     const first = writeNative(model);
-    expect(md5(first.bytes).toHex()).toBe('9aff2ab672b728088ac75179c0a9a139');
+    expect(md5(first.bytes).toHex()).toBe('64f624591449fc135af3ed2dd984c697');
     const read = readNative(first.bytes, date);
     const second = writeNative(read.document);
     expect(second.bytes).toStrictEqual(first.bytes);
@@ -173,6 +173,31 @@ describe('native layer round trips', () => {
       ],
     };
     expect(readNative(writeNative(locked).bytes, date).document).toStrictEqual(normalizeModel(locked));
+  });
+
+  // ISO 32000-1:2008, 11.3.5, Tables 136 and 137, less the four whose native code is not confirmed.
+  it.each(
+    (
+      ['Normal', 'Multiply', 'Screen', 'Overlay', 'ColorDodge', 'ColorBurn', 'Difference', 'Exclusion', 'Hue', 'Saturation', 'Color', 'Luminosity'] as const
+    ).flatMap(blendMode => [true, false].map(isolated => ({ blendMode, isolated }))),
+  )('reads a group under $blendMode at opacity 0.4, isolated $isolated, back from a written PDF', ({ blendMode, isolated }) => {
+    // A path after the group and a clipping group around a second one, so that what follows the group reads back as written too.
+    const blended: IllustratorDocument = {
+      ...model,
+      layers: [
+        {
+          name: 'Blended',
+          items: [
+            { kind: 'group', opacity: 0.4, isolated, blendMode, items: [die] },
+            die,
+            { kind: 'clipGroup', clip: die.geometry, items: [{ kind: 'group', opacity: 0.4, isolated, blendMode, items: [die] }] },
+          ],
+        },
+      ],
+    };
+    const read = readIllustratorPdf(writeIllustratorPdf(blended));
+    expect(read.document).toStrictEqual(normalizeModel(blended));
+    expect(read.skipped).toStrictEqual([]);
   });
 
   it('round trips compound paths and compound clips under both fill rules', () => {

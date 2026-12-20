@@ -1,4 +1,4 @@
-import type { ImagePlane, Length, PdfDate } from '@pdfwright/core';
+import type { GraphicsStateOptions, ImagePlane, Length, PdfDate } from '@pdfwright/core';
 
 /** A distance in points, as a number or an exact rational length. */
 export type Coordinate = number | Length;
@@ -187,11 +187,16 @@ export interface ClipGroup<Samples extends RasterSamples = RasterSamples> {
   readonly items: ReadonlyArray<Item<Samples>>;
 }
 
-/** Items grouped under one opacity, opaque and non-isolated by default. */
+/** Items grouped under one opacity and blend mode, opaque, non-isolated and `'Normal'` by default. */
 export interface Group<Samples extends RasterSamples = RasterSamples> {
   readonly kind: 'group';
   readonly locked?: boolean;
   readonly opacity?: number;
   readonly isolated?: boolean;
+  /**
+   * The blend mode the group is composited with as a whole, one of the 16 standard blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137, `'Normal'` when omitted.
+   * Inside the group the blend mode starts again at Normal, its initial value (11.6.6). `'Darken'`, `'Lighten'`, `'HardLight'` and `'SoftLight'`, whose native codes are not confirmed, raise `UnsupportedFeatureError` with reason `illustrator-blend-mode`, and any other value `ValidationError` with reason `illustrator-model`, before anything is written.
+   */
+  readonly blendMode?: NonNullable<GraphicsStateOptions['blendMode']>;
   readonly items: ReadonlyArray<Item<Samples>>;
 }

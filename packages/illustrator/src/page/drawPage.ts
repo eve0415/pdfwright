@@ -221,7 +221,9 @@ const drawItem = (content: ContentBuilder, item: Item, resources: PageResources)
         }
       });
       content.save();
-      content.graphicsState({ fillAlpha: item.opacity ?? 1, strokeAlpha: item.opacity ?? 1 });
+      const alpha = { fillAlpha: item.opacity ?? 1, strokeAlpha: item.opacity ?? 1 };
+      // ISO 32000-1:2008, 11.6.6: the blend mode and alpha in effect at Do composite the group as a whole and are reset inside it, and the restore keeps them from what follows; Normal, the initial blend mode, is left unset, as before blend modes were written.
+      content.graphicsState(item.blendMode === undefined || item.blendMode === 'Normal' ? alpha : { ...alpha, blendMode: item.blendMode });
       content.group(group, [1, 0, 0, 1, 0, 0]);
       content.restore();
       break;

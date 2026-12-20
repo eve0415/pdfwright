@@ -1,9 +1,11 @@
 import type { Artboard, Coordinate, Fill, IllustratorDocument, Item, Layer, PathItem, RasterItem, SpotColor, Subpath } from './illustratorDocument.ts';
 import type { ImagePlane } from '@pdfwright/core';
 
-import { UnsupportedFeatureError, ValidationError, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, createDocument, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
+import { writeNative } from '../native/writeNative.ts';
+import { drawPage } from '../page/drawPage.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { validateDocument } from './validateDocument.ts';
@@ -897,6 +899,42 @@ describe('illustrator document validation', () => {
       { case: 'a text item', candidate: withUntypedItems([{ kind: 'text', text: 'Hello' }]), outcome: 'unsupported' },
     ] as const)('gives $case the outcome $outcome', ({ candidate, outcome }) => {
       expect(outcomeOf(candidate)).toBe(outcome);
+    });
+
+    const blended = (blendMode: unknown): IllustratorDocument => withUntypedItems([{ kind: 'group', blendMode, items: [path] }]);
+
+    // ISO 32000-1:2008, 11.3.5, Tables 136 and 137: the 16 standard blend modes, of which these 12 have a confirmed native code.
+    it.each(['Normal', 'Multiply', 'Screen', 'Overlay', 'ColorDodge', 'ColorBurn', 'Difference', 'Exclusion', 'Hue', 'Saturation', 'Color', 'Luminosity'])(
+      'accepts a group under the blend mode %s',
+      mode => {
+        expect(outcomeOf(blended(mode))).toBe('accepted');
+      },
+    );
+
+    it.each(['Darken', 'Lighten', 'HardLight', 'SoftLight'])(
+      'refuses a group under the blend mode %s, whose native code is not confirmed, before writing',
+      mode => {
+        for (const write of [
+          validates(blended(mode)),
+          () => writeIllustratorPdf(blended(mode)),
+          () => writeNative(blended(mode)),
+          () => drawPage(createDocument(), blended(mode)),
+        ]) {
+          expect(write).toThrow(UnsupportedFeatureError);
+          expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-blend-mode' }));
+        }
+      },
+    );
+
+    it.each([
+      { case: 'Compatible', blendMode: 'Compatible' },
+      { case: 'a name in the wrong case', blendMode: 'multiply' },
+      { case: 'the number 1', blendMode: 1 },
+      { case: 'a String object', blendMode: boxed('Multiply') },
+      { case: 'null', blendMode: null },
+    ])('refuses a group blend mode of $case as a model error', ({ blendMode }) => {
+      expect(validates(blended(blendMode))).toThrow(ValidationError);
+      expect(validates(blended(blendMode))).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
     });
   });
 

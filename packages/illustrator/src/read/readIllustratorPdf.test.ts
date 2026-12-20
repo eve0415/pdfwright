@@ -250,6 +250,7 @@ describe('layer grammar of files saved by Illustrator', () => {
       locked: false,
       opacity: 1,
       isolated: false,
+      blendMode: 'Normal',
       items: [
         {
           kind: 'path',

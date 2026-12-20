@@ -163,6 +163,7 @@ const item = (value: Item): Item<Uint8Array> => {
         locked: value.locked ?? false,
         opacity: number(value.opacity ?? 1),
         isolated: value.isolated ?? false,
+        blendMode: value.blendMode ?? 'Normal',
         items: value.items.map(item),
       };
     }

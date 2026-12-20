@@ -207,6 +207,7 @@ describe('properties', () => {
         kind: fc.constant('group'),
         opacity: fc.constantFrom(0.5, 1),
         isolated: fc.boolean(),
+        blendMode: fc.constantFrom('Normal' as const, 'Multiply' as const, 'Luminosity' as const),
         items: fc.array(tie('item'), { minLength: 1, maxLength: 2 }),
       }),
       fc.record({ kind: fc.constant('clipGroup'), clip: geometry, items: fc.array(tie('item'), { minLength: 1, maxLength: 2 }) }),

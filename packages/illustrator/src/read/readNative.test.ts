@@ -781,7 +781,10 @@ describe('grammar of files saved by Illustrator', () => {
   it('keeps the paint last set inside a group in effect after the group ends', () => {
     const body = [...blackFill, '0 Ae', 'u', ...savedPath(first, ['f']), '0 1 0 0 k', ...savedPath(second, ['f']), 'U', ...savedPath(third, ['f'])];
     expect(read(body)).toStrictEqual([
-      [{ kind: 'group', locked: false, opacity: 1, isolated: false, items: [filled([first], black), filled([second], magenta)] }, filled([third], magenta)],
+      [
+        { kind: 'group', locked: false, opacity: 1, isolated: false, blendMode: 'Normal', items: [filled([first], black), filled([second], magenta)] },
+        filled([third], magenta),
+      ],
     ]);
   });
 
@@ -897,7 +900,7 @@ describe('grammar of files saved by Illustrator', () => {
   it('keeps the transparency in effect before a group after the group opacity lines', () => {
     const body = [...blackFill, '0 Ae', 'u', ...savedPath(first, ['f']), 'U', '0 0.5 0 0 0 Xy', '0 0 Xd', '6 () XW', ...savedPath(second, ['f'])];
     expect(read(body)).toStrictEqual([
-      [{ kind: 'group', locked: false, opacity: 0.5, isolated: false, items: [filled([first], black)] }, filled([second], black)],
+      [{ kind: 'group', locked: false, opacity: 0.5, isolated: false, blendMode: 'Normal', items: [filled([first], black)] }, filled([second], black)],
     ]);
   });
 
@@ -1142,7 +1145,7 @@ describe('grammar of files saved by Illustrator', () => {
     expect(read(body)).toStrictEqual([
       [
         { kind: 'clipGroup', locked: false, clip: { subpaths: [openSubpathOf(second)], fillRule: 'nonzero' }, items: [filled([first], black)] },
-        { kind: 'group', locked: false, opacity: 1, isolated: false, items: [filled([third], black)] },
+        { kind: 'group', locked: false, opacity: 1, isolated: false, blendMode: 'Normal', items: [filled([third], black)] },
         { kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(first)], fillRule: 'nonzero' }, items: [filled([fourth], black)] },
       ],
     ]);
@@ -1169,7 +1172,7 @@ describe('grammar of files saved by Illustrator', () => {
         kind: 'clipGroup',
         locked: false,
         clip: { subpaths: [subpathOf(second)], fillRule: 'nonzero' },
-        items: [{ kind: 'group', locked: false, opacity: 1, isolated: false, items: [filled([first], black)] }],
+        items: [{ kind: 'group', locked: false, opacity: 1, isolated: false, blendMode: 'Normal', items: [filled([first], black)] }],
       },
       filled([third], black),
     ];
@@ -1982,7 +1985,7 @@ describe('skipped content', () => {
 
     it('is left out of a group, which keeps its other item', () => {
       const { items, skipped } = readBody([...blackFill, '0 Ae', 'u', ...lines, ...savedPath(first, ['f']), 'U', '9 () XW']);
-      expect(items).toStrictEqual([{ kind: 'group', locked: false, opacity: 1, isolated: false, items: [kept] }]);
+      expect(items).toStrictEqual([{ kind: 'group', locked: false, opacity: 1, isolated: false, blendMode: 'Normal', items: [kept] }]);
       expect(skipped).toMatchObject([{ kind, count: 1 }]);
     });
 
@@ -2206,7 +2209,14 @@ describe('skipped content', () => {
   it('reads a group that is empty in the native data beside text that is left out', () => {
     const { items, skipped } = readBody([...blackFill, '0 Ae', 'u', ...savedText, '0 Ae', 'u', 'U', '9 () XW', 'U', '9 () XW']);
     expect(items).toStrictEqual([
-      { kind: 'group', locked: false, opacity: 1, isolated: false, items: [{ kind: 'group', locked: false, opacity: 1, isolated: false, items: [] }] },
+      {
+        kind: 'group',
+        locked: false,
+        opacity: 1,
+        isolated: false,
+        blendMode: 'Normal',
+        items: [{ kind: 'group', locked: false, opacity: 1, isolated: false, blendMode: 'Normal', items: [] }],
+      },
     ]);
     expect(skipped).toMatchObject([{ kind: 'text', count: 1 }]);
   });
@@ -2323,6 +2333,7 @@ describe('skipped content', () => {
         locked: false,
         isolated: false,
         opacity: 0.27,
+        blendMode: 'Normal',
         items: [{ kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(fourth)], fillRule: 'nonzero' }, items: [filled([second], magenta)] }],
       },
       filled([third], magenta),
@@ -2640,6 +2651,7 @@ describe('skipped content', () => {
     locked: false,
     opacity,
     isolated: false,
+    blendMode: 'Normal',
     items: [clipItem],
   });
   const clipBody = ['0 Ae', 'q', ...savedPath(second, ['f']), ...savedPath(fourth, ['h', 'W', 'n']), 'Q'];
@@ -2748,7 +2760,7 @@ describe('skipped content', () => {
   it('counts both the clipping group and its opacity group against the nesting limit', () => {
     const native = (lines: ReadonlyArray<string>): Uint8Array => savedNative([[...blackFill, ...lines]], date);
     const expected = Array.from({ length: 126 }).reduce<Item>(
-      item => ({ kind: 'group', locked: false, isolated: false, opacity: 1, items: [item] }),
+      item => ({ kind: 'group', locked: false, isolated: false, opacity: 1, blendMode: 'Normal', items: [item] }),
       clipWithOpacity(0.42),
     );
     const { document: read, skipped } = readNative(native(nestGroups(126, [...clipBody, ...clipOpacityTrailer])), date);
@@ -2922,7 +2934,7 @@ describe('skipped content', () => {
       '6 () XW',
       ...savedPath(first, ['f']),
     ]);
-    expect(items).toStrictEqual([{ kind: 'group', locked: false, opacity: 0.3, isolated: false, items: [filled([second], black)] }]);
+    expect(items).toStrictEqual([{ kind: 'group', locked: false, opacity: 0.3, isolated: false, blendMode: 'Normal', items: [filled([second], black)] }]);
     expect(skipped.map(({ kind, count }) => ({ kind, count }))).toStrictEqual([{ kind: 'object-transparency', count: 1 }]);
   });
 
@@ -2936,7 +2948,7 @@ describe('skipped content', () => {
 
   it('reads a group and a path after it with the neutral transparency line between them', () => {
     expect(read([...blackFill, '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '0 1 0 0 0 Xy', ...savedPath(first, ['f'])])).toStrictEqual([
-      [{ kind: 'group', locked: false, opacity: 1, isolated: false, items: [filled([second], black)] }, kept],
+      [{ kind: 'group', locked: false, opacity: 1, isolated: false, blendMode: 'Normal', items: [filled([second], black)] }, kept],
     ]);
   });
 
@@ -2958,7 +2970,7 @@ describe('skipped content', () => {
   it('leaves out a group whose transparency has a knockout before another object, and reads a group with opacity', () => {
     const group = (line: string): Array<string> => ['0 Ae', 'u', ...savedPath(second, ['f']), 'U', line, '0 0 Xd', '6 () XW'];
     const { bytes, items, skipped } = readBody([...blackFill, ...group('0 0.5 0 1 0 Xy'), ...group('0 0.5 1 0 0 Xy'), ...savedPath(first, ['f'])]);
-    expect(items).toStrictEqual([{ kind: 'group', locked: false, opacity: 0.5, isolated: true, items: [filled([second], black)] }, kept]);
+    expect(items).toStrictEqual([{ kind: 'group', locked: false, opacity: 0.5, isolated: true, blendMode: 'Normal', items: [filled([second], black)] }, kept]);
     expect(skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: offsetOf(bytes, '0 Ae\ru\r') }]);
   });
 
@@ -3232,24 +3244,28 @@ describe('blend mode codes', () => {
       items: [],
     },
   ];
+  // Each group around the path at second, with the kept path beside it.
   const groups = [
     {
       name: 'a group with a sibling after it',
       bytes: (code: string) => savedNative([[...blackFill, ...blendGroup(code, '0'), ...keptPath]], date),
       start: '0 Ae\ru',
-      items: [kept],
+      isolated: false,
+      around: (group: Item): Array<Item> => [group, kept],
     },
     {
       name: 'the last group after a sibling',
       bytes: (code: string) => savedNative([[...blackFill, ...keptPath, ...blendGroup(code, '0')]], date),
       start: '0 Ae\ru',
-      items: [kept],
+      isolated: false,
+      around: (group: Item): Array<Item> => [kept, group],
     },
     {
       name: 'the last isolated group after a sibling',
       bytes: (code: string) => savedNative([[...blackFill, ...keptPath, ...blendGroup(code, '1')]], date),
       start: '0 Ae\ru',
-      items: [kept],
+      isolated: true,
+      around: (group: Item): Array<Item> => [kept, group],
     },
   ];
   const expectLeftOut = ({
@@ -3275,7 +3291,36 @@ describe('blend mode codes', () => {
 
   it.each(underCodes(objects))('leaves out $name under blend code $code as object transparency', expectLeftOut);
 
-  it.each(underCodes(groups))('leaves out $name under blend code $code as object transparency', expectLeftOut);
+  // The code of each blend mode whose code is known, written out rather than taken from the writer's table.
+  const codedModes = [
+    ['0', 'Normal'],
+    ['1', 'Multiply'],
+    ['2', 'Screen'],
+    ['3', 'Overlay'],
+    ['6', 'ColorDodge'],
+    ['7', 'ColorBurn'],
+    ['10', 'Difference'],
+    ['11', 'Exclusion'],
+    ['12', 'Hue'],
+    ['13', 'Saturation'],
+    ['14', 'Color'],
+    ['15', 'Luminosity'],
+  ] as const;
+  it.each(groups.flatMap(group => codedModes.map(([code, mode]) => ({ ...group, code, mode }))))(
+    'reads $name under blend code $code as $mode, leaving nothing out',
+    ({ bytes, code, isolated, mode, around }) => {
+      const read = readNative(bytes(code), date, 'refuse');
+      const group: Item = { kind: 'group', locked: false, opacity: 1, isolated, blendMode: mode, items: [filled([second], black)] };
+      expect(read.document.layers.map(layer => layer.items)).toStrictEqual([around(group)]);
+      expect(read.skipped).toStrictEqual([]);
+    },
+  );
+
+  // Codes 4, 5, 8 and 9 stand for Darken, Lighten, HardLight and SoftLight in an order not confirmed.
+  it.each(groups.flatMap(group => ['4', '5', '8', '9'].map(code => ({ ...group, code, items: [kept] }))))(
+    'leaves out $name under blend code $code as object transparency',
+    expectLeftOut,
+  );
 
   // 16 is one past the highest code; the others spell a code in a form other than a plain decimal integer.
   it.each([...objects, ...groups].flatMap(construct => ['16', '01', '1.0', '+1', '-0'].map(code => ({ ...construct, code }))))(
