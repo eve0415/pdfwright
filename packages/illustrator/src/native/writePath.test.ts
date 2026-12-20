@@ -6,7 +6,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createNativeWriter } from './nativeWriter.ts';
-import { createPointFormatter, formatNativePoint, writePath } from './writePath.ts';
+import { formatNativePoint, writePath } from './writePath.ts';
 
 const white: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } };
 const cut: SpotColor = { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
@@ -325,42 +325,37 @@ describe('native open subpaths', () => {
   });
 });
 
-describe('point formatting memory', () => {
-  // Coordinates that count how often they are read as an exact length, so a second formatting of the same point shows.
-  let reads = 0;
-  const counted = (numerator: bigint): Coordinate => ({
-    get numerator(): bigint {
-      reads++;
-      return numerator;
+describe('native closing line', () => {
+  const closedTriangle = (last: Point): PathItem => ({
+    kind: 'path',
+    geometry: {
+      subpaths: [
+        {
+          start,
+          segments: [
+            { kind: 'line', to: [5, 5] },
+            { kind: 'curve', control1: [4, 1], control2: [2, 0.5], to: last },
+          ],
+        },
+      ],
     },
-    denominator: 3n,
+    fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+  });
+  const start: Point = [0, 0];
+
+  it.each([
+    ['the start object', start, '2 As', '0 0 m\r5 5 L\r4 1 2 0.5 0 0 C\rf\r'],
+    ['an equal copy of the start', [0, 0], '2 As', '0 0 m\r5 5 L\r4 1 2 0.5 0 0 C\rf\r'],
+    ['a different point that formats as the start', [1e-11, -1e-11], '2 As', '0 0 m\r5 5 L\r4 1 2 0.5 0 0 C\rf\r'],
+    ['a point one tenth-decimal step from the start', [0, 1e-10], '3 As', '0 0 m\r5 5 L\r4 1 2 0.5 0 0.0000000001 C\r0 0 L\rf\r'],
+  ] as const)('ends a closed subpath whose last point is %s', (_name, last, anchors, tail) => {
+    const text = render(closedTriangle(last));
+    expect(text.startsWith(`${anchors}\r`)).toBe(true);
+    expect(text.endsWith(`\r0 XR\r${tail}`)).toBe(true);
   });
 
-  it('formats a point object once for each y offset', () => {
-    reads = 0;
-    const point: Point = [counted(10n), counted(20n)];
-    const format = createPointFormatter();
-    const first = format(point, 0);
-    const readsOnce = reads;
-    expect(readsOnce).toBeGreaterThan(0);
-    expect(format(point, 0)).toBe(first);
-    expect(reads).toBe(readsOnce);
-    expect(format(point, -5)).toStrictEqual(formatNativePoint(point, -5));
-    expect(format(point, 0)).toStrictEqual(first);
-  });
-
-  it('formats two distinct point objects with identical coordinates to equal strings', () => {
-    const format = createPointFormatter();
-    const first: Point = [1, 2];
-    const second: Point = [1, 2];
-    expect(format(first, 0)).toStrictEqual(['1', '2']);
-    expect(format(second, 0)).toStrictEqual(['1', '2']);
-  });
-
-  it('keeps two point objects that share only x apart', () => {
-    const format = createPointFormatter();
-    expect(format([1, 2], 0)).toStrictEqual(['1', '2']);
-    expect(format([1, 3], 0)).toStrictEqual(['1', '3']);
+  it('reuses the start for a last point that is the start object in shifted coordinates', () => {
+    expect(render(closedTriangle(start), { yOffset: -100 })).toMatch(/^2 As\r[^]*\r0 XR\r0 -100 m\r5 -95 L\r4 -99 2 -99.5 0 -100 C\rf\r$/u);
   });
 
   describe('properties', () => {
@@ -373,38 +368,36 @@ describe('point formatting memory', () => {
     );
     const point = fc.tuple(coordinate, coordinate);
     const offset = fc.constantFrom(0, -100, -841.8897637795, 12.5);
-
-    it('returns what formatNativePoint returns for any sequence of points and offsets, repeats included', () => {
-      fc.assert(
-        fc.property(fc.array(point, { minLength: 1, maxLength: 6 }), fc.array(fc.tuple(fc.nat(5), offset), { maxLength: 30 }), (points, requests) => {
-          const format = createPointFormatter();
-          for (const [at, yOffset] of requests) {
-            const requested = points[at % points.length] ?? [0, 0];
-            expect(format(requested, yOffset)).toStrictEqual(formatNativePoint(requested, yOffset));
-          }
-        }),
-      );
-    });
-
-    it('writes the same bytes with one formatter shared by several paths as with one formatter for each', () => {
-      // Subpaths that revisit their own point objects, with a closing last point that is the start object, an equal copy of it, or a different point.
-      const subpath = fc.tuple(point, fc.array(point, { minLength: 1, maxLength: 4 }), fc.constantFrom('same', 'copy', 'other')).map(([start, tail, close]) => {
-        const closing: Point = close === 'same' ? start : close === 'copy' ? [start[0], start[1]] : [1, 1];
+    // Subpaths that revisit their own point objects, with a last point that is the start object, an equal copy of it, or a different point, and open or closed.
+    const subpath = fc
+      .tuple(point, fc.array(point, { minLength: 1, maxLength: 4 }), fc.constantFrom('same', 'copy', 'other'), fc.boolean())
+      .map(([first, tail, close, closed]): Subpath => {
+        const closing: Point = close === 'same' ? first : close === 'copy' ? [first[0], first[1]] : [1, 1];
         const to = [...tail, closing];
         return {
-          start,
+          start: first,
           segments: to.map((end, index) =>
-            index % 2 === 0 ? ({ kind: 'line', to: end } as const) : ({ kind: 'curve', control1: start, control2: tail[0] ?? start, to: end } as const),
+            index % 2 === 0 ? ({ kind: 'line', to: end } as const) : ({ kind: 'curve', control1: first, control2: tail[0] ?? first, to: end } as const),
           ),
+          closed,
         };
       });
-      const item = fc.array(subpath, { minLength: 1, maxLength: 3 }).map((subpaths): PathItem => ({ ...rectangle, geometry: { subpaths } }));
+
+    it('counts the anchors and writes the closing line from the formatted start and last point', () => {
       fc.assert(
-        fc.property(fc.array(item, { minLength: 1, maxLength: 3 }), offset, (items, yOffset) => {
-          const shared = createPointFormatter();
-          for (const path of items) {
-            expect(render(path, { yOffset, formatPoint: shared })).toBe(render(path, { yOffset }));
-          }
+        fc.property(subpath, offset, (path, yOffset) => {
+          const [startX, startY] = formatNativePoint(path.start, yOffset);
+          const [lastX, lastY] = formatNativePoint(path.segments.at(-1)?.to ?? path.start, yOffset);
+          const closing = path.closed !== false && (lastX !== startX || lastY !== startY);
+          const anchors = path.segments.length + (path.closed === false || closing ? 1 : 0);
+          const lines = render({ ...rectangle, geometry: { subpaths: [path] } }, { yOffset }).split('\r');
+          const move = lines.indexOf(`${startX} ${startY} m`);
+          const end = lines.indexOf(path.closed === false ? 'B' : 'b');
+          expect(lines[0]).toBe(`${String(anchors)} As`);
+          expect(end - move - 1).toBe(path.segments.length + (closing ? 1 : 0));
+          // The generator makes even-numbered segments lines and odd-numbered ones curves, so the last segment is a line when the count is odd.
+          const lastSegment = ` ${lastX} ${lastY} ${path.segments.length % 2 === 1 ? 'L' : 'C'}`;
+          expect(closing ? lines[end - 1] : ` ${lines[end - 1] ?? ''}`.slice(-lastSegment.length)).toBe(closing ? `${startX} ${startY} L` : lastSegment);
         }),
       );
     });

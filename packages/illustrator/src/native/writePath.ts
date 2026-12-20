@@ -16,8 +16,6 @@ export interface NativePathOptions {
   readonly yOffset?: number;
   /** Updated to the fill rule this path selects; a fresh state is used when omitted. */
   readonly fillRuleState?: FillRuleState;
-  /** Shared by every path of one write so that a point is formatted once; a fresh formatter is used when omitted. */
-  readonly formatPoint?: NativePointFormatter;
 }
 
 interface NativeGeometryOptions {
@@ -26,7 +24,6 @@ interface NativeGeometryOptions {
   readonly writeState: () => void;
   /** The lines that end a path object, given whether its subpath is closed. */
   readonly ending: (closed: boolean) => ReadonlyArray<string>;
-  readonly formatPoint: NativePointFormatter;
 }
 
 const number = coordinateNumber;
@@ -36,57 +33,36 @@ export const formatNativePoint = (point: Point, yOffset: number): readonly [stri
   yOffset === 0 ? formatNativeNumber(point[1]) : formatNativeNumber(number(point[1]) + yOffset),
 ];
 
-/** Formats a point as `formatNativePoint` does, remembering the result for each point object so that the same point, met again in the same write, is not formatted twice. */
-export type NativePointFormatter = (point: Point, yOffset: number) => readonly [string, string];
-
-/** Returns a formatter whose memory holds for one write; it keeps the results for the last `yOffset` it was asked for. */
-export const createPointFormatter = (): NativePointFormatter => {
-  let offset = 0;
-  let formatted = new Map<Point, readonly [string, string]>();
-  return (point, yOffset) => {
-    if (yOffset !== offset) {
-      offset = yOffset;
-      formatted = new Map();
-    }
-    let result = formatted.get(point);
-    if (result === undefined) {
-      result = formatNativePoint(point, yOffset);
-      formatted.set(point, result);
-    }
-    return result;
-  };
-};
-
-const needsClosingLine = (subpath: Subpath, yOffset: number, formatPoint: NativePointFormatter): boolean => {
+const needsClosingLine = (subpath: Subpath, yOffset: number): boolean => {
   const last = subpath.segments.at(-1)?.to;
   if (last === undefined || subpath.closed === false) {
     return false;
   }
-  const [startX, startY] = formatPoint(subpath.start, yOffset);
-  const [lastX, lastY] = formatPoint(last, yOffset);
+  const [startX, startY] = formatNativePoint(subpath.start, yOffset);
+  const [lastX, lastY] = formatNativePoint(last, yOffset);
   return lastX !== startX || lastY !== startY;
 };
 
 // The anchors of a subpath: on a closed one the last point lies on the start and is the same anchor, and on an open one both ends count, as in a save of open paths by Illustrator 31.0.1.
-const anchorCount = (subpath: Subpath, yOffset: number, formatPoint: NativePointFormatter): number =>
-  subpath.segments.length + (subpath.closed === false || needsClosingLine(subpath, yOffset, formatPoint) ? 1 : 0);
+const anchorCount = (subpath: Subpath, yOffset: number): number =>
+  subpath.segments.length + (subpath.closed === false || needsClosingLine(subpath, yOffset) ? 1 : 0);
 
 /** Writes a subpath's operators and, for a closed subpath, repeats the first point when its segments do not end there. */
-const writeSubpath = (writer: NativeWriter, subpath: Subpath, yOffset: number, formatPoint: NativePointFormatter): void => {
-  const [startX, startY] = formatPoint(subpath.start, yOffset);
+const writeSubpath = (writer: NativeWriter, subpath: Subpath, yOffset: number): void => {
+  const [startX, startY] = formatNativePoint(subpath.start, yOffset);
   writer.line(`${startX} ${startY} m`);
   for (const segment of cubicSegments(subpath)) {
-    const [x, y] = formatPoint(segment.to, yOffset);
+    const [x, y] = formatNativePoint(segment.to, yOffset);
     const smooth = segment.anchor === 'smooth';
     if (segment.kind === 'line') {
       writer.line(`${x} ${y} ${smooth ? 'l' : 'L'}`);
     } else {
-      const [x1, y1] = formatPoint(segment.control1, yOffset);
-      const [x2, y2] = formatPoint(segment.control2, yOffset);
+      const [x1, y1] = formatNativePoint(segment.control1, yOffset);
+      const [x2, y2] = formatNativePoint(segment.control2, yOffset);
       writer.line(`${x1} ${y1} ${x2} ${y2} ${x} ${y} ${smooth ? 'c' : 'C'}`);
     }
   }
-  if (needsClosingLine(subpath, yOffset, formatPoint)) {
+  if (needsClosingLine(subpath, yOffset)) {
     writer.line(`${startX} ${startY} L`);
   }
 };
@@ -105,11 +81,11 @@ export const writeNativeGeometry = (writer: NativeWriter, geometry: PathGeometry
     writer.line('*u');
   }
   for (const [index, subpath] of geometry.subpaths.entries()) {
-    writer.line(`${String(anchorCount(subpath, options.yOffset, options.formatPoint))} As`);
+    writer.line(`${String(anchorCount(subpath, options.yOffset))} As`);
     if (index === 0) {
       options.writeState();
     }
-    writeSubpath(writer, subpath, options.yOffset, options.formatPoint);
+    writeSubpath(writer, subpath, options.yOffset);
     for (const line of options.ending(subpath.closed ?? true)) {
       writer.line(line);
     }
@@ -179,7 +155,6 @@ export const writePath = (writer: NativeWriter, item: PathItem, options: NativeP
     yOffset: options.yOffset ?? 0,
     writeState,
     ending: closed => [closed ? operators[0] : operators[1]],
-    formatPoint: options.formatPoint ?? createPointFormatter(),
   });
   if (options.fillRuleState !== undefined) {
     options.fillRuleState.value = rule;
