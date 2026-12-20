@@ -3,7 +3,7 @@ import type { AffineMatrix, ConvertPageToItemsOptions, PageItems, PagePlacement,
 import type { TestObject } from '@pdfwright/core/testing';
 
 import { InvalidArgumentError, ResourceLimitError, createBudget, loadDocument, pdfDate } from '@pdfwright/core';
-import { buildPdf, streamBody } from '@pdfwright/core/testing';
+import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
@@ -137,6 +137,37 @@ const BLACK_RASTER = cmykRaster([0, 0, 0, 255], [255], AT_10_40, [1, 1]);
 const GOLD_PAGE = drawn(`${ONE_BY_ONE}/ColorSpace${separation()}`, [255]);
 const GOLD_RASTER = raster({ space: 'spot', spot: GOLD, samples: new Uint8Array([255]) }, new Uint8Array([255]), AT_10_40, [1, 1]);
 const CMYK_RASTER = cmykRaster(cmykOf(PIXELS));
+
+// Image `number` with `entries` and no filter, its data `length` bytes each `byte(index)`, so that the rows decode to exactly that many bytes.
+const unfiltered = (number: number, entries: string, length: number, byte: (index: number) => number): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Image${entries}`, latin1Text(Uint8Array.from({ length }, (_, index) => byte(index)))),
+});
+const sampled = (length: number, byte: (index: number) => number): Array<number> => Array.from({ length }, (_, index) => byte(index));
+// A 256 by 256 image mask whose bytes 0x0f paint the first four samples of every eight, in black: 65,536 bytes of alpha and 262,144 of samples, from 8,192 bytes of rows.
+const MASK_PAGE: SourcePage = {
+  content: 'q 0 0 0 1 k 20 0 0 30 10 40 cm /I Do Q',
+  resources: '/XObject<</I 5 0 R>>',
+  objects: [unfiltered(5, '/Width 256/Height 256/ImageMask true', 8192, () => 0x0f)],
+};
+const MASK_RASTER = cmykRaster(
+  sampled(4 * 65_536, index => (index % 4 === 3 ? 255 : 0)),
+  sampled(65_536, index => (index % 8 < 4 ? 255 : 0)),
+  AT_10_40,
+  [256, 256],
+);
+// A 128 by 128 CMYK image of 65,536 bytes of rows, byte i at i mod 251, under a soft mask of 16,384 bytes of rows, byte i at 7i mod 256: 16,384 bytes of alpha and 65,536 of samples.
+const colour = (index: number): number => index % 251;
+const shade = (index: number): number => (7 * index) % 256;
+const SOFT_MASKED_PAGE: SourcePage = {
+  content: 'q 20 0 0 30 10 40 cm /I Do Q',
+  resources: '/XObject<</I 5 0 R>>',
+  objects: [
+    unfiltered(5, '/Width 128/Height 128/ColorSpace/DeviceCMYK/BitsPerComponent 8/SMask 6 0 R', 65_536, colour),
+    unfiltered(6, '/Width 128/Height 128/ColorSpace/DeviceGray/BitsPerComponent 8', 16_384, shade),
+  ],
+};
+const SOFT_MASKED_RASTER = cmykRaster(sampled(65_536, colour), sampled(16_384, shade), AT_10_40, [128, 128]);
 
 // Each image row, as a page whose image converts to `kept` and the nearest page whose image the row refuses.
 const ROWS: ReadonlyArray<{
@@ -388,10 +419,29 @@ const nested = (clips: number, item: Item): Item =>
   Array.from({ length: clips }).reduce<Item>(inner => ({ kind: 'clipGroup', clip: rectangle(0, 0, 200, 100), items: [inner] }), item);
 const under = (clips: number, paint: string): SourcePage => ({ ...BLACK_PAGE, content: `${'0 0 200 100 re W n '.repeat(clips)}${paint}` });
 
+// A 1 by 3 Indexed image of two entries, and a 1 by 3 soft mask of `data` under Decode [0 0.5].
+const INDEXED_1_BY_3 = '/Width 1/Height 3/BitsPerComponent 8/ColorSpace[/Indexed/DeviceCMYK 1<00000000000000ff>]';
+const halfMask = (data: ReadonlyArray<number>): Drawn => ({
+  objects: [imageObject(6, '/Width 1/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8/Decode[0 0.5]', data)],
+});
+
 describe('convertPageToItems images', () => {
   it.each(ROWS)('converts or refuses as $construct: $case', ({ construct, converts, kept, refuses }) => {
     expect(convert(converts).placements).toStrictEqual(placed([kept]));
     expect(convert(refuses).placements).toStrictEqual(refusedAs(construct));
+  });
+
+  // A first row holding a code with no byte refuses the samples only once the data holds every row; data that ends early, even a row after it, is refused as such first.
+  it.each([
+    { case: 'an Indexed image whose first row holds a code past hival', whole: drawn(INDEXED_1_BY_3, [2, 1, 1]), early: drawn(INDEXED_1_BY_3, [2, 1]) },
+    {
+      case: 'a soft mask whose first row holds a code Decode [0 0.5] maps to 0.5 / 255',
+      whole: drawn(`${INDEXED_1_BY_3}/SMask 6 0 R`, [1, 1, 1], halfMask([1, 0, 0])),
+      early: drawn(`${INDEXED_1_BY_3}/SMask 6 0 R`, [1, 1, 1], halfMask([1, 0])),
+    },
+  ])('refuses $case as image-samples, and as image-data where the data ends a row after it', ({ whole, early }) => {
+    expect(convert(whole).placements).toStrictEqual(refusedAs('image-samples'));
+    expect(convert(early).placements).toStrictEqual(refusedAs('image-data'));
   });
 
   describe('samples', () => {
@@ -825,6 +875,58 @@ describe('convertPageToItems images', () => {
       expect(past).toThrow(ResourceLimitError);
       expect(past).toThrow(expect.objectContaining({ reason: 'max-raster-bytes' }));
       expect(convert(CMYK_PAGE, { maxRasterBytes: 30 }).placements).toStrictEqual(placed([cmykRaster(cmykOf(PIXELS), alphaOf(PIXELS))]));
+    });
+
+    // Each plane is reserved before its rows are read, so one byte short of the planes up to it the call throws max-raster-bytes even where maxProcessedBytes, one byte short of those rows, would refuse the rows; at the planes up to it the rows are read and refused.
+    it.each([
+      { case: 'the alpha of an image mask', page: MASK_PAGE, kept: MASK_RASTER, planes: 327_680, through: 65_536, rows: 8192 },
+      { case: 'the alpha of a soft mask', page: SOFT_MASKED_PAGE, kept: SOFT_MASKED_RASTER, planes: 81_920, through: 16_384, rows: 16_384 },
+      { case: 'the samples of a colour image', page: SOFT_MASKED_PAGE, kept: SOFT_MASKED_RASTER, planes: 81_920, through: 81_920, rows: 65_536 },
+    ])('reserves $case before reading its rows', ({ page, kept, planes, through, rows }) => {
+      expect(convert(page, { maxRasterBytes: planes }).placements).toStrictEqual(placed([kept]));
+      const reserved =
+        (maxRasterBytes: number): (() => PageItems) =>
+        () =>
+          convert(page, { maxRasterBytes, maxProcessedBytes: rows - 1 });
+      expect(reserved(through - 1)).toThrow(ResourceLimitError);
+      expect(reserved(through - 1)).toThrow(expect.objectContaining({ reason: 'max-raster-bytes' }));
+      expect(reserved(through)).toThrow(ResourceLimitError);
+      expect(reserved(through)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    });
+
+    // A 2 by 2 image mask whose data ends after its first row, a 1 by 2 image whose 1 by 2 soft mask does, or a 1 by 2 image whose own data does, followed by an image J at x 100 whose planes take `limit` bytes.
+    const ONE_AT_100 = {
+      next: imageObject(7, `${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255]),
+      kept: cmykRaster([0, 0, 0, 255], [255], { x: 100, y: 40, width: 20, height: 30 }, [1, 1]),
+      limit: 5,
+    };
+    it.each([
+      { case: 'an image mask', image: imageObject(5, '/Width 2/Height 2/ImageMask true', [0x40]), objects: [], ...ONE_AT_100 },
+      {
+        case: 'a soft mask',
+        image: imageObject(5, '/Width 1/Height 2/ColorSpace/DeviceCMYK/BitsPerComponent 8/SMask 6 0 R', [0, 0, 0, 255, 0, 0, 0, 255]),
+        objects: [imageObject(6, '/Width 1/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8', [128])],
+        ...ONE_AT_100,
+      },
+      // The image's 2 bytes of alpha and 8 of samples are reserved before its rows are read, so J's 10 bytes of planes are the least the call can pass with.
+      {
+        case: 'a colour image',
+        image: imageObject(5, '/Width 1/Height 2/ColorSpace/DeviceCMYK/BitsPerComponent 8', [0, 0, 0, 255]),
+        objects: [],
+        next: imageObject(7, '/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceCMYK', [0, 0, 0, 255, 255, 0, 0, 0]),
+        kept: cmykRaster([0, 0, 0, 255, 255, 0, 0, 0], [255, 255], { x: 100, y: 40, width: 20, height: 30 }, [2, 1]),
+        limit: 10,
+      },
+    ])('refuses $case whose data ends early as image-data and gives its planes back to the next image', ({ image, objects, next, kept, limit }) => {
+      const page: SourcePage = {
+        content: 'q 0 0 0 1 k 20 0 0 30 10 40 cm /I Do Q q 20 0 0 30 100 40 cm /J Do Q',
+        resources: '/XObject<</I 5 0 R/J 7 0 R>>',
+        objects: [image, ...objects, next],
+      };
+      expect(convert(page, { maxRasterBytes: limit }).placements).toStrictEqual(placed([kept], [{ construct: 'image-data', count: 1 }]));
+      const past = (): PageItems => convert(page, { maxRasterBytes: limit - 1 });
+      expect(past).toThrow(ResourceLimitError);
+      expect(past).toThrow(expect.objectContaining({ reason: 'max-raster-bytes' }));
     });
 
     it.each([-1, 1.5, Number.POSITIVE_INFINITY])('refuses a maxRasterBytes of %s', maxRasterBytes => {
