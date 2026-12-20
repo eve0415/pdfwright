@@ -26,6 +26,15 @@ export const nativeFractionDigits = (value: number | Length): number => Math.min
 
 /** Formats a native number without exponent form, using at most 15 significant and 10 fractional digits. */
 export const formatNativeNumber = (value: number | Length): string => {
+  // Below 100000 in magnitude the whole part has at most five digits, so ten fractional digits are always used and the result stays within 15 significant digits, even where rounding carries it to 100000.
+  // NaN fails the comparison, and so does a length with a denominator that is not positive, which the checks below reject.
+  if (typeof value === 'number') {
+    if (Math.abs(value) < 1e5) {
+      return formatNumber(value, 10);
+    }
+  } else if ((value.numerator < 0n ? -value.numerator : value.numerator) < 100_000n * value.denominator) {
+    return formatLength(value, 10);
+  }
   const digits = nativeFractionDigits(value);
   const token = typeof value === 'number' ? formatNumber(value, digits) : formatLength(value, digits);
   const [whole = '', fraction = ''] = token.replace('-', '').split('.');
