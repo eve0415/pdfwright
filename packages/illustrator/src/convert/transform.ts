@@ -105,12 +105,14 @@ interface StrokeLine {
   readonly dash: ReadonlyArray<unknown>;
 }
 
-/** Whether a stroke of one scale, `penWidth` wide and dashed by `scaledDash`, keeps every miter join and dash end within 0.01 pt of where the pen of `matrix` draws it along `geometry`, the stroked path as `matrix` maps it; `line` is in user space. */
-export const keepsStroke = (geometry: PathGeometry, line: StrokeLine, matrix: AffineMatrix): boolean => {
-  const scales = singularValues(matrix);
-  return (
-    scales.difference <= scales.sum * ROUNDING ||
-    ((line.dash.length === 0 || keepsDashes(geometry, scales)) &&
-      (line.join !== 'miter' || line.width === 0 || keepsMiters(geometry, line.width, line.miterLimit, matrix)))
-  );
+/** Whether the path a stroke is drawn along decides if `matrix` moves its joins or dashes: not under a matrix that scales both axes alike, nor for a solid line without miter joins of some width. */
+export const dependsOnPath = ({ width, join, dash }: StrokeLine, matrix: AffineMatrix): boolean => {
+  const { sum, difference } = singularValues(matrix);
+  return difference > sum * ROUNDING && (dash.length > 0 || (join === 'miter' && width > 0));
 };
+
+/** Whether a stroke of one scale, `penWidth` wide and dashed by `scaledDash`, keeps every miter join and dash end within 0.01 pt of where the pen of `matrix` draws it along `geometry`, the stroked path as `matrix` maps it; `line` is in user space. */
+export const keepsStroke = (geometry: PathGeometry, line: StrokeLine, matrix: AffineMatrix): boolean =>
+  !dependsOnPath(line, matrix) ||
+  ((line.dash.length === 0 || keepsDashes(geometry, singularValues(matrix))) &&
+    (line.join !== 'miter' || line.width === 0 || keepsMiters(geometry, line.width, line.miterLimit, matrix)));

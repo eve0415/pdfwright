@@ -12,7 +12,7 @@ import { readIllustratorPdf } from '../read/readIllustratorPdf.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { convertPageToItems } from './convertPageToItems.ts';
-import { areaOf, enclosesArea } from './pathGeometry.ts';
+import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
 
 vi.mock(import('./pathGeometry.ts'), { spy: true });
 
@@ -553,6 +553,13 @@ const strokedThenFilled = (style: string): SourcePage => twice('0 0.25 0.75 0.5'
 const outcomes = (page: SourcePage, ...placements: ReadonlyArray<PagePlacement>) =>
   convert(page, { placements }).placements.map(placement => [placement.refused.map(({ construct }) => construct), placement.item?.items.length]);
 
+// How often the path of one thin stroke is mapped under a placement's matrix.
+const mapped = (matrix: PagePlacement['matrix']): number => {
+  vi.mocked(strokeGeometryOf).mockClear();
+  convert({ content: '0 0 0 1 K 0.1 w 10 10 30 20 re S' }, { placements: [{ matrix, clip: rectangle(0, 0, 200, 100) }] });
+  return vi.mocked(strokeGeometryOf).mock.calls.length;
+};
+
 // Two sides of a right triangle 10 pt on a side, from `left` along the bottom.
 const corner = (left: number): Subpath => ({
   start: [left, 0],
@@ -983,6 +990,11 @@ describe('convertPageToItems', () => {
       expect(refused('2 j 20 20 m 60 43 l 100 66 l 40 90 l')).toStrictEqual([]);
       // Without the bevels, the three corners themselves move by more.
       expect(refused('20 20 m 100 66 l 40 90 l')).toStrictEqual([{ construct: 'stroke-transform', count: 1 }]);
+    });
+
+    it('maps the path of a stroke again to judge it only under an uneven matrix', () => {
+      const even = mapped([0.6, 0.8, -0.8, 0.6, 100, 0]);
+      expect(mapped([1, 0, 0, 0.97, 0, 0])).toBe(even + 1);
     });
 
     it('keeps the fill B paints with a stroke whose dash the writer refuses', () => {
