@@ -342,6 +342,7 @@ describe('native closing line', () => {
     fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } },
   });
   const start: Point = [0, 0];
+  const fillState = '0 O\r0 0 0 1 k\r0 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r';
 
   it.each([
     ['the start object', start, '2 As', '0 0 m\r5 5 L\r4 1 2 0.5 0 0 C\rf\r'],
@@ -349,13 +350,11 @@ describe('native closing line', () => {
     ['a different point that formats as the start', [1e-11, -1e-11], '2 As', '0 0 m\r5 5 L\r4 1 2 0.5 0 0 C\rf\r'],
     ['a point one tenth-decimal step from the start', [0, 1e-10], '3 As', '0 0 m\r5 5 L\r4 1 2 0.5 0 0.0000000001 C\r0 0 L\rf\r'],
   ] as const)('ends a closed subpath whose last point is %s', (_name, last, anchors, tail) => {
-    const text = render(closedTriangle(last));
-    expect(text.startsWith(`${anchors}\r`)).toBe(true);
-    expect(text.endsWith(`\r0 XR\r${tail}`)).toBe(true);
+    expect(render(closedTriangle(last))).toBe(`${anchors}\r${fillState}${tail}`);
   });
 
   it('reuses the start for a last point that is the start object in shifted coordinates', () => {
-    expect(render(closedTriangle(start), { yOffset: -100 })).toMatch(/^2 As\r[^]*\r0 XR\r0 -100 m\r5 -95 L\r4 -99 2 -99.5 0 -100 C\rf\r$/u);
+    expect(render(closedTriangle(start), { yOffset: -100 })).toBe(`2 As\r${fillState}0 -100 m\r5 -95 L\r4 -99 2 -99.5 0 -100 C\rf\r`);
   });
 
   describe('properties', () => {
