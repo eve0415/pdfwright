@@ -67,8 +67,9 @@ const needsClosingLine = (subpath: Subpath, yOffset: number, formatPoint: Native
   return lastX !== startX || lastY !== startY;
 };
 
+// The anchors of a subpath: on a closed one the last point lies on the start and is the same anchor, and on an open one both ends count, as in a save of open paths by Illustrator 31.0.1.
 const anchorCount = (subpath: Subpath, yOffset: number, formatPoint: NativePointFormatter): number =>
-  subpath.segments.length + (needsClosingLine(subpath, yOffset, formatPoint) ? 1 : 0);
+  subpath.segments.length + (subpath.closed === false || needsClosingLine(subpath, yOffset, formatPoint) ? 1 : 0);
 
 /** Writes a subpath's operators and, for a closed subpath, repeats the first point when its segments do not end there. */
 const writeSubpath = (writer: NativeWriter, subpath: Subpath, yOffset: number, formatPoint: NativePointFormatter): void => {
