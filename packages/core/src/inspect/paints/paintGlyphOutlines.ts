@@ -49,12 +49,16 @@ export class PaintGlyphOutlines {
   }
 
   /**
-   * The outline of a glyph, or why it has none: for an outline, `count` is given its points, which may throw, before they are charged at OUTLINE_POINT_BYTES each, and then `hold` the bytes its public copy is counted at, which may throw, before any copy is made, with `kept`, the copy the outline cache keeps with it while it does, which every use shares, or undefined when the cache does not keep it and a copy of its own is made for this use.
+   * The outline of a glyph, read from its font and its glyph alone, or why it has none: for an outline, `count` is given its points, which may throw, before they are charged at OUTLINE_POINT_BYTES each, and then `hold` the bytes its public copy is counted at, which may throw, before any copy is made, with `kept`, the copy the outline cache keeps with it while it does, which every use shares, or undefined when the cache does not keep it and a copy of its own is made for this use.
    * Its value is shared by every glyph given the same copy; a reason's is shared by every glyph given that reason.
    */
-  outline(drawn: DrawGlyph, count: (points: number) => void, hold: (kept: GlyphOutline | undefined, bytes: number) => void): PaintGlyphOutline {
-    const entry = this.reader.entry(drawn.font);
-    const result = entry.outlines.outline(drawn.glyph);
+  outline(
+    { font, glyph }: Pick<DrawGlyph, 'font' | 'glyph'>,
+    count: (points: number) => void,
+    hold: (kept: GlyphOutline | undefined, bytes: number) => void,
+  ): PaintGlyphOutline {
+    const entry = this.reader.entry(font);
+    const result = entry.outlines.outline(glyph);
     if (result.kind === 'outline') {
       const { path } = result;
       count(path.points.length / 2);
