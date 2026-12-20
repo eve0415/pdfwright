@@ -16,7 +16,8 @@ import { comparison } from '../packages/core/src/testing/byteComparison.ts';
 import { attachPrivateData } from '../packages/illustrator/src/container/privateData.ts';
 import { writeNative } from '../packages/illustrator/src/native/writeNative.ts';
 import { drawPage } from '../packages/illustrator/src/page/drawPage.ts';
-import { manualCheckModel } from '../packages/illustrator/src/testing/manualCheckModel.ts';
+import { attachedPageManualCheckModel, manualCheckModel } from '../packages/illustrator/src/testing/manualCheckModel.ts';
+import { normalizeModel } from '../packages/illustrator/src/testing/normalizeModel.ts';
 import { readIllustratorContainer, readIllustratorPdf } from '../packages/illustrator/src/testing/readIllustratorPdf.ts';
 
 import { readIllustratorExportManifest } from './illustratorExports.ts';
@@ -328,6 +329,19 @@ describe('illustrator manual-check file set', () => {
         ['zlib', '13.0'],
         ['zlib', '13.0'],
       ]);
+    });
+  });
+
+  it('writes the attached-page variant as a drawn page whose native copy reads back as its artwork, saved in full', async () => {
+    await withManualCheckSet(async directory => {
+      const bytes = await readFile(path.join(directory, '17-attached-page.ai'));
+      const read = readIllustratorPdf(bytes);
+      expect(read.document).toStrictEqual(normalizeModel(attachedPageManualCheckModel()));
+      expect(read.skipped).toStrictEqual([]);
+      expect([read.roundtripVersion, read.containerVersion, read.compression.kind]).toStrictEqual([17, 11, 'zlib']);
+      expect(new TextDecoder().decode(bytes.subarray(0, 8))).toBe('%PDF-1.7');
+      const loaded = loadDocument(bytes);
+      expect([loaded.pageCount, loaded.structure.sections.length, loaded.catalog().has(pdfName('OCProperties').bytes)]).toStrictEqual([1, 1, false]);
     });
   });
 

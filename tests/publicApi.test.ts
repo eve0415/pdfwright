@@ -75,7 +75,7 @@ import {
 } from '@pdfwright/core';
 import { encodePng, renderPage, resampleRows, subsampleRows } from '@pdfwright/core/render';
 import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
-import { convertPageToItems, outlineText, readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
+import { attachIllustratorData, convertPageToItems, outlineText, readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
 import { decompress } from 'fzstd';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
@@ -248,6 +248,7 @@ describe('public API', () => {
       '@pdfwright/illustrator': [
         'IllustratorContainerError',
         'OUTPUT_REVISION',
+        'attachIllustratorData',
         'convertPageToItems',
         'outlineText',
         'readIllustratorPdf',
@@ -1166,6 +1167,45 @@ const rectangle = (left: number, bottom: number, right: number, top: number): Pa
 const outlineCorner = (x: number, y: number) => ({ kind: 'line', to: [x, y], anchor: 'corner' });
 
 describe('@pdfwright/illustrator', () => {
+  it('attaches a native copy to a page another writer drew, which reads back after a save', () => {
+    const lastModified = pdfDate({ year: 2026, month: 12, day: 20, hour: 9, minute: 0, second: 0, offset: 'Z' });
+    const page = createDocument();
+    page.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(70)) });
+    const document = loadDocument(page.save().toBytes());
+    const fill = { paint: { kind: 'process', cmyk: [0, 0.5, 1, 0] } } as const;
+    const geometry = {
+      subpaths: [
+        {
+          start: [8, 6],
+          segments: [
+            { kind: 'line', to: [24, 6] },
+            { kind: 'line', to: [16, 22] },
+          ],
+        },
+      ],
+    } as const satisfies PathGeometry;
+    const { digest } = attachIllustratorData(document, {
+      artboards: [{ width: 100, height: 70 }],
+      layers: [{ name: 'Attached', items: [{ kind: 'path', geometry, fill }] }],
+      lastModified,
+    });
+    expect(digest).toHaveLength(16);
+    const read = readIllustratorPdf(document.save({ fileIdentifier: [digest, digest] }).toBytes(), { zstandard: decompress });
+    expect(read.document.layers.map(({ name, items }) => ({ name, fills: items.map(item => (item.kind === 'path' ? item.fill : item)) }))).toStrictEqual([
+      { name: 'Attached', fills: [{ ...fill, overprint: false }] },
+    ]);
+    expect(read.privateDataKeys).toStrictEqual([
+      'AIMetaData',
+      'AIPrivateData1',
+      'AIPrivateData2',
+      'ContainerVersion',
+      'CreatorVersion',
+      'NumBlock',
+      'RoundtripStreamType',
+      'RoundtripVersion',
+    ]);
+  });
+
   it('reads back the layers, artboard and RGB spot paint it wrote', () => {
     const lastModified = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
     const spot: SpotColor = {

@@ -452,6 +452,38 @@ export const artboardManualCheckModel = (): IllustratorDocument<Uint8Array> => {
   };
 };
 
+/** Artwork for the manual check of a native copy attached to a page another writer drew: a CMYK filled rectangle and a CMYK raster on one layer, and a frame stroked in the spot `Cut` on another, on a 100 × 70 mm artboard. */
+export const attachedPageManualCheckModel = (): IllustratorDocument<Uint8Array> => ({
+  artboards: [{ width: mm(100), height: mm(70) }],
+  layers: [
+    {
+      name: 'Attached artwork',
+      items: [
+        { kind: 'path', geometry: rectangle([10, 10, 50, 40]), fill: { paint: { kind: 'process', cmyk: [0, 0.6, 1, 0] } } },
+        {
+          kind: 'raster',
+          width: 2,
+          height: 2,
+          bounds: { x: mm(60), y: mm(15), width: mm(30), height: mm(30) },
+          color: { space: 'cmyk', samples: Uint8Array.of(255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255) },
+          alpha: Uint8Array.of(255, 255, 255, 255),
+        },
+      ],
+    },
+    {
+      name: 'Attached cut line',
+      items: [
+        {
+          kind: 'path',
+          geometry: rectangle([5, 5, 95, 65]),
+          stroke: { paint: { kind: 'spot', spot: { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } } }, width: mm(0.5) },
+        },
+      ],
+    },
+  ],
+  lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+});
+
 /**
  * Rasters that tint the black process swatch for the Illustrator manual check: a ramp from no ink on the left to black on the right, and a disc with a soft edge on three layers, as a CMYK design, the plate under it and the same plate at 30 %.
  */

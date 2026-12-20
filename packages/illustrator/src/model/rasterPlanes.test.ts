@@ -1,5 +1,9 @@
+import type { FlateRun } from '@pdfwright/core';
+
 import { ValidationError, contiguousStreamBytes, createImagePlaneEncoder, inflateZlib, joinFlateRuns, md5 } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
+
+import { storedBlockData } from '../testing/storedDeflate.ts';
 
 import { createRasterPlaneStore, sampleBytes, sampleDigest } from './rasterPlanes.ts';
 
@@ -17,6 +21,8 @@ describe('raster samples', () => {
     expect([sampleDigest(samples), sampleDigest(compressed())]).toStrictEqual([md5(samples), md5(samples)]);
   });
 });
+
+const blocks = (run: FlateRun): ReadonlyArray<Uint8Array> | undefined => storedBlockData(contiguousStreamBytes(joinFlateRuns([run])));
 
 describe('the planes of one write', () => {
   it('compress one array once for each layout, and take a plane as it is', () => {
@@ -57,6 +63,19 @@ describe('the planes of one write', () => {
     const run = store.inverted(plane);
     expect(inflateZlib(contiguousStreamBytes(joinFlateRuns([run]))).data).toStrictEqual(Uint8Array.of(255, 214, 52, 0, 248, 246));
     expect(store.inverted(plane)).toBe(run);
+  });
+
+  it('compress planes and inverted runs at the level the options give, stored at level 0 and compressed by default', () => {
+    const many = new Uint8Array(64 * 64).map((_, index) => index % 5);
+    const square = { width: 64, height: 64, components: 1 } as const;
+    const stored = createRasterPlaneStore({ level: 0 });
+    const storedPlane = stored.plane(many, square);
+    expect(blocks(storedPlane.run)?.flatMap(block => [...block])).toStrictEqual([...many]);
+    expect(blocks(stored.inverted(storedPlane))?.flatMap(block => [...block])).toStrictEqual([...many].map(sample => 255 - sample));
+    const compressedByDefault = createRasterPlaneStore();
+    const plane = compressedByDefault.plane(many, square);
+    expect([blocks(plane.run), blocks(compressedByDefault.inverted(plane))]).toStrictEqual([undefined, undefined]);
+    expect(sampleBytes(plane)).toStrictEqual(many);
   });
 
   it('make one image for one pair of planes, and another when either differs', () => {

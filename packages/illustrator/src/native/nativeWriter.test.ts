@@ -3,7 +3,9 @@ import type { FlateRun } from '@pdfwright/core';
 
 import { InvalidArgumentError, contiguousStreamBytes, createFlateRunEncoder, inflateZlib, joinFlateRuns, md5 } from '@pdfwright/core';
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
+
+import { storedBlockData } from '../testing/storedDeflate.ts';
 
 import { escapeNativeString } from './nativeString.ts';
 import { createNativeWriter } from './nativeWriter.ts';
@@ -186,6 +188,23 @@ describe('native writer batches', () => {
     expect(writer.finish()).toStrictEqual(concat([first, Uint8Array.of(254, 253), second, Uint8Array.of(252), third]));
     expect(writer.digest()).toStrictEqual(md5(concat([first, md5(Uint8Array.of(1, 2)), second, md5(Uint8Array.of(3)), third])));
     expect(writer.runs().map(run => inflated([run]))).toStrictEqual([first, Uint8Array.of(254, 253), second, Uint8Array.of(252), third]);
+  });
+
+  it('compresses its text at the level the options give, stored at level 0 and compressed by default, and leaves a plane’s run as it is', () => {
+    const text = encoder.encode(`${'s'.repeat(70_000)}\r`);
+    const writer = createNativeWriter();
+    writer.line('s'.repeat(70_000));
+    const run = createFlateRunEncoder();
+    run.push(Uint8Array.of(5, 6));
+    const planeRun = run.finish();
+    writer.plane({ ...inverted(Uint8Array.of(250, 249)), run: () => planeRun });
+    const [stored, storedPlane] = writer.runs({ level: 0 });
+    const [compressed] = writer.runs();
+    assert(stored !== undefined && compressed !== undefined);
+    expect(concat(storedBlockData(contiguousStreamBytes(joinFlateRuns([stored]))) ?? [])).toStrictEqual(text);
+    expect(storedBlockData(contiguousStreamBytes(joinFlateRuns([compressed])))).toBeUndefined();
+    expect(inflated([compressed])).toStrictEqual(text);
+    expect(storedPlane).toBe(planeRun);
   });
 
   it('leaves the bytes it appended from another writer unchanged when that writer writes on, and writes on itself after them', () => {

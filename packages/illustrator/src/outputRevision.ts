@@ -7,6 +7,7 @@
  * `openPaths` strokes, fills and clips by open subpaths, one beside a closed subpath.
  * `artboards` places the artwork on three artboards, one page each.
  * `platedCompatibility17` adds a raster that tints a process swatch and uses the native form of compatibility 17.
+ * `attachedCompatibility17` attaches the native copy of that artwork with `attachIllustratorData` to a page core drew, saved in full.
  *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */

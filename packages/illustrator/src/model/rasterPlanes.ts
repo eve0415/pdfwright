@@ -1,5 +1,5 @@
 import type { RasterSamples } from './illustratorDocument.ts';
-import type { FlateRun, ImagePlane, PreparedImage } from '@pdfwright/core';
+import type { DeflateOptions, FlateRun, ImagePlane, PreparedImage } from '@pdfwright/core';
 
 import {
   contiguousStreamBytes,
@@ -45,8 +45,8 @@ export const checkPlaneLayout = (samples: RasterSamples, { width, height, compon
   }
 };
 
-const invertedRun = (plane: ImagePlane): FlateRun => {
-  const encoder = createFlateRunEncoder();
+const invertedRun = (plane: ImagePlane, options: DeflateOptions): FlateRun => {
+  const encoder = createFlateRunEncoder(options);
   for (const chunk of inflateChunks(zlibBytes(plane), { maxOutputBytes: plane.run.byteLength, copyInput: false })) {
     encoder.push(invertedSamples(chunk));
   }
@@ -68,7 +68,8 @@ export interface RasterPlaneStore {
   readonly image: (color: ImagePlane, softMask: ImagePlane) => PreparedImage;
 }
 
-export const createRasterPlaneStore = (): RasterPlaneStore => {
+/** Makes a store whose planes and inverted runs are compressed at the level the options give, 6 by default; a plane given as an `ImagePlane` keeps its own run. */
+export const createRasterPlaneStore = (options: DeflateOptions = {}): RasterPlaneStore => {
   const planes = new WeakMap<Uint8Array, ImagePlane>();
   const inversions = new WeakMap<ImagePlane, FlateRun>();
   const images = new WeakMap<ImagePlane, WeakMap<ImagePlane, PreparedImage>>();
@@ -85,14 +86,14 @@ export const createRasterPlaneStore = (): RasterPlaneStore => {
       if (earlier?.width === layout.width && earlier.height === layout.height && earlier.components === layout.components) {
         return earlier;
       }
-      const encoder = createImagePlaneEncoder(layout);
+      const encoder = createImagePlaneEncoder(layout, options);
       encoder.push(samples);
       const plane = encoder.finish();
       planes.set(samples, plane);
       return plane;
     },
     inverted: (plane): FlateRun => {
-      const run = inversions.get(plane) ?? invertedRun(plane);
+      const run = inversions.get(plane) ?? invertedRun(plane, options);
       inversions.set(plane, run);
       return run;
     },
