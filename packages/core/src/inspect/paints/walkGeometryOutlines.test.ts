@@ -19,7 +19,7 @@ import { parseOpenTypeFont } from '../../font/fontFile/parseOpenTypeFont.ts';
 import { pt } from '../../length/length.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
-import { dictNumber, syntheticCff } from '../../testing/syntheticCff.ts';
+import { charstringPowerOfTwo, dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { i16, syntheticTrueType, u16 } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
@@ -319,6 +319,87 @@ const LARGE_PROGRAM = syntheticTrueType({
     [0x41, 1],
     [0x42, 2],
   ],
+});
+
+// Every number a value holds, through its arrays and objects.
+const numbersIn = (value: unknown, seen = new Set<unknown>()): Array<number> => {
+  if (typeof value === 'number') {
+    return [value];
+  }
+  if (typeof value !== 'object' || value === null || seen.has(value)) {
+    return [];
+  }
+  seen.add(value);
+  return Object.values(value).flatMap(item => numbersIn(item, seen));
+};
+
+// A walk's glyphs' outcomes, whether it is complete, its warnings' codes, and the numbers given to `visit` that are not finite.
+const walkedFinite = (bytes: Uint8Array): readonly [ReadonlyArray<unknown>, boolean, ReadonlyArray<string>, ReadonlyArray<number>] => {
+  const items: Array<GeometryPaint | GeometryClip> = [];
+  const result = walkGeometry(
+    loadDocument(bytes),
+    0,
+    item => {
+      items.push(item);
+      return undefined;
+    },
+    READ,
+  );
+  const glyphs = items.flatMap(item => (item.operation === 'clip' ? (item.clip.glyphs ?? []) : (item.glyphs ?? [])));
+  return [
+    glyphs.map(({ outline }) => (outline?.kind === 'unavailable' ? outline.reason : outline?.kind)),
+    result.complete,
+    result.warnings.map(({ code }) => code),
+    numbersIn(items).filter(value => !Number.isFinite(value)),
+  ];
+};
+
+// 2^1023, pushed as a product of integers (Adobe Technical Note #5177, 4.5).
+const HALF = charstringPowerOfTwo(1023);
+const CFF_SQUARE = charstring(0, 0, 'rmoveto', 100, 0, 'rlineto', 0, 100, 'rlineto', 'endchar');
+
+// A name-keyed CFF program, FontFile3 with Subtype Type1C, whose glyphs after .notdef are A, B and C (SIDs 34 to 36) as far as `data` gives them.
+const bareCff = (data: ReadonlyArray<ReadonlyArray<number>>, extra: Partial<Parameters<typeof syntheticCffTable>[0]> = {}): Uint8Array =>
+  syntheticCffTable({
+    name: 'Outlines',
+    characters: [],
+    glyphs: [{ advance: 0 }, ...data.map((glyph, index) => ({ advance: 500, sid: 34 + index, data: glyph }))],
+    ...extra,
+  }).bytes;
+
+describe('outlines with points past what a double holds', () => {
+  it.each([
+    // Two lines of 2^1023 to the right end at infinity in the charstring itself.
+    [
+      'a charstring whose lines add up past the largest double',
+      bareCff([[...charstring(0, 0, 'rmoveto'), ...HALF, ...charstring(0, 'rlineto'), ...HALF, ...charstring(0, 'rlineto', 0, 100, 'rlineto', 'endchar')]]),
+    ],
+    // A finite square under a FontMatrix of 10^305 maps to infinity, and to 0 × infinity, NaN, where the matrix is applied (ISO 32000-1:2008, 9.2.4).
+    [
+      'a FontMatrix that maps a finite square past it',
+      bareCff([CFF_SQUARE], { topFontMatrix: false, extraDict: { top: [...[1e305, 1e305, -1e305, 1e305, 0, 0].flatMap(dictNumber), 12, 7] } }),
+    ],
+    // The seac form of endchar places the accent C, drawn from x = 2^1023, 2^1023 further right (Adobe Technical Note #5177, Appendix C), with B as its base.
+    [
+      'a seac accent placed past it',
+      bareCff([[...HALF, ...charstring(0, 66, 67, 'endchar')], CFF_SQUARE, [...HALF, ...charstring(0, 'rmoveto', 0, 100, 'rlineto', 'endchar')]]),
+    ],
+  ])('gives the glyph of %s, painted and clipping, as damaged, adding no warning and giving visit no number that is not finite', (_, program) => {
+    const page = pageOf(
+      'BT /F1 10 Tf 5 5 Td (A) Tj 7 Tr (A) Tj ET',
+      simpleObjects('Type1', { file: 'FontFile3', bytes: program, dictionary: '/Subtype/Type1C' }),
+    );
+    expect(walkedFinite(page)).toStrictEqual([['damaged', 'damaged'], true, [], []]);
+  });
+
+  it('gives the outline of a seac glyph whose accent stays within the doubles', () => {
+    const program = bareCff([[...charstring(0, 0, 66, 67, 'endchar')], CFF_SQUARE, [...HALF, ...charstring(0, 'rmoveto', 0, 100, 'rlineto', 'endchar')]]);
+    const page = pageOf(
+      'BT /F1 10 Tf 5 5 Td (A) Tj 7 Tr (A) Tj ET',
+      simpleObjects('Type1', { file: 'FontFile3', bytes: program, dictionary: '/Subtype/Type1C' }),
+    );
+    expect(walkedFinite(page)).toStrictEqual([['outline', 'outline'], true, [], []]);
+  });
 });
 
 describe('unavailable outlines', () => {

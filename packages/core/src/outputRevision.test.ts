@@ -34,7 +34,7 @@ import { imageJpeg } from './document/encodedImageFixture.ts';
 import { verticalFontOptions } from './font/embed/verticalFontFixture.ts';
 import expected from './outputRevisionHashes.json';
 import { iccProfileBytes } from './testing/iccProfileBytes.ts';
-import { syntheticCff } from './testing/syntheticCff.ts';
+import { charstringPowerOfTwo, dictNumber, syntheticCff } from './testing/syntheticCff.ts';
 import { syntheticGsub } from './testing/syntheticGsub.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
 
@@ -55,6 +55,7 @@ const expectedInputs = {
   cffFontProgram: '2dd94ad1c40fbfaaf815e02dfb9a4e6ea810896dd3f850a90d25c567af15af3e',
   verticalFontProgram: 'e485d04371c1b8c632477cec4147da1e1f8f22848f66a558a130887f734f1d81',
   cffVerticalFontProgram: '97c0c2e25fe8eb0fbcf12aad7d3f8bd9ee51f1f7ed223d9d9deda3f0530764ec',
+  refusedCffProgram: '716cd7b069eba2535fe1c5c48e4680de257517b4ae87a8c04b1679a33f7b3057',
 };
 const mediaBox = rect(pt(0), pt(0), pt(100), pt(80));
 const date = pdfDate({ year: 2026, month: 3, day: 2, hour: 1, minute: 4, second: 5, offset: 'Z' });
@@ -252,6 +253,61 @@ const cffFont = (program: Uint8Array): Uint8Array<ArrayBuffer> => {
         ],
         { size: 12, matrix: [1, 0, 0, 1, 10, 20] },
       );
+    });
+  });
+  return document.save().toBytes();
+};
+
+// Type 2 charstring integers (Adobe Technical Note #5177, 3.2).
+const charstringNumbers = (...values: ReadonlyArray<number>): Array<number> => values.flatMap(dictNumber);
+
+// A CID-keyed CFF font whose glyph A calls global subroutine 0 and then draws two lines of 2^1023, which end past the largest double, so that its walk is refused and the program keeps its global subroutines whole, global 1, which nothing calls, included; B is a square.
+const refusedCffProgram = () => {
+  const half = charstringPowerOfTwo(1023);
+  return syntheticCff({
+    name: 'Refused-Regular',
+    unitsPerEm: 1000,
+    glyphs: [
+      { advance: 500 },
+      {
+        advance: 500,
+        cid: 1,
+        data: [
+          ...charstringNumbers(-107),
+          29,
+          ...charstringNumbers(0, 0),
+          21,
+          ...half,
+          ...charstringNumbers(0),
+          5,
+          ...half,
+          ...charstringNumbers(0),
+          5,
+          ...charstringNumbers(0, 100),
+          5,
+          14,
+        ],
+      },
+      { advance: 500, cid: 2, box: [0, 0, 500, 700] },
+    ],
+    characters: [
+      [0x41, 1],
+      [0x42, 2],
+    ],
+    globalSubrs: [[11], [...charstringNumbers(5), 6, 11]],
+    keying: { kind: 'cid', fontDicts: [{}] },
+  });
+};
+
+// Text shown with the font of refusedCffProgram.
+const refusedCffFont = (program: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const document = createDocument();
+  const font = embedFont(document, parseOpenTypeFont(program));
+  document.addPage({ mediaBox }).draw(content => {
+    content.text(text => {
+      text.font(font, 12);
+      text.matrix(1, 0, 0, 1, 10, 40);
+      text.show('AB');
     });
   });
   return document.save().toBytes();
@@ -725,6 +781,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     cffFontProgram: Uint8Array.from(cffFontProgram()),
     verticalFontProgram: Uint8Array.from(syntheticTrueType(verticalFontOptions)),
     cffVerticalFontProgram: Uint8Array.from(cffVerticalFontProgram()),
+    refusedCffProgram: Uint8Array.from(refusedCffProgram()),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -756,6 +813,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     cmykPdfX: await streamBytes(pdfx.save({ mode: 'full' }).toStream()),
     cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
     cffFont: cffFont(inputs.cffFontProgram),
+    refusedCffFont: refusedCffFont(inputs.refusedCffProgram),
     verticalText: verticalText(inputs.verticalFontProgram, inputs.cffVerticalFontProgram),
     optionalContent: optionalContent(),
     optionalContentStates: optionalContentStates(),
