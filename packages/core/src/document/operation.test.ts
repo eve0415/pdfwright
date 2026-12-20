@@ -782,6 +782,7 @@ describe('every public entry point that takes a document', () => {
     'glyphClustersFromShaping',
     'gray',
     'groupGlyphs',
+    'imagePlaneFromFlate',
     'inch',
     'inflateChunks',
     'inflateRaw',

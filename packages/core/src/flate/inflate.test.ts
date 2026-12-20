@@ -18,7 +18,7 @@ import { atCuts, atEveryCut, cutPositions, outcome as decodeOutcome } from '../t
 import { BitWriter } from './bitWriter.ts';
 import { deflateZlib } from './deflate.ts';
 import { dynamicBlock, lengths, zlib } from './dynamicBlockFixture.ts';
-import { InflateOutput, inflateChunks, inflateRaw, inflateStreamChunks, inflateStreamInto, inflateZlib, inflateZlibInto } from './inflate.ts';
+import { decodeChunks, InflateOutput, inflateChunks, inflateRaw, inflateStreamChunks, inflateStreamInto, inflateZlib, inflateZlibInto } from './inflate.ts';
 import { concat, foxText, largeData, randomData, seededInput } from './testData.ts';
 
 const dataSet = (): Array<Uint8Array> => [new Uint8Array(), new Uint8Array([123]), foxText(), randomData()];
@@ -628,6 +628,59 @@ describe('the zlib tree check', () => {
   it.each(zlibAcceptedTrees)('decodes %s', (_, raw, expected) => {
     const data = zlib(raw, expected);
     expect(inflateZlibInto(data, new InflateOutput(16, undefined), 'zlib')).toStrictEqual({ data: expected, warnings: [], end: data.length });
+  });
+
+  it.each(zlibRefusedTrees)('refuses %s in chunks, which the oversubscription check decodes in chunks', (_, raw, expected, message) => {
+    const data = zlib(raw, expected);
+    expect(drainChunks(decodeChunks(data, 16, 'oversubscribed')).bytes).toStrictEqual(expected);
+    const strict = (): void => {
+      drainChunks(decodeChunks(data, 16, 'zlib'));
+    };
+    expect(strict).toThrow(ParseError);
+    expect(strict).toThrow(message);
+    expect(strict).toThrow(expect.objectContaining({ reason: 'stream-data' }));
+  });
+});
+
+const drainChunks = <Result>(chunks: Generator<Uint8Array, Result>): { readonly bytes: Uint8Array; readonly result: Result } => {
+  const parts: Array<Uint8Array> = [];
+  for (;;) {
+    const step = chunks.next();
+    if (step.done === true) {
+      return { bytes: concat(parts), result: step.value };
+    }
+    parts.push(step.value);
+  }
+};
+
+describe('the final block the chunked decoder reports', () => {
+  // A non-final stored block of one byte, then a final block whose header lies at bit 48 of the deflate data (RFC 1951, 3.2.4: 3 header bits and alignment, LEN, NLEN and the byte).
+  const storedFirst = Uint8Array.of(0b000, 1, 0, 0xfe, 0xff, 7);
+
+  it.each([
+    ['a stored block', Uint8Array.of(0b001, 2, 0, 0xfd, 0xff, 8, 9), Uint8Array.of(7, 8, 9), { header: 48, type: 0, end: 104 }],
+    // RFC 1951, 3.2.6: 3 header bits, 8 for literal 0 and 7 for the end of block.
+    ['a fixed block', fixedBlock(fixedSymbol(0), fixedSymbol(256)), Uint8Array.of(7, 0), { header: 48, type: 1, end: 66 }],
+    // RFC 1951, 3.2.7: 17 bits of counts, 19 three-bit code-length code lengths, 258 four-bit code lengths and two one-bit symbols.
+    ['a dynamic block', dynamicBlock(lengths(257, { 42: 1, 256: 1 }), [0], [42, 256]), Uint8Array.of(7, 42), { header: 48, type: 2, end: 1156 }],
+  ] as const)('reports %s by the bit of its header and the bit past its end', (_, final, expected, block) => {
+    const data = zlib(concat([storedFirst, final]), expected);
+    for (const check of ['oversubscribed', 'zlib'] as const) {
+      const warnings: Array<FlateWarning> = [];
+      expect(drainChunks(decodeChunks(data, 16, check, warnings))).toStrictEqual({ bytes: expected, result: block });
+      expect(warnings).toStrictEqual([]);
+    }
+  });
+
+  it('reports the only block of a stream at bit 0', () => {
+    const data = zlib(fixedBlock(fixedSymbol(0), fixedSymbol(0), fixedSymbol(256)), Uint8Array.of(0, 0));
+    expect(drainChunks(decodeChunks(data, 16, 'zlib')).result).toStrictEqual({ header: 0, type: 1, end: 26 });
+  });
+
+  // Two stored blocks of 48 bits each put the final fixed block's header at bit 96, past the header of the second block at bit 48.
+  it('reports the last of three blocks', () => {
+    const data = zlib(concat([storedFirst, storedFirst, fixedBlock(fixedSymbol(0), fixedSymbol(256))]), Uint8Array.of(7, 7, 0));
+    expect(drainChunks(decodeChunks(data, 16, 'zlib')).result).toStrictEqual({ header: 96, type: 1, end: 114 });
   });
 });
 
