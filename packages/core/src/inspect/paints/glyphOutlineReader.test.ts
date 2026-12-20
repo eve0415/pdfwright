@@ -36,6 +36,13 @@ const square = (size: number): SyntheticGlyph => ({
   ],
 });
 
+// A polygon of `points` on-curve points.
+const polygon = (points: number): SyntheticGlyph => ({
+  advance: 600,
+  box: [0, 0, 100, 499],
+  contours: [Array.from({ length: points }, (_, index) => [(index % 2) * 100, Math.floor(index / 2) % 500, true] as const)],
+});
+
 // Five glyphs whose outlines all differ, .notdef a square of 100 and glyph n a square of 100 × (n + 1), so that a code given another glyph gives another outline; at 2,048 units to the em, so that glyph space differs from font units.
 const GLYPHS: ReadonlyArray<SyntheticGlyph> = [square(100), square(200), square(300), square(400), square(500)];
 const PROGRAM = syntheticTrueType({
@@ -841,6 +848,50 @@ describe('bounds', () => {
       [97.65625, 700],
       [700, 97.65625],
     ]);
+  });
+
+  it('counts the copies the result holds: once for each the outline cache keeps, and each other every time', () => {
+    // WinAnsiEncoding names A, a and Agrave, which the cmap maps to glyph 1 of 4,000 points, and C and c, which it maps to glyph 2 of 60,000 points, past what the outline cache keeps with its copy.
+    const large = syntheticTrueType({
+      name: 'Reader',
+      unitsPerEm: 1000,
+      glyphs: [square(100), polygon(4000), polygon(60_000)],
+      characters: [
+        [0x41, 1],
+        [0x61, 1],
+        [0xc0, 1],
+        [0x43, 2],
+        [0x63, 2],
+      ],
+    });
+    const widths = Array.from({ length: 128 }, () => '600').join(' ');
+    const largeBytes = pageOf('(A) Tj', [
+      {
+        number: 120,
+        body: `<</Type/Font/Subtype/TrueType/BaseFont/Reader/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 192/Widths[${widths}]/FontDescriptor 122 0 R>>`,
+      },
+      descriptor(32, 'FontFile2'),
+      programStream(large),
+    ]);
+    const under = (maxHeldBytes: number, codes: ReadonlyArray<number>): ReadonlyMap<number, FontGlyphOutline> =>
+      createGlyphOutlineReader(loadDocument(largeBytes, { parsedObjectCacheBytes: 0 }), { maxHeldBytes })(FONT, codes);
+    // Each copy of glyph 2 counts 320 bytes and 64 a point, 3,840,320, so that a second code of it adds as much.
+    const notKept = [
+      [3_842_304, [0x43]],
+      [7_682_624, [0x43, 0x63]],
+    ] as const;
+    expect(notKept.flatMap(([held, codes]) => [held, held - 1].map(maxHeldBytes => sizeOrReason(() => under(maxHeldBytes, codes))))).toStrictEqual([
+      1,
+      'max-held-bytes',
+      2,
+      'max-held-bytes',
+    ]);
+    // The three codes of glyph 1 share the copy the cache keeps while the bound leaves room for one copy beside the cache; one byte below, counting the copy makes the cache drop it, and the next code reads another.
+    const shared = [801_050, 801_049].map(maxHeldBytes => {
+      const read = under(maxHeldBytes, [0x41, 0x61, 0xc0]);
+      return read.get(0x41) === read.get(0x61) && read.get(0x61) === read.get(0xc0);
+    });
+    expect(shared).toStrictEqual([true, false]);
   });
 
   it('gives the outline under a maxFontBytes of what the program counts, and not-kept one below', () => {

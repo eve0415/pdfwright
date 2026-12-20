@@ -327,7 +327,7 @@ What the reader keeps between calls, until it is dropped:
 
 What it keeps for a font is dropped when an edit made since the font's last call changed an object that the font read, which costs a processed byte for each entry of the document's edit log that the check reads; an edit anywhere else leaves it in place. A program that `fontProvider` gave, its answers, and the entry and outlines of a font it was asked for are released at the end of every call, so each call asks the provider once per font key and request, as a walk does, and what the provider throws propagates unchanged.
 
-Under a `maxHeldBytes`, or the document's own cap, each call counts what the document holds, the font model it loads, the outline cache at 1.1 times what it counts and the programs as they count. What the reader kept from earlier calls gives way: it is dropped at the call's start when it does not fit, and the call's other holders make it drop what they need room for as the call runs.
+Under a `maxHeldBytes`, or the document's own cap, each call counts what the document holds, the font model it loads, the outline cache at 1.1 times what it counts, the programs as they count, and the outline copies its result holds until it returns, once for each copy the outline cache keeps and for every other copy, as a walk counts the copies of a text paint. What the reader kept from earlier calls gives way: it is dropped at the call's start when it does not fit, and the call's other holders make it drop what they need room for as the call runs.
 
 ### Clips
 

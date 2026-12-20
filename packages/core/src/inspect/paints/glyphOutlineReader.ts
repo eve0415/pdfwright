@@ -1,5 +1,6 @@
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
+import type { GlyphOutline } from '../../font/fontFile/parseOpenTypeFont.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { FontProvider } from '../../font/glyph/fontProvider.ts';
 import type { PdfDirectObject, PdfReference, ReadonlyPdfDictionary } from '../../object/pdfObject.ts';
@@ -259,9 +260,9 @@ class DirectKeys {
  *
  * Each call is an operation on the document: it runs under the smaller of `maxProcessedBytes` and the document's own limit, inside any budget entry it is made in, and asks the document's `shouldStop` at its start, at every charge and before each code. Each outline given counts its points against `maxPathPoints` and is charged 16 processed bytes a point, once for each distinct code; reading charges as `walkGeometry` charges it. The font's model is loaded at each call without its ToUnicode CMap or its collection's UCS2 map, and dropped when the call returns. A `fontProvider` that throws makes the call throw what it threw.
  *
- * Kept between calls, until the reader is dropped: the decoded font programs the fonts embed, at most `maxFontBytes`, so that a program is decoded once for repeated calls; the outline cache, 4 MiB counted of outlines with their public copies, about 1.1 times that in memory; the entries of 1,024 fonts, about 6.5 to 16.8 MiB at most (see `walkGeometry`); for each of 1,024 fonts the objects its model and outlines read, at most 336 bytes each; and the keys of the direct dictionaries above. What is kept for a font is dropped when an edit made since its last call changed an object its model or its outlines read, which costs a processed byte for each entry of the document's edit log the check reads; an edit elsewhere leaves it in place. A program `fontProvider` gave, its answers, and the entry and outlines of a font it was asked for are released at the end of every call, so that each call asks the provider once per font key and request, as a walk does. The map a call returns keeps the copies it holds, about 56 bytes a point for a copy the outline cache does not keep.
+ * Kept between calls, until the reader is dropped: the decoded font programs the fonts embed, at most `maxFontBytes`, so that a program is decoded once for repeated calls; the outline cache, 4 MiB counted of outlines with their public copies, about 1.1 times that in memory; the entries of 1,024 fonts, about 6.5 to 16.8 MiB at most (see `walkGeometry`); for each of 1,024 fonts the objects its model and outlines read, at most 336 bytes each; and the keys of the direct dictionaries above. What is kept for a font is dropped when an edit made since its last call changed an object its model or its outlines read, which costs a processed byte for each entry of the document's edit log the check reads; an edit elsewhere leaves it in place. A program `fontProvider` gave, its answers, and the entry and outlines of a font it was asked for are released at the end of every call, so that each call asks the provider once per font key and request, as a walk does. The map a call returns keeps the copies it holds, about 56 bytes a point.
  *
- * Under a `maxHeldBytes`, each call counts what the document holds, the font model it loads at 1.15 times what it counts, the outline cache at 1.1 times what it counts and the font programs as they count. What the reader keeps from earlier calls gives way, to be read again when needed: it is dropped at the call's start when it does not fit, and the call's other holders, and a program the call reads, make it drop what they need room for.
+ * Under a `maxHeldBytes`, each call counts what the document holds, the font model it loads at 1.15 times what it counts, the outline cache at 1.1 times what it counts, the font programs as they count, and the public copies its result holds, 320 bytes and 64 a point once for each copy the outline cache keeps and for every other copy, until it returns, as `walkGeometry` counts a text paint's. What the reader keeps from earlier calls gives way, to be read again when needed: it is dropped at the call's start when it does not fit, and the call's other holders, and a program the call reads, make it drop what they need room for.
  *
  * A document this library did not load and an option outside its type throw InvalidArgumentError, and so does a call of the reader made from inside one of its own calls, such as from its `fontProvider` or `cmapProvider` or the document's `shouldStop`, with reason `glyph-outline-reentry`, since a call keeps state of its own until it returns.
  */
@@ -293,6 +294,10 @@ export const createGlyphOutlineReader = (document: LoadedDocument, options?: Gly
               FONT_CACHE_HELD,
             ),
           );
+    // The public copies the result holds, counted until the call returns as walkGeometry counts a text paint's: once for each copy the outline cache keeps, and for every other.
+    const copiesHeld = holding?.account('The glyph outline copies');
+    const copies = new Set<GlyphOutline>();
+    let copiesBytes = 0;
     try {
       // A font cache made for the call gives each font its key's first identity, so the key is its instance key (`instanceKey`).
       reader.checkFont(key);
@@ -334,13 +339,22 @@ export const createGlyphOutlineReader = (document: LoadedDocument, options?: Gly
                     }
                     points += counted;
                   },
-                  () => undefined,
+                  (kept, bytes) => {
+                    if (kept === undefined || !copies.has(kept)) {
+                      copiesHeld?.reserve(bytes);
+                      copiesBytes += bytes;
+                      if (kept !== undefined) {
+                        copies.add(kept);
+                      }
+                    }
+                  },
                 ),
           );
         }
         return result;
       });
     } finally {
+      copiesHeld?.release(copiesBytes);
       releaseFonts?.();
       fonts.releaseHeld();
     }
