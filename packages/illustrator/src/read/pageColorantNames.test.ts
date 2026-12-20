@@ -92,6 +92,17 @@ describe('withPageColorantBytes', () => {
     expect(withPageColorantBytes(document(spot('Ｂ')), page(Uint8Array.of(0x82, 0x61)).names)).toStrictEqual(document(spot('Ｂ', Uint8Array.of(0x82, 0x61))));
   });
 
+  it('pairs a name with a valid Shift_JIS colorant after a colorant that is not Shift_JIS', () => {
+    expect(withPageColorantBytes(document(spot('Ｂｌｕｅ')), page(Uint8Array.of(0xff), blueShiftJis).names)).toStrictEqual(
+      document(spot('Ｂｌｕｅ', blueShiftJis)),
+    );
+  });
+
+  it('keeps no bytes when the page lists the colorant that spells the name twice', () => {
+    const input = document(spot('Ｂｌｕｅ'));
+    expect(withPageColorantBytes(input, page(blueShiftJis, blueShiftJis).names)).toStrictEqual(input);
+  });
+
   it('reads the page only for a spot without bytes whose name is not printable ASCII', () => {
     const ascii = page(encode('Cut'));
     expect(withPageColorantBytes(document(spot('Cut'), spot('Ｂｌｕｅ', blueShiftJis)), ascii.names)).toStrictEqual(
