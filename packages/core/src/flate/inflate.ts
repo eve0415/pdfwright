@@ -554,12 +554,24 @@ const checkChunkTrailer = (data: StreamBytes, reader: BitReader | SpanBitReader,
   }
 };
 
-const decodeChunks = function* (
+/** Where a stream's final block lies, in bits from the start of the deflate data, which follows the two-byte zlib header, and its type (RFC 1951, 3.2.3). */
+export interface FinalBlock {
+  /** The position of the block's BFINAL bit. */
+  readonly header: number;
+  /** BTYPE: 0 for stored, 1 for the fixed codes and 2 for dynamic codes. */
+  readonly type: 0 | 1 | 2;
+  /** The position just past the block's last bit, before the alignment to a byte that precedes the trailer. */
+  readonly end: number;
+}
+
+/** Inflates a zlib stream in chunks of at most 64 KiB, refusing the dynamic trees `check` names, and returns where its final block lies; trailer warnings go to `warnings`. */
+export const decodeChunks = function* (
   stream: StreamBytes,
   limit: number,
+  check: TreeCheck,
   warnings?: Array<FlateWarning>,
   output: ChunkedInflateOutput = new ChunkedInflateOutput(limit),
-): Generator<Uint8Array<ArrayBuffer>> {
+): Generator<Uint8Array<ArrayBuffer>, FinalBlock, undefined> {
   // Data within one page of a source read in pages is read whole, as the view a segment gives; data across pages is read a page at a time.
   const data = isSourceStreamBytes(stream) && stream.spanCount === 1 ? stream.bytes() : stream;
   const input = isUint8Array(data) ? data : zlibSpans(data);
@@ -580,10 +592,14 @@ const decodeChunks = function* (
   checkInput();
   let checksum = 1;
   let last = 0;
+  let header = 0;
+  let type: FinalBlock['type'] = 0;
   while (last === 0) {
+    header = reader.bitPosition;
     last = reader.readBits(1);
     const blockType = reader.readBits(2);
     if (blockType === 0) {
+      type = 0;
       reader.alignByte();
       const length = reader.readBits(16);
       const complement = reader.readBits(16);
@@ -603,7 +619,8 @@ const decodeChunks = function* (
         chunk = output.take();
       }
     } else if (blockType === 1 || blockType === 2) {
-      const trees = blockType === 1 ? fixedTrees() : dynamicTrees(reader, 'oversubscribed');
+      type = blockType;
+      const trees = blockType === 1 ? fixedTrees() : dynamicTrees(reader, check);
       for (const chunk of decodeCompressedChunks(reader, output, trees)) {
         checksum = updateAdler32(checksum, chunk);
         yield chunk;
@@ -620,13 +637,15 @@ const decodeChunks = function* (
     yield rest;
     checkInput();
   }
+  const end = reader.bitPosition;
   reader.alignByte();
   checkChunkTrailer(data, reader, checksum, warnings);
+  return { header, type, end };
 };
 
 const scanThenDecodeChunks = function* (data: StreamBytes, limit: number, options?: ChunkedInflateOptions): Generator<Uint8Array<ArrayBuffer>> {
   const warnings: Array<FlateWarning> = [];
-  const scan = decodeChunks(data, limit, warnings);
+  const scan = decodeChunks(data, limit, 'oversubscribed', warnings);
   let complete = false;
   while (!complete) {
     complete = scan.next().done === true;
@@ -634,7 +653,7 @@ const scanThenDecodeChunks = function* (data: StreamBytes, limit: number, option
   for (const warning of warnings) {
     options?.onWarning?.(warning);
   }
-  yield* decodeChunks(data, limit);
+  yield* decodeChunks(data, limit, 'oversubscribed');
 };
 
 /** Inflates a zlib stream with a 32 KiB history window and at most one 64 KiB output chunk; maxOutputBytes is validated when called, before iteration starts. The input is copied by default; with copyInput: false it is borrowed until iteration ends. */
@@ -663,7 +682,7 @@ const decodeChunksOnce = function* (
   const warnings: Array<FlateWarning> = [];
   const output = new ChunkedInflateOutput(limit, stops);
   try {
-    for (const chunk of decodeChunks(data, limit, warnings, output)) {
+    for (const chunk of decodeChunks(data, limit, 'oversubscribed', warnings, output)) {
       meter?.charge(chunk.byteLength);
       yield chunk;
     }
