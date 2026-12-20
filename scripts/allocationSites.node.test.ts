@@ -24,6 +24,7 @@ const EXCLUDED = {
   'color/testing/iccProfiles.ts': 'a test fixture no shipped module imports',
   'document/encodedImageFixture.ts': 'a test fixture no shipped module imports',
   'font/testing/largeCidPage.ts': 'a test fixture no shipped module imports',
+  'font/testing/nonFiniteOutlinePage.ts': 'a test fixture no shipped module imports',
 } as const satisfies Record<string, string>;
 
 const CONSTRUCTORS: ReadonlySet<string> = new Set([
