@@ -2,6 +2,8 @@ import type { Item, Layer } from '../model/illustratorDocument.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { MATRIX_PLACEMENTS, cornerRaster } from '../testing/matrixRasters.ts';
+
 import { nativeArtBounds } from './nativeArtBounds.ts';
 
 const square = (left: number): Item => ({
@@ -35,5 +37,15 @@ describe('native art bounds', () => {
     };
     expect(nativeArtBounds([{ name: 'Visible', items: [square(0)] }, hidden], 0)).toStrictEqual({ minX: 0, minY: 0, maxX: 10, maxY: 10 });
     expect(reads).toBe(0);
+  });
+
+  // The tokens [8.6602540378 5 −3 5.1961524227 40 60.3923048454] of a 3 × 2 raster give the column products 25.9807621134, 15, −6 and 10.3923048454, and corners (40, 60.3923048454), (65.9807621134, 75.3923048454), (46, 50) and (71.9807621134, 65), each at native precision.
+  it('bounds a raster turned 30 degrees by the corners its stored tokens place', () => {
+    expect(nativeArtBounds([{ name: 'Image', items: [cornerRaster(MATRIX_PLACEMENTS.turned30)] }], 0)).toStrictEqual({
+      minX: 40,
+      minY: 50,
+      maxX: 71.9807621134,
+      maxY: 75.3923048454,
+    });
   });
 });

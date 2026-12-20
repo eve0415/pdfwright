@@ -5,6 +5,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { writeNative } from '../native/writeNative.ts';
+import { MATRIX_PLACEMENTS, cornerRaster } from '../testing/matrixRasters.ts';
 
 import { artBounds, integerBounds, pathBounds } from './bounds.ts';
 
@@ -693,6 +694,16 @@ describe('native art bounds', () => {
     };
     expect(artBounds(document)).toStrictEqual({ minX: 2, minY: 3, maxX: 6, maxY: 8 });
     expect(artBounds({ ...document, layers: [] })).toStrictEqual({ minX: 0, minY: 0, maxX: 36_000 / 127, maxY: 50 });
+  });
+
+  // ISO 32000-1:2008, 8.9.4: the matrix maps the unit square to a parallelogram with corners (e, f), (e + a, f + b), (e + a + c, f + b + d) and (e + c, f + d).
+  it('bounds a raster turned 30 degrees by the four corners of its matrix', () => {
+    const document: IllustratorDocument = {
+      artboards: [{ width: 100, height: 100 }],
+      lastModified: date,
+      layers: [{ name: 'Image', items: [cornerRaster(MATRIX_PLACEMENTS.turned30)] }],
+    };
+    expect(artBounds(document)).toStrictEqual({ minX: 40, minY: 50, maxX: 71.98076211353316, maxY: 75.39230484541326 });
   });
 
   describe('properties', () => {

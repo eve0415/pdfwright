@@ -1,4 +1,4 @@
-import type { RasterItem, RasterSamples } from '../model/illustratorDocument.ts';
+import type { RasterItem, RasterPlacement, RasterSamples } from '../model/illustratorDocument.ts';
 import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
 import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativePlane, NativeWriter } from './nativeWriter.ts';
@@ -38,14 +38,41 @@ interface RasterSize {
   readonly height: number;
 }
 
-/** The tokens of a raster's placement matrix as the native copy stores them: the per-pixel scales for a raster of `size` and the image's top-left corner, with y moved by `yOffset`. */
-export const rasterMatrix = (item: RasterItem, { width, height }: RasterSize, yOffset: number): readonly [string, string, string, string, string, string] => {
+/**
+ * The tokens of a raster's placement matrix as the native copy stores them: the per-pixel scales for a raster of `size` and the image's top-left corner, with y moved by `yOffset`.
+ * The `Xh` of Illustrator's `Adobe_ColorImage_AI6` procset concatenates this matrix and images the samples through `[W 0 0 -H 0 0]`, so sample (i, j), rows counted down, lands at N·(i, −j); an image matrix M puts it at M·(i/W, 1 − j/H) (ISO 32000-1:2008, 8.9.4), so N is `[a/W b/W c/H d/H e+c f+d]`.
+ */
+export const rasterMatrix = (
+  item: RasterPlacement,
+  { width, height }: RasterSize,
+  yOffset: number,
+): readonly [string, string, string, string, string, string] => {
+  if (item.matrix !== undefined) {
+    const [a, b, c, d, e, f] = item.matrix;
+    return [
+      formatNativeNumber(number(a) / width),
+      formatNativeNumber(number(b) / width),
+      formatNativeNumber(number(c) / height),
+      formatNativeNumber(number(d) / height),
+      formatNativeNumber(number(e) + number(c)),
+      formatNativeNumber(number(f) + number(d) + yOffset),
+    ];
+  }
   const scaleX = number(item.bounds.width) / width;
   const scaleY = number(item.bounds.height) / height;
   const tx = number(item.bounds.x);
   const ty = number(item.bounds.y) + number(item.bounds.height) + yOffset;
   const zero = formatNativeNumber(0);
   return [formatNativeNumber(scaleX), zero, zero, formatNativeNumber(scaleY), formatNativeNumber(tx), formatNativeNumber(ty)];
+};
+
+// The length of the matrix's first column, the scale of a pixel along a row, which an upright raster stores as its first token.
+const originalScale = ([scaleX, skewY]: readonly [string, string, ...Array<string>]): string => {
+  if (skewY === '0') {
+    return scaleX.replace('-', '');
+  }
+  const [x, y] = [Number(scaleX), Number(skewY)];
+  return formatNativeNumber(Math.sqrt(x * x + y * y));
 };
 
 /** How the native copy holds a raster's colour plane. */
@@ -159,7 +186,7 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   writer.line('%AI5_EndRaster');
   writer.line(oneComponent ? 'F' : 'N');
   writer.line('%_/ArtDictionary :');
-  writer.line(`%_${tokens[0]} /Real (Raster Art Original Scale) ,`);
+  writer.line(`%_${originalScale(tokens)} /Real (Raster Art Original Scale) ,`);
   writeUuid(writer, 'AI24 ImageRawDataUUID', nameBasedUuidOfDigest(color.role, color.plane.identity, options.itemPath));
   writeUuid(writer, 'AI24 ImageAlphaRawDataUUID', nameBasedUuidOfDigest(alpha.role, alpha.plane.identity, options.itemPath));
   writer.line('%_;');
