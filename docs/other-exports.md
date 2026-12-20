@@ -4,7 +4,7 @@
 - `writeGtsPdfxOutputIntent`, `writePdfX4Metadata`, `preparePdfX4Pages`, `registeredPrintingConditions` and `pdfX4Rules` expose the individual PDF/X-4 preparation and checking steps.
 - `PdfDocument` also exposes image placement, transparency groups and page-piece data for new documents.
 - `createPdfFunction` and `createPdfFunctionReader` evaluate supported PDF function objects, as [PDF functions](#pdf-functions) describes.
-- `createDeflateStream`, `createFlateRunEncoder`, `deflateRaw`, `deflateZlib`, `inflateChunks`, `inflateRaw`, `inflateZlib`, `joinFlateRuns`, `md5` and `adler32` expose compression and digest helpers.
+- `createDeflateStream`, `createFlateRunEncoder`, `deflateRaw`, `deflateZlib`, `inflateChunks`, `inflateRaw`, `inflateZlib`, `joinFlateRuns`, `md5`, `createMd5` and `adler32` expose compression and digest helpers.
 - `decodeJpeg`, `decodePng` and `pngToRgba8` decode JPEG and PNG files with their ICC profiles, Exif orientation and PNG colour chunks.
 - The [`@pdfwright/core` README](../packages/core/README.md#decoding-images) documents the output, errors and limits of `decodeJpeg`, `decodePng` and `pngToRgba8`.
 - `readContentOperations` reads the operations of decoded content with their parsed operands.
