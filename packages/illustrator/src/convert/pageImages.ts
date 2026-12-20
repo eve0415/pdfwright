@@ -577,6 +577,7 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   }
   // The alpha is given back where the samples are refused as damaged or truncated, as the samples are.
   let samples: Uint8Array | 'image-data' | 'image-samples';
+  let kept = false;
   try {
     samples =
       model.kind === 'indexed'
@@ -598,12 +599,11 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
             }
             return true;
           });
-  } catch (error: unknown) {
-    reads.release(alpha.alpha.length);
-    throw error;
-  }
-  if (samples === 'image-data') {
-    reads.release(alpha.alpha.length);
+    kept = samples !== 'image-data';
+  } finally {
+    if (!kept) {
+      reads.release(alpha.alpha.length);
+    }
   }
   if (typeof samples === 'string') {
     return samples;
