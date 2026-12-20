@@ -1133,6 +1133,11 @@ describe('walkGlyph with points past what a double holds', () => {
       { globals: [LINE] },
     );
     expect([steps(font), steps(font, { moveTo: () => undefined })]).toStrictEqual([2045, 1168]);
+    // The budget caps the steps of both walks together.
+    expect(walkGlyph(font.table, font.layout, 1, {}, 2045).steps).toBe(2045);
+    const overBudget = () => walkGlyph(font.table, font.layout, 1, {}, 2044);
+    expect(overBudget).toThrow(CharstringRefusalError);
+    expect(overBudget).toThrow(expect.objectContaining({ kind: 'steps' }));
   });
 
   it('checks a glyph walked again against its own step limit, not the steps the first walk took', () => {
