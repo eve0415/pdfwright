@@ -768,6 +768,7 @@ describe('every public entry point that takes a document', () => {
     'createDocument',
     'createFlateRunEncoder',
     'createImagePlaneEncoder',
+    'createMd5',
     'createPdfFunction',
     'createPdfFunctionReader',
     'decodeJpeg',

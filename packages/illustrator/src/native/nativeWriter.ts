@@ -1,6 +1,6 @@
 import type { FlateRun, FlateRunEncoder } from '@pdfwright/core';
 
-import { InvalidArgumentError, createFlateRunEncoder, md5 } from '@pdfwright/core';
+import { InvalidArgumentError, createFlateRunEncoder, createMd5 } from '@pdfwright/core';
 
 import { allocateBytes } from '../allocateBytes.ts';
 import { isUint8Array } from '../isUint8Array.ts';
@@ -30,7 +30,7 @@ export interface NativeWriter {
   append: (writer: NativeWriter) => void;
   readonly chunks: ReadonlyArray<NativeChunk>;
   finish: () => Uint8Array;
-  /** The first `length` bytes, which must end before any plane. */
+  /** The first `length` bytes, which may end anywhere in the text before the first plane; reaching a plane before `length` throws. */
   prefix: (length: number) => Uint8Array;
   /** The MD5 digest of everything written so far, with each plane counted as its identity rather than its bytes. */
   digest: () => Uint8Array;
@@ -38,27 +38,81 @@ export interface NativeWriter {
   runs: () => Array<FlateRun>;
 }
 
-const encoder = new TextEncoder();
+// Text is collected into batches of this many bytes, so that a line costs no array of its own.
+const BATCH_BYTES = 65_536;
 
-const tokenBytes = (token: NativeToken): Uint8Array => {
-  if (typeof token === 'string') {
-    return encoder.encode(token);
-  }
-  return escapeNativeString(token.utf8);
-};
+const encoder = new TextEncoder();
 
 export const createNativeWriter = (): NativeWriter => {
   const chunks: Array<NativeChunk> = [];
   let offset = 0;
+  let batch = new Uint8Array(BATCH_BYTES);
+  let used = 0;
+  // A full batch is pushed and replaced, and a partial one is pushed as a copy, so a chunk once pushed is never written again, even after another writer has appended it.
+  const flush = (): void => {
+    if (used === BATCH_BYTES) {
+      chunks.push(batch);
+      batch = new Uint8Array(BATCH_BYTES);
+    } else if (used > 0) {
+      chunks.push(batch.slice(0, used));
+    }
+    used = 0;
+  };
+  // A store past the end of a typed array does nothing (ECMA-262 16th edition (ES2025), TypedArraySetElement), so a full batch is flushed before the next byte is stored.
+  const byte = (value: number): void => {
+    if (used === BATCH_BYTES) {
+      flush();
+    }
+    batch[used] = value;
+    used += 1;
+    offset += 1;
+  };
+  const copy = (bytes: Uint8Array): void => {
+    let from = 0;
+    while (from < bytes.length) {
+      if (used === BATCH_BYTES) {
+        flush();
+      }
+      const take = Math.min(bytes.length - from, BATCH_BYTES - used);
+      batch.set(bytes.subarray(from, from + take), used);
+      used += take;
+      from += take;
+    }
+    offset += bytes.length;
+  };
+  // `encodeInto` never splits a scalar value and stops where the next one does not fit (WHATWG Encoding Standard, TextEncoder encodeInto), so the rest of the string goes on in the next batch.
+  const text = (value: string): void => {
+    let rest = value;
+    for (;;) {
+      if (used === BATCH_BYTES) {
+        flush();
+      }
+      const { read, written } = encoder.encodeInto(rest, batch.subarray(used));
+      used += written;
+      offset += written;
+      if (read === rest.length) {
+        return;
+      }
+      flush();
+      rest = rest.slice(read);
+    }
+  };
   const raw = (bytes: Uint8Array): void => {
+    if (bytes.length < BATCH_BYTES) {
+      copy(bytes);
+      return;
+    }
+    flush();
     chunks.push(bytes);
     offset += bytes.length;
   };
   const plane = (value: NativePlane): void => {
+    flush();
     chunks.push(value);
     offset += value.byteLength;
   };
   const append = (writer: NativeWriter): void => {
+    flush();
     for (const chunk of writer.chunks) {
       chunks.push(chunk);
     }
@@ -67,13 +121,18 @@ export const createNativeWriter = (): NativeWriter => {
   const line = (...tokens: ReadonlyArray<NativeToken>): void => {
     for (const [index, token] of tokens.entries()) {
       if (index > 0) {
-        raw(new Uint8Array([32]));
+        byte(32);
       }
-      raw(tokenBytes(token));
+      if (typeof token === 'string') {
+        text(token);
+      } else {
+        copy(escapeNativeString(token.utf8));
+      }
     }
-    raw(new Uint8Array([13]));
+    byte(13);
   };
   const finish = (): Uint8Array => {
+    flush();
     const output = allocateBytes(offset, 'the native data');
     let position = 0;
     for (const chunk of chunks) {
@@ -83,50 +142,48 @@ export const createNativeWriter = (): NativeWriter => {
     return output;
   };
   const prefix = (length: number): Uint8Array => {
+    flush();
     const output = allocateBytes(length, 'the native metadata');
     let position = 0;
     for (const chunk of chunks) {
       if (position === length) {
         break;
       }
-      if (!isUint8Array(chunk) || position + chunk.length > length) {
-        throw new InvalidArgumentError('the native prefix must end between two pieces of text');
+      if (!isUint8Array(chunk)) {
+        throw new InvalidArgumentError('the native prefix must end before any plane');
       }
-      output.set(chunk, position);
-      position += chunk.length;
+      const take = Math.min(chunk.length, length - position);
+      output.set(chunk.subarray(0, take), position);
+      position += take;
     }
     return output;
   };
   const digest = (): Uint8Array => {
-    const parts = chunks.map(chunk => (isUint8Array(chunk) ? chunk : chunk.identity));
-    const input = allocateBytes(
-      parts.reduce((total, part) => total + part.length, 0),
-      'the native text',
-    );
-    let position = 0;
-    for (const part of parts) {
-      input.set(part, position);
-      position += part.length;
+    flush();
+    const hash = createMd5();
+    for (const chunk of chunks) {
+      hash.update(isUint8Array(chunk) ? chunk : chunk.identity);
     }
-    return md5(input);
+    return hash.digest();
   };
   const runs = (): Array<FlateRun> => {
+    flush();
     const output: Array<FlateRun> = [];
-    let text: FlateRunEncoder | undefined;
+    let run: FlateRunEncoder | undefined;
     for (const chunk of chunks) {
       if (isUint8Array(chunk)) {
-        text ??= createFlateRunEncoder();
-        text.push(chunk);
+        run ??= createFlateRunEncoder();
+        run.push(chunk);
       } else {
-        if (text !== undefined) {
-          output.push(text.finish());
-          text = undefined;
+        if (run !== undefined) {
+          output.push(run.finish());
+          run = undefined;
         }
         output.push(chunk.run());
       }
     }
-    if (text !== undefined) {
-      output.push(text.finish());
+    if (run !== undefined) {
+      output.push(run.finish());
     }
     return output;
   };
@@ -134,7 +191,10 @@ export const createNativeWriter = (): NativeWriter => {
     get offset() {
       return offset;
     },
-    chunks,
+    get chunks() {
+      flush();
+      return chunks;
+    },
     line,
     raw,
     plane,

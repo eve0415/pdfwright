@@ -14,8 +14,11 @@ const CONSTANTS = [
   0xf7_53_7e_82, 0xbd_3a_f2_35, 0x2a_d7_d2_bb, 0xeb_86_d3_91,
 ];
 
+/** An MD5 hash fed its input in pieces, which gives the digest of the pieces joined in the order they were fed (RFC 1321, 3). */
 export interface Md5 {
+  /** Feeds the next piece of the input and returns the same hash. */
   update: (bytes: Uint8Array) => Md5;
+  /** Returns the 16-byte digest of every piece fed so far, and leaves the hash able to take more. */
   digest: () => Uint8Array<ArrayBuffer>;
 }
 
@@ -59,7 +62,7 @@ const processBlocks = (state: Uint32Array, view: DataView, end: number): void =>
   state.set([stateA, stateB, stateC, stateD]);
 };
 
-// Hashes input supplied in any number of pieces, holding at most one partial 64-byte block between calls.
+/** Starts an MD5 hash of input supplied in any number of pieces, holding at most one partial 64-byte block between calls. */
 export const createMd5 = (): Md5 => {
   const state = Uint32Array.of(0x67_45_23_01, 0xef_cd_ab_89, 0x98_ba_dc_fe, 0x10_32_54_76);
   const pending = new Uint8Array(64);
