@@ -585,6 +585,44 @@ describe('fontProvider', () => {
     ]);
   });
 
+  it('refuses a call of the reader from inside the provider, and is asked once per call for the font it was asked for', () => {
+    const asked: Array<string | undefined> = [];
+    const nested: Array<unknown> = [];
+    const read = createGlyphOutlineReader(loadDocument(textPdfBytes({ pages: [], objects: providedObjects })), {
+      fontProvider: font => {
+        asked.push(font.name);
+        if (nested.length === 0) {
+          try {
+            nested.push(read(pdfReference(141, 0), [65]));
+          } catch (error: unknown) {
+            nested.push(error);
+          }
+        }
+        return provideByName(font);
+      },
+    });
+    const results = [0, 1, 2, 3].map(() => side(read(pdfReference(140, 0), [65]).get(65)));
+    expect([asked, results, nested.length]).toStrictEqual([['F140', 'F140', 'F140', 'F140'], [200, 200, 200, 200], 1]);
+    expect(nested[0]).toBeInstanceOf(InvalidArgumentError);
+    expect(nested[0]).toStrictEqual(expect.objectContaining({ reason: 'glyph-outline-reentry' }));
+  });
+
+  it('throws the refusal of a call from inside the provider out of the outer call, and reads again afterwards', () => {
+    let nest = true;
+    const read = createGlyphOutlineReader(loadDocument(textPdfBytes({ pages: [], objects: providedObjects })), {
+      fontProvider: font => {
+        if (nest) {
+          read(pdfReference(141, 0), [65]);
+        }
+        return provideByName(font);
+      },
+    });
+    expect(() => read(pdfReference(140, 0), [65])).toThrow(InvalidArgumentError);
+    expect(() => read(pdfReference(140, 0), [65])).toThrow(expect.objectContaining({ reason: 'glyph-outline-reentry' }));
+    nest = false;
+    expect(side(read(pdfReference(140, 0), [65]).get(65))).toBe(200);
+  });
+
   it('throws what it throws, unwrapped', () => {
     const sentinel = new Error('a sentinel');
     const read = createGlyphOutlineReader(loadDocument(textPdfBytes({ pages: [], objects: providedObjects })), {

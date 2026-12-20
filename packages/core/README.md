@@ -1609,6 +1609,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `glyph-source-text` — Source text is not a well-formed UTF-16 string.
 - `glyph-font` — A glyph run uses invalid font metrics or a font that is not embedded in this document.
 - `glyph-code` — `createGlyphOutlineReader` was given codes that are not iterable, more than 65,536 codes, or a code that is not a safe integer from 0 to 4,294,967,295; `argument` is `codes`.
+- `glyph-outline-reentry` — A reader that `createGlyphOutlineReader` returned was called from inside one of its own calls, such as from its `fontProvider` or `cmapProvider` or the document's `shouldStop`.
 - `text-marks` — The mark placement mode is unsupported.
 - `text-missing-glyph` — The `missingGlyph` mode of `show` or `textGlyphs` is unsupported.
 - `layout-tag` — An OpenType script or language system tag is not one to four printable ASCII characters.

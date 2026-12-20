@@ -263,7 +263,7 @@ class DirectKeys {
  *
  * Under a `maxHeldBytes`, each call counts what the document holds, the font model it loads at 1.15 times what it counts, the outline cache at 1.1 times what it counts and the font programs as they count. What the reader keeps from earlier calls gives way, to be read again when needed: it is dropped at the call's start when it does not fit, and the call's other holders, and a program the call reads, make it drop what they need room for.
  *
- * A document this library did not load and an option outside its type throw InvalidArgumentError.
+ * A document this library did not load and an option outside its type throw InvalidArgumentError, and so does a call of the reader made from inside one of its own calls, such as from its `fontProvider` or `cmapProvider` or the document's `shouldStop`, with reason `glyph-outline-reentry`, since a call keeps state of its own until it returns.
  */
 export const createGlyphOutlineReader = (document: LoadedDocument, options?: GlyphOutlineReaderOptions): GlyphOutlineReader => {
   const parts = internalsOf(document);
@@ -346,7 +346,7 @@ export const createGlyphOutlineReader = (document: LoadedDocument, options?: Gly
     }
   };
 
-  return (font, codes) => {
+  const call = (font: GlyphOutlineFont, codes: Iterable<number>): ReadonlyMap<number, FontGlyphOutline> => {
     const value = readFont(font);
     const distinct = readCodes(codes);
     try {
@@ -398,6 +398,21 @@ export const createGlyphOutlineReader = (document: LoadedDocument, options?: Gly
         throw error.error;
       }
       throw error;
+    }
+  };
+
+  // Whether a call of the reader is running, so that a call from inside it is refused.
+  let calling = false;
+
+  return (font, codes) => {
+    if (calling) {
+      throw new InvalidArgumentError(`${CALL}: the reader was called from inside one of its own calls`, 'glyph-outline-reentry');
+    }
+    calling = true;
+    try {
+      return call(font, codes);
+    } finally {
+      calling = false;
     }
   };
 };
