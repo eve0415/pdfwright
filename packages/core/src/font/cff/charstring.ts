@@ -210,7 +210,7 @@ const bezier = (t: number, p0: number, p1: number, p2: number, p3: number): numb
   return s * s * s * p0 + 3 * s * s * t * p1 + 3 * s * t * t * p2 + t * t * t * p3;
 };
 
-// The walk walkGlyph makes, reusing subroutine walks where `reuseAllowed` and its visitor allow, its steps counted from `stepsBefore`.
+// The walk walkGlyph makes, reusing subroutine walks where `reuseAllowed` and its visitor allow, its steps counted from `stepsBefore`, which count against `budget` but not against the walk's own charstringStepLimit.
 const walkCharstring = (
   table: Uint8Array,
   layout: CffLayout,
@@ -227,7 +227,7 @@ const walkCharstring = (
   const nominalWidth = privateOperators?.get(NOMINAL_WIDTH_X)?.operands[0] ?? 0;
   const locals = dict?.privateDict.subrs;
   const [glyphStart, glyphEnd] = objectAt(table, layout.charStrings, glyph);
-  const limit = Math.min(charstringStepLimit(glyphEnd - glyphStart), budget);
+  const limit = Math.min(charstringStepLimit(glyphEnd - glyphStart), budget - stepsBefore);
   const lenient = mode === 'lenient';
   const reuse =
     reuseAllowed && !lenient && visitor.moveTo === undefined && visitor.lineTo === undefined && visitor.curveTo === undefined && visitor.stem === undefined;
@@ -260,7 +260,7 @@ const walkCharstring = (
 
   const charge = (count: number, at: number): void => {
     steps += count;
-    if (steps > limit) {
+    if (steps - stepsBefore > limit) {
       throw refused('steps', `the walk of glyph ${String(glyph)} takes more than ${String(limit)} steps`, at);
     }
   };
@@ -961,7 +961,7 @@ const walkCharstring = (
  * Walks the charstring of `glyph` (Adobe Technical Note #5177), with the subroutines it calls, and reports to `visitor` what it draws and calls; returns the glyph's width and bounds.
  * The width is the Private DICT's nominalWidthX plus the extra first argument of the first stack-clearing operator (hstem, hstemhm, vstem, vstemhm, cntrmask, hintmask, rmoveto, hmoveto, vmoveto or endchar) when it has one, else defaultWidthX (3.1, 4.1 Note 4). Bounds include the turning points of curves.
  * Without a visitor for the path or stems, a subroutine called again in the same state, its operands, the stems declared before it and whether the width, a moveto and a hint mask have been read, is not walked again: its effect is reused, unless it used the transient array or random, or unless, moved to the point it is called from, its end, its box or a point it reached would lie more than 2^1023 from the origin, when it is walked again; at most MAX_REUSED_WALKS such effects are kept.
- * A reused effect moves the point by a displacement rounded where the subroutine was first walked, so once a walk has reused one, a point it reaches more than 2^1023 from the origin walks the glyph again from its start without reuse, within the steps left, and the walk decides whether a point leaves the doubles as a walk that reuses nothing does; the second walk reports its hint masks and calls again, and the steps of both are counted.
+ * A reused effect moves the point by a displacement rounded where the subroutine was first walked, so once a walk has reused one, a point it reaches more than 2^1023 from the origin walks the glyph again from its start without reuse, within charstringStepLimit of its own and the budget left, and the walk decides whether a point leaves the doubles as a walk that reuses nothing does; the second walk reports its hint masks and calls again, and the steps of both are counted.
  * `budget` caps the steps below charstringStepLimit, for a caller that bounds the walks of many glyphs together. `mode` is `strict` by default; `lenient` reads the irregularities CharstringMode names instead of refusing them, and never reuses a subroutine walk.
  * Throws CharstringRefusalError of kind `invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, a result no double holds, and a moveto, line or curve whose point or control point no double holds, as finite arguments can sum to, and, where the walk computes bounds, a curve whose turning point evaluates past the largest double; of kind `seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and of kind `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `steps` past charstringStepLimit or `budget`, whichever is smaller.
  */

@@ -1110,6 +1110,63 @@ describe('walkGlyph with points past what a double holds', () => {
     ]).toStrictEqual([invalidAt(at), invalidAt(at), invalidAt(at), invalidAt(at)]);
   });
 
+  it('counts the steps of a glyph walked again as those of both walks', () => {
+    // The line of 2^1022 starts at 2^1023 − 2^971 in the walk that reuses, so it walks the glyph again, and ends within the doubles in both.
+    const font = fontOf(
+      program(
+        ...DRIFT,
+        0,
+        'rmoveto',
+        -107,
+        'callgsubr',
+        ...NEAR,
+        'neg',
+        0,
+        'rmoveto',
+        -107,
+        'callgsubr',
+        { raw: charstringPowerOfTwo(1022) },
+        0,
+        'rlineto',
+        'endchar',
+      ),
+      { globals: [LINE] },
+    );
+    expect([steps(font), steps(font, { moveTo: () => undefined })]).toStrictEqual([2045, 1168]);
+  });
+
+  it('checks a glyph walked again against its own step limit, not the steps the first walk took', () => {
+    // Global subroutine 1 takes over 40,000 steps: the walk that reuses walks it once and reuses it at the second call, and the second walk walks it twice, which stays within the glyph's limit only when the first walk's steps are not counted against it.
+    const font = fontOf(
+      program(
+        ...DRIFT,
+        0,
+        'rmoveto',
+        -106,
+        'callgsubr',
+        -106,
+        'callgsubr',
+        -107,
+        'callgsubr',
+        ...NEAR,
+        'neg',
+        0,
+        'rmoveto',
+        -107,
+        'callgsubr',
+        { raw: charstringPowerOfTwo(1022) },
+        0,
+        'rlineto',
+        'endchar',
+      ),
+      { globals: [LINE, program(...Array.from({ length: 20_320 }, () => [0, 'drop'] as const).flat(), 'return')] },
+    );
+    expect([refusal(font), refusal(font, 'glyph', { skipBounds: true }), refusal(font, 'glyph', { moveTo: () => undefined })]).toStrictEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
 });
 
 // The offset of a charstring's first byte in the CFF table.
