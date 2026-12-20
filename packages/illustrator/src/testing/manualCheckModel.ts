@@ -731,3 +731,84 @@ export const outlinedTextManualCheckModel = (): IllustratorDocument => {
     title: 'Illustrator outlined text check',
   };
 };
+
+/** The blend mode codes whose mode is not confirmed, each with the opacity its group is written at in place of the code, so that the manual-check script can find the group's trailer in the native copy and write the code there. */
+export const RAW_BLEND_CODES: ReadonlyArray<readonly [code: number, opacity: number]> = [
+  [4, 0.996],
+  [5, 0.997],
+  [8, 0.998],
+  [9, 0.999],
+];
+
+// The blend mode of each native code from 0 to 15, in code order, or the raw code where the mode is not confirmed.
+const BLEND_GRID = [
+  'Normal',
+  'Multiply',
+  'Screen',
+  'Overlay',
+  4,
+  5,
+  'ColorDodge',
+  'ColorBurn',
+  8,
+  9,
+  'Difference',
+  'Exclusion',
+  'Hue',
+  'Saturation',
+  'Color',
+  'Luminosity',
+] as const;
+
+// The bottom edge, in millimetres, of a row of the blend-mode grid, counted from the top.
+const blendRowBottom = (row: number): number => 120 - row * 40;
+
+/**
+ * Artwork for the Illustrator blend-mode check on a 160 × 200 mm artboard.
+ * The bottom layer, `Backdrop`, holds an orange stripe and a blue stripe under each row of a 4 by 4 grid of 40 mm cells; above it, one layer for each native blend code from 0 to 15, named by the code and its mode, or `raw` for codes 4, 5, 8 and 9, holds one group at opacity 1, not isolated, around a magenta square that straddles both stripes of its row and the paper above them, the grid read from the upper left in code order.
+ * The groups of codes 4, 5, 8 and 9 are under Normal at the opacities `RAW_BLEND_CODES` gives, which the manual-check script replaces with the code in the native copy.
+ * The top layer holds, above the grid, a clipping group whose last item is a group under Multiply at opacity 0.5 holding a magenta rectangle wider than the clip, over an orange stripe of the backdrop.
+ */
+export const blendManualCheckModel = (): IllustratorDocument<Uint8Array> => {
+  const orange = [0, 0.6, 1, 0] as const;
+  const blue = [1, 0.6, 0, 0] as const;
+  const magenta = { paint: { kind: 'process', cmyk: [0, 1, 0, 0] } } as const;
+  const stripes = [0, 1, 2, 3].flatMap((row): Array<Item<Uint8Array>> => [
+    { kind: 'path', geometry: rectangle([0, blendRowBottom(row) + 4, 160, blendRowBottom(row) + 16]), fill: { paint: { kind: 'process', cmyk: orange } } },
+    { kind: 'path', geometry: rectangle([0, blendRowBottom(row) + 16, 160, blendRowBottom(row) + 24]), fill: { paint: { kind: 'process', cmyk: blue } } },
+  ]);
+  const cells = BLEND_GRID.map((mode, code): Layer<Uint8Array> => {
+    const left = (code % 4) * 40 + 8;
+    const bottom = blendRowBottom(Math.floor(code / 4)) + 8;
+    const square: Item<Uint8Array> = { kind: 'path', geometry: rectangle([left, bottom, left + 24, bottom + 24]), fill: magenta };
+    if (typeof mode === 'number') {
+      const opacity = RAW_BLEND_CODES.find(([raw]) => raw === mode)?.[1] ?? 1;
+      return { name: `${String(code)} raw`, items: [{ kind: 'group', opacity, isolated: false, items: [square] }] };
+    }
+    return { name: `${String(code)} ${mode}`, items: [{ kind: 'group', opacity: 1, isolated: false, blendMode: mode, items: [square] }] };
+  });
+  return {
+    artboards: [{ width: mm(160), height: mm(200) }],
+    layers: [
+      {
+        name: 'Backdrop',
+        items: [...stripes, { kind: 'path', geometry: rectangle([0, 172, 160, 184]), fill: { paint: { kind: 'process', cmyk: orange } } }],
+      },
+      ...cells,
+      {
+        name: 'Clipped Multiply 50%',
+        items: [
+          {
+            kind: 'clipGroup',
+            clip: rectangle([40, 166, 120, 194]),
+            items: [
+              { kind: 'path', geometry: rectangle([44, 168, 60, 192]), fill: { paint: { kind: 'process', cmyk: blue } } },
+              { kind: 'group', opacity: 0.5, blendMode: 'Multiply', items: [{ kind: 'path', geometry: rectangle([20, 170, 140, 190]), fill: magenta }] },
+            ],
+          },
+        ],
+      },
+    ],
+    lastModified: pdfDate({ year: 2026, month: 12, day: 21, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+  };
+};
