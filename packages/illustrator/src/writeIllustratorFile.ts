@@ -61,6 +61,13 @@ const refuseArtboards = (model: IllustratorDocument, { compatibility, nativeOrig
   }
 };
 
+// The page could mark such a layer only through its optional content group's usage dictionary, a Print entry with PrintState OFF (ISO 32000-1:2008, 8.11.4.4, Table 102), which has an effect only where a usage application dictionary in the configuration's AS entry names it for the Print event (Table 103 and 8.11.4.5); PDF/A-2 forbids the AS entry (ISO 19005-2:2011, 6.9), so the page does not write one.
+const refuseNonPrintingLayers = (model: IllustratorDocument): void => {
+  if (model.layers.some(layer => layer.visible !== false && layer.printable === false)) {
+    throw new UnsupportedFeatureError('writing a shown layer that does not print is unsupported', 'illustrator-layer-print');
+  }
+};
+
 /** Saves the PDF `saveIllustratorPdf` saves. */
 export const saveIllustratorFile = (model: IllustratorDocument, options: WriteIllustratorPdfOptions): BufferedSavedPdf => {
   const { compression, fractionDigits } = options;
@@ -77,6 +84,7 @@ export const saveIllustratorFile = (model: IllustratorDocument, options: WriteIl
   checkFractionDigits(fractionDigits);
   const prepared = prepareDocument(model, fractionDigits);
   refuseArtboards(model, options);
+  refuseNonPrintingLayers(model);
   const compatibility = options.compatibility ?? 'pdf';
   const planes = createRasterPlaneStore();
   const document = createDocument(documentOptions(model, options));

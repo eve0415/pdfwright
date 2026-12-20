@@ -1622,13 +1622,14 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   expectLine(cursor, '%AI5_BeginLayer');
   const lbLine = cursor.takeRecord();
   const lb = lbLine.text.split(' ');
+  // Adobe Illustrator File Format Specification (1998), 9.2: the first operands are visible, preview, enabled, printing, dimmed and hasMultiLayerMasks.
   if (
     lb.length !== 15 ||
     lb[14] !== 'Lb' ||
     lb[6] !== lb[0] ||
     lb[1] !== '1' ||
     (lb[2] !== '0' && lb[2] !== '1') ||
-    lb[3] !== '1' ||
+    (lb[3] !== '0' && lb[3] !== '1') ||
     lb[4] !== '0' ||
     lb[5] !== '0' ||
     lb[11] !== '0' ||
@@ -1689,7 +1690,7 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   expectLine(cursor, '%AI5_EndLayer--');
   const color: readonly [number, number, number] = [real(lb[8], lbLine.offset), real(lb[9], lbLine.offset), real(lb[10], lbLine.offset)];
   checkKeptSpots(items, state.spotOffsets, spots);
-  return { name, visible: lb[0] === '1', locked: lb[2] === '0', opacity, color, items };
+  return { name, visible: lb[0] === '1', printable: lb[3] === '1', locked: lb[2] === '0', opacity, color, items };
 };
 
 const parseHeader = (records: ReadonlyArray<NativeRecord>): Map<string, LineRecord> => {

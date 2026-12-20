@@ -16,7 +16,7 @@ import { comparison } from '../packages/core/src/testing/byteComparison.ts';
 import { attachPrivateData } from '../packages/illustrator/src/container/privateData.ts';
 import { writeNative } from '../packages/illustrator/src/native/writeNative.ts';
 import { drawPage } from '../packages/illustrator/src/page/drawPage.ts';
-import { attachedPageManualCheckModel, manualCheckModel } from '../packages/illustrator/src/testing/manualCheckModel.ts';
+import { attachedPageManualCheckModel, manualCheckModel, nonPrintingLayerManualCheckModel } from '../packages/illustrator/src/testing/manualCheckModel.ts';
 import { normalizeModel } from '../packages/illustrator/src/testing/normalizeModel.ts';
 import { readIllustratorContainer, readIllustratorPdf } from '../packages/illustrator/src/testing/readIllustratorPdf.ts';
 
@@ -342,6 +342,22 @@ describe('illustrator manual-check file set', () => {
       expect(new TextDecoder().decode(bytes.subarray(0, 8))).toBe('%PDF-1.7');
       const loaded = loadDocument(bytes);
       expect([loaded.pageCount, loaded.structure.sections.length, loaded.catalog().has(pdfName('OCProperties').bytes)]).toStrictEqual([1, 1, false]);
+    });
+  });
+
+  it('writes the non-printing layer variant, whose layers read back shown and printing as written', async () => {
+    await withManualCheckSet(async (directory, names) => {
+      expect(names).toContain('18-non-printing-layer.ai');
+      const read = readIllustratorPdf(await readFile(path.join(directory, '18-non-printing-layer.ai')));
+      // The last layer was given as not printing, and its native copy records it as printing because it is hidden.
+      expect(read.document.layers.map(({ name, visible, printable }) => [name, visible, printable])).toStrictEqual([
+        ['Hidden, prints', false, true],
+        ['Hidden', false, true],
+        ['Does not print', true, false],
+        ['Prints', true, true],
+      ]);
+      expect(read.document).toStrictEqual(normalizeModel(nonPrintingLayerManualCheckModel()));
+      expect(read.skipped).toStrictEqual([]);
     });
   });
 

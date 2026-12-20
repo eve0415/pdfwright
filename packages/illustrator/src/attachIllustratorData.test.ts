@@ -250,6 +250,24 @@ describe('attachIllustratorData', () => {
     }
   });
 
+  it('writes a shown layer that does not print, which reads back so after a full and an incremental save, leaving the page content as it was', () => {
+    const [design, ...rest] = asciiArtwork.layers;
+    assert(design !== undefined);
+    const model: IllustratorDocument = { ...asciiArtwork, layers: [{ ...design, printable: false }, ...rest] };
+    const contents = pageEntries(loadDocument(source)).get(key('Contents'));
+    assert(contents?.kind === 'reference');
+    const before = contiguousStreamBytes(loadDocument(source).encodedStream(contents).data);
+    const { full, incremental } = attached(model);
+    const expected = normalizeModel(model);
+    for (const pdf of [full, incremental]) {
+      const read = readIllustratorPdf(pdf);
+      expect(read.document.layers.map(layer => layer.printable)).toStrictEqual([false, true, true]);
+      expect(read.document).toStrictEqual(expected);
+      expect(read.skipped).toStrictEqual([]);
+      expect(contiguousStreamBytes(loadDocument(pdf).encodedStream(contents).data)).toStrictEqual(before);
+    }
+  });
+
   it('renders the page the same before and after both saves', () => {
     const before = renderPage(loadDocument(source), 0).rgba;
     const { full, incremental } = attached(artwork());
@@ -624,6 +642,13 @@ describe('attachIllustratorData', () => {
         digestOf(artwork()),
         digestOf(artwork()),
       ]);
+    });
+
+    it('changes with whether a shown layer prints', () => {
+      const [design, ...rest] = artwork().layers;
+      assert(design !== undefined);
+      expect(digestOf({ ...artwork(), layers: [{ ...design, printable: false }, ...rest] })).not.toBe(digestOf(artwork()));
+      expect(digestOf({ ...artwork(), layers: [{ ...design, printable: true }, ...rest] })).toBe(digestOf(artwork()));
     });
 
     it('changes with one raster sample, one coordinate or the creator', () => {

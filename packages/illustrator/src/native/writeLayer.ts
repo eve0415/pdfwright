@@ -83,11 +83,14 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
 export const writeLayer = (writer: NativeWriter, layer: Layer, options: NativeLayerOptions): void => {
   const visible = layer.visible === false ? 0 : 1;
   const locked = layer.locked === true;
+  // A hidden layer's native copy always records it as printing.
+  const printing = visible === 1 && layer.printable === false ? 0 : 1;
   const color = layer.color ?? DEFAULT_COLORS[options.index % DEFAULT_COLORS.length] ?? DEFAULT_COLORS[0];
   const [red, green, blue] = color;
   writer.line('%AI5_BeginLayer');
+  // Adobe Illustrator File Format Specification (1998), 9.2: the first operands are visible, preview, enabled, printing, dimmed and hasMultiLayerMasks.
   writer.line(
-    `${String(visible)} 1 ${locked ? '0' : '1'} 1 0 0 ${String(visible)} ${String(options.index)} ${String(red)} ${String(green)} ${String(blue)} 0 50 0 Lb`,
+    `${String(visible)} 1 ${locked ? '0' : '1'} ${String(printing)} 0 0 ${String(visible)} ${String(options.index)} ${String(red)} ${String(green)} ${String(blue)} 0 50 0 Lb`,
   );
   writer.line({ utf8: layer.name }, 'Ln');
   writer.line('0 AE');

@@ -595,8 +595,9 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     throw new ValidationError('layers must be an array', 'illustrator-model');
   }
   for (const layer of document.layers) {
-    knownFields(layer, ['name', 'visible', 'locked', 'opacity', 'color', 'items'], 'layer');
+    knownFields(layer, ['name', 'visible', 'printable', 'locked', 'opacity', 'color', 'items'], 'layer');
     optionalBoolean(layer.visible, 'layer visible');
+    optionalBoolean(layer.printable, 'layer printable');
     optionalBoolean(layer.locked, 'layer locked');
     nativeName(layer.name, 'layer name');
     // A JavaScript caller can pass a String object, which a Set tells apart from the same text, so names are compared by the string they hold.

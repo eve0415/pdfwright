@@ -114,6 +114,11 @@ describe('native data assembly', () => {
     expect(text).toContain('1 A\r1 Xw\r0 A\r0 Xw\r');
   });
 
+  it('writes a layer marked as printing as it writes one with no printing field', () => {
+    const marked = { ...document, layers: document.layers.map(layer => ({ ...layer, printable: true })) };
+    expect(writeNative(marked).bytes).toStrictEqual(writeNative(document).bytes);
+  });
+
   it('places item lock state before a path and resets it for the next item', () => {
     const locked = { ...document, layers: [{ name: 'Objects', items: [{ ...path, locked: true }, path] }] };
     const text = new TextDecoder().decode(writeNative(locked).bytes);
@@ -208,10 +213,19 @@ describe('properties', () => {
     ),
   })).item;
   const model = fc
-    .array(fc.record({ visible: fc.boolean(), locked: fc.boolean(), opacity: fc.constantFrom(0.3, 1), items: fc.array(item, { maxLength: 3 }) }), {
-      minLength: 1,
-      maxLength: 3,
-    })
+    .array(
+      fc.record({
+        visible: fc.boolean(),
+        locked: fc.boolean(),
+        printable: fc.boolean(),
+        opacity: fc.constantFrom(0.3, 1),
+        items: fc.array(item, { maxLength: 3 }),
+      }),
+      {
+        minLength: 1,
+        maxLength: 3,
+      },
+    )
     .map((layers): IllustratorDocument => ({ ...document, layers: layers.map((layer, index): Layer => ({ ...layer, name: `Layer ${String(index + 1)}` })) }));
 
   it('writes the same bytes again after reading its own output', () => {

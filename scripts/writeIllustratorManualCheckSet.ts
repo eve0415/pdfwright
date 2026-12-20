@@ -19,6 +19,7 @@ import {
   compoundManualCheckModel,
   lockedManualCheckModel,
   manualCheckModel,
+  nonPrintingLayerManualCheckModel,
   openPathManualCheckModel,
   outlinedTextManualCheckModel,
   placedArtworkManualCheckModel,
@@ -46,6 +47,7 @@ const FILENAMES = [
   '15-placed-artwork.pdf',
   '16-outlined-text.pdf',
   '17-attached-page.ai',
+  '18-non-printing-layer.ai',
 ] as const;
 const CHECKLIST = `# Illustrator 30.8.2 manual check
 
@@ -67,6 +69,7 @@ Every file must open with the artboard in view. For each file, record the initia
 - \`15-placed-artwork.pdf\`: This file has its own artwork, four copies of one generated PDF page converted to editable items and written with \`writeIllustratorPdf\`. Check one layer, Placed artwork, holding four clip groups in the Layers panel, each clipped by an octagon, the lower right copy turned a quarter anticlockwise. In each copy, check a raster whose cyan rises to the right and whose magenta rises downward in the upright copies, shown only inside its square clipping path; a square filled with the spot swatch 特色, which the Swatches panel lists once as a spot colour; a group at 50% opacity in the Transparency panel holding a magenta square and a yellow square that covers it where they overlap, since the group fades as a whole; and a black bar whose Attributes panel shows Overprint Fill. In the turned copy, check that the raster and the clipping path turn with the rest of the artwork.
 - \`16-outlined-text.pdf\`: This file has its own artwork, four text labels outlined with \`outlineText\` from two generated fonts, one TrueType and one CFF, and a generated PDF page of text in those fonts converted with \`convertPageToItems\`, written with \`writeIllustratorPdf\`. Check two layers in panel order: Converted text, Outlined text. Outlined text holds four groups in the Layers panel, each holding one path for each glyph. In the upper left group, in black, check from left to right a ring whose hole shows the artboard through it, an equals sign of two bars, a tall bar with a small square below it and another above it, and after a gap a narrow bar; the two small squares are listed below the tall bar in the Layers panel, since they are drawn before it. The upper right group is a black square with a square hole whose bottom side bows downward. The lower left group is the ring and the equals sign stroked in magenta at 1 pt with no fill, each contour of the ring stroked. The lower right group is the ring and the narrow bar in cyan, turned a quarter anticlockwise so that they read upward. Check that the Layers panel names each ring, each square with a hole and each equals sign Compound Path, that the Attributes panel shows the non-zero winding fill rule for them, and that each hole stays empty. Converted text holds one clip group along the top of the artboard, clipped by a rectangle, holding no group around its glyphs: from left to right a tall bar, a ring and an equals sign, each filled black and stroked cyan at 1 pt as one path; a magenta square with a square hole whose bottom side bows downward; and a clip group whose clipping path is a ring, holding a yellow rectangle that shows only inside the ring's band, its hole showing the artboard. In Converted text, check that the Layers panel names the stroked ring, the equals sign, the square with a hole and the clipping ring Compound Path, and that each hole stays empty.
 - \`17-attached-page.ai\`: This file has its own artwork, a page drawn by \`@pdfwright/core\` at PDF 1.7 with no optional content, to which \`attachIllustratorData\` attached the native copy of the same artwork. It must open with no dialog offering to import the page and no date-mismatch dialog. Check two layers in panel order, Attached cut line and Attached artwork, names the drawn page does not hold, so they can only come from the native copy. Check that the artboard is 100 × 70 mm and that each shape lies where the drawn page shows it, comparing with the file in a PDF viewer: an orange rectangle in the lower left, a raster of four squares, cyan, magenta, yellow and black, on the right, and a frame 5 mm inside the artboard's edges. Check that the Swatches panel lists Cut as a spot colour. Save a copy with Preserve Illustrator Editing Capabilities and reopen it: all of this stays the same. If the page is imported instead, record it; at PDF 1.7 that leaves open whether the version or the container is the cause, since the only files of this container Illustrator has opened are PDF 1.5.
+- \`18-non-printing-layer.ai\`: This file has its own artwork, four unlabelled rectangles, told apart by colour and position, that \`@pdfwright/core\` drew on a page with no optional content, to which \`attachIllustratorData\` attached the native copy, as for 17. It must open with no dialog offering to import the page. Check four layers in panel order: \`Prints\`, \`Does not print\`, \`Hidden\` and \`Hidden, prints\`. \`Prints\` holds a black rectangle on the left and \`Does not print\` a yellow one beside it; \`Hidden\` and \`Hidden, prints\` have their eyes off and, once shown, hold a cyan and a magenta rectangle to the right. Check that the Layers panel names \`Does not print\` in italics, that its Layer Options show Print cleared and Show set, and that the Layer Options of the other three show Print set; \`Hidden, prints\` was given as not printing, and its native copy records it as printing because it is hidden. Save a copy with Preserve Illustrator Editing Capabilities and read it with \`readIllustratorPdf\`: the four layers must keep the same shown and printing flags, and a refusal of that read is the finding to report. Record that copy's \`%AI5_OpenViewLayers\`, \`%%DocumentProcessColors\` and \`%%BoundingBox\` lines.
 `;
 
 /** Re-encodes the native data as a single-segment Zstandard frame that declares its 4-byte content size (RFC 8878, 3.1.1.1.1 and 3.1.1.1.4). */
@@ -86,6 +89,16 @@ const makePdf = (model: IllustratorDocument, native: NativeData, options: Privat
   const pages = drawPage(document, model);
   attachPrivateData(document, pages, { native, lastModified: model.lastModified, options });
   return document.save().toBytes();
+};
+
+// Attaches the native copy of the model to a page another writer drew and saves the file in full.
+const attachedTo = (pdf: Uint8Array, model: IllustratorDocument): Uint8Array => {
+  const document = loadDocument(pdf);
+  const { digest } = attachIllustratorData(document, model);
+  // ISO 32000-1:2008, 14.4: the first string stays the source's, and the second changes with the update.
+  const id = document.structure.trailer.get(pdfName('ID').bytes);
+  const [first] = id?.kind === 'array' ? id.items : [];
+  return document.save({ mode: 'full', fileIdentifier: [first?.kind === 'string' ? first.bytes : digest, digest] }).toBytes();
 };
 
 // A page another writer drew: core's own drawing of the artwork, with no optional content, to which the native copy is attached and saved in full.
@@ -109,12 +122,26 @@ const attachedPage = (model: IllustratorDocument): Uint8Array => {
     content.path(path => path.rect(mm(5), mm(5), mm(90), mm(60)));
     content.stroke();
   });
-  const document = loadDocument(page.save().toBytes());
-  const { digest } = attachIllustratorData(document, model);
-  // ISO 32000-1:2008, 14.4: the first string stays the source's, and the second changes with the update.
-  const id = document.structure.trailer.get(pdfName('ID').bytes);
-  const [first] = id?.kind === 'array' ? id.items : [];
-  return document.save({ mode: 'full', fileIdentifier: [first?.kind === 'string' ? first.bytes : digest, digest] }).toBytes();
+  return attachedTo(page.save().toBytes(), model);
+};
+
+// Core's drawing of the four rectangles of the non-printing layer check, hidden ones included, with the native copy attached and saved in full. The rectangles carry no labels: core draws text only in an embedded font, and the generated fonts in testing/labelFonts.ts hold no glyphs for the layer names, so the checklist tells the rectangles apart by colour and position.
+const nonPrintingLayerPage = (model: IllustratorDocument): Uint8Array => {
+  const page = createDocument();
+  const rectangles = [
+    { left: 6, color: cmyk(0, 0, 0, 1) },
+    { left: 30, color: cmyk(0, 0, 1, 0) },
+    { left: 54, color: cmyk(1, 0, 0, 0) },
+    { left: 78, color: cmyk(0, 1, 0, 0) },
+  ];
+  page.addPage({ mediaBox: rect(pt(0), pt(0), mm(100), mm(70)) }).draw(content => {
+    for (const { left, color } of rectangles) {
+      content.fillColor(color);
+      content.path(path => path.rect(mm(left), mm(10), mm(18), mm(50)));
+      content.fill('nonzero');
+    }
+  });
+  return attachedTo(page.save().toBytes(), model);
 };
 
 const marker = (text: string): Buffer => Buffer.from(text);
@@ -192,6 +219,7 @@ export const writeManualCheckSet = async (directory: string): Promise<ReadonlyAr
     writeIllustratorPdf(placedArtworkManualCheckModel()),
     writeIllustratorPdf(outlinedTextManualCheckModel()),
     attachedPage(attachedPageManualCheckModel()),
+    nonPrintingLayerPage(nonPrintingLayerManualCheckModel()),
   ];
   await Promise.all(
     FILENAMES.map(async (filename, index) => {

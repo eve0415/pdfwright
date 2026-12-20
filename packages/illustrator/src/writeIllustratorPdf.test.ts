@@ -3,6 +3,7 @@ import type { IllustratorDocument, Layer } from './model/illustratorDocument.ts'
 
 import {
   InvalidArgumentError,
+  UnsupportedFeatureError,
   ValidationError,
   compareDocuments,
   listOptionalContent,
@@ -468,5 +469,33 @@ describe('document information and page precision', () => {
 
   it.each([-1, 11, 2.5, Number.NaN])('refuses fractionDigits %s', fractionDigits => {
     expect(() => writeIllustratorPdf(model, { fractionDigits })).toThrow(InvalidArgumentError);
+  });
+});
+
+describe('layers that do not print', () => {
+  const [die] = model.layers;
+  const cut: Layer = { name: 'Cut', items: die?.items ?? [] };
+  const withLayers = (...layers: ReadonlyArray<Layer>): IllustratorDocument => ({ ...model, layers });
+  const compatibilities = [{}, { compatibility: 'illustrator-17' }] as const;
+
+  it.each([
+    { case: 'a shown layer that does not print', document: withLayers({ name: 'Die', printable: false, items: die?.items ?? [] }) },
+    { case: 'the second of two layers', document: withLayers(cut, { name: 'Die', printable: false, items: die?.items ?? [] }) },
+    { case: 'a layer with no items', document: withLayers(cut, { name: 'Empty', printable: false, items: [] }) },
+  ])('refuses $case under each compatibility', ({ document }) => {
+    for (const options of compatibilities) {
+      expect(() => saveIllustratorPdf(document, options)).toThrow(UnsupportedFeatureError);
+      expect(() => saveIllustratorPdf(document, options)).toThrow(expect.objectContaining({ reason: 'illustrator-layer-print' }));
+    }
+  });
+
+  it.each([
+    { case: 'a hidden layer that does not print', marked: withLayers(cut, { name: 'Hidden', visible: false, printable: false, items: [] }) },
+    { case: 'layers marked as printing', marked: withLayers({ ...cut, printable: true }, { name: 'Hidden', visible: false, printable: true, items: [] }) },
+  ])('writes $case as it writes them with no printing field', ({ marked }) => {
+    const plain = withLayers(cut, { name: 'Hidden', visible: false, items: [] });
+    for (const options of compatibilities) {
+      expect(writeIllustratorPdf(marked, options)).toStrictEqual(writeIllustratorPdf(plain, options));
+    }
   });
 });
