@@ -54,6 +54,26 @@ const outcome = (draw: (content: ContentBuilder) => void, fractionDigits = 5): s
   return ascii(finish().data);
 };
 
+// ISO 32000-1:2008, 11.3.5.2 and 11.3.5.3, Tables 136 and 137, in their order.
+const BLEND_MODES = [
+  'Normal',
+  'Multiply',
+  'Screen',
+  'Overlay',
+  'Darken',
+  'Lighten',
+  'ColorDodge',
+  'ColorBurn',
+  'HardLight',
+  'SoftLight',
+  'Difference',
+  'Exclusion',
+  'Hue',
+  'Saturation',
+  'Color',
+  'Luminosity',
+] as const satisfies Array<GraphicsStateOptions['blendMode']>;
+
 const spot = createDocument().separation({ name: 'Spot', alternate: cmyk(0, 0.5, 0, 0) });
 const image: PdfImage = Object.freeze({ kind: 'PdfImage' });
 
@@ -343,6 +363,35 @@ describe('content builder', () => {
     ).toBe(expected);
   });
 
+  // ISO 32000-1:2008, 11.3.5, Tables 136 and 137: the separable and non-separable blend modes, each written as the BM name it is given (8.4.5, Table 58).
+  it('writes each of the 16 standard blend modes as its own BM name', () => {
+    const document = createDocument();
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) }).draw(content => {
+      for (const blendMode of BLEND_MODES) {
+        content.graphicsState({ blendMode });
+      }
+    });
+    const saved = reload(document.save());
+    expect(BLEND_MODES.map((_, index) => objectText(pageResource(saved, 0, 'ExtGState', `GS${String(index + 1)}`)))).toStrictEqual([
+      '<</BM/Normal>>',
+      '<</BM/Multiply>>',
+      '<</BM/Screen>>',
+      '<</BM/Overlay>>',
+      '<</BM/Darken>>',
+      '<</BM/Lighten>>',
+      '<</BM/ColorDodge>>',
+      '<</BM/ColorBurn>>',
+      '<</BM/HardLight>>',
+      '<</BM/SoftLight>>',
+      '<</BM/Difference>>',
+      '<</BM/Exclusion>>',
+      '<</BM/Hue>>',
+      '<</BM/Saturation>>',
+      '<</BM/Color>>',
+      '<</BM/Luminosity>>',
+    ]);
+  });
+
   // ISO 32000-1:2008, 8.4.5, Table 58: OP alone sets both overprint flags, so on a page each flag set alone is written beside the other's current value.
   it.each([
     [{ overprintStroke: true }, '<</OP true/op false>>'],
@@ -510,7 +559,7 @@ describe('properties', () => {
     {
       fillAlpha: fc.constantFrom(0, 0.5, 1),
       strokeAlpha: fc.constantFrom(0, 1),
-      blendMode: fc.constantFrom('Normal', 'Multiply'),
+      blendMode: fc.constantFrom(...BLEND_MODES),
       overprintFill: fc.boolean(),
       overprintStroke: fc.boolean(),
       overprintMode: fc.constantFrom(0, 1),

@@ -35,8 +35,24 @@ export interface GraphicsStateOptions {
   fillAlpha?: number;
   /** Stroke opacity from 0 to 1. */
   strokeAlpha?: number;
-  /** Blend mode for subsequent painting. */
-  blendMode?: 'Normal' | 'Multiply' | 'Screen' | 'Overlay' | 'Darken' | 'Lighten';
+  /** Blend mode for subsequent painting, one of the 16 standard blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137. */
+  blendMode?:
+    | 'Normal'
+    | 'Multiply'
+    | 'Screen'
+    | 'Overlay'
+    | 'Darken'
+    | 'Lighten'
+    | 'ColorDodge'
+    | 'ColorBurn'
+    | 'HardLight'
+    | 'SoftLight'
+    | 'Difference'
+    | 'Exclusion'
+    | 'Hue'
+    | 'Saturation'
+    | 'Color'
+    | 'Luminosity';
   /** Whether fills overprint underlying separations. */
   overprintFill?: boolean;
   /** Whether strokes overprint underlying separations. */
