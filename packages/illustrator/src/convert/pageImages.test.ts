@@ -922,6 +922,8 @@ describe('convertPageToItems images', () => {
     it('decodes a calculator subfunction stream capped at what the allowance left counts for at 37 bytes a byte, refusing it from its decode past that', () => {
       expect(refusal(CALCULATOR_PAGE, CALCULATOR_DECODED)).toStrictEqual({ reason: 'max-tint-evaluation-bytes', cause: undefined });
       expect(refusal(CALCULATOR_PAGE, CALCULATOR_DECODED - 1)).toStrictEqual({ reason: 'max-tint-evaluation-bytes', cause: 'max-decoded-bytes' });
+      // An allowance under 37, which counts for no byte of the program.
+      expect(refusal(CALCULATOR_PAGE, 36)).toStrictEqual({ reason: 'max-tint-evaluation-bytes', cause: 'max-decoded-bytes' });
       // What the program and the evaluation count with the program at one byte a byte, as a sampled stream's data counts.
       expect(refusal(CALCULATOR_PAGE, 2 * PROGRAM.length + 64 + 2 + 64)).toStrictEqual({ reason: 'max-tint-evaluation-bytes', cause: 'max-decoded-bytes' });
     });
