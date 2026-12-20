@@ -1,10 +1,9 @@
 import type { IllustratorDocument } from './model/illustratorDocument.ts';
-import type { AdmittedFeature } from './model/unwrittenFeatures.ts';
 import type { WriteNativeOptions } from './native/writeNative.ts';
 import type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
 import type { BufferedSavedPdf, DocumentOptions } from '@pdfwright/core';
 
-import { InvalidArgumentError, ValidationError, createDocument } from '@pdfwright/core';
+import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, createDocument } from '@pdfwright/core';
 
 import { attachCompatibility17Data, attachPrivateData } from './container/privateData.ts';
 import { prepareDocument } from './model/prepareDocument.ts';
@@ -52,12 +51,18 @@ const checkCompatibility = ({ compatibility, compression }: WriteIllustratorPdfO
   }
 };
 
-/** Saves the PDF `saveIllustratorPdf` saves, refusing every value the writer does not write except the `admitted` ones. */
-export const saveIllustratorFile = (
-  model: IllustratorDocument,
-  options: WriteIllustratorPdfOptions,
-  admitted: ReadonlyArray<AdmittedFeature>,
-): BufferedSavedPdf => {
+// Several artboards are confirmed in Illustrator in the default form alone. No save of several has been compared with the form of compatibility 17, and under a top-left origin the writer's RulerOrigin, from which each artboard's corners are measured, differs from the one Illustrator writes.
+const refuseArtboards = (model: IllustratorDocument, { compatibility, nativeOrigin }: WriteIllustratorPdfOptions): void => {
+  if (model.artboards.length > 1 && (compatibility === 'illustrator-17' || nativeOrigin === 'artboard-top-left')) {
+    throw new UnsupportedFeatureError(
+      'writing more than one artboard is unsupported with compatibility illustrator-17 or nativeOrigin artboard-top-left',
+      'illustrator-artboards',
+    );
+  }
+};
+
+/** Saves the PDF `saveIllustratorPdf` saves. */
+export const saveIllustratorFile = (model: IllustratorDocument, options: WriteIllustratorPdfOptions): BufferedSavedPdf => {
   const { compression, fractionDigits } = options;
   const supplied: unknown = compression;
   if (
@@ -70,7 +75,8 @@ export const saveIllustratorFile = (
   }
   checkCompatibility(options);
   checkFractionDigits(fractionDigits);
-  const prepared = prepareDocument(model, fractionDigits, admitted);
+  const prepared = prepareDocument(model, fractionDigits);
+  refuseArtboards(model, options);
   const compatibility = options.compatibility ?? 'pdf';
   const planes = createRasterPlaneStore();
   const document = createDocument(documentOptions(model, options));

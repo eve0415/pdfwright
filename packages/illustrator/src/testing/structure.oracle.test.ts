@@ -1,6 +1,7 @@
 import type { IllustratorDocument, PathItem } from '../model/illustratorDocument.ts';
 import type { NativeRecord } from '../read/nativeTokenizer.ts';
 import type { ContainerFacts } from './readIllustratorPdf.ts';
+import type { PdfObject } from '@pdfwright/core';
 
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -19,7 +20,6 @@ import { endCommentsLength } from './endComments.ts';
 import { artboardManualCheckModel, openPathManualCheckModel, strokeManualCheckModel } from './manualCheckModel.ts';
 import { normalizeModel } from './normalizeModel.ts';
 import { readIllustratorContainer, readIllustratorPdf } from './readIllustratorPdf.ts';
-import { writeUnchecked } from './writeUnchecked.ts';
 
 const exportsDirectory = env['PDFWRIGHT_ADOBE_EXPORTS_DIR'];
 if (exportsDirectory === undefined) {
@@ -106,28 +106,51 @@ const pathEndings = (lines: ReadonlyArray<string>): Array<string> => {
   return lines.slice(setupEnd).filter(line => PATH_ENDING_LINES.has(line) || ANCHOR_COUNT_LINE.test(line));
 };
 
-// The artboard array with each identifier's value left out, the header comments and the CropAreaActive line that name an artboard, and the keys of each page's PieceInfo dictionary.
-const ARTBOARD_HEADER_KEYS = ['%AI3_Cropmarks:', '%%PageOrigin:', '%AI3_TemplateBox:', '%AI3_TileBox:'];
+// Illustrator writes some coordinates with more digits than native precision keeps, so every fraction is compared at nine digits.
+const rounded = (line: string): string => line.replaceAll(/-?\d+\.\d+/gu, number => String(Number(Number(number).toFixed(9))));
+// Each artboard's dictionary as its values by key, since Illustrator orders the keys its own way, without the identifier's, which the package derives from the layers' bytes; the header comments and the CropAreaActive line that name an artboard; and for each page the keys of its PieceInfo dictionary and whether its application data is the first page's, named by reference.
+// %AI3_TemplateBox is left out, since Illustrator replaces it when it saves a file of the package again, one of a single artboard too.
+const ARTBOARD_HEADER_KEYS = ['%AI3_Cropmarks:', '%%PageOrigin:', '%AI3_TileBox:'];
 const latin1 = new TextDecoder('latin1');
 const artboardStructure = (pdf: Uint8Array) => {
-  const lines = textLines(tokenizeNative(readIllustratorContainer(pdf).native));
+  const lines = textLines(tokenizeNative(readIllustratorContainer(pdf).native)).map(rounded);
   const end = lines.indexOf('%_; (ArtboardArray) ,');
   const start = lines.lastIndexOf('%_/Array :', end);
   if (start === -1 || end === -1) {
     throw new Error('native data has no artboard array');
   }
+  const artboards: Array<Record<string, string>> = [];
+  let value: Array<string> = [];
+  for (const line of lines.slice(start + 1, end)) {
+    const key = /\((\w+)\) ,$/u.exec(line);
+    if (line === '%_/Dictionary :') {
+      artboards.push({});
+    } else if (key === null) {
+      value.push(line);
+    } else {
+      Object.assign(artboards.at(-1) ?? {}, { [key[1] ?? '']: key[1] === 'ArtboardUUID' ? '' : [...value, line].join('\n') });
+      value = [];
+    }
+    if (line === '%_; ,') {
+      value = [];
+    }
+  }
   const loaded = loadDocument(pdf);
-  const pieceInfo = Array.from({ length: loaded.pageCount }, (_, index) => {
+  const resolved = (entry: PdfObject | undefined): PdfObject | undefined => (entry?.kind === 'reference' ? loaded.get(entry) : entry);
+  const applications = Array.from({ length: loaded.pageCount }, (_, index) => {
     const page = loaded.get(loaded.page(index).reference);
-    const entry = page.kind === 'dictionary' ? page.entries.get(pdfName('PieceInfo').bytes) : undefined;
-    const value = entry?.kind === 'reference' ? loaded.get(entry) : entry;
-    return value?.kind === 'dictionary' ? [...value.entries.entries()].map(([key]) => latin1.decode(key)) : [];
+    const pieceInfo = page.kind === 'dictionary' ? resolved(page.entries.get(pdfName('PieceInfo').bytes)) : undefined;
+    return pieceInfo?.kind === 'dictionary' ? [...pieceInfo.entries.entries()].map(([key, entry]) => [latin1.decode(key), entry] as const) : [];
   });
+  const [[[, first] = []] = []] = applications;
+  const shared = first?.kind === 'reference' ? `${String(first.objectNumber)} ${String(first.generation)}` : undefined;
   return {
-    array: lines.slice(start, end + 1).map(line => line.replace(/^%_\([^)]*\) \/String \(ArtboardUUID\) ,$/u, '%_() /String (ArtboardUUID) ,')),
+    artboards,
     header: lines.filter(line => ARTBOARD_HEADER_KEYS.some(key => line.startsWith(key))),
     cropArea: lines.filter(line => line.endsWith('/Int (CropAreaActive) ,')),
-    pieceInfo,
+    pieceInfo: applications.map(entries =>
+      entries.map(([key, entry]) => [key, entry.kind === 'reference' && `${String(entry.objectNumber)} ${String(entry.generation)}` === shared]),
+    ),
   };
 };
 
@@ -192,13 +215,14 @@ describe('local Illustrator structure comparison', () => {
     expect(observed).toStrictEqual(written);
   });
 
-  // The save is the artboard manual-check file opened and saved again by Illustrator 30.8.2 with editing capabilities, so its artboards are the ones the model writes, in the same order; the identifiers Illustrator assigns are not compared.
+  // The save is the artboard manual-check file opened and saved again by Illustrator with editing capabilities, so its artboards are the ones the model writes, in the same order.
   it.skipIf(artboardSample === '')(
-    'matches the Illustrator artboard array, the header comments that name an artboard and the PieceInfo keys of each page',
+    'matches the Illustrator artboards, the header comments that name an artboard and the application data each page refers to',
     async () => {
       const observed = artboardStructure(await localSource(artboardSample));
-      const written = artboardStructure(writeUnchecked(artboardManualCheckModel()));
-      expect(written.pieceInfo).toStrictEqual([['Illustrator'], [], []]);
+      const written = artboardStructure(writeIllustratorPdf(artboardManualCheckModel()));
+      expect(written.artboards.map(artboard => Object.keys(artboard).length)).toStrictEqual([11, 11, 11]);
+      expect(written.pieceInfo).toStrictEqual([[['Illustrator', true]], [['Illustrator', true]], [['Illustrator', true]]]);
       expect(observed).toStrictEqual(written);
     },
   );

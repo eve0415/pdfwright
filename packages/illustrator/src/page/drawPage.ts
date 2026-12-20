@@ -26,7 +26,6 @@ import { plateSpot, swatchPlate } from '../model/processSwatch.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 import { roundSpotComponent } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { refuseArtboards } from '../model/unwrittenFeatures.ts';
 import { validateDocument } from '../model/validateDocument.ts';
 
 export interface DrawPageOptions {
@@ -238,9 +237,6 @@ export const drawPage = (
 ): ReadonlyArray<PdfPage> => {
   if (prepared === undefined) {
     validateDocument(model);
-    refuseArtboards(model);
-  } else {
-    refuseArtboards(model, prepared.admitted);
   }
   const { left, right, top, bottom } = bleedSides(model);
   const spots = new Map<string, Separation>();

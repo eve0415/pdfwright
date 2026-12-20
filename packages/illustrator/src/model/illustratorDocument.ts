@@ -8,7 +8,7 @@ export type Point = readonly [x: Coordinate, y: Coordinate];
 /** Bleed around an artboard, the same on every side or per side, in points. */
 export type Bleed = Coordinate | { readonly top: Coordinate; readonly right: Coordinate; readonly bottom: Coordinate; readonly left: Coordinate };
 
-/** Print-production artwork on one or more artboards, written as one visible PDF page per artboard and an Illustrator-native layer copy. The writer writes one artboard and refuses more. `Samples` is how its rasters hold their samples: in arrays, as the reader gives them, or also as compressed planes, as the writer takes them. */
+/** Print-production artwork on one or more artboards, written as one visible PDF page per artboard and an Illustrator-native layer copy. `Samples` is how its rasters hold their samples: in arrays, as the reader gives them, or also as compressed planes, as the writer takes them. */
 export interface IllustratorDocument<Samples extends RasterSamples = RasterSamples> {
   /** At least one artboard; artboard i is PDF page i. Every point in the layers is measured from the first artboard's lower-left corner, with y increasing upward. */
   readonly artboards: ReadonlyArray<Artboard>;

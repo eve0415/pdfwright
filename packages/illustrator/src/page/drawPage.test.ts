@@ -4,7 +4,6 @@ import type { LoadedDocument, PdfObject } from '@pdfwright/core';
 import {
   contiguousStreamBytes,
   PdfDictionaryEntries,
-  UnsupportedFeatureError,
   ValidationError,
   createDocument,
   inflateZlib,
@@ -519,7 +518,7 @@ const boards: IllustratorDocument = {
 };
 const renderBoards = (document: IllustratorDocument): LoadedDocument => {
   const created = createDocument();
-  drawPage(created, document, prepareDocument(document, undefined, ['illustrator-artboards']));
+  drawPage(created, document, prepareDocument(document));
   return loadDocument(created.save().toBytes());
 };
 const contentOf = (loaded: LoadedDocument, index: number): string =>
@@ -532,9 +531,6 @@ const referenceKey = (value: PdfObject | undefined): string => (value?.kind === 
 const bboxOf = (form: PdfDictionaryEntries | undefined): Array<number | undefined> | undefined => {
   const value = form?.get(key('BBox'));
   return value?.kind === 'array' ? value.items.map(item => (item.kind === 'integer' || item.kind === 'real' ? Number(item.value) : undefined)) : undefined;
-};
-const drawBoardsPreparedFromOne = (): void => {
-  drawPage(createDocument(), boards, prepareDocument({ ...boards, artboards: boards.artboards.slice(0, 1) }));
 };
 
 describe('pages of several artboards', () => {
@@ -604,10 +600,5 @@ describe('pages of several artboards', () => {
     const empty: IllustratorDocument = { ...boards, artboards: boards.artboards.slice(0, 2), layers: [{ name: 'Base', items: [filled(10, 10, 40, 30)] }] };
     const boxes = renderBoards(empty).page(1).boxes();
     expect({ art: boxes.ArtBox.rect, trim: boxes.TrimBox.rect }).toStrictEqual({ art: [3, 3, 63, 53], trim: [3, 3, 63, 53] });
-  });
-
-  it('refuses several artboards unless the prepared document admits them', () => {
-    expect(drawBoardsPreparedFromOne).toThrow(UnsupportedFeatureError);
-    expect(drawBoardsPreparedFromOne).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
   });
 });

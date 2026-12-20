@@ -154,6 +154,11 @@ const openPaths: IllustratorDocument = {
   ],
 };
 
+const severalArtboards: IllustratorDocument = {
+  ...artwork,
+  artboards: [...artwork.artboards, { x: 20, y: -50.5, width: 35, height: 45 }, { name: '裏', x: -30.25, y: 10, width: 50, height: 20 }],
+};
+
 const rawFrame = (bytes: Uint8Array): Uint8Array => {
   // The single-segment frame has one raw block and a two-byte content size (RFC 8878, 3.1.1).
   const size = bytes.length - 256;
@@ -177,6 +182,7 @@ it('pins the Illustrator output revision and written PDF bytes', async () => {
       layeredExternalFrame: await sha256(writeIllustratorPdf(artwork, { compression: { zstandard: rawFrame } })),
       strokeStyles: await sha256(writeIllustratorPdf(strokeStyled)),
       openPaths: await sha256(writeIllustratorPdf(openPaths)),
+      artboards: await sha256(writeIllustratorPdf(severalArtboards)),
       platedCompatibility17: await sha256(writeIllustratorPdf(plated, { compatibility: 'illustrator-17' })),
     },
     expected.hashes,
