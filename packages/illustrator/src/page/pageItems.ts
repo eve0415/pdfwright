@@ -1,19 +1,21 @@
-import type { Bounds } from '../geometry/bounds.ts';
+import type { Bounds, Vector } from '../geometry/bounds.ts';
 import type { Coordinate, Item, PathItem } from '../model/illustratorDocument.ts';
 
 import { formatLength, formatNumber } from '@pdfwright/core';
 
 import { itemBounds, unionBounds, writtenItem } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { matrixCorners } from '../model/rasterMatrix.ts';
 
 /** A coordinate or length as the page writes it at `fractionDigits`. */
 export const writtenNumber = (value: Coordinate, fractionDigits: number): number =>
   Number(typeof value === 'number' ? formatNumber(value, fractionDigits) : formatLength(value, fractionDigits));
 
-// What one paint covers, as the model gives it or as the page writes it, and whether it is a line of width 0.
+// What one paint covers, as the model gives it or as the page writes it, whether it is a line of width 0, and for a raster its matrix turns or skews, the four corners of its parallelogram in order around it.
 interface Mark {
   readonly bounds: Bounds;
   readonly hairline: boolean;
+  readonly corners?: readonly [Vector, Vector, Vector, Vector];
 }
 
 /** An item measured once, for every page to be judged against. */
@@ -34,6 +36,9 @@ const pathParts = ({ geometry, fill, stroke }: PathItem): ReadonlyArray<PathItem
 
 const markOf = (item: Item): Mark | undefined => {
   const bounds = itemBounds(item);
+  if (item.kind === 'raster' && item.matrix !== undefined && (coordinateNumber(item.matrix[1]) !== 0 || coordinateNumber(item.matrix[2]) !== 0)) {
+    return bounds && { bounds, hairline: false, corners: matrixCorners(item.matrix) };
+  }
   return bounds && { bounds, hairline: item.kind === 'path' && item.stroke !== undefined && coordinateNumber(item.stroke.width) === 0 };
 };
 
@@ -44,7 +49,10 @@ export const measureItems = (items: ReadonlyArray<Item>, fractionDigits: number)
     writtenItem(item, {
       point: ([x, y]) => [number(x), number(y)],
       width: number,
-      raster: ({ bounds: { x, y, width, height } }) => ({ x: number(x), y: number(y), width: number(width), height: number(height) }),
+      raster: ({ bounds, matrix }) =>
+        matrix === undefined
+          ? { bounds: { x: number(bounds.x), y: number(bounds.y), width: number(bounds.width), height: number(bounds.height) } }
+          : { matrix: [number(matrix[0]), number(matrix[1]), number(matrix[2]), number(matrix[3]), number(matrix[4]), number(matrix[5])] },
     });
   const measured: Array<MeasuredItem> = [];
   for (const item of items) {
@@ -80,12 +88,36 @@ export const measureItems = (items: ReadonlyArray<Item>, fractionDigits: number)
 const NOISE = 1e-9;
 
 // ISO 32000-1:2008, 8.4.3.2 and 8.5.3.1: a line of width 0, and a fill of no extent along an axis, paint the pixels they lie on, so one on the edge of a page paints there, up to `slack` past it, while an area that only touches the edge paints beyond it.
-const paintsIn = ({ bounds, hairline }: Mark, page: Bounds, slack = NOISE): boolean => {
-  const reaches = (low: number, high: number, from: number, to: number): boolean => {
-    const least = hairline || high - low <= NOISE ? -slack : NOISE;
+// A turned or skewed raster's parallelogram is kept off a page its bounds reach when one of its two edge normals separates them too, which with the axes decides whether two convex polygons overlap (the separating axis theorem); along a normal of length `scale`, every distance and so every tolerance is `scale` times as long.
+const paintsIn = ({ bounds, hairline, corners }: Mark, page: Bounds, slack = NOISE): boolean => {
+  const reaches = (low: number, high: number, from: number, to: number, scale = 1): boolean => {
+    const least = hairline || high - low <= NOISE * scale ? -slack * scale : NOISE * scale;
     return to - low > least && high - from > least;
   };
-  return reaches(bounds.minX, bounds.maxX, page.minX, page.maxX) && reaches(bounds.minY, bounds.maxY, page.minY, page.maxY);
+  if (!reaches(bounds.minX, bounds.maxX, page.minX, page.maxX) || !reaches(bounds.minY, bounds.maxY, page.minY, page.maxY)) {
+    return false;
+  }
+  if (corners === undefined) {
+    return true;
+  }
+  const [origin, row, , column] = corners;
+  const pageCorners = [
+    [page.minX, page.minY],
+    [page.maxX, page.minY],
+    [page.maxX, page.maxY],
+    [page.minX, page.maxY],
+  ] as const;
+  return [row, column].every(([x, y]) => {
+    const normal = [origin[1] - y, x - origin[0]] as const;
+    const scale = Math.sqrt(normal[0] * normal[0] + normal[1] * normal[1]);
+    const project = (points: ReadonlyArray<Vector>): Vector => {
+      const along = points.map(([pointX, pointY]) => normal[0] * pointX + normal[1] * pointY);
+      return [Math.min(...along), Math.max(...along)];
+    };
+    const [low, high] = project(corners);
+    const [from, to] = project(pageCorners);
+    return scale === 0 || reaches(low, high, from, to, scale);
+  });
 };
 
 /** A page's MediaBox in model coordinates, as the model gives it and from the numbers the page writes at `fractionDigits`. */

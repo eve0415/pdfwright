@@ -13,6 +13,7 @@ import type {
   Stroke,
   Subpath,
 } from '../model/illustratorDocument.ts';
+import type { MatrixPlacementName } from '../testing/matrixRasters.ts';
 import type { ImagePlane, LoadedDocument, PdfObject } from '@pdfwright/core';
 
 import {
@@ -42,6 +43,9 @@ import { writtenItem } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { prepareDocument } from '../model/prepareDocument.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
+import { writeNative } from '../native/writeNative.ts';
+import { MATRIX_PLACEMENTS, MATRIX_PLACEMENT_NAMES, cornerRaster } from '../testing/matrixRasters.ts';
+import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { drawPage } from './drawPage.ts';
 
@@ -870,7 +874,10 @@ const movedLeft =
     const moved = writtenItem(item.kind === 'clipGroup' ? { ...item, items: [] } : item, {
       point: ([pointX, pointY]) => [coordinateNumber(pointX) - x, pointY],
       width: coordinateNumber,
-      raster: ({ bounds }) => ({ ...bounds, x: coordinateNumber(bounds.x) - x }),
+      raster: ({ bounds, matrix }) =>
+        matrix === undefined
+          ? { bounds: { ...bounds, x: coordinateNumber(bounds.x) - x } }
+          : { matrix: [matrix[0], matrix[1], matrix[2], matrix[3], coordinateNumber(matrix[4]) - x, matrix[5]] },
     });
     return moved.kind === 'clipGroup' && item.kind === 'clipGroup' ? { ...moved, items: item.items.map(movedLeft(x)) } : moved;
   };
@@ -1219,5 +1226,79 @@ describe('pages of several artboards', () => {
     const empty: IllustratorDocument = { ...boards, artboards: boards.artboards.slice(0, 2), layers: [{ name: 'Base', items: [filled(10, 10, 40, 30)] }] };
     const boxes = renderBoards(empty).page(1).boxes();
     expect({ art: boxes.ArtBox.rect, trim: boxes.TrimBox.rect }).toStrictEqual({ art: [3, 3, 63, 53], trim: [3, 3, 63, 53] });
+  });
+});
+
+const placedBy = (name: MatrixPlacementName): IllustratorDocument => ({
+  artboards: [{ width: 100, height: 100 }],
+  layers: [{ name: 'Image', items: [cornerRaster(MATRIX_PLACEMENTS[name])] }],
+  lastModified: date,
+});
+// The six numbers a matrix pattern captures.
+const sixNumbers = (match: RegExpExecArray | null): ReadonlyArray<number> => {
+  expect(match).not.toBeNull();
+  return (match ?? []).slice(1).map(Number);
+};
+
+describe('rasters placed by a matrix', () => {
+  // ISO 32000-1:2008, 8.9.4: the matrix is the image's cm; 14.11.2.1: the ArtBox bounds the parallelogram it maps the unit square to.
+  it.each([
+    { name: 'upright', cm: '30 0 0 12 40 50', art: [40, 50, 70, 62] },
+    { name: 'mirroredInX', cm: '-30 0 0 12 70 50', art: [40, 50, 70, 62] },
+    { name: 'mirroredInY', cm: '30 0 0 -12 40 62', art: [40, 50, 70, 62] },
+    { name: 'quarterTurnAnticlockwise', cm: '0 30 -12 0 52 50', art: [40, 50, 52, 80] },
+    { name: 'quarterTurnClockwise', cm: '0 -30 12 0 40 80', art: [40, 50, 52, 80] },
+    { name: 'turned30', cm: '25.98076 15 -6 10.3923 46 50', art: [40, 50, 71.98076, 75.3923] },
+    { name: 'skewed', cm: '30 0 8 12 40 50', art: [40, 50, 78, 62] },
+  ] as const)('draws a raster placed $name by its matrix, its ArtBox the hull of its corners', ({ name, cm, art }) => {
+    const loaded = render(placedBy(name));
+    expect(pageContent(loaded)).toBe(layerPage(`q\nq\n${cm} cm\n/Im1 Do\nQ\nQ\n`));
+    expect(loaded.page(0).boxes().ArtBox.rect).toStrictEqual(art);
+  });
+
+  // The procset of the native copy puts sample (i, j), rows counted down, at N·(i, −j), and the page at M·(i/W, 1 − j/H) (ISO 32000-1:2008, 8.9.4); each corner of the image lands at the same point in both, to the ten digits each writes.
+  it.each(MATRIX_PLACEMENT_NAMES)('places each corner of a raster placed %s at one point in the native copy and on the page', name => {
+    const model = placedBy(name);
+    const created = createDocument({ fractionDigits: 10 });
+    drawPage(created, model, undefined, { fractionDigits: 10 });
+    const [m0 = 0, m1 = 0, m2 = 0, m3 = 0, m4 = 0, m5 = 0] = sixNumbers(
+      /\n(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) cm\n\/Im1 Do\n/u.exec(pageContent(loadDocument(created.save().toBytes()))),
+    );
+    const [n0 = 0, n1 = 0, n2 = 0, n3 = 0, n4 = 0, n5 = 0] = sixNumbers(
+      /\r\[ (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) \] 3 2 0 Xh\r/u.exec(latin1.decode(writeNative(model).bytes)),
+    );
+    for (const [i, j] of [
+      [0, 0],
+      [3, 0],
+      [0, 2],
+      [3, 2],
+    ] as const) {
+      const [u, v] = [i / 3, 1 - j / 2];
+      expect(Math.abs(m0 * u + m2 * v + m4 - (n0 * i - n2 * j + n4))).toBeLessThan(1e-9);
+      expect(Math.abs(m1 * u + m3 * v + m5 - (n1 * i - n3 * j + n5))).toBeLessThan(1e-9);
+    }
+  });
+
+  // The rectangle [10 10 −5 5 e f] is turned 45 degrees, with corners (e, f), (e + 10, f + 10), (e + 5, f + 15) and (e − 5, f + 5). A page shows it only where the parallelogram reaches inside, judged along its two edge normals as well as x and y (the separating axis theorem), so the hull alone does not put it on a page.
+  it.each([
+    { case: 'whose hull crosses into the second page while it passes above that page', e: 91, f: 62, on: [true, false] },
+    { case: 'whose edge passes through the corner of the second page', e: 92, f: 62, on: [true, false] },
+    { case: 'whose edge passes a thousandth of a point inside the corner of the second page', e: 92.001, f: 62, on: [true, true] },
+    { case: 'whose corner touches the edge the pages share', e: 90, f: 20, on: [true, false] },
+    { case: 'whose corner lies a thousandth of a point inside the second page', e: 90.001, f: 20, on: [true, true] },
+  ])('draws a turned spot raster $case on the pages it paints, with its spot', ({ e, f, on }) => {
+    const gold: SpotColor = { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.3, 0.9, 0.1] } };
+    const turned: Item = {
+      kind: 'raster',
+      width: 3,
+      height: 2,
+      matrix: [10, 10, -5, 5, e, f],
+      color: { space: 'spot', spot: gold },
+      alpha: new Uint8Array(6).fill(255),
+    };
+    const loaded = loadDocument(writeIllustratorPdf(sheet([turned])));
+    const colorants = listColorants(loaded);
+    expect([0, 1].map(index => imagesOf(loaded, index).length === 1)).toStrictEqual(on);
+    expect([0, 1].map(index => colorants[index]?.colorants.some(colorant => colorant.kind === 'spot'))).toStrictEqual(on);
   });
 });
