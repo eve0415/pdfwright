@@ -314,7 +314,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     const top = coordinate(y) + coordinate(artboard.height);
     point([x, y]);
     point([coordinate(x) + coordinate(artboard.width), top]);
-    // The canvas starts at 0 above the artboards, where a RulerOrigin would be negative: up to a point below the highest native coordinate.
+    // The canvas starts at 0 above the artboards, where a RulerOrigin would be negative. The first artboard's is rounded down to a whole point and the highest native coordinate up, so this lies less than 2 pt below that coordinate.
     if (height - top < lowestY) {
       throw new ValidationError('an artboard reaches above the Illustrator canvas', 'illustrator-model');
     }
