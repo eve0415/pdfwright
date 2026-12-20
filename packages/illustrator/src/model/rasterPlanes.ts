@@ -35,6 +35,22 @@ export const sampleBytes = (samples: RasterSamples): Uint8Array =>
 /** The MD5 digest of the samples, the same whichever way they are held. */
 export const sampleDigest = (samples: RasterSamples): Uint8Array => (isUint8Array(samples) ? md5(samples) : samples.run.md5());
 
+/** Whether samples of 255 less each ink amount put ink anywhere: whether a sample is below 255. A plane all of whose samples are 0 is solid without being read; any other is inflated until its first sample below 255. */
+export const complementHasInk = (samples: RasterSamples): boolean => {
+  if (isUint8Array(samples)) {
+    return samples.some(sample => sample < 255);
+  }
+  if (samples.nonzero[0] === false) {
+    return true;
+  }
+  for (const chunk of inflateChunks(zlibBytes(samples), { maxOutputBytes: samples.run.byteLength, copyInput: false })) {
+    if (chunk.some(sample => sample < 255)) {
+      return true;
+    }
+  }
+  return false;
+};
+
 /** Throws ValidationError with reason `illustrator-model` unless the samples fill the layout: an array of as many samples, or a plane `createImagePlaneEncoder` or `imagePlaneFromFlate` made with its width, height and components. The plane or array is framed by the layout, so another size would make a declared byte count disagree with the bytes written. */
 export const checkPlaneLayout = (samples: RasterSamples, { width, height, components }: PlaneLayout): void => {
   const fits = isUint8Array(samples)
@@ -64,15 +80,19 @@ export interface RasterPlaneStore {
   readonly plane: (samples: RasterSamples, layout: PlaneLayout) => ImagePlane;
   /** A run of 255 less each sample of a plane. */
   readonly inverted: (plane: ImagePlane) => FlateRun;
-  /** The image the page draws for a colour plane and an alpha plane. */
-  readonly image: (color: ImagePlane, softMask: ImagePlane) => PreparedImage;
+  /** The image the page draws for a colour plane and an alpha plane, the colour samples decoded as `prepareImagePlanes` decodes them. */
+  readonly image: (color: ImagePlane, softMask: ImagePlane, colorDecode: 'default' | 'inverted') => PreparedImage;
 }
 
 /** Makes a store whose planes and inverted runs are compressed at the level the options give, 6 by default; a plane given as an `ImagePlane` keeps its own run. */
 export const createRasterPlaneStore = (options: DeflateOptions = {}): RasterPlaneStore => {
   const planes = new WeakMap<Uint8Array, ImagePlane>();
   const inversions = new WeakMap<ImagePlane, FlateRun>();
-  const images = new WeakMap<ImagePlane, WeakMap<ImagePlane, PreparedImage>>();
+  // One plane can be the complement colour of one raster and the alpha or ink colour of another, whose images differ in their decode.
+  const images = {
+    default: new WeakMap<ImagePlane, WeakMap<ImagePlane, PreparedImage>>(),
+    inverted: new WeakMap<ImagePlane, WeakMap<ImagePlane, PreparedImage>>(),
+  };
   const { fullTint } = createImageRegistry();
   return {
     fullTint,
@@ -97,10 +117,11 @@ export const createRasterPlaneStore = (options: DeflateOptions = {}): RasterPlan
       inversions.set(plane, run);
       return run;
     },
-    image: (color, softMask): PreparedImage => {
-      const masked = images.get(color) ?? new WeakMap<ImagePlane, PreparedImage>();
-      images.set(color, masked);
-      const image = masked.get(softMask) ?? prepareImagePlanes({ color, softMask });
+    image: (color, softMask, colorDecode): PreparedImage => {
+      const decoded = images[colorDecode];
+      const masked = decoded.get(color) ?? new WeakMap<ImagePlane, PreparedImage>();
+      decoded.set(color, masked);
+      const image = masked.get(softMask) ?? prepareImagePlanes({ color, softMask, colorDecode });
       masked.set(softMask, image);
       return image;
     },

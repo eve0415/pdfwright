@@ -1,13 +1,14 @@
-import type { RasterItem, SpotColor } from '../model/illustratorDocument.ts';
+import type { RasterItem, RasterSamples, SpotColor } from '../model/illustratorDocument.ts';
 import type { NativeRasterOptions } from './writeRaster.ts';
-import type { ImagePlane } from '@pdfwright/core';
+import type { FlateRunOptions, ImagePlane } from '@pdfwright/core';
 
-import { ResourceLimitError, ValidationError, createImagePlaneEncoder } from '@pdfwright/core';
+import { ResourceLimitError, ValidationError, createImagePlaneEncoder, md5 } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
+import { isUint8Array } from '../isUint8Array.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 
-import { nameBasedUuid } from './nameBasedUuid.ts';
+import { nameBasedUuid, nameBasedUuidOfDigest } from './nameBasedUuid.ts';
 import { createNativeWriter } from './nativeWriter.ts';
 import { writeRaster } from './writeRaster.ts';
 
@@ -295,5 +296,50 @@ describe('native rasters framed by one read of their size', () => {
     expect(reads).toBe(1);
     expect(text).toContain('\r[ 3 0 0 1 0 1 ] 2 1 0 Xh\r[ 3 0 0 1 0 1 ] 0 0 2 1 2 1 8 4 1 18 1 0 4 4 0 0\r%%BeginData: 11\rXI\n');
     expect(text).toContain('\r%_3 /Real (Raster Art Original Scale) ,\r');
+  });
+});
+
+// Ink amounts with no sample in common with their complements, so that a missed or doubled inversion matches neither, and an alpha plane that is neither.
+const ink = Uint8Array.of(0, 3, 40, 200, 251, 130);
+const complementSamples = Uint8Array.of(255, 252, 215, 55, 4, 125);
+const alpha = Uint8Array.of(255, 128, 7, 255, 60, 200);
+const lineOf = (values: Uint8Array, options?: FlateRunOptions): ImagePlane => {
+  const plane = createImagePlaneEncoder({ width: values.length, height: 1, components: 1 }, options);
+  plane.push(values);
+  return plane.finish();
+};
+const spotRaster = (samples: RasterSamples, samplesAre?: 'ink' | 'complement', alphaSamples: RasterSamples = alpha): RasterItem => ({
+  kind: 'raster',
+  width: isUint8Array(alphaSamples) ? alphaSamples.length : alphaSamples.width,
+  height: 1,
+  bounds: { x: 0, y: 0, width: isUint8Array(alphaSamples) ? alphaSamples.length : alphaSamples.width, height: 1 },
+  color: samplesAre === undefined ? { space: 'spot', spot: white, samples } : { space: 'spot', spot: white, samples, samplesAre },
+  alpha: alphaSamples,
+});
+const forms = [
+  { itemPath: 'layer/0', compatibility: 'pdf' },
+  { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() },
+] as const satisfies ReadonlyArray<NativeRasterOptions>;
+
+describe('raster identifiers', () => {
+  it.each(forms)('give ink samples with a digest the digest of the ink amounts, as arrays and as planes, at compatibility $compatibility', form => {
+    const expected = { color: nameBasedUuid('raster-color', ink, 'layer/0'), alpha: nameBasedUuid('raster-alpha', alpha, 'layer/0') };
+    expect([spotRaster(ink), spotRaster(lineOf(ink), 'ink', lineOf(alpha))].map(item => uuids(render(item, form)))).toStrictEqual([expected, expected]);
+  });
+
+  it.each(forms)('give complement samples with a digest their own digest under their own role, at compatibility $compatibility', form => {
+    const expected = {
+      color: nameBasedUuidOfDigest('raster-color-complement', md5(complementSamples), 'layer/0'),
+      alpha: nameBasedUuid('raster-alpha', alpha, 'layer/0'),
+    };
+    expect(
+      [spotRaster(complementSamples, 'complement'), spotRaster(lineOf(complementSamples), 'complement', lineOf(alpha))].map(item => uuids(render(item, form))),
+    ).toStrictEqual([expected, expected]);
+  });
+
+  // An all-zero ink plate is empty and an all-zero complement plate is solid, so equal bytes of opposite meaning must not share a name.
+  it.each(forms)('tell an all-zero ink plate from an all-zero complement plate at one path, at compatibility $compatibility', form => {
+    const zeros = new Uint8Array(6);
+    expect(uuids(render(spotRaster(zeros, 'complement'), form)).color).not.toBe(uuids(render(spotRaster(zeros, 'ink'), form)).color);
   });
 });

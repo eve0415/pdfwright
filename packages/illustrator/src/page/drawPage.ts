@@ -131,22 +131,29 @@ const drawPath = (content: ContentBuilder, item: PathItem, separation: (spot: Sp
   content.restore();
 };
 
-// The colour space and samples of a raster's image XObject: DeviceCMYK, or one component of ink amounts in a Separation.
-const rasterColor = (item: RasterItem, resources: PageResources): { readonly colorSpace: 'DeviceCMYK' | Separation; readonly samples: RasterSamples } => {
+// The colour space and samples of a raster's image XObject, DeviceCMYK or one component in a Separation, and whether the samples give 255 less each ink amount rather than the ink amounts.
+const rasterColor = (
+  item: RasterItem,
+  resources: PageResources,
+): { readonly colorSpace: 'DeviceCMYK' | Separation; readonly samples: RasterSamples; readonly complement: boolean } => {
   const { color } = item;
   switch (color.space) {
     case 'cmyk': {
-      return { colorSpace: 'DeviceCMYK', samples: color.samples };
+      return { colorSpace: 'DeviceCMYK', samples: color.samples, complement: false };
     }
     case 'spot': {
-      return { colorSpace: resources.separation(color.spot), samples: color.samples ?? resources.planes.fullTint(item.width, item.height) };
+      return {
+        colorSpace: resources.separation(color.spot),
+        samples: color.samples ?? resources.planes.fullTint(item.width, item.height),
+        complement: color.samplesAre === 'complement',
+      };
     }
     case 'process': {
       const plate = swatchPlate(color.swatch.cmyk);
       if (plate === undefined) {
         throw new UnsupportedFeatureError('a raster can tint a process swatch of one plate only', 'illustrator-raster-process-swatch');
       }
-      return { colorSpace: resources.separation(plateSpot(color.swatch, plate)), samples: color.samples };
+      return { colorSpace: resources.separation(plateSpot(color.swatch, plate)), samples: color.samples, complement: color.samplesAre === 'complement' };
     }
     default: {
       throw new UnsupportedFeatureError('unknown Illustrator raster colour space');
@@ -154,16 +161,19 @@ const rasterColor = (item: RasterItem, resources: PageResources): { readonly col
   }
 };
 
-// The form of compatibility 17 shares each compressed plane with the native copy, and rasters of the same planes share one image. The other form compresses arrays for the page alone, and takes a plane as it is.
+// The form of compatibility 17 shares each compressed plane with the native copy, and rasters of the same planes share one image. The other form compresses arrays of ink amounts for the page alone, and takes a plane as it is. Complement samples always go through the planes, which the native copy shares, and their Separation image has Decode [1 0], so that it paints the ink amounts (ISO 32000-1:2008, 8.9.5.2 and 8.6.6.4).
 const rasterImage = (item: RasterItem, resources: PageResources): PdfImage => {
   const { document, planes, compatibility } = resources;
   const { width, height, alpha } = item;
-  const { colorSpace, samples } = rasterColor(item, resources);
-  if (compatibility === 'pdf' && isUint8Array(samples) && isUint8Array(alpha)) {
+  const { colorSpace, samples, complement } = rasterColor(item, resources);
+  if (compatibility === 'pdf' && !complement && isUint8Array(samples) && isUint8Array(alpha)) {
     return document.image({ width, height, bitsPerComponent: 8, colorSpace, samples, softMask: { width, height, samples: alpha } });
   }
   const color = planes.plane(samples, { width, height, components: colorSpace === 'DeviceCMYK' ? 4 : 1 });
-  return document.image({ source: planes.image(color, planes.plane(alpha, { width, height, components: 1 })), colorSpace });
+  return document.image({
+    source: planes.image(color, planes.plane(alpha, { width, height, components: 1 }), complement ? 'inverted' : 'default'),
+    colorSpace,
+  });
 };
 
 const drawRaster = (content: ContentBuilder, item: RasterItem, resources: PageResources): void => {

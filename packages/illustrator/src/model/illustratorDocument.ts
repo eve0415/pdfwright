@@ -163,7 +163,7 @@ export type RasterSamples = Uint8Array | ImagePlane;
 /**
  * An 8-bit CMYK, spot or process-swatch raster of `width` by `height` pixels placed in `bounds`, with an alpha plane.
  *
- * Spot and process-swatch samples are ink amounts, one byte per pixel with 255 the full tint of the spot or swatch. A process swatch must be one plate at full tint, such as `[0, 0, 0, 1]`: the page paints it as the Separation of that process colorant (ISO 32000-1:2008, 8.6.6.4), and the native copy as a tint of the swatch, so it adds no spot colour.
+ * Spot and process-swatch samples are one byte per pixel, as `samplesAre` says: `'ink'`, the default, gives ink amounts with 255 the full tint of the spot or swatch; `'complement'` gives 255 less each ink amount, which the native copy stores as it is wherever it holds the complement, and the page draws through Decode [1 0] (ISO 32000-1:2008, 8.9.5.2), so that a plane compressed once is written in both without being compressed again. A spot raster without samples is at full tint, and takes `'complement'` only with samples. A process swatch must be one plate at full tint, such as `[0, 0, 0, 1]`: the page paints it as the Separation of that process colorant (ISO 32000-1:2008, 8.6.6.4), and the native copy as a tint of the swatch, so it adds no spot colour.
  */
 export interface RasterItem<Samples extends RasterSamples = RasterSamples> {
   readonly kind: 'raster';
@@ -173,8 +173,8 @@ export interface RasterItem<Samples extends RasterSamples = RasterSamples> {
   readonly bounds: { readonly x: Coordinate; readonly y: Coordinate; readonly width: Coordinate; readonly height: Coordinate };
   readonly color:
     | { readonly space: 'cmyk'; readonly samples: Samples }
-    | { readonly space: 'spot'; readonly spot: SpotColor; readonly samples?: Samples }
-    | { readonly space: 'process'; readonly swatch: ProcessSwatch; readonly samples: Samples };
+    | { readonly space: 'spot'; readonly spot: SpotColor; readonly samples?: Samples; readonly samplesAre?: 'ink' | 'complement' }
+    | { readonly space: 'process'; readonly swatch: ProcessSwatch; readonly samples: Samples; readonly samplesAre?: 'ink' | 'complement' };
   /** Unassociated alpha, one byte per pixel, with 255 opaque. */
   readonly alpha: Samples;
 }

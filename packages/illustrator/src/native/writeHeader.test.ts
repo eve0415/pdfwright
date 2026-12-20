@@ -1,5 +1,6 @@
-import type { IllustratorDocument, Paint, PathItem, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Paint, PathItem, RasterItem, RasterSamples, SpotColor } from '../model/illustratorDocument.ts';
 import type { DocumentColors } from './writeHeader.ts';
+import type { ImagePlane } from '@pdfwright/core';
 
 import { InvalidArgumentError, ValidationError, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
 import fc from 'fast-check';
@@ -387,6 +388,39 @@ describe('document colours', () => {
 });
 
 const colorsOf = (item: RasterItem): DocumentColors => documentColors({ ...document, layers: [{ name: 'L', items: [item] }] });
+
+// Complement samples are 255 less each ink amount, so a sample below 255 puts ink on the plate, and a plane of 0 only is solid although it records no sample above 0.
+const planeOf = (values: Uint8Array): ImagePlane => {
+  const encoder = createImagePlaneEncoder({ width: values.length, height: 1, components: 1 });
+  encoder.push(values);
+  return encoder.finish();
+};
+const complement = (samples: RasterSamples): RasterItem => ({
+  kind: 'raster',
+  width: 4,
+  height: 1,
+  bounds: { x: 0, y: 0, width: 4, height: 1 },
+  color: { space: 'process', swatch: { name: 'K', cmyk: [0, 0, 0, 1] }, samples, samplesAre: 'complement' },
+  alpha: Uint8Array.of(255, 255, 255, 255),
+});
+describe('the plate of a process raster of complement samples', () => {
+  it.each([
+    { case: 'all 0', values: [0, 0, 0, 0], process: ['Black'] },
+    { case: 'all 255', values: [255, 255, 255, 255], process: [] },
+    { case: 'all 255 but the last, 254', values: [255, 255, 255, 254], process: ['Black'] },
+  ])('is listed by samples $case as an array and as a plane: $process', ({ values, process }) => {
+    const samples = Uint8Array.from(values);
+    expect([colorsOf(complement(samples)).process, colorsOf(complement(planeOf(samples))).process]).toStrictEqual([process, process]);
+  });
+
+  it('is listed by ink amounts above 0, which complement samples of 255 are not', () => {
+    const ink = {
+      ...complement(Uint8Array.of(255, 255, 255, 255)),
+      color: { space: 'process', swatch: { name: 'K', cmyk: [0, 0, 0, 1] }, samples: Uint8Array.of(255, 255, 255, 255) },
+    } satisfies RasterItem;
+    expect(colorsOf(ink).process).toStrictEqual(['Black']);
+  });
+});
 
 describe('properties', () => {
   const pool: ReadonlyArray<SpotColor> = ['White', 'cut', 'Ａ', '😀', 'Cut', 'Cutter', 'ＣＵＴ'].map((name, index) => ({
