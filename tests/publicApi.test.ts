@@ -37,7 +37,10 @@ import {
   embedFont,
   extractText,
   glyphClustersFromShaping,
+  imagePlaneFromFlate,
   inflateZlib,
+  isImagePlane,
+  joinFlateRuns,
   lineBreaks,
   listColorants,
   listFontFaces,
@@ -169,6 +172,7 @@ describe('public API', () => {
         'glyphClustersFromShaping',
         'gray',
         'groupGlyphs',
+        'imagePlaneFromFlate',
         'inch',
         'inflateChunks',
         'inflateRaw',
@@ -626,6 +630,13 @@ describe('@pdfwright/core', () => {
     });
     expect([...rows]).toStrictEqual([Uint8Array.of(10, 15, 20), Uint8Array.of(11, 16, 21)]);
     expect('imageRows' in created).toBe(false);
+  });
+
+  it('makes an image plane from zlib data, whose run joins into a stream of its samples', () => {
+    const samples = Uint8Array.of(0, 64, 128, 255, 32, 16);
+    const plane = imagePlaneFromFlate({ width: 3, height: 2, components: 1 }, deflateZlib(samples));
+    expect([isImagePlane(plane), plane.nonzero, plane.run.byteLength]).toStrictEqual([true, [true], 6]);
+    expect(inflateZlib(contiguousStreamBytes(joinFlateRuns([plane.run])))).toStrictEqual({ data: samples, warnings: [] });
   });
 
   it('saves a created page with an object stream through the main entry', () => {

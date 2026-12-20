@@ -96,7 +96,7 @@ Several artboards raise `UnsupportedFeatureError` with reason `illustrator-artbo
 
 `writeIllustratorPdf()` returns the file as a fresh `Uint8Array<ArrayBuffer>`. `saveIllustratorPdf()` takes the same arguments and returns the `BufferedSavedPdf` that `@pdfwright/core` saves, whose `toStream()` gives the same bytes in chunks, so a file can be uploaded without one array that holds it.
 
-A raster's `samples` and `alpha` are arrays, or planes that `createImagePlaneEncoder` of `@pdfwright/core` compressed from bands, so that no array has to hold a whole raster. One plane can serve several rasters and both places of one, such as the soft edge of a design that is also the ink of the plate under it.
+A raster's `samples` and `alpha` are arrays, or planes that `createImagePlaneEncoder` of `@pdfwright/core` compressed from bands, so that no array has to hold a whole raster, or that `imagePlaneFromFlate` made from zlib data without compressing it again. One plane can serve several rasters and both places of one, such as the soft edge of a design that is also the ink of the plate under it.
 
 ```ts
 import type { IllustratorDocument } from '@pdfwright/illustrator';

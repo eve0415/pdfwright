@@ -4,8 +4,11 @@ import type { PreparedImage } from './image.ts';
 import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array, isUint8ClampedArray } from '../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { createFlateRunEncoder, joinFlateRuns } from '../flate/flateRun.ts';
+import { adoptZlibRun, createFlateRunEncoder, joinFlateRuns } from '../flate/flateRun.ts';
 
 import { createPreparedImage } from './image.ts';
 
@@ -35,41 +38,73 @@ export interface ImagePlaneEncoder {
 
 const planes = new WeakSet<object>();
 
-/** Whether a value is an image plane that `createImagePlaneEncoder` made. A copy of one is not, since its fields could disagree with the samples its run holds. */
+/** Whether a value is an image plane that `createImagePlaneEncoder` or `imagePlaneFromFlate` made. A copy of one is not, since its fields could disagree with the samples its run holds. */
 export const isImagePlane = (value: unknown): value is ImagePlane => typeof value === 'object' && value !== null && planes.has(value);
+
+interface CheckedLayout extends ImagePlaneLayout {
+  readonly count: number;
+}
+
+// The layout's fields, each read once, and its number of samples.
+const checkedLayout = (layout: ImagePlaneLayout): CheckedLayout => {
+  const { width, height, components } = layout;
+  const count = width * height * components;
+  if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0 || !Number.isSafeInteger(count)) {
+    throw new ValidationError('image dimensions must be positive integers');
+  }
+  const given: unknown = components;
+  if (given !== 1 && given !== 3 && given !== 4) {
+    throw new ValidationError('an image plane has 1, 3 or 4 components');
+  }
+  return { width, height, components, count };
+};
+
+interface NonzeroSamples {
+  readonly nonzero: Array<boolean>;
+  /** Notes the next samples, read until every component has a sample above 0. */
+  readonly note: (bytes: Uint8Array) => void;
+}
+
+// Component `index % components` of the plane, counted across every call.
+const nonzeroSamples = (components: number): NonzeroSamples => {
+  const nonzero = Array.from({ length: components }, () => false);
+  let unseen = components;
+  let noted = 0;
+  return {
+    nonzero,
+    note: (bytes): void => {
+      for (let index = 0; unseen > 0 && index < bytes.length; index++) {
+        const component = (noted + index) % components;
+        if ((bytes[index] ?? 0) > 0 && nonzero[component] === false) {
+          nonzero[component] = true;
+          unseen--;
+        }
+      }
+      noted += bytes.length;
+    },
+  };
+};
+
+const imagePlane = ({ width, height, components }: CheckedLayout, run: FlateRun, nonzero: Array<boolean>): ImagePlane => {
+  const plane: ImagePlane = Object.freeze({ kind: 'ImagePlane', width, height, components, run, nonzero: Object.freeze(nonzero) });
+  planes.add(plane);
+  return plane;
+};
 
 /**
  * Starts an image plane of `width` × `height` × `components` samples, so that an image can be compressed without all of its samples in one array. Invalid dimensions or components throw ValidationError without a reason, before the options are read.
  * The options make the plane's run as `createFlateRunEncoder` makes one, at level 6 and with its digest unless they say otherwise, and an invalid level or an `md5` that is not a boolean throws InvalidArgumentError without a reason. A caller that reads the run's `md5()`, such as the Illustrator writer, needs the digest.
  */
 export const createImagePlaneEncoder = (layout: ImagePlaneLayout, options?: FlateRunOptions): ImagePlaneEncoder => {
-  const { width, height, components } = layout;
-  const expected = width * height * components;
-  if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0 || !Number.isSafeInteger(expected)) {
-    throw new ValidationError('image dimensions must be positive integers');
-  }
-  const count: unknown = components;
-  if (count !== 1 && count !== 3 && count !== 4) {
-    throw new ValidationError('an image plane has 1, 3 or 4 components');
-  }
+  const checked = checkedLayout(layout);
+  const expected = checked.count;
   const encoder = createFlateRunEncoder(options);
-  const nonzero = Array.from({ length: components }, () => false);
+  const noted = nonzeroSamples(checked.components);
   let pushed = 0;
   let finished = false;
   const refuseFinished = (): void => {
     if (finished) {
       throw new InvalidArgumentError('the image plane is finished');
-    }
-  };
-  // Component `index % components` of the plane, read until every component has a sample above 0.
-  const note = (bytes: Uint8Array): void => {
-    let unseen = nonzero.filter(seen => !seen).length;
-    for (let index = 0; unseen > 0 && index < bytes.length; index++) {
-      const component = (pushed + index) % components;
-      if ((bytes[index] ?? 0) > 0 && nonzero[component] === false) {
-        nonzero[component] = true;
-        unseen--;
-      }
     }
   };
   return {
@@ -83,7 +118,7 @@ export const createImagePlaneEncoder = (layout: ImagePlaneLayout, options?: Flat
         throw new ValidationError('image samples run past the last row');
       }
       encoder.push(bytes);
-      note(bytes);
+      noted.note(bytes);
       pushed += bytes.length;
     },
     finish: (): ImagePlane => {
@@ -92,11 +127,41 @@ export const createImagePlaneEncoder = (layout: ImagePlaneLayout, options?: Flat
         throw new ValidationError('image samples end before the last row');
       }
       finished = true;
-      const plane: ImagePlane = Object.freeze({ kind: 'ImagePlane', width, height, components, run: encoder.finish(), nonzero: Object.freeze(nonzero) });
-      planes.add(plane);
-      return plane;
+      return imagePlane(checked, encoder.finish(), noted.nonzero);
     },
   };
+};
+
+const lengthMismatch = (): InvalidArgumentError =>
+  new InvalidArgumentError('the zlib data does not hold the samples of the image plane layout', 'image-data-length');
+
+/**
+ * An image plane of `width` × `height` × `components` samples from zlib data that already holds them (RFC 1950 and 1951), from the top row down and interleaved by pixel, without compressing them again. Invalid dimensions or components throw ValidationError without a reason, before `data` is read.
+ * The plane shares `data`, which must stay unchanged, as `joinFlateRuns` shares its spans: changing its bytes after the call changes what every stream joined from the plane inflates to, the Illustrator native copy included, whose header still declares the layout's sample count. A view of a resizable or shared buffer is copied instead. The run drops the zlib header and trailer, clears the final-block bit and the unused bits of the bytes it copies, and ends with an empty stored block when the last block ends inside a byte (RFC 1951, 3.2.3 and 3.2.4).
+ * The stream is inflated once, in 64 KiB pieces, to check it and to note `nonzero`, and its run has its MD5 digest. It is held to the Huffman trees zlib's inflate accepts, since one stream only tolerant readers accept would make every stream joined from it unreadable. A value that is not a Uint8Array throws InvalidArgumentError with reason `invalid-stream-data`; a malformed or truncated stream, a preset dictionary, a wrong checksum or bytes after the stream InvalidArgumentError with reason `invalid-image-data`; and a stream of fewer or more samples than the layout InvalidArgumentError with reason `image-data-length`.
+ */
+export const imagePlaneFromFlate = (layout: ImagePlaneLayout, data: Uint8Array): ImagePlane => {
+  const checked = checkedLayout(layout);
+  if (!isUint8Array(data)) {
+    throw new InvalidArgumentError('image plane zlib data must be a Uint8Array', 'invalid-stream-data');
+  }
+  const samples = nonzeroSamples(checked.components);
+  let run: FlateRun;
+  try {
+    run = adoptZlibRun(data, checked.count, samples.note);
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
+      throw lengthMismatch();
+    }
+    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+      throw new InvalidArgumentError('image plane zlib data is malformed or uses an unsupported encoding', 'invalid-image-data');
+    }
+    throw error;
+  }
+  if (run.byteLength !== checked.count) {
+    throw lengthMismatch();
+  }
+  return imagePlane(checked, run, samples.nonzero);
 };
 
 /**
@@ -105,7 +170,7 @@ export const createImagePlaneEncoder = (layout: ImagePlaneLayout, options?: Flat
  */
 export const prepareImagePlanes = ({ color, softMask }: { readonly color: ImagePlane; readonly softMask?: ImagePlane | undefined }): PreparedImage => {
   if (!isImagePlane(color) || (softMask !== undefined && !isImagePlane(softMask))) {
-    throw new ValidationError('an image plane was not created by createImagePlaneEncoder');
+    throw new ValidationError('an image plane was not made by createImagePlaneEncoder or imagePlaneFromFlate');
   }
   if (softMask !== undefined && softMask.components !== 1) {
     throw new ValidationError('a soft mask has one component');

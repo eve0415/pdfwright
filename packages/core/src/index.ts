@@ -257,7 +257,7 @@ export type { IccBased, IccBasedOptions, IccColor } from './document/iccBased.ts
 export type { ImageInput, ImageDecodeParms, PrepareFlateImageOptions, PrepareImageLimits, PrepareJpegImageOptions } from './document/encodedImage.ts';
 export { prepareFlateImage, prepareJpegImage } from './document/encodedImage.ts';
 export { prepareImage } from './document/image.ts';
-export { createImagePlaneEncoder, isImagePlane, prepareImagePlanes } from './document/imagePlane.ts';
+export { createImagePlaneEncoder, imagePlaneFromFlate, isImagePlane, prepareImagePlanes } from './document/imagePlane.ts';
 export type { ImagePlane, ImagePlaneEncoder, ImagePlaneLayout } from './document/imagePlane.ts';
 export type {
   ImageAlpha,

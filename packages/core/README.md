@@ -101,7 +101,7 @@ const image = createDocument().image({ source, colorSpace: 'DeviceCMYK' });
 Samples past the last row, and `finish` before it, throw `ValidationError` without a reason, and a call after `finish` throws `InvalidArgumentError`.
 An encoder holds at most 256 KiB of samples, up to 2.5 MiB of working memory and the compressed bytes, and the `ImagePlane` it returns holds the compressed bytes alone.
 A soft mask is a plane of one component with its own dimensions.
-`isImagePlane(value)` tells a plane an encoder made from a copy or any other value.
+`isImagePlane(value)` tells a plane an encoder or `imagePlaneFromFlate` made from a copy or any other value.
 `ImagePlane.nonzero` tells for each component whether any of its samples is above 0.
 `ImagePlane.run` is a `FlateRun`: `joinFlateRuns(runs)` returns one zlib stream of any runs in order, sharing their arrays, so a caller that writes the same samples in a second stream does not compress them twice, and `createFlateRunEncoder()` makes runs of other bytes. `FlateRun.md5()` is the digest of the bytes before compression, and `FlateRun.digest` is `'md5'`, or `'none'` for a run made without that digest; `FlateRun.adler32` is the Adler-32 checksum of the same bytes (RFC 1950, 9), which every run keeps.
 `createFlateRunEncoder({ level, md5 })` takes a compression level from 0 to 9, by default 6, and `md5: false` skips the digest, which can take as long as the compression on data that compresses well.
@@ -109,6 +109,11 @@ A soft mask is a plane of one component with its own dimensions.
 Level 0 stores the bytes as they are, for data that does not compress.
 Runs of different levels join into one stream, whose zlib header always names the default algorithm, because its FLEVEL field is a hint that decompression does not need (RFC 1950, 2.2).
 `createImagePlaneEncoder(layout, { level, md5 })` makes a plane's run with the same options, checked after the layout, and with none at level 6 and with its digest; the Illustrator writer reads `md5()` of every raster plane, so a plane it writes needs its digest.
+`imagePlaneFromFlate(layout, data)` makes a plane from a zlib stream that already holds its samples, without compressing them again: its run shares the stream's DEFLATE blocks, with the zlib header and trailer dropped, the final-block bit and the unused bits of the bytes it copies cleared, and an empty stored block after a last block that ends inside a byte (RFC 1951, 3.2.3 and 3.2.4).
+The stream is inflated once, in 64 KiB pieces, to check it and to note `nonzero`, and the run has its MD5 digest.
+It is held to the Huffman trees zlib's inflate accepts, as `prepareFlateImage` holds its input, because a block only tolerant readers accept would make every stream joined from the run unreadable to zlib.
+An invalid layout throws `ValidationError` without a reason, before `data` is read; `data` that is not a `Uint8Array` throws `InvalidArgumentError` with reason `invalid-stream-data`; a malformed or truncated stream, a preset dictionary, a wrong checksum or bytes after the stream throw it with reason `invalid-image-data`; and a stream of fewer or more samples than the layout throws it with reason `image-data-length`.
+The plane shares `data`, which must stay unchanged: changing its bytes after the call changes what every stream joined from the plane inflates to, the Illustrator native copy included, whose header still declares the layout's sample count. A view of a resizable or shared buffer is copied instead, and a transferred buffer makes a save that writes the plane throw `InvalidArgumentError` with reason `detached-input`.
 
 Encoded data goes through `prepareFlateImage` for a zlib stream and `prepareJpegImage` for a JPEG, each returning the same `PreparedImage`, with `bytes` below holding the complete zlib stream:
 

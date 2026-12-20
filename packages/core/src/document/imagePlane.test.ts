@@ -1,18 +1,26 @@
+import type { FixtureBlock } from '../flate/finalBlockFixture.ts';
 import type { FlateRun, FlateRunOptions } from '../flate/flateRun.ts';
+import type { ImagePlane, ImagePlaneLayout } from './imagePlane.ts';
 
+import fc from 'fast-check';
+import { deflate as deflatePako, inflate as inflatePako, Z_DEFAULT_STRATEGY, Z_FIXED } from 'pako';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { adler32 } from '../flate/adler32.ts';
+import { dynamicBlock, lengths, zlib } from '../flate/dynamicBlockFixture.ts';
+import { deflateBlocks } from '../flate/finalBlockFixture.ts';
 import { createFlateRunEncoder, joinFlateRuns } from '../flate/flateRun.ts';
 import { inflateZlib } from '../flate/inflate.ts';
+import { concat, seededInput } from '../flate/testData.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
 import { prepareImage } from './image.ts';
-import { createImagePlaneEncoder, isImagePlane, prepareImagePlanes } from './imagePlane.ts';
+import { createImagePlaneEncoder, imagePlaneFromFlate, isImagePlane, prepareImagePlanes } from './imagePlane.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -206,5 +214,274 @@ describe('image planes', () => {
     }).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
     encoder.push(Uint8ClampedArray.of(3, 4));
     expect(encoder.finish().run.byteLength).toBe(2);
+  });
+});
+
+// RFC 1950, 2.2: the header joinFlateRuns writes, and its trailer of a final fixed block holding only its end-of-block code and the Adler-32 most significant byte first.
+const joinedHeader = Uint8Array.of(0x78, 0x9c);
+const joinedTrailer = (samples: Uint8Array): Uint8Array => {
+  const checksum = adler32(samples);
+  return Uint8Array.of(0x03, 0x00, checksum >>> 24, (checksum >>> 16) & 255, (checksum >>> 8) & 255, checksum & 255);
+};
+// The runtime's own inflater, which is independent of this repository's.
+const decompress = async (bytes: Uint8Array): Promise<Uint8Array> =>
+  new Uint8Array(await new Response(new Blob([bytes.slice()]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+const lineOf = (samples: Uint8Array): ImagePlaneLayout => ({ width: samples.length, height: 1, components: 1 });
+const encodedRun = (samples: Uint8Array, level: 0 | 1 | 6 = 6): FlateRun => {
+  const encoder = createFlateRunEncoder({ level });
+  encoder.push(samples);
+  return encoder.finish();
+};
+// A run's blocks, as the stream that joins it alone holds them.
+const blocksOf = (run: FlateRun): Uint8Array => joined(run).subarray(2, -6);
+
+// Literals below 144 take 8 bits in the fixed codes and those from 144 on take 9, so each literal of the second kind moves a block's end by one bit (RFC 1951, 3.2.6).
+const fixedLiterals = (below: number, above: number): Array<number> => [
+  ...Array.from({ length: below }, (_, index) => 10 + index),
+  ...Array.from({ length: above }, (_, index) => 150 + index),
+];
+// A dynamic literal/length code of literal 65 in one bit and 66 and the end of block in two, so each 65 moves the block's end by one bit.
+const dynamicLiterals = (ones: number): Array<number> => [...Array.from({ length: ones }, () => 65), 66];
+const dynamicLengths = lengths(257, { 65: 1, 66: 2, 256: 2 });
+const samplesOf = (blocks: ReadonlyArray<FixtureBlock>): Uint8Array =>
+  Uint8Array.from(blocks.flatMap(block => (block.kind === 'stored' ? block.bytes : block.literals)));
+
+const steps = [0, 1, 2, 3, 4, 5, 6, 7] as const;
+const finalBlockCases: ReadonlyArray<readonly [string, ReadonlyArray<FixtureBlock>]> = [
+  ...steps.map(step => [`a fixed block alone with ${String(step)} long literals`, [{ kind: 'fixed', literals: fixedLiterals(3, step) }]] as const),
+  ...steps.map(
+    step =>
+      [
+        `a fixed block of ${String(step)} long literals after a fixed block`,
+        [
+          { kind: 'fixed', literals: fixedLiterals(1, 1) },
+          { kind: 'fixed', literals: fixedLiterals(3, step) },
+        ],
+      ] as const,
+  ),
+  // The final block holds its header and end-of-block code alone, 10 bits that span two bytes when they start at bit 0 to 6 of a byte.
+  ...steps.slice(0, 7).map(
+    step =>
+      [
+        `a fixed block of two bytes after a fixed block of ${String(step)} long literals`,
+        [
+          { kind: 'fixed', literals: fixedLiterals(1, (step + 6) % 8) },
+          { kind: 'fixed', literals: [] },
+        ],
+      ] as const,
+  ),
+  ...steps.map(
+    step =>
+      [`a dynamic block alone with ${String(step)} one-bit literals`, [{ kind: 'dynamic', lengths: dynamicLengths, literals: dynamicLiterals(step) }]] as const,
+  ),
+  ...steps.map(
+    step =>
+      [
+        `a stored block after a fixed block of ${String(step)} long literals`,
+        [
+          { kind: 'fixed', literals: fixedLiterals(3, step) },
+          { kind: 'stored', bytes: [1, 2, 3] },
+        ],
+      ] as const,
+  ),
+  ['a stored block alone', [{ kind: 'stored', bytes: [5, 6, 7] }]],
+];
+
+// The blocks as a run holds them: none final, every unused bit 0 and, after a last block that ends inside a byte, an empty stored block that is not final (RFC 1951, 3.2.3 and 3.2.4).
+const expectedBlocks = (blocks: ReadonlyArray<FixtureBlock>): Uint8Array => {
+  const { end } = deflateBlocks(blocks, true, 1);
+  return deflateBlocks(end % 8 === 0 ? blocks : [...blocks, { kind: 'stored', bytes: [] }], false, 0).bytes;
+};
+
+// The bit offsets within their byte of the final blocks of one kind in the cases, at their header or their end.
+const finalOffsets = (kind: FixtureBlock['kind'], field: 'header' | 'end'): Set<number> =>
+  new Set(finalBlockCases.flatMap(([, blocks]) => (blocks.at(-1)?.kind === kind ? [deflateBlocks(blocks, true, 1)[field] % 8] : [])));
+
+// A JavaScript caller can pass a value the type does not admit.
+const adoptArray = (): ImagePlane =>
+  // @ts-expect-error -- The type takes bytes.
+  imagePlaneFromFlate({ width: 1, height: 1, components: 1 }, [0x78, 0x9c]);
+
+describe('image planes from zlib data', () => {
+  it('end the final blocks of the cases at every bit offset, with their headers at every bit offset', () => {
+    expect([finalOffsets('fixed', 'end'), finalOffsets('dynamic', 'end'), finalOffsets('stored', 'header')]).toStrictEqual([
+      new Set(steps),
+      new Set(steps),
+      new Set(steps),
+    ]);
+  });
+
+  it.each(finalBlockCases)('share the blocks of %s, clearing the final bit and the unused bits of the bytes they copy', async (_, blocks) => {
+    const fixture = deflateBlocks(blocks, true, 1);
+    const samples = samplesOf(blocks);
+    const data = zlib(fixture.bytes, samples);
+    const plane = imagePlaneFromFlate(lineOf(samples), data);
+    const left = encodedRun(Uint8Array.of(1, 2, 3, 4));
+    const right = encodedRun(Uint8Array.of(9, 8, 7), 1);
+    const alone = joinFlateRuns([plane.run]);
+    const between = contiguousStreamBytes(joinFlateRuns([left, plane.run, right]));
+    const all = concat([Uint8Array.of(1, 2, 3, 4), samples, Uint8Array.of(9, 8, 7)]);
+    expect(contiguousStreamBytes(alone)).toStrictEqual(concat([joinedHeader, expectedBlocks(blocks), joinedTrailer(samples)]));
+    expect(between).toStrictEqual(concat([joinedHeader, blocksOf(left), expectedBlocks(blocks), blocksOf(right), joinedTrailer(all)]));
+    expect([await decompress(contiguousStreamBytes(alone)), await decompress(between)]).toStrictEqual([samples, all]);
+    expect([inflatePako(contiguousStreamBytes(alone)), inflatePako(between)]).toStrictEqual([samples, all]);
+    // The bytes before the final block's header, and those of the final block that no clearing changes, are views of the caller's buffer.
+    const spans = 'spans' in alone ? alone.spans : [alone];
+    const first = Math.floor(fixture.header / 8);
+    const unchanged = blocks.at(-1)?.kind === 'stored' ? fixture.end / 8 - Math.ceil((fixture.header + 3) / 8) : Math.floor(fixture.end / 8) - first - 1;
+    expect(spans.filter(span => span.length === 0)).toStrictEqual([]);
+    expect(spans.filter(span => span.buffer === data.buffer).reduce((total, span) => total + span.length, 0)).toBe(first + unchanged);
+    expect([plane.run.byteLength, plane.run.adler32, plane.run.digest, plane.run.md5()]).toStrictEqual([samples.length, adler32(samples), 'md5', md5(samples)]);
+  });
+
+  it('pin the bytes of a fixed block alone that ends at bit 7, after which the empty stored block takes one byte more', () => {
+    const blocks = [{ kind: 'fixed', literals: fixedLiterals(3, 5) }] as const;
+    const fixture = deflateBlocks(blocks, true, 1);
+    expect(fixture.end).toBe(79);
+    const samples = samplesOf(blocks);
+    const plane = imagePlaneFromFlate(lineOf(samples), zlib(fixture.bytes, samples));
+    expect(blocksOf(plane.run)).toStrictEqual(Uint8Array.of(0xe2, 0xe2, 0xe6, 0x99, 0x36, 0x7d, 0xc6, 0xcc, 0x59, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff));
+  });
+
+  it('refuse a final bit left set, which ends a joined stream early for both inflaters', async () => {
+    const blocks = [{ kind: 'fixed', literals: fixedLiterals(3, 0) }] as const;
+    const samples = samplesOf(blocks);
+    const kept = concat([
+      joinedHeader,
+      deflateBlocks(blocks, true, 0).bytes,
+      blocksOf(encodedRun(Uint8Array.of(1))),
+      joinedTrailer(concat([samples, Uint8Array.of(1)])),
+    ]);
+    await expect(decompress(kept)).rejects.toThrow(TypeError);
+    expect(() => inflatePako(kept)).toThrow('incorrect data check');
+  });
+
+  it.each([
+    ['an incomplete literal/length tree', zlib(dynamicBlock(lengths(257, { 42: 2, 256: 2 }), [0], [42, 256]), Uint8Array.of(42)), 1],
+    ['a wrong checksum', zlib(deflateBlocks([{ kind: 'fixed', literals: [1, 2] }], true, 1).bytes, Uint8Array.of(1, 3)), 2],
+    ['a stream one byte short', zlib(deflateBlocks([{ kind: 'fixed', literals: [1, 2] }], true, 1).bytes, Uint8Array.of(1, 2)).subarray(0, -1), 2],
+    ['a stream cut inside its last block', zlib(deflateBlocks([{ kind: 'fixed', literals: [1, 2] }], true, 1).bytes, Uint8Array.of(1, 2)).subarray(0, 3), 2],
+    [
+      'one byte of trailing data',
+      concat([zlib(deflateBlocks([{ kind: 'fixed', literals: [1, 2] }], true, 1).bytes, Uint8Array.of(1, 2)), Uint8Array.of(0)]),
+      2,
+    ],
+    // RFC 1950, 2.2: FLG 0x20 sets FDICT, and 0x7820 is a multiple of 31; DICTID follows.
+    [
+      'a preset dictionary',
+      concat([Uint8Array.of(0x78, 0x20, 0, 0, 0, 1), deflateBlocks([{ kind: 'fixed', literals: [1, 2] }], true, 1).bytes, Uint8Array.of(0, 6, 0, 4)]),
+      2,
+    ],
+  ] as const)('refuse %s as invalid image data', (_, data, width) => {
+    const adopt = (): ImagePlane => imagePlaneFromFlate({ width, height: 1, components: 1 }, data);
+    expect(adopt).toThrow(InvalidArgumentError);
+    expect(adopt).toThrow(expect.objectContaining({ reason: 'invalid-image-data' }));
+  });
+
+  it("take a stream of the layout's samples, and refuse one sample short of it and one past it", () => {
+    const samples = Uint8Array.of(4, 0, 9, 1);
+    const data = zlib(deflateBlocks([{ kind: 'fixed', literals: [...samples] }], true, 1).bytes, samples);
+    expect(imagePlaneFromFlate({ width: 4, height: 1, components: 1 }, data).run.byteLength).toBe(4);
+    for (const width of [3, 5]) {
+      const adopt = (): ImagePlane => imagePlaneFromFlate({ width, height: 1, components: 1 }, data);
+      expect(adopt).toThrow(InvalidArgumentError);
+      expect(adopt).toThrow(expect.objectContaining({ reason: 'image-data-length' }));
+    }
+  });
+
+  it('refuse a layout before the data, and data that is not bytes', () => {
+    // @ts-expect-error -- The type takes 1, 3 or 4 components.
+    expect(() => imagePlaneFromFlate({ width: 1, height: 1, components: 2 }, 'data')).toThrow(ValidationError);
+    expect(adoptArray).toThrow(InvalidArgumentError);
+    expect(adoptArray).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
+  });
+
+  // 65,536 bytes, the inflated piece, is a multiple of 4 but not of 3, so for RGB a component counted from each piece's start would be the wrong one.
+  it.each([
+    [{ width: 160, height: 128, components: 4 }, 70_002, [false, false, true, false]],
+    [{ width: 256, height: 128, components: 3 }, 65_537, [false, false, true]],
+  ] as const)('tell the components that have a sample above 0 in %j, past the first inflated piece', (layout, index, nonzero) => {
+    const samples = new Uint8Array(layout.width * layout.height * layout.components);
+    samples[index] = 1;
+    expect(imagePlaneFromFlate(layout, deflatePako(samples)).nonzero).toStrictEqual(nonzero);
+  });
+
+  it('copy a view of a resizable buffer, which a later change and resize leave out of the plane', () => {
+    const data = deflatePako(cmyk);
+    const buffer = new ArrayBuffer(data.length, { maxByteLength: data.length * 2 });
+    const view = new Uint8Array(buffer);
+    view.set(data);
+    const plane = imagePlaneFromFlate({ ...sized, components: 4 }, view);
+    view.fill(0);
+    buffer.resize(1);
+    expect(joined(plane.run)).toStrictEqual(joined(imagePlaneFromFlate({ ...sized, components: 4 }, data).run));
+  });
+
+  it('share a fixed buffer, whose later changes reach every stream joined from the plane', () => {
+    const blocks = [{ kind: 'fixed', literals: fixedLiterals(3, 2) }] as const;
+    const samples = samplesOf(blocks);
+    const data = zlib(deflateBlocks(blocks, true, 1).bytes, samples);
+    const plane = imagePlaneFromFlate(lineOf(samples), data);
+    data[3] = (data[3] ?? 0) ^ 0xff;
+    expect(joined(plane.run)[3]).toBe(data[3]);
+  });
+
+  it('refuse to save the image once the shared buffer is transferred, before the planes are prepared or after', () => {
+    const layout = { ...sized, components: 4 } as const;
+    const transferredBefore = (): Uint8Array => {
+      const data = deflatePako(cmyk);
+      const plane = imagePlaneFromFlate(layout, data);
+      data.buffer.transfer();
+      return draw([prepareImagePlanes({ color: plane })]);
+    };
+    const transferredAfter = (): Uint8Array => {
+      const data = deflatePako(cmyk);
+      const source = prepareImagePlanes({ color: imagePlaneFromFlate(layout, data) });
+      data.buffer.transfer();
+      return draw([source]);
+    };
+    for (const save of [transferredBefore, transferredAfter]) {
+      expect(save).toThrow(InvalidArgumentError);
+      expect(save).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+    }
+  });
+
+  it('attach beside an encoded soft mask, as an image whose rows read back as the samples', () => {
+    const color = imagePlaneFromFlate({ ...sized, components: 4 }, deflatePako(cmyk, { level: 9 }));
+    const softMask = planeOf({ ...sized, components: 1 }, alpha);
+    const document = loadDocument(draw([prepareImagePlanes({ color, softMask })]));
+    const rows = Array.from({ length: 20 }, (_, index) => pdfReference(index + 1, 0)).flatMap(reference => {
+      const value = document.get(reference);
+      return value.kind === 'stream' && value.dictionary.get(pdfName('Width').bytes) !== undefined ? [concat([...document.imageRows(reference)])] : [];
+    });
+    expect(rows).toStrictEqual([alpha, cmyk]);
+  });
+
+  describe('properties', () => {
+    // Each segment is a run made by the encoder at level 0, 1 or 6, or taken from zlib data of stored, fixed or dynamic blocks, which holds at least one sample.
+    const segment = fc.oneof(
+      fc.record({ samples: seededInput(3000), how: fc.constantFrom({ kind: 'encode', level: 0 }, { kind: 'encode', level: 1 }, { kind: 'encode', level: 6 }) }),
+      fc.record({
+        samples: seededInput(3000, 7).filter(bytes => bytes.length > 0),
+        how: fc.oneof(
+          fc.constant({ kind: 'adopt', level: 0, strategy: Z_DEFAULT_STRATEGY }),
+          fc.record({ kind: fc.constant('adopt'), level: fc.integer({ min: 1, max: 9 }), strategy: fc.constantFrom(Z_FIXED, Z_DEFAULT_STRATEGY) }),
+        ),
+      }),
+    );
+
+    it('join runs taken from zlib data and encoded runs, in any order, into a stream the runtime inflates to their samples', async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.array(segment, { maxLength: 5 }), async segments => {
+          const runs = segments.map(({ samples, how }) =>
+            how.kind === 'encode'
+              ? encodedRun(samples, how.level)
+              : imagePlaneFromFlate(lineOf(samples), deflatePako(samples, { level: how.level, strategy: how.strategy })).run,
+          );
+          const all = concat(segments.map(({ samples }) => samples));
+          expect(await decompress(contiguousStreamBytes(joinFlateRuns(runs)))).toStrictEqual(all);
+        }),
+      );
+    });
   });
 });
