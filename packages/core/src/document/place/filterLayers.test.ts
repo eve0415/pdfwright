@@ -20,6 +20,7 @@ import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { createBudget } from '../budget.ts';
 import { internalsOf } from '../documentInternals.ts';
 import { loadDocument } from '../loadDocument.ts';
 import { stopCheck, withOperation } from '../operation.ts';
@@ -483,15 +484,18 @@ const selfShowingFont = (properties: string): Fixture =>
     { number: 361, body: streamBody('', '1000 0 d0 BT /T3 1000 Tf (A) Tj ET') },
   ]);
 
-// A page showing text in the first of `links` Type 3 fonts written directly, the Resources of each, object 1000 plus its index, holding the next in its Font category and a property list no procedure names, which the copy drops, and the one procedure, object 999, only selecting the next font; the last Resources hold an indexed colour space instead of a font, and `extra` adds fonts to the page's Font category, which `content` shows. Placed under a selection, that colour space array is the deepest value written, 4 + 3 * `links` levels from the root of the form.
+// A page showing text in the first of `links` Type 3 fonts written directly, the Resources of each, object 1000 plus its index, holding the next in its Font category and a property list no procedure names, which the copy drops, and the one procedure, object 999, only selecting the next font; the last Resources hold an indexed colour space instead of a font, and with `pruned` 'deepest' only the last hold the property list, so that only their copy differs from them. `extra` adds fonts to the page's Font category, which `content` shows. Placed under a selection, that colour space array is the deepest value written, 4 + 3 * `links` levels from the root of the form.
 const CHAIN_TEXT = 'BT /F0 8 Tf 0 0 1 rg 10 10 Td (A) Tj ET';
 const chainFont = (index: number): string => type3Font(999, `${String(1000 + index)} 0 R`);
-const fontChain = (links: number, extra = '', content = CHAIN_TEXT): Uint8Array => {
+const fontChain = (links: number, extra = '', content = CHAIN_TEXT, pruned: 'every' | 'deepest' = 'every'): Uint8Array => {
   const fixture = withResources(`/Font<</F0 ${chainFont(0)}${extra}>>`, [
     { number: 999, body: streamBody('', '1000 0 d0 BT /F0 1 Tf ET') },
     ...Array.from({ length: links }, (_, index) => ({
       number: 1000 + index,
-      body: `<<${index + 1 < links ? `/Font<</F0 ${chainFont(index + 1)}>>` : '/ColorSpace<</CS[/Indexed/DeviceRGB 0<000000>]>>'}/Properties<</X<<>>>>>>`,
+      body:
+        index + 1 < links
+          ? `<</Font<</F0 ${chainFont(index + 1)}>>${pruned === 'every' ? '/Properties<</X<<>>>>' : ''}>>`
+          : '<</ColorSpace<</CS[/Indexed/DeviceRGB 0<000000>]>>/Properties<</X<<>>>>>>',
     })),
   ]);
   return textPdfBytes({
@@ -523,8 +527,16 @@ const placeChain = (bytes: Uint8Array, options: LoadOptions = {}) => {
   return () => placePage(createDocument(), source, 0, { optionalContent: { on: [] } });
 };
 
-// The keys of the Resources of the form that places page 0 of `bytes` under a selection that turns every group off, and of the Resources of each font written in them along the chain of F0 entries, read from the saved target under `maxNesting`.
-const placedChain = (bytes: Uint8Array, maxNesting: number): Array<Array<string>> => {
+// What placing page 0 of `fontChain(84, '', CHAIN_TEXT, 'deepest')`, the chain of 84 fonts of which only the deepest Resources are pruned, under a selection that turns every group off charges a budget on its source.
+const FONT_CHAIN_CHARGE = 1_260_199;
+// Places page 0 of that chain in a new document under a selection that turns every group off, under a budget of `maxProcessedBytes` on the source.
+const placeDeepChain = (maxProcessedBytes: number): void => {
+  const source = loadDocument(fontChain(84, '', CHAIN_TEXT, 'deepest'));
+  createBudget([source], { maxProcessedBytes }).run(() => placePage(createDocument(), source, 0, { optionalContent: { on: [] } }));
+};
+
+// The keys of the Resources of the form that places page 0 of `bytes` under a selection that turns every group off, and of the Resources of each font written in them along the chain of entries that starts at `first` and goes on through F0 entries, read from the saved target under `maxNesting`.
+const placedChain = (bytes: Uint8Array, maxNesting: number, first = 'F0'): Array<Array<string>> => {
   const target = createDocument();
   const form = placePage(target, loadDocument(bytes, { maxNesting }), 0, { optionalContent: { on: [] } });
   target.addPage({ mediaBox: rect(pt(0), pt(0), pt(64), pt(64)) }).draw(content => {
@@ -538,9 +550,9 @@ const placedChain = (bytes: Uint8Array, maxNesting: number): Array<Array<string>
   };
   const [[, placed] = []] = entriesOf(saved.page(0).resources().get(latin1Bytes('XObject')))?.entries() ?? [];
   const chain: Array<Array<string>> = [];
-  for (let resources = entriesOf(entriesOf(placed)?.get(latin1Bytes('Resources'))); resources !== undefined;) {
+  for (let resources = entriesOf(entriesOf(placed)?.get(latin1Bytes('Resources'))), name = first; resources !== undefined; name = 'F0') {
     chain.push([...resources.entries()].map(([key]) => latin1Text(key)));
-    const font = entriesOf(entriesOf(resources.get(latin1Bytes('Font')))?.get(latin1Bytes('F0')));
+    const font = entriesOf(entriesOf(resources.get(latin1Bytes('Font')))?.get(latin1Bytes(name)));
     resources = entriesOf(font?.get(latin1Bytes('Resources')));
   }
   return chain;
@@ -1696,6 +1708,58 @@ describe('filterLayers', () => {
       it('throws ResourceLimitError max-nesting before copying further a chain of Type 3 fonts written directly that loops back past maxNesting', () => {
         expect(placeChain(loopChain(9), { maxNesting: 30 })).toThrow(ResourceLimitError);
         expect(placeChain(loopChain(9), { maxNesting: 30 })).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
+      });
+
+      // Discovered from the page down, the chain lists its outermost holder first, so the copy of each holder is known to differ only once the one below it is.
+      it('writes the pruned Resources into every font of a chain of Type 3 fonts written directly of which only the deepest Resources are pruned', () => {
+        expect(placedChain(fontChain(6, '', CHAIN_TEXT, 'deepest'), 100)).toStrictEqual([...Array.from({ length: 6 }, () => ['Font']), ['ColorSpace']]);
+      });
+
+      // The page holds F0, which leads down the chain to the pruned Resources, and S, whose Resources are those pruned Resources.
+      it.each(['BT /S 8 Tf (A) Tj /F0 8 Tf (A) Tj ET', 'BT /F0 8 Tf (A) Tj /S 8 Tf (A) Tj ET'])(
+        'writes the pruned Resources into a holder reached through two fonts written directly in it, showing %s',
+        content => {
+          const bytes = fontChain(6, `/S ${type3Font(999, '1005 0 R')}`, content, 'deepest');
+          expect([placedChain(bytes, 100), placedChain(bytes, 100, 'S')]).toStrictEqual([
+            [...Array.from({ length: 6 }, () => ['Font']), ['ColorSpace']],
+            [['Font'], ['ColorSpace']],
+          ]);
+        },
+      );
+
+      // The pattern, drawn first, holds T, whose Resources are the pruned ones, as does object 1000 through F0; object 1000 differs only because it holds them, so a map keeping one holder for them would leave its copy unpruned.
+      it('writes the pruned Resources into each holder of them when one holder is a font Resources and another a pattern Resources', () => {
+        const fixture = withResources(`/Font<</F0 ${chainFont(0)}>>/Pattern<</P 2020 0 R>>`, [
+          { number: 999, body: streamBody('', '1000 0 d0 BT /F0 1 Tf ET') },
+          { number: 1000, body: `<</Font<</F0 ${chainFont(5)}>>>>` },
+          { number: 1005, body: '<</ColorSpace<</CS[/Indexed/DeviceRGB 0<000000>]>>/Properties<</X<<>>>>>>' },
+          {
+            number: 2020,
+            body: streamBody(
+              `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 4 4]/XStep 4/YStep 4/Resources<</Font<</T ${chainFont(5)}>>>>`,
+              'BT /T 1 Tf (A) Tj ET',
+            ),
+          },
+        ]);
+        const bytes = textPdfBytes({
+          pages: [{ content: `/Pattern cs /P scn 0 0 8 8 re f ${CHAIN_TEXT}`, resources: fixture.resources, mediaBox: '0 0 64 64' }],
+          objects: fixture.objects,
+          catalog: fixture.catalog,
+        });
+        expect(placedChain(bytes, 100)).toStrictEqual([['Font', 'Pattern'], ['Font'], ['ColorSpace']]);
+      });
+
+      // A walk that read every font written directly again until nothing more changed would read the 84 entries of the chain once for each of its 84 links.
+      it('charges each font written directly once and each holder once while it finds the copies that differ, under a budget of exactly the placement', () => {
+        expect(() => {
+          placeDeepChain(FONT_CHAIN_CHARGE);
+        }).not.toThrow();
+        expect(() => {
+          placeDeepChain(FONT_CHAIN_CHARGE - 1);
+        }).toThrow(ResourceLimitError);
+        expect(() => {
+          placeDeepChain(FONT_CHAIN_CHARGE - 1);
+        }).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
       });
 
       it('throws ResourceLimitError max-nesting, not RangeError, for a chain of 10,000 Type 3 fonts written directly at default options', () => {

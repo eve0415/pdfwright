@@ -1,5 +1,5 @@
 {
-  "revision": 92,
+  "revision": 93,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -166,7 +166,8 @@
     "placePage.selectionStreams": 10577,
     "placePage.selectionForm": 13288,
     "placePage.selectionMembership": 11075,
-    "placePage.selectionFontChain": 1303881,
+    "placePage.selectionFontChain": 1325385,
+    "placePage.selectionDeepFontChain": 1259898,
     "placePage.pagedView": 11646,
     "placePage.pagedCopy": 21301,
     "placePage.pagedViewRenderRefused": 27536,
