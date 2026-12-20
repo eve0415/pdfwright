@@ -921,6 +921,12 @@ describe('illustrator document validation', () => {
         // 30 × 10 = 20 × 15, so the matrix maps the square to a line.
         { case: 'a matrix without area', candidate: withItems([byMatrix([30, 20, 15, 10, 0, 0])], square100), outcome: 'model' },
         { case: 'a zero column', candidate: withItems([byMatrix([0, 0, 15, 10, 0, 0])], square100), outcome: 'model' },
+        // 0.3 × 0.2 = 0.1 × 0.6 exactly, while the native copy of a 3 × 7 raster writes 0.1, 0.0333333333, 0.0857142857 and 0.0285714286, whose determinant is not 0.
+        {
+          case: 'a matrix without area as given whose native copy keeps its area',
+          candidate: withItems([byMatrix([0.3, 0.1, 0.6, 0.2, 0, 0], 3, 7)], square100),
+          outcome: 'model',
+        },
         // As given, 1 + 3e-11 leaves the determinant 3e-11, but the native copy writes each entry of a 1 × 1 raster with ten fractional digits, as 1, and 1 + 3e-10 as 1.0000000003.
         {
           case: 'a matrix whose native copy rounds to one without area',
