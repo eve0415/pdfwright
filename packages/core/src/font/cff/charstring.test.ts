@@ -1096,6 +1096,20 @@ describe('walkGlyph with points past what a double holds', () => {
     // Two calls in the walk that reuses, and two in the walk again.
     expect(calls).toStrictEqual([0, 0, 0, 0]);
   });
+
+  it('refuses, in every walk, a control point a walk that reused a subroutine reaches at the largest double and one that reuses nothing past it', () => {
+    // As above, the reused line ends at 2^1023 − 2^971 and the line itself at 2^1023 − 2^970; a first control point 2^1023 further is the largest double in the walk that reuses, and infinity in one that does not.
+    const before = [...DRIFT, 0, 'rmoveto', -107, 'callgsubr', ...NEAR, 'neg', 0, 'rmoveto', -107, 'callgsubr', HALF, 0, HALF, 'neg', 0, 0, 0] as const;
+    const font = fontOf(program(...before, 'rrcurveto', 'endchar'), { globals: [LINE] });
+    const at = program(...before).length;
+    expect([
+      refusal(font, 'glyph', { skipBounds: true }),
+      refusal(font, 'glyph', { skipBounds: true, moveTo: () => undefined }),
+      refusal(font),
+      refusal(font, 'glyph', { moveTo: () => undefined }),
+    ]).toStrictEqual([invalidAt(at), invalidAt(at), invalidAt(at), invalidAt(at)]);
+  });
+
 });
 
 // The offset of a charstring's first byte in the CFF table.
