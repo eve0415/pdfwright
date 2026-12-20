@@ -533,7 +533,7 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * A program the descriptor embeds whose stream states its decoded length, Length1 for FontFile2 or else DL, as a direct positive integer no greater than that limit, has the store make room for that length and PROGRAM_BYTES before it is decoded, dropping unpinned programs least recently used first, and nothing when the length does not fit beside the pinned programs; a length that understates leaves the rest to be dropped once the program is counted, and one that overstates drops programs that are then read again when needed, charged again.
  * A program, or a part of it parsed on demand, that does not fit the store beside its pinned programs gives `not-kept` for the program and for every glyph that needs it, and is not kept; so does a program decoding past the bytes the store holds when that is less than `maxDecodedBytes`. What cannot be drawn or kept is also remembered by the returned value, so that it is not read again for the font. A component glyph of a TrueType program is kept for reuse only once the store counts REUSED_UNIT_BYTES for each unit it counts against MAX_REUSED_POINTS, dropping other programs to make room; one that does not fit beside the pinned programs is not kept, and its glyph is drawn all the same, the component read again, charged again, wherever it is placed again.
  * Each glyph's result is kept in `cache` under the font's instance key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point and OUTLINE_COMPONENT_BYTES per component record, also when the read throws or is refused; a result taken from the cache charges nothing.
- * A program that cannot be read, including a damaged built-in Encoding, and a glyph whose charstring or glyf entry cannot be read, give `cannot-draw`. An outline past the limits of GlyphPathBuilder and readTrueTypeOutlines gives `refused`, and the glyph index is kept with the program, with the limit it passed, which gives `refused` for it again without reading it or charging anything, whatever code or font selects it, with the error of the first glyph the program refused for that limit, while the store keeps the program and has room for them; these are kept apart from `cache`, whose evictions would read the glyph again, and number at most the glyphs of the program.
+ * A program that cannot be read, including a damaged built-in Encoding, and a glyph whose charstring or glyf entry cannot be read or whose outline has a point no double holds once mapped to glyph space, give `cannot-draw`. An outline past the limits of GlyphPathBuilder and readTrueTypeOutlines gives `refused`, and the glyph index is kept with the program, with the limit it passed, which gives `refused` for it again without reading it or charging anything, whatever code or font selects it, with the error of the first glyph the program refused for that limit, while the store keeps the program and has room for them; these are kept apart from `cache`, whose evictions would read the glyph again, and number at most the glyphs of the program.
  * Only ResourceLimitError is thrown, for a decoded stream past maxDecodedBytes and for the processed-bytes meter. Only when the bytes the store holds are less than `maxDecodedBytes`, so that the program is decoded under the store's bound, are the objects its Filter and DecodeParms name read before the decode, under the document's limits, so that a limit met reading them, such as an object stream decoding past maxDecodedBytes, is thrown rather than taken for the program passing the store's bound; where the document's cache has dropped those objects by the time the decode reads them, parsing them again is charged again. Under `maxDecodedBytes` itself the decode alone reads them, once.
  */
 export const fontOutlines = (
@@ -769,13 +769,11 @@ export const fontOutlines = (
     const components = work.components;
     try {
       const { path, advance, matrix } = draw();
-      result = {
-        kind: 'outline',
-        glyph: index,
-        path: transformPath(path, matrix),
-        programAdvance: advance === undefined ? undefined : advance * matrix[0],
-        pdfWidth: pdfWidthOf(glyph),
-      };
+      const placed = transformPath(path, matrix);
+      // Finite outline points and a finite matrix can multiply, or a seac accent's offset add, to a point no double holds (ISO 32000-1:2008, 9.2.4); such an outline cannot be drawn.
+      result = placed.points.every(value => Number.isFinite(value))
+        ? { kind: 'outline', glyph: index, path: placed, programAdvance: advance === undefined ? undefined : advance * matrix[0], pdfWidth: pdfWidthOf(glyph) }
+        : cannotDraw(glyph, 'damaged', `glyph ${String(index)} has an outline point no double holds in glyph space`);
     } catch (error) {
       if (error instanceof CharstringRefusalError) {
         result = cannotDraw(glyph, 'damaged', error.message, error.offset);

@@ -16,7 +16,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
-import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
+import { charstringPowerOfTwo, dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
 import { loadMisplaced } from '../../testing/unreadableContent.ts';
 import { outlineFont } from '../drawFont.ts';
@@ -471,6 +471,35 @@ describe('cannot-draw', () => {
       ]);
     },
   );
+
+  it('gives damaged for a glyph whose Font DICT FontMatrix, with the Top DICT one, maps its finite outline past what a double holds, and the outline of one under another Font DICT', () => {
+    // [10^305 10^305 −10^305 10^305 0 0] maps x = 200 to infinity and adds −infinity for y = 10, giving NaN, once glyph space takes 1,000 units to the text space unit (ISO 32000-1:2008, 9.2.4).
+    const bytes = cffTable({
+      glyphs: [CFF_GLYPHS[0], { ...CFF_GLYPHS[1], cid: 5 }, { ...CFF_GLYPHS[2], cid: 6, fd: 1 }],
+      keying: { kind: 'cid', fontDicts: [{}, { fontMatrix: [1e305, 1e305, -1e305, 1e305, 0, 0] }] },
+    });
+    expect(outlinesOf(type0Font('/Identity-H', CID_FONT_TYPE0), cidFontType0C(bytes), codes(5, 6)).map(summary)).toStrictEqual([
+      widthOf(CID_OUTLINES[1], 1000),
+      cannotDraw('damaged', 1000),
+    ]);
+  });
+
+  it('gives damaged for a seac glyph whose accent offset moves the accent past what a double holds, and the outline of its base glyph', () => {
+    // A's endchar places C, which starts at x = 2^1023, 2^1023 further right (Adobe Technical Note #5177, Appendix C), over B, codes 66 and 67 of StandardEncoding.
+    const half = charstringPowerOfTwo(1023);
+    const bytes = cffTable({
+      glyphs: [
+        CFF_GLYPHS[0],
+        { advance: 500, sid: 34, data: [...half, ...[0, 66, 67].flatMap(dictNumber), 14] },
+        { ...CFF_GLYPHS[2], sid: 35 },
+        { advance: 400, sid: 36, data: [...half, ...dictNumber(0), 21, ...[0, 100].flatMap(dictNumber), 5, 14] },
+      ],
+    });
+    expect(outlinesOf(simpleFont('Type1', `/Encoding/WinAnsiEncoding${WIDTHS}`), type1C(bytes), 'AB').map(summary)).toStrictEqual([
+      cannotDraw('damaged', 500),
+      widthOf(CFF_OUTLINES[2], 250),
+    ]);
+  });
 
   it('gives cff2, with no error reason, for an OpenType program with a CFF2 table and no CFF or glyf table, which is refused without an error', () => {
     const options = { name: 'Test', glyphs: CFF_GLYPHS, characters: [] };
