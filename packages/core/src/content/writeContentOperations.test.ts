@@ -321,6 +321,18 @@ describe('writeContentOperations', () => {
       expect(untypedRefusal('n', 'name')).toEqual(content(1));
     });
 
+    it('refuses an undefined operand, parameter or dictionary value, and leaves an undefined array item to the writer as a hole', () => {
+      expect(untypedRefusal('n', undefined)).toEqual(content(1));
+      const holed: Array<unknown> = [];
+      holed[1] = integer(1);
+      // @ts-expect-error -- a caller without type checking can pass any value.
+      expect(refusal([operation('q'), { operator: 'n', operands: holed }])).toEqual(content(1));
+      // @ts-expect-error -- a caller without type checking can pass any value.
+      expect(refusal([operation('q'), { operator: 'BI', operands: [], inlineImage: { parameters: [undefined], data: latin1Bytes('a') } }])).toEqual(content(1));
+      expect(untypedRefusal('BDC', { kind: 'dictionary', entries: new Map([[latin1Bytes('A'), undefined]]) })).toEqual(content(1));
+      expect(untypedRefusal('n', { kind: 'array', items: [undefined] })).toEqual({ reason: 'sparse-array', operation: '1' });
+    });
+
     it('writes a real whose value is a length, which serializeObject accepts too', () => {
       expect(written([operation('n', { kind: 'real', value: pt(1.5) })])).toBe('1.5 n\n');
     });

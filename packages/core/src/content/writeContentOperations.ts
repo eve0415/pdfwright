@@ -156,11 +156,16 @@ const checkOperand = (operand: ContentOperand, index: number): void => {
     return;
   }
   let values = 0;
-  const pending: Array<{ readonly value: PdfDirectObject | undefined; readonly nested: boolean }> = [{ value: operand, nested: false }];
+  const pending: Array<{ readonly value: PdfDirectObject | undefined; readonly nested: boolean; readonly fromArray: boolean }> = [
+    { value: operand, nested: false, fromArray: false },
+  ];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    const { value, nested } = next;
-    // A hole is left for the writer, which refuses it as `sparse-array`.
+    const { value, nested, fromArray } = next;
+    // A hole in an array is left for the writer, which refuses it as `sparse-array`; an operand, a parameter or a dictionary value is read before the writer could.
     if (value === undefined) {
+      if (!fromArray) {
+        refuse(index, 'has a value of no operand kind, or one whose fields are not of the types its kind gives them');
+      }
       continue;
     }
     if (++values > CONTENT_VALUE_LIMIT.max) {
@@ -176,12 +181,12 @@ const checkOperand = (operand: ContentOperand, index: number): void => {
       checkName(value.bytes, index);
     } else if (value.kind === 'array') {
       for (const item of value.items) {
-        pending.push({ value: item, nested: true });
+        pending.push({ value: item, nested: true, fromArray: true });
       }
     } else if (value.kind === 'dictionary') {
       for (const [key, entry] of value.entries.entries()) {
         checkName(key, index);
-        pending.push({ value: entry, nested: true });
+        pending.push({ value: entry, nested: true, fromArray: false });
       }
     }
   }
