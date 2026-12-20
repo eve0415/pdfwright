@@ -9,10 +9,12 @@ import path from 'node:path';
 import { text } from 'node:stream/consumers';
 
 import { loadDocument, pdfDate } from '@pdfwright/core';
+import { renderPage as renderPixels } from '@pdfwright/core/render';
 import { describe, expect, it } from 'vitest';
 
-import { parsePam, parseTiff, readPlate, renderPlates, renderRgbPixel, sampleIndex } from '../../../../scripts/plateOracle.ts';
+import { parsePam, parseTiff, readPlate, renderGsCmykPixel, renderPlates, renderRgbPixel, sampleIndex } from '../../../../scripts/plateOracle.ts';
 import { readerReports } from '../../../../scripts/readerOracle.ts';
+import { CORNER_COLOURS, MATRIX_PLACEMENTS, MATRIX_PLACEMENT_NAMES, cornerRaster } from '../testing/matrixRasters.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 0, second: 0, offset: 'Z' });
@@ -788,6 +790,51 @@ describe('registration plate oracle', () => {
         spotAlone: [0, 0, 0, 0, 255],
         processAlone: [51, 102, 153, 204, 0],
       });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+const classOf = (pixel: ReadonlyArray<number>): ReadonlyArray<boolean> => pixel.slice(0, 3).map(channel => channel > 128);
+
+describe('matrix raster render oracle', () => {
+  // ISO 32000-1:2008, 8.9.4: the image matrix maps the image's unit square to the page with its first row along v = 1, so the centre of the sample in column i and row j, rows counted down, lands at M·((i + ½)/W, 1 − (j + ½)/H).
+  const corners = [
+    { corner: 'topLeft', i: 0, j: 0 },
+    { corner: 'topRight', i: 2, j: 0 },
+    { corner: 'bottomLeft', i: 0, j: 1 },
+    { corner: 'bottomRight', i: 2, j: 1 },
+  ] as const;
+  // Cyan, magenta, yellow and black each leave a different set of RGB channels above the middle of their range.
+  const rgbClass = {
+    topLeft: [false, true, true],
+    topRight: [true, false, true],
+    bottomLeft: [true, true, false],
+    bottomRight: [false, false, false],
+  } as const;
+
+  it.each(MATRIX_PLACEMENT_NAMES)('puts each corner pixel of a raster placed %s where its matrix maps it, in renderPage, Ghostscript and MuPDF', async name => {
+    const [a, b, c, d, e, f] = MATRIX_PLACEMENTS[name];
+    const bytes = writeIllustratorPdf({
+      artboards: [{ width: 100, height: 100 }],
+      layers: [{ name: 'Image', items: [cornerRaster(MATRIX_PLACEMENTS[name])] }],
+      lastModified: date,
+    });
+    const rendered = renderPixels(loadDocument(bytes), 0, { size: { kind: 'resolution', pixelsPerInch: 72 } });
+    const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-matrix-'));
+    try {
+      const file = path.join(directory, 'matrix.pdf');
+      await writeFile(file, bytes);
+      for (const { corner, i, j } of corners) {
+        const [u, v] = [(i + 0.5) / 3, 1 - (j + 0.5) / 2];
+        // At 72 dpi a device pixel is one point, counted from the top of the 100 pt page.
+        const [x, y] = [Math.floor(a * u + c * v + e), Math.floor(100 - (b * u + d * v + f))];
+        const at = (y * rendered.width + x) * 4;
+        expect(classOf([...rendered.rgba.subarray(at, at + 3)]), `renderPage ${corner}`).toStrictEqual(rgbClass[corner]);
+        expect(await renderGsCmykPixel(file, path.join(directory, 'gs.tif'), x, y), `Ghostscript ${corner}`).toStrictEqual(CORNER_COLOURS[corner]);
+        expect(classOf(await renderRgbPixel(file, path.join(directory, 'mupdf.pam'), x, y)), `MuPDF ${corner}`).toStrictEqual(rgbClass[corner]);
+      }
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

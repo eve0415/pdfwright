@@ -1,4 +1,17 @@
-import type { Artboard, Coordinate, Fill, IllustratorDocument, Item, Layer, PathItem, RasterItem, SpotColor, Subpath } from './illustratorDocument.ts';
+import type {
+  Artboard,
+  Coordinate,
+  Fill,
+  IllustratorDocument,
+  Item,
+  Layer,
+  PathItem,
+  RasterBounds,
+  RasterItem,
+  RasterMatrix,
+  SpotColor,
+  Subpath,
+} from './illustratorDocument.ts';
 import type { ImagePlane } from '@pdfwright/core';
 
 import { UnsupportedFeatureError, ValidationError, createDocument, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
@@ -21,7 +34,7 @@ const square: Subpath = {
   ],
 };
 const path: PathItem = { kind: 'path', geometry: { subpaths: [square] }, fill: { paint: { kind: 'spot', spot } } };
-const raster: RasterItem = {
+const raster: RasterItem & { readonly bounds: RasterBounds } = {
   kind: 'raster',
   width: 2,
   height: 1,
@@ -69,6 +82,15 @@ const withStart = (x: unknown, y: unknown, artboard: Artboard = board): Illustra
   ]);
 const bled = (width: number, height: number, bleed: unknown): IllustratorDocument => corrupt({ ...document, artboards: [{ width, height }] }, 'bleed', bleed);
 const placed = (width: number, height: number): RasterItem => ({ ...raster, bounds: { x: 8232, y: 8282, width, height } });
+
+const byMatrix = (matrix: RasterMatrix, width = 2, height = 1): RasterItem => ({
+  kind: 'raster',
+  width,
+  height,
+  matrix,
+  color: { space: 'cmyk', samples: new Uint8Array(width * height * 4) },
+  alpha: new Uint8Array(width * height),
+});
 
 const planeOf = (width: number, height: number, components: 1 | 3 | 4): ImagePlane => {
   const encoder = createImagePlaneEncoder({ width, height, components });
@@ -772,7 +794,7 @@ describe('illustrator document validation', () => {
   });
 
   describe('rasters', () => {
-    const sized = (width: number, height: number): RasterItem => {
+    const sized = (width: number, height: number): typeof raster => {
       const pixels = Math.max(0, Math.round(width * height));
       return { ...raster, width, height, color: { space: 'cmyk', samples: new Uint8Array(pixels * 4) }, alpha: new Uint8Array(pixels) };
     };
@@ -880,6 +902,49 @@ describe('illustrator document validation', () => {
       },
     ] as const)('gives a raster with $case the outcome $outcome', ({ candidate, outcome }) => {
       expect(outcomeOf(candidate)).toBe(outcome);
+    });
+
+    describe('placed by a matrix', () => {
+      const square100 = { width: 100, height: 100 };
+      // A 100 pt artboard puts the canvas's left edge at x = −8141 and its right edge at 8242. [6 8 −4 3] turns the raster so that its rightmost corner is (e + a, f + b) and its leftmost (e + c, f + d).
+      it.each([
+        { case: 'both bounds and a matrix', candidate: withUntypedItems([{ ...raster, matrix: [6, 8, -4, 3, 0, 0] }]), outcome: 'model' },
+        { case: 'neither bounds nor a matrix', candidate: withUntypedItems([{ ...byMatrix([6, 8, -4, 3, 0, 0]), matrix: undefined }]), outcome: 'model' },
+        { case: 'an entry that is not finite', candidate: withItems([byMatrix([6, 8, -4, Number.POSITIVE_INFINITY, 0, 0])]), outcome: 'model' },
+        {
+          case: 'an entry that is not a number',
+          candidate: withUntypedItems([{ ...byMatrix([6, 8, -4, 3, 0, 0]), matrix: [6, 8, -4, '3', 0, 0] }]),
+          outcome: 'model',
+        },
+        { case: 'five entries', candidate: withUntypedItems([{ ...byMatrix([6, 8, -4, 3, 0, 0]), matrix: [6, 8, -4, 3, 0] }]), outcome: 'model' },
+        { case: 'a turned matrix', candidate: withItems([byMatrix([6, 8, -4, 3, 0, 0])], square100), outcome: 'accepted' },
+        // 30 × 10 = 20 × 15, so the matrix maps the square to a line.
+        { case: 'a matrix without area', candidate: withItems([byMatrix([30, 20, 15, 10, 0, 0])], square100), outcome: 'model' },
+        { case: 'a zero column', candidate: withItems([byMatrix([0, 0, 15, 10, 0, 0])], square100), outcome: 'model' },
+        // 0.3 × 0.2 = 0.1 × 0.6 exactly, while the native copy of a 3 × 7 raster writes 0.1, 0.0333333333, 0.0857142857 and 0.0285714286, whose determinant is not 0.
+        {
+          case: 'a matrix without area as given whose native copy keeps its area',
+          candidate: withItems([byMatrix([0.3, 0.1, 0.6, 0.2, 0, 0], 3, 7)], square100),
+          outcome: 'model',
+        },
+        // As given, 1 + 3e-11 leaves the determinant 3e-11, but the native copy writes each entry of a 1 × 1 raster with ten fractional digits, as 1, and 1 + 3e-10 as 1.0000000003.
+        {
+          case: 'a matrix whose native copy rounds to one without area',
+          candidate: withItems([byMatrix([1, 1, 1, 1 + 3e-11, 0, 0], 1, 1)], square100),
+          outcome: 'model',
+        },
+        {
+          case: 'a matrix whose native copy keeps its area',
+          candidate: withItems([byMatrix([1, 1, 1, 1 + 3e-10, 0, 0], 1, 1)], square100),
+          outcome: 'accepted',
+        },
+        { case: 'its rightmost corner on the canvas edge', candidate: withItems([byMatrix([6, 8, -4, 3, 8236, 0])], square100), outcome: 'accepted' },
+        { case: 'its rightmost corner past the canvas edge', candidate: withItems([byMatrix([6, 8, -4, 3, 8236.001, 0])], square100), outcome: 'model' },
+        { case: 'its leftmost corner on the canvas edge', candidate: withItems([byMatrix([6, 8, -4, 3, -8137, 0])], square100), outcome: 'accepted' },
+        { case: 'its leftmost corner past the canvas edge', candidate: withItems([byMatrix([6, 8, -4, 3, -8137.001, 0])], square100), outcome: 'model' },
+      ] as const)('gives a raster with $case the outcome $outcome', ({ candidate, outcome }) => {
+        expect(outcomeOf(candidate)).toBe(outcome);
+      });
     });
 
     // The field is not one of a CMYK raster's, so it is refused as every unknown field is, whichever value it has.

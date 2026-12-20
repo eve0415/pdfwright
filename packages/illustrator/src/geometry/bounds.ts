@@ -1,8 +1,21 @@
-import type { Coordinate, IllustratorDocument, Item, Layer, PathGeometry, Point, RasterItem, Segment, Stroke, Subpath } from '../model/illustratorDocument.ts';
+import type {
+  Coordinate,
+  IllustratorDocument,
+  Item,
+  Layer,
+  PathGeometry,
+  Point,
+  RasterItem,
+  RasterPlacement,
+  Segment,
+  Stroke,
+  Subpath,
+} from '../model/illustratorDocument.ts';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
+import { matrixCorners } from '../model/rasterMatrix.ts';
 
 export interface Bounds {
   readonly minX: number;
@@ -250,16 +263,25 @@ const strokedBounds = (geometry: PathGeometry, stroke: Stroke | undefined): Boun
   return stroked;
 };
 
-/** The bounds of what an item draws, in model coordinates, or `undefined` for a group that draws nothing. */
-export const itemBounds = (item: Item): Bounds | undefined => {
+/** The bounds of a raster in model coordinates: its bounds, or the four corners of its matrix's parallelogram (ISO 32000-1:2008, 8.9.4). */
+export const rasterBounds = (item: RasterItem): Bounds => {
+  if (item.matrix !== undefined) {
+    const [first, ...rest] = matrixCorners(item.matrix);
+    return rest.reduce((bounds, [x, y]) => includePoint(bounds, x, y), { minX: first[0], minY: first[1], maxX: first[0], maxY: first[1] });
+  }
+  const x = number(item.bounds.x);
+  const y = number(item.bounds.y);
+  return { minX: x, minY: y, maxX: x + number(item.bounds.width), maxY: y + number(item.bounds.height) };
+};
+
+/** The bounds of what an item draws, in model coordinates, or `undefined` for a group that draws nothing; `raster` bounds each raster. */
+export const itemBounds = (item: Item, raster: (item: RasterItem) => Bounds = rasterBounds): Bounds | undefined => {
   switch (item.kind) {
     case 'path': {
       return strokedBounds(item.geometry, item.stroke);
     }
     case 'raster': {
-      const x = number(item.bounds.x);
-      const y = number(item.bounds.y);
-      return { minX: x, minY: y, maxX: x + number(item.bounds.width), maxY: y + number(item.bounds.height) };
+      return raster(item);
     }
     case 'clipGroup': {
       return pathBounds(item.clip);
@@ -267,7 +289,7 @@ export const itemBounds = (item: Item): Bounds | undefined => {
     case 'group': {
       let bounds: Bounds | undefined;
       for (const child of item.items) {
-        const next = itemBounds(child);
+        const next = itemBounds(child, raster);
         if (next !== undefined) {
           bounds = union(bounds, next);
         }
@@ -284,7 +306,8 @@ export const itemBounds = (item: Item): Bounds | undefined => {
 export interface WrittenNumbers {
   readonly point: (point: Point) => Point;
   readonly width: (width: Coordinate) => number;
-  readonly raster: (item: RasterItem) => RasterItem['bounds'];
+  /** The placement written for a raster, of the same variant as the raster's own. */
+  readonly raster: (item: RasterItem) => RasterPlacement;
 }
 
 const writtenSubpath = (subpath: Subpath, written: WrittenNumbers): Subpath => ({
@@ -310,7 +333,14 @@ export const writtenItem = (item: Item, written: WrittenNumbers): Item => {
       return item.stroke === undefined ? { ...item, geometry } : { ...item, geometry, stroke: { ...item.stroke, width: written.width(item.stroke.width) } };
     }
     case 'raster': {
-      return { ...item, bounds: written.raster(item) };
+      const placement = written.raster(item);
+      if (item.matrix === undefined && placement.bounds !== undefined) {
+        return { ...item, bounds: placement.bounds };
+      }
+      if (item.bounds === undefined && placement.matrix !== undefined) {
+        return { ...item, matrix: placement.matrix };
+      }
+      throw new Error('a written raster placement must keep its variant');
     }
     case 'clipGroup': {
       // A clipping group is bounded by its clipping path alone.
@@ -342,9 +372,9 @@ export const visibleBounds = (layers: ReadonlyArray<Layer>, bound: (item: Item) 
   return bounds;
 };
 
-/** Returns the union of the visible layers' art in the numbers an output writes for it, or `undefined` when no visible object contributes bounds. */
-export const writtenArtBounds = (layers: ReadonlyArray<Layer>, written: WrittenNumbers): Bounds | undefined =>
-  visibleBounds(layers, item => itemBounds(writtenItem(item, written)));
+/** Returns the union of the visible layers' art in the numbers an output writes for it, with each raster bounded by `raster`, or `undefined` when no visible object contributes bounds. */
+export const writtenArtBounds = (layers: ReadonlyArray<Layer>, written: WrittenNumbers, raster?: (item: RasterItem) => Bounds): Bounds | undefined =>
+  visibleBounds(layers, item => itemBounds(writtenItem(item, written), raster));
 
 /** Returns the union of visible art, or the artboard when no visible object contributes bounds. */
 export const artBounds = (document: IllustratorDocument): Bounds =>

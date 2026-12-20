@@ -46,7 +46,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `native-raster-colour` — The Illustrator native raster has unsupported colour.
  * - `native-raster-format` — The Illustrator native raster format cannot be sized, for example because it does not use eight bits per component.
  * - `native-raster-overprint` — The Illustrator native raster overprints.
- * - `native-raster-transform` — The Illustrator native raster has an unsupported transform.
+ * - `native-raster-transform` — The Illustrator native raster has a placement without area.
  * - `native-text` — The Illustrator native object is text.
  * - `native-unpainted-path` — The Illustrator native path has neither fill nor stroke.
  * - `nchannel-process` — An NChannel Process uses an RGB colour space.

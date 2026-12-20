@@ -2,11 +2,14 @@ import type { RasterItem, RasterSamples, SpotColor } from '../model/illustratorD
 import type { NativeRasterOptions } from './writeRaster.ts';
 import type { FlateRunOptions, ImagePlane } from '@pdfwright/core';
 
-import { ResourceLimitError, ValidationError, contiguousStreamBytes, createImagePlaneEncoder, joinFlateRuns, md5 } from '@pdfwright/core';
+import { ResourceLimitError, ValidationError, contiguousStreamBytes, createImagePlaneEncoder, joinFlateRuns, md5, pdfDate } from '@pdfwright/core';
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { isUint8Array } from '../isUint8Array.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
+import { MATRIX_PLACEMENTS, cornerRaster } from '../testing/matrixRasters.ts';
+import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { nameBasedUuid, nameBasedUuidOfDigest } from './nameBasedUuid.ts';
 import { createNativeWriter } from './nativeWriter.ts';
@@ -371,5 +374,68 @@ describe('raster identifiers', () => {
     const identifiers = [fast, standard, changed].map(plane => uuids(render(spotRaster(plane, 'ink', opaque), form)).color);
     expect(identifiers[0]).toBe(identifiers[1]);
     expect(identifiers[2]).not.toBe(identifiers[1]);
+  });
+});
+
+const date = pdfDate({ year: 2026, month: 12, day: 21, hour: 0, minute: 0, second: 0, offset: 'Z' });
+// A document of one raster on a 100 pt square artboard, written whole.
+const written = (item: RasterItem, compatibility: 'pdf' | 'illustrator-17'): Uint8Array =>
+  writeIllustratorPdf({ artboards: [{ width: 100, height: 100 }], layers: [{ name: 'Image', items: [item] }], lastModified: date }, { compatibility });
+
+// ISO 32000-1:2008, 8.9.4 and the Xh of Illustrator's Adobe_ColorImage_AI6 procset: an image matrix [a b c d e f] of a W × H raster is stored as [a/W b/W c/H d/H e+c f+d], here for 3 × 2 pixels.
+describe('native rasters placed by a matrix', () => {
+  it.each([
+    { name: 'upright', matrix: '[ 10 0 0 6 40 62 ]' },
+    { name: 'mirroredInX', matrix: '[ -10 0 0 6 70 62 ]' },
+    { name: 'mirroredInY', matrix: '[ 10 0 0 -6 40 50 ]' },
+    { name: 'quarterTurnAnticlockwise', matrix: '[ 0 10 -6 0 40 50 ]' },
+    { name: 'quarterTurnClockwise', matrix: '[ 0 -10 6 0 52 80 ]' },
+    { name: 'turned30', matrix: '[ 8.6602540378 5 -3 5.1961524227 40 60.3923048454 ]' },
+    { name: 'skewed', matrix: '[ 10 0 4 6 48 62 ]' },
+  ] as const)('writes the Xh and size lines of a raster placed $name', ({ name, matrix }) => {
+    expect(latin1(render(cornerRaster(MATRIX_PLACEMENTS[name]), { itemPath: 'layer/0' }))).toContain(
+      `\r/DeviceCMYK XN\r${matrix} 3 2 0 Xh\r${matrix} 0 0 3 2 3 2 8 4 1 18 1 0 4 4 0 0\r`,
+    );
+  });
+
+  it('moves the matrix origin by the y offset', () => {
+    expect(latin1(render(cornerRaster(MATRIX_PLACEMENTS.turned30), { itemPath: 'layer/0', yOffset: -70 }))).toContain(
+      '\r[ 8.6602540378 5 -3 5.1961524227 40 -9.6076951546 ] 3 2 0 Xh\r',
+    );
+  });
+
+  // The original scale is the length of the first native column, a pixel's width along its row, whatever its direction.
+  it.each([
+    { name: 'quarterTurnClockwise', scale: '10' },
+    { name: 'mirroredInX', scale: '10' },
+  ] as const)('writes the original scale of a raster placed $name as the length of its first column', ({ name, scale }) => {
+    expect(latin1(render(cornerRaster(MATRIX_PLACEMENTS[name]), { itemPath: 'layer/0' }))).toContain(`\r%_${scale} /Real (Raster Art Original Scale) ,\r`);
+  });
+
+  describe('properties', () => {
+    const placement = fc.record({
+      pixels: fc.tuple(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 4 })),
+      x: fc.double({ min: -50, max: 150, noNaN: true }),
+      y: fc.double({ min: -50, max: 150, noNaN: true }),
+      width: fc.double({ min: 0.01, max: 100, noNaN: true }),
+      height: fc.double({ min: 0.01, max: 100, noNaN: true }),
+    });
+
+    it.each(['pdf', 'illustrator-17'] as const)('writes an upright matrix as the bounds it fills, at compatibility %s', compatibility => {
+      fc.assert(
+        fc.property(placement, ({ pixels: [columns, rows], x, y, width, height }) => {
+          const fields = {
+            kind: 'raster',
+            width: columns,
+            height: rows,
+            color: { space: 'cmyk', samples: new Uint8Array(columns * rows * 4).fill(90) },
+            alpha: new Uint8Array(columns * rows).fill(200),
+          } as const;
+          expect(written({ ...fields, matrix: [width, 0, 0, height, x, y] }, compatibility)).toStrictEqual(
+            written({ ...fields, bounds: { x, y, width, height } }, compatibility),
+          );
+        }),
+      );
+    });
   });
 });

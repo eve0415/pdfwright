@@ -21,6 +21,7 @@ import {
   blendManualCheckModel,
   manualCheckModel,
   nonPrintingLayerManualCheckModel,
+  matrixRasterManualCheckModel,
   registrationManualCheckModel,
 } from '../packages/illustrator/src/testing/manualCheckModel.ts';
 import { normalizeModel } from '../packages/illustrator/src/testing/normalizeModel.ts';
@@ -397,6 +398,15 @@ describe('illustrator manual-check file set', () => {
         [{ kind: 'registration', tint: 1 - 0.7 }, undefined],
         [undefined, { kind: 'registration', tint: 1 }],
       ]);
+      expect(read.skipped).toStrictEqual([]);
+    });
+  });
+
+  it('writes the matrix-raster variant, which reads back with each raster placed as written', async () => {
+    await withManualCheckSet(async (directory, names) => {
+      expect(names).toContain('21-matrix-rasters.pdf');
+      const read = readIllustratorPdf(await readFile(path.join(directory, '21-matrix-rasters.pdf')));
+      expect(read.document).toStrictEqual(normalizeModel(matrixRasterManualCheckModel()));
       expect(read.skipped).toStrictEqual([]);
     });
   });

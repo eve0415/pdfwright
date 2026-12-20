@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { writeNative } from '../native/writeNative.ts';
+import { MATRIX_PLACEMENTS, cornerRaster } from '../testing/matrixRasters.ts';
 import {
   artDictionary,
   artboardEntry,
@@ -2975,10 +2976,55 @@ describe('skipped content', () => {
   });
 
   describe('rasters', () => {
+    // The native matrix N places sample (i, j), rows counted down, at N·(i, −j), so for this 1 × 1 raster the image matrix is [T0 T1 T2 T3 T4 − T2 T5 − T3] (ISO 32000-1:2008, 8.9.4).
     it.each([
-      { case: 'mirrored', kind: 'raster-transform', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ -3 0 0 4 4 6 ] 1 1 0 Xh' },
-      { case: 'rotated', kind: 'raster-transform', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ 0 3 -4 0 5 6 ] 1 1 0 Xh' },
-      { case: 'upside down', kind: 'raster-transform', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ 3 0 0 -4 1 2 ] 1 1 0 Xh' },
+      { case: 'mirrored', native: '[ -3 0 0 4 4 6 ]', matrix: [-3, 0, 0, 4, 4, 2] },
+      { case: 'rotated', native: '[ 0 3 -4 0 5 6 ]', matrix: [0, 3, -4, 0, 9, 6] },
+      { case: 'upside down', native: '[ 3 0 0 -4 1 2 ]', matrix: [3, 0, 0, -4, 1, 6] },
+      { case: 'skewed', native: '[ 3 0 2 4 1 6 ]', matrix: [3, 0, 2, 4, -1, 2] },
+    ] as const)('reads a CMYK raster $case by its matrix', ({ native, matrix }) => {
+      const read = readNative(edited(nativeBytes, '[ 3 0 0 4 1 6 ] 1 1 0 Xh', `${native} 1 1 0 Xh`), date);
+      const clip = read.document.layers[1]?.items[4];
+      expect(clip?.kind === 'clipGroup' ? clip.items : undefined).toStrictEqual([
+        { kind: 'raster', locked: false, width: 1, height: 1, matrix, color: { space: 'cmyk', samples: Uint8Array.of(1, 2, 3, 4) }, alpha: Uint8Array.of(128) },
+      ]);
+      expect(read.skipped).toStrictEqual([]);
+    });
+
+    it('reads a 3 × 2 raster turned a quarter turn anticlockwise by its matrix, its columns along y', () => {
+      const turned = cornerRaster(MATRIX_PLACEMENTS.quarterTurnAnticlockwise);
+      const bytes = writeNative({ ...document, layers: [{ name: 'Design', items: [turned] }] }).bytes;
+      expect(latin1.decode(bytes)).toContain('\r[ 0 10 -6 0 40 50 ] 3 2 0 Xh\r');
+      expect(readNative(bytes, date).document.layers[0]?.items).toStrictEqual([{ ...turned, locked: false, matrix: [0, 30, -12, 0, 52, 50] }]);
+    });
+
+    // 0.000000000062 × 1 = 0.000000000031 × 2, so the tokens as read are without area, while the matrix read from them, [1.86e-10 9.3e-11 4 2 36 48] in binary, and its rewrite at ten fractional digits are not.
+    it('leaves out a 3 × 2 CMYK raster whose native tokens are without area while the matrix read from them is not', () => {
+      const turned = writeNative({ ...document, layers: [{ name: 'Design', items: [cornerRaster(MATRIX_PLACEMENTS.quarterTurnAnticlockwise)] }] }).bytes;
+      const bytes = edited(turned, '[ 0 10 -6 0 40 50 ] 3 2 0 Xh', '[ 0.000000000062 0.000000000031 2 1 40 50 ] 3 2 0 Xh');
+      const read = readNative(bytes, date);
+      expect(read.document.layers[0]?.items).toStrictEqual([]);
+      expect(read.skipped).toStrictEqual([{ kind: 'raster-transform', count: 1, firstOffset: lastLine(bytes, '%AI5_File:') }]);
+      expect(refusal(bytes)).toMatchObject({ reason: 'native-raster-transform' });
+    });
+
+    it('refuses a native raster matrix whose entry the native copy cannot write', () => {
+      const bytes = edited(nativeBytes, '[ 3 0 0 4 1 6 ] 1 1 0 Xh', '[ 1e15 1 0 4 1 6 ] 1 1 0 Xh');
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ offset: offsetOf(bytes, '[ 1e15 1') });
+    });
+
+    it('reads an upright native raster by its bounds', () => {
+      const read = readNative(nativeBytes, date);
+      const clip = read.document.layers[1]?.items[4];
+      expect(clip?.kind === 'clipGroup' ? clip.items[0] : undefined).toHaveProperty('bounds', { x: 1, y: 2, width: 3, height: 4 });
+    });
+
+    // 3 × 2 = 6 × 1 exactly, so the first matrix maps the square to a line, and the second's first column has no length.
+    it.each([
+      { case: 'without area', kind: 'raster-transform', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ 3 6 1 2 1 6 ] 1 1 0 Xh' },
+      { case: 'with a zero column', kind: 'raster-transform', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ 0 0 1 4 1 6 ] 1 1 0 Xh' },
       { case: 'under a transparency', kind: 'object-transparency', needle: 'q\r0 1 0 0 0 Xy\r', replacement: 'q\r0 0.5 0 0 0 Xy\r' },
     ] as const)('leaves out a CMYK raster $case and the clipping group it was the only item of', ({ kind, needle, replacement }) => {
       const bytes = edited(nativeBytes, needle, replacement);
@@ -2997,10 +3043,10 @@ describe('skipped content', () => {
       expect(read.skipped).toStrictEqual([]);
     });
 
-    // The fill in effect is not the raster's colorant, which is refused whether or not the raster is also mirrored.
-    it('refuses a mirrored spot raster without its colorant in effect as the fill', () => {
+    // The fill in effect is not the raster's colorant, which is refused whether or not the raster's placement also has no area.
+    it('refuses a spot raster placed without area and without its colorant in effect as the fill', () => {
       const bytes = edited(
-        edited(nativeBytes, '[ 7 0 0 8 5 14 ] 1 1 3 Xh', '[ -7 0 0 8 12 14 ] 1 1 3 Xh'),
+        edited(nativeBytes, '[ 7 0 0 8 5 14 ] 1 1 3 Xh', '[ 7 14 4 8 5 14 ] 1 1 3 Xh'),
         '0.2 0 0 0 (White) 0 x\r0 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:',
         '0 0 0 1 k\r0 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:',
       );
@@ -3010,10 +3056,10 @@ describe('skipped content', () => {
     });
 
     // The page draws a spot raster with overprint where the fill overprint before it is 1 O; the path after the raster still reads its own overprint line.
-    // Mirrored too, it counts once, by its overprint, which its lines give first.
-    it('leaves out a spot raster drawn with overprint once, mirrored or not', () => {
+    // Placed without area too, it counts once, by its overprint, which its lines give first.
+    it('leaves out a spot raster drawn with overprint once, placed without area or not', () => {
       const overprinted = edited(nativeBytes, '0 O\r0.2 0 0 0 (White) 0 x\r', '1 O\r0.2 0 0 0 (White) 0 x\r');
-      for (const bytes of [overprinted, edited(overprinted, '[ 7 0 0 8 5 14 ] 1 1 3 Xh', '[ -7 0 0 8 12 14 ] 1 1 3 Xh')]) {
+      for (const bytes of [overprinted, edited(overprinted, '[ 7 0 0 8 5 14 ] 1 1 3 Xh', '[ 7 14 4 8 5 14 ] 1 1 3 Xh')]) {
         const read = readNative(bytes, date);
         expect(read.document).toStrictEqual(withoutDesignItem(2));
         expect(read.skipped).toStrictEqual([{ kind: 'raster-overprint', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
@@ -3075,10 +3121,10 @@ describe('skipped content', () => {
       expect(read.skipped).toStrictEqual([]);
     });
 
-    // The raster is in a process colour and mirrored, and counts once, by its colour, which its lines give first.
-    it('leaves out a raster in a named process colour once, mirrored or not', () => {
+    // The raster is in a process colour and placed without area, and counts once, by its colour, which its lines give first.
+    it('leaves out a raster in a named process colour once, placed without area or not', () => {
       const process = edited(nativeBytes, '1 [0.2 0 0 0 /DeviceCMYK (White) /Separation] XC', '1 [0.2 0 0 0 /DeviceCMYK (placeholder) /Process] XC');
-      for (const bytes of [process, edited(process, '[ 7 0 0 8 5 14 ] 1 1 3 Xh', '[ -7 0 0 8 12 14 ] 1 1 3 Xh')]) {
+      for (const bytes of [process, edited(process, '[ 7 0 0 8 5 14 ] 1 1 3 Xh', '[ 7 14 4 8 5 14 ] 1 1 3 Xh')]) {
         const read = readNative(bytes, date);
         expect(read.document).toStrictEqual(withoutDesignItem(2));
         expect(read.skipped).toStrictEqual([{ kind: 'raster-colour', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
@@ -3126,11 +3172,29 @@ describe('skipped content', () => {
         { case: 'a fill that overprints', native: edited(bytes, fill, fill.replace('0 O', '1 O')), kind: 'raster-colour' },
         { case: 'no fill set', native: edited(bytes, fill, '0 O\r0 1 0 0 0 Xy'), kind: 'raster-colour' },
         { case: 'a name that is not UTF-8', native: edited(bytes, declaration, declaration.replace('Ｋ', String.raw`\202\152`)), kind: 'raster-colour' },
-        { case: 'a mirrored placement', native: edited(bytes, '[ 3 0 0 4 1 6 ] 2 1 2 Xh', '[ -3 0 0 4 7 6 ] 2 1 2 Xh'), kind: 'raster-transform' },
+        { case: 'a placement without area', native: edited(bytes, '[ 3 0 0 4 1 6 ] 2 1 2 Xh', '[ 3 6 1.5 3 1 6 ] 2 1 2 Xh'), kind: 'raster-transform' },
       ] as const)('leaves out one with $case', ({ native, kind }) => {
         const read = readNative(native, date);
         expect(read.document.layers.map(layer => layer.items)).toStrictEqual([[]]);
         expect(read.skipped.map(entry => [entry.kind, entry.count])).toStrictEqual([[kind, 1]]);
+      });
+
+      it('reads one mirrored by its matrix', () => {
+        const read = readNative(edited(bytes, '[ 3 0 0 4 1 6 ] 2 1 2 Xh', '[ -3 0 0 4 7 6 ] 2 1 2 Xh'), date);
+        expect(read.document.layers.map(layer => layer.items)).toStrictEqual([
+          [
+            {
+              kind: 'raster',
+              locked: false,
+              width: 2,
+              height: 1,
+              matrix: [-6, 0, 0, 4, 7, 2],
+              color: { space: 'process', swatch: { name: 'Ｋ', cmyk: [0, 0, 0, 1] }, samples: Uint8Array.of(41, 255), samplesAre: 'ink' },
+              alpha: Uint8Array.of(128, 0),
+            },
+          ],
+        ]);
+        expect(read.skipped).toStrictEqual([]);
       });
     });
 

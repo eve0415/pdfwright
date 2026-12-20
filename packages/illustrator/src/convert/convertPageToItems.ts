@@ -1,4 +1,4 @@
-import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, RasterItem, SpotColor, Stroke } from '../model/illustratorDocument.ts';
+import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, RasterBounds, RasterItem, SpotColor, Stroke } from '../model/illustratorDocument.ts';
 import type { Cmyk } from './colours.ts';
 import type { ConvertSettings } from './convertOptions.ts';
 import type { DefaultSpace, ImageRefusal, PageImage } from './pageImages.ts';
@@ -839,7 +839,7 @@ const clipArea = (node: PaintClip, matrix: AffineMatrix): PathGeometry =>
   (node.glyphs !== undefined ? glyphClip(node.glyphs, matrix) : node.path === undefined ? undefined : areaOf(node.path, matrix)) ?? { subpaths: [] };
 
 // The rectangle of a raster's bounds, whose corners the canvas must hold.
-const boundsOutline = ({ x, y, width, height }: RasterItem['bounds']): PathGeometry => ({
+const boundsOutline = ({ x, y, width, height }: RasterBounds): PathGeometry => ({
   subpaths: [
     {
       start: [x, y],
@@ -855,7 +855,7 @@ const boundsOutline = ({ x, y, width, height }: RasterItem['bounds']): PathGeome
 const roundsToZero = (scale: number): boolean => scale < 1 && formatNativeNumber(scale) === '0';
 
 // The raster an image draw gives under `matrix`, or `image-transform` where the composed matrix [a b c d e f] does not draw the unit square upright, turned by a quarter turn or mirrored. ISO 32000-1:2008, 8.9.4: the image's first row is drawn at the top of the unit square, along v = 1, and its first column along u = 0. With b and c 0, u runs along x by a and v along y by d; with a and d 0, u runs along y by b and v along x by c, the image's rows becoming the raster's columns. The other terms move the corner (1, 1) furthest, by √(b² + c²) or √(a² + d²), which must be 0.01 pt at most.
-const rasterOf = (draw: PageRaster, matrix: AffineMatrix): RasterItem | 'image-transform' => {
+const rasterOf = (draw: PageRaster, matrix: AffineMatrix): (RasterItem & { readonly bounds: RasterBounds }) | 'image-transform' => {
   const [a, b, c, d, e, f] = compose(draw.transform, matrix);
   const limit = ACCURACY * ACCURACY;
   const upright = b * b + c * c <= limit;

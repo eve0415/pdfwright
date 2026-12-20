@@ -12,6 +12,7 @@ import type {
   PathItem,
   Point,
   RasterItem,
+  RasterPlacement,
   RasterSamples,
   Segment,
   SpotColor,
@@ -118,12 +119,34 @@ const path = (value: PathItem): PathItem => {
 const inkAmounts = (samples: RasterSamples, samplesAre: 'ink' | 'complement' | undefined): Uint8Array =>
   samplesAre === 'complement' ? invertedSamples(sampleBytes(samples)) : new Uint8Array(sampleBytes(samples));
 
+// The placement as the reader gives it from the native tokens: bounds where they are upright, a matrix otherwise.
+const placement = (value: RasterItem): RasterPlacement => {
+  if (value.matrix === undefined) {
+    const scaleX = number(rawNumber(value.bounds.width) / value.width);
+    const scaleY = number(rawNumber(value.bounds.height) / value.height);
+    const tx = number(value.bounds.x);
+    const ty = number(rawNumber(value.bounds.y) + rawNumber(value.bounds.height));
+    return { bounds: { x: tx, y: ty - scaleY * value.height, width: scaleX * value.width, height: scaleY * value.height } };
+  }
+  const { matrix } = value;
+  const [a, b, c, d, e, f] = [
+    rawNumber(matrix[0]),
+    rawNumber(matrix[1]),
+    rawNumber(matrix[2]),
+    rawNumber(matrix[3]),
+    rawNumber(matrix[4]),
+    rawNumber(matrix[5]),
+  ] as const;
+  const tokens = [number(a / value.width), number(b / value.width), number(c / value.height), number(d / value.height)] as const;
+  const [left, top] = [number(e + c), number(f + d)];
+  const [readA, readB, readC, readD] = [tokens[0] * value.width, tokens[1] * value.width, tokens[2] * value.height, tokens[3] * value.height];
+  if (tokens[0] > 0 && tokens[3] > 0 && tokens[1] === 0 && tokens[2] === 0) {
+    return { bounds: { x: left, y: top - readD, width: readA, height: readD } };
+  }
+  return { matrix: [readA, readB, readC, readD, left - readC, top - readD] };
+};
+
 const raster = (value: RasterItem): RasterItem<Uint8Array> => {
-  const scaleX = number(rawNumber(value.bounds.width) / value.width);
-  const scaleY = number(rawNumber(value.bounds.height) / value.height);
-  const tx = number(value.bounds.x);
-  const ty = number(rawNumber(value.bounds.y) + rawNumber(value.bounds.height));
-  const bounds = { x: tx, y: ty - scaleY * value.height, width: scaleX * value.width, height: scaleY * value.height };
   const color =
     value.color.space === 'cmyk'
       ? { space: 'cmyk' as const, samples: new Uint8Array(sampleBytes(value.color.samples)) }
@@ -148,7 +171,7 @@ const raster = (value: RasterItem): RasterItem<Uint8Array> => {
     locked: value.locked ?? false,
     width: value.width,
     height: value.height,
-    bounds,
+    ...placement(value),
     color,
     alpha: new Uint8Array(sampleBytes(value.alpha)),
   };

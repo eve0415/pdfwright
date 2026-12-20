@@ -1,4 +1,4 @@
-import type { Item, PathGeometry, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
+import type { Item, PathGeometry, RasterBounds, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
 import type { AffineMatrix, ConvertPageToItemsOptions, PageItems, PagePlacement, PlacedItems, RefusedConstruct } from './convertPageToItems.ts';
 import type { TestObject } from '@pdfwright/core/testing';
 
@@ -101,12 +101,7 @@ const softMasked = (mask: TestObject): SourcePage => drawn(`${CMYK_IMAGE}/SMask 
 
 const opaque = (pixels: number): Uint8Array => new Uint8Array(pixels).fill(255);
 const AT_10_40 = { x: 10, y: 40, width: 20, height: 30 };
-const raster = (
-  color: RasterItem['color'],
-  alpha: Uint8Array,
-  bounds: RasterItem['bounds'] = AT_10_40,
-  size: readonly [number, number] = [2, 3],
-): RasterItem => ({
+const raster = (color: RasterItem['color'], alpha: Uint8Array, bounds: RasterBounds = AT_10_40, size: readonly [number, number] = [2, 3]): RasterItem => ({
   kind: 'raster',
   width: size[0],
   height: size[1],
@@ -117,7 +112,7 @@ const raster = (
 const cmykRaster = (
   samples: ReadonlyArray<number>,
   alpha: ReadonlyArray<number> = Array.from({ length: samples.length / 4 }, () => 255),
-  bounds?: RasterItem['bounds'],
+  bounds?: RasterBounds,
   size?: readonly [number, number],
 ): RasterItem => raster({ space: 'cmyk', samples: new Uint8Array(samples) }, new Uint8Array(alpha), bounds, size);
 const placed = (
@@ -582,7 +577,7 @@ describe('convertPageToItems images', () => {
       readonly matrix: string;
       readonly order: ReadonlyArray<number>;
       readonly size: readonly [number, number];
-      readonly bounds: RasterItem['bounds'];
+      readonly bounds: RasterBounds;
     }>)('permutes the samples and alpha of an image $case', ({ matrix, order, size, bounds }) => {
       expect(convert(drawn(`${CMYK_IMAGE}/SMask 6 0 R`, cmykOf(PIXELS), { matrix, objects: [SOFT_MASK] })).placements).toStrictEqual(
         placed([cmykRaster(cmykOf(order), alphaOf(order), bounds, size)]),

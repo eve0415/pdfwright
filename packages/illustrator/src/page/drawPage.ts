@@ -186,7 +186,7 @@ const drawRaster = (content: ContentBuilder, item: RasterItem, resources: PageRe
   content.save();
   const image = resources.images?.get(item) ?? rasterImage(item, resources);
   resources.images?.set(item, image);
-  content.image(image, [item.bounds.width, 0, 0, item.bounds.height, item.bounds.x, item.bounds.y]);
+  content.image(image, item.matrix === undefined ? [item.bounds.width, 0, 0, item.bounds.height, item.bounds.x, item.bounds.y] : [...item.matrix]);
   content.restore();
 };
 

@@ -15,6 +15,8 @@ import type {
   Point,
   ProcessSwatch,
   RasterItem,
+  RasterMatrix,
+  RasterPlacement,
   Segment,
   SpotColor,
   Stroke,
@@ -31,9 +33,10 @@ import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatur
 import { ARTBOARD_LIMIT } from '../model/artboardPages.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { swatchPlate } from '../model/processSwatch.ts';
+import { singularMatrix } from '../model/rasterMatrix.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
+import { DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT, rasterWithoutArea } from '../model/validateDocument.ts';
 import { blendModeOfCode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
 
@@ -1044,6 +1047,18 @@ const tintedSwatch = (process: ReadonlyArray<string>, state: LayerState, offset:
   return painted && name !== '' && nameBytes === undefined && swatchPlate(cmyk) !== undefined ? { name, cmyk } : undefined;
 };
 
+// Whether a matrix read has no area as the native copy would write it again, where an entry the native copy cannot write is out of range.
+const matrixWithoutArea = (matrix: RasterMatrix, size: { readonly width: number; readonly height: number }, offset: number): boolean => {
+  try {
+    return rasterWithoutArea(matrix, size);
+  } catch (error) {
+    if (error instanceof InvalidArgumentError) {
+      throw new ParseError('native raster matrix is out of range', offset);
+    }
+    throw error;
+  }
+};
+
 const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> | Unholdable => {
   const transparency = used(state, 'transparency', cursor.at()).value;
   // A raster has no opacity, blending or knockout in the model; the alpha-is-shape line paints as the neutral one does outside a knockout group (ISO 32000-1:2008, 11.6.4.3).
@@ -1095,13 +1110,19 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   const scaleY = real(matrix[4], at);
   const width = real(matrix[7], at);
   const height = real(matrix[8], at);
-  // The model places a raster upright in its bounds, so a mirrored, rotated or skewed raster cannot be held.
-  if (scaleX <= 0 || scaleY <= 0 || skewY !== 0 || skewX !== 0) {
-    unholdable ??= { skip: 'raster-transform', description: 'mirrored, rotated or skewed native raster' };
+  const left = cursor.modelX(real(matrix[5], at), at);
+  const top = cursor.modelY(real(matrix[6], at), at);
+  // The native matrix N places sample (i, j), rows counted down, at N·(i, −j), so the image matrix of ISO 32000-1:2008, 8.9.4 is [T0·W T1·W T2·H T3·H T4 − T2·H T5 − T3·H], whose top-left corner is the native one.
+  const [a, b, c, d] = [scaleX * width, skewY * width, skewX * height, scaleY * height];
+  const placement: RasterPlacement =
+    scaleX > 0 && scaleY > 0 && skewY === 0 && skewX === 0
+      ? // The matrix places the raster's top edge; the model keeps its bottom edge.
+        { bounds: { x: left, y: top - d, width: a, height: d } }
+      : { matrix: [a, b, c, d, left - c, top - d] };
+  // A placement without area, singular as its tokens give it or as the matrix read would be written, cannot be held.
+  if (placement.matrix !== undefined && (singularMatrix([scaleX, skewY, skewX, scaleY]) || matrixWithoutArea(placement.matrix, { width, height }, at))) {
+    unholdable ??= { skip: 'raster-transform', description: 'native raster placed without area' };
   }
-  const x = cursor.modelX(real(matrix[5], at), at);
-  // The matrix places the raster's top edge; the model keeps its bottom edge.
-  const y = cursor.modelY(real(matrix[6], at), at) - scaleY * height;
   // The size line repeats the pixel size, then gives 8 bits per component and the component count, 4 for CMYK and 1 for a spot plate.
   const components = oneComponent ? 1 : 4;
   const sizeLine = cursor.takeRecord();
@@ -1150,19 +1171,18 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   if (unholdable !== undefined) {
     return unholdable;
   }
-  const bounds = { x, y, width: scaleX * width, height: scaleY * height };
   // A raster saved without an alpha plane is opaque.
   const alpha = data.alpha ?? new Uint8Array(width * height).fill(255);
   const locked = state.lock;
   // Files saved by Illustrator at compatibility 17 store a one-component raster of kind 2 as 255 less the Separation samples the page draws, which are ink amounts (ISO 32000-1:2008, 8.6.6.4, NOTE 5); by default this package writes a spot raster as kind 3 with the page's samples.
   const samples = matrix[9] === '2' ? invertedSamples(data.color) : data.color;
   if (swatch !== undefined) {
-    return { kind: 'raster', locked, width, height, bounds, color: { space: 'process', swatch, samples, samplesAre: 'ink' }, alpha };
+    return { kind: 'raster', locked, width, height, ...placement, color: { space: 'process', swatch, samples, samplesAre: 'ink' }, alpha };
   }
   if (fill?.kind !== 'spot') {
-    return { kind: 'raster', locked, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha };
+    return { kind: 'raster', locked, width, height, ...placement, color: { space: 'cmyk', samples: data.color }, alpha };
   }
-  return { kind: 'raster', locked, width, height, bounds, color: { space: 'spot', spot: fill.spot, samples, samplesAre: 'ink' }, alpha };
+  return { kind: 'raster', locked, width, height, ...placement, color: { space: 'spot', spot: fill.spot, samples, samplesAre: 'ink' }, alpha };
 };
 
 const isWriterLayerTrailer = (cursor: Cursor): boolean => {
