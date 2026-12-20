@@ -392,6 +392,41 @@ describe('content builder', () => {
     ]);
   });
 
+  // A name is case-sensitive (ISO 32000-1:2008, 7.3.5), Compatible is outside Tables 136 and 137 (11.7.4.2), constructor is inherited from Object.prototype, and a non-string must not pass by converting to a mode's name.
+  it.each([
+    ['the name Foo', 'Foo'],
+    ['the name multiply', 'multiply'],
+    ['the name Compatible', 'Compatible'],
+    ['the name constructor', 'constructor'],
+    ['the empty name', ''],
+    ['the number 42', 42],
+    ['an object whose string is Multiply', { toString: (): string => 'Multiply' }],
+  ])('refuses %s as a blend mode and keeps the content written so far', (_, blendMode) => {
+    const { content, finish } = createContentBuilder(5);
+    content.fillColor(gray(0.5));
+    const set = (): void => {
+      // @ts-expect-error -- a caller without type checking can pass any value.
+      content.graphicsState({ blendMode });
+    };
+    expect(set).toThrow(InvalidArgumentError);
+    expect(set).toThrow(expect.objectContaining({ reason: 'graphics-state-options', argument: 'options.blendMode' }));
+    expect(ascii(finish().data)).toBe('0.5 g\n');
+  });
+
+  // The refused call does not set the overprint state it also names, so painting the zero DeviceCMYK fill stays allowed (ISO 32000-1:2008, 8.6.7).
+  it('keeps the overprint state when graphicsState refuses a blend mode', () => {
+    const { content } = createContentBuilder(5);
+    content.fillColor(cmyk(0, 0, 0, 0));
+    expect(() => {
+      // @ts-expect-error -- a caller without type checking can pass any blend mode.
+      content.graphicsState({ overprintFill: true, overprintMode: 1, blendMode: 'Foo' });
+    }).toThrow(expect.objectContaining({ constructor: InvalidArgumentError, reason: 'graphics-state-options' }));
+    content.path(path => path.rect(0, 0, 5, 5));
+    expect(() => {
+      content.fill('nonzero');
+    }).not.toThrow();
+  });
+
   // ISO 32000-1:2008, 8.4.5, Table 58: OP alone sets both overprint flags, so on a page each flag set alone is written beside the other's current value.
   it.each([
     [{ overprintStroke: true }, '<</OP true/op false>>'],

@@ -35,7 +35,7 @@ export interface GraphicsStateOptions {
   fillAlpha?: number;
   /** Stroke opacity from 0 to 1. */
   strokeAlpha?: number;
-  /** Blend mode for subsequent painting, one of the 16 standard blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137. */
+  /** Blend mode for subsequent painting, one of the 16 standard blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137; any other value, `Compatible` included, throws InvalidArgumentError with reason `graphics-state-options` and argument `options.blendMode` before anything is written or the graphics state changes. */
   blendMode?:
     | 'Normal'
     | 'Multiply'
@@ -171,6 +171,7 @@ export interface ContentBuilder {
   fillColor: (color: DeviceColor | Separation | IccColor, tint?: number) => void;
   /** Sets the stroking colour as `fillColor` sets the nonstroking one, with the same refusals. */
   strokeColor: (color: DeviceColor | Separation | IccColor, tint?: number) => void;
+  /** Sets the graphics state parameters `options` names through an ExtGState (ISO 32000-1:2008, 8.4.5); an unknown `blendMode` throws InvalidArgumentError with reason `graphics-state-options`, and nothing is written. */
   graphicsState: (options: GraphicsStateOptions) => void;
   /** Paints an image XObject into the unit square under `matrix`; a stencil paints with the current nonstroking colour (ISO 32000-1:2008, 8.9.5.1, Table 89), so it takes `PaintOptions` as a fill does, and an image with its own colour space ignores them. */
   image: (image: PdfImage, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber], options?: PaintOptions) => void;
@@ -259,7 +260,32 @@ const overprintFlags = (options: GraphicsStateOptions, state: CurrentGraphicsSta
   return { overprintFill, overprintStroke: state.overprintStroke };
 };
 
+// ISO 32000-1:2008, 11.3.5.2 and 11.3.5.3, Tables 136 and 137: the standard blend modes, as case-sensitive names (7.3.5).
+const BLEND_MODES = {
+  Normal: true,
+  Multiply: true,
+  Screen: true,
+  Overlay: true,
+  Darken: true,
+  Lighten: true,
+  ColorDodge: true,
+  ColorBurn: true,
+  HardLight: true,
+  SoftLight: true,
+  Difference: true,
+  Exclusion: true,
+  Hue: true,
+  Saturation: true,
+  Color: true,
+  Luminosity: true,
+} as const satisfies Record<NonNullable<GraphicsStateOptions['blendMode']>, true>;
+
 const normalizeGraphicsState = (options: GraphicsStateOptions, state: CurrentGraphicsState): GraphicsStateOptions => {
+  // Checked before the state writes below, so a refused call leaves the graphics state as it was; the typeof check keeps a non-string that converts to a mode's name out, since Object.hasOwn converts its key.
+  const mode: unknown = options.blendMode;
+  if (mode !== undefined && !(typeof mode === 'string' && Object.hasOwn(BLEND_MODES, mode))) {
+    throw new InvalidArgumentError('blendMode must be one of the 16 standard blend modes', 'graphics-state-options', 'options.blendMode');
+  }
   if (!validAlpha(options.fillAlpha)) {
     throw new ValidationError('fill alpha must be in [0, 1]');
   }

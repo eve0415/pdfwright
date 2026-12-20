@@ -1561,7 +1561,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 
 Why an argument was refused, for the refusals reported by `InvalidArgumentError.reason`.
 
-`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page`, `png-options`, `decoded-png`, `resample-rows`, `resample-options`, `color-kind` and `optional-content-group-options` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
+`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page`, `png-options`, `decoded-png`, `resample-rows`, `resample-options`, `color-kind`, `optional-content-group-options` and `graphics-state-options` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
 
 - `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
 - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
@@ -1637,6 +1637,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `inline-image-data` — `writeContentOperations` was given an inline image whose data `readContentOperations` would end elsewhere once written.
 - `color-kind` — `fillColor` or `strokeColor` was given a colour whose `kind` is not DeviceGray, DeviceRGB, DeviceCMYK, Separation or ICCBased; `argument` is `color`.
 - `optional-content-group-options` — `optionalContentGroup` was given options that are not an object, or a `visible` or `locked` that is not a boolean, which `argument` names.
+- `graphics-state-options` — `graphicsState` was given a `blendMode` that is not one of the 16 standard blend modes of ISO 32000-1:2008, Tables 136 and 137; `argument` is `options.blendMode`.
 
 ### `InvalidProfileReason`
 
