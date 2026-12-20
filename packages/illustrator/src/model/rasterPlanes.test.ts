@@ -1,6 +1,15 @@
 import type { FlateRun, FlateRunOptions } from '@pdfwright/core';
 
-import { ValidationError, contiguousStreamBytes, createImagePlaneEncoder, inflateZlib, joinFlateRuns, md5 } from '@pdfwright/core';
+import {
+  ValidationError,
+  contiguousStreamBytes,
+  createImagePlaneEncoder,
+  deflateZlib,
+  imagePlaneFromFlate,
+  inflateZlib,
+  joinFlateRuns,
+  md5,
+} from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { storedBlockData } from '../testing/storedDeflate.ts';
@@ -59,6 +68,14 @@ describe('complement samples', () => {
     expect(complementHasInk(compressed(undefined, values, size))).toBe(false);
     values[values.length - 1] = 254;
     expect(complementHasInk(compressed(undefined, values, size))).toBe(true);
+  });
+
+  // The plane shares the zlib data it was made from, so data that no longer inflates shows whether the plane was read.
+  it('list a plane all of whose samples are 0 without reading it', () => {
+    const data = deflateZlib(new Uint8Array(4096));
+    const plane = imagePlaneFromFlate({ width: 64, height: 64, components: 1 }, data);
+    data.fill(0xff);
+    expect(complementHasInk(plane)).toBe(true);
   });
 });
 
