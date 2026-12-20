@@ -501,6 +501,22 @@ const fontChain = (links: number, extra = '', content = CHAIN_TEXT): Uint8Array 
   });
 };
 
+// The same page as `fontChain`, but the Resources of the last link hold the first font again, so the chain loops back to the page's font.
+const loopChain = (links: number): Uint8Array => {
+  const fixture = withResources(`/Font<</F0 ${chainFont(0)}>>`, [
+    { number: 999, body: streamBody('', '1000 0 d0 BT /F0 1 Tf ET') },
+    ...Array.from({ length: links }, (_, index) => ({
+      number: 1000 + index,
+      body: `<</Font<</F0 ${chainFont(index + 1 < links ? index + 1 : 0)}>>/Properties<</X<<>>>>>>`,
+    })),
+  ]);
+  return textPdfBytes({
+    pages: [{ content: CHAIN_TEXT, resources: fixture.resources, mediaBox: '0 0 64 64' }],
+    objects: fixture.objects,
+    catalog: fixture.catalog,
+  });
+};
+
 // Places page 0 of `bytes`, loaded with `options`, in a new document under a selection that turns every group off.
 const placeChain = (bytes: Uint8Array, options: LoadOptions = {}) => {
   const source = loadDocument(bytes, options);
@@ -1676,8 +1692,14 @@ describe('filterLayers', () => {
         },
       );
 
-      it('throws ResourceLimitError max-nesting, not RangeError, for a chain of 2,000 Type 3 fonts written directly at default options', () => {
-        const place = placeChain(fontChain(2000));
+      // The copy reaches maxNesting before it reaches the loop, which would refuse with optional-content.
+      it('throws ResourceLimitError max-nesting before copying further a chain of Type 3 fonts written directly that loops back past maxNesting', () => {
+        expect(placeChain(loopChain(9), { maxNesting: 30 })).toThrow(ResourceLimitError);
+        expect(placeChain(loopChain(9), { maxNesting: 30 })).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
+      });
+
+      it('throws ResourceLimitError max-nesting, not RangeError, for a chain of 10,000 Type 3 fonts written directly at default options', () => {
+        const place = placeChain(fontChain(10_000));
         expect(place).toThrow(ResourceLimitError);
         expect(place).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
       });
