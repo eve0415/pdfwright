@@ -49,16 +49,16 @@ describe('native art bounds', () => {
     });
   });
 
-  // The tokens [1 0.2 0 0.5 0 0.1] put a corner at 0.1 + 0.2, which binary arithmetic makes 0.30000000000000004 and native precision 0.3.
+  // The tokens [0.2 0.2 0 0.5 0.1 0.1] put a corner at 0.1 + 0.2 on each axis, which binary arithmetic makes 0.30000000000000004 and native precision 0.3.
   it('rounds each corner of a turned raster at native precision', () => {
     const raster: Item = {
       kind: 'raster',
       width: 1,
       height: 1,
-      matrix: [1, 0.2, 0, 0.5, 0, -0.4],
+      matrix: [0.2, 0.2, 0, 0.5, 0.1, -0.4],
       color: { space: 'cmyk', samples: new Uint8Array(4) },
       alpha: Uint8Array.of(255),
     };
-    expect(nativeArtBounds([{ name: 'Image', items: [raster] }], 0)).toStrictEqual({ minX: 0, minY: -0.4, maxX: 1, maxY: 0.3 });
+    expect(nativeArtBounds([{ name: 'Image', items: [raster] }], 0)).toStrictEqual({ minX: 0.1, minY: -0.4, maxX: 0.3, maxY: 0.3 });
   });
 });
