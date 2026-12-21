@@ -1101,6 +1101,37 @@ describe('gradient fills', () => {
     },
   );
 
+  // A parallelogram that extends 1.0000000000000018 pt along its ramp in model coordinates, and less than 1 pt in native ones once the top-left origin moves them down by the artboard height.
+  it.each([842, 595])('reads a path just over 1 pt along its ramp back from artboard-top-left data under an artboard %i pt high', height => {
+    const subpath: Subpath = {
+      start: [13.0581, 4.5945],
+      segments: [
+        { kind: 'line', to: [13.6581, 5.3945] },
+        { kind: 'line', to: [-2.3419, 17.3945] },
+        { kind: 'line', to: [-2.9419, 16.5945] },
+      ],
+    };
+    const stops: ReadonlyArray<GradientStop> = [
+      { offset: 0, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+      { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+    ];
+    const model: IllustratorDocument = {
+      ...board([
+        {
+          kind: 'path',
+          geometry: { subpaths: [subpath] },
+          fill: { paint: { kind: 'gradient', gradient: { shape: { kind: 'linear', start: [13.0581, 4.5945], end: [43.0581, 44.5945] }, stops } } },
+        },
+      ]),
+      artboards: [{ width: 100, height }],
+    };
+    validateDocument(model);
+    const first = writeNative(model, { nativeOrigin: 'artboard-top-left' }).bytes;
+    const read = readNative(first, date).document;
+    expect(firstFill(read)).toStrictEqual(firstFill(normalizeModel(model)));
+    expect(writeNative(read, { nativeOrigin: 'artboard-top-left' }).bytes).toStrictEqual(first);
+  });
+
   it.each(['artboard-bottom-left', 'artboard-top-left'] as const)(
     'reads each of the bound’s extremes back from %s data with the ends written',
     nativeOrigin => {

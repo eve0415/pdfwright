@@ -7,6 +7,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
+import { gradientRamp } from '../native/gradientRamp.ts';
 import { writeNative } from '../native/writeNative.ts';
 import { MATRIX_PLACEMENTS, cornerRaster } from '../testing/matrixRasters.ts';
 import {
@@ -4120,6 +4121,17 @@ const readStops = (text: string): LinearGradient['stops'] | undefined => {
   return item?.kind === 'path' && item.fill?.paint.kind === 'gradient' ? item.fill.paint.gradient.stops : undefined;
 };
 
+// A box `width` wide under a ramp along x extends `width` along it.
+const narrowBox = (width: number): Subpath => ({
+  start: [0, 0],
+  segments: [
+    { kind: 'line', to: [width, 0] },
+    { kind: 'line', to: [width, 10] },
+    { kind: 'line', to: [0, 10] },
+  ],
+});
+const acrossBox: LinearGradient = { shape: { kind: 'linear', start: [0, 5], end: [10, 5] }, stops: rampStops, name: 'Ramp' };
+
 describe('gradient fills', () => {
   it('reads the written form back as the model and reports no unknown block once every definition is used', () => {
     const model = shadedModel(shadedPath([1, 2], [9, 7]), shadedPath([10, 0], [0, 10]), yellowPath);
@@ -4228,6 +4240,18 @@ describe('gradient fills', () => {
   ])('refuses $case at its line under either mode', ({ from, to, at }) => {
     const text = replaced(shadedText, from, to);
     expect(refusals(text)).toStrictEqual(atLine(text, at));
+  });
+
+  it('reads a path that extends 1 pt along its ramp, and refuses one a native unit narrower at its Bg line', () => {
+    const model = shadedModel({ kind: 'path', geometry: { subpaths: [narrowBox(1)] }, fill: { paint: { kind: 'gradient', gradient: acrossBox } } });
+    const written = new TextDecoder().decode(writeNative(model).bytes);
+    expect(readNative(encoder.encode(written), date).document).toStrictEqual(normalizeModel(model));
+    // The Bg and Xm lines the narrower path is written with, so that only its extent can refuse it.
+    const ramp = gradientRamp(narrowBox(0.9999999999), [0, 5], [10, 5], [0, 0]);
+    const bg = `1 (Ramp) ${ramp?.bg ?? ''}`;
+    const narrower = replaced(written, '\r1 0 L\r1 10 L\r', '\r0.9999999999 0 L\r0.9999999999 10 L\r');
+    const text = replaced(replaced(narrower, lineOf(written, /^1 \(Ramp\) [^\r]* Bg$/mu), bg), lineOf(written, /^[^\r]* Xm$/mu), ramp?.xm ?? '');
+    expect(refusals(text)).toStrictEqual(atLine(text, bg));
   });
 
   it('refuses a gradient name that is not UTF-8 text at its Bd line', () => {

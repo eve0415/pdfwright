@@ -617,8 +617,10 @@ const readGradientFill = (
   ];
   const start = end(x);
   const finish = end(far);
+  // The extent is measured on the model's coordinates, as validateDocument measures it, since measuring on the native ones can move it across the limit by a rounding.
+  const measured = gradientRamp(subpath, start, finish, [0, 0]);
   const ramp = gradientRamp(subpath, start, finish, cursor.corner);
-  if (ramp === undefined || ramp.extent < GRADIENT_EXTENT_LIMIT) {
+  if (measured === undefined || measured.extent < GRADIENT_EXTENT_LIMIT || ramp === undefined) {
     throw unsupported('native gradient path extends less than 1 pt along its ramp', bg.offset);
   }
   if (`${instance[2] ?? ''} 0 ${instance[3] ?? ''} ${instance[4] ?? ''} 1 0 0 1 0 0 1 Bg` !== ramp.bg) {
