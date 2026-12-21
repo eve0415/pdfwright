@@ -1002,6 +1002,13 @@ const box = (x: number, y: number, width: number, height: number): Subpath => ({
     { kind: 'line', to: [x, y + height] },
   ],
 });
+const sliver = (x: number, y: number): Subpath => ({
+  start: [x, y],
+  segments: [
+    { kind: 'line', to: [x + 0.7072, y + 0.7072] },
+    { kind: 'line', to: [x - 50, y + 50] },
+  ],
+});
 const firstFill = (document: IllustratorDocument<Uint8Array>): Fill | undefined => {
   const [item] = document.layers[0]?.items ?? [];
   return item?.kind === 'path' ? item.fill : undefined;
@@ -1052,13 +1059,20 @@ describe('gradient fills', () => {
   const end = fc.tuple(gridValue(low, high), gridValue(low, high));
   const randomShape = fc.record({ subpath: outline, start: end, end }).filter(({ start, end: finish }) => start[0] !== finish[0] || start[1] !== finish[1]);
   // The bound's extremes: a path 1 pt wide along a ramp whose ends lie at far corners of the canvas, and a path across the whole canvas.
-  const extremes = fc.constantFrom(
+  const EXTREMES = [
     { subpath: box(0, 0, 1, 50), start: [low, 0] as const, end: [high, 0] as const },
     { subpath: box(high - 1, 0, 1, 50), start: [high, 3] as const, end: [low, 3] as const },
     { subpath: box(0, 0, 1, 50), start: [high, 0] as const, end: [low, 0.0001] as const },
     { subpath: box(low, low, high - low, high - low), start: [low, low] as const, end: [high, high] as const },
+    // A triangle 1.00013 pt wide along the diagonal, near either far corner, under a diagonal ramp across the canvas each way, so that the Xm line holds no exact entry.
+    { subpath: sliver(0, 0), start: [low, low] as const, end: [high, high] as const },
+    { subpath: sliver(0, 0), start: [high, high] as const, end: [low, low] as const },
+    { subpath: sliver(8000, 8000), start: [low, low] as const, end: [high, high] as const },
+    { subpath: sliver(-8000, -8000), start: [high, high] as const, end: [low, low] as const },
     { subpath: box(low, low, high - low, high - low), start: [0, 0] as const, end: [0.0001, 0.0002] as const },
-  );
+  ];
+  const extremes = fc.constantFrom(...EXTREMES);
+
   const shaded = fc.record({
     shape: fc.oneof(randomShape, extremes),
     stops,
@@ -1084,6 +1098,31 @@ describe('gradient fills', () => {
           expect(comparison(writeNative(read.document, { nativeOrigin }).bytes, first.bytes)).toStrictEqual([first.bytes.byteLength, -1]);
         }),
       );
+    },
+  );
+
+  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)(
+    'reads each of the bound’s extremes back from %s data with the ends written',
+    nativeOrigin => {
+      const stops: ReadonlyArray<GradientStop> = [
+        { offset: 0, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+        { offset: 1, color: { kind: 'spot', spot: sky, tint: 0.3 } },
+      ];
+      const ends = EXTREMES.map(({ subpath, start, end: finish }) => {
+        const model = board([
+          {
+            kind: 'path',
+            geometry: { subpaths: [subpath] },
+            fill: { paint: { kind: 'gradient', gradient: { shape: { kind: 'linear', start, end: finish }, stops } } },
+          },
+        ]);
+        const first = writeNative(model, { nativeOrigin });
+        const read = readNative(first.bytes, date).document;
+        expect(writeNative(read, { nativeOrigin }).bytes).toStrictEqual(first.bytes);
+        const fill = firstFill(read);
+        return fill?.paint.kind === 'gradient' ? [fill.paint.gradient.shape.start, fill.paint.gradient.shape.end] : undefined;
+      });
+      expect(ends).toStrictEqual(EXTREMES.map(({ start, end: finish }) => [start, finish]));
     },
   );
 });

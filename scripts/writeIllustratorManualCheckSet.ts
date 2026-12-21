@@ -157,7 +157,7 @@ const nonPrintingLayerPage = (model: IllustratorDocument): Uint8Array => {
   return attachedTo(page.save().toBytes(), model);
 };
 
-// Core cannot paint a shading, so the page shows each gradient-filled shape as a black outline, with a filled square on the start of its ramp and a hollow one on its end, and the native copy attached to it holds the gradients.
+// Core cannot paint a shading, so the page shows each gradient-filled shape as a black outline, with a filled square on the start of its ramp and a hollow one on its end, and the native copy attached to it holds the gradients. The shapes carry no labels and the page no note: core draws text only in an embedded font, and the generated fonts in testing/labelFonts.ts hold no glyphs for them, so the checklist names the shapes by position.
 const gradientPage = (model: IllustratorDocument): Uint8Array => {
   const page = createDocument();
   const artboard = firstArtboard(model);
