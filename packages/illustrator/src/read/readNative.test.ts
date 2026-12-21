@@ -4217,8 +4217,15 @@ describe('gradient fills', () => {
   });
 
   it('leaves the fill unset after a gradient, so a later path that sets none is refused', () => {
-    const text = replaced(shadedText, '0 O\r0 0 1 0 k\r', '0 O\r');
+    // A process fill before the gradient sets the fill, which the path after the gradient would otherwise take.
+    const magentaPath: PathItem = { kind: 'path', geometry, fill: { paint: { kind: 'process', cmyk: [0, 1, 0, 0] } } };
+    const written = new TextDecoder().decode(writeNative(shadedModel(yellowPath, shadedPath([1, 2], [9, 7]), magentaPath)).bytes);
+    const text = replaced(written, '0 O\r0 1 0 0 k\r', '0 O\r');
     expect(refusals(text)).toStrictEqual(atLine(text, 'f\rLB'));
+    // With a fill line of its own, the last path reads.
+    const last = text.lastIndexOf('0 O\r0 1 0 0 0 Xy');
+    const filled = `${text.slice(0, last)}0 O\r0 0 1 0 k\r${text.slice(last + '0 O\r'.length)}`;
+    expect(readNative(encoder.encode(filled), date).skipped).toStrictEqual([]);
   });
 
   it('reads past an unused radial definition and reports its block', () => {

@@ -504,6 +504,30 @@ describe('gradient fills', () => {
     );
   });
 
+  // The same ramp the other way: −(180 − 38.6598082541) degrees, which the Gradient panel gives in (−180, 180].
+  it('writes the angle of a ramp pointing down and to the left as a negative angle', () => {
+    const reversed: PathItem = {
+      kind: 'path',
+      geometry: { subpaths: [curved(true)] },
+      fill: {
+        paint: {
+          kind: 'gradient',
+          gradient: {
+            shape: { kind: 'linear', start: [47, 31], end: [12, 3] },
+            stops: [
+              { offset: 0, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+              { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+            ],
+            name: 'Ramp',
+          },
+        },
+      },
+    };
+    expect(render(reversed)).toContain(
+      '\rBb\r1 (Ramp) 0.3961952218 0 -141.3401917459 0.3947425315 1 0 0 1 0 0 1 Bg\r-88.6653887158 -70.9323109726 70.9323109726 -88.6653887158 82.1288033482 59.1030426786 Xm\rf\r0 BB\r',
+    );
+  });
+
   it('writes the name the document gives the gradient', () => {
     const item = ramped(curved(true));
     const paint = item.fill?.paint;
