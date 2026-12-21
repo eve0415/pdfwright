@@ -4106,6 +4106,19 @@ const replaced = (text: string, needle: string, replacement: string): string => 
   }
   return text.replace(needle, replacement);
 };
+// The stop lines of the Ramp definition and their twins, from the end of the ramp back.
+const skyStop = '0.8 0.3 0 0 (Sky) 0 3 1 6 50 100 %_BS';
+const skyTwin = '%_0.8 0.3 0 0 0.2 0.6 1 (Sky) 0 1 4 1 6 50 100 Bs';
+const goldStop = '0 0.3 0.9 0.1 (Gold) 0.7 3 1 6 70 40 %_BS';
+const cyanStop = '1 0 0 0 1 1 6 30 0 %_BS';
+// A stop line followed by the twin that repeats it.
+const withTwin = (line: string): string => `${line}\r%_${line.slice(0, -' %_BS'.length)} Bs`;
+const rampDefinition = `%AI5_BeginGradient: (Ramp)\r(Ramp) 0 3 Bd\r[\r${skyStop}\r${skyTwin}\r${withTwin(goldStop)}\r${withTwin(cyanStop)}\rBD\r%AI5_EndGradient\r`;
+// The stops of the first path's gradient as read from `text`.
+const readStops = (text: string): LinearGradient['stops'] | undefined => {
+  const item = readNative(encoder.encode(text), date).document.layers[0]?.items[0];
+  return item?.kind === 'path' && item.fill?.paint.kind === 'gradient' ? item.fill.paint.gradient.stops : undefined;
+};
 
 describe('gradient fills', () => {
   it('reads the written form back as the model and reports no unknown block once every definition is used', () => {
@@ -4174,17 +4187,70 @@ describe('gradient fills', () => {
       at: '0 0.3 0.9 0.1 (Gold) 0.7 3 1 6 70 40 %_BS',
     },
     {
-      case: 'a midpoint below 13',
-      from: '1 0 0 0 1 1 6 30 0 %_BS\r%_1 0 0 0 1 1 6 30 0 Bs',
-      to: '1 0 0 0 1 1 6 12.99 0 %_BS\r%_1 0 0 0 1 1 6 12.99 0 Bs',
-      at: '1 0 0 0 1 1 6 12.99 0 %_BS',
+      case: 'a single stop',
+      from: `(Ramp) 0 3 Bd\r[\r${skyStop}\r${skyTwin}\r${withTwin(goldStop)}\r`,
+      to: '(Ramp) 0 1 Bd\r[\r',
+      at: '(Ramp) 0 1 Bd',
     },
+    {
+      case: 'a midpoint one unit below 13',
+      from: withTwin(cyanStop),
+      to: withTwin('1 0 0 0 1 1 6 12.9999999999 0 %_BS'),
+      at: '1 0 0 0 1 1 6 12.9999999999 0 %_BS',
+    },
+    {
+      case: 'a midpoint one unit above 87',
+      from: withTwin(goldStop),
+      to: withTwin('0 0.3 0.9 0.1 (Gold) 0.7 3 1 6 87.0000000001 40 %_BS'),
+      at: '0 0.3 0.9 0.1 (Gold) 0.7 3 1 6 87.0000000001 40 %_BS',
+    },
+    {
+      case: 'a ramp point one unit above 100',
+      from: `${skyStop}\r${skyTwin}`,
+      to: `${skyStop.replace(' 100 ', ' 100.0000000001 ')}\r${skyTwin.replace(' 100 ', ' 100.0000000001 ')}`,
+      at: skyStop.replace(' 100 ', ' 100.0000000001 '),
+    },
+    { case: 'an RGB twin with another CMYK component', from: skyTwin, to: skyTwin.replace('%_0.8 ', '%_0.7 '), at: skyTwin.replace('%_0.8 ', '%_0.7 ') },
+    { case: 'an RGB twin with another name', from: skyTwin, to: skyTwin.replace('(Sky)', '(Skye)'), at: skyTwin.replace('(Sky)', '(Skye)') },
+    { case: 'an RGB twin with another ramp point', from: skyTwin, to: skyTwin.replace(' 100 Bs', ' 99 Bs'), at: skyTwin.replace(' 100 Bs', ' 99 Bs') },
+    { case: 'a definition named twice', from: rampDefinition, to: `${rampDefinition}${rampDefinition}`, at: bgLine },
+    { case: 'a Bd line under another name', from: '(Ramp) 0 3 Bd', to: '(Other) 0 3 Bd', at: '(Other) 0 3 Bd' },
+    { case: 'a definition that does not end in %AI5_EndGradient', from: 'BD\r%AI5_EndGradient\r', to: 'BD\r%AI5_EndGradients\r', at: '%AI5_EndGradients' },
     // The gradient path's own 0 O is the first in the layer.
     { case: 'an overprinting gradient path', from: '0 Xw\r4 As\r0 O\r', to: '0 Xw\r4 As\r1 O\r', at: 'Bb' },
     { case: 'a gradient path that clips', from: 'Xm\rf\r0 BB', to: 'Xm\rh\rW\rn\r0 BB', at: 'h\rW\rn\r0 BB' },
   ])('refuses $case at its line under either mode', ({ from, to, at }) => {
     const text = replaced(shadedText, from, to);
     expect(refusals(text)).toStrictEqual(atLine(text, at));
+  });
+
+  it('refuses a gradient name that is not UTF-8 text at its Bd line', () => {
+    const text = shadedText.replaceAll('(Ramp)', String.raw`(Ramp\377)`);
+    expect(refusals(text)).toStrictEqual(atLine(text, String.raw`(Ramp\377) 0 3 Bd`));
+  });
+
+  it('reads the midpoints 13 and 87 at the ends of their range', () => {
+    const text = replaced(
+      replaced(shadedText, withTwin(cyanStop), withTwin('1 0 0 0 1 1 6 13 0 %_BS')),
+      withTwin(goldStop),
+      withTwin('0 0.3 0.9 0.1 (Gold) 0.7 3 1 6 87 40 %_BS'),
+    );
+    expect(readStops(text)).toStrictEqual([
+      { offset: 0, midpoint: 0.13, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+      { offset: 0.4, midpoint: 0.87, color: { kind: 'spot', spot: gold, tint: 1 - 0.7 } },
+      { offset: 1, color: { kind: 'spot', spot: sky, tint: 1 } },
+    ]);
+  });
+
+  // The model has no opacity or blending on a path, so a gradient path under any other transparency line is left out as a solid path is.
+  it('skips a gradient path under a transparency line other than the neutral one as object transparency', () => {
+    const text = replaced(shadedText, '0 O\r0 1 0 0 0 Xy\r', '0 O\r0 0.5 0 0 0 Xy\r');
+    const read = readNative(encoder.encode(text), date);
+    expect(read.document).toStrictEqual(normalizeModel(shadedModel(yellowPath)));
+    expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: lineStart(encoder.encode(text), '4 As') }]);
+    const error = thrown(() => readNative(encoder.encode(text), date, 'refuse'));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-object-transparency' });
   });
 
   it('refuses a gradient in a compound path at its Bb line', () => {
