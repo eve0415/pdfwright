@@ -26,6 +26,7 @@ import type {
   Subpath,
 } from '../model/illustratorDocument.ts';
 import type { CodedBlendMode } from '../native/blendModeCodes.ts';
+import type { GradientRamp, NativeOffset } from '../native/gradientRamp.ts';
 import type { NativeOrigin } from '../native/nativeOrigin.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 import type { RefusedNativeKind, SkipLog, SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
@@ -617,9 +618,20 @@ const readGradientFill = (
   ];
   const start = end(x);
   const finish = end(far);
+  // A ramp whose numbers the native copy cannot hold is out of range, as a native coordinate is.
+  const rampAt = (offset: NativeOffset): GradientRamp | undefined => {
+    try {
+      return gradientRamp(subpath, start, finish, offset);
+    } catch (error: unknown) {
+      if (error instanceof InvalidArgumentError) {
+        throw new ParseError('native gradient ramp is out of range', xm.offset);
+      }
+      throw error;
+    }
+  };
   // The extent is measured on the model's coordinates, as validateDocument measures it, since measuring on the native ones can move it across the limit by a rounding.
-  const measured = gradientRamp(subpath, start, finish, [0, 0]);
-  const ramp = gradientRamp(subpath, start, finish, cursor.corner);
+  const measured = rampAt([0, 0]);
+  const ramp = rampAt(cursor.corner);
   if (measured === undefined || measured.extent < GRADIENT_EXTENT_LIMIT || ramp === undefined) {
     throw unsupported('native gradient path extends less than 1 pt along its ramp', bg.offset);
   }

@@ -4254,6 +4254,31 @@ describe('gradient fills', () => {
     expect(refusals(text)).toStrictEqual(atLine(text, bg));
   });
 
+  // Each end is within the native number range, but the ramp between them is about 1.8e15 times the path's extent, more than a Bg line can hold.
+  it('refuses an Xm line whose ramp the native copy cannot hold as out of range at the line, under either mode', () => {
+    const unitBox = {
+      start: [0, 0],
+      segments: [
+        { kind: 'line', to: [1, 0] },
+        { kind: 'line', to: [1, 1] },
+        { kind: 'line', to: [0, 1] },
+      ],
+    } as const;
+    const model = shadedModel({
+      kind: 'path',
+      geometry: { subpaths: [unitBox] },
+      fill: { paint: { kind: 'gradient', gradient: { ...acrossBox, shape: { kind: 'linear', start: [0, 0], end: [1, 1] } } } },
+    });
+    const written = new TextDecoder().decode(writeNative(model).bytes);
+    const huge = '1800000000000000 1800000000000000 0 0 -900000000000000 -900000000000000 Xm';
+    const bytes = encoder.encode(replaced(written, lineOf(written, /^[^\r]* Xm$/mu), huge));
+    for (const mode of ['skip', 'refuse'] as const) {
+      const error = thrown(() => readNative(bytes, date, mode));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ offset: lineStart(bytes, huge) });
+    }
+  });
+
   it('refuses a gradient name that is not UTF-8 text at its Bd line', () => {
     const text = shadedText.replaceAll('(Ramp)', String.raw`(Ramp\377)`);
     expect(refusals(text)).toStrictEqual(atLine(text, String.raw`(Ramp\377) 0 3 Bd`));
