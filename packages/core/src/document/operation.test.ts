@@ -775,6 +775,7 @@ describe('every public entry point that takes a document', () => {
     'decodePng',
     'deflateRaw',
     'deflateZlib',
+    'deterministicAtanDegrees',
     'equals',
     'formatInteger',
     'formatLength',
