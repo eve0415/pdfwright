@@ -7,7 +7,7 @@ workflows:
         - 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1'
-        - 'taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347'
+        - 'taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02'
 dependencies:
     'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9':
         ref: 'v6.1.0'
@@ -24,8 +24,8 @@ dependencies:
         commit: 'sha1-731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1'
         owner_id: 21320719
         repo_id: 1235693694
-    'taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347':
-        ref: 'v2.90.17'
-        commit: 'sha1-9f78f439ff4ba5688fff80825994fe9316579347'
+    'taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02':
+        ref: 'v2.91.1'
+        commit: 'sha1-062d82859d20a0f57c83c675991076a8024f2d02'
         owner_id: 43724913
         repo_id: 442947557
