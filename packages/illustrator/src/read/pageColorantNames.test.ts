@@ -126,6 +126,29 @@ describe('withPageColorantBytes', () => {
     expect(shiftJis.constructed).toBe(1);
   });
 
+  it('decodes each page colorant once as Shift_JIS however many spots look for one', () => {
+    const NativeTextDecoder = TextDecoder;
+    const shiftJis = { decoded: 0 };
+    vi.stubGlobal(
+      'TextDecoder',
+      class extends NativeTextDecoder {
+        override decode(...args: Parameters<TextDecoder['decode']>): string {
+          if (this.encoding === 'shift_jis') {
+            shiftJis.decoded++;
+          }
+          return super.decode(...args);
+        }
+      },
+    );
+    // Three spots and four colorants, 82 60 to 82 63 being Ａ to Ｄ in Shift_JIS: Ｄ pairs with no spot.
+    const colorants = [0x60, 0x61, 0x62, 0x63].map(low => Uint8Array.of(0x82, low));
+    const input = document(spot('Ａ'), spot('Ｂ'), spot('Ｃ'));
+    expect(withPageColorantBytes(input, page(...colorants).names)).toStrictEqual(
+      document(spot('Ａ', colorants[0]), spot('Ｂ', colorants[1]), spot('Ｃ', colorants[2])),
+    );
+    expect(shiftJis.decoded).toBe(4);
+  });
+
   it('tries once for a Shift_JIS decoder in a runtime without one and still pairs lossy UTF-8 names', () => {
     const NativeTextDecoder = TextDecoder;
     const shiftJis = { attempts: 0 };
