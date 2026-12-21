@@ -4,9 +4,12 @@ import type {
   Coordinate,
   DashPattern,
   Fill,
+  GradientStop,
+  GradientStopColor,
   IllustratorDocument,
   Item,
   Layer,
+  LinearGradient,
   Paint,
   PathGeometry,
   PathItem,
@@ -22,6 +25,7 @@ import type {
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
+import { gradientDefinitions, rampPercent, toGradientGrid } from '../model/gradientDefinitions.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { sampleBytes } from '../model/rasterPlanes.ts';
 import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
@@ -87,7 +91,46 @@ const paintsRegistration = (items: ReadonlyArray<Item>): boolean =>
       : value.kind !== 'raster' && paintsRegistration(value.items),
   );
 
-const fill = (value: Fill): Fill => ({ paint: paint(value.paint), overprint: value.overprint ?? false });
+const stopColor = (value: GradientStopColor): GradientStopColor => {
+  const normalized = paint(value);
+  if (normalized.kind === 'registration') {
+    throw new Error('registration is no stop colour');
+  }
+  return normalized;
+};
+
+// Offsets and midpoints as the reader gives them from their written percentages, a midpoint on every stop but the last.
+const stop = (value: GradientStop, index: number, stops: ReadonlyArray<GradientStop>): GradientStop => {
+  const offset = Number(rampPercent(value.offset)) / 100;
+  const color = stopColor(value.color);
+  return index === stops.length - 1 ? { offset, color } : { offset, midpoint: Number(rampPercent(value.midpoint ?? 0.5)) / 100, color };
+};
+
+const gridPoint = (value: Point): Point => [toGradientGrid(rawNumber(value[0])), toGradientGrid(rawNumber(value[1]))];
+
+type GradientNames = ReadonlyMap<LinearGradient, string>;
+
+const fill = (value: Fill, gradientNames: GradientNames): Fill => {
+  if (value.paint.kind !== 'gradient') {
+    return { paint: paint(value.paint), overprint: value.overprint ?? false };
+  }
+  const { gradient } = value.paint;
+  const name = gradientNames.get(gradient);
+  if (name === undefined) {
+    throw new Error('gradient has no name');
+  }
+  return {
+    paint: {
+      kind: 'gradient',
+      gradient: {
+        shape: { kind: 'linear', start: gridPoint(gradient.shape.start), end: gridPoint(gradient.shape.end) },
+        stops: gradient.stops.map(stop),
+        name,
+      },
+    },
+    overprint: false,
+  };
+};
 const dash = (value: DashPattern | undefined): DashPattern =>
   value === undefined || value.array.length === 0 ? { array: [], phase: 0 } : { array: value.array.map(number), phase: number(value.phase) };
 
@@ -101,13 +144,13 @@ const stroke = (value: Stroke): Stroke => ({
   dash: dash(value.dash),
 });
 
-const path = (value: PathItem): PathItem => {
+const path = (value: PathItem, gradientNames: GradientNames): PathItem => {
   const normalized = geometry(value.geometry);
   if (value.fill !== undefined && value.stroke !== undefined) {
-    return { kind: 'path', locked: value.locked ?? false, geometry: normalized, fill: fill(value.fill), stroke: stroke(value.stroke) };
+    return { kind: 'path', locked: value.locked ?? false, geometry: normalized, fill: fill(value.fill, gradientNames), stroke: stroke(value.stroke) };
   }
   if (value.fill !== undefined) {
-    return { kind: 'path', locked: value.locked ?? false, geometry: normalized, fill: fill(value.fill) };
+    return { kind: 'path', locked: value.locked ?? false, geometry: normalized, fill: fill(value.fill, gradientNames) };
   }
   if (value.stroke !== undefined) {
     return { kind: 'path', locked: value.locked ?? false, geometry: normalized, stroke: stroke(value.stroke) };
@@ -177,16 +220,17 @@ const raster = (value: RasterItem): RasterItem<Uint8Array> => {
   };
 };
 
-const item = (value: Item): Item<Uint8Array> => {
+const item = (value: Item, gradientNames: GradientNames): Item<Uint8Array> => {
+  const child = (entry: Item): Item<Uint8Array> => item(entry, gradientNames);
   switch (value.kind) {
     case 'path': {
-      return path(value);
+      return path(value, gradientNames);
     }
     case 'raster': {
       return raster(value);
     }
     case 'clipGroup': {
-      return { kind: 'clipGroup', locked: value.locked ?? false, clip: geometry(value.clip), items: value.items.map(item) };
+      return { kind: 'clipGroup', locked: value.locked ?? false, clip: geometry(value.clip), items: value.items.map(child) };
     }
     case 'group': {
       return {
@@ -195,7 +239,7 @@ const item = (value: Item): Item<Uint8Array> => {
         opacity: number(value.opacity ?? 1),
         isolated: value.isolated ?? false,
         blendMode: value.blendMode ?? 'Normal',
-        items: value.items.map(item),
+        items: value.items.map(child),
       };
     }
     default: {
@@ -212,7 +256,7 @@ const COLORS = [
   [255, 79, 255],
 ] as const;
 
-const layer = (value: Layer, index: number): Layer<Uint8Array> => {
+const layer = (value: Layer, index: number, gradientNames: GradientNames): Layer<Uint8Array> => {
   const color = value.color ?? COLORS[index % COLORS.length] ?? COLORS[0];
   return {
     name: value.name,
@@ -222,7 +266,7 @@ const layer = (value: Layer, index: number): Layer<Uint8Array> => {
     locked: value.locked ?? false,
     opacity: number(value.opacity ?? 1),
     color,
-    items: value.items.map(item),
+    items: value.items.map(entry => item(entry, gradientNames)),
   };
 };
 
@@ -236,12 +280,13 @@ const bleedSides = (bleed: Bleed): Bleed =>
     ? { top: number(bleed), right: number(bleed), bottom: number(bleed), left: number(bleed) }
     : { top: number(bleed.top), right: number(bleed.right), bottom: number(bleed.bottom), left: number(bleed.left) };
 
-/** Materializes defaults and the native writer's decimal rounding for comparison with its reader, which gives a registration name only when a path paints registration under a name other than the default. */
+/** Materializes defaults and the native writer's decimal rounding for comparison with its reader, including each gradient's name, its ends on the 0.0001 pt grid and its offsets and midpoints through their written percentages, which gives a registration name only when a path paints registration under a name other than the default. */
 export const normalizeModel = (document: IllustratorDocument): IllustratorDocument<Uint8Array> => {
+  const { names } = gradientDefinitions(document);
   const normalized: IllustratorDocument<Uint8Array> = {
     artboards: document.artboards.map(artboard),
     bleed: bleedSides(document.bleed ?? 0),
-    layers: document.layers.map(layer),
+    layers: document.layers.map((value, index) => layer(value, index, names)),
     lastModified: document.lastModified,
     title: document.title ?? '',
   };

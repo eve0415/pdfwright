@@ -1,10 +1,12 @@
 import type { PagePlacement } from '../convert/convertPageToItems.ts';
 import type {
+  GradientStop,
   IllustratorDocument,
   Item,
   Layer,
   LineCap,
   LineJoin,
+  LinearGradient,
   PathGeometry,
   Point,
   RasterItem,
@@ -919,6 +921,126 @@ export const matrixRasterManualCheckModel = (): IllustratorDocument<Uint8Array> 
   return {
     artboards: [{ width: 400, height: 250 }],
     layers: [{ name: 'Matrices', items: [...rasters, spot, ...marks] }],
+    lastModified: pdfDate({ year: 2026, month: 12, day: 21, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+  };
+};
+
+const box = (left: number, bottom: number, right: number, top: number): Subpath => ({
+  start: [left, bottom],
+  segments: [
+    { kind: 'line', to: [right, bottom] },
+    { kind: 'line', to: [right, top] },
+    { kind: 'line', to: [left, top] },
+  ],
+});
+
+const shaded = (subpath: Subpath, start: Point, end: Point, stops: ReadonlyArray<GradientStop>, name?: string): Item<Uint8Array> => {
+  const gradient: LinearGradient = { shape: { kind: 'linear', start, end }, stops, ...(name === undefined ? null : { name }) };
+  return { kind: 'path', geometry: { subpaths: [subpath] }, fill: { paint: { kind: 'gradient', gradient } } };
+};
+
+const CYAN_TO_BLACK: ReadonlyArray<GradientStop> = [
+  { offset: 0, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+  { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+];
+
+/**
+ * Linear gradient fills for the Illustrator manual check, on a 400 × 300 pt artboard in three rows, measured in points from its lower-left corner:
+ * - top row: `Cyan to black` across a rectangle from x 20 to 120, its ramp from 20 % inside the left edge to 20 % before the right; the same definition on a shape whose top is a curve, at 30°; and `Yellow to cyan` pointing down and to the left;
+ * - middle row: `Three stops`, white, magenta and black at 0, 30 % and 100 % with midpoints of 20 % and 80 %; `Gold to white`, from the spot `Gold` with its CMYK alternate at 30 % tint; and `Sky to yellow`, from the spot `Sky` with its RGB alternate to process yellow;
+ * - bottom row: an unnamed magenta-to-yellow gradient running up, and `Open path` filling an open subpath.
+ */
+export const gradientManualCheckModel = (): IllustratorDocument<Uint8Array> => {
+  const gold: SpotColor = { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.3, 0.9, 0.1] } };
+  const sky: SpotColor = { name: 'Sky', alternate: { space: 'rgb', components: [0.2, 0.6, 1], nativeCmyk: [0.8, 0.3, 0, 0] } };
+  const curved: Subpath = {
+    start: [150, 200],
+    segments: [
+      { kind: 'curve', control1: [150, 300], control2: [250, 300], to: [250, 200] },
+      { kind: 'line', to: [250, 180] },
+      { kind: 'line', to: [150, 180] },
+    ],
+  };
+  const open: Subpath = {
+    start: [150, 20],
+    segments: [
+      { kind: 'line', to: [250, 20] },
+      { kind: 'line', to: [200, 80] },
+    ],
+    closed: false,
+  };
+  return {
+    artboards: [{ width: 400, height: 300 }],
+    layers: [
+      {
+        name: 'Gradients',
+        items: [
+          shaded(box(20, 200, 120, 260), [40, 230], [100, 230], CYAN_TO_BLACK, 'Cyan to black'),
+          // 30° from (170, 190): 60 pt along (cos 30°, sin 30°), on the grid of 0.0001 pt.
+          shaded(curved, [170, 190], [221.9615, 220], CYAN_TO_BLACK, 'Cyan to black'),
+          shaded(
+            box(280, 200, 380, 260),
+            [370, 255],
+            [290, 205],
+            [
+              { offset: 0, color: { kind: 'process', cmyk: [0, 0, 1, 0] } },
+              { offset: 1, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+            ],
+            'Yellow to cyan',
+          ),
+          shaded(
+            box(20, 100, 120, 160),
+            [20, 130],
+            [120, 130],
+            [
+              { offset: 0, midpoint: 0.2, color: { kind: 'process', cmyk: [0, 0, 0, 0] } },
+              { offset: 0.3, midpoint: 0.8, color: { kind: 'process', cmyk: [0, 1, 0, 0] } },
+              { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+            ],
+            'Three stops',
+          ),
+          shaded(
+            box(150, 100, 250, 160),
+            [150, 130],
+            [250, 130],
+            [
+              { offset: 0, color: { kind: 'spot', spot: gold, tint: 0.3 } },
+              { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 0] } },
+            ],
+            'Gold to white',
+          ),
+          shaded(
+            box(280, 100, 380, 160),
+            [280, 130],
+            [380, 130],
+            [
+              { offset: 0, color: { kind: 'spot', spot: sky } },
+              { offset: 1, color: { kind: 'process', cmyk: [0, 0, 1, 0] } },
+            ],
+            'Sky to yellow',
+          ),
+          shaded(
+            box(20, 20, 120, 80),
+            [70, 20],
+            [70, 80],
+            [
+              { offset: 0, color: { kind: 'process', cmyk: [0, 1, 0, 0] } },
+              { offset: 1, color: { kind: 'process', cmyk: [0, 0, 1, 0] } },
+            ],
+          ),
+          shaded(
+            open,
+            [150, 50],
+            [250, 50],
+            [
+              { offset: 0, color: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+              { offset: 1, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+            ],
+            'Open path',
+          ),
+        ],
+      },
+    ],
     lastModified: pdfDate({ year: 2026, month: 12, day: 21, hour: 12, minute: 0, second: 0, offset: 'Z' }),
   };
 };

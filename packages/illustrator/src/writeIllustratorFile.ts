@@ -1,4 +1,4 @@
-import type { IllustratorDocument } from './model/illustratorDocument.ts';
+import type { IllustratorDocument, Item } from './model/illustratorDocument.ts';
 import type { WriteNativeOptions } from './native/writeNative.ts';
 import type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
 import type { BufferedSavedPdf, DocumentOptions } from '@pdfwright/core';
@@ -68,6 +68,16 @@ const refuseNonPrintingLayers = (model: IllustratorDocument): void => {
   }
 };
 
+const hasGradient = (items: ReadonlyArray<Item>): boolean =>
+  items.some(item => (item.kind === 'path' ? item.fill?.paint.kind === 'gradient' : item.kind !== 'raster' && hasGradient(item.items)));
+
+// The page cannot paint a shading, so a gradient fill on any layer, hidden ones included, is written only into the native copy of a page drawn elsewhere.
+const refuseGradients = (model: IllustratorDocument): void => {
+  if (model.layers.some(layer => hasGradient(layer.items))) {
+    throw new UnsupportedFeatureError('writing a gradient fill with a drawn page is unsupported', 'illustrator-gradient');
+  }
+};
+
 /** Saves the PDF `saveIllustratorPdf` saves. */
 export const saveIllustratorFile = (model: IllustratorDocument, options: WriteIllustratorPdfOptions): BufferedSavedPdf => {
   const { compression, fractionDigits } = options;
@@ -85,6 +95,7 @@ export const saveIllustratorFile = (model: IllustratorDocument, options: WriteIl
   const prepared = prepareDocument(model, fractionDigits);
   refuseArtboards(model, options);
   refuseNonPrintingLayers(model);
+  refuseGradients(model);
   const compatibility = options.compatibility ?? 'pdf';
   const planes = createRasterPlaneStore();
   const document = createDocument(documentOptions(model, options));

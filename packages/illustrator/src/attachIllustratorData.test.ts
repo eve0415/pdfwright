@@ -1,4 +1,13 @@
-import type { IllustratorDocument, Item, PathGeometry, ProcessSwatch, RasterItem, RasterSamples, SpotColor } from './model/illustratorDocument.ts';
+import type {
+  GradientStopColor,
+  IllustratorDocument,
+  Item,
+  PathGeometry,
+  ProcessSwatch,
+  RasterItem,
+  RasterSamples,
+  SpotColor,
+} from './model/illustratorDocument.ts';
 import type { ImagePlane, LoadedDocument, PdfObject, PdfReference } from '@pdfwright/core';
 import type { TestObject, TestObjectStream } from '@pdfwright/core/testing';
 
@@ -216,6 +225,23 @@ const digestOf = (model: IllustratorDocument, options?: Parameters<typeof attach
 // Multiples of 1/1024 have at most ten decimals, so the native copy stores them exactly.
 const real = (min: number, max: number): fc.Arbitrary<number> => fc.integer({ min: min * 1024, max: max * 1024 }).map(value => value / 1024);
 
+// The artwork with its spot stroke replaced by a gradient whose stops end in that spot, which the page paints under its Shift_JIS bytes, so the reader gives the stop those bytes.
+const shadedArtwork = (end: GradientStopColor = { kind: 'spot', spot: cut, tint: 0.5 }): IllustratorDocument => {
+  const [design, plate] = artwork().layers;
+  assert(design !== undefined && plate !== undefined);
+  const gradient = {
+    shape: { kind: 'linear', start: [10, 50], end: [190, 50] },
+    stops: [
+      { offset: 0, midpoint: 0.3, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+      { offset: 1, color: end },
+    ],
+  } as const;
+  return {
+    ...artwork(),
+    layers: [design, plate, { name: 'Shade', items: [{ kind: 'path', geometry: box(10, 10, 190, 90), fill: { paint: { kind: 'gradient', gradient } } }] }],
+  };
+};
+
 describe('attachIllustratorData', () => {
   it('writes the native copy of compatibility 17 that reads back as the model after a full and an incremental save', () => {
     const model = artwork();
@@ -262,6 +288,21 @@ describe('attachIllustratorData', () => {
     for (const pdf of [full, incremental]) {
       const read = readIllustratorPdf(pdf);
       expect(read.document.layers.map(layer => layer.printable)).toStrictEqual([false, true, true]);
+      expect(read.document).toStrictEqual(expected);
+      expect(read.skipped).toStrictEqual([]);
+      expect(contiguousStreamBytes(loadDocument(pdf).encodedStream(contents).data)).toStrictEqual(before);
+    }
+  });
+
+  it('writes gradient fills that read back as the model after a full and an incremental save, leaving the page content as it was', () => {
+    const model = shadedArtwork();
+    const contents = pageEntries(loadDocument(source)).get(key('Contents'));
+    assert(contents?.kind === 'reference');
+    const before = contiguousStreamBytes(loadDocument(source).encodedStream(contents).data);
+    const { full, incremental } = attached(model);
+    const expected = normalizeModel(model);
+    for (const pdf of [full, incremental]) {
+      const read = readIllustratorPdf(pdf);
       expect(read.document).toStrictEqual(expected);
       expect(read.skipped).toStrictEqual([]);
       expect(contiguousStreamBytes(loadDocument(pdf).encodedStream(contents).data)).toStrictEqual(before);
@@ -642,6 +683,11 @@ describe('attachIllustratorData', () => {
         digestOf(artwork()),
         digestOf(artwork()),
       ]);
+    });
+
+    it('changes with the colour of one gradient stop, which only the setup section holds', () => {
+      expect(digestOf(shadedArtwork({ kind: 'spot', spot: cut, tint: 0.6 }))).not.toBe(digestOf(shadedArtwork()));
+      expect(digestOf(shadedArtwork({ kind: 'spot', spot: cut, tint: 0.5 }))).toBe(digestOf(shadedArtwork()));
     });
 
     it('changes with whether a shown layer prints', () => {

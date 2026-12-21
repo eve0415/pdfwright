@@ -2,13 +2,16 @@ import type {
   Artboard,
   Coordinate,
   Fill,
+  GradientStop,
   IllustratorDocument,
   Item,
   Layer,
+  LinearGradient,
   PathItem,
   RasterBounds,
   RasterItem,
   RasterMatrix,
+  Point,
   SpotColor,
   Subpath,
 } from './illustratorDocument.ts';
@@ -1158,5 +1161,171 @@ describe('registration', () => {
   it('refuses a raster in registration as unsupported', () => {
     const validate = validates(withUntypedItems([{ ...raster, color: { space: 'registration', samples: new Uint8Array(2) } }]));
     expect(validate).toThrow(UnsupportedFeatureError);
+  });
+});
+
+const cyan = { kind: 'process', cmyk: [1, 0, 0, 0] } as const;
+const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+const twoStops: ReadonlyArray<GradientStop> = [
+  { offset: 0, color: cyan },
+  { offset: 1, color: black },
+];
+const ramp = (gradient: Partial<LinearGradient> & { readonly start?: Point; readonly end?: Point } = {}): LinearGradient => {
+  const { start = [2, 5], end = [8, 5], ...rest } = gradient;
+  return { shape: { kind: 'linear', start, end }, stops: twoStops, ...rest };
+};
+const gradientPath = (gradient: LinearGradient = ramp(), subpaths: ReadonlyArray<Subpath> = [square]): PathItem => ({
+  kind: 'path',
+  geometry: { subpaths },
+  fill: { paint: { kind: 'gradient', gradient } },
+});
+const withStops = (...stops: ReadonlyArray<GradientStop>): IllustratorDocument => withItems([gradientPath(ramp({ stops }))]);
+const refusesAsGradient = (candidate: IllustratorDocument): void => {
+  const validate = validates(candidate);
+  expect(validate).toThrow(UnsupportedFeatureError);
+  expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-gradient' }));
+};
+
+// A horizontal ramp across a box whose width is its extent along the ramp.
+const box = (width: number): Subpath => ({
+  start: [0, 0],
+  segments: [
+    { kind: 'line', to: [width, 0] },
+    { kind: 'line', to: [width, 1] },
+    { kind: 'line', to: [0, 1] },
+  ],
+});
+const stopSpot = (spotColor: SpotColor): LinearGradient =>
+  ramp({
+    stops: [
+      { offset: 0, color: { kind: 'spot', spot: spotColor, tint: 0.3 } },
+      { offset: 1, color: black },
+    ],
+  });
+
+describe('gradient fills', () => {
+  it('accepts a linear gradient fill of two process stops on a closed path', () => {
+    expect(outcomeOf(withItems([gradientPath()]))).toBe('accepted');
+  });
+
+  it('refuses what the native gradient form cannot hold with illustrator-gradient', () => {
+    const paint = { kind: 'gradient', gradient: ramp() } as const;
+    refusesAsGradient(withUntypedItems([{ kind: 'path', geometry: { subpaths: [square] }, stroke: { paint, width: 1 } }]));
+    refusesAsGradient(withItems([{ ...gradientPath(), stroke: { paint: black, width: 1 } }]));
+    refusesAsGradient(withItems([gradientPath(ramp(), [square, { start: [20, 20], segments: [{ kind: 'line', to: [30, 20] }] }])]));
+    refusesAsGradient(withItems([{ ...gradientPath(), fill: { paint, overprint: true } }]));
+    expect(outcomeOf(withItems([{ ...gradientPath(), fill: { paint, overprint: false } }]))).toBe('accepted');
+  });
+
+  it('requires at least two stops', () => {
+    expect(outcomeOf(withStops({ offset: 0, color: cyan }))).toBe('model');
+    expect(outcomeOf(withStops({ offset: 0, color: cyan }, { offset: 0, color: black }))).toBe('accepted');
+  });
+
+  it.each([
+    { offsets: [-(2 ** -52), 1], outcome: 'model' },
+    { offsets: [0, 1], outcome: 'accepted' },
+    { offsets: [0, 1 + 2 ** -52], outcome: 'model' },
+    { offsets: [0.6, 0.4], outcome: 'model' },
+    { offsets: [0.4, 0.4], outcome: 'accepted' },
+    { offsets: [0.2, 0.7], outcome: 'accepted' },
+    { offsets: [Number.NaN, 1], outcome: 'model' },
+  ])('gives offsets $offsets the outcome $outcome', ({ offsets, outcome }) => {
+    expect(outcomeOf(withStops({ offset: offsets[0] ?? 0, color: cyan }, { offset: offsets[1] ?? 0, color: black }))).toBe(outcome);
+  });
+
+  it.each([
+    { midpoint: 0.13, outcome: 'accepted' },
+    { midpoint: 0.13 - 2 ** -52, outcome: 'model' },
+    { midpoint: 0.87, outcome: 'accepted' },
+    { midpoint: 0.87 + 2 ** -52, outcome: 'model' },
+  ])('gives a midpoint of $midpoint the outcome $outcome', ({ midpoint, outcome }) => {
+    expect(outcomeOf(withStops({ offset: 0, midpoint, color: cyan }, { offset: 1, color: black }))).toBe(outcome);
+  });
+
+  it('refuses a midpoint on the last stop', () => {
+    expect(outcomeOf(withStops({ offset: 0, midpoint: 0.5, color: cyan }, { offset: 1, midpoint: 0.5, color: black }))).toBe('model');
+  });
+
+  it.each([
+    { case: 'start equal to end', start: [5, 5], end: [5, 5], outcome: 'model' },
+    { case: 'a start off the canvas to the left', start: [-9000, 5], end: [8, 5], outcome: 'model' },
+    { case: 'an end on the grid at 12.0001', start: [2, 5], end: [12.0001, 5], outcome: 'accepted' },
+    { case: 'an end off the grid at 12.00005', start: [2, 5], end: [12 + 5e-5, 5], outcome: 'model' },
+    { case: 'a start off the grid in y', start: [2, 5 + 5e-5], end: [8, 5], outcome: 'model' },
+    { case: 'an end of 0.1 + 0.2, which ten digits write as 0.3', start: [2, 5], end: [8, 0.1 + 0.2], outcome: 'accepted' },
+  ] as const)('gives $case the outcome $outcome', ({ start, end, outcome }) => {
+    expect(outcomeOf(withItems([gradientPath(ramp({ start, end }))]))).toBe(outcome);
+  });
+
+  it('requires an extent of at least 1 pt along the ramp, measured to one native unit', () => {
+    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0.5], end: [1, 0.5] }), [box(1)])]))).toBe('accepted');
+    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0.5], end: [1, 0.5] }), [box(1 - 1e-10)])]))).toBe('model');
+    // Across the ramp the box is 1 pt high, which does not count.
+    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [0, 1] }), [box(0.5)])]))).toBe('accepted');
+    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [1, 0] }), [box(0.5)])]))).toBe('model');
+  });
+
+  it('refuses one name with two stop lists and accepts it with one', () => {
+    const other: ReadonlyArray<GradientStop> = [
+      { offset: 0, color: cyan },
+      { offset: 1, color: cyan },
+    ];
+    expect(outcomeOf(withItems([gradientPath(ramp({ name: 'G' })), gradientPath(ramp({ name: 'G', stops: other }))]))).toBe('model');
+    expect(outcomeOf(withItems([gradientPath(ramp({ name: 'G' })), gradientPath(ramp({ name: 'G', start: [3, 5] }))]))).toBe('accepted');
+  });
+
+  it.each([
+    { case: 'an empty name', name: '', outcome: 'model' },
+    { case: 'a bell (U+0007)', name: 'G\u0007', outcome: 'model' },
+    { case: 'a lone surrogate', name: 'G\uD83D', outcome: 'model' },
+    { case: 'a name of one space', name: ' ', outcome: 'accepted' },
+  ])('gives a gradient name of $case the outcome $outcome', ({ name, outcome }) => {
+    expect(outcomeOf(withItems([gradientPath(ramp({ name }))]))).toBe(outcome);
+  });
+
+  it('refuses a stop colour of kind gradient or registration as an unknown paint kind', () => {
+    for (const color of [{ kind: 'gradient', gradient: ramp() }, { kind: 'registration' }]) {
+      const gradient = {
+        shape: { kind: 'linear', start: [2, 5], end: [8, 5] },
+        stops: [
+          { offset: 0, color },
+          { offset: 1, color: black },
+        ],
+      };
+      const validate = validates(withUntypedItems([{ kind: 'path', geometry: { subpaths: [square] }, fill: { paint: { kind: 'gradient', gradient } } }]));
+      expect(validate).toThrow(UnsupportedFeatureError);
+      expect(validate).toThrow(expect.objectContaining({ reason: undefined }));
+    }
+  });
+
+  it('refuses a radial shape as unsupported', () => {
+    const gradient = { shape: { kind: 'radial', start: [2, 5], end: [8, 5] }, stops: twoStops };
+    const validate = validates(withUntypedItems([{ kind: 'path', geometry: { subpaths: [square] }, fill: { paint: { kind: 'gradient', gradient } } }]));
+    expect(validate).toThrow(UnsupportedFeatureError);
+    expect(validate).toThrow(expect.objectContaining({ reason: undefined }));
+  });
+
+  it("checks stop spots as the document's spots", () => {
+    const otherWhite: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0.1, 0, 0, 0] } };
+    expect(outcomeOf(withItems([spotPath(spot), gradientPath(stopSpot(otherWhite))]))).toBe('spot-identity');
+    expect(outcomeOf(withItems([spotPath(spot), gradientPath(stopSpot(spot))]))).toBe('accepted');
+    expect(outcomeOf(withItems([gradientPath(stopSpot(namedSpot('[Registration]')))]))).toBe('model');
+    expect(outcomeOf({ ...withItems([gradientPath(stopSpot(namedSpot('Passer')))]), registrationName: 'Passer' })).toBe('model');
+    expect(outcomeOf(withItems([gradientPath(stopSpot(namedSpot('Black'))), tinted('Black', [0, 0, 0, 1])]))).toBe('model');
+  });
+
+  it.each([
+    { case: 'the gradient paint', at: (gradient: object) => ({ kind: 'gradient', gradient, extra: 1 }) },
+    { case: 'the gradient', at: (gradient: object) => ({ kind: 'gradient', gradient: { ...gradient, extra: 1 } }) },
+    {
+      case: 'the shape',
+      at: (gradient: object) => ({ kind: 'gradient', gradient: { ...gradient, shape: { kind: 'linear', start: [2, 5], end: [8, 5], extra: 1 } } }),
+    },
+    { case: 'a stop', at: (gradient: object) => ({ kind: 'gradient', gradient: { ...gradient, stops: [{ offset: 0, color: cyan, extra: 1 }, twoStops[1]] } }) },
+  ])('refuses an unknown field on $case as unsupported', ({ at }) => {
+    const validate = validates(withUntypedItems([{ kind: 'path', geometry: { subpaths: [square] }, fill: { paint: at(ramp()) } }]));
+    expect(validate).toThrow(UnsupportedFeatureError);
+    expect(validate).toThrow(expect.objectContaining({ reason: undefined }));
   });
 });

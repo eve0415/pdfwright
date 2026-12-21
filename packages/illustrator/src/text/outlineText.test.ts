@@ -30,7 +30,7 @@ import { outlineText } from './outlineText.ts';
 
 const TRUE_TYPE = labelTrueType();
 const CFF = labelCff();
-const BLACK: Fill = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } };
+const BLACK = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const satisfies Fill;
 const LAST_MODIFIED = pdfDate({ year: 2026, month: 12, day: 20, hour: 12, minute: 0, second: 0, offset: 'Z' });
 
 const line = (x: number, y: number): Segment => ({ kind: 'line', to: [x, y] });

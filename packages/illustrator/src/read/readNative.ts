@@ -4,6 +4,9 @@ import type {
   DashPattern,
   Fill,
   FillRule,
+  GradientPaint,
+  GradientStop,
+  GradientStopColor,
   IllustratorDocument,
   Item,
   Layer,
@@ -23,6 +26,7 @@ import type {
   Subpath,
 } from '../model/illustratorDocument.ts';
 import type { CodedBlendMode } from '../native/blendModeCodes.ts';
+import type { GradientRamp, NativeOffset } from '../native/gradientRamp.ts';
 import type { NativeOrigin } from '../native/nativeOrigin.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 import type { RefusedNativeKind, SkipLog, SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
@@ -31,14 +35,16 @@ import type { Length, PdfDate } from '@pdfwright/core';
 import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
 
 import { ARTBOARD_LIMIT } from '../model/artboardPages.ts';
+import { toGradientGrid } from '../model/gradientDefinitions.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { swatchPlate } from '../model/processSwatch.ts';
 import { singularMatrix } from '../model/rasterMatrix.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT, rasterWithoutArea } from '../model/validateDocument.ts';
+import { DEFAULT_REGISTRATION_NAME, GRADIENT_EXTENT_LIMIT, GROUP_NESTING_LIMIT, rasterWithoutArea } from '../model/validateDocument.ts';
 import { blendModeOfCode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
+import { gradientRamp } from '../native/gradientRamp.ts';
 
 import { matchLiteralLine, parseNativeLiteral, parseNativeLiteralBytes, tokenizeNative } from './nativeTokenizer.ts';
 import { skipLog } from './skippedNativeContent.ts';
@@ -69,13 +75,15 @@ interface Cursor {
   modelX: (nativeX: number, offset: number) => number;
   /** Converts a native y coordinate to the model's, undoing the first artboard's shift from the native origin. */
   modelY: (nativeY: number, offset: number) => number;
+  /** The first artboard's lower-left corner in native coordinates, which a model coordinate is measured from. */
+  readonly corner: readonly [x: number, y: number];
 }
 
 const unsupported = (message: string, offset: number): UnsupportedFeatureError => new UnsupportedFeatureError(`${message} at native byte ${String(offset)}`);
 
-type ModelAxes = Pick<Cursor, 'modelX' | 'modelY'>;
+type ModelAxes = Pick<Cursor, 'modelX' | 'modelY' | 'corner'>;
 
-const cursorFrom = (records: ReadonlyArray<NativeRecord>, { modelX, modelY }: ModelAxes): Cursor => {
+const cursorFrom = (records: ReadonlyArray<NativeRecord>, { modelX, modelY, corner }: ModelAxes): Cursor => {
   let index = 0;
   const at = (): number => records[index]?.offset ?? records.at(-1)?.offset ?? 0;
   const takeRecord = (): LineRecord => {
@@ -103,6 +111,7 @@ const cursorFrom = (records: ReadonlyArray<NativeRecord>, { modelX, modelY }: Mo
     at,
     modelX,
     modelY,
+    corner,
   };
 };
 
@@ -384,6 +393,257 @@ const parsePaint = ({ text, offset }: LineRecord): Paint => {
   throw unsupported(`unsupported native paint ${text}`, offset);
 };
 
+/** A gradient definition as read: its name, its stops in ramp order, and the offset of the line that defines each spot stop. */
+interface GradientRead {
+  readonly name: string;
+  readonly stops: ReadonlyArray<GradientStop>;
+  readonly spotOffsets: ReadonlyArray<readonly [SpotColor, number]>;
+}
+
+/** The setup section's gradient definitions, each read when a path first uses it. */
+interface GradientLibrary {
+  /** The definition named by the literal bytes `bytes`, refused at `offset` when the setup section holds none or several. */
+  readonly definition: (bytes: Uint8Array, offset: number) => GradientRead;
+  /** Whether a path has used every definition the setup section holds. */
+  readonly allUsed: () => boolean;
+}
+
+const GRADIENT_BEGIN = [/^%AI5_BeginGradient: /u, /^$/u] as const;
+const GRADIENT_DEFINITION = [/^/u, /^ (\S+) (\S+) Bd$/u] as const;
+// A stop: its colour, the colour type (1 process, 3 a spot with its CMYK alternate), two operands that are 1 6 in the form written, and the midpoint and ramp point as percentages; the line ends in a comment, %_BS, and a twin commented out with %_ that ends in Bs follows it.
+const PROCESS_STOP = /^(\S+) (\S+) (\S+) (\S+) 1 (\S+) (\S+) (\S+) (\S+) %_BS$/u;
+const SPOT_STOP = [/^(\S+) (\S+) (\S+) (\S+) /u, /^ (\S+) 3 (\S+) (\S+) (\S+) (\S+) %_BS$/u] as const;
+// The twin of a spot stop with an RGB alternate: the CMYK components, then the RGB ones, the name, the tint and the types 1 4, as the RGB spot paint operator Xx gives its alternate with its flag 1.
+const RGB_SPOT_TWIN = [/^%_(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) /u, /^ (\S+) 1 4 (\S+) (\S+) (\S+) (\S+) Bs$/u] as const;
+
+// The twin a stop line has when it repeats the line itself.
+const sameTwin = (line: string): string => `%_${line.slice(0, -' %_BS'.length)} Bs`;
+
+interface StopRead {
+  readonly color: GradientStopColor;
+  readonly midpoint: number;
+  readonly offset: number;
+  readonly at: number;
+}
+
+// A percentage the model holds as a fraction, refused outside `low` to `high`.
+const fractionOf = (percent: number, low: number, high: number, offset: number, what: string): number => {
+  if (!(percent >= low && percent <= high)) {
+    throw unsupported(`native gradient stop ${what} ${String(percent)} is outside ${String(low)} to ${String(high)}`, offset);
+  }
+  return percent / 100;
+};
+
+// Adobe Illustrator File Format Specification (1998): Bs gives one stop of a gradient's ramp; the operands read here are the form the native writer writes, and any other is refused.
+const readStop = (first: LineRecord, twin: LineRecord): StopRead => {
+  const { text, offset } = first;
+  const ends = (operands: ReadonlyArray<string | undefined>): void => {
+    if (operands[0] !== '1' || operands[1] !== '6') {
+      throw unsupported(`unsupported native gradient stop operands in ${text}`, offset);
+    }
+  };
+  const process = PROCESS_STOP.exec(text);
+  if (process !== null) {
+    if (twin.text !== sameTwin(text)) {
+      throw unsupported('native gradient stop and its twin disagree', twin.offset);
+    }
+    ends([process[5], process[6]]);
+    return { color: { kind: 'process', cmyk: cmykOf(process, offset) }, midpoint: real(process[7], offset), offset: real(process[8], offset), at: offset };
+  }
+  const spot = matchLiteralLine(text, ...SPOT_STOP);
+  if (spot === undefined) {
+    throw unsupported(`unsupported native gradient stop ${text}`, offset);
+  }
+  ends([spot[7], spot[8]]);
+  const ramp = { midpoint: real(spot[9], offset), offset: real(spot[10], offset), at: offset };
+  const name = readSpotName(spot[5] ?? '', offset);
+  if (twin.text === sameTwin(text)) {
+    const color: SpotColor = { ...name, alternate: { space: 'cmyk', components: cmykOf(spot, offset) } };
+    return { color: { kind: 'spot', spot: color, tint: 1 - real(spot[6], offset) }, ...ramp };
+  }
+  const rgb = matchLiteralLine(twin.text, ...RGB_SPOT_TWIN);
+  // The twin repeats the line's CMYK components, name, tint and ramp numbers token for token.
+  if (
+    rgb === undefined ||
+    ![1, 2, 3, 4].every(index => rgb[index] === spot[index]) ||
+    rgb[8] !== spot[5] ||
+    rgb[9] !== spot[6] ||
+    [10, 11, 12, 13].some(index => rgb[index] !== spot[index - 3])
+  ) {
+    throw unsupported('native gradient stop and its twin disagree', twin.offset);
+  }
+  const nativeCmyk = [spotUnit(rgb[1], twin.offset), spotUnit(rgb[2], twin.offset), spotUnit(rgb[3], twin.offset), spotUnit(rgb[4], twin.offset)] as const;
+  const components = [spotUnit(rgb[5], twin.offset), spotUnit(rgb[6], twin.offset), spotUnit(rgb[7], twin.offset)] as const;
+  const color: SpotColor = { ...name, alternate: { space: 'rgb', components, nativeCmyk } };
+  return { color: { kind: 'spot', spot: color, tint: 1 - spotUnit(rgb[9], twin.offset) }, ...ramp };
+};
+
+// Reads the definition whose %AI5_BeginGradient line is record `index`: a linear gradient (type 0) of n stops, at least two, listed from the end of the ramp back, whose ramp points rise along the ramp from 0 to 100 (ISO 32000-1:2008, 7.10.4 orders a stitching function's bounds the same way) and whose midpoints lie from 13 to 87, but the last stop's, which is 50.
+const readGradientDefinition = (records: ReadonlyArray<NativeRecord>, index: number, bytes: Uint8Array): GradientRead => {
+  let next = index + 1;
+  const take = (): LineRecord => {
+    const record = records[next++];
+    if (record?.kind !== 'line') {
+      throw unsupported('native gradient definition is unterminated', record?.offset ?? records.at(-1)?.offset ?? 0);
+    }
+    return record;
+  };
+  const head = take();
+  const definition = matchLiteralLine(head.text, ...GRADIENT_DEFINITION);
+  if (definition === undefined || spotNameKey(parseNativeLiteralBytes(definition[1] ?? '', head.offset)) !== spotNameKey(bytes)) {
+    throw unsupported(`unsupported native gradient definition ${head.text}`, head.offset);
+  }
+  if (definition[2] !== '0') {
+    throw unsupported(`unsupported native gradient type ${definition[2] ?? ''}`, head.offset);
+  }
+  const count = Number(definition[3]);
+  if (!/^\d+$/u.test(definition[3] ?? '') || count < 2) {
+    throw unsupported(`unsupported native gradient stop count ${definition[3] ?? ''}`, head.offset);
+  }
+  const open = take();
+  if (open.text !== '[') {
+    throw unsupported(`expected native line [, got ${open.text}`, open.offset);
+  }
+  const written: Array<StopRead> = [];
+  for (let line = take(); line.text !== 'BD'; line = take()) {
+    if (written.length === count) {
+      throw unsupported(`native gradient holds more than its ${String(count)} stops`, line.offset);
+    }
+    written.push(readStop(line, take()));
+  }
+  if (written.length !== count) {
+    throw unsupported(`native gradient holds ${String(written.length)} of its ${String(count)} stops`, head.offset);
+  }
+  const end = take();
+  if (end.text !== '%AI5_EndGradient') {
+    throw unsupported(`expected native line %AI5_EndGradient, got ${end.text}`, end.offset);
+  }
+  const { name, nameBytes } = decodeSpotName(bytes);
+  if (name === '' || nameBytes !== undefined) {
+    throw unsupported('native gradient name is not UTF-8 text the model can hold', head.offset);
+  }
+  const ramp = written.toReversed();
+  const stops: Array<GradientStop> = [];
+  let previous = 0;
+  for (const [position, { color, midpoint, offset, at }] of ramp.entries()) {
+    const point = fractionOf(offset, 0, 100, at, 'ramp point');
+    if (point < previous) {
+      throw unsupported('native gradient stops do not rise along the ramp', at);
+    }
+    previous = point;
+    if (position < ramp.length - 1) {
+      stops.push({ offset: point, midpoint: fractionOf(midpoint, 13, 87, at, 'midpoint'), color });
+    } else if (midpoint === 50) {
+      // The last stop's line carries a midpoint no span uses, which the model does not hold and the native copy writes as 50.
+      stops.push({ offset: point, color });
+    } else {
+      throw unsupported(`native gradient last stop midpoint ${String(midpoint)} is not 50`, at);
+    }
+  }
+  const spotOffsets = ramp.flatMap(({ color, at }) => (color.kind === 'spot' ? [[color.spot, at] as const] : []));
+  return { name, stops, spotOffsets };
+};
+
+const gradientLibrary = (records: ReadonlyArray<NativeRecord>): GradientLibrary => {
+  // The record index of each name's only definition, or 'several'.
+  const found = new Map<string, number | 'several'>();
+  let inSetup = false;
+  for (const [index, record] of records.entries()) {
+    if (record.kind !== 'line') {
+      continue;
+    }
+    if (record.text === '%%BeginSetup') {
+      inSetup = true;
+    } else if (record.text === '%%EndSetup') {
+      break;
+    } else if (inSetup) {
+      const begin = matchLiteralLine(record.text, ...GRADIENT_BEGIN);
+      if (begin !== undefined) {
+        const key = spotNameKey(parseNativeLiteralBytes(begin[1] ?? '', record.offset));
+        found.set(key, found.has(key) ? 'several' : index);
+      }
+    }
+  }
+  const read = new Map<string, GradientRead>();
+  return {
+    definition: (bytes, offset) => {
+      const key = spotNameKey(bytes);
+      const known = read.get(key);
+      if (known !== undefined) {
+        return known;
+      }
+      const index = found.get(key);
+      if (index === undefined || index === 'several') {
+        throw unsupported(index === undefined ? 'native gradient has no definition' : 'native gradient has several definitions', offset);
+      }
+      const definition = readGradientDefinition(records, index, bytes);
+      read.set(key, definition);
+      return definition;
+    },
+    allUsed: () => read.size === found.size,
+  };
+};
+
+const GRADIENT_INSTANCE = [/^1 /u, /^ (\S+) 0 (\S+) (\S+) 1 0 0 1 0 0 1 Bg$/u] as const;
+const GRADIENT_MATRIX = /^(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) Xm$/u;
+
+/** The lines that paint a gradient path: `Bg` and `Xm`. */
+interface GradientLines {
+  readonly bg: LineRecord;
+  readonly xm: LineRecord;
+}
+
+// The ramp's ends are Xm·(x, 0) and Xm·(x + length, 0) on the grid of 0.0001 pt; the Bg and Xm lines the writer gives those ends on this path must be the lines read, byte for byte, so that a gradient written in another form, such as one whose Xm only scales and moves the frame while Bg's angle turns it, is refused rather than read as another ramp.
+const readGradientFill = (
+  cursor: Cursor,
+  subpath: Subpath,
+  { bg, xm }: GradientLines,
+  library: GradientLibrary,
+): { readonly paint: GradientPaint; readonly gradient: GradientRead } => {
+  const instance = matchLiteralLine(bg.text, ...GRADIENT_INSTANCE);
+  if (instance === undefined) {
+    throw unsupported(`unsupported native gradient instance ${bg.text}`, bg.offset);
+  }
+  const gradient = library.definition(parseNativeLiteralBytes(instance[1] ?? '', bg.offset), bg.offset);
+  const matrix = GRADIENT_MATRIX.exec(xm.text);
+  if (matrix === null) {
+    throw unsupported(`unsupported native gradient matrix ${xm.text}`, xm.offset);
+  }
+  const [a, b, , , e, f] = numbers(matrix.slice(1, 7), xm.offset);
+  const x = real(instance[2], bg.offset);
+  const far = x + real(instance[4], bg.offset);
+  const end = (along: number): Point => [
+    toGradientGrid(cursor.modelX((a ?? 0) * along + (e ?? 0), xm.offset)),
+    toGradientGrid(cursor.modelY((b ?? 0) * along + (f ?? 0), xm.offset)),
+  ];
+  const start = end(x);
+  const finish = end(far);
+  // A ramp whose numbers the native copy cannot hold is out of range, as a native coordinate is.
+  const rampAt = (offset: NativeOffset): GradientRamp | undefined => {
+    try {
+      return gradientRamp(subpath, start, finish, offset);
+    } catch (error: unknown) {
+      if (error instanceof InvalidArgumentError) {
+        throw new ParseError('native gradient ramp is out of range', xm.offset);
+      }
+      throw error;
+    }
+  };
+  // The extent is measured on the model's coordinates, as validateDocument measures it, since measuring on the native ones can move it across the limit by a rounding.
+  const measured = rampAt([0, 0]);
+  const ramp = rampAt(cursor.corner);
+  if (measured === undefined || measured.extent < GRADIENT_EXTENT_LIMIT || ramp === undefined) {
+    throw unsupported('native gradient path extends less than 1 pt along its ramp', bg.offset);
+  }
+  if (`${instance[2] ?? ''} 0 ${instance[3] ?? ''} ${instance[4] ?? ''} 1 0 0 1 0 0 1 Bg` !== ramp.bg) {
+    throw unsupported(`native gradient instance ${bg.text} is not the one its ramp gives`, bg.offset);
+  }
+  if (xm.text !== ramp.xm) {
+    throw unsupported(`native gradient matrix ${xm.text} is not the one its ramp gives`, xm.offset);
+  }
+  return { paint: { kind: 'gradient', gradient: { shape: { kind: 'linear', start, end: finish }, stops: gradient.stops, name: gradient.name } }, gradient };
+};
+
 /** A paint or transparency line as read, with an identity that every line of an equal value shares, so that state compares without comparing colorant names. */
 interface Tagged<T> {
   readonly value: T;
@@ -446,6 +706,8 @@ interface LayerState {
   readonly swatchOffsets: Map<ProcessSwatch, number>;
   /** The registration name and the names it shares, for the whole native copy. */
   readonly registration: RegistrationNames;
+  /** The setup section's gradient definitions, for the whole native copy. */
+  readonly gradients: GradientLibrary;
   /** The transparency line other than the neutral one that set the transparency in effect when no object has used it yet. */
   unusedTransparency: LineRecord | undefined;
   /** A clipping group with opacity adds an ordinary group to the model, so the layer needs a second depth check. */
@@ -454,7 +716,7 @@ interface LayerState {
   readonly groupOffsets: WeakMap<Item<Uint8Array>, number>;
 }
 
-const initialLayerState = (lock: boolean, registration: RegistrationNames): LayerState => ({
+const initialLayerState = (lock: boolean, registration: RegistrationNames, gradients: GradientLibrary): LayerState => ({
   graphic: {
     fill: undefined,
     stroke: undefined,
@@ -478,6 +740,7 @@ const initialLayerState = (lock: boolean, registration: RegistrationNames): Laye
   spotOffsets: new Map(),
   swatchOffsets: new Map(),
   registration,
+  gradients,
   unusedTransparency: undefined,
   wrapsClip: false,
   groupOffsets: new WeakMap(),
@@ -746,8 +1009,8 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
   return false;
 };
 
-/** How a path object ends: painted, as a clipping path (`h W n`, or `H W N` for one left open), as a clipping path that also fills (`h W f`), unpainted (`n`, `N` or `H` alone), or as a guide (`(op) *`). */
-type PathEnding = 'fill' | 'stroke' | 'fill-stroke' | 'clip' | 'filled-clip' | 'unpainted' | 'guide';
+/** How a path object ends: painted, filled with a gradient (`Bb`, `Bg`, `Xm`, `f` or `F`, `0 BB`), as a clipping path (`h W n`, or `H W N` for one left open), as a clipping path that also fills (`h W f`), unpainted (`n`, `N` or `H` alone), or as a guide (`(op) *`). */
+type PathEnding = 'fill' | 'gradient' | 'stroke' | 'fill-stroke' | 'clip' | 'filled-clip' | 'unpainted' | 'guide';
 
 const isClipEnding = (ending: PathEnding): boolean => ending === 'clip' || ending === 'filled-clip';
 
@@ -755,6 +1018,8 @@ interface PathObject {
   readonly subpath: Subpath;
   readonly ending: PathEnding;
   readonly operator: LineRecord;
+  /** The gradient a gradient ending paints. */
+  readonly gradient?: GradientPaint;
 }
 
 // The lower-case operators close the subpath before painting it and the upper-case ones leave it open, as the PostScript-derived operators of Illustrator's native format do: f and F fill, s and S stroke, b and B fill and stroke. Filling or clipping encloses the same area either way (ISO 32000-1:2008, 8.5.3.1), so only a stroke draws the difference.
@@ -771,6 +1036,7 @@ interface PathEndingRead {
   readonly ending: PathEnding;
   readonly closed: boolean;
   readonly operator: LineRecord;
+  readonly gradient?: GradientLines;
 }
 
 // A guide's ending: one PostScript literal string and *.
@@ -782,6 +1048,17 @@ const parsePathEnding = (cursor: Cursor): PathEndingRead => {
   const painted = PAINT_ENDINGS.get(text);
   if (painted !== undefined) {
     return { ...painted, operator };
+  }
+  // Adobe Illustrator File Format Specification (1998): Bb … BB paints a gradient instance; the path inside fills it, open or closed, and nothing else is read there.
+  if (text === 'Bb') {
+    const bg = cursor.takeRecord();
+    const xm = cursor.takeRecord();
+    const fill = cursor.takeRecord();
+    if (fill.text !== 'f' && fill.text !== 'F') {
+      throw unsupported(`unsupported native gradient path operator ${fill.text}`, fill.offset);
+    }
+    expectLine(cursor, '0 BB');
+    return { ending: 'gradient', closed: fill.text === 'f', operator, gradient: { bg, xm } };
   }
   if ((text === 'h' || text === 'H') && peekLine(cursor) === 'W') {
     cursor.takeLine();
@@ -812,8 +1089,15 @@ const parsePathObject = (cursor: Cursor, state: LayerState): PathObject => {
     // State lines between the anchor count and the first point set state like any other.
   }
   const subpath = parseSubpath(cursor);
-  const { ending, closed, operator } = parsePathEnding(cursor);
-  return { subpath: { ...subpath, closed }, ending, operator };
+  const { ending, closed, operator, gradient } = parsePathEnding(cursor);
+  if (gradient === undefined) {
+    return { subpath: { ...subpath, closed }, ending, operator };
+  }
+  const read = readGradientFill(cursor, subpath, gradient, state.gradients);
+  for (const [spot, offset] of read.gradient.spotOffsets) {
+    state.spotOffsets.set(spot, offset);
+  }
+  return { subpath: { ...subpath, closed }, ending, operator, gradient: read.paint };
 };
 
 interface Painting {
@@ -850,10 +1134,24 @@ interface Drawing {
 // ISO 32000-1:2008, 8.5.3.2: a subpath of one point paints nothing when open, and a dot only under round caps when closed, which Ghostscript draws and MuPDF and poppler do not; the model has no subpath without a segment.
 const POINT_PATH: Unholdable = { skip: 'point-path', description: 'native path with a subpath of a single point' };
 
-const drawingOf = ({ subpath, ending, operator: { offset } }: PathObject, state: LayerState): Drawing | Unholdable => {
+const drawingOf = ({ subpath, ending, operator: { offset }, gradient }: PathObject, state: LayerState): Drawing | Unholdable => {
   const { lock } = state;
   // The transparency in effect applies to every path object, even one it changes nothing for.
   state.unusedTransparency = undefined;
+  if (gradient !== undefined) {
+    const transparency = used(state, 'transparency', offset).value;
+    const fillRule = usedFillRule(state, offset);
+    if (used(state, 'overprintFill', offset)) {
+      throw unsupported('native gradient fill overprints', offset);
+    }
+    // The gradient sets no fill colour, and what fill state it leaves is not known, so a later path that fills without setting one is refused.
+    setGraphic(state, 'fill', undefined);
+    if (transparency.kind !== 'neutral') {
+      return { skip: 'object-transparency', description: `native path under transparency ${transparency.line}` };
+    }
+    // A subpath of one point has no extent along the ramp, which readGradientFill has already refused.
+    return { painting: { fill: { paint: gradient, overprint: false } }, fillRule, locked: lock, signature: JSON.stringify(['gradient', fillRule, lock]) };
+  }
   if (ending === 'guide') {
     return { skip: 'guide', description: 'native guide' };
   }
@@ -975,6 +1273,9 @@ const readCompoundMembers = (
     } else if (isPathStart(line)) {
       const hiddenBefore = state.hidden;
       const object = parsePathObject(cursor, state);
+      if (object.gradient !== undefined) {
+        throw unsupported('native gradient fill in a compound path', object.operator.offset);
+      }
       // How a hidden member is drawn is still checked, and compared with the other members.
       members.push({ object, drawing: drawingOf(object, state), hidden: hiddenGroup || hiddenBefore || state.hidden });
     } else {
@@ -1644,6 +1945,12 @@ const collectKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, kept: Set<Spot
       const stroke = item.stroke?.paint;
       if (fill?.kind === 'spot') {
         kept.add(fill.spot);
+      } else if (fill?.kind === 'gradient') {
+        for (const { color } of fill.gradient.stops) {
+          if (color.kind === 'spot') {
+            kept.add(color.spot);
+          }
+        }
       }
       if (stroke?.kind === 'spot') {
         kept.add(stroke.spot);
@@ -1705,7 +2012,9 @@ const noteKeptNames = (items: ReadonlyArray<Item<Uint8Array>>, state: LayerState
   };
   for (const item of items) {
     if (item.kind === 'path') {
-      for (const paint of [item.fill?.paint, item.stroke?.paint]) {
+      const fill = item.fill?.paint;
+      const stops = fill?.kind === 'gradient' ? fill.gradient.stops.map(stop => stop.color) : [];
+      for (const paint of [fill, item.stroke?.paint, ...stops]) {
         if (paint?.kind === 'registration') {
           registration.painted = true;
         } else if (paint?.kind === 'spot') {
@@ -1750,6 +2059,7 @@ const parseLayer = (
   log: SkipLog,
   spots: SpotAlternates,
   registration: RegistrationNames,
+  gradients: GradientLibrary,
 ): Layer<Uint8Array> => {
   const cursor = cursorFrom(records, axes);
   expectLine(cursor, '%AI5_BeginLayer');
@@ -1795,7 +2105,7 @@ const parseLayer = (
   if (!hidden || peekLine(cursor) !== 'LB') {
     expectLine(cursor, '0 Xw');
   }
-  const state = initialLayerState(itemLock, registration);
+  const state = initialLayerState(itemLock, registration, gradients);
   const mark = log.mark();
   const read = parseItems(cursor, { ending: 'layer', depth: 0 }, state, log);
   let { items } = read;
@@ -2113,10 +2423,18 @@ const parseArtboards = (records: ReadonlyArray<NativeRecord>, header: ReadonlyMa
   });
   const [left, right, top, bottom] = ['Left', 'Right', 'Top', 'Bottom'].map(side => bleedOf(lines, side));
   const origin = first.left !== 0 ? undefined : first.bottom === 0 ? 'artboard-bottom-left' : first.top === 0 ? 'artboard-top-left' : undefined;
-  return { artboards, bleed: { left: left ?? 0, right: right ?? 0, top: top ?? 0, bottom: bottom ?? 0 }, origin, modelX, modelY };
+  return {
+    artboards,
+    bleed: { left: left ?? 0, right: right ?? 0, top: top ?? 0, bottom: bottom ?? 0 },
+    origin,
+    modelX,
+    modelY,
+    corner: [first.left, first.bottom],
+  };
 };
 
-const unknownSetupBlocks = (records: ReadonlyArray<NativeRecord>): Array<string> => {
+// Gradient definitions are read only when a path uses them, so their marker is reported while any is unused.
+const unknownSetupBlocks = (records: ReadonlyArray<NativeRecord>, gradientsUsed: boolean): Array<string> => {
   const blocks = new Set<string>();
   let inSetup = false;
   for (const record of records) {
@@ -2129,7 +2447,12 @@ const unknownSetupBlocks = (records: ReadonlyArray<NativeRecord>): Array<string>
       inSetup = false;
     } else if (inSetup) {
       const marker = /^%AI\d+_Begin\S*/u.exec(record.text)?.[0];
-      if (marker !== undefined && marker !== '%AI5_BeginPalette' && marker !== '%AI9_BeginDocumentData') {
+      if (
+        marker !== undefined &&
+        marker !== '%AI5_BeginPalette' &&
+        marker !== '%AI9_BeginDocumentData' &&
+        (marker !== '%AI5_BeginGradient:' || !gradientsUsed)
+      ) {
         blocks.add(marker);
       }
     }
@@ -2207,7 +2530,8 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupporte
   refuseOutsideLayers(records, spans);
   const spots: SpotAlternates = new Map();
   const registration: RegistrationNames = { first: undefined, painted: false, keptSpots: new Map(), keptSwatches: new Map() };
-  const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log, spots, registration));
+  const gradients = gradientLibrary(records);
+  const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log, spots, registration, gradients));
   const title = header.get('%%Title');
   const registrationName = keptRegistrationName(registration);
   const read: IllustratorDocument<Uint8Array> = {
@@ -2219,5 +2543,5 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupporte
   };
   const document = registrationName === undefined ? read : { ...read, registrationName };
   const values = new Map([...header].map(([key, line]) => [key, line.text]));
-  return { document, nativeOrigin: frame.origin, header: values, unknownBlocks: unknownSetupBlocks(records), skipped: log.report() };
+  return { document, nativeOrigin: frame.origin, header: values, unknownBlocks: unknownSetupBlocks(records, gradients.allUsed()), skipped: log.report() };
 };

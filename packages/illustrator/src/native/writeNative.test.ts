@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Item, Layer, PathItem, SpotColor, Subpath } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Item, Layer, LinearGradient, PathItem, SpotColor, Subpath } from '../model/illustratorDocument.ts';
 
 import { ValidationError, pdfDate } from '@pdfwright/core';
 import fc from 'fast-check';
@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { comparison } from '../../../core/src/testing/byteComparison.ts';
 import { readNative } from '../read/readNative.ts';
+import { normalizeModel } from '../testing/normalizeModel.ts';
 
 import { nameBasedUuid } from './nameBasedUuid.ts';
 import { writeNative } from './writeNative.ts';
@@ -236,5 +237,164 @@ describe('properties', () => {
         expect(comparison(writeNative(readNative(first, date).document).bytes, first)).toStrictEqual([first.byteLength, -1]);
       }),
     );
+  });
+});
+
+const gold: SpotColor = { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.3, 0.9, 0.1] } };
+const sky: SpotColor = { name: 'Sky', alternate: { space: 'rgb', components: [0.2, 0.6, 1], nativeCmyk: [0.8, 0.3, 0, 0] } };
+// Zeta is used first and Alpha second, so their name order is the reverse of their paint order. Zeta's midpoint is on its first stop, Alpha's are asymmetric, and Gold's tint 0.3 is written as 0.7.
+const zeta: LinearGradient = {
+  shape: { kind: 'linear', start: [2, 3], end: [10, 3] },
+  stops: [
+    { offset: 0, midpoint: 0.35, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+    { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+  ],
+  name: 'Zeta',
+};
+const alpha: LinearGradient = {
+  shape: { kind: 'linear', start: [2, 3], end: [10, 11] },
+  stops: [
+    { offset: 0, midpoint: 0.2, color: { kind: 'process', cmyk: [0, 1, 0, 0] } },
+    { offset: 0.3, midpoint: 0.8, color: { kind: 'spot', spot: gold, tint: 0.3 } },
+    { offset: 1, color: { kind: 'spot', spot: sky } },
+  ],
+  name: 'Alpha',
+};
+const shaded = (gradient: LinearGradient): PathItem => ({ kind: 'path', geometry: path.geometry, fill: { paint: { kind: 'gradient', gradient } } });
+const shadedDocument: IllustratorDocument = {
+  ...document,
+  layers: [
+    // The same definition at another ramp is written once.
+    { name: 'Hidden', visible: false, items: [shaded(zeta), shaded({ ...zeta, shape: { kind: 'linear', start: [2, 3], end: [2, 11] } })] },
+    { name: 'Shown', items: [shaded(alpha)] },
+  ],
+};
+const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+const between = (value: string, from: string, to: string): string => value.slice(value.indexOf(from), value.indexOf(to));
+
+// Two process stops at the ends of the ramp, with the default midpoint.
+const twoStops = (first: readonly [number, number, number, number], last: readonly [number, number, number, number]): LinearGradient['stops'] => [
+  { offset: 0, color: { kind: 'process', cmyk: first } },
+  { offset: 1, color: { kind: 'process', cmyk: last } },
+];
+const blue = twoStops([1, 0, 0, 0], [0, 0, 1, 0]);
+const grey = twoStops([0, 0, 0, 0.4], [0, 1, 0, 0]);
+const unnamed = (stops: LinearGradient['stops']): PathItem => shaded({ shape: zeta.shape, stops });
+
+describe('gradient definitions', () => {
+  it('writes each definition once in name order, its stops from the end of the ramp back with a commented twin each', () => {
+    expect(between(text(writeNative(shadedDocument).bytes), '%%BeginSetup', '%AI5_BeginPalette')).toBe(
+      [
+        '%%BeginSetup',
+        '2 Bn',
+        '%AI5_BeginGradient: (Alpha)',
+        '(Alpha) 0 3 Bd',
+        '[',
+        '0.8 0.3 0 0 (Sky) 0 3 1 6 50 100 %_BS',
+        '%_0.8 0.3 0 0 0.2 0.6 1 (Sky) 0 1 4 1 6 50 100 Bs',
+        '0 0.3 0.9 0.1 (Gold) 0.7 3 1 6 80 30 %_BS',
+        '%_0 0.3 0.9 0.1 (Gold) 0.7 3 1 6 80 30 Bs',
+        '0 1 0 0 1 1 6 20 0 %_BS',
+        '%_0 1 0 0 1 1 6 20 0 Bs',
+        'BD',
+        '%AI5_EndGradient',
+        '%AI5_BeginGradient: (Zeta)',
+        '(Zeta) 0 2 Bd',
+        '[',
+        '0 0 0 1 1 1 6 50 100 %_BS',
+        '%_0 0 0 1 1 1 6 50 100 Bs',
+        '1 0 0 0 1 1 6 35 0 %_BS',
+        '%_1 0 0 0 1 1 6 35 0 Bs',
+        'BD',
+        '%AI5_EndGradient',
+        '',
+      ].join('\r'),
+    );
+  });
+
+  it('lists stop spots as the document spots and the process plates of stops on shown layers alone', () => {
+    const written = text(writeNative(shadedDocument).bytes);
+    expect(written).toContain('\r%%DocumentProcessColors: Magenta\r');
+    expect(written).toContain('\r%%DocumentCustomColors: (Gold)\r%%+ (Sky)\r%%CMYKCustomColor: 0 0.3 0.9 0.1 (Gold)\r%%RGBCustomColor: 0.2 0.6 1 (Sky)\r');
+    expect(between(written, '%AI5_BeginPalette', '%AI5_EndPalette')).toBe(
+      '%AI5_BeginPalette\r0 0 Pb\r0 0.3 0.9 0.1 (Gold) 0 x\r(Gold)\rPc\r0.8 0.3 0 0 0.2 0.6 1 (Sky) 0 1 Xx\r(Sky)\rPc\rPB\r',
+    );
+    const shown = text(writeNative({ ...shadedDocument, layers: shadedDocument.layers.map(layer => ({ ...layer, visible: true })) }).bytes);
+    expect(shown).toContain('\r%%DocumentProcessColors: Cyan Magenta Black\r');
+  });
+
+  // Given names take the first two default names, so the counter skips both, and an unnamed stop list used twice is written once under one name.
+  it('names each distinct unnamed stop list with the next default name that no gradient is given', () => {
+    const model: IllustratorDocument = {
+      ...document,
+      layers: [
+        {
+          name: 'Shown',
+          items: [
+            shaded({ ...zeta, name: 'Unnamed gradient' }),
+            unnamed(blue),
+            unnamed(grey),
+            unnamed(blue),
+            shaded({ shape: zeta.shape, stops: twoStops([0, 1, 1, 0], [0, 0, 0, 0.7]), name: 'Unnamed gradient 2' }),
+          ],
+        },
+      ],
+    };
+    const written = text(writeNative(model).bytes);
+    expect(between(written, '%%BeginSetup', '%AI5_BeginPalette')).toBe(
+      [
+        '%%BeginSetup',
+        '4 Bn',
+        '%AI5_BeginGradient: (Unnamed gradient)',
+        '(Unnamed gradient) 0 2 Bd',
+        '[',
+        '0 0 0 1 1 1 6 50 100 %_BS',
+        '%_0 0 0 1 1 1 6 50 100 Bs',
+        '1 0 0 0 1 1 6 35 0 %_BS',
+        '%_1 0 0 0 1 1 6 35 0 Bs',
+        'BD',
+        '%AI5_EndGradient',
+        '%AI5_BeginGradient: (Unnamed gradient 2)',
+        '(Unnamed gradient 2) 0 2 Bd',
+        '[',
+        '0 0 0 0.7 1 1 6 50 100 %_BS',
+        '%_0 0 0 0.7 1 1 6 50 100 Bs',
+        '0 1 1 0 1 1 6 50 0 %_BS',
+        '%_0 1 1 0 1 1 6 50 0 Bs',
+        'BD',
+        '%AI5_EndGradient',
+        '%AI5_BeginGradient: (Unnamed gradient 3)',
+        '(Unnamed gradient 3) 0 2 Bd',
+        '[',
+        '0 0 1 0 1 1 6 50 100 %_BS',
+        '%_0 0 1 0 1 1 6 50 100 Bs',
+        '1 0 0 0 1 1 6 50 0 %_BS',
+        '%_1 0 0 0 1 1 6 50 0 Bs',
+        'BD',
+        '%AI5_EndGradient',
+        '%AI5_BeginGradient: (Unnamed gradient 4)',
+        '(Unnamed gradient 4) 0 2 Bd',
+        '[',
+        '0 1 0 0 1 1 6 50 100 %_BS',
+        '%_0 1 0 0 1 1 6 50 100 Bs',
+        '0 0 0 0.4 1 1 6 50 0 %_BS',
+        '%_0 0 0 0.4 1 1 6 50 0 Bs',
+        'BD',
+        '%AI5_EndGradient',
+        '',
+      ].join('\r'),
+    );
+    expect(Array.from(written.matchAll(/^1 \((.*)\) \S+ 0 \S+ \S+ 1 0 0 1 0 0 1 Bg$/gmu), ([, name]) => name)).toStrictEqual([
+      'Unnamed gradient',
+      'Unnamed gradient 3',
+      'Unnamed gradient 4',
+      'Unnamed gradient 3',
+      'Unnamed gradient 2',
+    ]);
+    expect(readNative(writeNative(model).bytes, date).document).toStrictEqual(normalizeModel(model));
+  });
+
+  it('writes nothing for gradients in a document without one', () => {
+    expect(between(text(writeNative(document).bytes), '%%BeginSetup', '%AI5_BeginPalette')).toBe('%%BeginSetup\r');
   });
 });

@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Item, Paint, SpotColor } from '../model/illustratorDocument.ts';
+import type { Fill, GradientPaint, GradientStopColor, IllustratorDocument, Item, Paint, SpotColor } from '../model/illustratorDocument.ts';
 
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 
@@ -31,9 +31,13 @@ const shiftJisDecoder = (): ((bytes: Uint8Array) => string | undefined) => {
 const spelledOnlyInAscii = (name: string): boolean => /^[\u0020-\u007e]*$/u.test(name);
 
 const spotsOf = (items: ReadonlyArray<Item<Uint8Array>>, found: Map<string, SpotColor>): void => {
-  const paint = (value: Paint | undefined): void => {
+  const paint = (value: Paint | GradientPaint | undefined): void => {
     if (value?.kind === 'spot') {
       found.set(value.spot.name, value.spot);
+    } else if (value?.kind === 'gradient') {
+      for (const stop of value.gradient.stops) {
+        paint(stop.color);
+      }
     }
   };
   for (const item of items) {
@@ -56,11 +60,19 @@ const withBytes = (items: ReadonlyArray<Item<Uint8Array>>, pairs: ReadonlyMap<st
     return nameBytes === undefined ? value : { ...value, nameBytes };
   };
   const paint = (value: Paint): Paint => (value.kind === 'spot' ? { ...value, spot: spot(value.spot) } : value);
+  const stopColor = (value: GradientStopColor): GradientStopColor => (value.kind === 'spot' ? { ...value, spot: spot(value.spot) } : value);
+  const fill = (value: Fill): Fill => {
+    if (value.paint.kind !== 'gradient') {
+      return { ...value, paint: paint(value.paint) };
+    }
+    const { gradient } = value.paint;
+    return { ...value, paint: { ...value.paint, gradient: { ...gradient, stops: gradient.stops.map(stop => ({ ...stop, color: stopColor(stop.color) })) } } };
+  };
   return items.map((item): Item<Uint8Array> => {
     if (item.kind === 'path') {
       return {
         ...item,
-        ...(item.fill === undefined ? null : { fill: { ...item.fill, paint: paint(item.fill.paint) } }),
+        ...(item.fill === undefined ? null : { fill: fill(item.fill) }),
         ...(item.stroke === undefined ? null : { stroke: { ...item.stroke, paint: paint(item.stroke.paint) } }),
       };
     }

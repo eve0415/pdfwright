@@ -212,6 +212,10 @@ const deterministicAtan2 = (y: number, x: number): number => {
   return y < 0 ? angle - Math.PI : Math.PI - angle;
 };
 
+/**
+ * The angle in degrees, in [0, 360), from the positive x axis to the direction (`denominator`, `numerator`), counted counterclockwise: the two-argument arctangent of `numerator` over `denominator`, as `Math.atan2(numerator, denominator)` gives it in radians, taken into [0, 360).
+ * It uses no transcendental function of the engine, so it gives the same value in every runtime, where an engine's `Math.atan2` may differ in the last digits; NaN for a NaN argument.
+ */
 export const deterministicAtanDegrees = (numerator: number, denominator: number): number =>
   ((deterministicAtan2(numerator, denominator) * 180) / Math.PI + 360) % 360;
 
