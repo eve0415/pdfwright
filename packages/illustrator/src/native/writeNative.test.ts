@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { comparison } from '../../../core/src/testing/byteComparison.ts';
 import { readNative } from '../read/readNative.ts';
+import { normalizeModel } from '../testing/normalizeModel.ts';
 
 import { nameBasedUuid } from './nameBasedUuid.ts';
 import { writeNative } from './writeNative.ts';
@@ -271,6 +272,15 @@ const shadedDocument: IllustratorDocument = {
 const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 const between = (value: string, from: string, to: string): string => value.slice(value.indexOf(from), value.indexOf(to));
 
+// Two process stops at the ends of the ramp, with the default midpoint.
+const twoStops = (first: readonly [number, number, number, number], last: readonly [number, number, number, number]): LinearGradient['stops'] => [
+  { offset: 0, color: { kind: 'process', cmyk: first } },
+  { offset: 1, color: { kind: 'process', cmyk: last } },
+];
+const blue = twoStops([1, 0, 0, 0], [0, 0, 1, 0]);
+const grey = twoStops([0, 0, 0, 0.4], [0, 1, 0, 0]);
+const unnamed = (stops: LinearGradient['stops']): PathItem => shaded({ shape: zeta.shape, stops });
+
 describe('gradient definitions', () => {
   it('writes each definition once in name order, its stops from the end of the ramp back with a commented twin each', () => {
     expect(between(text(writeNative(shadedDocument).bytes), '%%BeginSetup', '%AI5_BeginPalette')).toBe(
@@ -311,6 +321,56 @@ describe('gradient definitions', () => {
     );
     const shown = text(writeNative({ ...shadedDocument, layers: shadedDocument.layers.map(layer => ({ ...layer, visible: true })) }).bytes);
     expect(shown).toContain('\r%%DocumentProcessColors: Cyan Magenta Black\r');
+  });
+
+  // A given name takes the first default name, so the counter skips it, and an unnamed stop list used twice is written once under one name.
+  it('names each distinct unnamed stop list with the next default name that no gradient is given', () => {
+    const model: IllustratorDocument = {
+      ...document,
+      layers: [{ name: 'Shown', items: [shaded({ ...zeta, name: 'Unnamed gradient' }), unnamed(blue), unnamed(grey), unnamed(blue)] }],
+    };
+    const written = text(writeNative(model).bytes);
+    expect(between(written, '%%BeginSetup', '%AI5_BeginPalette')).toBe(
+      [
+        '%%BeginSetup',
+        '3 Bn',
+        '%AI5_BeginGradient: (Unnamed gradient)',
+        '(Unnamed gradient) 0 2 Bd',
+        '[',
+        '0 0 0 1 1 1 6 50 100 %_BS',
+        '%_0 0 0 1 1 1 6 50 100 Bs',
+        '1 0 0 0 1 1 6 35 0 %_BS',
+        '%_1 0 0 0 1 1 6 35 0 Bs',
+        'BD',
+        '%AI5_EndGradient',
+        '%AI5_BeginGradient: (Unnamed gradient 2)',
+        '(Unnamed gradient 2) 0 2 Bd',
+        '[',
+        '0 0 1 0 1 1 6 50 100 %_BS',
+        '%_0 0 1 0 1 1 6 50 100 Bs',
+        '1 0 0 0 1 1 6 50 0 %_BS',
+        '%_1 0 0 0 1 1 6 50 0 Bs',
+        'BD',
+        '%AI5_EndGradient',
+        '%AI5_BeginGradient: (Unnamed gradient 3)',
+        '(Unnamed gradient 3) 0 2 Bd',
+        '[',
+        '0 1 0 0 1 1 6 50 100 %_BS',
+        '%_0 1 0 0 1 1 6 50 100 Bs',
+        '0 0 0 0.4 1 1 6 50 0 %_BS',
+        '%_0 0 0 0.4 1 1 6 50 0 Bs',
+        'BD',
+        '%AI5_EndGradient',
+        '',
+      ].join('\r'),
+    );
+    expect(Array.from(written.matchAll(/^1 \((.*)\) \S+ 0 \S+ \S+ 1 0 0 1 0 0 1 Bg$/gmu), ([, name]) => name)).toStrictEqual([
+      'Unnamed gradient',
+      'Unnamed gradient 2',
+      'Unnamed gradient 3',
+      'Unnamed gradient 2',
+    ]);
+    expect(readNative(writeNative(model).bytes, date).document).toStrictEqual(normalizeModel(model));
   });
 
   it('writes nothing for gradients in a document without one', () => {
