@@ -19,6 +19,7 @@ import { drawPage } from '../packages/illustrator/src/page/drawPage.ts';
 import {
   attachedPageManualCheckModel,
   blendManualCheckModel,
+  gradientManualCheckModel,
   manualCheckModel,
   nonPrintingLayerManualCheckModel,
   matrixRasterManualCheckModel,
@@ -87,7 +88,7 @@ const summary = (item: Item): ItemSummary => {
       const paint = item.fill?.paint;
       return paint?.kind === 'spot'
         ? { spot: paint.spot.name, bytes: [...(paint.spot.nameBytes ?? [])] }
-        : { cmyk: paint?.kind === 'registration' ? undefined : paint?.cmyk, overprint: item.fill?.overprint };
+        : { cmyk: paint?.kind === 'process' ? paint.cmyk : undefined, overprint: item.fill?.overprint };
     }
   }
 };
@@ -408,6 +409,18 @@ describe('illustrator manual-check file set', () => {
       const read = readIllustratorPdf(await readFile(path.join(directory, '21-matrix-rasters.pdf')));
       expect(read.document).toStrictEqual(normalizeModel(matrixRasterManualCheckModel()));
       expect(read.skipped).toStrictEqual([]);
+    });
+  });
+
+  it('writes the gradient variant, attached to a drawn page, which reads back with its gradients', async () => {
+    await withManualCheckSet(async (directory, names) => {
+      expect(names).toContain('22-gradients.ai');
+      const read = readIllustratorPdf(await readFile(path.join(directory, '22-gradients.ai')));
+      expect(read.document).toStrictEqual(normalizeModel(gradientManualCheckModel()));
+      expect(read.skipped).toStrictEqual([]);
+      // Seven definitions: the first is used twice and the unnamed one takes the default name.
+      expect(latin1.decode(read.native)).toContain('\r7 Bn\r');
+      expect(latin1.decode(read.native)).toContain('\r%AI5_BeginGradient: (Unnamed gradient)\r');
     });
   });
 
