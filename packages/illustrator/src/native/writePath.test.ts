@@ -428,3 +428,86 @@ describe('native closing line', () => {
     });
   });
 });
+
+// A path whose top side is the cubic from (0, 0) to (100, 0) with both controls at y = 100: on the curve it reaches 101.0532 along the ramp, its controls 140.5.
+const curved = (closed: boolean): Subpath => ({
+  start: [0, 0],
+  segments: [
+    { kind: 'curve', control1: [0, 100], control2: [100, 100], to: [100, 0] },
+    { kind: 'line', to: [100, -20] },
+    ...(closed ? [{ kind: 'line', to: [0, -20] } as const] : []),
+  ],
+  closed,
+});
+// A ramp off every axis, from inside the path's extent along it, so that the origin is not 0, the length not 1, and swapped or negated components change the angle.
+const ramped = (subpath: Subpath, name?: string): PathItem => ({
+  kind: 'path',
+  geometry: { subpaths: [subpath] },
+  fill: {
+    paint: {
+      kind: 'gradient',
+      gradient: {
+        shape: { kind: 'linear', start: [12, 3], end: [47, 31] },
+        stops: [
+          { offset: 0, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+          { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+        ],
+        ...(name === undefined ? null : { name }),
+      },
+    },
+  },
+});
+
+describe('gradient fills', () => {
+  // The Bg and Xm numbers are worked to 60 digits from the extent on the curve, −12.4939… to 101.0532… along (5, 4) / √41 for the closed path and 0 to 101.0532… for the open one; measuring the control points instead gives a length of 0.2928571429 and 0.3188888889.
+  it('writes a closed gradient-filled path with no fill colour and the ramp numbers of its outline, ending in f', () => {
+    expect(render(ramped(curved(true), 'Ramp'))).toBe(
+      [
+        '4 As',
+        '0 O',
+        '0 1 0 0 0 Xy',
+        '0 J 0 j 1 w 10 M []0 d',
+        '0 XR',
+        '0 0 m',
+        '0 100 100 100 100 0 C',
+        '100 -20 L',
+        '0 -20 L',
+        '0 0 L',
+        'Bb',
+        '1 (Ramp) 0.2090622467 0 38.6598082541 0.3947425315 1 0 0 1 0 0 1 Bg',
+        '88.6653887158 70.9323109726 -70.9323109726 88.6653887158 -6.5365853695 -11.8292682956 Xm',
+        'f',
+        '0 BB',
+        '',
+      ].join('\r'),
+    );
+  });
+
+  it('writes an open gradient-filled path ending in F, under the default name when it has none', () => {
+    expect(render(ramped(curved(false)))).toBe(
+      [
+        '3 As',
+        '0 O',
+        '0 1 0 0 0 Xy',
+        '0 J 0 j 1 w 10 M []0 d',
+        '0 XR',
+        '0 0 m',
+        '0 100 100 100 100 0 C',
+        '100 -20 L',
+        'Bb',
+        '1 (Unnamed gradient) 0.1112731806 0 38.6598082541 0.4435472615 1 0 0 1 0 0 1 Bg',
+        '78.9092911548 63.1274329239 -63.1274329239 78.9092911548 3.2195121943 -4.0243902446 Xm',
+        'F',
+        '0 BB',
+        '',
+      ].join('\r'),
+    );
+  });
+
+  it('writes the name the document gives the gradient', () => {
+    const item = ramped(curved(true));
+    const paint = item.fill?.paint;
+    const names = new Map(paint?.kind === 'gradient' ? [[paint.gradient, 'Unnamed gradient 2']] : []);
+    expect(render(item, { gradientNames: names })).toContain('\rBb\r1 (Unnamed gradient 2) 0.2090622467 ');
+  });
+});

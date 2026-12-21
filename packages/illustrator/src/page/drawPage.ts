@@ -99,6 +99,11 @@ const drawStrokeStyle = (content: ContentBuilder, { cap, join, miterLimit, dash 
 };
 
 const drawPath = (content: ContentBuilder, item: PathItem, separation: Separations): void => {
+  const fillPaint = item.fill?.paint;
+  // The content builder has no shading operator to paint a gradient with.
+  if (fillPaint?.kind === 'gradient') {
+    throw new UnsupportedFeatureError('a drawn page cannot paint a gradient fill', 'illustrator-gradient');
+  }
   const setPaint = (paint: Paint, channel: 'fill' | 'stroke'): void => {
     const color = paint.kind === 'process' ? cmyk(...paint.cmyk) : paint.kind === 'spot' ? separation.spot(paint.spot) : separation.registration();
     const tint = paint.kind === 'process' ? undefined : (paint.tint ?? 1);
@@ -116,8 +121,8 @@ const drawPath = (content: ContentBuilder, item: PathItem, separation: Separatio
   };
   content.save();
   content.graphicsState({ overprintFill: item.fill?.overprint ?? false, overprintStroke: item.stroke?.overprint ?? false, overprintMode: 1 });
-  if (item.fill !== undefined) {
-    setPaint(item.fill.paint, 'fill');
+  if (fillPaint !== undefined) {
+    setPaint(fillPaint, 'fill');
   }
   if (item.stroke !== undefined) {
     setPaint(item.stroke.paint, 'stroke');

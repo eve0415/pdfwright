@@ -97,7 +97,11 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
     for (const item of items) {
       switch (item.kind) {
         case 'path': {
-          if (item.fill !== undefined) {
+          if (item.fill?.paint.kind === 'gradient') {
+            for (const stop of item.fill.paint.gradient.stops) {
+              paint(stop.color, visible);
+            }
+          } else if (item.fill !== undefined) {
             paint(item.fill.paint, visible);
           }
           if (item.stroke !== undefined) {

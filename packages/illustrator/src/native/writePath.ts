@@ -1,11 +1,15 @@
-import type { FillRule, LineCap, LineJoin, Paint, PathGeometry, PathItem, Point, Stroke, Subpath } from '../model/illustratorDocument.ts';
-import type { NativeWriter } from './nativeWriter.ts';
+import type { FillRule, LineCap, LineJoin, LinearGradient, Paint, PathGeometry, PathItem, Point, Stroke, Subpath } from '../model/illustratorDocument.ts';
+import type { NativeToken, NativeWriter } from './nativeWriter.ts';
+
+import { InvalidArgumentError } from '@pdfwright/core';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
+import { DEFAULT_GRADIENT_NAME } from '../model/gradientDefinitions.ts';
 import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
+import { gradientRamp } from './gradientRamp.ts';
 import { writeSpotPaint } from './writeSpotPaint.ts';
 
 /** The fill rule selected by the last `XR` operator written in one layer, which later path objects inherit until another `XR` changes it. */
@@ -19,14 +23,16 @@ export interface NativePathOptions {
   readonly fillRuleState?: FillRuleState;
   /** The name of the registration swatch a registration paint names, `'[Registration]'` when omitted. */
   readonly registrationName?: string | undefined;
+  /** The name each gradient is written under, from `gradientDefinitions`; a gradient missing from it takes its own name, or `'Unnamed gradient'`. */
+  readonly gradientNames?: ReadonlyMap<LinearGradient, string> | undefined;
 }
 
 interface NativeGeometryOptions {
   readonly yOffset: number;
   /** Writes the state lines that follow the first path object's anchor count. */
   readonly writeState: () => void;
-  /** The lines that end a path object, given whether its subpath is closed. */
-  readonly ending: (closed: boolean) => ReadonlyArray<string>;
+  /** The lines that end a path object, given whether its subpath is closed, each a string or the tokens of one line. */
+  readonly ending: (closed: boolean) => ReadonlyArray<string | ReadonlyArray<NativeToken>>;
 }
 
 const number = coordinateNumber;
@@ -110,7 +116,11 @@ export const writeNativeGeometry = (writer: NativeWriter, geometry: PathGeometry
     }
     writeSubpath(writer, subpath, ends, options.yOffset);
     for (const line of options.ending(subpath.closed ?? true)) {
-      writer.line(line);
+      if (typeof line === 'string') {
+        writer.line(line);
+      } else {
+        writer.line(...line);
+      }
     }
   }
   if (compound) {
@@ -169,10 +179,14 @@ export const writePath = (writer: NativeWriter, item: PathItem, options: NativeP
   } else if (item.stroke === undefined) {
     operators = ['f', 'F'];
   }
+  const fillPaint = item.fill?.paint;
   const writeState = (): void => {
     if (item.fill !== undefined) {
       writer.line(item.fill.overprint === true ? '1 O' : '0 O');
-      writePaint(writer, item.fill.paint, 'fill', registrationName);
+      // A gradient fill sets no fill colour; its Bb … BB ending paints it.
+      if (item.fill.paint.kind !== 'gradient') {
+        writePaint(writer, item.fill.paint, 'fill', registrationName);
+      }
     }
     if (item.stroke !== undefined) {
       writer.line(item.stroke.overprint === true ? '1 R' : '0 R');
@@ -182,10 +196,25 @@ export const writePath = (writer: NativeWriter, item: PathItem, options: NativeP
     writer.line(strokeStyleLine(item.stroke));
     writer.line(fillRuleLine(rule));
   };
+  const yOffset = options.yOffset ?? 0;
   writeNativeGeometry(writer, item.geometry, {
-    yOffset: options.yOffset ?? 0,
+    yOffset,
     writeState,
-    ending: closed => [closed ? operators[0] : operators[1]],
+    ending: closed => {
+      const operator = closed ? operators[0] : operators[1];
+      if (fillPaint?.kind !== 'gradient') {
+        return [operator];
+      }
+      const { gradient } = fillPaint;
+      const [subpath] = item.geometry.subpaths;
+      const ramp = subpath === undefined ? undefined : gradientRamp(subpath, gradient.shape.start, gradient.shape.end, [0, yOffset]);
+      if (ramp === undefined) {
+        throw new InvalidArgumentError('a gradient-filled path has no extent along its ramp');
+      }
+      const name = options.gradientNames?.get(gradient) ?? gradient.name ?? DEFAULT_GRADIENT_NAME;
+      // Adobe Illustrator File Format Specification (1998): Bb begins a gradient instance, Bg gives its name, origin, angle and length in a frame along the ramp, and BB ends it; the Xm line that follows Bg, which places that frame, is not in the specification.
+      return ['Bb', ['1', { utf8: name }, ramp.bg], ramp.xm, operator, '0 BB'];
+    },
   });
   if (options.fillRuleState !== undefined) {
     options.fillRuleState.value = rule;

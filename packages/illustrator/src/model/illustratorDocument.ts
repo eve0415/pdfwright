@@ -117,9 +117,46 @@ export type Paint =
   | { readonly kind: 'spot'; readonly spot: SpotColor; readonly tint?: number }
   | { readonly kind: 'registration'; readonly tint?: number };
 
+/** A process or spot colour at a gradient stop; registration is not a stop colour. */
+export type GradientStopColor = Extract<Paint, { readonly kind: 'process' | 'spot' }>;
+
+/** One colour of a gradient's ramp and where it stands on the ramp. */
+export interface GradientStop {
+  /** The stop's position on the ramp, from 0 at `start` to 1 at `end`, not below the previous stop's (ISO 32000-1:2008, 7.10.4 orders a stitching function's bounds the same way); stops of equal offset give a hard edge. */
+  readonly offset: number;
+  /** Where between this stop and the next the two colours mix half and half, as a fraction of the distance between them, from 0.13 to 0.87 as Illustrator's Gradient panel allows, 0.5 by default; absent on the last stop. */
+  readonly midpoint?: number;
+  readonly color: GradientStopColor;
+}
+
+/** A linear gradient: a ramp of colours from `start` to `end`, constant across the ramp's direction, as the axial shading of ISO 32000-1:2008, 8.7.4.5.3 is. */
+export interface LinearGradient {
+  /**
+   * The ramp's ends, in model coordinates, each coordinate a multiple of 0.0001 pt, so that the ends the native copy's ramp numbers give back are the ends given; `start` and `end` differ.
+   * A start or end coordinate whose value written with ten fractional digits does not end in six zeros is refused with `ValidationError` reason `illustrator-model`.
+   */
+  readonly shape: { readonly kind: 'linear'; readonly start: Point; readonly end: Point };
+  /** At least two, in ramp order. */
+  readonly stops: ReadonlyArray<GradientStop>;
+  /** The gradient's name in the native copy, which one stop list alone may have. Unnamed gradients are named `Unnamed gradient`, `Unnamed gradient 2` and so on, one name for each distinct stop list in paint order, skipping the names given. Like a spot name, non-empty and without C0 controls, U+007F or lone surrogates. */
+  readonly name?: string;
+}
+
+/**
+ * A linear gradient fill, which only a path of one subpath takes, with no stroke and no overprint.
+ *
+ * `writeIllustratorPdf` refuses it with `UnsupportedFeatureError` reason `illustrator-gradient`, because the page it draws cannot paint a shading, and so does any other form the native copy cannot hold: a gradient stroke, a stroke beside a gradient fill, a gradient on a path of two or more subpaths, and an overprinting gradient fill. `attachIllustratorData` writes it into the native copy.
+ *
+ * The extent of the path along the ramp, measured on its outline and not on its control points, must be at least 1 pt. Between two stops of colours a and b with midpoint m, the colour at a fraction u of the way from one to the other mixes them as a + (b − a)·w, with w = u^(ln 0.5 / ln m) for m from 0.5 up and w = 1 − (1 − u)^(ln 0.5 / ln(1 − m)) below, so that w is 0.5 at u = m.
+ */
+export interface GradientPaint {
+  readonly kind: 'gradient';
+  readonly gradient: LinearGradient;
+}
+
 /** A path's fill paint, knocking out by default. */
 export interface Fill {
-  readonly paint: Paint;
+  readonly paint: Paint | GradientPaint;
   readonly overprint?: boolean;
 }
 

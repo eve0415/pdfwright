@@ -1,5 +1,6 @@
 import type {
   Coordinate,
+  GradientPaint,
   IllustratorDocument,
   Item,
   Paint,
@@ -21,11 +22,13 @@ import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, add, fo
 import { isUint8Array } from '../isUint8Array.ts';
 import { isCodedBlendMode, isUnconfirmedBlendMode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
+import { gradientRamp } from '../native/gradientRamp.ts';
 import { rasterMatrix } from '../native/writeRaster.ts';
 
 import { ARTBOARD_LIMIT, matchesArtboard } from './artboardPages.ts';
 import { coordinateNumber } from './coordinateNumber.ts';
 import { firstArtboard } from './firstArtboard.ts';
+import { gradientDefinitions, onGradientGrid } from './gradientDefinitions.ts';
 import { plateSpot, swatchNameKey, swatchPlate } from './processSwatch.ts';
 import { matrixCorners, singularMatrix } from './rasterMatrix.ts';
 import { sameAlternate } from './spotAlternate.ts';
@@ -36,6 +39,12 @@ export const DEFAULT_REGISTRATION_NAME = '[Registration]';
 
 /** The deepest group and clipping-group nesting a document may have, counted from a layer's own items; the reader holds native data to the same limit. */
 export const GROUP_NESTING_LIMIT = 128;
+
+/** The lowest and highest midpoint of a gradient stop, the 13 % and 87 % Illustrator's scripting reference gives `GradientStop.midPoint`. */
+const MIDPOINT_RANGE = [0.13, 0.87] as const;
+
+/** The least extent of a gradient-filled path along its ramp, in points, which keeps the ramp's ends exact through the native copy's numbers; see `gradientRamp`. */
+export const GRADIENT_EXTENT_LIMIT = 1;
 
 /** The largest artboard width or height, in points. */
 export const ARTBOARD_SIZE_LIMIT = 14_400;
@@ -449,6 +458,66 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       }
     }
   };
+  // A linear gradient fill: the native form fills one subpath with no stroke and no overprint, the stops rise along the ramp (ISO 32000-1:2008, 7.10.4 orders a stitching function's bounds the same way), and the ramp has a direction (8.7.4.5.3, Table 79, Coords) and ends on the grid along which the path extends at least 1 pt.
+  const checkGradientFill = (item: PathItem, paint: GradientPaint, overprint: boolean | undefined): void => {
+    if (item.stroke !== undefined) {
+      throw new UnsupportedFeatureError('a gradient-filled path cannot have a stroke', 'illustrator-gradient');
+    }
+    if (item.geometry.subpaths.length > 1) {
+      throw new UnsupportedFeatureError('a gradient fills a path of one subpath only', 'illustrator-gradient');
+    }
+    if (overprint === true) {
+      throw new UnsupportedFeatureError('a gradient fill cannot overprint', 'illustrator-gradient');
+    }
+    knownFields(paint, ['kind', 'gradient'], 'gradient paint');
+    const { gradient } = paint;
+    knownFields(gradient, ['shape', 'stops', 'name'], 'linear gradient');
+    knownFields(gradient.shape, ['kind', 'start', 'end'], 'gradient shape');
+    knownVariant(gradient.shape.kind, ['linear'], 'gradient shape');
+    if (gradient.name !== undefined) {
+      nativeName(gradient.name, 'gradient name');
+    }
+    const stops: unknown = gradient.stops;
+    if (!Array.isArray(stops) || stops.length < 2) {
+      throw new ValidationError('a gradient requires at least two stops', 'illustrator-model');
+    }
+    let previous = 0;
+    for (const [index, stop] of gradient.stops.entries()) {
+      knownFields(stop, ['offset', 'midpoint', 'color'], 'gradient stop');
+      const offset: unknown = stop.offset;
+      if (typeof offset !== 'number' || !(offset >= previous && offset <= 1)) {
+        throw new ValidationError('gradient stop offsets must rise from 0 to 1', 'illustrator-model');
+      }
+      previous = offset;
+      const midpoint: unknown = stop.midpoint;
+      if (midpoint !== undefined && index === gradient.stops.length - 1) {
+        throw new ValidationError('the last gradient stop has no midpoint', 'illustrator-model');
+      }
+      if (midpoint !== undefined && (typeof midpoint !== 'number' || !(midpoint >= MIDPOINT_RANGE[0] && midpoint <= MIDPOINT_RANGE[1]))) {
+        throw new ValidationError('a gradient stop midpoint must be from 0.13 to 0.87', 'illustrator-model');
+      }
+      const color: unknown = stop.color;
+      if (typeof color !== 'object' || color === null) {
+        throw new ValidationError('a gradient stop colour must be an object', 'illustrator-model');
+      }
+      knownVariant(stop.color.kind, ['process', 'spot'], 'gradient stop colour');
+      checkPaint(stop.color);
+    }
+    const { start, end } = gradient.shape;
+    point(start);
+    point(end);
+    if (![...start, ...end].every(value => onGradientGrid(value))) {
+      throw new ValidationError('gradient ends must lie on the 0.0001 pt grid', 'illustrator-model');
+    }
+    if (coordinate(start[0]) === coordinate(end[0]) && coordinate(start[1]) === coordinate(end[1])) {
+      throw new ValidationError('a gradient must start and end at different points', 'illustrator-model');
+    }
+    const [subpath] = item.geometry.subpaths;
+    const ramp = subpath === undefined ? undefined : gradientRamp(subpath, start, end, [0, 0]);
+    if (ramp === undefined || ramp.extent < GRADIENT_EXTENT_LIMIT) {
+      throw new ValidationError('a gradient-filled path must extend at least 1 pt along its ramp', 'illustrator-model');
+    }
+  };
   const subpath = (value: Subpath): void => {
     knownFields(value, ['start', 'segments', 'closed'], 'subpath');
     optionalBoolean(value.closed, 'subpath closed');
@@ -495,11 +564,19 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     if (item.fill !== undefined) {
       knownFields(item.fill, ['paint', 'overprint'], 'fill');
       optionalBoolean(item.fill.overprint, 'fill overprint');
-      checkPaint(item.fill.paint);
+      if (item.fill.paint.kind === 'gradient') {
+        checkGradientFill(item, item.fill.paint, item.fill.overprint);
+      } else {
+        checkPaint(item.fill.paint);
+      }
     }
     if (item.stroke !== undefined) {
       knownFields(item.stroke, ['paint', 'width', 'overprint', 'cap', 'join', 'miterLimit', 'dash'], 'stroke');
       optionalBoolean(item.stroke.overprint, 'stroke overprint');
+      const strokeKind: unknown = item.stroke.paint.kind;
+      if (strokeKind === 'gradient') {
+        throw new UnsupportedFeatureError('a gradient cannot paint a stroke', 'illustrator-gradient');
+      }
       checkPaint(item.stroke.paint);
       if (exceedsStrokeWidthLimit(positive(item.stroke.width, 'stroke width'))) {
         throw new ValidationError('stroke width cannot exceed 14400 points', 'illustrator-model');
@@ -698,4 +775,5 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     items(layer.items, 0);
   }
   checkSwatchesAgainstSpots();
+  gradientDefinitions(document);
 };

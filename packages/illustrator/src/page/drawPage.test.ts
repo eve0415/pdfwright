@@ -814,7 +814,7 @@ const SIDE_BY_SIDE: ReadonlyArray<Artboard> = [
   { x: 100, width: 100, height: 70 },
 ];
 
-const WHITE: Fill = { paint: { kind: 'spot', spot: { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } } } };
+const WHITE = { paint: { kind: 'spot', spot: { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } } } } as const satisfies Fill;
 const painted = (left: number, bottom: number, right: number, top: number, paint: Fill): PathItem => ({ ...filled(left, bottom, right, top), fill: paint });
 // Black on the first of two artboards side by side and a spot colour on the second.
 const BLACK_LEFT = painted(10, 10, 90, 60, inkBlack);
@@ -830,7 +830,7 @@ const formsNameColorSpace = (loaded: LoadedDocument, resources: PdfDictionaryEnt
     const inner = dictionaryOf(loaded, dictionaryOf(loaded, value)?.get(key('Resources')));
     return inner?.has(key('ColorSpace')) === true || formsNameColorSpace(loaded, inner);
   });
-const GOLD: Fill = { paint: { kind: 'spot', spot: { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.3, 0.9, 0.1] } } } };
+const GOLD = { paint: { kind: 'spot', spot: { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.3, 0.9, 0.1] } } } } as const satisfies Fill;
 const clipped = (clip: PathGeometry, items: ReadonlyArray<Item>): Item => ({ kind: 'clipGroup', clip, items });
 // A clipping path across both artboards side by side.
 const ACROSS = rectangle(5, 5, 195, 65);
