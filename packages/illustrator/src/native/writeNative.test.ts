@@ -323,17 +323,28 @@ describe('gradient definitions', () => {
     expect(shown).toContain('\r%%DocumentProcessColors: Cyan Magenta Black\r');
   });
 
-  // A given name takes the first default name, so the counter skips it, and an unnamed stop list used twice is written once under one name.
+  // Given names take the first two default names, so the counter skips both, and an unnamed stop list used twice is written once under one name.
   it('names each distinct unnamed stop list with the next default name that no gradient is given', () => {
     const model: IllustratorDocument = {
       ...document,
-      layers: [{ name: 'Shown', items: [shaded({ ...zeta, name: 'Unnamed gradient' }), unnamed(blue), unnamed(grey), unnamed(blue)] }],
+      layers: [
+        {
+          name: 'Shown',
+          items: [
+            shaded({ ...zeta, name: 'Unnamed gradient' }),
+            unnamed(blue),
+            unnamed(grey),
+            unnamed(blue),
+            shaded({ shape: zeta.shape, stops: twoStops([0, 1, 1, 0], [0, 0, 0, 0.7]), name: 'Unnamed gradient 2' }),
+          ],
+        },
+      ],
     };
     const written = text(writeNative(model).bytes);
     expect(between(written, '%%BeginSetup', '%AI5_BeginPalette')).toBe(
       [
         '%%BeginSetup',
-        '3 Bn',
+        '4 Bn',
         '%AI5_BeginGradient: (Unnamed gradient)',
         '(Unnamed gradient) 0 2 Bd',
         '[',
@@ -346,14 +357,23 @@ describe('gradient definitions', () => {
         '%AI5_BeginGradient: (Unnamed gradient 2)',
         '(Unnamed gradient 2) 0 2 Bd',
         '[',
+        '0 0 0 0.7 1 1 6 50 100 %_BS',
+        '%_0 0 0 0.7 1 1 6 50 100 Bs',
+        '0 1 1 0 1 1 6 50 0 %_BS',
+        '%_0 1 1 0 1 1 6 50 0 Bs',
+        'BD',
+        '%AI5_EndGradient',
+        '%AI5_BeginGradient: (Unnamed gradient 3)',
+        '(Unnamed gradient 3) 0 2 Bd',
+        '[',
         '0 0 1 0 1 1 6 50 100 %_BS',
         '%_0 0 1 0 1 1 6 50 100 Bs',
         '1 0 0 0 1 1 6 50 0 %_BS',
         '%_1 0 0 0 1 1 6 50 0 Bs',
         'BD',
         '%AI5_EndGradient',
-        '%AI5_BeginGradient: (Unnamed gradient 3)',
-        '(Unnamed gradient 3) 0 2 Bd',
+        '%AI5_BeginGradient: (Unnamed gradient 4)',
+        '(Unnamed gradient 4) 0 2 Bd',
         '[',
         '0 1 0 0 1 1 6 50 100 %_BS',
         '%_0 1 0 0 1 1 6 50 100 Bs',
@@ -366,7 +386,8 @@ describe('gradient definitions', () => {
     );
     expect(Array.from(written.matchAll(/^1 \((.*)\) \S+ 0 \S+ \S+ 1 0 0 1 0 0 1 Bg$/gmu), ([, name]) => name)).toStrictEqual([
       'Unnamed gradient',
-      'Unnamed gradient 2',
+      'Unnamed gradient 3',
+      'Unnamed gradient 4',
       'Unnamed gradient 3',
       'Unnamed gradient 2',
     ]);
