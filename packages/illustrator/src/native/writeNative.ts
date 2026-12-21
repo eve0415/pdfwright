@@ -18,6 +18,7 @@ import { nameBasedUuidOfDigest } from './nameBasedUuid.ts';
 import { layerXmlIdentifiers } from './nativeString.ts';
 import { createNativeWriter } from './nativeWriter.ts';
 import { writeDocumentData } from './writeDocumentData.ts';
+import { writeGradientDefinitions } from './writeGradient.ts';
 import { writeHeader } from './writeHeader.ts';
 import { writeLayer } from './writeLayer.ts';
 import { writePalette } from './writePalette.ts';
@@ -55,6 +56,7 @@ export const writeNativeCopy = (
       planes,
       transparencyState,
       registrationName: document.registrationName,
+      gradientNames: prepared.gradients.names,
     });
   }
   // The first artboard's identifier is derived with an empty path, as when the writer wrote one artboard, and each later one's with its index in the artboards.
@@ -67,6 +69,7 @@ export const writeNativeCopy = (
   writer.line('%%BeginProlog');
   writer.line('%%EndProlog');
   writer.line('%%BeginSetup');
+  writeGradientDefinitions(writer, prepared.gradients.definitions);
   writePalette(writer, document, prepared.colors);
   writeDocumentData(writer, document, options.nativeOrigin === undefined ? { artboardUuids } : { artboardUuids, nativeOrigin: options.nativeOrigin });
   writer.line('%%EndSetup');

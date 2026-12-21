@@ -1,5 +1,5 @@
 import type { WriteIllustratorPdfOptions } from './index.ts';
-import type { IllustratorDocument, Layer } from './model/illustratorDocument.ts';
+import type { IllustratorDocument, Item, Layer } from './model/illustratorDocument.ts';
 
 import {
   InvalidArgumentError,
@@ -496,6 +496,47 @@ describe('layers that do not print', () => {
     const plain = withLayers(cut, { name: 'Hidden', visible: false, items: [] });
     for (const options of compatibilities) {
       expect(writeIllustratorPdf(marked, options)).toStrictEqual(writeIllustratorPdf(plain, options));
+    }
+  });
+});
+
+const square = {
+  start: [10, 10],
+  segments: [
+    { kind: 'line', to: [40, 10] },
+    { kind: 'line', to: [40, 40] },
+    { kind: 'line', to: [10, 40] },
+  ],
+} as const;
+const shaded: Item = {
+  kind: 'path',
+  geometry: { subpaths: [square] },
+  fill: {
+    paint: {
+      kind: 'gradient',
+      gradient: {
+        shape: { kind: 'linear', start: [10, 20], end: [40, 20] },
+        stops: [
+          { offset: 0, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+          { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+        ],
+      },
+    },
+  },
+};
+const withLayers = (...layers: ReadonlyArray<Layer>): IllustratorDocument => ({ ...model, layers });
+const compatibilities = [{}, { compatibility: 'illustrator-17' }] as const;
+
+describe('gradient fills', () => {
+  it.each([
+    { case: 'at the top of a layer', document: withLayers({ name: 'Art', items: [shaded] }) },
+    { case: 'in a group', document: withLayers({ name: 'Art', items: [{ kind: 'group', items: [shaded] }] }) },
+    { case: 'in a clipping group', document: withLayers({ name: 'Art', items: [{ kind: 'clipGroup', clip: { subpaths: [square] }, items: [shaded] }] }) },
+    { case: 'on a hidden layer', document: withLayers({ name: 'Art', items: [] }, { name: 'Hidden', visible: false, items: [shaded] }) },
+  ])('refuses a gradient fill $case under each compatibility', ({ document }) => {
+    for (const options of compatibilities) {
+      expect(() => writeIllustratorPdf(document, options)).toThrow(UnsupportedFeatureError);
+      expect(() => writeIllustratorPdf(document, options)).toThrow(expect.objectContaining({ reason: 'illustrator-gradient' }));
     }
   });
 });
