@@ -40,7 +40,7 @@ import { swatchPlate } from '../model/processSwatch.ts';
 import { singularMatrix } from '../model/rasterMatrix.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT, rasterWithoutArea } from '../model/validateDocument.ts';
+import { DEFAULT_REGISTRATION_NAME, GRADIENT_EXTENT_LIMIT, GROUP_NESTING_LIMIT, rasterWithoutArea } from '../model/validateDocument.ts';
 import { blendModeOfCode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
 import { gradientRamp } from '../native/gradientRamp.ts';
@@ -611,7 +611,7 @@ const readGradientFill = (
   const start = end(x);
   const finish = end(far);
   const ramp = gradientRamp(subpath, start, finish, cursor.corner);
-  if (ramp === undefined || ramp.extent < 1) {
+  if (ramp === undefined || ramp.extent < GRADIENT_EXTENT_LIMIT) {
     throw unsupported('native gradient path extends less than 1 pt along its ramp', bg.offset);
   }
   if (`${instance[2] ?? ''} 0 ${instance[3] ?? ''} ${instance[4] ?? ''} 1 0 0 1 0 0 1 Bg` !== ramp.bg) {
