@@ -2,6 +2,8 @@ import type {
   Anchor,
   Fill,
   FillRule,
+  GradientStop,
+  GradientStopColor,
   IllustratorDocument,
   Item,
   LineCap,
@@ -22,7 +24,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { comparison } from '../../../core/src/testing/byteComparison.ts';
-import { rasterWithoutArea, validateDocument } from '../model/validateDocument.ts';
+import { canvasRange, rasterWithoutArea, validateDocument } from '../model/validateDocument.ts';
 import { writeNative } from '../native/writeNative.ts';
 import { MATRIX_PLACEMENTS, MATRIX_PLACEMENT_NAMES, cornerRaster } from '../testing/matrixRasters.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
@@ -987,4 +989,101 @@ describe('properties', () => {
       }),
     );
   });
+});
+
+const gridValue = (from: number, to: number): fc.Arbitrary<number> => fc.integer({ min: from * 10_000, max: to * 10_000 }).map(units => units / 10_000);
+const point = (from: number, to: number): fc.Arbitrary<readonly [number, number]> =>
+  fc.tuple(fc.double({ min: from, max: to, noNaN: true }), fc.double({ min: from, max: to, noNaN: true }));
+const box = (x: number, y: number, width: number, height: number): Subpath => ({
+  start: [x, y],
+  segments: [
+    { kind: 'line', to: [x + width, y] },
+    { kind: 'line', to: [x + width, y + height] },
+    { kind: 'line', to: [x, y + height] },
+  ],
+});
+const firstFill = (document: IllustratorDocument<Uint8Array>): Fill | undefined => {
+  const [item] = document.layers[0]?.items ?? [];
+  return item?.kind === 'path' ? item.fill : undefined;
+};
+
+describe('gradient fills', () => {
+  // A 100 pt artboard centres the canvas of 16,383 pt per axis on it, from −8141 to 8242.
+  const [low, high] = canvasRange(100);
+  const unit = fc.double({ min: 0, max: 1, noNaN: true });
+  const component = fc.integer({ min: 0, max: 10_000 }).map(units => units / 10_000);
+  const gold: SpotColor = { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.3, 0.9, 0.1] } };
+  const sky: SpotColor = { name: 'Sky', alternate: { space: 'rgb', components: [0.2, 0.6, 1], nativeCmyk: [0.8, 0.3, 0, 0] } };
+  const stopColor: fc.Arbitrary<GradientStopColor> = fc.oneof(
+    // Components at native precision, since a component that rounds to 0 is listed as a process plate before the write and not after it.
+    fc.tuple(component, component, component, component).map(cmyk => ({ kind: 'process', cmyk }) as const),
+    fc.tuple(fc.constantFrom(gold, sky), unit).map(([spot, tint]) => ({ kind: 'spot', spot, tint }) as const),
+  );
+  const stops: fc.Arbitrary<ReadonlyArray<GradientStop>> = fc
+    .array(fc.tuple(unit, fc.option(fc.double({ min: 0.13, max: 0.87, noNaN: true }), { nil: undefined }), stopColor), { minLength: 2, maxLength: 5 })
+    .map(entries => {
+      const offsets = entries.map(([offset]) => offset).toSorted((left, right) => left - right);
+      return entries.map(([, midpoint, color], index): GradientStop => {
+        const offset = offsets[index] ?? 0;
+        return midpoint === undefined || index === entries.length - 1 ? { offset, color } : { offset, midpoint, color };
+      });
+    });
+  // A right triangle with legs of at least 2 pt is at least √2 pt wide along any ramp, and lines and cubics follow it anywhere on the canvas.
+  const outline: fc.Arbitrary<Subpath> = fc
+    .record({
+      corner: point(low, high - 100),
+      leg: fc.double({ min: 2, max: 100, noNaN: true }),
+      rest: fc.array(
+        fc.oneof(
+          point(low, high).map(to => ({ kind: 'line', to }) as const),
+          fc
+            .tuple(point(low, high), point(low, high), point(low, high))
+            .map(([control1, control2, to]) => ({ kind: 'curve', control1, control2, to }) as const),
+        ),
+        { maxLength: 3 },
+      ),
+      closed: fc.boolean(),
+    })
+    .map(({ corner: [x, y], leg, rest, closed }) => ({
+      start: [x, y],
+      segments: [{ kind: 'line', to: [x + leg, y] }, { kind: 'line', to: [x, y + leg] }, ...rest],
+      closed,
+    }));
+  const end = fc.tuple(gridValue(low, high), gridValue(low, high));
+  const randomShape = fc.record({ subpath: outline, start: end, end }).filter(({ start, end: finish }) => start[0] !== finish[0] || start[1] !== finish[1]);
+  // The bound's extremes: a path 1 pt wide along a ramp whose ends lie at far corners of the canvas, and a path across the whole canvas.
+  const extremes = fc.constantFrom(
+    { subpath: box(0, 0, 1, 50), start: [low, 0] as const, end: [high, 0] as const },
+    { subpath: box(high - 1, 0, 1, 50), start: [high, 3] as const, end: [low, 3] as const },
+    { subpath: box(0, 0, 1, 50), start: [high, 0] as const, end: [low, 0.0001] as const },
+    { subpath: box(low, low, high - low, high - low), start: [low, low] as const, end: [high, high] as const },
+    { subpath: box(low, low, high - low, high - low), start: [0, 0] as const, end: [0.0001, 0.0002] as const },
+  );
+  const shaded = fc.record({
+    shape: fc.oneof(randomShape, extremes),
+    stops,
+    name: fc.option(fc.constantFrom('Ramp', 'Ｒａｍｐ'), { nil: undefined }),
+  });
+
+  it.each([
+    { nativeOrigin: 'artboard-bottom-left', compared: (document: IllustratorDocument<Uint8Array>) => document },
+    // Under the top-left origin a path point can come back one unit of its last digit off, as for any path, but the gradient comes back exactly.
+    { nativeOrigin: 'artboard-top-left', compared: firstFill },
+  ] as const)(
+    'reads every gradient on the grid back from $nativeOrigin data as its normalized form and writes the same bytes again',
+    ({ nativeOrigin, compared }) => {
+      fc.assert(
+        fc.property(shaded, ({ shape: { subpath, start, end: finish }, stops: list, name }) => {
+          const gradient = { shape: { kind: 'linear', start, end: finish }, stops: list, ...(name === undefined ? null : { name }) } as const;
+          const model = board([{ kind: 'path', geometry: { subpaths: [subpath] }, fill: { paint: { kind: 'gradient', gradient } } }]);
+          validateDocument(model);
+          const first = writeNative(model, { nativeOrigin });
+          const read = readNative(first.bytes, date);
+          expect(compared(read.document)).toStrictEqual(compared(normalizeModel(model)));
+          expect(read.skipped).toStrictEqual([]);
+          expect(comparison(writeNative(read.document, { nativeOrigin }).bytes, first.bytes)).toStrictEqual([first.bytes.byteLength, -1]);
+        }),
+      );
+    },
+  );
 });

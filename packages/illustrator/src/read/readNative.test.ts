@@ -1,4 +1,4 @@
-import type { ClipGroup, FillRule, IllustratorDocument, Item, Paint, PathItem, RasterItem, Subpath } from '../model/illustratorDocument.ts';
+import type { ClipGroup, FillRule, IllustratorDocument, Item, LinearGradient, Paint, PathItem, RasterItem, Subpath } from '../model/illustratorDocument.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 import type { SkippedNativeKind } from './skippedNativeContent.ts';
 
@@ -4053,5 +4053,226 @@ describe('registration', () => {
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
     expect(error).toHaveProperty('message', expect.stringMatching(/unsupported native spot raster/u));
+  });
+});
+
+const gold = { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.3, 0.9, 0.1] } } as const;
+const sky = { name: 'Sky', alternate: { space: 'rgb', components: [0.2, 0.6, 1], nativeCmyk: [0.8, 0.3, 0, 0] } } as const;
+// Three stops with asymmetric midpoints, a spot at tint 0.3 and a spot with an RGB alternate, so that a midpoint read from the neighbouring line, a tint read as its complement or a twin left unread changes the model.
+const rampStops = [
+  { offset: 0, midpoint: 0.3, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+  { offset: 0.4, midpoint: 0.7, color: { kind: 'spot', spot: gold, tint: 0.3 } },
+  { offset: 1, color: { kind: 'spot', spot: sky } },
+] as const;
+const shadedPath = (start: readonly [number, number], end: readonly [number, number], stops: LinearGradient['stops'] = rampStops): PathItem => ({
+  kind: 'path',
+  geometry,
+  fill: { paint: { kind: 'gradient', gradient: { shape: { kind: 'linear', start, end }, stops, name: 'Ramp' } } },
+});
+const yellowPath: PathItem = { kind: 'path', geometry, fill: { paint: { kind: 'process', cmyk: [0, 0, 1, 0] } } };
+const shadedModel = (...items: ReadonlyArray<Item>): IllustratorDocument => ({
+  artboards: [{ width: 100, height: 70 }],
+  layers: [{ name: 'Art', items }],
+  lastModified: date,
+});
+const shadedText = new TextDecoder().decode(writeNative(shadedModel(shadedPath([1, 2], [9, 7]), yellowPath)).bytes);
+const lineOf = (text: string, pattern: RegExp): string => {
+  const line = pattern.exec(text)?.[0];
+  if (line === undefined) {
+    throw new Error(`fixture text has no line matching ${String(pattern)}`);
+  }
+  return line;
+};
+const bgLine = lineOf(shadedText, /^1 \(Ramp\) [^\r]* Bg$/mu);
+const xmLine = lineOf(shadedText, /^[^\r]* Xm$/mu);
+// A token moved by one unit of its last written digit.
+const nudged = (token: string): string => formatNativeNumber(Number(token) + 1e-10);
+const withToken = (line: string, index: number, token: string): string => line.split(' ').with(index, token).join(' ');
+// The native byte at which each mode refuses the text as unsupported, or what else it does.
+const refusals = (text: string): ReadonlyArray<number | string> =>
+  (['skip', 'refuse'] as const).map(mode => {
+    const error = thrown(() => readNative(encoder.encode(text), date, mode));
+    const at = error instanceof UnsupportedFeatureError ? /native byte (\d+)\b/u.exec(error.message)?.[1] : undefined;
+    return at === undefined ? `not refused as unsupported: ${String(error)}` : Number(at);
+  });
+// The offset of the line of the text that holds `needle`, once for each mode.
+const atLine = (text: string, needle: string): ReadonlyArray<number> => {
+  const offset = lineStart(encoder.encode(text), needle);
+  return [offset, offset];
+};
+const replaced = (text: string, needle: string, replacement: string): string => {
+  if (!text.includes(needle)) {
+    throw new Error(`fixture text is missing ${JSON.stringify(needle)}`);
+  }
+  return text.replace(needle, replacement);
+};
+
+describe('gradient fills', () => {
+  it('reads the written form back as the model and reports no unknown block once every definition is used', () => {
+    const model = shadedModel(shadedPath([1, 2], [9, 7]), shadedPath([10, 0], [0, 10]), yellowPath);
+    const read = readNative(writeNative(model).bytes, date);
+    expect(read.document).toStrictEqual(normalizeModel(model));
+    expect(read.unknownBlocks).toStrictEqual([]);
+    const fill = read.document.layers[0]?.items[0];
+    expect(fill?.kind === 'path' ? fill.fill : undefined).toStrictEqual({
+      paint: {
+        kind: 'gradient',
+        gradient: {
+          shape: { kind: 'linear', start: [1, 2], end: [9, 7] },
+          stops: [
+            { offset: 0, midpoint: 0.3, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+            { offset: 0.4, midpoint: 0.7, color: { kind: 'spot', spot: gold, tint: 1 - 0.7 } },
+            { offset: 1, color: { kind: 'spot', spot: sky, tint: 1 } },
+          ],
+          name: 'Ramp',
+        },
+      },
+      overprint: false,
+    });
+  });
+
+  it('reads the ends of a ramp written under the top-left native origin', () => {
+    const model = shadedModel(shadedPath([1.2345, 2], [9, 7.0001]));
+    expect(readNative(writeNative(model, { nativeOrigin: 'artboard-top-left' }).bytes, date).document).toStrictEqual(normalizeModel(model));
+  });
+
+  it('reads an end of 0.1 + 0.2 back as 0.3, as normalizeModel gives it', () => {
+    const model = shadedModel(shadedPath([1, 2], [9, 0.1 + 0.2]));
+    const read = readNative(writeNative(model).bytes, date).document;
+    expect(read).toStrictEqual(normalizeModel(model));
+    const item = read.layers[0]?.items[0];
+    expect(item?.kind === 'path' && item.fill?.paint.kind === 'gradient' ? item.fill.paint.gradient.shape.end : undefined).toStrictEqual([9, 0.3]);
+  });
+
+  it.each([
+    { case: 'a radial definition', from: '(Ramp) 0 3 Bd', to: '(Ramp) 1 3 Bd', at: '(Ramp) 1 3 Bd' },
+    { case: 'a count below its stops', from: '(Ramp) 0 3 Bd', to: '(Ramp) 0 2 Bd', at: '1 0 0 0 1 1 6 30 0 %_BS' },
+    { case: 'a count above its stops', from: '(Ramp) 0 3 Bd', to: '(Ramp) 0 4 Bd', at: '(Ramp) 0 4 Bd' },
+    { case: 'a gradient with no definition', from: '\rBb\r1 (Ramp)', to: '\rBb\r1 (Other)', at: '1 (Other)' },
+    { case: 'a Bg flag other than 1', from: '\rBb\r1 (Ramp)', to: '\rBb\r2 (Ramp)', at: '2 (Ramp)' },
+    { case: 'a yOrigin other than 0', from: bgLine, to: withToken(bgLine, 3, '1'), at: withToken(bgLine, 3, '1') },
+    { case: 'a Bg matrix other than identity', from: bgLine, to: withToken(bgLine, 7, '0.5'), at: withToken(bgLine, 7, '0.5') },
+    { case: 'an aspect ratio other than 1', from: bgLine, to: withToken(bgLine, 12, '2'), at: withToken(bgLine, 12, '2') },
+    {
+      case: 'stop operands other than 1 6',
+      from: '1 0 0 0 1 1 6 30 0 %_BS\r%_1 0 0 0 1 1 6 30 0 Bs',
+      to: '1 0 0 0 1 2 6 30 0 %_BS\r%_1 0 0 0 1 2 6 30 0 Bs',
+      at: '1 0 0 0 1 2 6 30 0 %_BS',
+    },
+    {
+      case: 'a gray stop',
+      from: '1 0 0 0 1 1 6 30 0 %_BS\r%_1 0 0 0 1 1 6 30 0 Bs',
+      to: '0.5 0 1 6 30 0 %_BS\r%_0.5 0 1 6 30 0 Bs',
+      at: '0.5 0 1 6 30 0 %_BS',
+    },
+    { case: 'a stop and its twin that disagree', from: '%_1 0 0 0 1 1 6 30 0 Bs', to: '%_1 0 0 0 1 1 6 31 0 Bs', at: '%_1 0 0 0 1 1 6 31 0 Bs' },
+    { case: 'an RGB twin with another tint', from: '(Sky) 0 1 4 1 6', to: '(Sky) 0.5 1 4 1 6', at: '(Sky) 0.5 1 4 1 6' },
+    {
+      case: 'stops that fall along the ramp',
+      from: '1 0 0 0 1 1 6 30 0 %_BS\r%_1 0 0 0 1 1 6 30 0 Bs',
+      to: '1 0 0 0 1 1 6 30 50 %_BS\r%_1 0 0 0 1 1 6 30 50 Bs',
+      at: '0 0.3 0.9 0.1 (Gold) 0.7 3 1 6 70 40 %_BS',
+    },
+    {
+      case: 'a midpoint below 13',
+      from: '1 0 0 0 1 1 6 30 0 %_BS\r%_1 0 0 0 1 1 6 30 0 Bs',
+      to: '1 0 0 0 1 1 6 12.99 0 %_BS\r%_1 0 0 0 1 1 6 12.99 0 Bs',
+      at: '1 0 0 0 1 1 6 12.99 0 %_BS',
+    },
+    // The gradient path's own 0 O is the first in the layer.
+    { case: 'an overprinting gradient path', from: '0 Xw\r4 As\r0 O\r', to: '0 Xw\r4 As\r1 O\r', at: 'Bb' },
+    { case: 'a gradient path that clips', from: 'Xm\rf\r0 BB', to: 'Xm\rh\rW\rn\r0 BB', at: 'h\rW\rn\r0 BB' },
+  ])('refuses $case at its line under either mode', ({ from, to, at }) => {
+    const text = replaced(shadedText, from, to);
+    expect(refusals(text)).toStrictEqual(atLine(text, at));
+  });
+
+  it('refuses a gradient in a compound path at its Bb line', () => {
+    const text = replaced(replaced(shadedText, '0 Xw\r4 As\r', '0 Xw\r0 Ae\r*u\r4 As\r'), '\r0 BB\r', '\r0 BB\r*U\r');
+    expect(refusals(text)).toStrictEqual(atLine(text, 'Bb'));
+  });
+
+  it.each([
+    { operand: 'origin', index: 2 },
+    { operand: 'angle', index: 4 },
+    { operand: 'length', index: 5 },
+  ])('refuses a Bg line whose $operand is one unit off the one its ramp gives, at the line', ({ index }) => {
+    const changed = withToken(bgLine, index, nudged(bgLine.split(' ')[index] ?? ''));
+    const text = replaced(shadedText, bgLine, changed);
+    expect(refusals(text)).toStrictEqual(atLine(text, changed));
+  });
+
+  it.each([0, 2, 5])('refuses an Xm line whose entry %i is one unit off, at the line', index => {
+    const changed = withToken(xmLine, index, nudged(xmLine.split(' ')[index] ?? ''));
+    const text = replaced(shadedText, xmLine, changed);
+    expect(refusals(text)).toStrictEqual(atLine(text, changed));
+  });
+
+  it('refuses an Xm that only scales and moves the frame, with the rotation left to the Bg angle', () => {
+    const [a = '', b = '', , , e = '', f = ''] = xmLine.split(' ');
+    const scale = formatNativeNumber(Math.sqrt(Number(a) * Number(a) + Number(b) * Number(b)));
+    const changed = `${scale} 0 0 ${scale} ${e} ${f} Xm`;
+    const text = replaced(shadedText, xmLine, changed);
+    expect(refusals(text)).toStrictEqual(atLine(text, bgLine));
+  });
+
+  it('leaves the fill unset after a gradient, so a later path that sets none is refused', () => {
+    const text = replaced(shadedText, '0 O\r0 0 1 0 k\r', '0 O\r');
+    expect(refusals(text)).toStrictEqual(atLine(text, 'f\rLB'));
+  });
+
+  it('reads past an unused radial definition and reports its block', () => {
+    const spare = '%AI5_BeginGradient: (Spare)\r(Spare) 1 2 Bd\r[\rBD\r%AI5_EndGradient\r';
+    const read = readNative(encoder.encode(replaced(shadedText, '%AI5_BeginGradient: (Ramp)', `${spare}%AI5_BeginGradient: (Ramp)`)), date);
+    expect(read.document).toStrictEqual(normalizeModel(shadedModel(shadedPath([1, 2], [9, 7]), yellowPath)));
+    expect(read.unknownBlocks).toStrictEqual(['%AI5_BeginGradient:']);
+  });
+
+  it('refuses a stop spot that conflicts with a kept fill spot of its name, under either mode', () => {
+    const goldFill: PathItem = {
+      kind: 'path',
+      geometry,
+      fill: { paint: { kind: 'spot', spot: { ...gold, name: 'Gild', alternate: { space: 'cmyk', components: [0, 0.5, 0.9, 0.1] } }, tint: 0.5 } },
+    };
+    const written = new TextDecoder().decode(writeNative(shadedModel(shadedPath([1, 2], [9, 7]), goldFill)).bytes);
+    const fill = '0 0.5 0.9 0.1 (Gold) 0.5 x';
+    const bytes = encoder.encode(replaced(written, '0 0.5 0.9 0.1 (Gild) 0.5 x', fill));
+    for (const mode of ['skip', 'refuse'] as const) {
+      const error = thrown(() => readNative(bytes, date, mode));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, fill) });
+    }
+  });
+
+  it('refuses a stop spot and a kept fill spot whose different literal bytes decode to one name', () => {
+    const goldFill: PathItem = { kind: 'path', geometry, fill: { paint: { kind: 'spot', spot: { ...gold, name: 'Gild' }, tint: 0.5 } } };
+    const written = new TextDecoder().decode(writeNative(shadedModel(shadedPath([1, 2], [9, 7]), goldFill)).bytes);
+    // Both \376 and \377 are invalid UTF-8, which decodes to U+FFFD.
+    const stops = replaced(
+      written,
+      '(Gold) 0.7 3 1 6 70 40 %_BS\r%_0 0.3 0.9 0.1 (Gold)',
+      String.raw`(Gold\376) 0.7 3 1 6 70 40 %_BS` + '\r%_0 0.3 0.9 0.1 ' + String.raw`(Gold\376)`,
+    );
+    const fill = String.raw`0 0.3 0.9 0.1 (Gold\377) 0.5 x`;
+    const bytes = encoder.encode(replaced(stops, '0 0.3 0.9 0.1 (Gild) 0.5 x', fill));
+    for (const mode of ['skip', 'refuse'] as const) {
+      const error = thrown(() => readNative(bytes, date, mode));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, fill) });
+    }
+  });
+
+  it('refuses a kept stop spot named as the registration paint, at its stop line', () => {
+    const registered: PathItem = { kind: 'path', geometry, fill: { paint: { kind: 'registration' } } };
+    const written = new TextDecoder().decode(writeNative(shadedModel(shadedPath([1, 2], [9, 7]), registered)).bytes);
+    const stop = '0 0.3 0.9 0.1 ([Registration]) 0.7 3 1 6 70 40 %_BS';
+    const bytes = encoder.encode(
+      replaced(written, '0 0.3 0.9 0.1 (Gold) 0.7 3 1 6 70 40 %_BS\r%_0 0.3 0.9 0.1 (Gold)', `${stop}\r%_0 0.3 0.9 0.1 ([Registration])`),
+    );
+    for (const mode of ['skip', 'refuse'] as const) {
+      const error = thrown(() => readNative(bytes, date, mode));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, stop) });
+    }
   });
 });
