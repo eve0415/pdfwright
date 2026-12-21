@@ -538,7 +538,8 @@ const readGradientDefinition = (records: ReadonlyArray<NativeRecord>, index: num
 };
 
 const gradientLibrary = (records: ReadonlyArray<NativeRecord>): GradientLibrary => {
-  const found = new Map<string, Array<number>>();
+  // The record index of each name's only definition, or 'several'.
+  const found = new Map<string, number | 'several'>();
   let inSetup = false;
   for (const [index, record] of records.entries()) {
     if (record.kind !== 'line') {
@@ -552,7 +553,7 @@ const gradientLibrary = (records: ReadonlyArray<NativeRecord>): GradientLibrary 
       const begin = matchLiteralLine(record.text, ...GRADIENT_BEGIN);
       if (begin !== undefined) {
         const key = spotNameKey(parseNativeLiteralBytes(begin[1] ?? '', record.offset));
-        found.set(key, [...(found.get(key) ?? []), index]);
+        found.set(key, found.has(key) ? 'several' : index);
       }
     }
   }
@@ -564,8 +565,8 @@ const gradientLibrary = (records: ReadonlyArray<NativeRecord>): GradientLibrary 
       if (known !== undefined) {
         return known;
       }
-      const [index, ...others] = found.get(key) ?? [];
-      if (index === undefined || others.length > 0) {
+      const index = found.get(key);
+      if (index === undefined || index === 'several') {
         throw unsupported(index === undefined ? 'native gradient has no definition' : 'native gradient has several definitions', offset);
       }
       const definition = readGradientDefinition(records, index, bytes);
