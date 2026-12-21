@@ -4210,6 +4210,12 @@ describe('gradient fills', () => {
       to: `${skyStop.replace(' 100 ', ' 100.0000000001 ')}\r${skyTwin.replace(' 100 ', ' 100.0000000001 ')}`,
       at: skyStop.replace(' 100 ', ' 100.0000000001 '),
     },
+    {
+      case: 'a last stop whose midpoint is not 50',
+      from: `${skyStop}\r${skyTwin}`,
+      to: `${skyStop.replace(' 50 100 ', ' 60 100 ')}\r${skyTwin.replace(' 50 100 ', ' 60 100 ')}`,
+      at: skyStop.replace(' 50 100 ', ' 60 100 '),
+    },
     { case: 'an RGB twin with another CMYK component', from: skyTwin, to: skyTwin.replace('%_0.8 ', '%_0.7 '), at: skyTwin.replace('%_0.8 ', '%_0.7 ') },
     { case: 'an RGB twin with another name', from: skyTwin, to: skyTwin.replace('(Sky)', '(Skye)'), at: skyTwin.replace('(Sky)', '(Skye)') },
     { case: 'an RGB twin with another ramp point', from: skyTwin, to: skyTwin.replace(' 100 Bs', ' 99 Bs'), at: skyTwin.replace(' 100 Bs', ' 99 Bs') },

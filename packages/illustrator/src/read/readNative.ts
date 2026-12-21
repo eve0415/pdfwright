@@ -477,7 +477,7 @@ const readStop = (first: LineRecord, twin: LineRecord): StopRead => {
   return { color: { kind: 'spot', spot: color, tint: 1 - spotUnit(rgb[9], twin.offset) }, ...ramp };
 };
 
-// Reads the definition whose %AI5_BeginGradient line is record `index`: a linear gradient (type 0) of n stops, at least two, listed from the end of the ramp back, whose ramp points rise along the ramp from 0 to 100 (ISO 32000-1:2008, 7.10.4 orders a stitching function's bounds the same way) and whose midpoints, but the last stop's, lie from 13 to 87.
+// Reads the definition whose %AI5_BeginGradient line is record `index`: a linear gradient (type 0) of n stops, at least two, listed from the end of the ramp back, whose ramp points rise along the ramp from 0 to 100 (ISO 32000-1:2008, 7.10.4 orders a stitching function's bounds the same way) and whose midpoints lie from 13 to 87, but the last stop's, which is 50.
 const readGradientDefinition = (records: ReadonlyArray<NativeRecord>, index: number, bytes: Uint8Array): GradientRead => {
   let next = index + 1;
   const take = (): LineRecord => {
@@ -530,8 +530,14 @@ const readGradientDefinition = (records: ReadonlyArray<NativeRecord>, index: num
       throw unsupported('native gradient stops do not rise along the ramp', at);
     }
     previous = point;
-    // The last stop's line carries a midpoint no span uses, which the model does not hold.
-    stops.push(position === ramp.length - 1 ? { offset: point, color } : { offset: point, midpoint: fractionOf(midpoint, 13, 87, at, 'midpoint'), color });
+    if (position < ramp.length - 1) {
+      stops.push({ offset: point, midpoint: fractionOf(midpoint, 13, 87, at, 'midpoint'), color });
+    } else if (midpoint === 50) {
+      // The last stop's line carries a midpoint no span uses, which the model does not hold and the native copy writes as 50.
+      stops.push({ offset: point, color });
+    } else {
+      throw unsupported(`native gradient last stop midpoint ${String(midpoint)} is not 50`, at);
+    }
   }
   const spotOffsets = ramp.flatMap(({ color, at }) => (color.kind === 'spot' ? [[color.spot, at] as const] : []));
   return { name, stops, spotOffsets };
