@@ -1149,10 +1149,8 @@ const drawingOf = ({ subpath, ending, operator: { offset }, gradient }: PathObje
     if (transparency.kind !== 'neutral') {
       return { skip: 'object-transparency', description: `native path under transparency ${transparency.line}` };
     }
-    const signature = JSON.stringify(['gradient', fillRule, lock]);
-    return subpath.segments.length === 0
-      ? { ...POINT_PATH, signature }
-      : { painting: { fill: { paint: gradient, overprint: false } }, fillRule, locked: lock, signature };
+    // A subpath of one point has no extent along the ramp, which readGradientFill has already refused.
+    return { painting: { fill: { paint: gradient, overprint: false } }, fillRule, locked: lock, signature: JSON.stringify(['gradient', fillRule, lock]) };
   }
   if (ending === 'guide') {
     return { skip: 'guide', description: 'native guide' };

@@ -4279,6 +4279,12 @@ describe('gradient fills', () => {
     }
   });
 
+  // A single point has no extent along any ramp, so unlike a solid path of one point it is refused rather than skipped.
+  it('refuses a gradient path of a single point at its Bg line under either mode', () => {
+    const text = replaced(shadedText, '0 0 m\r10 0 L\r10 10 L\r0 10 L\r0 0 L\rBb\r', '0 0 m\rBb\r');
+    expect(refusals(text)).toStrictEqual(atLine(text, bgLine));
+  });
+
   it('refuses a gradient name that is not UTF-8 text at its Bd line', () => {
     const text = shadedText.replaceAll('(Ramp)', String.raw`(Ramp\377)`);
     expect(refusals(text)).toStrictEqual(atLine(text, String.raw`(Ramp\377) 0 3 Bd`));
