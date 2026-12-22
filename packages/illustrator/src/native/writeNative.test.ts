@@ -63,6 +63,7 @@ describe('layer XML identifiers', () => {
   });
 
   it.each([
+    { case: 'two identical names', names: ['A%', 'A%'], expected: ['A_x25_', 'A_x25__1_'] },
     // A percent sign and the space-delimited text of its escape both escape to A_x25_.
     { case: 'two names whose escaped names agree', names: ['A%', 'A x25 '], expected: ['A_x25_', 'A_x25__1_'] },
     { case: 'the same two names in the other order', names: ['A x25 ', 'A%'], expected: ['A_x25_', 'A_x25__1_'] },
@@ -77,11 +78,6 @@ describe('layer XML identifiers', () => {
     const { bytes } = writeNative(namedLayers(names));
     expect(xmlIdentifiers(bytes)).toStrictEqual(expected);
     expect(readNative(bytes, date).document.layers.map(layer => layer.name)).toStrictEqual(names);
-  });
-
-  it('still refuses two layers with the same name', () => {
-    expect(() => writeNative(namedLayers(['A%', 'A%']))).toThrow(ValidationError);
-    expect(() => writeNative(namedLayers(['A%', 'A%']))).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
   });
 });
 

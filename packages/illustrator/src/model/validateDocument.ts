@@ -745,7 +745,6 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
   };
 
-  const layerNames = new Set<string>();
   const layers: unknown = document.layers;
   if (!Array.isArray(layers)) {
     throw new ValidationError('layers must be an array', 'illustrator-model');
@@ -756,12 +755,6 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     optionalBoolean(layer.printable, 'layer printable');
     optionalBoolean(layer.locked, 'layer locked');
     nativeName(layer.name, 'layer name');
-    // A JavaScript caller can pass a String object, which a Set tells apart from the same text, so names are compared by the string they hold.
-    const layerName = layer.name.valueOf();
-    if (layerNames.has(layerName)) {
-      throw new ValidationError('layer names must be unique', 'illustrator-model');
-    }
-    layerNames.add(layerName);
     if (layer.opacity !== undefined) {
       unitInterval(layer.opacity, 'layer opacity');
     }

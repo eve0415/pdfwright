@@ -165,8 +165,8 @@ describe('illustrator document validation', () => {
     expect(validates({ ...document, layers: [{ ...layer, locked: true, items: [{ ...path, locked: true }] }] })).not.toThrow();
   });
 
-  it('rejects duplicate and control-character layer names', () => {
-    expect(validates({ ...document, layers: [layer, layer] })).toThrow(ValidationError);
+  it('accepts repeated names and rejects controls in layer names', () => {
+    expect(validates({ ...document, layers: [layer, layer] })).not.toThrow();
     expect(validates({ ...document, layers: [{ name: 'Bad\nname', items: [path] }] })).toThrow(ValidationError);
   });
 
@@ -194,15 +194,6 @@ describe('illustrator document validation', () => {
     expect(validates({ ...document, layers: [{ name: '\uD800', items: [] }] })).toThrow(ValidationError);
   });
 
-  // A Set of names would tell a String object apart from the string it wraps.
-  it('rejects a String object that repeats another layer name', () => {
-    const layers = [
-      { name: 'Art', items: [] },
-      { name: boxed('Art'), items: [] },
-    ];
-    expect(validates(corrupt(document, 'layers', layers))).toThrow(ValidationError);
-  });
-
   it.each([
     { case: 'an artboard wider than the canvas', candidate: { ...document, artboards: [{ width: 16_384, height: 10 }] } },
     { case: 'a layer opacity above 1', candidate: { ...document, layers: [{ name: 'A', opacity: 1.1, items: [path] }] } },
@@ -219,7 +210,7 @@ describe('illustrator document validation', () => {
 
   it('gives caller validation failures a typed reason', () => {
     const invalid: Array<IllustratorDocument> = [
-      { ...document, layers: [layer, layer] },
+      { ...document, layers: [{ ...layer, name: '' }] },
       { ...document, layers: [{ ...layer, opacity: 2 }] },
       { ...document, layers: [{ ...layer, items: [{ ...raster, alpha: new Uint8Array(1) }] }] },
     ];
