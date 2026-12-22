@@ -151,6 +151,7 @@ export interface RadialGradient {
   readonly name?: string;
 }
 
+/** A linear or circular gradient defined by its shape and ordered colour stops. */
 export type Gradient = LinearGradient | RadialGradient;
 
 /**
