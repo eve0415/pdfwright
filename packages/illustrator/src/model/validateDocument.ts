@@ -22,7 +22,7 @@ import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, add, fo
 import { isUint8Array } from '../isUint8Array.ts';
 import { isCodedBlendMode, isUnconfirmedBlendMode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
-import { gradientRamp, linearVector } from '../native/gradientRamp.ts';
+import { gradientRamp, radialRamp, linearVector } from '../native/gradientRamp.ts';
 import { rasterMatrix } from '../native/writeRaster.ts';
 
 import { ARTBOARD_LIMIT, matchesArtboard } from './artboardPages.ts';
@@ -125,6 +125,8 @@ const coordinate = (value: unknown, name = 'coordinate'): number => {
   }
   return number;
 };
+
+const pair = (value: unknown): boolean => Array.isArray(value) && value.length === 2;
 
 const optionalBoolean = (value: unknown, name: string): void => {
   if (value !== undefined && typeof value !== 'boolean') {
@@ -329,7 +331,10 @@ const checkPageSizes = ({ artboards, bleed = 0 }: IllustratorDocument, fractionD
 
 /** Validates every model value before any output is emitted, with the page's reals written with `fractionDigits` fractional digits, 5 by default. */
 export const validateDocument = (document: IllustratorDocument, fractionDigits = 5): void => {
-  knownFields(document, ['artboards', 'bleed', 'layers', 'lastModified', 'title', 'registrationName'], 'document');
+  knownFields(document, ['artboards', 'bleed', 'layers', 'lastModified', 'title', 'registrationName', 'gradientName'], 'document');
+  if (document.gradientName !== undefined) {
+    nativeName(document.gradientName, 'gradientName');
+  }
   if (document.registrationName !== undefined) {
     nativeName(document.registrationName, 'registrationName');
   }
@@ -467,9 +472,10 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
     knownFields(paint, ['kind', 'gradient'], 'gradient paint');
     const { gradient } = paint;
-    knownFields(gradient, ['shape', 'stops', 'name'], 'linear gradient');
-    knownFields(gradient.shape, ['kind', 'start', 'end'], 'gradient shape');
-    knownVariant(gradient.shape.kind, ['linear'], 'gradient shape');
+    knownFields(gradient, ['shape', 'stops', 'name'], 'gradient');
+    knownFields(gradient.shape, ['kind', 'center', 'radius', 'start', 'end'], 'gradient shape');
+    knownFields(gradient.shape, gradient.shape.kind === 'radial' ? ['kind', 'center', 'radius'] : ['kind', 'start', 'end'], 'gradient shape');
+    knownVariant(gradient.shape.kind, ['linear', 'radial'], 'gradient shape');
     if (gradient.name !== undefined) {
       nativeName(gradient.name, 'gradient name');
     }
@@ -499,7 +505,22 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       knownVariant(stop.color.kind, ['process', 'spot'], 'gradient stop colour');
       checkPaint(stop.color);
     }
+    if (gradient.shape.kind === 'radial') {
+      const { center, radius } = gradient.shape;
+      if (!pair(center)) {
+        throw new ValidationError('a radial gradient requires a centre', 'illustrator-model');
+      }
+      point(center);
+      const [outline] = item.geometry.subpaths;
+      if (coordinate(radius) <= 0 || !fitsNative(radius) || outline === undefined || radialRamp(outline, gradient.shape, [0, 0]) === undefined) {
+        throw new ValidationError('a radial gradient requires a positive radius and outline extent at native precision', 'illustrator-model');
+      }
+      return;
+    }
     const { start, end } = gradient.shape;
+    if (!pair(start) || !pair(end)) {
+      throw new ValidationError('a linear gradient requires two points', 'illustrator-model');
+    }
     const sx = coordinate(start[0]);
     const sy = coordinate(start[1]);
     coordinate(end[0]);

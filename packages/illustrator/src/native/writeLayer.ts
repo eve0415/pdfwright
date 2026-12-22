@@ -1,4 +1,4 @@
-import type { Item, Layer, LinearGradient } from '../model/illustratorDocument.ts';
+import type { Item, Layer, Gradient } from '../model/illustratorDocument.ts';
 import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
 import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeWriter } from './nativeWriter.ts';
@@ -26,7 +26,7 @@ export interface NativeLayerOptions {
   /** The name of the registration swatch a registration paint names, `'[Registration]'` when omitted. */
   readonly registrationName?: string | undefined;
   /** The name each gradient is written under, from `gradientDefinitions`. */
-  readonly gradientNames?: ReadonlyMap<LinearGradient, string> | undefined;
+  readonly gradientNames?: ReadonlyMap<Gradient, string> | undefined;
 }
 
 interface ItemPosition {
@@ -38,7 +38,7 @@ interface ItemPosition {
   readonly compatibility: NativeCompatibility;
   readonly planes: RasterPlaneStore;
   readonly registrationName: string | undefined;
-  readonly gradientNames: ReadonlyMap<LinearGradient, string> | undefined;
+  readonly gradientNames: ReadonlyMap<Gradient, string> | undefined;
 }
 
 const encoder = new TextEncoder();

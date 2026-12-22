@@ -9,7 +9,7 @@ import type {
   IllustratorDocument,
   Item,
   Layer,
-  LinearGradient,
+  Gradient,
   Paint,
   PathGeometry,
   PathItem,
@@ -107,7 +107,7 @@ const stop = (value: GradientStop, index: number, stops: ReadonlyArray<GradientS
   return index === stops.length - 1 ? { offset, color } : { offset, midpoint: Number(rampPercent(value.midpoint ?? 0.5)) / 100, color };
 };
 
-type GradientNames = ReadonlyMap<LinearGradient, string>;
+type GradientNames = ReadonlyMap<Gradient, string>;
 
 const fill = (value: Fill, gradientNames: GradientNames): Fill => {
   if (value.paint.kind !== 'gradient') {
@@ -118,15 +118,14 @@ const fill = (value: Fill, gradientNames: GradientNames): Fill => {
   if (name === undefined) {
     throw new Error('gradient has no name');
   }
+  const common = { name, stops: gradient.stops.map(stop) };
+  const { shape } = gradient;
+  const normalized: Gradient =
+    shape.kind === 'radial'
+      ? { ...common, shape: { kind: 'radial', center: point(shape.center), radius: number(shape.radius) } }
+      : { ...common, shape: canonicalLinear([number(shape.start[0]), number(shape.start[1])], linearVector(shape.start, shape.end)) };
   return {
-    paint: {
-      kind: 'gradient',
-      gradient: {
-        shape: canonicalLinear([number(gradient.shape.start[0]), number(gradient.shape.start[1])], linearVector(gradient.shape.start, gradient.shape.end)),
-        stops: gradient.stops.map(stop),
-        name,
-      },
-    },
+    paint: { kind: 'gradient', gradient: normalized },
     overprint: false,
   };
 };

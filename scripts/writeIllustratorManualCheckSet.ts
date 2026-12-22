@@ -185,7 +185,9 @@ const gradientPage = (model: IllustratorDocument): Uint8Array => {
         });
         content.stroke();
       }
-      const { start, end } = item.fill.paint.gradient.shape;
+      const { shape } = item.fill.paint.gradient;
+      const start = shape.kind === 'linear' ? shape.start : shape.center;
+      const end = shape.kind === 'linear' ? shape.end : ([coordinate(shape.center[0]) + coordinate(shape.radius), shape.center[1]] as const);
       content.path(square => square.rect(coordinate(start[0]) - 2, coordinate(start[1]) - 2, 4, 4));
       content.fill('nonzero');
       content.path(square => square.rect(coordinate(end[0]) - 2, coordinate(end[1]) - 2, 4, 4));

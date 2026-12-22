@@ -21,6 +21,8 @@ export interface IllustratorDocument<Samples extends RasterSamples = RasterSampl
   readonly title?: string;
   /** The name of Illustrator's registration swatch, which Illustrator localizes, `'[Registration]'` by default; written in UTF-8 only when a path paints registration, and like a spot name non-empty, without C0 controls, U+007F or lone surrogates. No spot or process swatch may have this name. */
   readonly registrationName?: string;
+  /** Base name for unnamed gradient definitions, 'Unnamed gradient' by default. Later names add a number from 2, skipping names already given. */
+  readonly gradientName?: string;
 }
 
 /** An artboard: its lower-left corner in model coordinates, 0 0 by default and always for the first artboard, its size in points and an optional name. */
@@ -122,7 +124,7 @@ export type GradientStopColor = Extract<Paint, { readonly kind: 'process' | 'spo
 
 /** One colour of a gradient's ramp and where it stands on the ramp. */
 export interface GradientStop {
-  /** The stop's position on the ramp, from 0 at `start` to 1 at `end`, not below the previous stop's (ISO 32000-1:2008, 7.10.4 orders a stitching function's bounds the same way); stops of equal offset give a hard edge. */
+  /** The stop's position on the ramp, from 0 at the start or centre to 1 at the end or circle, not below the previous stop's (ISO 32000-1:2008, 7.10.4 orders a stitching function's bounds the same way); stops of equal offset give a hard edge. */
   readonly offset: number;
   /** Where between this stop and the next the two colours mix half and half, as a fraction of the distance between them, from 0.13 to 0.87 as Illustrator's Gradient panel allows, 0.5 by default; absent on the last stop. */
   readonly midpoint?: number;
@@ -135,20 +137,32 @@ export interface LinearGradient {
   readonly shape: { readonly kind: 'linear'; readonly start: Point; readonly end: Point };
   /** At least two, in ramp order. */
   readonly stops: ReadonlyArray<GradientStop>;
-  /** The gradient's name in the native copy, which one stop list alone may have. Unnamed gradients are named `Unnamed gradient`, `Unnamed gradient 2` and so on, one name for each distinct stop list in paint order, skipping the names given. Like a spot name, non-empty and without C0 controls, U+007F or lone surrogates. */
+  /** A non-empty native name identifies one gradient kind and stop list. */
   readonly name?: string;
 }
 
 /**
- * A linear gradient fill, which only a path of one subpath takes, with no stroke and no overprint.
+ * A circular ramp from the centre at offset 0 to the circle at 1, with the end colours extended (ISO 32000-1:2008, 8.7.4.5.4).
+ * The radius is positive and the centre must be within 0.0001 pt per axis of the centre of the outline bounds.
+ */
+export interface RadialGradient {
+  readonly shape: { readonly kind: 'radial'; readonly center: Point; readonly radius: Coordinate };
+  readonly stops: ReadonlyArray<GradientStop>;
+  readonly name?: string;
+}
+
+export type Gradient = LinearGradient | RadialGradient;
+
+/**
+ * A gradient fill, which only a path of one subpath takes, with no stroke and no overprint.
  *
  * `writeIllustratorPdf` refuses it with `UnsupportedFeatureError` reason `illustrator-gradient`, because the page it draws cannot paint a shading, and so does any other form the native copy cannot hold: a gradient stroke, a stroke beside a gradient fill, a gradient on a path of two or more subpaths, and an overprinting gradient fill. `attachIllustratorData` writes it into the native copy.
  *
- * The extent of the path along the ramp, measured on its outline and not on its control points, must stay positive at native precision. Between two stops of colours a and b with midpoint m, the colour at a fraction u of the way from one to the other mixes them as a + (b − a)·w, with w = u^(ln 0.5 / ln m) for m from 0.5 up and w = 1 − (1 − u)^(ln 0.5 / ln(1 − m)) below, so that w is 0.5 at u = m.
+ * For a linear gradient the extent of the path along the ramp, measured on its outline and not on its control points, must stay positive at native precision. Between two stops of colours a and b with midpoint m, the colour at a fraction u of the way from one to the other mixes them as a + (b − a)·w, with w = u^(ln 0.5 / ln m) for m from 0.5 up and w = 1 − (1 − u)^(ln 0.5 / ln(1 − m)) below, so that w is 0.5 at u = m.
  */
 export interface GradientPaint {
   readonly kind: 'gradient';
-  readonly gradient: LinearGradient;
+  readonly gradient: Gradient;
 }
 
 /** A path's fill paint, knocking out by default. */

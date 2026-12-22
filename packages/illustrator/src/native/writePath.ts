@@ -1,4 +1,4 @@
-import type { FillRule, LineCap, LineJoin, LinearGradient, Paint, PathGeometry, PathItem, Point, Stroke, Subpath } from '../model/illustratorDocument.ts';
+import type { FillRule, LineCap, LineJoin, Gradient, Paint, PathGeometry, PathItem, Point, Stroke, Subpath } from '../model/illustratorDocument.ts';
 import type { NativeToken, NativeWriter } from './nativeWriter.ts';
 
 import { InvalidArgumentError } from '@pdfwright/core';
@@ -10,7 +10,7 @@ import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
 
 import { objectLine } from './blendModeCodes.ts';
 import { formatNativeNumber } from './formatNativeNumber.ts';
-import { gradientRamp } from './gradientRamp.ts';
+import { gradientRamp, radialRamp } from './gradientRamp.ts';
 import { writeSpotPaint } from './writeSpotPaint.ts';
 
 /** The fill rule selected by the last `XR` operator written in one layer, which later path objects inherit until another `XR` changes it. */
@@ -25,7 +25,7 @@ export interface NativePathOptions {
   /** The name of the registration swatch a registration paint names, `'[Registration]'` when omitted. */
   readonly registrationName?: string | undefined;
   /** The name each gradient is written under, from `gradientDefinitions`; a gradient missing from it takes its own name, or `'Unnamed gradient'`. */
-  readonly gradientNames?: ReadonlyMap<LinearGradient, string> | undefined;
+  readonly gradientNames?: ReadonlyMap<Gradient, string> | undefined;
 }
 
 interface NativeGeometryOptions {
@@ -208,13 +208,18 @@ export const writePath = (writer: NativeWriter, item: PathItem, options: NativeP
       }
       const { gradient } = fillPaint;
       const [subpath] = item.geometry.subpaths;
-      const ramp = subpath === undefined ? undefined : gradientRamp(subpath, gradient.shape.start, gradient.shape.end, [0, yOffset]);
+      const ramp =
+        subpath === undefined
+          ? undefined
+          : gradient.shape.kind === 'radial'
+            ? radialRamp(subpath, gradient.shape, [0, yOffset])
+            : gradientRamp(subpath, gradient.shape.start, gradient.shape.end, [0, yOffset]);
       if (ramp === undefined) {
         throw new InvalidArgumentError('a gradient-filled path has no extent along its ramp');
       }
       const name = options.gradientNames?.get(gradient) ?? gradient.name ?? DEFAULT_GRADIENT_NAME;
       // Files saved by Illustrator 28 to 31 place the matrix immediately after Bg.
-      return ['Bb', ['1', { utf8: name }, ramp.bg], ramp.xm, operator, '0 BB'];
+      return ['Bb', ...(gradient.shape.kind === 'radial' ? ['0 0 0 0 Bh'] : []), ['1', { utf8: name }, ramp.bg], ramp.xm, operator, '0 BB'];
     },
   });
   if (options.fillRuleState !== undefined) {

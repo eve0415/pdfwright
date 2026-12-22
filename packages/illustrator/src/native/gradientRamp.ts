@@ -1,7 +1,7 @@
-import type { Coordinate, LinearGradient, Point, Subpath } from '../model/illustratorDocument.ts';
+import type { Coordinate, LinearGradient, RadialGradient, Point, Subpath } from '../model/illustratorDocument.ts';
 import type { Outline, XY } from '../model/rampExtent.ts';
 
-import { deterministicAtanDegrees } from '@pdfwright/core';
+import { deterministicAtanDegrees, UnsupportedFeatureError } from '@pdfwright/core';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
@@ -33,13 +33,13 @@ export const storedOutline = (subpath: Subpath, offset: NativeOffset): Outline =
   ),
 });
 
-/** A ramp's numbers in the native copy: the extent of the path along it, the operands of its `Bg` line and its `Xm` line. */
+/** A ramp's numbers in the native copy: the extent of the path along it, the operands of its `Bg` line and its matrix line. */
 export interface GradientRamp {
   /** The extent of the path's outline along the ramp, in points. */
   readonly extent: number;
   /** What follows the gradient's name on the `Bg` line. */
   readonly bg: string;
-  /** The whole `Xm` line. */
+  /** The whole `Xm` or `Bm` line. */
   readonly xm: string;
 }
 
@@ -88,4 +88,25 @@ export const gradientRamp = (subpath: Subpath, start: Point, end: Point, offset:
   const edge = crossHigh + 2;
   const matrix = [vx, vy, band * dy, -band * dx, along * dx - edge * dy, along * dy + edge * dx].map(value => formatNativeNumber(value));
   return { extent, bg: `${origin} 0 ${angle} ${length} 1 0 0 1 0 0 1 Bg`, xm: `${matrix.join(' ')} Xm` };
+};
+
+// Files saved by Illustrator 28 to 31 measure a circular ramp against the diagonal of the curve bounds divided by twice the square root of two.
+export const radialRamp = (subpath: Subpath, shape: RadialGradient['shape'], offset: NativeOffset): GradientRamp | undefined => {
+  const outline = storedOutline(subpath, offset);
+  const [left, right] = rampExtent(outline, 1, 0);
+  const [bottom, top] = rampExtent(outline, 0, 1);
+  const w = right - left;
+  const h = top - bottom;
+  const extent = Math.sqrt(w * w + h * h) / (2 * Math.sqrt(2));
+  const radius = stored(shape.radius, 0);
+  if (!(extent > 0 && radius > 0) || radius / extent >= 1e15) {
+    return undefined;
+  }
+  const [cx, cy] = storedPoint(shape.center, offset);
+  const moved = (value: number, mid: number): boolean => value < stored(mid - 0.0001, 0) || value > stored(mid + 0.0001, 0);
+  if (moved(cx, (left + right) / 2) || moved(cy, (bottom + top) / 2)) {
+    throw new UnsupportedFeatureError('a radial gradient must be centred on the outline bounds', 'illustrator-gradient');
+  }
+  const matrix = [radius, 0, 0, -radius, cx, cy].map(value => formatNativeNumber(value));
+  return { extent, bg: `0 0 0 ${formatNativeNumber(radius / extent)} 1 0 0 1 0 0 1 Bg`, xm: `${matrix.join(' ')} Bm` };
 };

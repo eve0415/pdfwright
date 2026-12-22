@@ -2,6 +2,7 @@ import type {
   Artboard,
   Coordinate,
   Fill,
+  Gradient,
   GradientStop,
   IllustratorDocument,
   Item,
@@ -1191,7 +1192,7 @@ const ramp = (gradient: Partial<LinearGradient> & { readonly start?: Point; read
   const { start = [2, 5], end = [8, 5], ...rest } = gradient;
   return { shape: { kind: 'linear', start, end }, stops: twoStops, ...rest };
 };
-const gradientPath = (gradient: LinearGradient = ramp(), subpaths: ReadonlyArray<Subpath> = [square]): PathItem => ({
+const gradientPath = (gradient: Gradient = ramp(), subpaths: ReadonlyArray<Subpath> = [square]): PathItem => ({
   kind: 'path',
   geometry: { subpaths },
   fill: { paint: { kind: 'gradient', gradient } },
@@ -1220,7 +1221,16 @@ const stopSpot = (spotColor: SpotColor): LinearGradient =>
     ],
   });
 
+const radialModel = (center: Point, radius = 1) => withItems([gradientPath({ shape: { kind: 'radial', center, radius }, stops: twoStops }, [box(3)])]);
 describe('gradient fills', () => {
+  it('checks both centre offsets and the stored radius of a radial gradient', () => {
+    expect(outcomeOf(radialModel([1.5001, 0.4999]))).toBe('accepted');
+    refusesAsGradient(radialModel([1.5001000001, 0.5]));
+    refusesAsGradient(radialModel([1.5, 0.4998999999]));
+    expect(outcomeOf(radialModel([1.5, 0.5], 1e-10))).toBe('accepted');
+    expect(outcomeOf(radialModel([1.5, 0.5], 1e-11))).toBe('model');
+    expect(outcomeOf(radialModel([1.5, 0.5], -1))).toBe('model');
+  });
   it('accepts a linear gradient fill of two process stops on a closed path', () => {
     expect(outcomeOf(withItems([gradientPath()]))).toBe('accepted');
   });
@@ -1314,7 +1324,7 @@ describe('gradient fills', () => {
     }
   });
 
-  it('refuses a radial shape as unsupported', () => {
+  it('refuses a radial shape with linear endpoints', () => {
     const gradient = { shape: { kind: 'radial', start: [2, 5], end: [8, 5] }, stops: twoStops };
     const validate = validates(withUntypedItems([{ kind: 'path', geometry: { subpaths: [square] }, fill: { paint: { kind: 'gradient', gradient } } }]));
     expect(validate).toThrow(UnsupportedFeatureError);
