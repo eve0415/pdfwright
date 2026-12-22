@@ -133,6 +133,7 @@ const nested = (levels: number): Item => {
   return item;
 };
 
+const gray = (count: number) => withItems([{ ...raster, color: { space: 'gray', samples: new Uint8Array(count) } }]);
 describe('illustrator document validation', () => {
   it('counts clipping groups toward the 128-level nesting limit', () => {
     let item: Item = path;
@@ -554,7 +555,6 @@ describe('illustrator document validation', () => {
     });
 
     it('accepts exactly one gray byte per pixel only in the native copy', () => {
-      const gray = (count: number) => withItems([{ ...raster, color: { space: 'gray', samples: new Uint8Array(count) } }]);
       expect(outcomeOf(gray(2))).toBe('accepted');
       expect(outcomeOf(gray(3))).toBe('model');
       const write = () => writeIllustratorPdf(gray(2));

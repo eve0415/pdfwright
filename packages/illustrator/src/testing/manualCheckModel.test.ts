@@ -14,10 +14,10 @@ import {
 const raster = (name: string, index: number) => {
   const layer = manualCheckModel().layers.find(value => value.name === name);
   const image = layer?.items.flatMap(item => (item.kind === 'clipGroup' ? item.items.filter(child => child.kind === 'raster') : [])).at(index);
-  if (image === undefined) {
+  if (image?.alpha === undefined) {
     throw new Error('raster is missing');
   }
-  return image;
+  return { ...image, alpha: image.alpha };
 };
 
 describe('manual-check raster alpha', () => {
