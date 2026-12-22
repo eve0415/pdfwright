@@ -127,6 +127,16 @@ describe('image planes', () => {
     expect(planeOf({ width: 3, height: 1, components: 1 }, new Uint8Array(3), piece).nonzero).toStrictEqual([false]);
   });
 
+  it('tell every set of components with a sample above 0, whatever the length of each push', () => {
+    for (let mask = 0; mask < 16; mask++) {
+      const expected = [0, 1, 2, 3].map(component => Math.floor(mask / 2 ** component) % 2 === 1);
+      const data = Uint8Array.from({ length: 28 }, (_, index) => (index >= 12 && expected[index % 4] === true ? 1 : 0));
+      for (let piece = 1; piece <= data.length; piece++) {
+        expect(planeOf({ width: 7, height: 1, components: 4 }, data, piece).nonzero).toStrictEqual(expected);
+      }
+    }
+  });
+
   it('refuse samples that end one byte before the last row or run one byte past it', () => {
     const short = createImagePlaneEncoder({ ...sized, components: 1 });
     short.push(alpha.subarray(1));

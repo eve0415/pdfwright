@@ -68,17 +68,20 @@ interface NonzeroSamples {
 // Component `index % components` of the plane, counted across every call.
 const nonzeroSamples = (components: number): NonzeroSamples => {
   const nonzero = Array.from({ length: components }, () => false);
-  let unseen = components;
   let noted = 0;
   return {
     nonzero,
     note: (bytes): void => {
-      for (let index = 0; unseen > 0 && index < bytes.length; index++) {
-        const component = (noted + index) % components;
-        if ((bytes[index] ?? 0) > 0 && nonzero[component] === false) {
-          nonzero[component] = true;
-          unseen--;
+      // Each component still without a sample above 0 is searched on its own, so that one that is 0 throughout, such as an unused ink, reads only its own samples.
+      for (const [component, seen] of nonzero.entries()) {
+        if (seen) {
+          continue;
         }
+        let index = (component + components - (noted % components)) % components;
+        while (index < bytes.length && bytes[index] === 0) {
+          index += components;
+        }
+        nonzero[component] = index < bytes.length;
       }
       noted += bytes.length;
     },
