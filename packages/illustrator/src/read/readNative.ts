@@ -1563,7 +1563,7 @@ interface ItemScope {
 }
 
 /**
- * Reads what follows a group's `U`, a clipping group's `Q` or another object that ends the same way: art dictionaries, then either `9 () XW`, or state lines and `0 0 Xd` with an `n () XW` line, in which case a transparency line among those state lines belongs to the object, as the writer's `0 a k 0 0 Xy` does. State lines not followed by `0 0 Xd` set state for the objects after the object, except a transparency line other than the neutral one, which is refused, since it may belong to the object. A named appearance, `n (name) XW`, or a transparency a group cannot hold leaves the object out.
+ * Reads what follows a group's `U`, a clipping group's `Q` or another object that ends the same way: art dictionaries, then either `9 () XW`, or state lines and `0 0 Xd` with an `n () XW` line, in which case a transparency line among those state lines belongs to the object, as the writer's `0 a k 0 0 Xy` does. State lines not followed by `0 0 Xd` set state for the objects after the object, except ambiguous non-neutral transparency. The raster state before %AI5_File: belongs to the raster. A named appearance, `n (name) XW`, or a transparency a group cannot hold leaves the object out.
  */
 const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip', scope: ItemScope['ending'], first: boolean): Appearance | Unholdable => {
   const neutral = { opacity: 1, isolated: false, blendMode: 'Normal' } as const;
@@ -1586,6 +1586,20 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   while (!isWriterLayerTrailer(cursor)) {
     const record = cursor.peek();
     if (record?.kind === 'line' && TRANSPARENCY_LINE.test(record.text)) {
+      // The writer puts Xy before the raster's stroke defaults, fill rule and source marker, even after a bare U.
+      const style = cursor.peekOffset(1);
+      const rule = cursor.peekOffset(2);
+      const source = cursor.peekOffset(3);
+      if (
+        style?.kind === 'line' &&
+        style.text === '0 J 0 j 1 w 10 M []0 d' &&
+        rule?.kind === 'line' &&
+        rule.text === '0 XR' &&
+        source?.kind === 'line' &&
+        source.text === '%AI5_File:'
+      ) {
+        break;
+      }
       transparency = record;
     }
     const line = peekLine(cursor);

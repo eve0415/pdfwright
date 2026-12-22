@@ -647,6 +647,13 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     '\u0001\u0002\u0003\u0004%%EndData',
   );
 
+  it('keeps the next raster or path transparency separate from a group without a trailer', () => {
+    const transparency = { opacity: 0.62, blendMode: 'Hue' } as const;
+    const group = { kind: 'group', items: [savedPath] } as const;
+    const model = { ...saved, layers: [{ name: 'Art', items: [group, { ...savedRaster, transparency }, group, { ...savedPath, transparency }] }] };
+    expect(readNative(writeNative(model).bytes, date, 'refuse').document).toStrictEqual(normalizeModel(model));
+  });
+
   it('reads a raster without an alpha plane as opaque', () => {
     const { alpha, ...bare } = savedRaster;
     expect(alpha).toStrictEqual(Uint8Array.of(9));
