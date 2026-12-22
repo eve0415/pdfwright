@@ -149,6 +149,9 @@ const rasterColor = (
 ): { readonly colorSpace: 'DeviceCMYK' | Separation; readonly samples: RasterSamples; readonly complement: boolean } => {
   const { color } = item;
   switch (color.space) {
+    case 'gray': {
+      throw new UnsupportedFeatureError('a drawn page cannot paint a gray raster', 'illustrator-raster-gray');
+    }
     case 'cmyk': {
       return { colorSpace: 'DeviceCMYK', samples: color.samples, complement: false };
     }

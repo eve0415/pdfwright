@@ -450,6 +450,17 @@ describe('registration in the header', () => {
   });
 });
 
+it.each([true, false])('lists Black for a gray plane only on a visible layer (visible %s)', visible => {
+  const item: RasterItem = {
+    kind: 'raster',
+    width: 2,
+    height: 1,
+    bounds: { x: 1, y: 2, width: 4, height: 2 },
+    color: { space: 'gray', samples: Uint8Array.of(255, 255) },
+  };
+  expect(documentColors({ ...document, layers: [{ name: 'Gray', visible, items: [item] }] }).process).toStrictEqual(visible ? ['Black'] : []);
+});
+
 const colorsOf = (item: RasterItem): DocumentColors => documentColors({ ...document, layers: [{ name: 'L', items: [item] }] });
 
 // Complement samples are 255 less each ink amount, so a sample below 255 puts ink on the plate, and a plane of 0 only is solid although it records no sample above 0.

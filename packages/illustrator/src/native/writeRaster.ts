@@ -79,7 +79,7 @@ const originalScale = ([scaleX, skewY]: readonly [string, string, ...Array<strin
 interface NativeColorPlane {
   readonly samples: RasterSamples;
   readonly components: 1 | 4;
-  /** The placement line's kind: 0 for CMYK, 3 for a one-component plate whose ink amounts are stored as given, and 2 for one stored as 255 less each ink amount. */
+  /** The placement line's kind: 0 for gray or CMYK, 3 for a one-component plate whose ink amounts are stored as given, and 2 for one stored as 255 less each ink amount. */
   readonly kind: '0' | '2' | '3';
   /** Whether the samples give 255 less each ink amount. */
   readonly complement: boolean;
@@ -87,6 +87,9 @@ interface NativeColorPlane {
 
 const colorPlane = ({ color }: RasterItem, { width, height }: RasterSize, planes: RasterPlaneStore, compatibility: NativeCompatibility): NativeColorPlane => {
   switch (color.space) {
+    case 'gray': {
+      return { samples: color.samples, components: 1, kind: '0', complement: false };
+    }
     case 'cmyk': {
       return { samples: color.samples, components: 4, kind: '0', complement: false };
     }
@@ -119,18 +122,23 @@ const writeRasterFill = (writer: NativeWriter, { color }: RasterItem): void => {
 };
 
 const writeColorDeclaration = (writer: NativeWriter, { color }: RasterItem): void => {
+  // Files saved by Illustrator 28 to 31 declare gray directly and give XC the CMYK values of the fill even for an RGB alternate.
+  if (color.space === 'gray') {
+    writer.line('/DeviceGray XN');
+    return;
+  }
   if (color.space === 'cmyk') {
     writer.line('/DeviceCMYK XN');
     return;
   }
   const [components, name, space] =
     color.space === 'spot'
-      ? ([color.spot.alternate.components, color.spot.name, '/Separation'] as const)
+      ? ([color.spot.alternate.space === 'rgb' ? color.spot.alternate.nativeCmyk : color.spot.alternate.components, color.spot.name, '/Separation'] as const)
       : ([color.swatch.cmyk, color.swatch.name, '/Process'] as const);
   writer.line(`1 [${components.map(component => formatNativeNumber(component)).join(' ')} /DeviceCMYK`, { utf8: name }, `${space}] XC`);
 };
 
-/** Writes one CMYK, spot or process-swatch raster with raw colour bytes and an optional separate alpha plane. A process-swatch raster takes the form of files saved by Illustrator at compatibility 17. */
+/** Writes one gray, CMYK, spot or process-swatch raster with raw colour bytes and an optional separate alpha plane. A process-swatch raster takes the form of files saved by Illustrator at compatibility 17. */
 export const writeRaster = (writer: NativeWriter, item: RasterItem, options: NativeRasterOptions): void => {
   const compatibility = options.compatibility ?? 'pdf';
   const planes = options.planes ?? createRasterPlaneStore();
@@ -188,7 +196,7 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
     writer.line('%AI17_End_Versioned_Content');
   }
   writer.line('%AI5_EndRaster');
-  writer.line(oneComponent ? 'F' : 'N');
+  writer.line(kind === '0' ? 'N' : 'F');
   writer.line('%_/ArtDictionary :');
   writer.line(`%_${originalScale(tokens)} /Real (Raster Art Original Scale) ,`);
   writeUuid(writer, 'AI24 ImageRawDataUUID', nameBasedUuidOfDigest(color.role, color.plane.identity, options.itemPath));

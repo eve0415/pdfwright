@@ -553,6 +553,15 @@ describe('illustrator document validation', () => {
       expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-spot-identity' }));
     });
 
+    it('accepts exactly one gray byte per pixel only in the native copy', () => {
+      const gray = (count: number) => withItems([{ ...raster, color: { space: 'gray', samples: new Uint8Array(count) } }]);
+      expect(outcomeOf(gray(2))).toBe('accepted');
+      expect(outcomeOf(gray(3))).toBe('model');
+      const write = () => writeIllustratorPdf(gray(2));
+      expect(write).toThrow(UnsupportedFeatureError);
+      expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-raster-gray' }));
+    });
+
     it('refuses a spot raster with an RGB alternate', () => {
       const candidate = withItems([{ ...raster, color: { space: 'spot', spot: glaze } }]);
       const write = () => writeIllustratorPdf(candidate);

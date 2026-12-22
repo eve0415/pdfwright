@@ -90,7 +90,9 @@ describe('one-component rasters of complement samples', () => {
       expect(read.map(({ native }) => rasters(native))).toStrictEqual([expected, expected, expected]);
       const colors = read.map(({ document }) => {
         const item = document.layers[0]?.items[0];
-        return item?.kind === 'raster' && item.color.space !== 'cmyk' ? { samples: item.color.samples, samplesAre: item.color.samplesAre } : undefined;
+        return item?.kind === 'raster' && (item.color.space === 'spot' || item.color.space === 'process')
+          ? { samples: item.color.samples, samplesAre: item.color.samplesAre }
+          : undefined;
       });
       expect(colors).toStrictEqual(Array.from({ length: 3 }, () => ({ samples: ink, samplesAre: 'ink' })));
       expect(read.map(({ skipped }) => skipped)).toStrictEqual([[], [], []]);

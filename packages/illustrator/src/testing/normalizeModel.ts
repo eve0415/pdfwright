@@ -191,8 +191,8 @@ const placement = (value: RasterItem): RasterPlacement => {
 
 const raster = (value: RasterItem): RasterItem<Uint8Array> => {
   const color =
-    value.color.space === 'cmyk'
-      ? { space: 'cmyk' as const, samples: new Uint8Array(sampleBytes(value.color.samples)) }
+    value.color.space === 'cmyk' || value.color.space === 'gray'
+      ? { space: value.color.space, samples: new Uint8Array(sampleBytes(value.color.samples)) }
       : value.color.space === 'process'
         ? {
             space: 'process' as const,

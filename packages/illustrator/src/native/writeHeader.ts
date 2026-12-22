@@ -129,6 +129,11 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
             ) {
               used.add(plate);
             }
+          } else if (item.color.space === 'gray') {
+            // Files saved by Illustrator 28 to 31 list Black even for a white image.
+            if (visible) {
+              used.add('Black');
+            }
           } else if (visible) {
             scanRaster(item.color.samples);
           }

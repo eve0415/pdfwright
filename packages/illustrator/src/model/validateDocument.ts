@@ -667,11 +667,11 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     if (item.alpha !== undefined && !fills(item.alpha, item, 1)) {
       throw new ValidationError('raster alpha length does not match dimensions', 'illustrator-model');
     }
-    knownVariant(item.color.space, ['cmyk', 'spot', 'process'], 'raster color space');
-    if (item.color.space === 'cmyk') {
-      knownFields(item.color, ['space', 'samples'], 'CMYK raster');
-      if (!fills(item.color.samples, item, 4)) {
-        throw new ValidationError('CMYK sample length does not match dimensions', 'illustrator-model');
+    knownVariant(item.color.space, ['gray', 'cmyk', 'spot', 'process'], 'raster color space');
+    if (item.color.space === 'cmyk' || item.color.space === 'gray') {
+      knownFields(item.color, ['space', 'samples'], 'device raster');
+      if (!fills(item.color.samples, item, item.color.space === 'gray' ? 1 : 4)) {
+        throw new ValidationError('device sample length does not match dimensions', 'illustrator-model');
       }
     } else if (item.color.space === 'process') {
       knownFields(item.color, ['space', 'swatch', 'samples', 'samplesAre'], 'process raster');
@@ -687,9 +687,6 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
         throw new ValidationError('a spot raster without samples cannot give them as complements', 'illustrator-model');
       }
       checkSpot(item.color.spot);
-      if (item.color.spot.alternate.space === 'rgb') {
-        throw new UnsupportedFeatureError('spot rasters require a CMYK alternate', 'illustrator-raster-spot-alternate');
-      }
       if (item.color.samples !== undefined && !fills(item.color.samples, item, 1)) {
         throw new ValidationError('spot sample length does not match dimensions', 'illustrator-model');
       }
