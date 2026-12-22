@@ -117,6 +117,24 @@ describe('one-component rasters of complement samples', () => {
     expect(normalizeModel(document)).toStrictEqual(normalizeModel(documentOf([rasterOf('spot', ink, 'ink'), rasterOf('process', ink, 'ink')])));
   });
 
+  it('reuses compressed gray and RGB spot planes in the attached form', () => {
+    const spot: SpotColor = { name: 'Sky', alternate: { space: 'rgb', components: [0.2, 0.6, 1], nativeCmyk: [0.8, 0.3, 0, 0] } };
+    const base = { kind: 'raster', width: 3, height: 2, bounds: { x: 0, y: 0, width: 3, height: 2 } } as const;
+    const light = planeOf(ink, { md5: false });
+    const dark = planeOf(complement);
+    const document = documentOf([
+      { ...base, color: { space: 'gray', samples: light } },
+      { ...base, color: { space: 'spot', spot, samples: dark }, alpha: light },
+      { ...base, color: { space: 'spot', spot, samples: light, samplesAre: 'complement' } },
+    ]);
+    const { runs } = writeNativeRuns(document, { compatibility: 'illustrator-17' }, prepareDocument(document));
+    expect(runs).toHaveLength(8);
+    expect(runs[1]).toBe(light.run);
+    expect(runs[3]).toBe(dark.run);
+    expect(runs[4]).toBe(light.run);
+    expect(runs[6]).toBe(light.run);
+  });
+
   // Counted without a double: the native copy holds the runs it is given, so the caller's runs in it show that the plane was not compressed again.
   it('write the caller’s compressed plane into the native copy of compatibility 17 and the page without compressing it again', () => {
     const colorPlane = planeOf(complement);

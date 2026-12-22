@@ -95,11 +95,15 @@ const colorPlane = ({ color }: RasterItem, { width, height }: RasterSize, planes
       return { samples: color.samples, components: 4, kind: '0', complement: false };
     }
     case 'spot': {
+      // Files saved by Illustrator 28 to 31 use kind 3 for ink and kind 2 for complements.
+      // Keep the supplied packing on RGB-alternate plates so attaching one never needs an inverted run.
+      const complement = color.samplesAre === 'complement';
+      const inverted = color.spot.alternate.space === 'rgb' ? complement : compatibility === 'illustrator-17';
       return {
         samples: color.samples ?? planes.fullTint(width, height),
         components: 1,
-        kind: compatibility === 'illustrator-17' ? '2' : '3',
-        complement: color.samplesAre === 'complement',
+        kind: inverted ? '2' : '3',
+        complement,
       };
     }
     case 'process': {

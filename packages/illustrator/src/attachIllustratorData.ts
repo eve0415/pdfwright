@@ -23,7 +23,7 @@ import { writeNativeCopy } from './native/writeNative.ts';
 export interface AttachIllustratorDataOptions {
   /** ASCII Creator comment in the native header; `Adobe Illustrator(R) 17.0` by default, as the form of compatibility 17 writes. */
   readonly creator?: string;
-  /** Deflate level, 0 to 9, of the native copy's text and of the raster planes the call compresses from arrays; 6 by default. A plane given as an `ImagePlane` keeps its own run. */
+  /** Deflate level, 0 to 9, of the native copy's text and of the raster planes the call compresses from arrays; 6 by default. An ImagePlane keeps its run when its samples already have the native packing. */
   readonly level?: DeflateOptions['level'];
 }
 
