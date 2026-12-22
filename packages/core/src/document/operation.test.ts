@@ -832,6 +832,7 @@ describe('every public entry point that takes a document', () => {
     'srgbColorSource',
     'srgbProfileBytes',
     'subtract',
+    'uniformImagePlane',
     'wrapText',
     'writeContentOperations',
     // Takes a list of documents and makes a budget that the calls on them made inside its entries are charged to; tested in budget.test.ts.

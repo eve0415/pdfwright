@@ -267,6 +267,33 @@ const joinedChecksum = (left: number, right: number, rightLength: number): numbe
   return second * 65_536 + first;
 };
 
+/** A run of `byteLength` bytes that repeat `unit`, the last copy cut short where they do not divide. The unit is compressed once and every whole copy shares its blocks, so a level below 1 shares stored bytes too; only a digest reads every byte. */
+export const repeatedFlateRun = (unit: Uint8Array, byteLength: number, options?: FlateRunOptions): FlateRun => {
+  const hash = digestWanted(options) ? createMd5() : undefined;
+  const compressed = (bytes: Uint8Array): FlateRunRecord => {
+    const encoder = createFlateRunEncoder({ ...options, md5: false });
+    encoder.push(bytes);
+    return recordOf(encoder.finish());
+  };
+  const whole = compressed(unit);
+  const rest = byteLength % unit.length;
+  const chunks: Array<Uint8Array> = [];
+  let checksum = 1;
+  const append = (record: FlateRunRecord, bytes: Uint8Array): void => {
+    chunks.push(...record.chunks);
+    checksum = joinedChecksum(checksum, record.checksum, record.byteLength);
+    hash?.update(bytes);
+  };
+  for (let left = byteLength; left >= unit.length; left -= unit.length) {
+    append(whole, unit);
+  }
+  if (rest > 0) {
+    const bytes = unit.subarray(0, rest);
+    append(compressed(bytes), bytes);
+  }
+  return flateRun({ chunks, checksum, byteLength }, hash?.digest());
+};
+
 /**
  * One zlib stream whose data is the runs' bytes joined in order, which a FlateDecode stream holds (RFC 1950 and 1951; ISO 32000-1:2008, 7.4.4).
  * Runs of different levels can be joined. The zlib header names the default algorithm whatever the levels, since FLEVEL describes a whole stream, only hints whether compressing again would pay, and is not needed to decompress (RFC 1950, 2.2).
