@@ -676,12 +676,12 @@ describe('visible Illustrator page', () => {
   });
 
   it('validates the model when no prepared document is given', () => {
-    const duplicated = model([
+    const invalid = model([
       { name: 'Art', items: [path] },
-      { name: 'Art', items: [path] },
+      { name: '', items: [path] },
     ]);
-    expect(() => drawPage(createDocument(), duplicated)).toThrow(ValidationError);
-    expect(() => drawPage(createDocument(), duplicated)).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(() => drawPage(createDocument(), invalid)).toThrow(ValidationError);
+    expect(() => drawPage(createDocument(), invalid)).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
   });
 
   describe('a raster that answers differently after validation', () => {
