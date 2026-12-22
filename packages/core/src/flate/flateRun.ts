@@ -306,7 +306,10 @@ export const joinFlateRuns = (runs: Iterable<FlateRun>): MemoryStreamBytes => {
   let checksum = 1;
   for (const run of runs) {
     const record = recordOf(run);
-    spans.push(...record.chunks);
+    // One by one: a run of one repeated stretch can hold more chunks than a call takes arguments.
+    for (const chunk of record.chunks) {
+      spans.push(chunk);
+    }
     checksum = joinedChecksum(checksum, record.checksum, record.byteLength);
   }
   // RFC 1951, 3.2.3 and 3.2.6: a final block with the fixed codes that holds its end-of-block code alone.

@@ -600,6 +600,12 @@ describe('uniformImagePlane', () => {
     }
   });
 
+  // 131,072 chunks, more than one call takes as arguments.
+  it('joins the run of a plane of 16 GiB', () => {
+    const { run } = uniformImagePlane({ width: 65_536, height: 65_536, components: 4 }, [1, 2, 3, 4], { level: 1, md5: false });
+    expect(joinFlateRuns([run]).byteLength).toBeGreaterThan(0);
+  });
+
   it('makes no digest with md5: false, and compresses a plane of 4 GiB at once', () => {
     const { run } = uniformImagePlane({ width: 65_536, height: 65_536, components: 1 }, [9], { level: 1, md5: false });
     expect([run.digest, run.byteLength]).toEqual(['none', 2 ** 32]);

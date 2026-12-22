@@ -205,7 +205,7 @@ export interface Stroke {
   readonly dash?: DashPattern;
 }
 
-/** Transparency of a painted path or raster in the native copy. Non-neutral values require attachIllustratorData. */
+/** Transparency of a painted path or raster in the native copy. A blend mode other than Normal and an opacity below 1 require attachIllustratorData. */
 export interface ObjectTransparency {
   /** From 0 to 1, default 1. */
   readonly opacity?: number;
@@ -225,7 +225,7 @@ export interface PathItem {
   readonly stroke?: Stroke;
 }
 
-/** One plane of 8-bit raster samples, from the top row down and interleaved by pixel: an array, or an `ImagePlane` that `createImagePlaneEncoder` of `@pdfwright/core` compressed from bands, so that no array has to hold the plane, or that `imagePlaneFromFlate` made from zlib data without compressing it again. The native copy's identifiers of a plane made with `md5: false` come from the MD5 digest of its Adler-32 checksum and byte length (RFC 1950, 2.2), not of its samples: one changed sample always changes them, but compensating changes, such as +1 and −1 at two samples 65,521 bytes apart, can keep them. */
+/** One plane of 8-bit raster samples, from the top row down and interleaved by pixel: an array, or an `ImagePlane` that `createImagePlaneEncoder` of `@pdfwright/core` compressed from bands, so that no array has to hold the plane, that `uniformImagePlane` made of one repeated pixel, or that `imagePlaneFromFlate` made from zlib data without compressing it again. The native copy's identifiers of a plane made with `md5: false` come from the MD5 digest of its Adler-32 checksum and byte length (RFC 1950, 2.2), not of its samples: one changed sample always changes them, but compensating changes, such as +1 and −1 at two samples 65,521 bytes apart, can keep them. */
 export type RasterSamples = Uint8Array | ImagePlane;
 
 /**

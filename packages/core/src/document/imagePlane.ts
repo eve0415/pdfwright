@@ -139,7 +139,7 @@ export const createImagePlaneEncoder = (layout: ImagePlaneLayout, options?: Flat
 const UNIFORM_BYTES = 256 * 1024;
 
 /**
- * An image plane of `width` × `height` × `components` samples whose every pixel is `pixel`, one sample from 0 to 255 for each component, such as the ink of a flat color under a soft mask. A stretch of at most 256 KiB is compressed once and its bytes are shared by every repeat, so without a digest the time does not grow with the samples. Invalid dimensions or components throw ValidationError without a reason, then a pixel of another length or with a sample that is not an integer from 0 to 255 does.
+ * An image plane of `width` × `height` × `components` samples whose every pixel is `pixel`, one sample from 0 to 255 for each component, such as the ink of a flat color under a soft mask. A stretch of at most 256 KiB is compressed once and its bytes are shared by every repeat, so without a digest a repeat costs no compression. Invalid dimensions or components throw ValidationError without a reason, then a pixel of another length or with a sample that is not an integer from 0 to 255 does.
  * The options make the run as `createImagePlaneEncoder` takes them; its bytes can differ from those of an encoder given the same samples, and the digest, which reads every sample, does not.
  */
 export const uniformImagePlane = (layout: ImagePlaneLayout, pixel: ReadonlyArray<number>, options?: FlateRunOptions): ImagePlane => {
@@ -204,7 +204,7 @@ export const prepareImagePlanes = ({
   readonly colorDecode?: 'default' | 'inverted' | undefined;
 }): PreparedImage => {
   if (!isImagePlane(color) || (softMask !== undefined && !isImagePlane(softMask))) {
-    throw new ValidationError('an image plane was not made by createImagePlaneEncoder or imagePlaneFromFlate');
+    throw new ValidationError('an image plane was not made by createImagePlaneEncoder, uniformImagePlane or imagePlaneFromFlate');
   }
   if (softMask !== undefined && softMask.components !== 1) {
     throw new ValidationError('a soft mask has one component');
