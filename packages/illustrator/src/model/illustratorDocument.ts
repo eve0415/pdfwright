@@ -192,9 +192,20 @@ export interface Stroke {
   readonly dash?: DashPattern;
 }
 
+/** Transparency of a painted path or raster in the native copy. Non-neutral values require attachIllustratorData. */
+export interface ObjectTransparency {
+  /** From 0 to 1, default 1. */
+  readonly opacity?: number;
+  /** The same modes as a group, default Normal. */
+  readonly blendMode?: NonNullable<Group['blendMode']>;
+  /** Treat alpha as shape, default false (ISO 32000-1:2008, 11.6.4.3). */
+  readonly alphaIsShape?: boolean;
+}
+
 /** A path with a fill, a stroke or both. */
 export interface PathItem {
   readonly kind: 'path';
+  readonly transparency?: ObjectTransparency;
   readonly locked?: boolean;
   readonly geometry: PathGeometry;
   readonly fill?: Fill;
@@ -214,6 +225,7 @@ export type RasterItem<Samples extends RasterSamples = RasterSamples> = RasterFi
 /** The fields of a raster other than its placement. */
 export interface RasterFields<Samples extends RasterSamples = RasterSamples> {
   readonly kind: 'raster';
+  readonly transparency?: ObjectTransparency;
   readonly locked?: boolean;
   readonly width: number;
   readonly height: number;

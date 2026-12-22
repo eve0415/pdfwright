@@ -8,7 +8,7 @@ import { blendModeCode, isCodedBlendMode } from './blendModeCodes.ts';
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { fillRuleLine, writeNativeGeometry } from './writePath.ts';
 
-/** Whether the last `Xy` line written in the native stream is the neutral `0 1 0 0 0 Xy`, which every path and raster writes, or another, which a group's or a layer's transparency trailer writes. */
+/** Whether the last `Xy` line written in the native stream is the neutral `0 1 0 0 0 Xy`, or another. */
 export interface TransparencyState {
   value: 'neutral' | 'other';
 }

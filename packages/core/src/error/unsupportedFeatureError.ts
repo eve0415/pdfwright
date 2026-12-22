@@ -25,6 +25,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `illustrator-artboards` — The Illustrator artwork has more than one artboard and is to be written in the form of compatibility 17 or with its native origin at the artboard's upper-left corner.
  * - `illustrator-blend-mode` — An Illustrator group has a blend mode whose native code is not confirmed.
  * - `illustrator-raster-gray` — A gray raster requires a supplied page.
+ * - `illustrator-object-transparency` — Object transparency requires a supplied page.
  * - `illustrator-gradient` — An Illustrator gradient fill is to be written with a drawn page, which cannot paint a shading, or with a stroke, overprint or more than one subpath, which its native form cannot hold.
  * - `illustrator-layer-print` — An Illustrator layer that is shown but does not print is to be written with a drawn page, which cannot mark a layer as not printing.
  * - `illustrator-raster-process-swatch` — An Illustrator raster tints a process swatch that is not one process colorant at full tint.
@@ -84,6 +85,7 @@ export type UnsupportedFeatureReason =
   | 'illustrator-artboards'
   | 'illustrator-blend-mode'
   | 'illustrator-raster-gray'
+  | 'illustrator-object-transparency'
   | 'illustrator-gradient'
   | 'illustrator-layer-print'
   | 'illustrator-raster-process-swatch'

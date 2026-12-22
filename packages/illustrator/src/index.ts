@@ -34,6 +34,7 @@ export type {
   LineCap,
   LineJoin,
   LinearGradient,
+  ObjectTransparency,
   Paint,
   PathGeometry,
   PathItem,

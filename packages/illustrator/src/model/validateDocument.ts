@@ -205,14 +205,14 @@ const knownFields = (value: unknown, names: ReadonlyArray<string>, context: stri
   }
 };
 // ISO 32000-1:2008, 11.3.5, Tables 136 and 137 name the 16 standard blend modes; the native codes of four of them are not confirmed.
-const groupBlendMode = (value: unknown): void => {
+const checkBlendMode = (value: unknown): void => {
   if (value === undefined || isCodedBlendMode(value)) {
     return;
   }
   if (isUnconfirmedBlendMode(value)) {
-    throw new UnsupportedFeatureError(`group blend mode ${value} has no confirmed native code`, 'illustrator-blend-mode');
+    throw new UnsupportedFeatureError(`blend mode ${value} has no confirmed native code`, 'illustrator-blend-mode');
   }
-  throw new ValidationError('group blendMode must be one of the 16 standard blend modes', 'illustrator-model');
+  throw new ValidationError('blendMode must be one of the 16 standard blend modes', 'illustrator-model');
 };
 // What a one-component raster's samples give, `'ink'` when absent.
 const sampleForm = (value: unknown): 'ink' | 'complement' => {
@@ -555,7 +555,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
   };
   const checkPath = (item: PathItem): void => {
-    knownFields(item, ['kind', 'locked', 'geometry', 'fill', 'stroke'], 'path');
+    knownFields(item, ['kind', 'locked', 'geometry', 'fill', 'stroke', 'transparency'], 'path');
     optionalBoolean(item.locked, 'path locked');
     geometry(item.geometry);
     if (item.fill === undefined && item.stroke === undefined) {
@@ -647,7 +647,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
   };
   const checkRaster = (item: RasterItem): void => {
-    knownFields(item, ['kind', 'locked', 'width', 'height', 'bounds', 'matrix', 'color', 'alpha'], 'raster');
+    knownFields(item, ['kind', 'locked', 'width', 'height', 'bounds', 'matrix', 'color', 'alpha', 'transparency'], 'raster');
     optionalBoolean(item.locked, 'raster locked');
     if ((item.bounds === undefined) === (item.matrix === undefined)) {
       throw new ValidationError('raster requires exactly one of bounds and matrix', 'illustrator-model');
@@ -705,6 +705,15 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       if (typeof value !== 'object' || value === null) {
         throw new ValidationError('item must be an object', 'illustrator-model');
       }
+      if ((item.kind === 'path' || item.kind === 'raster') && item.transparency !== undefined) {
+        const value = item.transparency;
+        knownFields(value, ['opacity', 'blendMode', 'alphaIsShape'], 'object transparency');
+        if (value.opacity !== undefined) {
+          unitInterval(value.opacity, 'object opacity');
+        }
+        optionalBoolean(value.alphaIsShape, 'alphaIsShape');
+        checkBlendMode(value.blendMode);
+      }
       switch (item.kind) {
         case 'path': {
           checkPath(item);
@@ -724,7 +733,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
         case 'group': {
           knownFields(item, ['kind', 'locked', 'opacity', 'isolated', 'blendMode', 'items'], 'group');
           optionalBoolean(item.locked, 'group locked');
-          groupBlendMode(item.blendMode);
+          checkBlendMode(item.blendMode);
           if (item.items.length === 0) {
             throw new ValidationError('group cannot be empty', 'illustrator-model');
           }

@@ -146,6 +146,23 @@ describe('illustrator document validation', () => {
     expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
   });
 
+  it.each([path, raster])('checks object transparency on a $kind before drawing', item => {
+    for (const opacity of [0, 1]) {
+      expect(outcomeOf(withItems([{ ...item, transparency: { opacity } }]))).toBe('accepted');
+    }
+    for (const opacity of [-0.01, 1.01]) {
+      expect(outcomeOf(withItems([{ ...item, transparency: { opacity } }]))).toBe('model');
+    }
+    for (const blendMode of ['Darken', 'Lighten', 'SoftLight', 'HardLight'] as const) {
+      const validate = validates(withItems([{ ...item, transparency: { blendMode } }]));
+      expect(validate).toThrow(UnsupportedFeatureError);
+      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-blend-mode' }));
+    }
+    const write = () => writeIllustratorPdf(withItems([{ ...item, transparency: { alphaIsShape: true } }]));
+    expect(write).toThrow(UnsupportedFeatureError);
+    expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-object-transparency' }));
+  });
+
   it('accepts a CMYK artboard with a spot path and an alpha raster', () => {
     expect(validates(document)).not.toThrow();
   });

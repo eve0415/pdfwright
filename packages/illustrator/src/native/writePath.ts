@@ -8,6 +8,7 @@ import { cubicSegments } from '../model/cubicSegments.ts';
 import { DEFAULT_GRADIENT_NAME } from '../model/gradientDefinitions.ts';
 import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
 
+import { objectLine } from './blendModeCodes.ts';
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { gradientRamp } from './gradientRamp.ts';
 import { writeSpotPaint } from './writeSpotPaint.ts';
@@ -192,7 +193,7 @@ export const writePath = (writer: NativeWriter, item: PathItem, options: NativeP
       writer.line(item.stroke.overprint === true ? '1 R' : '0 R');
       writePaint(writer, item.stroke.paint, 'stroke', registrationName);
     }
-    writer.line('0 1 0 0 0 Xy');
+    writer.line(objectLine(item.transparency));
     writer.line(strokeStyleLine(item.stroke));
     writer.line(fillRuleLine(rule));
   };

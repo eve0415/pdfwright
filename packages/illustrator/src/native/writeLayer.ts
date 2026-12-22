@@ -7,6 +7,7 @@ import type { FillRuleState } from './writePath.ts';
 
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 
+import { neutralObject } from './blendModeCodes.ts';
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { escapeNativeString } from './nativeString.ts';
 import { writeClipGroup, writeGroup } from './writeGroup.ts';
@@ -68,14 +69,14 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
         registrationName: position.registrationName,
         gradientNames: position.gradientNames,
       });
-      position.transparencyState.value = 'neutral';
+      position.transparencyState.value = neutralObject(item.transparency) ? 'neutral' : 'other';
       break;
     }
     case 'raster': {
       writeRaster(writer, item, { itemPath: position.path, yOffset: position.yOffset, compatibility: position.compatibility, planes: position.planes });
-      // The raster's state lines hold the neutral Xy line and end with 0 XR.
+      // The raster's state lines end with 0 XR.
       position.fillRuleState.value = 'nonzero';
-      position.transparencyState.value = 'neutral';
+      position.transparencyState.value = neutralObject(item.transparency) ? 'neutral' : 'other';
       break;
     }
     case 'clipGroup': {

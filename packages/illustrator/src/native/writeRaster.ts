@@ -9,6 +9,7 @@ import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { checkPlaneLayout, createRasterPlaneStore, runIdentity, sampleBytes, sampleIdentity } from '../model/rasterPlanes.ts';
 
+import { objectLine } from './blendModeCodes.ts';
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { nameBasedUuid, nameBasedUuidOfDigest } from './nameBasedUuid.ts';
 import { escapeNativeString } from './nativeString.ts';
@@ -169,7 +170,7 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   const tokens = rasterMatrix(item, { width, height }, options.yOffset ?? 0);
   const matrix = `[ ${tokens.join(' ')} ]`;
   writeRasterFill(writer, item);
-  writer.line('0 1 0 0 0 Xy');
+  writer.line(objectLine(item.transparency));
   writer.line('0 J 0 j 1 w 10 M []0 d');
   writer.line('0 XR');
   writer.line('%AI5_File:');

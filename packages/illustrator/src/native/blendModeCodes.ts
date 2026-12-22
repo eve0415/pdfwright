@@ -1,4 +1,8 @@
-import type { Group } from '../model/illustratorDocument.ts';
+import type { Group, ObjectTransparency } from '../model/illustratorDocument.ts';
+
+import { UnsupportedFeatureError } from '@pdfwright/core';
+
+import { formatNativeNumber } from './formatNativeNumber.ts';
 
 /** A group's blend mode, one of the 16 standard blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137. */
 export type GroupBlendMode = NonNullable<Group['blendMode']>;
@@ -39,3 +43,18 @@ export const blendModeOfCode = (code: number): CodedBlendMode | undefined =>
   Object.keys(BLEND_MODE_CODES)
     .filter(isCodedBlendMode)
     .find(mode => BLEND_MODE_CODES[mode] === code);
+
+export const neutralObject = (value: ObjectTransparency | undefined): boolean =>
+  (value?.opacity ?? 1) === 1 && (value?.blendMode ?? 'Normal') === 'Normal' && value?.alphaIsShape !== true;
+
+// Files saved by Illustrator 28 to 31 use the last Xy operand for alpha as shape.
+export const objectLine = (value: ObjectTransparency | undefined): string => {
+  if (neutralObject(value)) {
+    return '0 1 0 0 0 Xy';
+  }
+  const mode = value?.blendMode ?? 'Normal';
+  if (!isCodedBlendMode(mode)) {
+    throw new UnsupportedFeatureError('blend mode has no confirmed native code', 'illustrator-blend-mode');
+  }
+  return `${String(blendModeCode(mode))} ${formatNativeNumber(value?.opacity ?? 1)} 0 0 ${value?.alphaIsShape === true ? '1' : '0'} Xy`;
+};
