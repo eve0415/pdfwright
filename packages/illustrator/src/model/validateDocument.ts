@@ -473,7 +473,10 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     knownFields(paint, ['kind', 'gradient'], 'gradient paint');
     const { gradient } = paint;
     knownFields(gradient, ['shape', 'stops', 'name'], 'gradient');
-    knownFields(gradient.shape, ['kind', 'center', 'radius', 'start', 'end'], 'gradient shape');
+    const shape: unknown = gradient.shape;
+    if (typeof shape !== 'object' || shape === null) {
+      throw new ValidationError('a gradient requires a shape', 'illustrator-model');
+    }
     knownFields(gradient.shape, gradient.shape.kind === 'radial' ? ['kind', 'center', 'radius'] : ['kind', 'start', 'end'], 'gradient shape');
     knownVariant(gradient.shape.kind, ['linear', 'radial'], 'gradient shape');
     if (gradient.name !== undefined) {

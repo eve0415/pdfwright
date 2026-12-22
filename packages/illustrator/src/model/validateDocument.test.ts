@@ -1225,6 +1225,7 @@ const radialModel = (center: Point, radius = 1) => withItems([gradientPath({ sha
 describe('gradient fills', () => {
   it('checks both centre offsets and the stored radius of a radial gradient', () => {
     expect(outcomeOf(radialModel([1.5001, 0.4999]))).toBe('accepted');
+    refusesAsGradient(radialModel([1.50010000001, 0.5]));
     refusesAsGradient(radialModel([1.5001000001, 0.5]));
     refusesAsGradient(radialModel([1.5, 0.4998999999]));
     expect(outcomeOf(radialModel([1.5, 0.5], 1e-10))).toBe('accepted');

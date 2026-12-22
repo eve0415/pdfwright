@@ -103,8 +103,13 @@ export const radialRamp = (subpath: Subpath, shape: RadialGradient['shape'], off
     return undefined;
   }
   const [cx, cy] = storedPoint(shape.center, offset);
-  const moved = (value: number, mid: number): boolean => value < stored(mid - 0.0001, 0) || value > stored(mid + 0.0001, 0);
-  if (moved(cx, (left + right) / 2) || moved(cy, (bottom + top) / 2)) {
+  // Check the supplied centre before rounding it, since even a displacement smaller than a native unit can cross the limit.
+  const moved = (axis: 0 | 1, mid: number): boolean => {
+    const value = coordinateNumber(shape.center[axis]);
+    const center = mid - offset[axis];
+    return value < stored(center - 0.0001, 0) || value > stored(center + 0.0001, 0);
+  };
+  if (moved(0, (left + right) / 2) || moved(1, (bottom + top) / 2)) {
     throw new UnsupportedFeatureError('a radial gradient must be centred on the outline bounds', 'illustrator-gradient');
   }
   const matrix = [radius, 0, 0, -radius, cx, cy].map(value => formatNativeNumber(value));
