@@ -976,8 +976,8 @@ export const gradientManualCheckModel = (): IllustratorDocument<Uint8Array> => {
         name: 'Gradients',
         items: [
           shaded(box(20, 200, 120, 260), [40, 230], [100, 230], CYAN_TO_BLACK, 'Cyan to black'),
-          // 30° from (170, 190): 60 pt along (cos 30°, sin 30°), on the grid of 0.0001 pt.
-          shaded(curved, [170, 190], [221.9615, 220], CYAN_TO_BLACK, 'Cyan to black'),
+          // 30° from (170, 190): 60 pt along (cos 30°, sin 30°).
+          shaded(curved, [170, 190], [170 + 30 * Math.sqrt(3), 220], CYAN_TO_BLACK, 'Cyan to black'),
           shaded(
             box(280, 200, 380, 260),
             [370, 255],
@@ -1044,3 +1044,94 @@ export const gradientManualCheckModel = (): IllustratorDocument<Uint8Array> => {
     lastModified: pdfDate({ year: 2026, month: 12, day: 21, hour: 12, minute: 0, second: 0, offset: 'Z' }),
   };
 };
+
+/** The curve reaches y = 95, with its controls at 120, so its centre is at y = 52.5. */
+export const radialManualCheckModel = (): IllustratorDocument<Uint8Array> => ({
+  artboards: [{ width: 240, height: 130 }],
+  lastModified: pdfDate({ year: 2026, month: 12, day: 21, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+  gradientName: 'Farbverlauf',
+  layers: [
+    {
+      name: 'Circles',
+      items: [
+        {
+          kind: 'path',
+          geometry: { subpaths: [box(10, 10, 110, 90)] },
+          fill: { paint: { kind: 'gradient', gradient: { shape: { kind: 'radial', center: [60, 50], radius: 35 }, stops: CYAN_TO_BLACK } } },
+        },
+        {
+          kind: 'path',
+          transparency: { opacity: 0.65 },
+          geometry: {
+            subpaths: [
+              {
+                start: [130, 20],
+                segments: [
+                  { kind: 'curve', control1: [130, 120], control2: [230, 120], to: [230, 20] },
+                  { kind: 'line', to: [230, 10] },
+                  { kind: 'line', to: [130, 10] },
+                ],
+              },
+            ],
+          },
+          fill: {
+            paint: {
+              kind: 'gradient',
+              gradient: {
+                shape: { kind: 'radial', center: [180, 52.5], radius: 48 },
+                stops: [
+                  { offset: 0, midpoint: 0.3, color: { kind: 'process', cmyk: [0, 1, 0, 0] } },
+                  { offset: 1, color: { kind: 'process', cmyk: [0, 0, 1, 0] } },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    },
+  ],
+});
+
+/** Repeated layer names, gray without alpha, a spot with RGB alternate and a transparent compound path. */
+export const objectManualCheckModel = (): IllustratorDocument<Uint8Array> => ({
+  artboards: [{ width: 240, height: 130 }],
+  lastModified: pdfDate({ year: 2026, month: 12, day: 21, hour: 12, minute: 0, second: 0, offset: 'Z' }),
+  layers: [
+    {
+      name: 'Art',
+      items: [
+        {
+          kind: 'raster',
+          width: 4,
+          height: 1,
+          bounds: { x: 10, y: 10, width: 220, height: 48 },
+          color: { space: 'gray', samples: Uint8Array.of(0, 85, 170, 255) },
+        },
+        {
+          kind: 'raster',
+          width: 4,
+          height: 1,
+          bounds: { x: 10, y: 72, width: 220, height: 48 },
+          color: {
+            space: 'spot',
+            spot: { name: 'Sky', alternate: { space: 'rgb', components: [0.2, 0.6, 1], nativeCmyk: [0.8, 0.3, 0, 0] } },
+            samples: Uint8Array.of(255, 170, 85, 0),
+          },
+          alpha: Uint8Array.of(255, 192, 128, 64),
+          transparency: { opacity: 0.7, blendMode: 'Multiply', alphaIsShape: true },
+        },
+      ],
+    },
+    {
+      name: 'Art',
+      items: [
+        {
+          kind: 'path',
+          geometry: { fillRule: 'evenodd', subpaths: [box(40, 30, 200, 100), box(60, 43, 180, 87)] },
+          fill: { paint: { kind: 'process', cmyk: [0, 1, 0, 0] } },
+          transparency: { opacity: 0.4, blendMode: 'Screen' },
+        },
+      ],
+    },
+  ],
+});

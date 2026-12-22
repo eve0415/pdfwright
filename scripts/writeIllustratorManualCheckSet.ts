@@ -20,6 +20,8 @@ import {
   blendManualCheckModel,
   compoundManualCheckModel,
   gradientManualCheckModel,
+  radialManualCheckModel,
+  objectManualCheckModel,
   lockedManualCheckModel,
   manualCheckModel,
   matrixRasterManualCheckModel,
@@ -57,6 +59,8 @@ const FILENAMES = [
   '20-registration.pdf',
   '21-matrix-rasters.pdf',
   '22-gradients.ai',
+  '23-radial.ai',
+  '24-objects.ai',
 ] as const;
 const CHECKLIST = `# Illustrator 30.8.2 manual check
 
@@ -82,7 +86,9 @@ Every file must open with the artboard in view. For each file, record the initia
 - \`19-blend-modes.pdf\`: This file has its own artwork, a 4 by 4 grid of magenta squares, each a group on a layer of its own over an orange and a blue stripe, and a clipping group above the grid. Check eighteen layers in panel order: \`Clipped Multiply 50%\`, then the layers of the grid from \`15 Luminosity\` down to \`0 Normal\`, then \`Backdrop\`. Select each square's group and record the blend mode and opacity the Transparency panel shows. Codes 0, 1, 3, 7 and 15 must show Normal, Multiply, Overlay, Color Burn and Luminosity at 100%; codes 2, 6, 10, 11, 12, 13 and 14 should show Screen, Color Dodge, Difference, Exclusion, Hue, Saturation and Color, and are recorded either way. For \`4 raw\`, \`5 raw\`, \`8 raw\` and \`9 raw\`, record which of Darken, Lighten, Hard Light and Soft Light each shows: their codes are written only in the native copy, so on the visible page, and in a viewer, those four squares are drawn under Normal at 99.6%, 99.7%, 99.8% and 99.9% opacity. In \`Clipped Multiply 50%\`, check that the clipping path shows Normal at 100% in the Transparency panel, that the group inside the clip group shows Multiply at 50%, and that the magenta rectangle stays clipped to the clipping path's rectangle. Then save a copy with Preserve Illustrator Editing Capabilities and keep it.
 - \`20-registration.pdf\`: This file has its own artwork: on a 100 × 70 mm artboard, the layer \`Spot\` holds a rectangle filled with the spot \`特色\` over the left half, and the layer \`Registration\` above it holds crop marks at the four corners stroked in registration at 0.25 pt and 100 %, a square filled in registration at 30 % lying half over the spot rectangle, and a square stroked in registration at 1 pt and 100 %, all under the registration name \`[Registration]\`. Check that the Swatches panel lists one registration swatch, record the name Illustrator shows for it, and check that no second swatch named \`[Registration]\` appears; if one does, record it, since the name written for registration then needs revisiting for that language. Select the 30 % square and check that the Color panel shows the registration swatch at 30 %. In Separations Preview, check that the crop marks and both squares show on Cyan, Magenta, Yellow, Black and 特色, the half of the 30 % square outside the spot rectangle and the marks on the right included. Then save a copy with Preserve Illustrator Editing Capabilities and read it with \`readIllustratorPdf\`: the paths must keep the same paints, and a refusal of that read is the finding to report.
 - \`21-matrix-rasters.pdf\`: This file has its own artwork: on a 400 × 250 pt artboard, the layer \`Matrices\` holds six rasters of 3 × 2 pixels, each with a cyan top-left pixel, a magenta top-right one, a yellow bottom-left one and a black bottom-right one, white between them, and a spot plate of \`特色\` whose two rows each ramp from no ink on the left to full tint on the right; above each, a black square marks where its top-left corner must land. Measured in points from the artboard's lower-left corner: the upright raster at the top left lies between x 30 and 90 and y 170 and 194, with cyan at its upper left, magenta upper right, yellow lower left and black lower right, its top-left corner at (30, 194); the mirrored one beside it, between x 150 and 210, shows cyan at its upper right, magenta upper left, yellow lower right and black lower left, its top-left corner at (210, 194); the one turned a quarter anticlockwise, between x 266 and 290 and y 150 and 210, shows cyan at its lower left, magenta upper left, yellow lower right and black upper right, its top-left corner at (266, 150); the one turned a quarter clockwise, between x 330 and 354, shows cyan at its upper right, magenta lower right, yellow upper left and black lower left, its top-left corner at (354, 210); the one turned 30 degrees anticlockwise, its bottom-left corner at (60, 40), shows cyan at its top-left corner, at (48, 60.78), magenta at its highest corner, black at its rightmost and yellow at its lowest; the skewed one, its bottom edge from x 170 to 230 at y 50 and its top edge from x 186 to 246 at y 74, shows cyan upper left, magenta upper right, yellow lower left and black lower right, its top-left corner at (186, 74); and the spot plate, turned 30 degrees anticlockwise from its bottom-left corner at (280, 30), shows no ink along its left edge, whose top lies at (264, 57.71), and full tint along its right edge. Check that each corner lies in its black square and shows the colour named, that the Links or the Properties panel reports each raster as embedded and shows its rotation, and that the Swatches panel lists \`特色\` as a spot colour. Then save a copy with Preserve Illustrator Editing Capabilities and read it with \`readIllustratorPdf\`: the mirrored, turned and skewed rasters must read back with the same matrices and the upright one with the same bounds, and a refusal of that read or a raster left out is the finding to report.
-- \`22-gradients.ai\`: This file has its own artwork, a 400 × 300 pt page drawn by \`@pdfwright/core\`, which cannot paint a gradient: the page shows no gradients, only a black outline of each gradient-filled shape, with a filled square on the start of its ramp and a hollow one on its end, and \`attachIllustratorData\` attached the native copy with the gradients, as for 17. It must open with no dialog offering to import the page. Measured in points from the artboard's lower-left corner, the layer \`Gradients\` holds eight paths in three rows. Top row: a rectangle from x 20 to 120 and y 200 to 260 filled with \`Cyan to black\`, cyan at 0 % to black at 100 %, at 0°, its ramp from (40, 230) to (100, 230), 20 % inside each side; a shape from x 150 to 250 whose top is a curve, filled with the same \`Cyan to black\` at 30°, its ramp from (170, 190) to (221.9615, 220); and a rectangle from x 280 to 380 filled with \`Yellow to cyan\`, yellow to cyan, pointing down and to the left at about −148°, its ramp from (370, 255) to (290, 205). Middle row, y 100 to 160, each ramp running at 0° from the left edge to the right: \`Three stops\`, white at 0 %, magenta at 30 % and black at 100 %, with the midpoint between white and magenta at 20 % and the one between magenta and black at 80 %; \`Gold to white\`, the spot \`Gold\` at 30 % tint to white; and \`Sky to yellow\`, the spot \`Sky\`, whose alternate is RGB, at 100 % to process yellow. Bottom row, y 20 to 80: a rectangle from x 20 to 120 with an unnamed gradient from magenta at the bottom to yellow at the top, at 90°, and an open path from (150, 20) to (250, 20) to (200, 80) filled with \`Open path\`, black to cyan, from (150, 50) to (250, 50). Select each object and check that it is one path whose Gradient panel shows a Linear gradient with the angle, stop locations, colours, tints and midpoints given here: the asymmetric midpoints of \`Three stops\` show which stop's line carries a span's midpoint, and \`Gold\` at 30 % shows whether the tint is written as the tint or as its complement. Check with the Gradient tool that each annotator's ends lie on the squares the page draws, which shows whether the \`Xm\` line places the ramp as written. Record whether the definitions appear in the Swatches panel and the name Illustrator shows for the unnamed one, written as \`Unnamed gradient\`. Save a copy with Preserve Illustrator Editing Capabilities and read it with \`readIllustratorPdf\`: the paths must keep the same gradients, and a refusal of that read, for example of an \`Xm\` line or stop operands in another form, is the finding to report.
+- \`22-gradients.ai\`: This file has its own artwork, a 400 × 300 pt page drawn by \`@pdfwright/core\`, which cannot paint a gradient: the page shows no gradients, only a black outline of each gradient-filled shape, with a filled square on the start of its ramp and a hollow one on its end, and \`attachIllustratorData\` attached the native copy with the gradients, as for 17. It must open with no dialog offering to import the page. Measured in points from the artboard's lower-left corner, the layer \`Gradients\` holds eight paths in three rows. Top row: a rectangle from x 20 to 120 and y 200 to 260 filled with \`Cyan to black\`, cyan at 0 % to black at 100 %, at 0°, its ramp from (40, 230) to (100, 230), 20 % inside each side; a shape from x 150 to 250 whose top is a curve, filled with the same \`Cyan to black\` at 30°, its ramp from (170, 190) to (221.9615, 220); and a rectangle from x 280 to 380 filled with \`Yellow to cyan\`, yellow to cyan, pointing down and to the left at about −148°, its ramp from (370, 255) to (290, 205). Middle row, y 100 to 160, each ramp running at 0° from the left edge to the right: \`Three stops\`, white at 0 %, magenta at 30 % and black at 100 %, with the midpoint between white and magenta at 20 % and the one between magenta and black at 80 %; \`Gold to white\`, the spot \`Gold\` at 30 % tint to white; and \`Sky to yellow\`, the spot \`Sky\`, whose alternate is RGB, at 100 % to process yellow. Bottom row, y 20 to 80: a rectangle from x 20 to 120 with an unnamed gradient from magenta at the bottom to yellow at the top, at 90°, and an open path from (150, 20) to (250, 20) to (200, 80) filled with \`Open path\`, black to cyan, from (150, 50) to (250, 50). Select each object and check that it is one path whose Gradient panel shows a Linear gradient with the angle, stop locations, colours, tints and midpoints given here: the asymmetric midpoints of \`Three stops\` show which stop's line carries a span's midpoint, and \`Gold\` at 30 % shows whether the tint is written as the tint or as its complement. Check the ramp ends along the direction of the gradient against the squares. The position across the ramp is arbitrary. Record the definition names and whether Illustrator adds printing steps on save. The reader refuses those steps.
+- \`23-radial.ai\`: Check two circular gradients named Farbverlauf and Farbverlauf 2. The rectangle runs from cyan to black over 35 pt. The curved path runs from magenta to yellow over 48 pt at 65 % opacity with a 30 % midpoint. Check the centre at (180, 52.5) on the curve bounds. The page marks both centres and radii.
+- \`24-objects.ai\`: Check that both layers named Art are independently editable. The lower one holds four opaque steps from black to white below four fading Sky tints with an RGB alternate above. Check Multiply at 70 % on Sky and Screen at 40 % on the upper layer's magenta compound frame. The page shows the outlines.
 `;
 
 /** Re-encodes the native data as a single-segment Zstandard frame that declares its 4-byte content size (RFC 8878, 3.1.1.1.1 and 3.1.1.1.4). */
@@ -157,8 +163,8 @@ const nonPrintingLayerPage = (model: IllustratorDocument): Uint8Array => {
   return attachedTo(page.save().toBytes(), model);
 };
 
-// Core cannot paint a shading, so the page shows each gradient-filled shape as a black outline, with a filled square on the start of its ramp and a hollow one on its end, and the native copy attached to it holds the gradients. The shapes carry no labels and the page no note: core draws text only in an embedded font, and the generated fonts in testing/labelFonts.ts hold no glyphs for them, so the checklist names the shapes by position.
-const gradientPage = (model: IllustratorDocument): Uint8Array => {
+// Draw the outlines and mark the ends along each ramp on the reference page.
+const referencePage = (model: IllustratorDocument): Uint8Array => {
   const page = createDocument();
   const artboard = firstArtboard(model);
   const items = model.layers.flatMap(layer => layer.items);
@@ -167,7 +173,12 @@ const gradientPage = (model: IllustratorDocument): Uint8Array => {
     content.fillColor(cmyk(0, 0, 0, 1));
     content.lineWidth(0.5);
     for (const item of items) {
-      if (item.kind !== 'path' || item.fill?.paint.kind !== 'gradient') {
+      if (item.kind === 'raster' && item.bounds !== undefined) {
+        const { x, y, width, height } = item.bounds;
+        content.path(outline => outline.rect(coordinate(x), coordinate(y), coordinate(width), coordinate(height)));
+        content.stroke();
+      }
+      if (item.kind !== 'path') {
         continue;
       }
       for (const subpath of item.geometry.subpaths) {
@@ -184,6 +195,9 @@ const gradientPage = (model: IllustratorDocument): Uint8Array => {
           return subpath.closed === false ? outline : outline.close();
         });
         content.stroke();
+      }
+      if (item.fill?.paint.kind !== 'gradient') {
+        continue;
       }
       const { shape } = item.fill.paint.gradient;
       const start = shape.kind === 'linear' ? shape.start : shape.center;
@@ -286,7 +300,9 @@ export const writeManualCheckSet = async (directory: string): Promise<ReadonlyAr
     blendModesPdf(),
     writeIllustratorPdf(registrationManualCheckModel()),
     writeIllustratorPdf(matrixRasterManualCheckModel()),
-    gradientPage(gradientManualCheckModel()),
+    referencePage(gradientManualCheckModel()),
+    referencePage(radialManualCheckModel()),
+    referencePage(objectManualCheckModel()),
   ];
   await Promise.all(
     FILENAMES.map(async (filename, index) => {
