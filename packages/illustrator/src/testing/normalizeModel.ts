@@ -285,7 +285,7 @@ const bleedSides = (bleed: Bleed): Bleed =>
     ? { top: number(bleed), right: number(bleed), bottom: number(bleed), left: number(bleed) }
     : { top: number(bleed.top), right: number(bleed.right), bottom: number(bleed.bottom), left: number(bleed.left) };
 
-/** Materializes defaults and the native writer's decimal rounding for comparison with its reader, including each gradient's name, its ends on the 0.0001 pt grid and its offsets and midpoints through their written percentages, which gives a registration name only when a path paints registration under a name other than the default. */
+/** Materializes defaults and the native writer's decimal rounding for comparison with its reader, including each gradient's name, its canonical placement and its offsets and midpoints through their written percentages, which gives a registration name only when a path paints registration under a name other than the default. */
 export const normalizeModel = (document: IllustratorDocument): IllustratorDocument<Uint8Array> => {
   const { names } = gradientDefinitions(document);
   const normalized: IllustratorDocument<Uint8Array> = {

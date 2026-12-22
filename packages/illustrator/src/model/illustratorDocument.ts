@@ -36,6 +36,7 @@ export interface Artboard {
 
 /** A top-level layer, visible, printing, unlocked and opaque by default, with an RGB Layers-panel colour that defaults by position. */
 export interface Layer<Samples extends RasterSamples = RasterSamples> {
+  /** Names may repeat. The native copy assigns distinct XMLUIDs. */
   readonly name: string;
   readonly visible?: boolean;
   /**
