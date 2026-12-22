@@ -83,6 +83,15 @@ const document: IllustratorDocument = {
 };
 const encoder = new TextEncoder();
 const nativeBytes = writeNative(document).bytes;
+const shapedRaster = normalizeModel({
+  ...document,
+  layers: document.layers.map(layer => ({
+    ...layer,
+    items: layer.items.map(item =>
+      item.kind === 'clipGroup' ? { ...item, items: item.items.map(child => ({ ...child, transparency: { alphaIsShape: true } })) } : item,
+    ),
+  })),
+});
 
 const matchesAt = (bytes: Uint8Array, pattern: Uint8Array, start: number): boolean => pattern.every((byte, index) => bytes[start + index] === byte);
 
@@ -681,8 +690,7 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     expect(readNative(writeNative(saved, { creator: '/String (ArtboardUUID) ,' }).bytes, date).document).toStrictEqual(normalizeModel(saved));
   });
 
-  // The model has no opacity, blending or knockout on a path, so only the neutral state line can be read; the raster after the path is painted under the neutral line set before it.
-  it.each(['0 0.5 0 0 0 Xy', '0 1 1 0 0 Xy', '0 1 0 0 1 Xy'])('skips a path whose transparency line is %s as object transparency', line => {
+  it.each(['0 1 0 1 0 Xy', '0 1 1 0 0 Xy', '0 1 0 0 2 Xy'])('skips a path whose transparency line is %s as object transparency', line => {
     const text = edited(savedBytes, '\r0 1 0 0 0 Xy\r', `\r${line}\r`);
     const read = readNative(text, date);
     expect(read.document).toStrictEqual(normalizeModel({ ...saved, layers: [{ name: 'Art', items: [savedRaster] }] }));
@@ -1286,7 +1294,7 @@ describe('grammar of files saved by Illustrator', () => {
     it('reads a CMYK raster after the alpha-is-shape transparency line', () => {
       const raster = '0 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:';
       const alphaIsShape = edited(nativeBytes, `q\r${raster}`, `q\r${raster.replace('0 1 0 0 0 Xy', '0 1 0 0 1 Xy')}`);
-      expect(readNative(alphaIsShape, date).document).toStrictEqual(normalizeModel(document));
+      expect(readNative(alphaIsShape, date).document).toStrictEqual(shapedRaster);
     });
 
     it.each([
@@ -1805,6 +1813,11 @@ describe('grammar of files saved by Illustrator', () => {
       at: 'f\r*U',
     },
     {
+      name: 'compound path members with different transparency',
+      body: ['0 Ae', '*u', ...savedPath(first, ['f']), '0 0.3 0 0 0 Xy', ...savedPath(second, ['f']), '*U'],
+      at: 'f\r*U',
+    },
+    {
       name: 'compound path members painted differently',
       body: ['0 Ae', '*u', ...savedPath(first, ['f']), '0 1 0 0 k', ...savedPath(second, ['f']), '*U'],
       at: 'f\r*U',
@@ -1930,7 +1943,7 @@ describe('skipped content', () => {
     {
       name: 'a path under a transparency',
       kind: 'object-transparency',
-      lines: ['0 0.5 0 0 0 Xy', ...savedPath(outline(8), ['f']), '0 1 0 0 0 Xy'],
+      lines: ['0 0.5 1 0 0 Xy', ...savedPath(outline(8), ['f']), '0 1 0 0 0 Xy'],
       start: '8 10 m',
     },
     { name: 'a filled path of a single point', kind: 'point-path', lines: savedPath([[14, 10]], ['f']), start: '14 10 m' },
@@ -2049,7 +2062,7 @@ describe('skipped content', () => {
     { name: 'a guide', kind: 'guide', member: savedPath(fourth, ['(placeholder) *']) },
     { name: 'an unpainted path', kind: 'unpainted-path', member: savedPath(fourth, ['n']) },
     { name: 'a hidden path', kind: 'hidden-object', member: ['1 Xw', ...savedPath(fourth, ['f']), '0 Xw'] },
-    { name: 'a path under a transparency', kind: 'object-transparency', member: ['0 0.5 0 0 0 Xy', ...savedPath(fourth, ['f']), '0 1 0 0 0 Xy'] },
+    { name: 'a path under a transparency', kind: 'object-transparency', member: ['0 0.5 1 0 0 Xy', ...savedPath(fourth, ['f']), '0 1 0 0 0 Xy'] },
   ] as const;
   const clipping = (member: ReadonlyArray<string>): Array<string> => [
     ...blackFill,
@@ -2919,7 +2932,7 @@ describe('skipped content', () => {
       kinds: ['plugin-art', 'object-transparency'],
     },
   ])('keeps a transparency line in effect after $name for the path after it', ({ object, kinds }) => {
-    const { items, skipped } = readBody([...blackFill, '0 0.5 0 0 0 Xy', ...object, ...savedPath(first, ['f'])]);
+    const { items, skipped } = readBody([...blackFill, '0 0.5 1 0 0 Xy', ...object, ...savedPath(first, ['f'])]);
     expect(items).toStrictEqual([]);
     expect(skipped.map(({ kind, count }) => ({ kind, count }))).toStrictEqual(kinds.map(kind => ({ kind, count: 1 })));
   });
@@ -2930,7 +2943,7 @@ describe('skipped content', () => {
       '0 Ae',
       'u',
       ...savedPath(second, ['f']),
-      '0 0.5 0 0 0 Xy',
+      '0 0.5 1 0 0 Xy',
       'U',
       '0 0.3 0 0 0 Xy',
       '0 0 Xd',
@@ -3027,7 +3040,7 @@ describe('skipped content', () => {
     it.each([
       { case: 'without area', kind: 'raster-transform', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ 3 6 1 2 1 6 ] 1 1 0 Xh' },
       { case: 'with a zero column', kind: 'raster-transform', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ 0 0 1 4 1 6 ] 1 1 0 Xh' },
-      { case: 'under a transparency', kind: 'object-transparency', needle: 'q\r0 1 0 0 0 Xy\r', replacement: 'q\r0 0.5 0 0 0 Xy\r' },
+      { case: 'under a transparency', kind: 'object-transparency', needle: 'q\r0 1 0 0 0 Xy\r', replacement: 'q\r0 0.5 0 1 0 Xy\r' },
     ] as const)('leaves out a CMYK raster $case and the clipping group it was the only item of', ({ kind, needle, replacement }) => {
       const bytes = edited(nativeBytes, needle, replacement);
       const read = readNative(bytes, date);
@@ -3041,7 +3054,7 @@ describe('skipped content', () => {
 
     it('reads a CMYK raster after the alpha-is-shape line', () => {
       const read = readNative(edited(nativeBytes, 'q\r0 1 0 0 0 Xy\r', 'q\r0 1 0 0 1 Xy\r'), date);
-      expect(read.document).toStrictEqual(normalizeModel(document));
+      expect(read.document).toStrictEqual(shapedRaster);
       expect(read.skipped).toStrictEqual([]);
     });
 
@@ -3355,7 +3368,10 @@ describe('blend mode codes', () => {
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(native, start))));
   };
 
-  it.each(underCodes(objects))('leaves out $name under blend code $code as object transparency', expectLeftOut);
+  it.each([...underCodes(objects.slice(2)), ...objects.slice(0, 2).flatMap(object => ['4', '5', '8', '9'].map(code => ({ ...object, code })))])(
+    'leaves out $name under blend code $code as object transparency',
+    expectLeftOut,
+  );
 
   // The code of each blend mode whose code is known, written out rather than taken from the writer's table.
   const codedModes = [
@@ -3372,6 +3388,15 @@ describe('blend mode codes', () => {
     ['14', 'Color'],
     ['15', 'Luminosity'],
   ] as const;
+  it.each(objects.slice(0, 2).flatMap(object => codedModes.map(([code, mode]) => ({ ...object, code, mode }))))(
+    'reads $name under $mode',
+    ({ bytes, code, mode }) => {
+      const item = readNative(bytes(code), date, 'refuse').document.layers[0]?.items[0];
+      expect(item?.kind === 'path' || item?.kind === 'raster' ? item.transparency : undefined).toStrictEqual(
+        mode === 'Normal' ? undefined : { opacity: 1, blendMode: mode, alphaIsShape: false },
+      );
+    },
+  );
   it.each(groups.flatMap(group => codedModes.map(([code, mode]) => ({ ...group, code, mode }))))(
     'reads $name under blend code $code as $mode, leaving nothing out',
     ({ bytes, code, isolated, mode, around }) => {
@@ -4325,9 +4350,18 @@ describe('gradient fills', () => {
     ]);
   });
 
-  // The model has no opacity or blending on a path, so a gradient path under any other transparency line is left out as a solid path is.
-  it('skips a gradient path under a transparency line other than the neutral one as object transparency', () => {
-    const text = replaced(shadedText, '0 O\r0 1 0 0 0 Xy\r', '0 O\r0 0.5 0 0 0 Xy\r');
+  it('reads transparency on a gradient and compound path and restores neutral before a clip', () => {
+    const transparency = { opacity: 0.37, blendMode: 'Overlay', alphaIsShape: true } as const;
+    const compound = { ...yellowPath, geometry: { subpaths: [square, square] }, transparency };
+    const model = shadedModel({ kind: 'clipGroup', clip: geometry, items: [{ ...shadedPath([1, 2], [9, 7]), transparency }, compound] }, yellowPath);
+    const bytes = writeNative(model).bytes;
+    const read = readNative(bytes, date, 'refuse');
+    expect(read.document).toStrictEqual(normalizeModel(model));
+    expect(writeNative(read.document).bytes).toStrictEqual(bytes);
+  });
+
+  it('skips a gradient with an unsupported transparency operand', () => {
+    const text = replaced(shadedText, '0 O\r0 1 0 0 0 Xy\r', '0 O\r0 0.5 0 1 0 Xy\r');
     const read = readNative(encoder.encode(text), date);
     expect(read.document).toStrictEqual(normalizeModel(shadedModel(yellowPath)));
     expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: lineStart(encoder.encode(text), '4 As') }]);

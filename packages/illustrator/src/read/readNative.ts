@@ -14,6 +14,7 @@ import type {
   LineCap,
   LineJoin,
   Paint,
+  ObjectTransparency,
   PathGeometry,
   PathItem,
   Point,
@@ -657,8 +658,10 @@ interface Tagged<T> {
   readonly id: number;
 }
 
-/** The last `Xy` transparency line read: the neutral `0 1 0 0 0 Xy`, the alpha-is-shape `0 1 0 0 1 Xy`, or any other. */
-type Transparency = { readonly kind: 'neutral' } | { readonly kind: 'alpha-is-shape' | 'other'; readonly line: string; readonly offset: number };
+type Transparency =
+  | { readonly kind: 'neutral' }
+  | { readonly kind: 'object'; readonly transparency: ObjectTransparency }
+  | { readonly kind: 'other'; readonly line: string };
 
 /** The paint, stroke and transparency state a painting operator uses. Each value is unset at the start of a layer, and an operator that uses an unset value is refused. */
 interface GraphicState {
@@ -899,7 +902,7 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
   return entries.length > 0;
 };
 
-// The first operand of an Xy line is a blend mode code, written as a decimal integer from 0, Normal, to 15, one for each of the sixteen blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137. A group's own line under the code of a blend mode whose code is known reads as that blend mode; a code other than 0 leaves anything else the line applies to out, as it does a group under a code whose mode is not confirmed, and any other first operand is unknown grammar.
+// Files saved by Illustrator 28 to 31 use a decimal blend code from 0 through 15 (ISO 32000-1:2008, 11.3.5).
 const TRANSPARENCY_LINE = /^(?:[0-9]|1[0-5]) (\S+) (\S+) (\S+) (\S+) Xy$/u;
 const CLIP_OR_LAYER_OPACITY = /^0 (\S+) 0 2 0 Xy$/u;
 // The layer trailer's transparency line under any blend mode code, so that the layer's own line ends the layer's items whatever its code.
@@ -909,11 +912,20 @@ const CLIP_BLEND = /^(?:[1-9]|1[0-5]) \S+ 0 2 0 Xy$/u;
 const GROUP_BLEND = /^(?:[1-9]|1[0-5]) \S+ [01] 0 0 Xy$/u;
 
 const transparencyOf = ({ text, offset }: LineRecord): Transparency => {
-  if (text === '0 1 0 0 0 Xy') {
+  const [code, alpha, third, fourth, shape] = text.split(' ');
+  const blendMode = blendModeOfCode(Number(code));
+  const opacity = real(alpha, offset);
+  if (blendMode === undefined || third !== '0' || fourth !== '0' || (shape !== '0' && shape !== '1') || opacity < 0 || opacity > 1) {
+    return { kind: 'other', line: text };
+  }
+  const alphaIsShape = shape === '1';
+  if (blendMode === 'Normal' && opacity === 1 && !alphaIsShape) {
     return { kind: 'neutral' };
   }
-  return { kind: text === '0 1 0 0 1 Xy' ? 'alpha-is-shape' : 'other', line: text, offset };
+  return { kind: 'object', transparency: { opacity, blendMode, alphaIsShape } };
 };
+
+const objectState = (value: Transparency): Pick<PathItem, 'transparency'> => (value.kind === 'object' ? { transparency: value.transparency } : {});
 
 const skipArtDictionary = (cursor: Cursor): void => {
   expectLine(cursor, '%_/ArtDictionary :');
@@ -998,7 +1010,7 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
     numbers(line.split(' ').slice(1, 5), offset);
     const record = cursor.takeRecord();
     const transparency = transparencyOf(record);
-    const value = tagged(state, transparency.kind === 'neutral' ? 'neutral' : line.split(' ').map(Number).join(' '), transparency);
+    const value = tagged(state, JSON.stringify(transparency), transparency);
     // A transparency line that no object uses before another replaces it would be lost, whether it was meant for the object before it or for the layer.
     const unused = state.unusedTransparency;
     if (unused !== undefined && state.graphic.transparency?.id !== value.id) {
@@ -1112,6 +1124,7 @@ const parsePathObject = (cursor: Cursor, state: LayerState): PathObject => {
 };
 
 interface Painting {
+  readonly transparency?: ObjectTransparency;
   readonly fill?: Fill;
   readonly stroke?: Stroke;
 }
@@ -1157,11 +1170,16 @@ const drawingOf = ({ subpath, ending, operator: { offset }, gradient }: PathObje
     }
     // The gradient sets no fill colour, and what fill state it leaves is not known, so a later path that fills without setting one is refused.
     setGraphic(state, 'fill', undefined);
-    if (transparency.kind !== 'neutral') {
+    if (transparency.kind === 'other') {
       return { skip: 'object-transparency', description: `native path under transparency ${transparency.line}` };
     }
     // A subpath of one point has no extent along the ramp, which readGradientFill has already refused.
-    return { painting: { fill: { paint: gradient, overprint: false } }, fillRule, locked: lock, signature: JSON.stringify(['gradient', fillRule, lock]) };
+    return {
+      painting: { ...objectState(transparency), fill: { paint: gradient, overprint: false } },
+      fillRule,
+      locked: lock,
+      signature: JSON.stringify(['gradient', fillRule, lock]),
+    };
   }
   if (ending === 'guide') {
     return { skip: 'guide', description: 'native guide' };
@@ -1190,8 +1208,7 @@ const drawingOf = ({ subpath, ending, operator: { offset }, gradient }: PathObje
   const stroke = ending === 'fill' ? undefined : strokeOf(state, offset);
   // The stroke is the same under either fill rule, so a stroked path that fills nothing needs none set.
   const fillRule = fill === undefined ? (state.fillRule ?? 'nonzero') : usedFillRule(state, offset);
-  if (transparency.kind !== 'neutral') {
-    // A path has no opacity, blending or knockout in the model, so only the neutral transparency line can be read.
+  if (transparency.kind === 'other') {
     return { skip: 'object-transparency', description: `native path under transparency ${transparency.line}` };
   }
   const { graphic } = state;
@@ -1199,6 +1216,7 @@ const drawingOf = ({ subpath, ending, operator: { offset }, gradient }: PathObje
     ending,
     fillRule,
     lock,
+    identityOf(graphic, 'transparency'),
     fill === undefined ? null : [identityOf(graphic, 'fill'), graphic.overprintFill],
     stroke === undefined
       ? null
@@ -1221,7 +1239,7 @@ const drawingOf = ({ subpath, ending, operator: { offset }, gradient }: PathObje
   } else {
     painting = fill === undefined ? { stroke } : { fill, stroke };
   }
-  return { painting, fillRule, locked: lock, signature };
+  return { painting: { ...painting, ...objectState(transparency) }, fillRule, locked: lock, signature };
 };
 
 const pathItem = (geometry: PathGeometry, painting: Painting, locked: boolean): PathItem => ({ kind: 'path', locked, geometry, ...painting });
@@ -1373,7 +1391,6 @@ const matrixWithoutArea = (matrix: RasterMatrix, size: { readonly width: number;
 
 const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> | Unholdable => {
   const transparency = used(state, 'transparency', cursor.at()).value;
-  // A raster has no opacity, blending or knockout in the model; the alpha-is-shape line paints as the neutral one does outside a knockout group (ISO 32000-1:2008, 11.6.4.3).
   let unholdable: Unholdable | undefined =
     transparency.kind === 'other' ? { skip: 'object-transparency', description: `native raster under transparency ${transparency.line}` } : undefined;
   expectLine(cursor, '%AI5_File:');
@@ -1483,7 +1500,15 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   if (unholdable !== undefined) {
     return unholdable;
   }
-  const base = { kind: 'raster', locked: state.lock, width, height, ...placement, ...(data.alpha === undefined ? null : { alpha: data.alpha }) } as const;
+  const base = {
+    kind: 'raster',
+    ...objectState(transparency),
+    locked: state.lock,
+    width,
+    height,
+    ...placement,
+    ...(data.alpha === undefined ? null : { alpha: data.alpha }),
+  } as const;
   if (!tinted) {
     return { ...base, color: { space: gray ? 'gray' : 'cmyk', samples: data.color } };
   }

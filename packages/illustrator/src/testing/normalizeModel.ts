@@ -11,6 +11,7 @@ import type {
   Layer,
   Gradient,
   Paint,
+  ObjectTransparency,
   PathGeometry,
   PathItem,
   Point,
@@ -218,14 +219,20 @@ const raster = (value: RasterItem): RasterItem<Uint8Array> => {
   };
 };
 
+const objectState = (value: ObjectTransparency | undefined) => {
+  const opacity = number(value?.opacity ?? 1);
+  const blendMode = value?.blendMode ?? 'Normal';
+  const alphaIsShape = value?.alphaIsShape ?? false;
+  return opacity === 1 && blendMode === 'Normal' && !alphaIsShape ? {} : { transparency: { opacity, blendMode, alphaIsShape } };
+};
 const item = (value: Item, gradientNames: GradientNames): Item<Uint8Array> => {
   const child = (entry: Item): Item<Uint8Array> => item(entry, gradientNames);
   switch (value.kind) {
     case 'path': {
-      return path(value, gradientNames);
+      return { ...path(value, gradientNames), ...objectState(value.transparency) };
     }
     case 'raster': {
-      return raster(value);
+      return { ...raster(value), ...objectState(value.transparency) };
     }
     case 'clipGroup': {
       return { kind: 'clipGroup', locked: value.locked ?? false, clip: geometry(value.clip), items: value.items.map(child) };
