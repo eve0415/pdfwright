@@ -7,7 +7,6 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
-import { gradientRamp } from '../native/gradientRamp.ts';
 import { writeNative } from '../native/writeNative.ts';
 import { MATRIX_PLACEMENTS, cornerRaster } from '../testing/matrixRasters.ts';
 import {
@@ -4143,7 +4142,7 @@ describe('gradient fills', () => {
       paint: {
         kind: 'gradient',
         gradient: {
-          shape: { kind: 'linear', start: [1, 2], end: [9, 7] },
+          shape: { kind: 'linear', start: [2.25, 0], end: [10.25, 5] },
           stops: [
             { offset: 0, midpoint: 0.3, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
             { offset: 0.4, midpoint: 0.7, color: { kind: 'spot', spot: gold, tint: 1 - 0.7 } },
@@ -4162,15 +4161,19 @@ describe('gradient fills', () => {
   });
 
   it('reads an end of 0.1 + 0.2 back as 0.3, as normalizeModel gives it', () => {
-    const model = shadedModel(shadedPath([1, 2], [9, 0.1 + 0.2]));
+    const model = shadedModel(shadedPath([0, 2], [0, 0.1 + 0.2]));
     const read = readNative(writeNative(model).bytes, date).document;
     expect(read).toStrictEqual(normalizeModel(model));
     const item = read.layers[0]?.items[0];
-    expect(item?.kind === 'path' && item.fill?.paint.kind === 'gradient' ? item.fill.paint.gradient.shape.end : undefined).toStrictEqual([9, 0.3]);
+    expect(
+      item?.kind === 'path' && item.fill?.paint.kind === 'gradient' && item.fill.paint.gradient.shape.kind === 'linear'
+        ? item.fill.paint.gradient.shape.end
+        : undefined,
+    ).toStrictEqual([0, 0.3]);
   });
 
   it.each([
-    { case: 'a radial definition', from: '(Ramp) 0 3 Bd', to: '(Ramp) 1 3 Bd', at: '(Ramp) 1 3 Bd' },
+    { case: 'an unknown definition type', from: '(Ramp) 0 3 Bd', to: '(Ramp) 2 3 Bd', at: '(Ramp) 2 3 Bd' },
     { case: 'a count below its stops', from: '(Ramp) 0 3 Bd', to: '(Ramp) 0 2 Bd', at: '1 0 0 0 1 1 6 30 0 %_BS' },
     { case: 'a count above its stops', from: '(Ramp) 0 3 Bd', to: '(Ramp) 0 4 Bd', at: '(Ramp) 0 4 Bd' },
     { case: 'a gradient with no definition', from: '\rBb\r1 (Ramp)', to: '\rBb\r1 (Other)', at: '1 (Other)' },
@@ -4242,16 +4245,33 @@ describe('gradient fills', () => {
     expect(refusals(text)).toStrictEqual(atLine(text, at));
   });
 
-  it('reads a path that extends 1 pt along its ramp, and refuses one a native unit narrower at its Bg line', () => {
-    const model = shadedModel({ kind: 'path', geometry: { subpaths: [narrowBox(1)] }, fill: { paint: { kind: 'gradient', gradient: acrossBox } } });
-    const written = new TextDecoder().decode(writeNative(model).bytes);
-    expect(readNative(encoder.encode(written), date).document).toStrictEqual(normalizeModel(model));
-    // The Bg and Xm lines the narrower path is written with, so that only its extent can refuse it.
-    const ramp = gradientRamp(narrowBox(0.9999999999), [0, 5], [10, 5], [0, 0]);
-    const bg = `1 (Ramp) ${ramp?.bg ?? ''}`;
-    const narrower = replaced(written, '\r1 0 L\r1 10 L\r', '\r0.9999999999 0 L\r0.9999999999 10 L\r');
-    const text = replaced(replaced(narrower, lineOf(written, /^1 \(Ramp\) [^\r]* Bg$/mu), bg), lineOf(written, /^[^\r]* Xm$/mu), ramp?.xm ?? '');
-    expect(refusals(text)).toStrictEqual(atLine(text, bg));
+  it('round trips one native unit of extent', () => {
+    const model = shadedModel({ kind: 'path', geometry: { subpaths: [narrowBox(1e-10)] }, fill: { paint: { kind: 'gradient', gradient: acrossBox } } });
+    const written = writeNative(model).bytes;
+    const read = readNative(written, date);
+    expect(read.document).toStrictEqual(normalizeModel(model));
+    expect(writeNative(read.document).bytes).toStrictEqual(written);
+  });
+
+  it('reads circular gradients and refuses a shifted highlight, an ellipse and printing steps', () => {
+    const model = shadedModel({
+      kind: 'path',
+      geometry,
+      fill: { paint: { kind: 'gradient', gradient: { shape: { kind: 'radial', center: [5, 5], radius: 3 }, stops: rampStops } } },
+    });
+    const written = writeNative(model, { nativeOrigin: 'artboard-top-left' }).bytes;
+    const text = new TextDecoder().decode(written);
+    expect(readNative(written, date).document).toStrictEqual(normalizeModel(model));
+    for (const [from, to] of [
+      ['0 0 0 0 Bh', '1 0 0 0 Bh'],
+      ['3 0 0 -3 5 -65 Bm', '3 0 0 -4 5 -65 Bm'],
+      ['3 0 0 -3 5 -65 Bm', '3 0 0 -3 5.1 -65 Bm'],
+    ] as const) {
+      const changed = replaced(text, from, to);
+      expect(refusals(changed)).toStrictEqual(atLine(changed, to));
+    }
+    const steps = replaced(shadedText, 'Xm\rf', 'Xm\r1 2 Bc\r3 4 Bm\rf');
+    expect(refusals(steps)).toStrictEqual(atLine(steps, '1 2 Bc'));
   });
 
   // Each end is within the native number range, but the ramp between them is about 1.8e15 times the path's extent, more than a Bg line can hold.
@@ -4329,10 +4349,10 @@ describe('gradient fills', () => {
     expect(refusals(text)).toStrictEqual(atLine(text, changed));
   });
 
-  it.each([0, 2, 5])('refuses an Xm line whose entry %i is one unit off, at the line', index => {
+  it.each([0, 2, 5])('refuses an Xm line whose entry %i is one unit off at the first disagreement', index => {
     const changed = withToken(xmLine, index, nudged(xmLine.split(' ')[index] ?? ''));
     const text = replaced(shadedText, xmLine, changed);
-    expect(refusals(text)).toStrictEqual(atLine(text, changed));
+    expect(refusals(text)).toStrictEqual(atLine(text, index === 0 ? bgLine : changed));
   });
 
   it('refuses an Xm that only scales and moves the frame, with the rotation left to the Bg angle', () => {

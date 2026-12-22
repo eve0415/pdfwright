@@ -1,4 +1,4 @@
-import type { Coordinate, GradientStop, GradientStopColor, IllustratorDocument, Item, Gradient } from './illustratorDocument.ts';
+import type { GradientStop, GradientStopColor, IllustratorDocument, Item, Gradient } from './illustratorDocument.ts';
 
 import { ValidationError } from '@pdfwright/core';
 
@@ -8,12 +8,6 @@ import { swatchNameKey } from './processSwatch.ts';
 
 /** The name the first unnamed stop list takes; later ones add a number from 2. */
 export const DEFAULT_GRADIENT_NAME = 'Unnamed gradient';
-
-/** Whether a ramp end coordinate lies on the gradient grid of 0.0001 pt: its value written with ten fractional digits ends in six zeros. */
-export const onGradientGrid = (value: Coordinate): boolean => (formatNativeNumber(value).split('.')[1] ?? '').length <= 4;
-
-/** The nearest double to the multiple of 0.0001 nearest `value`: the division is correctly rounded, and adding 0 turns −0 into 0. */
-export const toGradientGrid = (value: number): number => Math.round(value * 10_000) / 10_000 + 0;
 
 /** A fraction of the ramp as the native copy writes it, a percentage. */
 export const rampPercent = (value: number): string => formatNativeNumber(value * 100);
