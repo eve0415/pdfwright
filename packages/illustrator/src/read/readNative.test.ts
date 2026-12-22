@@ -639,7 +639,9 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
   );
 
   it('reads a raster without an alpha plane as opaque', () => {
-    const expected: IllustratorDocument = { ...saved, layers: [{ name: 'Art', items: [savedPath, { ...savedRaster, alpha: Uint8Array.of(255) }] }] };
+    const { alpha, ...bare } = savedRaster;
+    expect(alpha).toStrictEqual(Uint8Array.of(9));
+    const expected: IllustratorDocument = { ...saved, layers: [{ name: 'Art', items: [savedPath, bare] }] };
     expect(readNative(opaque, date).document).toStrictEqual(normalizeModel(expected));
   });
 

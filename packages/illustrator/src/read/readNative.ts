@@ -1383,6 +1383,7 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
     throw unsupported('unsupported raster source', source.offset);
   }
   const declaration = cursor.takeRecord();
+  const gray = declaration.text === '/DeviceGray XN';
   const separation = matchLiteralLine(declaration.text, ...SEPARATION_DECLARATION);
   const process = matchLiteralLine(declaration.text, ...PROCESS_DECLARATION);
   let spot: { readonly nameBytes: Uint8Array; readonly components: readonly [number, number, number, number] } | undefined;
@@ -1404,16 +1405,15 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
     if (swatch === undefined) {
       unholdable ??= { skip: 'raster-colour', description: 'native raster in a named process colour' };
     }
-  } else if (declaration.text !== '/DeviceCMYK XN') {
+  } else if (!gray && declaration.text !== '/DeviceCMYK XN') {
     throw unsupported(`unsupported raster colour ${declaration.text}`, declaration.offset);
   }
-  // A process raster has one component, as a spot raster does.
-  const oneComponent = spot !== undefined || process !== undefined;
+  const tinted = spot !== undefined || process !== undefined;
   const matrixLine = cursor.takeRecord();
   const matrix = /^\[ (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) \] (\d+) (\d+) ([023]) Xh$/u.exec(matrixLine.text);
   const at = matrixLine.offset;
-  // The kind field is 0 on CMYK rasters and 2 or 3 on spot and process rasters, as observed in files saved by Illustrator 28 to 31 and in this package's output.
-  if (matrix === null || oneComponent === (matrix[9] === '0')) {
+  // The kind field is 0 on gray and CMYK rasters and 2 or 3 on spot and process rasters, as observed in files saved by Illustrator 28 to 31 and in this package's output.
+  if (matrix === null || tinted === (matrix[9] === '0')) {
     throw unsupported('unsupported native raster matrix', at);
   }
   const scaleX = real(matrix[1], at);
@@ -1435,8 +1435,8 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   if (placement.matrix !== undefined && (singularMatrix([scaleX, skewY, skewX, scaleY]) || matrixWithoutArea(placement.matrix, { width, height }, at))) {
     unholdable ??= { skip: 'raster-transform', description: 'native raster placed without area' };
   }
-  // The size line repeats the pixel size, then gives 8 bits per component and the component count, 4 for CMYK and 1 for a spot plate.
-  const components = oneComponent ? 1 : 4;
+  // The size line repeats the pixel size, then gives 8 bits per component and the component count, 4 for CMYK and 1 otherwise.
+  const components = gray || tinted ? 1 : 4;
   const sizeLine = cursor.takeRecord();
   const size = /^\[ [^\]]* \] 0 0 (\d+) (\d+) (\d+) (\d+) 8 (\d+) [01] /u.exec(sizeLine.text);
   if (size === null || size[1] !== matrix[7] || size[2] !== matrix[8] || size[3] !== matrix[7] || size[4] !== matrix[8] || size[5] !== String(components)) {
@@ -1461,10 +1461,9 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   }
   expectLine(cursor, '%AI5_EndRaster');
   const ending = cursor.takeRecord();
-  if (ending.text !== (oneComponent ? 'F' : 'N')) {
+  if (ending.text !== (tinted ? 'F' : 'N')) {
     throw unsupported(`unsupported native raster ending ${ending.text}`, ending.offset);
   }
-  // Each pixel has one byte for each component, so an opaque plane made for a raster saved without one is never longer than the colour plane read.
   if (data.color.length !== width * height * components) {
     throw new ParseError('raster colour plane does not hold one byte for each component of each pixel', data.offset);
   }
@@ -1475,26 +1474,28 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
     (fill?.kind !== 'spot' ||
       (fill.tint ?? 1) !== 1 ||
       spotNameKey(pageColorantBytes(fill.spot)) !== spotNameKey(spot.nameBytes) ||
-      fill.spot.alternate.space !== 'cmyk' ||
-      fill.spot.alternate.components.some((component, index) => component !== spot.components[index]))
+      (fill.spot.alternate.space === 'rgb' ? fill.spot.alternate.nativeCmyk : fill.spot.alternate.components).some(
+        (component, index) => component !== spot.components[index],
+      ))
   ) {
     throw unsupported('unsupported native spot raster', ending.offset);
   }
   if (unholdable !== undefined) {
     return unholdable;
   }
-  // A raster saved without an alpha plane is opaque.
-  const alpha = data.alpha ?? new Uint8Array(width * height).fill(255);
-  const locked = state.lock;
+  const base = { kind: 'raster', locked: state.lock, width, height, ...placement, ...(data.alpha === undefined ? null : { alpha: data.alpha }) } as const;
+  if (!tinted) {
+    return { ...base, color: { space: gray ? 'gray' : 'cmyk', samples: data.color } };
+  }
   // Files saved by Illustrator at compatibility 17 store a one-component raster of kind 2 as 255 less the Separation samples the page draws, which are ink amounts (ISO 32000-1:2008, 8.6.6.4, NOTE 5); by default this package writes a spot raster as kind 3 with the page's samples.
   const samples = matrix[9] === '2' ? invertedSamples(data.color) : data.color;
   if (swatch !== undefined) {
-    return { kind: 'raster', locked, width, height, ...placement, color: { space: 'process', swatch, samples, samplesAre: 'ink' }, alpha };
+    return { ...base, color: { space: 'process', swatch, samples, samplesAre: 'ink' } };
   }
   if (fill?.kind !== 'spot') {
-    return { kind: 'raster', locked, width, height, ...placement, color: { space: 'cmyk', samples: data.color }, alpha };
+    throw unsupported('missing spot raster fill', ending.offset);
   }
-  return { kind: 'raster', locked, width, height, ...placement, color: { space: 'spot', spot: fill.spot, samples, samplesAre: 'ink' }, alpha };
+  return { ...base, color: { space: 'spot', spot: fill.spot, samples, samplesAre: 'ink' } };
 };
 
 const isWriterLayerTrailer = (cursor: Cursor): boolean => {
