@@ -119,6 +119,12 @@ export const createNativeWriter = (): NativeWriter => {
     offset += writer.offset;
   };
   const line = (...tokens: ReadonlyArray<NativeToken>): void => {
+    const [only] = tokens;
+    // Most lines are one string, encoded with its CR in one call.
+    if (tokens.length === 1 && typeof only === 'string') {
+      text(`${only}\r`);
+      return;
+    }
     for (const [index, token] of tokens.entries()) {
       if (index > 0) {
         byte(32);
@@ -172,7 +178,8 @@ export const createNativeWriter = (): NativeWriter => {
     let run: FlateRunEncoder | undefined;
     for (const chunk of chunks) {
       if (isUint8Array(chunk)) {
-        run ??= createFlateRunEncoder(options);
+        // Nothing reads the digest of a run of text: `digest` counts the text itself.
+        run ??= createFlateRunEncoder({ ...options, md5: false });
         run.push(chunk);
       } else {
         if (run !== undefined) {
