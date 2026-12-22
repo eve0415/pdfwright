@@ -1820,11 +1820,6 @@ describe('grammar of files saved by Illustrator', () => {
       at: 'f\r*U',
     },
     {
-      name: 'compound path members with different transparency',
-      body: ['0 Ae', '*u', ...savedPath(first, ['f']), '0 0.3 0 0 0 Xy', ...savedPath(second, ['f']), '*U'],
-      at: 'f\r*U',
-    },
-    {
       name: 'compound path members painted differently',
       body: ['0 Ae', '*u', ...savedPath(first, ['f']), '0 1 0 0 k', ...savedPath(second, ['f']), '*U'],
       at: 'f\r*U',
@@ -1899,6 +1894,14 @@ describe('grammar of files saved by Illustrator', () => {
     { name: 'a point line with a third operand', body: ['0 0 m', '1 2 3 L', 'f'], at: '1 2 3 L' },
     { name: 'a paint line inside an art dictionary', body: ['%_/ArtDictionary :', '1 0 0 0 k', ...savedPath(first, ['f']), '%_;', '%_'], at: '1 0 0 0 k' },
   ] as const;
+
+  it('leaves out a compound path whose members differ in transparency, and reads the path after it', () => {
+    const compound = ['0 Ae', '*u', ...savedPath(first, ['f']), '0 0.3 0 0 0 Xy', ...savedPath(second, ['f']), '*U'];
+    const alone = readNative(savedNative([[...lead, ...savedPath(first, ['f'])]], date), date);
+    const read = readNative(savedNative([[...lead, ...compound, '0 1 0 0 0 Xy', ...savedPath(first, ['f'])]], date), date);
+    expect(read.document.layers).toStrictEqual(alone.document.layers);
+    expect(read.skipped).toMatchObject([{ kind: 'object-transparency', count: 1 }]);
+  });
 
   it.each(refusalRows)('refuses $name with UnsupportedFeatureError at its line', ({ body, at }) => {
     const bytes = savedNative([[...lead, ...body]], date);

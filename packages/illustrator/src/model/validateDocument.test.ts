@@ -159,9 +159,15 @@ describe('illustrator document validation', () => {
       expect(validate).toThrow(UnsupportedFeatureError);
       expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-blend-mode' }));
     }
-    const write = () => writeIllustratorPdf(withItems([{ ...item, transparency: { alphaIsShape: true } }]));
-    expect(write).toThrow(UnsupportedFeatureError);
-    expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-object-transparency' }));
+    // Alpha as shape alone, and an opacity the native copy writes as 1, draw as an opaque object does.
+    for (const transparency of [{ alphaIsShape: true }, { opacity: 1 - 2 ** -40 }] as const) {
+      expect(() => writeIllustratorPdf(withItems([{ ...item, transparency }]))).not.toThrow();
+    }
+    for (const transparency of [{ opacity: 0.999 }, { blendMode: 'Multiply', alphaIsShape: true }] as const) {
+      const write = () => writeIllustratorPdf(withItems([{ ...item, transparency }]));
+      expect(write).toThrow(UnsupportedFeatureError);
+      expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-object-transparency' }));
+    }
   });
 
   it('accepts a CMYK artboard with a spot path and an alpha raster', () => {

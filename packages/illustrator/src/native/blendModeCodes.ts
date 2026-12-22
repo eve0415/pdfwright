@@ -44,8 +44,12 @@ export const blendModeOfCode = (code: number): CodedBlendMode | undefined =>
     .filter(isCodedBlendMode)
     .find(mode => BLEND_MODE_CODES[mode] === code);
 
-export const neutralObject = (value: ObjectTransparency | undefined): boolean =>
-  (value?.opacity ?? 1) === 1 && (value?.blendMode ?? 'Normal') === 'Normal' && value?.alphaIsShape !== true;
+/** Whether an object composites as an opaque one in Normal mode, its opacity as the native copy writes it. Alpha as shape alone changes nothing outside a knockout group (ISO 32000-1:2008, 11.4.6). */
+export const compositesNeutrally = (value: ObjectTransparency | undefined): boolean =>
+  formatNativeNumber(value?.opacity ?? 1) === '1' && (value?.blendMode ?? 'Normal') === 'Normal';
+
+/** Whether an object's transparency is written as the neutral `Xy` line. */
+export const neutralObject = (value: ObjectTransparency | undefined): boolean => compositesNeutrally(value) && value?.alphaIsShape !== true;
 
 // Files saved by Illustrator 28 to 31 use the last Xy operand for alpha as shape.
 export const objectLine = (value: ObjectTransparency | undefined): string => {

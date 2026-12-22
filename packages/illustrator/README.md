@@ -176,13 +176,13 @@ The reader checks each used definition and regenerates the instance lines byte f
 
 ## Object transparency and raster planes
 
-`PathItem` and `RasterItem` accept `transparency?: ObjectTransparency`. In files saved by Illustrator 28 to 31, `code opacity 0 0 s Xy` selects a group blend code, opacity from 0 to 1 and alpha as shape when s is 1 (ISO 32000-1:2008, 11.6.4.3). Defaults are Normal, 1 and false. The reader omits the field for the neutral line and returns all three values otherwise. A compound path writes the line once, on its first member. The reader requires every painted member to agree. A following clipping path resets non-neutral state. Unconfirmed codes 4, 5, 8 and 9 are refused on write with `illustrator-blend-mode`.
+`PathItem` and `RasterItem` accept `transparency?: ObjectTransparency`. In files saved by Illustrator 28 to 31, `code opacity 0 0 s Xy` selects a group blend code, opacity from 0 to 1 and alpha as shape when s is 1 (ISO 32000-1:2008, 11.6.4.3). Defaults are Normal, 1 and false. The reader omits the field for the neutral line and returns all three values otherwise. A compound path writes the line once, on its first member. A compound path whose painted members differ in it is left out as `object-transparency`. A following clipping path resets non-neutral state. Unconfirmed codes 4, 5, 8 and 9 are refused on write with `illustrator-blend-mode`.
 
 A gray raster has `color: { space: 'gray', samples }`, one byte per pixel from 0 black to 255 white. The native copy writes `() 1 XG`, `/DeviceGray XN`, kind 0, size suffix `8 1 a f 1 0 4 4 0 0` and ending `N`, without a fill line or sample inversion. Visible gray images list Black in the header without scanning samples. A spot with an RGB alternate uses the full-tint `Xx` fill and `1 [c m y k /DeviceCMYK (name) /Separation] XC` with its `nativeCmyk`. It uses kind 3 for ink and kind 2 for complements so the supplied plane can be reused without inversion.
 
 Omit `alpha` for opaque pixels in every raster space. The reader preserves its absence and the page writer omits the soft mask. The native alpha operand a is 0 without the plane and 1 with it. Flags f are 0 or 16 for one component and 2 or 18 for CMYK respectively. With no alpha bytes the writer still derives `ImageAlphaRawDataUUID` from the role `raster-no-alpha`, empty content and the item path.
 
-Use `attachIllustratorData` for non-neutral object transparency, gray rasters and RGB-alternate spot rasters. Before drawing, `writeIllustratorPdf` and `saveIllustratorPdf` raise `UnsupportedFeatureError` with reasons `illustrator-object-transparency`, `illustrator-raster-gray` and `illustrator-raster-spot-alternate` respectively.
+Use `attachIllustratorData` for object transparency other than alpha as shape alone, which changes nothing on a page without knockout groups, gray rasters and RGB-alternate spot rasters. Before drawing, `writeIllustratorPdf` and `saveIllustratorPdf` raise `UnsupportedFeatureError` with reasons `illustrator-object-transparency`, `illustrator-raster-gray` and `illustrator-raster-spot-alternate` respectively.
 
 ## Reading the native data
 

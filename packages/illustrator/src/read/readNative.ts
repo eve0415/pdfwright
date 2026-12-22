@@ -1216,7 +1216,6 @@ const drawingOf = ({ subpath, ending, operator: { offset }, gradient }: PathObje
     ending,
     fillRule,
     lock,
-    identityOf(graphic, 'transparency'),
     fill === undefined ? null : [identityOf(graphic, 'fill'), graphic.overprintFill],
     stroke === undefined
       ? null
@@ -1341,6 +1340,10 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
     }
   }
   const [first] = drawn;
+  // The model has one transparency for a compound path, so one whose members differ in it is left out.
+  if (drawn.some(({ drawing }) => JSON.stringify(drawing.painting?.transparency) !== JSON.stringify(first?.drawing.painting?.transparency))) {
+    unholdable ??= { skip: 'object-transparency', description: 'native compound path whose members differ in transparency' };
+  }
   // Members drawn differently are refused whether or not another member is left out, and a member painted with a paint the model cannot hold is compared too.
   const signed = members.filter(member => member.drawing.signature !== undefined);
   const mismatch = signed.find(member => member.drawing.signature !== signed[0]?.drawing.signature);

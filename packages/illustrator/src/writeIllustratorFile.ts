@@ -8,7 +8,7 @@ import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, createD
 import { attachCompatibility17Data, attachPrivateData } from './container/privateData.ts';
 import { prepareDocument } from './model/prepareDocument.ts';
 import { createRasterPlaneStore } from './model/rasterPlanes.ts';
-import { neutralObject } from './native/blendModeCodes.ts';
+import { compositesNeutrally } from './native/blendModeCodes.ts';
 import { writeNative, writeNativeRuns } from './native/writeNative.ts';
 import { drawPage } from './page/drawPage.ts';
 
@@ -76,7 +76,7 @@ const checkPageItems = (items: ReadonlyArray<Item>): void => {
       checkPageItems(item.items);
       continue;
     }
-    if (!neutralObject(item.transparency)) {
+    if (!compositesNeutrally(item.transparency)) {
       throw new UnsupportedFeatureError('a drawn page cannot paint object transparency', 'illustrator-object-transparency');
     }
     if (item.kind === 'path') {

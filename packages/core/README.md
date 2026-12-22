@@ -1730,7 +1730,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `icc-mpet` — The ICC profile uses multi-process element tags.
 - `icc-version-5` — The ICC profile uses version 5.
 - `illustrator-artboards` — The Illustrator artwork has more than one artboard and is to be written in the form of compatibility 17 or with its native origin at the artboard's upper-left corner.
-- `illustrator-blend-mode` — An Illustrator group has a blend mode whose native code is not confirmed.
+- `illustrator-blend-mode` — An Illustrator group, path or raster has a blend mode whose native code is not confirmed.
 - `illustrator-raster-gray` — A gray raster requires a supplied page.
 - `illustrator-object-transparency` — Object transparency requires a supplied page.
 - `illustrator-gradient` — A gradient requires a supplied page, one subpath, no stroke or overprint and a centred circle for a radial fill.

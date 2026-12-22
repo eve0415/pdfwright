@@ -143,4 +143,14 @@ describe('the planes of one write', () => {
     expect([store.image(second, second, 'default'), store.image(first, first, 'default'), store.image(first, second, 'inverted')].includes(image)).toBe(false);
     expect(store.image(first, second, 'inverted')).toBe(store.image(first, second, 'inverted'));
   });
+
+  it('make one image for a plane without an alpha plane, apart from its masked and inverted images', () => {
+    const store = createRasterPlaneStore();
+    const plane = compressed();
+    const image = store.image(plane, undefined, 'default');
+    expect(store.image(plane, undefined, 'default')).toBe(image);
+    expect(
+      [store.image(plane, undefined, 'inverted'), store.image(plane, plane, 'default'), store.image(compressed(), undefined, 'default')].includes(image),
+    ).toBe(false);
+  });
 });

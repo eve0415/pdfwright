@@ -115,6 +115,7 @@ export const createRasterPlaneStore = (options: DeflateOptions = {}): RasterPlan
     default: new WeakMap<ImagePlane, WeakMap<ImagePlane, PreparedImage>>(),
     inverted: new WeakMap<ImagePlane, WeakMap<ImagePlane, PreparedImage>>(),
   };
+  const unmasked = { default: new WeakMap<ImagePlane, PreparedImage>(), inverted: new WeakMap<ImagePlane, PreparedImage>() };
   const { fullTint } = createImageRegistry();
   return {
     fullTint,
@@ -142,7 +143,9 @@ export const createRasterPlaneStore = (options: DeflateOptions = {}): RasterPlan
     image: (color, softMask, colorDecode): PreparedImage => {
       // ISO 32000-1:2008, 8.9.5.2, Table 89, SMask is optional.
       if (softMask === undefined) {
-        return prepareImagePlanes({ color, colorDecode });
+        const image = unmasked[colorDecode].get(color) ?? prepareImagePlanes({ color, colorDecode });
+        unmasked[colorDecode].set(color, image);
+        return image;
       }
       const decoded = images[colorDecode];
       const masked = decoded.get(color) ?? new WeakMap<ImagePlane, PreparedImage>();
