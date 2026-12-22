@@ -216,7 +216,7 @@ const raster = (value: RasterItem): RasterItem<Uint8Array> => {
     height: value.height,
     ...placement(value),
     color,
-    alpha: new Uint8Array(sampleBytes(value.alpha)),
+    ...(value.alpha === undefined ? null : { alpha: new Uint8Array(sampleBytes(value.alpha)) }),
   };
 };
 

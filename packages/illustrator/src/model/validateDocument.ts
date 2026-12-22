@@ -664,7 +664,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     } else {
       checkMatrix(item);
     }
-    if (!fills(item.alpha, item, 1)) {
+    if (item.alpha !== undefined && !fills(item.alpha, item, 1)) {
       throw new ValidationError('raster alpha length does not match dimensions', 'illustrator-model');
     }
     knownVariant(item.color.space, ['cmyk', 'spot', 'process'], 'raster color space');

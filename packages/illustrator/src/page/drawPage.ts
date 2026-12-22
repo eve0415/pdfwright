@@ -182,7 +182,7 @@ const rasterImage = (item: RasterItem, resources: PageResources): PdfImage => {
   }
   const color = planes.plane(samples, { width, height, components: colorSpace === 'DeviceCMYK' ? 4 : 1 });
   return document.image({
-    source: planes.image(color, planes.plane(alpha, { width, height, components: 1 }), complement ? 'inverted' : 'default'),
+    source: planes.image(color, alpha === undefined ? undefined : planes.plane(alpha, { width, height, components: 1 }), complement ? 'inverted' : 'default'),
     colorSpace,
   });
 };

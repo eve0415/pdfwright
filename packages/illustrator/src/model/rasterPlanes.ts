@@ -103,7 +103,7 @@ export interface RasterPlaneStore {
   /** A run of 255 less each sample of a plane. */
   readonly inverted: (plane: ImagePlane) => FlateRun;
   /** The image the page draws for a colour plane and an alpha plane, the colour samples decoded as `prepareImagePlanes` decodes them. */
-  readonly image: (color: ImagePlane, softMask: ImagePlane, colorDecode: 'default' | 'inverted') => PreparedImage;
+  readonly image: (color: ImagePlane, softMask: ImagePlane | undefined, colorDecode: 'default' | 'inverted') => PreparedImage;
 }
 
 /** Makes a store whose planes and inverted runs are compressed at the level the options give, 6 by default; a plane given as an `ImagePlane` keeps its own run. */
@@ -140,6 +140,10 @@ export const createRasterPlaneStore = (options: DeflateOptions = {}): RasterPlan
       return run;
     },
     image: (color, softMask, colorDecode): PreparedImage => {
+      // ISO 32000-1:2008, 8.9.5.2, Table 89, SMask is optional.
+      if (softMask === undefined) {
+        return prepareImagePlanes({ color, colorDecode });
+      }
       const decoded = images[colorDecode];
       const masked = decoded.get(color) ?? new WeakMap<ImagePlane, PreparedImage>();
       decoded.set(color, masked);

@@ -68,6 +68,13 @@ const artboardIdentifier = (samplesAre: 'ink' | 'complement') =>
 const contains = (haystack: Uint8Array, needle: Uint8Array): boolean => latin1(haystack).includes(latin1(needle));
 
 describe('one-component rasters of complement samples', () => {
+  it.each(forms)('draws a raster without alpha opaque under %s', compatibility => {
+    const opaque = rasterOf('process', planeOf(complement), 'complement', new Uint8Array(6).fill(255));
+    const bare: RasterItem = { kind: 'raster', width: 3, height: 2, bounds: { x: 0, y: 0, width: 3, height: 2 }, color: opaque.color };
+    const draw = (item: RasterItem) => pixels(writeIllustratorPdf(documentOf([item]), { compatibility }));
+    expect(draw(bare)).toStrictEqual(draw(opaque));
+  });
+
   // The form of the PDF stores a spot raster as kind 3 with the ink amounts, and every other one-component raster as kind 2 with 255 less each.
   it.each(forms.flatMap(compatibility => spaces.map(space => ({ compatibility, space }))))(
     'store what ink samples store, with their kind, and read back as the ink amounts, in the $space form of $compatibility',

@@ -63,6 +63,13 @@ describe('native rasters', () => {
     expect(text).toMatch(/N\r%_\/ArtDictionary :\r%_3 \/Real \(Raster Art Original Scale\) ,\r/u);
   });
 
+  it('writes the colour bytes alone and an identifier for absent alpha', () => {
+    const item = { kind: 'raster', width: 2, height: 1, bounds: { x: 10, y: 20, width: 6, height: 2 }, color: cmyk.color } as const;
+    const bytes = render(item, { itemPath: '0' });
+    expect(latin1(bytes)).toContain('8 4 0 2 1 0 4 4 0 0\r%%BeginData: 11\rXI\n\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008%%EndData\r');
+    expect(uuids(bytes).alpha).toBe(nameBasedUuid('raster-no-alpha', new Uint8Array(), '0'));
+  });
+
   it('moves the matrix origin by the y offset', () => {
     expect(latin1(render(cmyk, { itemPath: 'layer/0', yOffset: -70 }))).toContain('\r[ 3 0 0 2 10 -48 ] 2 1 0 Xh\r');
   });
