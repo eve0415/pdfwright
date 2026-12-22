@@ -459,7 +459,39 @@ const ramped = (subpath: Subpath, name?: string): PathItem => ({
 });
 
 describe('gradient fills', () => {
-  // The Bg and Xm numbers are worked to 60 digits from the extent on the curve, −12.4939… to 101.0532… along (5, 4) / √41 for the closed path and 0 to 101.0532… for the open one; measuring the control points instead gives a length of 0.2928571429 and 0.3188888889.
+  it('writes a vertical ramp with two points on each side of the outline', () => {
+    const item: PathItem = {
+      kind: 'path',
+      geometry: {
+        subpaths: [
+          {
+            start: [11, 7],
+            segments: [
+              { kind: 'line', to: [35.21, 7] },
+              { kind: 'line', to: [35.21, 31.21] },
+              { kind: 'line', to: [11, 31.21] },
+            ],
+          },
+        ],
+      },
+      fill: {
+        paint: {
+          kind: 'gradient',
+          gradient: {
+            shape: { kind: 'linear', start: [19, 7], end: [19, 31.21] },
+            name: 'Up',
+            stops: [
+              { offset: 0, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+              { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+            ],
+          },
+        },
+      },
+    };
+    expect(render(item).split('Bb\r')[1]).toBe('1 (Up) 0 0 90 1 1 0 0 1 0 0 1 Bg\r0 24.21 28.21 0 9 7 Xm\rf\r0 BB\r');
+  });
+
+  // The Bg numbers are worked to 60 digits from the extent on the curve, −12.4939… to 101.0532… along (5, 4) / √41 for the closed path and 0 to 101.0532… for the open one; measuring the control points instead gives a length of 0.2928571429 and 0.3188888889.
   it('writes a closed gradient-filled path with no fill colour and the ramp numbers of its outline, ending in f', () => {
     expect(render(ramped(curved(true), 'Ramp'))).toBe(
       [
@@ -475,7 +507,7 @@ describe('gradient fills', () => {
         '0 0 L',
         'Bb',
         '1 (Ramp) 0.2090622467 0 38.6598082541 0.3947425315 1 0 0 1 0 0 1 Bg',
-        '88.6653887158 70.9323109726 -70.9323109726 88.6653887158 -6.5365853695 -11.8292682956 Xm',
+        '35 28 73.6963697435 -92.1204621794 -14.8860040386 36.6075050483 Xm',
         'f',
         '0 BB',
         '',
@@ -496,7 +528,7 @@ describe('gradient fills', () => {
         '100 -20 L',
         'Bb',
         '1 (Unnamed gradient) 0.1112731806 0 38.6598082541 0.4435472615 1 0 0 1 0 0 1 Bg',
-        '78.9092911548 63.1274329239 -63.1274329239 78.9092911548 3.2195121943 -4.0243902446 Xm',
+        '35 28 73.6963697435 -92.1204621794 -14.8860040386 36.6075050483 Xm',
         'F',
         '0 BB',
         '',
@@ -524,7 +556,7 @@ describe('gradient fills', () => {
       },
     };
     expect(render(reversed)).toContain(
-      '\rBb\r1 (Ramp) 0.3961952218 0 -141.3401917459 0.3947425315 1 0 0 1 0 0 1 Bg\r-88.6653887158 -70.9323109726 70.9323109726 -88.6653887158 82.1288033482 59.1030426786 Xm\rf\r0 BB\r',
+      '\rBb\r1 (Ramp) 0.3961952218 0 -141.3401917459 0.3947425315 1 0 0 1 0 0 1 Bg\r-35 -28 -73.6963697435 92.1204621794 93.8103657049 -27.5129571311 Xm\rf\r0 BB\r',
     );
   });
 

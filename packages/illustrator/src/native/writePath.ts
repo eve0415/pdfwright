@@ -213,7 +213,7 @@ export const writePath = (writer: NativeWriter, item: PathItem, options: NativeP
         throw new InvalidArgumentError('a gradient-filled path has no extent along its ramp');
       }
       const name = options.gradientNames?.get(gradient) ?? gradient.name ?? DEFAULT_GRADIENT_NAME;
-      // Adobe Illustrator File Format Specification (1998): Bb begins a gradient instance, Bg gives its name, origin, angle and length in a frame along the ramp, and BB ends it; the Xm line that follows Bg, which places that frame, is not in the specification.
+      // Files saved by Illustrator 28 to 31 place the matrix immediately after Bg.
       return ['Bb', ['1', { utf8: name }, ramp.bg], ramp.xm, operator, '0 BB'];
     },
   });

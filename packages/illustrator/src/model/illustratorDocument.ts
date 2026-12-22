@@ -131,10 +131,7 @@ export interface GradientStop {
 
 /** A linear gradient: a ramp of colours from `start` to `end`, constant across the ramp's direction, as the axial shading of ISO 32000-1:2008, 8.7.4.5.3 is. */
 export interface LinearGradient {
-  /**
-   * The ramp's ends, in model coordinates, each coordinate a multiple of 0.0001 pt, so that the ends the native copy's ramp numbers give back are the ends given; `start` and `end` differ.
-   * A start or end coordinate whose value written with ten fractional digits does not end in six zeros is refused with `ValidationError` reason `illustrator-model`.
-   */
+  /** Distinct ends in model coordinates. The reader places the start on the dominant axis, preserving the ramp up to native precision. */
   readonly shape: { readonly kind: 'linear'; readonly start: Point; readonly end: Point };
   /** At least two, in ramp order. */
   readonly stops: ReadonlyArray<GradientStop>;
@@ -147,7 +144,7 @@ export interface LinearGradient {
  *
  * `writeIllustratorPdf` refuses it with `UnsupportedFeatureError` reason `illustrator-gradient`, because the page it draws cannot paint a shading, and so does any other form the native copy cannot hold: a gradient stroke, a stroke beside a gradient fill, a gradient on a path of two or more subpaths, and an overprinting gradient fill. `attachIllustratorData` writes it into the native copy.
  *
- * The extent of the path along the ramp, measured on its outline and not on its control points, must be at least 1 pt. Between two stops of colours a and b with midpoint m, the colour at a fraction u of the way from one to the other mixes them as a + (b − a)·w, with w = u^(ln 0.5 / ln m) for m from 0.5 up and w = 1 − (1 − u)^(ln 0.5 / ln(1 − m)) below, so that w is 0.5 at u = m.
+ * The extent of the path along the ramp, measured on its outline and not on its control points, must stay positive at native precision. Between two stops of colours a and b with midpoint m, the colour at a fraction u of the way from one to the other mixes them as a + (b − a)·w, with w = u^(ln 0.5 / ln m) for m from 0.5 up and w = 1 − (1 − u)^(ln 0.5 / ln(1 − m)) below, so that w is 0.5 at u = m.
  */
 export interface GradientPaint {
   readonly kind: 'gradient';

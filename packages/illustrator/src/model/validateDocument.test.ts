@@ -1267,20 +1267,18 @@ describe('gradient fills', () => {
   it.each([
     { case: 'start equal to end', start: [5, 5], end: [5, 5], outcome: 'model' },
     { case: 'a start off the canvas to the left', start: [-9000, 5], end: [8, 5], outcome: 'model' },
-    { case: 'an end on the grid at 12.0001', start: [2, 5], end: [12.0001, 5], outcome: 'accepted' },
-    { case: 'an end off the grid at 12.00005', start: [2, 5], end: [12 + 5e-5, 5], outcome: 'model' },
-    { case: 'a start off the grid in y', start: [2, 5 + 5e-5], end: [8, 5], outcome: 'model' },
+    { case: 'a displacement of one native unit', start: [2, 5], end: [2 + 1e-10, 5], outcome: 'accepted' },
+    { case: 'a displacement rounding to zero', start: [2, 5], end: [2 + 1e-11, 5], outcome: 'model' },
+    { case: 'a fractional start', start: [2, 5 + 5e-5], end: [8, 5], outcome: 'accepted' },
     { case: 'an end of 0.1 + 0.2, which ten digits write as 0.3', start: [2, 5], end: [8, 0.1 + 0.2], outcome: 'accepted' },
   ] as const)('gives $case the outcome $outcome', ({ start, end, outcome }) => {
     expect(outcomeOf(withItems([gradientPath(ramp({ start, end }))]))).toBe(outcome);
   });
 
-  it('requires an extent of at least 1 pt along the ramp, measured to one native unit', () => {
-    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0.5], end: [1, 0.5] }), [box(1)])]))).toBe('accepted');
-    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0.5], end: [1, 0.5] }), [box(1 - 1e-10)])]))).toBe('model');
-    // Across the ramp the box is 1 pt high, which does not count.
-    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [0, 1] }), [box(0.5)])]))).toBe('accepted');
-    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [1, 0] }), [box(0.5)])]))).toBe('model');
+  it('requires a positive extent at native precision along the ramp', () => {
+    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [1, 0] }), [box(1e-10)])]))).toBe('accepted');
+    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [1, 0] }), [box(1e-11)])]))).toBe('model');
+    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [0, 1] }), [box(1e-11)])]))).toBe('accepted');
   });
 
   it('refuses one name with two stop lists and accepts it with one', () => {

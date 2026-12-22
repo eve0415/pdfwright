@@ -22,13 +22,13 @@ import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, add, fo
 import { isUint8Array } from '../isUint8Array.ts';
 import { isCodedBlendMode, isUnconfirmedBlendMode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
-import { gradientRamp } from '../native/gradientRamp.ts';
+import { gradientRamp, linearVector } from '../native/gradientRamp.ts';
 import { rasterMatrix } from '../native/writeRaster.ts';
 
 import { ARTBOARD_LIMIT, matchesArtboard } from './artboardPages.ts';
 import { coordinateNumber } from './coordinateNumber.ts';
 import { firstArtboard } from './firstArtboard.ts';
-import { gradientDefinitions, onGradientGrid } from './gradientDefinitions.ts';
+import { gradientDefinitions } from './gradientDefinitions.ts';
 import { plateSpot, swatchNameKey, swatchPlate } from './processSwatch.ts';
 import { matrixCorners, singularMatrix } from './rasterMatrix.ts';
 import { sameAlternate } from './spotAlternate.ts';
@@ -42,9 +42,6 @@ export const GROUP_NESTING_LIMIT = 128;
 
 /** The lowest and highest midpoint of a gradient stop, the 13 % and 87 % Illustrator's scripting reference gives `GradientStop.midPoint`. */
 const MIDPOINT_RANGE = [0.13, 0.87] as const;
-
-/** The least extent of a gradient-filled path along its ramp, in points, which keeps the ramp's ends exact through the native copy's numbers; see `gradientRamp`. */
-export const GRADIENT_EXTENT_LIMIT = 1;
 
 /** The largest artboard width or height, in points. */
 export const ARTBOARD_SIZE_LIMIT = 14_400;
@@ -458,7 +455,6 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       }
     }
   };
-  // A linear gradient fill: the native form fills one subpath with no stroke and no overprint, the stops rise along the ramp (ISO 32000-1:2008, 7.10.4 orders a stitching function's bounds the same way), and the ramp has a direction (8.7.4.5.3, Table 79, Coords) and ends on the grid along which the path extends at least 1 pt.
   const checkGradientFill = (item: PathItem, paint: GradientPaint, overprint: boolean | undefined): void => {
     if (item.stroke !== undefined) {
       throw new UnsupportedFeatureError('a gradient-filled path cannot have a stroke', 'illustrator-gradient');
@@ -504,18 +500,34 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       checkPaint(stop.color);
     }
     const { start, end } = gradient.shape;
-    point(start);
-    point(end);
-    if (![...start, ...end].every(value => onGradientGrid(value))) {
-      throw new ValidationError('gradient ends must lie on the 0.0001 pt grid', 'illustrator-model');
+    const sx = coordinate(start[0]);
+    const sy = coordinate(start[1]);
+    coordinate(end[0]);
+    coordinate(end[1]);
+    if (![...start, ...end].every(value => Math.abs(coordinateNumber(value)) < 100_000)) {
+      throw new ValidationError('gradient coordinates exceed the canvas', 'illustrator-model');
     }
-    if (coordinate(start[0]) === coordinate(end[0]) && coordinate(start[1]) === coordinate(end[1])) {
-      throw new ValidationError('a gradient must start and end at different points', 'illustrator-model');
+    // A perpendicular shift changes no colour (ISO 32000-1:2008, 8.7.4.5.3).
+    // A pair fits if the start line intersects the canvas restricted to starts whose translated ends also fit.
+    const [a, b] = linearVector(start, end);
+    const x0 = lowestX - Math.min(0, a);
+    const x1 = highestX - Math.max(0, a);
+    const y0 = lowestY - Math.min(0, b);
+    const y1 = highestY - Math.max(0, b);
+    const dot = sx * a + sy * b;
+    const tolerance = (Math.abs(a) + Math.abs(b)) * 1e-9;
+    if (
+      x0 > x1 ||
+      y0 > y1 ||
+      dot < Math.min(x0 * a, x1 * a) + Math.min(y0 * b, y1 * b) - tolerance ||
+      dot > Math.max(x0 * a, x1 * a) + Math.max(y0 * b, y1 * b) + tolerance
+    ) {
+      throw new ValidationError('gradient lies outside the Illustrator canvas', 'illustrator-model');
     }
     const [subpath] = item.geometry.subpaths;
     const ramp = subpath === undefined ? undefined : gradientRamp(subpath, start, end, [0, 0]);
-    if (ramp === undefined || ramp.extent < GRADIENT_EXTENT_LIMIT) {
-      throw new ValidationError('a gradient-filled path must extend at least 1 pt along its ramp', 'illustrator-model');
+    if (ramp === undefined) {
+      throw new ValidationError('a gradient must have a direction and positive outline extent at native precision', 'illustrator-model');
     }
   };
   const subpath = (value: Subpath): void => {

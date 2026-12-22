@@ -25,11 +25,12 @@ import type {
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
-import { gradientDefinitions, rampPercent, toGradientGrid } from '../model/gradientDefinitions.ts';
+import { gradientDefinitions, rampPercent } from '../model/gradientDefinitions.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { sampleBytes } from '../model/rasterPlanes.ts';
 import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
+import { canonicalLinear, linearVector } from '../native/gradientRamp.ts';
 
 const number = (value: Coordinate): number => Number(formatNativeNumber(value));
 const rawNumber = coordinateNumber;
@@ -106,8 +107,6 @@ const stop = (value: GradientStop, index: number, stops: ReadonlyArray<GradientS
   return index === stops.length - 1 ? { offset, color } : { offset, midpoint: Number(rampPercent(value.midpoint ?? 0.5)) / 100, color };
 };
 
-const gridPoint = (value: Point): Point => [toGradientGrid(rawNumber(value[0])), toGradientGrid(rawNumber(value[1]))];
-
 type GradientNames = ReadonlyMap<LinearGradient, string>;
 
 const fill = (value: Fill, gradientNames: GradientNames): Fill => {
@@ -123,7 +122,7 @@ const fill = (value: Fill, gradientNames: GradientNames): Fill => {
     paint: {
       kind: 'gradient',
       gradient: {
-        shape: { kind: 'linear', start: gridPoint(gradient.shape.start), end: gridPoint(gradient.shape.end) },
+        shape: canonicalLinear([number(gradient.shape.start[0]), number(gradient.shape.start[1])], linearVector(gradient.shape.start, gradient.shape.end)),
         stops: gradient.stops.map(stop),
         name,
       },

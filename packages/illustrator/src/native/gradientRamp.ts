@@ -1,4 +1,4 @@
-import type { Coordinate, Point, Subpath } from '../model/illustratorDocument.ts';
+import type { Coordinate, LinearGradient, Point, Subpath } from '../model/illustratorDocument.ts';
 import type { Outline, XY } from '../model/rampExtent.ts';
 
 import { deterministicAtanDegrees } from '@pdfwright/core';
@@ -43,35 +43,49 @@ export interface GradientRamp {
   readonly xm: string;
 }
 
-/**
- * The `Bg` and `Xm` numbers of a linear gradient from `start` to `end` on a path of one subpath, from the numbers the native copy stores for its points and ends, or undefined when the ends coincide or the path has no extent along the ramp.
- *
- * With d the unit direction from S to E and [lo, hi] the range of P·d over the outline, the extent is L = hi − lo, and the `Bg` line gives the ramp from x = (S·d − lo) / L to x + |E − S| / L, in units of L along a frame whose x axis is the ramp, at the angle of E − S in (−180, 180] degrees. The `Xm` matrix [L·dx, L·dy, −L·dy, L·dx, Ox, Oy] maps that frame onto native coordinates, with its origin O = S − x·L·d taken with x as written, so that it maps (x, 0) back onto S and (x + length, 0) onto E. The Adobe Illustrator File Format Specification (1998) defines `Bb`, `Bg` and `BB` but not `Xm`, whose reading here is not confirmed by a save.
- *
- * Read back, the ends are off by what the written digits lose. With ε = 5e-11, half a unit of the ten fractional digits written, every written number is off by at most ε; the ends recovered as Xm·(x, 0) and Xm·(x + length, 0) are then off by at most ε·(|x| + 1) and ε·(L + |x + length| + 1), beyond the binary rounding of the products, under 1e-11 at these magnitudes. On the canvas of 16,383 pt per axis the outline's extent and the distance between two points are at most D = 16,383·√2 ≈ 23,170 pt, so with an extent L of at least 1 pt, |x| ≤ D and |x + length| ≤ 2D, and both errors stay below 5e-11 × 69,511 ≈ 3.5e-6 pt; turning the native end into a model one rounds once more, by at most ε. Ends on a grid of 0.0001 pt, whose half unit is 5e-5 pt, more than 14 times that, are therefore recovered exactly by rounding to the grid, and read then write gives the same lines.
- */
+// Project the start line onto the dominant axis, so the multiplier of the other coordinate is at most one.
+// Xm rounds each component of its corner by at most 5e-11 pt, so the intercept loses at most 1e-10 pt plus binary rounding on the canvas, below half a unit of its nine fractional digits.
+// An axis-aligned ramp stores the intercept directly and keeps all ten digits.
+export const canonicalLinear = ([x, y]: XY, [a, b]: XY): LinearGradient['shape'] => {
+  const horizontal = Math.abs(a) >= Math.abs(b);
+  const scale = a === 0 || b === 0 ? 1e10 : 1e9;
+  const intercept = Math.round((horizontal ? x + y * (b / a) : y + x * (a / b)) * scale) / scale + 0;
+  const sx = horizontal ? intercept : 0;
+  const sy = horizontal ? 0 : intercept;
+  return { kind: 'linear', start: [sx, sy], end: [stored(sx + a, 0), stored(sy + b, 0)] };
+};
+
+export const linearVector = (start: Point, end: Point): XY => [
+  stored(stored(end[0], 0) - stored(start[0], 0), 0),
+  stored(stored(end[1], 0) - stored(start[1], 0), 0),
+];
+
+/** Files saved by Illustrator 28 to 31 give the displacement in Xm, so the precision of Bg no longer limits the outline extent. */
 export const gradientRamp = (subpath: Subpath, start: Point, end: Point, offset: NativeOffset): GradientRamp | undefined => {
-  const [sx, sy] = storedPoint(start, offset);
-  const [ex, ey] = storedPoint(end, offset);
-  const vx = ex - sx;
-  const vy = ey - sy;
+  const [vx, vy] = linearVector(start, end);
   const distance = Math.sqrt(vx * vx + vy * vy);
   if (!(distance > 0)) {
     return undefined;
   }
   const dx = vx / distance;
   const dy = vy / distance;
-  const [low, high] = rampExtent(storedOutline(subpath, offset), dx, dy);
+  const [sx, sy] = storedPoint(canonicalLinear(storedPoint(start, [0, 0]), [vx, vy]).start, offset);
+  const outline = storedOutline(subpath, offset);
+  const [low, high] = rampExtent(outline, dx, dy);
   const extent = high - low;
-  if (!(extent > 0)) {
+  if (formatNativeNumber(extent) === '0') {
     return undefined;
   }
-  const origin = formatNativeNumber((sx * dx + sy * dy - low) / extent);
+  const along = sx * dx + sy * dy;
+  const origin = formatNativeNumber((along - low) / extent);
   const length = formatNativeNumber(distance / extent);
   // The kernel gives [0, 360), which subtracting 360 above 180 takes into (−180, 180] exactly (Sterbenz's lemma).
   const degrees = deterministicAtanDegrees(vy, vx);
   const angle = formatNativeNumber(degrees > 180 ? degrees - 360 : degrees);
-  const scale = Number(origin) * extent;
-  const matrix = [extent * dx, extent * dy, -extent * dy, extent * dx, sx - scale * dx, sy - scale * dy].map(value => formatNativeNumber(value));
+  // The band runs from two points beyond the high edge back across the outline in the direction opposite v = (−dy, dx).
+  const [crossLow, crossHigh] = rampExtent(outline, -dy, dx);
+  const band = crossHigh - crossLow + 4;
+  const edge = crossHigh + 2;
+  const matrix = [vx, vy, band * dy, -band * dx, along * dx - edge * dy, along * dy + edge * dx].map(value => formatNativeNumber(value));
   return { extent, bg: `${origin} 0 ${angle} ${length} 1 0 0 1 0 0 1 Bg`, xm: `${matrix.join(' ')} Xm` };
 };
