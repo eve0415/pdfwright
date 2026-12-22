@@ -138,9 +138,9 @@ const lengthMismatch = (): InvalidArgumentError =>
 /**
  * An image plane of `width` × `height` × `components` samples from zlib data that already holds them (RFC 1950 and 1951), from the top row down and interleaved by pixel, without compressing them again. Invalid dimensions or components throw ValidationError without a reason, before `data` is read.
  * The plane shares `data`, which must stay unchanged, as `joinFlateRuns` shares its spans: changing its bytes after the call changes what every stream joined from the plane inflates to, the Illustrator native copy included, whose header still declares the layout's sample count. A view of a resizable or shared buffer is copied instead. The run drops the zlib header and trailer, clears the final-block bit and the unused bits of the bytes it copies, and ends with an empty stored block when the last block ends inside a byte (RFC 1951, 3.2.3 and 3.2.4).
- * The stream is inflated once, in 64 KiB pieces, to check it and to note `nonzero`, and its run has its MD5 digest. It is held to the Huffman trees zlib's inflate accepts, since one stream only tolerant readers accept would make every stream joined from it unreadable. A value that is not a Uint8Array throws InvalidArgumentError with reason `invalid-stream-data`; a malformed or truncated stream, a preset dictionary, a wrong checksum or bytes after the stream InvalidArgumentError with reason `invalid-image-data`; and a stream of fewer or more samples than the layout InvalidArgumentError with reason `image-data-length`.
+ * The stream is inflated once, in 64 KiB pieces, to check it and to note `nonzero`, and its run has its MD5 digest unless `md5` is false, as `createFlateRunEncoder` takes it; an `md5` that is not a boolean throws InvalidArgumentError without a reason. It is held to the Huffman trees zlib's inflate accepts, since one stream only tolerant readers accept would make every stream joined from it unreadable. A value that is not a Uint8Array throws InvalidArgumentError with reason `invalid-stream-data`; a malformed or truncated stream, a preset dictionary, a wrong checksum or bytes after the stream InvalidArgumentError with reason `invalid-image-data`; and a stream of fewer or more samples than the layout InvalidArgumentError with reason `image-data-length`.
  */
-export const imagePlaneFromFlate = (layout: ImagePlaneLayout, data: Uint8Array): ImagePlane => {
+export const imagePlaneFromFlate = (layout: ImagePlaneLayout, data: Uint8Array, options?: Pick<FlateRunOptions, 'md5'>): ImagePlane => {
   const checked = checkedLayout(layout);
   if (!isUint8Array(data)) {
     throw new InvalidArgumentError('image plane zlib data must be a Uint8Array', 'invalid-stream-data');
@@ -148,7 +148,7 @@ export const imagePlaneFromFlate = (layout: ImagePlaneLayout, data: Uint8Array):
   const samples = nonzeroSamples(checked.components);
   let run: FlateRun;
   try {
-    run = adoptZlibRun(data, checked.count, samples.note);
+    run = adoptZlibRun(data, { byteLength: checked.count, onBytes: samples.note, options });
   } catch (error: unknown) {
     if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
       throw lengthMismatch();

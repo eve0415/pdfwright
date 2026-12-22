@@ -337,6 +337,18 @@ describe('image planes from zlib data', () => {
     expect([plane.run.byteLength, plane.run.adler32, plane.run.digest, plane.run.md5()]).toStrictEqual([samples.length, adler32(samples), 'md5', md5(samples)]);
   });
 
+  it('skip the digest under `md5: false` alone, with the same bytes in the joined stream', () => {
+    const samples = Uint8Array.from({ length: 4096 }, (_, index) => (index * 7) % 256);
+    const data = deflatePako(samples);
+    const plane = imagePlaneFromFlate(lineOf(samples), data, { md5: false });
+    expect([plane.run.byteLength, plane.run.adler32, plane.run.digest]).toStrictEqual([samples.length, adler32(samples), 'none']);
+    expect(() => plane.run.md5()).toThrow(InvalidArgumentError);
+    const digested = imagePlaneFromFlate(lineOf(samples), data, {});
+    expect([digested.run.digest, joined(plane.run)]).toStrictEqual(['md5', joined(digested.run)]);
+    // @ts-expect-error -- a caller without type checking can pass anything.
+    expect(() => imagePlaneFromFlate(lineOf(samples), data, { md5: 'no' })).toThrow(InvalidArgumentError);
+  });
+
   it('pin the bytes of a fixed block alone that ends at bit 7, after which the empty stored block takes one byte more', () => {
     const blocks = [{ kind: 'fixed', literals: fixedLiterals(3, 5) }] as const;
     const fixture = deflateBlocks(blocks, true, 1);

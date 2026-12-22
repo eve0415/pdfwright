@@ -216,16 +216,23 @@ const adoptedChunks = (deflate: Uint8Array, block: FinalBlock): Array<Uint8Array
  * A run of the deflate blocks a zlib stream holds, sharing the stream's bytes, which must stay unchanged; a view of a resizable or shared buffer is copied first.
  * The stream is inflated once in 64 KiB pieces, each given to `onBytes`, to check it as zlib's inflate would, with its trees (RFC 1950 and 1951). A malformed or truncated stream, a wrong checksum or bytes after it throw ParseError, a preset dictionary UnsupportedFeatureError, and more than `byteLength` bytes ResourceLimitError with reason `max-output-bytes`.
  */
-export const adoptZlibRun = (data: Uint8Array, byteLength: number, onBytes: (bytes: Uint8Array) => void): FlateRun => {
+export const adoptZlibRun = (
+  data: Uint8Array,
+  {
+    byteLength,
+    onBytes,
+    options,
+  }: { readonly byteLength: number; readonly onBytes: (bytes: Uint8Array) => void; readonly options: Pick<FlateRunOptions, 'md5'> | undefined },
+): FlateRun => {
   // The bytes retained are the ones scanned, so a buffer copied because it can change cannot change between the scan and the run.
   const bytes = fixedBytes(data);
-  const hash = createMd5();
+  const hash = digestWanted(options) ? createMd5() : undefined;
   const warnings: Array<FlateWarning> = [];
   const chunks = decodeChunks(bytes, byteLength, 'zlib', warnings);
   let inflated = 0;
   let step = chunks.next();
   while (step.done !== true) {
-    hash.update(step.value);
+    hash?.update(step.value);
     inflated += step.value.length;
     onBytes(step.value);
     step = chunks.next();
@@ -238,7 +245,7 @@ export const adoptZlibRun = (data: Uint8Array, byteLength: number, onBytes: (byt
   // RFC 1950, 2.2: the Adler-32 that follows the deflate data, which the decode found equal to that of the bytes inflated.
   const trailer = Math.ceil(step.value.end / 8);
   const checksum = new DataView(deflate.buffer, deflate.byteOffset + trailer, 4).getUint32(0);
-  return flateRun({ chunks: adoptedChunks(deflate, step.value), checksum, byteLength: inflated }, hash.digest());
+  return flateRun({ chunks: adoptedChunks(deflate, step.value), checksum, byteLength: inflated }, hash?.digest());
 };
 
 const recordOf = (run: FlateRun): FlateRunRecord => {
