@@ -101,7 +101,7 @@ export const fillRuleLine = (rule: FillRule): string => (rule === 'evenodd' ? '1
 
 /**
  * Writes geometry as one native path object, or, for several subpaths, as a compound path: `*u`, one path object per subpath, then `*U`.
- * Illustrator 30.8.2 saves write `0 Ae` before `*u`, give every member its own anchor count and ending operator, and write the paint state once, on the first member.
+ * Files saved by Illustrator 28 to 31 write `0 Ae` before `*u`, give every member its own anchor count and ending operator, and write the paint state once, on the first member.
  */
 export const writeNativeGeometry = (writer: NativeWriter, geometry: PathGeometry, options: NativeGeometryOptions): void => {
   const compound = geometry.subpaths.length > 1;

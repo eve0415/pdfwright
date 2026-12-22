@@ -1065,7 +1065,7 @@ describe('gradient fills', () => {
     { subpath: box(high - 1, 0, 1, 50), start: [high, 3] as const, end: [low, 3] as const },
     { subpath: box(0, 0, 1, 50), start: [high, 0] as const, end: [low, 0.0001] as const },
     { subpath: box(low, low, high - low, high - low), start: [low, low] as const, end: [high, high] as const },
-    // A triangle 1.00013 pt wide along the diagonal, near either far corner, under a diagonal ramp across the canvas each way, so that the Xm line holds no exact entry.
+    // A thin triangle under a diagonal ramp across the canvas in both directions.
     { subpath: sliver(0, 0), start: [low, low] as const, end: [high, high] as const },
     { subpath: sliver(0, 0), start: [high, high] as const, end: [low, low] as const },
     { subpath: sliver(8000, 8000), start: [low, low] as const, end: [high, high] as const },
@@ -1082,7 +1082,7 @@ describe('gradient fills', () => {
 
   it.each([
     { nativeOrigin: 'artboard-bottom-left', compared: (document: IllustratorDocument<Uint8Array>) => document },
-    // Under the top-left origin a path point can come back one unit of its last digit off, as for any path, but the gradient comes back exactly.
+    // Under the top-left origin a path point can come back one unit of its last digit off, as for any path, but the canonical ramp is unchanged.
     { nativeOrigin: 'artboard-top-left', compared: firstFill },
   ] as const)('reads every gradient back from $nativeOrigin data as its normalized form and writes the same bytes again', ({ nativeOrigin, compared }) => {
     fc.assert(
@@ -1099,8 +1099,8 @@ describe('gradient fills', () => {
     );
   });
 
-  // A parallelogram that extends 1.0000000000000018 pt along its ramp in model coordinates, and less than 1 pt in native ones once the top-left origin moves them down by the artboard height.
-  it.each([842, 595])('reads a path just over 1 pt along its ramp back from artboard-top-left data under an artboard %i pt high', height => {
+  // Shifting this parallelogram changes the last digit of its projected extent.
+  it.each([842, 595])('preserves the written projections under a top-left origin on an artboard %i pt high', height => {
     const subpath: Subpath = {
       start: [13.0581, 4.5945],
       segments: [

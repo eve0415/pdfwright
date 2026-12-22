@@ -1313,7 +1313,7 @@ const readCompoundMembers = (
   }
 };
 
-// Follows 0 Ae and *u. Every member is drawn alike: painted with the same paints, fill rule and lock, or as a clipping path under the same fill rule.
+// Follows 0 Ae and *u. Every member is drawn alike: painted with the same paints, transparency, fill rule and lock, or as a clipping path under the same fill rule.
 interface CompoundPath {
   readonly geometry: PathGeometry;
   readonly drawing: Drawing;
