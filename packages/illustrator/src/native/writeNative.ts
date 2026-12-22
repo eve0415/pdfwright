@@ -74,7 +74,7 @@ export const writeNativeCopy = (
   writeDocumentData(writer, document, options.nativeOrigin === undefined ? { artboardUuids } : { artboardUuids, nativeOrigin: options.nativeOrigin });
   writer.line('%%EndSetup');
   if (layers === undefined) {
-    writer.append(layerWriter);
+    writer.append(layerWriter, layersDigest);
   } else {
     writer.raw(layers);
   }

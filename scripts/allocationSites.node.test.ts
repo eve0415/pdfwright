@@ -172,6 +172,11 @@ const ALLOWED = {
     sites: 1,
     why: 'A: the trailer key of the one caller, the four-byte name Info (metadata/setMetadata.ts:171)',
   },
+  'document/imagePlane.ts: Uint8Array.from({ length: Math.min(count, UNIFORM_BYTES - (UNIFORM_BYTES % components)) }, (_, index) => samples[index % components] ?? 0)':
+    {
+      sites: 1,
+      why: 'A: at most UNIFORM_BYTES (256 KiB)',
+    },
   'flate/deflate.ts: new Uint32Array(Math.min(data.length, BLOCK_BYTES))': {
     sites: 1,
     why: 'A: one token for each byte of a block of at most BLOCK_BYTES (1 MiB)',

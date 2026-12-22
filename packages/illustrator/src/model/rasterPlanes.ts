@@ -73,7 +73,7 @@ export const complementHasInk = (samples: RasterSamples): boolean => {
   return false;
 };
 
-/** Throws ValidationError with reason `illustrator-model` unless the samples fill the layout: an array of as many samples, or a plane `createImagePlaneEncoder` or `imagePlaneFromFlate` made with its width, height and components. The plane or array is framed by the layout, so another size would make a declared byte count disagree with the bytes written. */
+/** Throws ValidationError with reason `illustrator-model` unless the samples fill the layout: an array of as many samples, or a plane `createImagePlaneEncoder`, `uniformImagePlane` or `imagePlaneFromFlate` made with its width, height and components. The plane or array is framed by the layout, so another size would make a declared byte count disagree with the bytes written. */
 export const checkPlaneLayout = (samples: RasterSamples, { width, height, components }: PlaneLayout): void => {
   const fits = isUint8Array(samples)
     ? samples.length === width * height * components

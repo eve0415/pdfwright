@@ -207,6 +207,19 @@ describe('native writer batches', () => {
     expect(storedPlane).toBe(planeRun);
   });
 
+  it('counts appended data as its known digest, between the text around it', () => {
+    const inner = createNativeWriter();
+    inner.line('inner');
+    inner.plane(inverted(Uint8Array.of(1, 2)));
+    const outer = createNativeWriter();
+    outer.line('before');
+    outer.append(inner, inner.digest());
+    outer.append(createNativeWriter(), Uint8Array.of(9));
+    outer.line('after');
+    const text = new TextEncoder();
+    expect(outer.digest()).toStrictEqual(md5(concat([text.encode('before\r'), inner.digest(), text.encode('after\r')])));
+  });
+
   it('leaves the bytes it appended from another writer unchanged when that writer writes on, and writes on itself after them', () => {
     const inner = createNativeWriter();
     inner.line('i'.repeat(65_535));

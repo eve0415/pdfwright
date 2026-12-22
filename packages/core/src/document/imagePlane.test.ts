@@ -22,7 +22,7 @@ import { renderPage } from '../render/renderPage.ts';
 
 import { cmyk as cmykColor } from './color.ts';
 import { prepareImage } from './image.ts';
-import { createImagePlaneEncoder, imagePlaneFromFlate, isImagePlane, prepareImagePlanes } from './imagePlane.ts';
+import { createImagePlaneEncoder, imagePlaneFromFlate, isImagePlane, prepareImagePlanes, uniformImagePlane } from './imagePlane.ts';
 import { objectText, pageResource, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
@@ -125,6 +125,16 @@ describe('image planes', () => {
     const data = Uint8Array.of(0, 0, 0, 0, 0, 9, 0, 0, 200, 0, 1, 0);
     expect(planeOf({ width: 3, height: 1, components: 4 }, data, piece).nonzero).toStrictEqual([true, true, true, false]);
     expect(planeOf({ width: 3, height: 1, components: 1 }, new Uint8Array(3), piece).nonzero).toStrictEqual([false]);
+  });
+
+  it('tell every set of components with a sample above 0, whatever the length of each push', () => {
+    for (let mask = 0; mask < 16; mask++) {
+      const expected = [0, 1, 2, 3].map(component => Math.floor(mask / 2 ** component) % 2 === 1);
+      const data = Uint8Array.from({ length: 28 }, (_, index) => (index >= 12 && expected[index % 4] === true ? 1 : 0));
+      for (let piece = 1; piece <= data.length; piece++) {
+        expect(planeOf({ width: 7, height: 1, components: 4 }, data, piece).nonzero).toStrictEqual(expected);
+      }
+    }
   });
 
   it('refuse samples that end one byte before the last row or run one byte past it', () => {
@@ -566,5 +576,56 @@ describe('the colour decode of image planes', () => {
     expect(() => prepareImagePlanes({ color, colorDecode: value })).toThrow(InvalidArgumentError);
     // @ts-expect-error -- As above.
     expect(() => prepareImagePlanes({ color, colorDecode: value })).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
+  });
+});
+
+describe('uniformImagePlane', () => {
+  // Below, at and above the 256 KiB compressed at once, with and without a shorter last piece.
+  it.each([
+    [1, 262_143, 1, [7]],
+    [512, 512, 1, [0]],
+    [262_145, 1, 1, [255]],
+    [87_381, 2, 3, [1, 0, 3]],
+    [300, 1000, 4, [0, 20, 0, 255]],
+  ] as const)('holds the samples and digest an encoder gives %i × %i pixels of %i components', (width, height, components, pixel) => {
+    const layout = { width, height, components };
+    const bytes = Uint8Array.from({ length: width * height * components }, (_, index) => pixel[index % components] ?? 0);
+    const encoded = planeOf(layout, bytes);
+    for (const level of [0, 1, 6] as const) {
+      const plane = uniformImagePlane(layout, pixel, { level });
+      expect(isImagePlane(plane)).toBe(true);
+      expect({ ...plane, run: undefined }).toEqual({ ...encoded, run: undefined });
+      expect([plane.run.byteLength, plane.run.adler32, plane.run.md5()]).toEqual([encoded.run.byteLength, encoded.run.adler32, encoded.run.md5()]);
+      expect(inflateZlib(contiguousStreamBytes(joinFlateRuns([plane.run, encoded.run]))).data).toEqual(concat([bytes, bytes]));
+    }
+  });
+
+  // 131,072 chunks, more than one call takes as arguments.
+  it('joins the run of a plane of 16 GiB', () => {
+    const { run } = uniformImagePlane({ width: 65_536, height: 65_536, components: 4 }, [1, 2, 3, 4], { level: 1, md5: false });
+    expect(joinFlateRuns([run]).byteLength).toBeGreaterThan(0);
+  });
+
+  it('makes no digest with md5: false, and compresses a plane of 4 GiB at once', () => {
+    const { run } = uniformImagePlane({ width: 65_536, height: 65_536, components: 1 }, [9], { level: 1, md5: false });
+    expect([run.digest, run.byteLength]).toEqual(['none', 2 ** 32]);
+    expect(joinFlateRuns([run]).byteLength).toBeLessThan(2 ** 26);
+  });
+
+  it.each([
+    ['too few samples', [1, 2, 3]],
+    ['too many samples', [1, 2, 3, 4, 5]],
+    ['a sample above 255', [0, 0, 0, 256]],
+    ['a sample below 0', [0, 0, 0, -1]],
+    ['a fraction', [0, 0, 0, 0.5]],
+    ['NaN', [0, 0, 0, Number.NaN]],
+  ])('refuses a pixel with %s', (_, pixel) => {
+    expect(() => uniformImagePlane({ width: 2, height: 2, components: 4 }, pixel)).toThrow(ValidationError);
+  });
+
+  it.each([{ level: 10 }, { md5: 'yes' }])('refuses the options %o, and a layout before them', options => {
+    const create = (width: number) => () => uniformImagePlane({ width, height: 2, components: 1 }, [1], invalidOptions(options));
+    expect(create(2)).toThrow(InvalidArgumentError);
+    expect(create(0)).toThrow(ValidationError);
   });
 });

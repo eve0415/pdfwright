@@ -26,13 +26,13 @@ export interface NativeWriter {
   raw: (bytes: Uint8Array) => void;
   /** Writes a raster plane, which `digest` counts as its identity. */
   plane: (plane: NativePlane) => void;
-  /** Writes what another writer has written so far, sharing its planes. */
-  append: (writer: NativeWriter) => void;
+  /** Writes what another writer has written so far, sharing its planes. `digest` counts it as `knownDigest`, its digest, where that is given, rather than reading it again. */
+  append: (writer: NativeWriter, knownDigest?: Uint8Array) => void;
   readonly chunks: ReadonlyArray<NativeChunk>;
   finish: () => Uint8Array;
   /** The first `length` bytes, which may end anywhere in the text before the first plane; reaching a plane before `length` throws. */
   prefix: (length: number) => Uint8Array;
-  /** The MD5 digest of everything written so far, with each plane counted as its identity rather than its bytes. */
+  /** The MD5 digest of everything written so far, with each plane counted as its identity rather than its bytes, and appended data as its known digest. */
   digest: () => Uint8Array<ArrayBuffer>;
   /** Everything written so far as compressed runs in order, one for each plane and one for each stretch of text between planes, the text compressed at the level the options give, 6 by default. */
   runs: (options?: DeflateOptions) => Array<FlateRun>;
@@ -48,6 +48,8 @@ export const createNativeWriter = (): NativeWriter => {
   let offset = 0;
   let batch = new Uint8Array(BATCH_BYTES);
   let used = 0;
+  // The chunks a known digest stands for, by the index of the first: the index after the last, and the digest.
+  const digested = new Map<number, { readonly end: number; readonly digest: Uint8Array }>();
   // A full batch is pushed and replaced, and a partial one is pushed as a copy, so a chunk once pushed is never written again, even after another writer has appended it.
   const flush = (): void => {
     if (used === BATCH_BYTES) {
@@ -111,14 +113,23 @@ export const createNativeWriter = (): NativeWriter => {
     chunks.push(value);
     offset += value.byteLength;
   };
-  const append = (writer: NativeWriter): void => {
+  const append = (writer: NativeWriter, knownDigest?: Uint8Array): void => {
     flush();
+    if (knownDigest !== undefined && writer.chunks.length > 0) {
+      digested.set(chunks.length, { end: chunks.length + writer.chunks.length, digest: knownDigest });
+    }
     for (const chunk of writer.chunks) {
       chunks.push(chunk);
     }
     offset += writer.offset;
   };
   const line = (...tokens: ReadonlyArray<NativeToken>): void => {
+    const [only] = tokens;
+    // Most lines are one string, encoded with its CR in one call.
+    if (tokens.length === 1 && typeof only === 'string') {
+      text(`${only}\r`);
+      return;
+    }
     for (const [index, token] of tokens.entries()) {
       if (index > 0) {
         byte(32);
@@ -161,8 +172,15 @@ export const createNativeWriter = (): NativeWriter => {
   const digest = (): Uint8Array<ArrayBuffer> => {
     flush();
     const hash = createMd5();
-    for (const chunk of chunks) {
-      hash.update(isUint8Array(chunk) ? chunk : chunk.identity);
+    let read = 0;
+    for (const [index, chunk] of chunks.entries()) {
+      const known = digested.get(index);
+      if (known !== undefined) {
+        hash.update(known.digest);
+        read = known.end;
+      } else if (index >= read) {
+        hash.update(isUint8Array(chunk) ? chunk : chunk.identity);
+      }
     }
     return hash.digest();
   };
@@ -172,7 +190,8 @@ export const createNativeWriter = (): NativeWriter => {
     let run: FlateRunEncoder | undefined;
     for (const chunk of chunks) {
       if (isUint8Array(chunk)) {
-        run ??= createFlateRunEncoder(options);
+        // Nothing reads the digest of a run of text: `digest` counts the text itself.
+        run ??= createFlateRunEncoder({ ...options, md5: false });
         run.push(chunk);
       } else {
         if (run !== undefined) {

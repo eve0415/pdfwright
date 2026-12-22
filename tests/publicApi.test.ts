@@ -238,6 +238,7 @@ describe('public API', () => {
         'srgbColorSource',
         'srgbProfileBytes',
         'subtract',
+        'uniformImagePlane',
         'walkGeometry',
         'walkPaints',
         'wrapText',

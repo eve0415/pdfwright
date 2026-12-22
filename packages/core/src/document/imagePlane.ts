@@ -8,7 +8,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { adoptZlibRun, createFlateRunEncoder, joinFlateRuns } from '../flate/flateRun.ts';
+import { adoptZlibRun, createFlateRunEncoder, joinFlateRuns, repeatedFlateRun } from '../flate/flateRun.ts';
 
 import { createPreparedImage } from './image.ts';
 
@@ -38,7 +38,7 @@ export interface ImagePlaneEncoder {
 
 const planes = new WeakSet<object>();
 
-/** Whether a value is an image plane that `createImagePlaneEncoder` or `imagePlaneFromFlate` made. A copy of one is not, since its fields could disagree with the samples its run holds. */
+/** Whether a value is an image plane that `createImagePlaneEncoder`, `uniformImagePlane` or `imagePlaneFromFlate` made. A copy of one is not, since its fields could disagree with the samples its run holds. */
 export const isImagePlane = (value: unknown): value is ImagePlane => typeof value === 'object' && value !== null && planes.has(value);
 
 interface CheckedLayout extends ImagePlaneLayout {
@@ -68,17 +68,20 @@ interface NonzeroSamples {
 // Component `index % components` of the plane, counted across every call.
 const nonzeroSamples = (components: number): NonzeroSamples => {
   const nonzero = Array.from({ length: components }, () => false);
-  let unseen = components;
   let noted = 0;
   return {
     nonzero,
     note: (bytes): void => {
-      for (let index = 0; unseen > 0 && index < bytes.length; index++) {
-        const component = (noted + index) % components;
-        if ((bytes[index] ?? 0) > 0 && nonzero[component] === false) {
-          nonzero[component] = true;
-          unseen--;
+      // Each component still without a sample above 0 is searched on its own, so that one that is 0 throughout, such as an unused ink, reads only its own samples.
+      for (const [component, seen] of nonzero.entries()) {
+        if (seen) {
+          continue;
         }
+        let index = (component + components - (noted % components)) % components;
+        while (index < bytes.length && bytes[index] === 0) {
+          index += components;
+        }
+        nonzero[component] = index < bytes.length;
       }
       noted += bytes.length;
     },
@@ -132,6 +135,28 @@ export const createImagePlaneEncoder = (layout: ImagePlaneLayout, options?: Flat
   };
 };
 
+// The most bytes of one pixel repeated that are compressed at once.
+const UNIFORM_BYTES = 256 * 1024;
+
+/**
+ * An image plane of `width` × `height` × `components` samples whose every pixel is `pixel`, one sample from 0 to 255 for each component, such as the ink of a flat color under a soft mask. A stretch of at most 256 KiB is compressed once and its bytes are shared by every repeat, so without a digest a repeat costs no compression. Invalid dimensions or components throw ValidationError without a reason, then a pixel of another length or with a sample that is not an integer from 0 to 255 does.
+ * The options make the run as `createImagePlaneEncoder` takes them; its bytes can differ from those of an encoder given the same samples, and the digest, which reads every sample, does not.
+ */
+export const uniformImagePlane = (layout: ImagePlaneLayout, pixel: ReadonlyArray<number>, options?: FlateRunOptions): ImagePlane => {
+  const checked = checkedLayout(layout);
+  const { components, count } = checked;
+  const samples = [...pixel];
+  if (samples.length !== components || !samples.every(sample => Number.isInteger(sample) && sample >= 0 && sample <= 255)) {
+    throw new ValidationError('a uniform image plane needs one integer from 0 to 255 for each component');
+  }
+  const unit = Uint8Array.from({ length: Math.min(count, UNIFORM_BYTES - (UNIFORM_BYTES % components)) }, (_, index) => samples[index % components] ?? 0);
+  return imagePlane(
+    checked,
+    repeatedFlateRun(unit, count, options),
+    samples.map(sample => sample > 0),
+  );
+};
+
 const lengthMismatch = (): InvalidArgumentError =>
   new InvalidArgumentError('the zlib data does not hold the samples of the image plane layout', 'image-data-length');
 
@@ -179,7 +204,7 @@ export const prepareImagePlanes = ({
   readonly colorDecode?: 'default' | 'inverted' | undefined;
 }): PreparedImage => {
   if (!isImagePlane(color) || (softMask !== undefined && !isImagePlane(softMask))) {
-    throw new ValidationError('an image plane was not made by createImagePlaneEncoder or imagePlaneFromFlate');
+    throw new ValidationError('an image plane was not made by createImagePlaneEncoder, uniformImagePlane or imagePlaneFromFlate');
   }
   if (softMask !== undefined && softMask.components !== 1) {
     throw new ValidationError('a soft mask has one component');
