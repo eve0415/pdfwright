@@ -21,6 +21,8 @@ export interface IllustratorDocument<Samples extends RasterSamples = RasterSampl
   readonly title?: string;
   /** The name of Illustrator's registration swatch, which Illustrator localizes, `'[Registration]'` by default; written in UTF-8 only when a path paints registration, and like a spot name non-empty, without C0 controls, U+007F or lone surrogates. No spot or process swatch may have this name. */
   readonly registrationName?: string;
+  /** Base name for unnamed gradient definitions, 'Unnamed gradient' by default. Later names add a number from 2, skipping names already given. */
+  readonly gradientName?: string;
 }
 
 /** An artboard: its lower-left corner in model coordinates, 0 0 by default and always for the first artboard, its size in points and an optional name. */
@@ -34,6 +36,7 @@ export interface Artboard {
 
 /** A top-level layer, visible, printing, unlocked and opaque by default, with an RGB Layers-panel colour that defaults by position. */
 export interface Layer<Samples extends RasterSamples = RasterSamples> {
+  /** Names may repeat. The native copy assigns distinct XMLUIDs. */
   readonly name: string;
   readonly visible?: boolean;
   /**
@@ -122,7 +125,7 @@ export type GradientStopColor = Extract<Paint, { readonly kind: 'process' | 'spo
 
 /** One colour of a gradient's ramp and where it stands on the ramp. */
 export interface GradientStop {
-  /** The stop's position on the ramp, from 0 at `start` to 1 at `end`, not below the previous stop's (ISO 32000-1:2008, 7.10.4 orders a stitching function's bounds the same way); stops of equal offset give a hard edge. */
+  /** The stop's position on the ramp, from 0 at the start or centre to 1 at the end or circle, not below the previous stop's (ISO 32000-1:2008, 7.10.4 orders a stitching function's bounds the same way); stops of equal offset give a hard edge. */
   readonly offset: number;
   /** Where between this stop and the next the two colours mix half and half, as a fraction of the distance between them, from 0.13 to 0.87 as Illustrator's Gradient panel allows, 0.5 by default; absent on the last stop. */
   readonly midpoint?: number;
@@ -131,27 +134,37 @@ export interface GradientStop {
 
 /** A linear gradient: a ramp of colours from `start` to `end`, constant across the ramp's direction, as the axial shading of ISO 32000-1:2008, 8.7.4.5.3 is. */
 export interface LinearGradient {
-  /**
-   * The ramp's ends, in model coordinates, each coordinate a multiple of 0.0001 pt, so that the ends the native copy's ramp numbers give back are the ends given; `start` and `end` differ.
-   * A start or end coordinate whose value written with ten fractional digits does not end in six zeros is refused with `ValidationError` reason `illustrator-model`.
-   */
+  /** Distinct ends in model coordinates. The reader places the start on the dominant axis, preserving the ramp up to native precision. */
   readonly shape: { readonly kind: 'linear'; readonly start: Point; readonly end: Point };
   /** At least two, in ramp order. */
   readonly stops: ReadonlyArray<GradientStop>;
-  /** The gradient's name in the native copy, which one stop list alone may have. Unnamed gradients are named `Unnamed gradient`, `Unnamed gradient 2` and so on, one name for each distinct stop list in paint order, skipping the names given. Like a spot name, non-empty and without C0 controls, U+007F or lone surrogates. */
+  /** A non-empty native name identifies one gradient kind and stop list. */
   readonly name?: string;
 }
 
 /**
- * A linear gradient fill, which only a path of one subpath takes, with no stroke and no overprint.
+ * A circular ramp from the centre at offset 0 to the circle at 1, with the end colours extended (ISO 32000-1:2008, 8.7.4.5.4).
+ * The radius is positive and the centre must be within 0.0001 pt per axis of the centre of the outline bounds.
+ */
+export interface RadialGradient {
+  readonly shape: { readonly kind: 'radial'; readonly center: Point; readonly radius: Coordinate };
+  readonly stops: ReadonlyArray<GradientStop>;
+  readonly name?: string;
+}
+
+/** A linear or circular gradient defined by its shape and ordered colour stops. */
+export type Gradient = LinearGradient | RadialGradient;
+
+/**
+ * A gradient fill, which only a path of one subpath takes, with no stroke and no overprint.
  *
  * `writeIllustratorPdf` refuses it with `UnsupportedFeatureError` reason `illustrator-gradient`, because the page it draws cannot paint a shading, and so does any other form the native copy cannot hold: a gradient stroke, a stroke beside a gradient fill, a gradient on a path of two or more subpaths, and an overprinting gradient fill. `attachIllustratorData` writes it into the native copy.
  *
- * The extent of the path along the ramp, measured on its outline and not on its control points, must be at least 1 pt. Between two stops of colours a and b with midpoint m, the colour at a fraction u of the way from one to the other mixes them as a + (b − a)·w, with w = u^(ln 0.5 / ln m) for m from 0.5 up and w = 1 − (1 − u)^(ln 0.5 / ln(1 − m)) below, so that w is 0.5 at u = m.
+ * For a linear gradient the extent of the path along the ramp, measured on its outline and not on its control points, must stay positive at native precision. Between two stops of colours a and b with midpoint m, the colour at a fraction u of the way from one to the other mixes them as a + (b − a)·w, with w = u^(ln 0.5 / ln m) for m from 0.5 up and w = 1 − (1 − u)^(ln 0.5 / ln(1 − m)) below, so that w is 0.5 at u = m.
  */
 export interface GradientPaint {
   readonly kind: 'gradient';
-  readonly gradient: LinearGradient;
+  readonly gradient: Gradient;
 }
 
 /** A path's fill paint, knocking out by default. */
@@ -192,9 +205,20 @@ export interface Stroke {
   readonly dash?: DashPattern;
 }
 
+/** Transparency of a painted path or raster in the native copy. Non-neutral values require attachIllustratorData. */
+export interface ObjectTransparency {
+  /** From 0 to 1, default 1. */
+  readonly opacity?: number;
+  /** The same modes as a group, default Normal. */
+  readonly blendMode?: NonNullable<Group['blendMode']>;
+  /** Treat alpha as shape, default false (ISO 32000-1:2008, 11.6.4.3). */
+  readonly alphaIsShape?: boolean;
+}
+
 /** A path with a fill, a stroke or both. */
 export interface PathItem {
   readonly kind: 'path';
+  readonly transparency?: ObjectTransparency;
   readonly locked?: boolean;
   readonly geometry: PathGeometry;
   readonly fill?: Fill;
@@ -205,7 +229,7 @@ export interface PathItem {
 export type RasterSamples = Uint8Array | ImagePlane;
 
 /**
- * An 8-bit CMYK, spot or process-swatch raster of `width` by `height` pixels placed upright in `bounds` or by `matrix`, with an alpha plane.
+ * An 8-bit gray, CMYK, spot or process-swatch raster of `width` by `height` pixels placed upright in `bounds` or by `matrix`, with an optional alpha plane.
  *
  * Spot and process-swatch samples are one byte per pixel, as `samplesAre` says: `'ink'`, the default, gives ink amounts with 255 the full tint of the spot or swatch; `'complement'` gives 255 less each ink amount, which the native copy stores as it is wherever it holds the complement, and the page draws through Decode [1 0] (ISO 32000-1:2008, 8.9.5.2), so that a plane compressed once is written in both without being compressed again. A spot raster without samples is at full tint, and takes `'complement'` only with samples. A process swatch must be one plate at full tint, such as `[0, 0, 0, 1]`: the page paints it as the Separation of that process colorant (ISO 32000-1:2008, 8.6.6.4), and the native copy as a tint of the swatch, so it adds no spot colour.
  */
@@ -214,15 +238,18 @@ export type RasterItem<Samples extends RasterSamples = RasterSamples> = RasterFi
 /** The fields of a raster other than its placement. */
 export interface RasterFields<Samples extends RasterSamples = RasterSamples> {
   readonly kind: 'raster';
+  readonly transparency?: ObjectTransparency;
   readonly locked?: boolean;
   readonly width: number;
   readonly height: number;
+  /** Gray samples run from 0 black to 255 white. Gray and RGB-alternate spot rasters require attachIllustratorData. */
   readonly color:
+    | { readonly space: 'gray'; readonly samples: Samples }
     | { readonly space: 'cmyk'; readonly samples: Samples }
     | { readonly space: 'spot'; readonly spot: SpotColor; readonly samples?: Samples; readonly samplesAre?: 'ink' | 'complement' }
     | { readonly space: 'process'; readonly swatch: ProcessSwatch; readonly samples: Samples; readonly samplesAre?: 'ink' | 'complement' };
-  /** Unassociated alpha, one byte per pixel, with 255 opaque. */
-  readonly alpha: Samples;
+  /** Unassociated alpha, one byte per pixel, with 255 opaque. Omit for an opaque image. */
+  readonly alpha?: Samples;
 }
 
 /** The rectangle an upright raster fills, its lower-left corner and its size. */

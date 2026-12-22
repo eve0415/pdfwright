@@ -22,13 +22,13 @@ import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, add, fo
 import { isUint8Array } from '../isUint8Array.ts';
 import { isCodedBlendMode, isUnconfirmedBlendMode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
-import { gradientRamp } from '../native/gradientRamp.ts';
+import { gradientRamp, radialRamp, linearVector } from '../native/gradientRamp.ts';
 import { rasterMatrix } from '../native/writeRaster.ts';
 
 import { ARTBOARD_LIMIT, matchesArtboard } from './artboardPages.ts';
 import { coordinateNumber } from './coordinateNumber.ts';
 import { firstArtboard } from './firstArtboard.ts';
-import { gradientDefinitions, onGradientGrid } from './gradientDefinitions.ts';
+import { gradientDefinitions } from './gradientDefinitions.ts';
 import { plateSpot, swatchNameKey, swatchPlate } from './processSwatch.ts';
 import { matrixCorners, singularMatrix } from './rasterMatrix.ts';
 import { sameAlternate } from './spotAlternate.ts';
@@ -42,9 +42,6 @@ export const GROUP_NESTING_LIMIT = 128;
 
 /** The lowest and highest midpoint of a gradient stop, the 13 % and 87 % Illustrator's scripting reference gives `GradientStop.midPoint`. */
 const MIDPOINT_RANGE = [0.13, 0.87] as const;
-
-/** The least extent of a gradient-filled path along its ramp, in points, which keeps the ramp's ends exact through the native copy's numbers; see `gradientRamp`. */
-export const GRADIENT_EXTENT_LIMIT = 1;
 
 /** The largest artboard width or height, in points. */
 export const ARTBOARD_SIZE_LIMIT = 14_400;
@@ -129,6 +126,8 @@ const coordinate = (value: unknown, name = 'coordinate'): number => {
   return number;
 };
 
+const pair = (value: unknown): boolean => Array.isArray(value) && value.length === 2;
+
 const optionalBoolean = (value: unknown, name: string): void => {
   if (value !== undefined && typeof value !== 'boolean') {
     throw new ValidationError(`${name} must be a boolean`, 'illustrator-model');
@@ -205,14 +204,14 @@ const knownFields = (value: unknown, names: ReadonlyArray<string>, context: stri
   }
 };
 // ISO 32000-1:2008, 11.3.5, Tables 136 and 137 name the 16 standard blend modes; the native codes of four of them are not confirmed.
-const groupBlendMode = (value: unknown): void => {
+const checkBlendMode = (value: unknown): void => {
   if (value === undefined || isCodedBlendMode(value)) {
     return;
   }
   if (isUnconfirmedBlendMode(value)) {
-    throw new UnsupportedFeatureError(`group blend mode ${value} has no confirmed native code`, 'illustrator-blend-mode');
+    throw new UnsupportedFeatureError(`blend mode ${value} has no confirmed native code`, 'illustrator-blend-mode');
   }
-  throw new ValidationError('group blendMode must be one of the 16 standard blend modes', 'illustrator-model');
+  throw new ValidationError('blendMode must be one of the 16 standard blend modes', 'illustrator-model');
 };
 // What a one-component raster's samples give, `'ink'` when absent.
 const sampleForm = (value: unknown): 'ink' | 'complement' => {
@@ -332,7 +331,10 @@ const checkPageSizes = ({ artboards, bleed = 0 }: IllustratorDocument, fractionD
 
 /** Validates every model value before any output is emitted, with the page's reals written with `fractionDigits` fractional digits, 5 by default. */
 export const validateDocument = (document: IllustratorDocument, fractionDigits = 5): void => {
-  knownFields(document, ['artboards', 'bleed', 'layers', 'lastModified', 'title', 'registrationName'], 'document');
+  knownFields(document, ['artboards', 'bleed', 'layers', 'lastModified', 'title', 'registrationName', 'gradientName'], 'document');
+  if (document.gradientName !== undefined) {
+    nativeName(document.gradientName, 'gradientName');
+  }
   if (document.registrationName !== undefined) {
     nativeName(document.registrationName, 'registrationName');
   }
@@ -458,7 +460,6 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       }
     }
   };
-  // A linear gradient fill: the native form fills one subpath with no stroke and no overprint, the stops rise along the ramp (ISO 32000-1:2008, 7.10.4 orders a stitching function's bounds the same way), and the ramp has a direction (8.7.4.5.3, Table 79, Coords) and ends on the grid along which the path extends at least 1 pt.
   const checkGradientFill = (item: PathItem, paint: GradientPaint, overprint: boolean | undefined): void => {
     if (item.stroke !== undefined) {
       throw new UnsupportedFeatureError('a gradient-filled path cannot have a stroke', 'illustrator-gradient');
@@ -471,9 +472,13 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
     knownFields(paint, ['kind', 'gradient'], 'gradient paint');
     const { gradient } = paint;
-    knownFields(gradient, ['shape', 'stops', 'name'], 'linear gradient');
-    knownFields(gradient.shape, ['kind', 'start', 'end'], 'gradient shape');
-    knownVariant(gradient.shape.kind, ['linear'], 'gradient shape');
+    knownFields(gradient, ['shape', 'stops', 'name'], 'gradient');
+    const shape: unknown = gradient.shape;
+    if (typeof shape !== 'object' || shape === null) {
+      throw new ValidationError('a gradient requires a shape', 'illustrator-model');
+    }
+    knownFields(gradient.shape, gradient.shape.kind === 'radial' ? ['kind', 'center', 'radius'] : ['kind', 'start', 'end'], 'gradient shape');
+    knownVariant(gradient.shape.kind, ['linear', 'radial'], 'gradient shape');
     if (gradient.name !== undefined) {
       nativeName(gradient.name, 'gradient name');
     }
@@ -503,19 +508,50 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       knownVariant(stop.color.kind, ['process', 'spot'], 'gradient stop colour');
       checkPaint(stop.color);
     }
-    const { start, end } = gradient.shape;
-    point(start);
-    point(end);
-    if (![...start, ...end].every(value => onGradientGrid(value))) {
-      throw new ValidationError('gradient ends must lie on the 0.0001 pt grid', 'illustrator-model');
+    if (gradient.shape.kind === 'radial') {
+      const { center, radius } = gradient.shape;
+      if (!pair(center)) {
+        throw new ValidationError('a radial gradient requires a centre', 'illustrator-model');
+      }
+      point(center);
+      const [outline] = item.geometry.subpaths;
+      if (coordinate(radius) <= 0 || !fitsNative(radius) || outline === undefined || radialRamp(outline, gradient.shape, [0, 0]) === undefined) {
+        throw new ValidationError('a radial gradient requires a positive radius and outline extent at native precision', 'illustrator-model');
+      }
+      return;
     }
-    if (coordinate(start[0]) === coordinate(end[0]) && coordinate(start[1]) === coordinate(end[1])) {
-      throw new ValidationError('a gradient must start and end at different points', 'illustrator-model');
+    const { start, end } = gradient.shape;
+    if (!pair(start) || !pair(end)) {
+      throw new ValidationError('a linear gradient requires two points', 'illustrator-model');
+    }
+    const sx = coordinate(start[0]);
+    const sy = coordinate(start[1]);
+    coordinate(end[0]);
+    coordinate(end[1]);
+    if (![...start, ...end].every(value => Math.abs(coordinateNumber(value)) < 100_000)) {
+      throw new ValidationError('gradient coordinates exceed the canvas', 'illustrator-model');
+    }
+    // A perpendicular shift changes no colour (ISO 32000-1:2008, 8.7.4.5.3).
+    // A pair fits if the start line intersects the canvas restricted to starts whose translated ends also fit.
+    const [a, b] = linearVector(start, end);
+    const x0 = lowestX - Math.min(0, a);
+    const x1 = highestX - Math.max(0, a);
+    const y0 = lowestY - Math.min(0, b);
+    const y1 = highestY - Math.max(0, b);
+    const dot = sx * a + sy * b;
+    const tolerance = (Math.abs(a) + Math.abs(b)) * 1e-9;
+    if (
+      x0 > x1 ||
+      y0 > y1 ||
+      dot < Math.min(x0 * a, x1 * a) + Math.min(y0 * b, y1 * b) - tolerance ||
+      dot > Math.max(x0 * a, x1 * a) + Math.max(y0 * b, y1 * b) + tolerance
+    ) {
+      throw new ValidationError('gradient lies outside the Illustrator canvas', 'illustrator-model');
     }
     const [subpath] = item.geometry.subpaths;
     const ramp = subpath === undefined ? undefined : gradientRamp(subpath, start, end, [0, 0]);
-    if (ramp === undefined || ramp.extent < GRADIENT_EXTENT_LIMIT) {
-      throw new ValidationError('a gradient-filled path must extend at least 1 pt along its ramp', 'illustrator-model');
+    if (ramp === undefined) {
+      throw new ValidationError('a gradient must have a direction and positive outline extent at native precision', 'illustrator-model');
     }
   };
   const subpath = (value: Subpath): void => {
@@ -555,7 +591,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
   };
   const checkPath = (item: PathItem): void => {
-    knownFields(item, ['kind', 'locked', 'geometry', 'fill', 'stroke'], 'path');
+    knownFields(item, ['kind', 'locked', 'geometry', 'fill', 'stroke', 'transparency'], 'path');
     optionalBoolean(item.locked, 'path locked');
     geometry(item.geometry);
     if (item.fill === undefined && item.stroke === undefined) {
@@ -647,7 +683,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
   };
   const checkRaster = (item: RasterItem): void => {
-    knownFields(item, ['kind', 'locked', 'width', 'height', 'bounds', 'matrix', 'color', 'alpha'], 'raster');
+    knownFields(item, ['kind', 'locked', 'width', 'height', 'bounds', 'matrix', 'color', 'alpha', 'transparency'], 'raster');
     optionalBoolean(item.locked, 'raster locked');
     if ((item.bounds === undefined) === (item.matrix === undefined)) {
       throw new ValidationError('raster requires exactly one of bounds and matrix', 'illustrator-model');
@@ -664,14 +700,14 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     } else {
       checkMatrix(item);
     }
-    if (!fills(item.alpha, item, 1)) {
+    if (item.alpha !== undefined && !fills(item.alpha, item, 1)) {
       throw new ValidationError('raster alpha length does not match dimensions', 'illustrator-model');
     }
-    knownVariant(item.color.space, ['cmyk', 'spot', 'process'], 'raster color space');
-    if (item.color.space === 'cmyk') {
-      knownFields(item.color, ['space', 'samples'], 'CMYK raster');
-      if (!fills(item.color.samples, item, 4)) {
-        throw new ValidationError('CMYK sample length does not match dimensions', 'illustrator-model');
+    knownVariant(item.color.space, ['gray', 'cmyk', 'spot', 'process'], 'raster color space');
+    if (item.color.space === 'cmyk' || item.color.space === 'gray') {
+      knownFields(item.color, ['space', 'samples'], 'device raster');
+      if (!fills(item.color.samples, item, item.color.space === 'gray' ? 1 : 4)) {
+        throw new ValidationError('device sample length does not match dimensions', 'illustrator-model');
       }
     } else if (item.color.space === 'process') {
       knownFields(item.color, ['space', 'swatch', 'samples', 'samplesAre'], 'process raster');
@@ -687,9 +723,6 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
         throw new ValidationError('a spot raster without samples cannot give them as complements', 'illustrator-model');
       }
       checkSpot(item.color.spot);
-      if (item.color.spot.alternate.space === 'rgb') {
-        throw new UnsupportedFeatureError('spot rasters require a CMYK alternate', 'illustrator-raster-spot-alternate');
-      }
       if (item.color.samples !== undefined && !fills(item.color.samples, item, 1)) {
         throw new ValidationError('spot sample length does not match dimensions', 'illustrator-model');
       }
@@ -707,6 +740,15 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       const value: unknown = item;
       if (typeof value !== 'object' || value === null) {
         throw new ValidationError('item must be an object', 'illustrator-model');
+      }
+      if ((item.kind === 'path' || item.kind === 'raster') && item.transparency !== undefined) {
+        const value = item.transparency;
+        knownFields(value, ['opacity', 'blendMode', 'alphaIsShape'], 'object transparency');
+        if (value.opacity !== undefined) {
+          unitInterval(value.opacity, 'object opacity');
+        }
+        optionalBoolean(value.alphaIsShape, 'alphaIsShape');
+        checkBlendMode(value.blendMode);
       }
       switch (item.kind) {
         case 'path': {
@@ -727,7 +769,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
         case 'group': {
           knownFields(item, ['kind', 'locked', 'opacity', 'isolated', 'blendMode', 'items'], 'group');
           optionalBoolean(item.locked, 'group locked');
-          groupBlendMode(item.blendMode);
+          checkBlendMode(item.blendMode);
           if (item.items.length === 0) {
             throw new ValidationError('group cannot be empty', 'illustrator-model');
           }
@@ -745,7 +787,6 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
   };
 
-  const layerNames = new Set<string>();
   const layers: unknown = document.layers;
   if (!Array.isArray(layers)) {
     throw new ValidationError('layers must be an array', 'illustrator-model');
@@ -756,12 +797,6 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     optionalBoolean(layer.printable, 'layer printable');
     optionalBoolean(layer.locked, 'layer locked');
     nativeName(layer.name, 'layer name');
-    // A JavaScript caller can pass a String object, which a Set tells apart from the same text, so names are compared by the string they hold.
-    const layerName = layer.name.valueOf();
-    if (layerNames.has(layerName)) {
-      throw new ValidationError('layer names must be unique', 'illustrator-model');
-    }
-    layerNames.add(layerName);
     if (layer.opacity !== undefined) {
       unitInterval(layer.opacity, 'layer opacity');
     }

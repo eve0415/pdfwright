@@ -8,6 +8,7 @@ import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, createD
 import { attachCompatibility17Data, attachPrivateData } from './container/privateData.ts';
 import { prepareDocument } from './model/prepareDocument.ts';
 import { createRasterPlaneStore } from './model/rasterPlanes.ts';
+import { compositesNeutrally } from './native/blendModeCodes.ts';
 import { writeNative, writeNativeRuns } from './native/writeNative.ts';
 import { drawPage } from './page/drawPage.ts';
 
@@ -68,13 +69,25 @@ const refuseNonPrintingLayers = (model: IllustratorDocument): void => {
   }
 };
 
-const hasGradient = (items: ReadonlyArray<Item>): boolean =>
-  items.some(item => (item.kind === 'path' ? item.fill?.paint.kind === 'gradient' : item.kind !== 'raster' && hasGradient(item.items)));
-
-// The page cannot paint a shading, so a gradient fill on any layer, hidden ones included, is written only into the native copy of a page drawn elsewhere.
-const refuseGradients = (model: IllustratorDocument): void => {
-  if (model.layers.some(layer => hasGradient(layer.items))) {
-    throw new UnsupportedFeatureError('writing a gradient fill with a drawn page is unsupported', 'illustrator-gradient');
+// Check hidden layers too, before creating the page.
+const checkPageItems = (items: ReadonlyArray<Item>): void => {
+  for (const item of items) {
+    if (item.kind === 'group' || item.kind === 'clipGroup') {
+      checkPageItems(item.items);
+      continue;
+    }
+    if (!compositesNeutrally(item.transparency)) {
+      throw new UnsupportedFeatureError('a drawn page cannot paint object transparency', 'illustrator-object-transparency');
+    }
+    if (item.kind === 'path') {
+      if (item.fill?.paint.kind === 'gradient') {
+        throw new UnsupportedFeatureError('writing a gradient fill with a drawn page is unsupported', 'illustrator-gradient');
+      }
+    } else if (item.color.space === 'gray') {
+      throw new UnsupportedFeatureError('a drawn page cannot paint a gray raster', 'illustrator-raster-gray');
+    } else if (item.color.space === 'spot' && item.color.spot.alternate.space === 'rgb') {
+      throw new UnsupportedFeatureError('spot rasters on a drawn page require a CMYK alternate', 'illustrator-raster-spot-alternate');
+    }
   }
 };
 
@@ -95,7 +108,9 @@ export const saveIllustratorFile = (model: IllustratorDocument, options: WriteIl
   const prepared = prepareDocument(model, fractionDigits);
   refuseArtboards(model, options);
   refuseNonPrintingLayers(model);
-  refuseGradients(model);
+  for (const layer of model.layers) {
+    checkPageItems(layer.items);
+  }
   const compatibility = options.compatibility ?? 'pdf';
   const planes = createRasterPlaneStore();
   const document = createDocument(documentOptions(model, options));

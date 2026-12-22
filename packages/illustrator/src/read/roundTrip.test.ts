@@ -991,7 +991,7 @@ describe('properties', () => {
   });
 });
 
-const gridValue = (from: number, to: number): fc.Arbitrary<number> => fc.integer({ min: from * 10_000, max: to * 10_000 }).map(units => units / 10_000);
+const fractionalValue = (from: number, to: number): fc.Arbitrary<number> => fc.integer({ min: from * 1e8, max: to * 1e8 }).map(units => units / 1e8);
 const point = (from: number, to: number): fc.Arbitrary<readonly [number, number]> =>
   fc.tuple(fc.double({ min: from, max: to, noNaN: true }), fc.double({ min: from, max: to, noNaN: true }));
 const box = (x: number, y: number, width: number, height: number): Subpath => ({
@@ -1056,15 +1056,16 @@ describe('gradient fills', () => {
       segments: [{ kind: 'line', to: [x + leg, y] }, { kind: 'line', to: [x, y + leg] }, ...rest],
       closed,
     }));
-  const end = fc.tuple(gridValue(low, high), gridValue(low, high));
+  const end = fc.tuple(fractionalValue(low, high), fractionalValue(low, high));
   const randomShape = fc.record({ subpath: outline, start: end, end }).filter(({ start, end: finish }) => start[0] !== finish[0] || start[1] !== finish[1]);
-  // The bound's extremes: a path 1 pt wide along a ramp whose ends lie at far corners of the canvas, and a path across the whole canvas.
+  // A narrow path along a ramp whose ends lie at far corners of the canvas, and a path across the whole canvas.
   const EXTREMES = [
+    { subpath: box(0, 0, 1e-10, 1), start: [low, 1] as const, end: [high, 1] as const },
     { subpath: box(0, 0, 1, 50), start: [low, 0] as const, end: [high, 0] as const },
     { subpath: box(high - 1, 0, 1, 50), start: [high, 3] as const, end: [low, 3] as const },
     { subpath: box(0, 0, 1, 50), start: [high, 0] as const, end: [low, 0.0001] as const },
     { subpath: box(low, low, high - low, high - low), start: [low, low] as const, end: [high, high] as const },
-    // A triangle 1.00013 pt wide along the diagonal, near either far corner, under a diagonal ramp across the canvas each way, so that the Xm line holds no exact entry.
+    // A thin triangle under a diagonal ramp across the canvas in both directions.
     { subpath: sliver(0, 0), start: [low, low] as const, end: [high, high] as const },
     { subpath: sliver(0, 0), start: [high, high] as const, end: [low, low] as const },
     { subpath: sliver(8000, 8000), start: [low, low] as const, end: [high, high] as const },
@@ -1081,28 +1082,25 @@ describe('gradient fills', () => {
 
   it.each([
     { nativeOrigin: 'artboard-bottom-left', compared: (document: IllustratorDocument<Uint8Array>) => document },
-    // Under the top-left origin a path point can come back one unit of its last digit off, as for any path, but the gradient comes back exactly.
+    // Under the top-left origin a path point can come back one unit of its last digit off, as for any path, but the canonical ramp is unchanged.
     { nativeOrigin: 'artboard-top-left', compared: firstFill },
-  ] as const)(
-    'reads every gradient on the grid back from $nativeOrigin data as its normalized form and writes the same bytes again',
-    ({ nativeOrigin, compared }) => {
-      fc.assert(
-        fc.property(shaded, ({ shape: { subpath, start, end: finish }, stops: list, name }) => {
-          const gradient = { shape: { kind: 'linear', start, end: finish }, stops: list, ...(name === undefined ? null : { name }) } as const;
-          const model = board([{ kind: 'path', geometry: { subpaths: [subpath] }, fill: { paint: { kind: 'gradient', gradient } } }]);
-          validateDocument(model);
-          const first = writeNative(model, { nativeOrigin });
-          const read = readNative(first.bytes, date);
-          expect(compared(read.document)).toStrictEqual(compared(normalizeModel(model)));
-          expect(read.skipped).toStrictEqual([]);
-          expect(comparison(writeNative(read.document, { nativeOrigin }).bytes, first.bytes)).toStrictEqual([first.bytes.byteLength, -1]);
-        }),
-      );
-    },
-  );
+  ] as const)('reads every gradient back from $nativeOrigin data as its normalized form and writes the same bytes again', ({ nativeOrigin, compared }) => {
+    fc.assert(
+      fc.property(shaded, ({ shape: { subpath, start, end: finish }, stops: list, name }) => {
+        const gradient = { shape: { kind: 'linear', start, end: finish }, stops: list, ...(name === undefined ? null : { name }) } as const;
+        const model = board([{ kind: 'path', geometry: { subpaths: [subpath] }, fill: { paint: { kind: 'gradient', gradient } } }]);
+        validateDocument(model);
+        const first = writeNative(model, { nativeOrigin });
+        const read = readNative(first.bytes, date);
+        expect(compared(read.document)).toStrictEqual(compared(normalizeModel(model)));
+        expect(read.skipped).toStrictEqual([]);
+        expect(comparison(writeNative(read.document, { nativeOrigin }).bytes, first.bytes)).toStrictEqual([first.bytes.byteLength, -1]);
+      }),
+    );
+  });
 
-  // A parallelogram that extends 1.0000000000000018 pt along its ramp in model coordinates, and less than 1 pt in native ones once the top-left origin moves them down by the artboard height.
-  it.each([842, 595])('reads a path just over 1 pt along its ramp back from artboard-top-left data under an artboard %i pt high', height => {
+  // Shifting this parallelogram changes the last digit of its projected extent.
+  it.each([842, 595])('preserves the written projections under a top-left origin on an artboard %i pt high', height => {
     const subpath: Subpath = {
       start: [13.0581, 4.5945],
       segments: [
@@ -1132,28 +1130,28 @@ describe('gradient fills', () => {
     expect(writeNative(read, { nativeOrigin: 'artboard-top-left' }).bytes).toStrictEqual(first);
   });
 
-  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)(
-    'reads each of the bound’s extremes back from %s data with the ends written',
-    nativeOrigin => {
-      const stops: ReadonlyArray<GradientStop> = [
-        { offset: 0, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
-        { offset: 1, color: { kind: 'spot', spot: sky, tint: 0.3 } },
-      ];
-      const ends = EXTREMES.map(({ subpath, start, end: finish }) => {
-        const model = board([
-          {
-            kind: 'path',
-            geometry: { subpaths: [subpath] },
-            fill: { paint: { kind: 'gradient', gradient: { shape: { kind: 'linear', start, end: finish }, stops } } },
-          },
-        ]);
-        const first = writeNative(model, { nativeOrigin });
-        const read = readNative(first.bytes, date).document;
-        expect(writeNative(read, { nativeOrigin }).bytes).toStrictEqual(first.bytes);
-        const fill = firstFill(read);
-        return fill?.paint.kind === 'gradient' ? [fill.paint.gradient.shape.start, fill.paint.gradient.shape.end] : undefined;
-      });
-      expect(ends).toStrictEqual(EXTREMES.map(({ start, end: finish }) => [start, finish]));
-    },
-  );
+  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('reads extreme gradients from %s data with the same displacement', nativeOrigin => {
+    const stops: ReadonlyArray<GradientStop> = [
+      { offset: 0, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
+      { offset: 1, color: { kind: 'spot', spot: sky, tint: 0.3 } },
+    ];
+    const ends = EXTREMES.map(({ subpath, start, end: finish }) => {
+      const model = board([
+        {
+          kind: 'path',
+          geometry: { subpaths: [subpath] },
+          fill: { paint: { kind: 'gradient', gradient: { shape: { kind: 'linear', start, end: finish }, stops } } },
+        },
+      ]);
+      const first = writeNative(model, { nativeOrigin });
+      const read = readNative(first.bytes, date).document;
+      expect(writeNative(read, { nativeOrigin }).bytes).toStrictEqual(first.bytes);
+      const fill = firstFill(read);
+      const shape = fill?.paint.kind === 'gradient' ? fill.paint.gradient.shape : undefined;
+      return shape?.kind === 'linear'
+        ? [Number(shape.end[0]) - Number(shape.start[0]), Number(shape.end[1]) - Number(shape.start[1])].map(value => Math.round(value * 1e8))
+        : undefined;
+    });
+    expect(ends).toStrictEqual(EXTREMES.map(({ start, end: finish }) => [Math.round((finish[0] - start[0]) * 1e8), Math.round((finish[1] - start[1]) * 1e8)]));
+  });
 });

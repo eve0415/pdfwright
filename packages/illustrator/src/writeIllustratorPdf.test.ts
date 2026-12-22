@@ -149,7 +149,7 @@ describe('illustrator PDF writer', () => {
   });
 
   it('retains Japanese layer names in the native copy and wraps every visible layer in order', () => {
-    const names = ['プライマー', '白ベタ', 'デザイン', 'カットライン', '裏面', '裏白ベタ'];
+    const names = ['プライマー', '白ベタ', 'デザイン', 'デザイン', '裏面', '裏白ベタ'];
     const items = model.layers.flatMap(layer => layer.items);
     const layers: Array<Layer> = names.map((name, index) => ({
       name,
@@ -183,7 +183,7 @@ describe('illustrator PDF writer', () => {
         expect(name.bytes.subarray(0, 2)).toStrictEqual(Uint8Array.of(0xfe, 0xff));
         return decoder.decode(name.bytes);
       }),
-    ).toStrictEqual(['プライマー', '白ベタ', 'デザイン', 'カットライン', '裏白ベタ']);
+    ).toStrictEqual(['プライマー', '白ベタ', 'デザイン', 'デザイン', '裏白ベタ']);
     // The Layers panel lists the topmost layer first, so the presented order is the reverse of the paint order the groups are created in.
     expect(listOptionalContent(document).order).toStrictEqual(refs.items.toReversed().map(reference => ({ kind: 'group', reference, children: [] })));
 

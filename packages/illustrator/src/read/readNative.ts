@@ -4,6 +4,7 @@ import type {
   DashPattern,
   Fill,
   FillRule,
+  Gradient,
   GradientPaint,
   GradientStop,
   GradientStopColor,
@@ -13,6 +14,7 @@ import type {
   LineCap,
   LineJoin,
   Paint,
+  ObjectTransparency,
   PathGeometry,
   PathItem,
   Point,
@@ -26,7 +28,7 @@ import type {
   Subpath,
 } from '../model/illustratorDocument.ts';
 import type { CodedBlendMode } from '../native/blendModeCodes.ts';
-import type { GradientRamp, NativeOffset } from '../native/gradientRamp.ts';
+import type { GradientRamp } from '../native/gradientRamp.ts';
 import type { NativeOrigin } from '../native/nativeOrigin.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 import type { RefusedNativeKind, SkipLog, SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
@@ -35,16 +37,15 @@ import type { Length, PdfDate } from '@pdfwright/core';
 import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
 
 import { ARTBOARD_LIMIT } from '../model/artboardPages.ts';
-import { toGradientGrid } from '../model/gradientDefinitions.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { swatchPlate } from '../model/processSwatch.ts';
 import { singularMatrix } from '../model/rasterMatrix.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { DEFAULT_REGISTRATION_NAME, GRADIENT_EXTENT_LIMIT, GROUP_NESTING_LIMIT, rasterWithoutArea } from '../model/validateDocument.ts';
+import { DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT, rasterWithoutArea } from '../model/validateDocument.ts';
 import { blendModeOfCode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
-import { gradientRamp } from '../native/gradientRamp.ts';
+import { gradientRamp, canonicalLinear, radialRamp } from '../native/gradientRamp.ts';
 
 import { matchLiteralLine, parseNativeLiteral, parseNativeLiteralBytes, tokenizeNative } from './nativeTokenizer.ts';
 import { skipLog } from './skippedNativeContent.ts';
@@ -395,6 +396,7 @@ const parsePaint = ({ text, offset }: LineRecord): Paint => {
 
 /** A gradient definition as read: its name, its stops in ramp order, and the offset of the line that defines each spot stop. */
 interface GradientRead {
+  readonly kind: 'linear' | 'radial';
   readonly name: string;
   readonly stops: ReadonlyArray<GradientStop>;
   readonly spotOffsets: ReadonlyArray<readonly [SpotColor, number]>;
@@ -478,7 +480,7 @@ const readStop = (first: LineRecord, twin: LineRecord): StopRead => {
   return { color: { kind: 'spot', spot: color, tint: 1 - spotUnit(rgb[9], twin.offset) }, ...ramp };
 };
 
-// Reads the definition whose %AI5_BeginGradient line is record `index`: a linear gradient (type 0) of n stops, at least two, listed from the end of the ramp back, whose ramp points rise along the ramp from 0 to 100 (ISO 32000-1:2008, 7.10.4 orders a stitching function's bounds the same way) and whose midpoints lie from 13 to 87, but the last stop's, which is 50.
+// Files saved by Illustrator 28 to 31 list type 0 stops backwards and type 1 stops from the centre out.
 const readGradientDefinition = (records: ReadonlyArray<NativeRecord>, index: number, bytes: Uint8Array): GradientRead => {
   let next = index + 1;
   const take = (): LineRecord => {
@@ -493,7 +495,7 @@ const readGradientDefinition = (records: ReadonlyArray<NativeRecord>, index: num
   if (definition === undefined || spotNameKey(parseNativeLiteralBytes(definition[1] ?? '', head.offset)) !== spotNameKey(bytes)) {
     throw unsupported(`unsupported native gradient definition ${head.text}`, head.offset);
   }
-  if (definition[2] !== '0') {
+  if (definition[2] !== '0' && definition[2] !== '1') {
     throw unsupported(`unsupported native gradient type ${definition[2] ?? ''}`, head.offset);
   }
   const count = Number(definition[3]);
@@ -522,7 +524,8 @@ const readGradientDefinition = (records: ReadonlyArray<NativeRecord>, index: num
   if (name === '' || nameBytes !== undefined) {
     throw unsupported('native gradient name is not UTF-8 text the model can hold', head.offset);
   }
-  const ramp = written.toReversed();
+  const kind = definition[2] === '0' ? 'linear' : 'radial';
+  const ramp = kind === 'linear' ? written.toReversed() : written;
   const stops: Array<GradientStop> = [];
   let previous = 0;
   for (const [position, { color, midpoint, offset, at }] of ramp.entries()) {
@@ -541,7 +544,7 @@ const readGradientDefinition = (records: ReadonlyArray<NativeRecord>, index: num
     }
   }
   const spotOffsets = ramp.flatMap(({ color, at }) => (color.kind === 'spot' ? [[color.spot, at] as const] : []));
-  return { name, stops, spotOffsets };
+  return { kind, name, stops, spotOffsets };
 };
 
 const gradientLibrary = (records: ReadonlyArray<NativeRecord>): GradientLibrary => {
@@ -585,19 +588,20 @@ const gradientLibrary = (records: ReadonlyArray<NativeRecord>): GradientLibrary 
 };
 
 const GRADIENT_INSTANCE = [/^1 /u, /^ (\S+) 0 (\S+) (\S+) 1 0 0 1 0 0 1 Bg$/u] as const;
-const GRADIENT_MATRIX = /^(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) Xm$/u;
+const GRADIENT_MATRIX = /^(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (Xm|Bm)$/u;
 
-/** The lines that paint a gradient path: `Bg` and `Xm`. */
+/** The lines that paint a gradient path, including the zero highlight of a radial gradient. */
 interface GradientLines {
+  readonly radial: boolean;
   readonly bg: LineRecord;
   readonly xm: LineRecord;
 }
 
-// The ramp's ends are Xm·(x, 0) and Xm·(x + length, 0) on the grid of 0.0001 pt; the Bg and Xm lines the writer gives those ends on this path must be the lines read, byte for byte, so that a gradient written in another form, such as one whose Xm only scales and moves the frame while Bg's angle turns it, is refused rather than read as another ramp.
+// The absolute corner lies on the start line. Regenerate both lines to reject unsupported placements even when the direction agrees.
 const readGradientFill = (
   cursor: Cursor,
   subpath: Subpath,
-  { bg, xm }: GradientLines,
+  { radial, bg, xm }: GradientLines,
   library: GradientLibrary,
 ): { readonly paint: GradientPaint; readonly gradient: GradientRead } => {
   const instance = matchLiteralLine(bg.text, ...GRADIENT_INSTANCE);
@@ -606,34 +610,38 @@ const readGradientFill = (
   }
   const gradient = library.definition(parseNativeLiteralBytes(instance[1] ?? '', bg.offset), bg.offset);
   const matrix = GRADIENT_MATRIX.exec(xm.text);
-  if (matrix === null) {
-    throw unsupported(`unsupported native gradient matrix ${xm.text}`, xm.offset);
+  if (matrix === null || matrix[7] !== (radial ? 'Bm' : 'Xm') || radial !== (gradient.kind === 'radial')) {
+    throw unsupported('unsupported native gradient matrix', xm.offset);
   }
-  const [a, b, , , e, f] = numbers(matrix.slice(1, 7), xm.offset);
-  const x = real(instance[2], bg.offset);
-  const far = x + real(instance[4], bg.offset);
-  const end = (along: number): Point => [
-    toGradientGrid(cursor.modelX((a ?? 0) * along + (e ?? 0), xm.offset)),
-    toGradientGrid(cursor.modelY((b ?? 0) * along + (f ?? 0), xm.offset)),
-  ];
-  const start = end(x);
-  const finish = end(far);
-  // A ramp whose numbers the native copy cannot hold is out of range, as a native coordinate is.
-  const rampAt = (offset: NativeOffset): GradientRamp | undefined => {
-    try {
-      return gradientRamp(subpath, start, finish, offset);
-    } catch (error: unknown) {
-      if (error instanceof InvalidArgumentError) {
-        throw new ParseError('native gradient ramp is out of range', xm.offset);
-      }
-      throw error;
+  const [a = 0, b = 0, , , e = 0, f = 0] = numbers(matrix.slice(1, 7), xm.offset);
+  if (a === 0 && b === 0) {
+    throw unsupported('empty native gradient matrix', xm.offset);
+  }
+  const corner = [cursor.modelX(e, xm.offset), cursor.modelY(f, xm.offset)] as const;
+  const { stops, name } = gradient;
+  let value: Gradient;
+  let ramp: GradientRamp | undefined;
+  try {
+    if (radial) {
+      const shape = { kind: 'radial', center: corner, radius: a } as const;
+      value = { shape, stops, name };
+      ramp = radialRamp(subpath, shape, cursor.corner);
+    } else {
+      const shape = canonicalLinear(corner, [a, b]);
+      value = { shape, stops, name };
+      ramp = gradientRamp(subpath, shape.start, shape.end, cursor.corner);
     }
-  };
-  // The extent is measured on the model's coordinates, as validateDocument measures it, since measuring on the native ones can move it across the limit by a rounding.
-  const measured = rampAt([0, 0]);
-  const ramp = rampAt(cursor.corner);
-  if (measured === undefined || measured.extent < GRADIENT_EXTENT_LIMIT || ramp === undefined) {
-    throw unsupported('native gradient path extends less than 1 pt along its ramp', bg.offset);
+  } catch (error: unknown) {
+    if (error instanceof InvalidArgumentError) {
+      throw new ParseError('native gradient ramp is out of range', xm.offset);
+    }
+    if (error instanceof UnsupportedFeatureError) {
+      throw unsupported('unsupported native radial centre', xm.offset);
+    }
+    throw error;
+  }
+  if (ramp === undefined) {
+    throw unsupported('native gradient has no positive extent', bg.offset);
   }
   if (`${instance[2] ?? ''} 0 ${instance[3] ?? ''} ${instance[4] ?? ''} 1 0 0 1 0 0 1 Bg` !== ramp.bg) {
     throw unsupported(`native gradient instance ${bg.text} is not the one its ramp gives`, bg.offset);
@@ -641,7 +649,7 @@ const readGradientFill = (
   if (xm.text !== ramp.xm) {
     throw unsupported(`native gradient matrix ${xm.text} is not the one its ramp gives`, xm.offset);
   }
-  return { paint: { kind: 'gradient', gradient: { shape: { kind: 'linear', start, end: finish }, stops: gradient.stops, name: gradient.name } }, gradient };
+  return { paint: { kind: 'gradient', gradient: value }, gradient };
 };
 
 /** A paint or transparency line as read, with an identity that every line of an equal value shares, so that state compares without comparing colorant names. */
@@ -650,8 +658,10 @@ interface Tagged<T> {
   readonly id: number;
 }
 
-/** The last `Xy` transparency line read: the neutral `0 1 0 0 0 Xy`, the alpha-is-shape `0 1 0 0 1 Xy`, or any other. */
-type Transparency = { readonly kind: 'neutral' } | { readonly kind: 'alpha-is-shape' | 'other'; readonly line: string; readonly offset: number };
+type Transparency =
+  | { readonly kind: 'neutral' }
+  | { readonly kind: 'object'; readonly transparency: ObjectTransparency }
+  | { readonly kind: 'other'; readonly line: string };
 
 /** The paint, stroke and transparency state a painting operator uses. Each value is unset at the start of a layer, and an operator that uses an unset value is refused. */
 interface GraphicState {
@@ -892,7 +902,7 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
   return entries.length > 0;
 };
 
-// The first operand of an Xy line is a blend mode code, written as a decimal integer from 0, Normal, to 15, one for each of the sixteen blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137. A group's own line under the code of a blend mode whose code is known reads as that blend mode; a code other than 0 leaves anything else the line applies to out, as it does a group under a code whose mode is not confirmed, and any other first operand is unknown grammar.
+// Files saved by Illustrator 28 to 31 use a decimal blend code from 0 through 15 (ISO 32000-1:2008, 11.3.5).
 const TRANSPARENCY_LINE = /^(?:[0-9]|1[0-5]) (\S+) (\S+) (\S+) (\S+) Xy$/u;
 const CLIP_OR_LAYER_OPACITY = /^0 (\S+) 0 2 0 Xy$/u;
 // The layer trailer's transparency line under any blend mode code, so that the layer's own line ends the layer's items whatever its code.
@@ -902,11 +912,20 @@ const CLIP_BLEND = /^(?:[1-9]|1[0-5]) \S+ 0 2 0 Xy$/u;
 const GROUP_BLEND = /^(?:[1-9]|1[0-5]) \S+ [01] 0 0 Xy$/u;
 
 const transparencyOf = ({ text, offset }: LineRecord): Transparency => {
-  if (text === '0 1 0 0 0 Xy') {
+  const [code, alpha, third, fourth, shape] = text.split(' ');
+  const blendMode = blendModeOfCode(Number(code));
+  const opacity = real(alpha, offset);
+  if (blendMode === undefined || third !== '0' || fourth !== '0' || (shape !== '0' && shape !== '1') || opacity < 0 || opacity > 1) {
+    return { kind: 'other', line: text };
+  }
+  const alphaIsShape = shape === '1';
+  if (blendMode === 'Normal' && opacity === 1 && !alphaIsShape) {
     return { kind: 'neutral' };
   }
-  return { kind: text === '0 1 0 0 1 Xy' ? 'alpha-is-shape' : 'other', line: text, offset };
+  return { kind: 'object', transparency: { opacity, blendMode, alphaIsShape } };
 };
+
+const objectState = (value: Transparency): Pick<PathItem, 'transparency'> => (value.kind === 'object' ? { transparency: value.transparency } : {});
 
 const skipArtDictionary = (cursor: Cursor): void => {
   expectLine(cursor, '%_/ArtDictionary :');
@@ -991,7 +1010,7 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
     numbers(line.split(' ').slice(1, 5), offset);
     const record = cursor.takeRecord();
     const transparency = transparencyOf(record);
-    const value = tagged(state, transparency.kind === 'neutral' ? 'neutral' : line.split(' ').map(Number).join(' '), transparency);
+    const value = tagged(state, JSON.stringify(transparency), transparency);
     // A transparency line that no object uses before another replaces it would be lost, whether it was meant for the object before it or for the layer.
     const unused = state.unusedTransparency;
     if (unused !== undefined && state.graphic.transparency?.id !== value.id) {
@@ -1009,7 +1028,7 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
   return false;
 };
 
-/** How a path object ends: painted, filled with a gradient (`Bb`, `Bg`, `Xm`, `f` or `F`, `0 BB`), as a clipping path (`h W n`, or `H W N` for one left open), as a clipping path that also fills (`h W f`), unpainted (`n`, `N` or `H` alone), or as a guide (`(op) *`). */
+/** How a path object ends: painted, filled with a gradient (instance, `f` or `F`, `0 BB`), as a clipping path (`h W n`, or `H W N` for one left open), as a clipping path that also fills (`h W f`), unpainted (`n`, `N` or `H` alone), or as a guide (`(op) *`). */
 type PathEnding = 'fill' | 'gradient' | 'stroke' | 'fill-stroke' | 'clip' | 'filled-clip' | 'unpainted' | 'guide';
 
 const isClipEnding = (ending: PathEnding): boolean => ending === 'clip' || ending === 'filled-clip';
@@ -1051,6 +1070,10 @@ const parsePathEnding = (cursor: Cursor): PathEndingRead => {
   }
   // Adobe Illustrator File Format Specification (1998): Bb … BB paints a gradient instance; the path inside fills it, open or closed, and nothing else is read there.
   if (text === 'Bb') {
+    const radial = peekLine(cursor)?.endsWith(' Bh') === true;
+    if (radial) {
+      expectLine(cursor, '0 0 0 0 Bh');
+    }
     const bg = cursor.takeRecord();
     const xm = cursor.takeRecord();
     const fill = cursor.takeRecord();
@@ -1058,7 +1081,7 @@ const parsePathEnding = (cursor: Cursor): PathEndingRead => {
       throw unsupported(`unsupported native gradient path operator ${fill.text}`, fill.offset);
     }
     expectLine(cursor, '0 BB');
-    return { ending: 'gradient', closed: fill.text === 'f', operator, gradient: { bg, xm } };
+    return { ending: 'gradient', closed: fill.text === 'f', operator, gradient: { radial, bg, xm } };
   }
   if ((text === 'h' || text === 'H') && peekLine(cursor) === 'W') {
     cursor.takeLine();
@@ -1101,6 +1124,7 @@ const parsePathObject = (cursor: Cursor, state: LayerState): PathObject => {
 };
 
 interface Painting {
+  readonly transparency?: ObjectTransparency;
   readonly fill?: Fill;
   readonly stroke?: Stroke;
 }
@@ -1146,11 +1170,16 @@ const drawingOf = ({ subpath, ending, operator: { offset }, gradient }: PathObje
     }
     // The gradient sets no fill colour, and what fill state it leaves is not known, so a later path that fills without setting one is refused.
     setGraphic(state, 'fill', undefined);
-    if (transparency.kind !== 'neutral') {
+    if (transparency.kind === 'other') {
       return { skip: 'object-transparency', description: `native path under transparency ${transparency.line}` };
     }
     // A subpath of one point has no extent along the ramp, which readGradientFill has already refused.
-    return { painting: { fill: { paint: gradient, overprint: false } }, fillRule, locked: lock, signature: JSON.stringify(['gradient', fillRule, lock]) };
+    return {
+      painting: { ...objectState(transparency), fill: { paint: gradient, overprint: false } },
+      fillRule,
+      locked: lock,
+      signature: JSON.stringify(['gradient', fillRule, lock]),
+    };
   }
   if (ending === 'guide') {
     return { skip: 'guide', description: 'native guide' };
@@ -1179,8 +1208,7 @@ const drawingOf = ({ subpath, ending, operator: { offset }, gradient }: PathObje
   const stroke = ending === 'fill' ? undefined : strokeOf(state, offset);
   // The stroke is the same under either fill rule, so a stroked path that fills nothing needs none set.
   const fillRule = fill === undefined ? (state.fillRule ?? 'nonzero') : usedFillRule(state, offset);
-  if (transparency.kind !== 'neutral') {
-    // A path has no opacity, blending or knockout in the model, so only the neutral transparency line can be read.
+  if (transparency.kind === 'other') {
     return { skip: 'object-transparency', description: `native path under transparency ${transparency.line}` };
   }
   const { graphic } = state;
@@ -1210,7 +1238,7 @@ const drawingOf = ({ subpath, ending, operator: { offset }, gradient }: PathObje
   } else {
     painting = fill === undefined ? { stroke } : { fill, stroke };
   }
-  return { painting, fillRule, locked: lock, signature };
+  return { painting: { ...painting, ...objectState(transparency) }, fillRule, locked: lock, signature };
 };
 
 const pathItem = (geometry: PathGeometry, painting: Painting, locked: boolean): PathItem => ({ kind: 'path', locked, geometry, ...painting });
@@ -1284,7 +1312,7 @@ const readCompoundMembers = (
   }
 };
 
-// Follows 0 Ae and *u. Every member is drawn alike: painted with the same paints, fill rule and lock, or as a clipping path under the same fill rule.
+// Follows 0 Ae and *u. Every member is drawn alike: painted with the same paints, transparency, fill rule and lock, or as a clipping path under the same fill rule.
 interface CompoundPath {
   readonly geometry: PathGeometry;
   readonly drawing: Drawing;
@@ -1312,6 +1340,10 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
     }
   }
   const [first] = drawn;
+  // The model has one transparency for a compound path, so one whose members differ in it is left out.
+  if (drawn.some(({ drawing }) => JSON.stringify(drawing.painting?.transparency) !== JSON.stringify(first?.drawing.painting?.transparency))) {
+    unholdable ??= { skip: 'object-transparency', description: 'native compound path whose members differ in transparency' };
+  }
   // Members drawn differently are refused whether or not another member is left out, and a member painted with a paint the model cannot hold is compared too.
   const signed = members.filter(member => member.drawing.signature !== undefined);
   const mismatch = signed.find(member => member.drawing.signature !== signed[0]?.drawing.signature);
@@ -1362,7 +1394,6 @@ const matrixWithoutArea = (matrix: RasterMatrix, size: { readonly width: number;
 
 const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> | Unholdable => {
   const transparency = used(state, 'transparency', cursor.at()).value;
-  // A raster has no opacity, blending or knockout in the model; the alpha-is-shape line paints as the neutral one does outside a knockout group (ISO 32000-1:2008, 11.6.4.3).
   let unholdable: Unholdable | undefined =
     transparency.kind === 'other' ? { skip: 'object-transparency', description: `native raster under transparency ${transparency.line}` } : undefined;
   expectLine(cursor, '%AI5_File:');
@@ -1372,6 +1403,7 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
     throw unsupported('unsupported raster source', source.offset);
   }
   const declaration = cursor.takeRecord();
+  const gray = declaration.text === '/DeviceGray XN';
   const separation = matchLiteralLine(declaration.text, ...SEPARATION_DECLARATION);
   const process = matchLiteralLine(declaration.text, ...PROCESS_DECLARATION);
   let spot: { readonly nameBytes: Uint8Array; readonly components: readonly [number, number, number, number] } | undefined;
@@ -1393,16 +1425,15 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
     if (swatch === undefined) {
       unholdable ??= { skip: 'raster-colour', description: 'native raster in a named process colour' };
     }
-  } else if (declaration.text !== '/DeviceCMYK XN') {
+  } else if (!gray && declaration.text !== '/DeviceCMYK XN') {
     throw unsupported(`unsupported raster colour ${declaration.text}`, declaration.offset);
   }
-  // A process raster has one component, as a spot raster does.
-  const oneComponent = spot !== undefined || process !== undefined;
+  const tinted = spot !== undefined || process !== undefined;
   const matrixLine = cursor.takeRecord();
   const matrix = /^\[ (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) \] (\d+) (\d+) ([023]) Xh$/u.exec(matrixLine.text);
   const at = matrixLine.offset;
-  // The kind field is 0 on CMYK rasters and 2 or 3 on spot and process rasters, as observed in files saved by Illustrator 28 to 31 and in this package's output.
-  if (matrix === null || oneComponent === (matrix[9] === '0')) {
+  // The kind field is 0 on gray and CMYK rasters and 2 or 3 on spot and process rasters, as observed in files saved by Illustrator 28 to 31 and in this package's output.
+  if (matrix === null || tinted === (matrix[9] === '0')) {
     throw unsupported('unsupported native raster matrix', at);
   }
   const scaleX = real(matrix[1], at);
@@ -1424,8 +1455,8 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   if (placement.matrix !== undefined && (singularMatrix([scaleX, skewY, skewX, scaleY]) || matrixWithoutArea(placement.matrix, { width, height }, at))) {
     unholdable ??= { skip: 'raster-transform', description: 'native raster placed without area' };
   }
-  // The size line repeats the pixel size, then gives 8 bits per component and the component count, 4 for CMYK and 1 for a spot plate.
-  const components = oneComponent ? 1 : 4;
+  // The size line repeats the pixel size, then gives 8 bits per component and the component count, 4 for CMYK and 1 otherwise.
+  const components = gray || tinted ? 1 : 4;
   const sizeLine = cursor.takeRecord();
   const size = /^\[ [^\]]* \] 0 0 (\d+) (\d+) (\d+) (\d+) 8 (\d+) [01] /u.exec(sizeLine.text);
   if (size === null || size[1] !== matrix[7] || size[2] !== matrix[8] || size[3] !== matrix[7] || size[4] !== matrix[8] || size[5] !== String(components)) {
@@ -1450,10 +1481,9 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   }
   expectLine(cursor, '%AI5_EndRaster');
   const ending = cursor.takeRecord();
-  if (ending.text !== (oneComponent ? 'F' : 'N')) {
+  if (ending.text !== (tinted ? 'F' : 'N')) {
     throw unsupported(`unsupported native raster ending ${ending.text}`, ending.offset);
   }
-  // Each pixel has one byte for each component, so an opaque plane made for a raster saved without one is never longer than the colour plane read.
   if (data.color.length !== width * height * components) {
     throw new ParseError('raster colour plane does not hold one byte for each component of each pixel', data.offset);
   }
@@ -1464,26 +1494,36 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
     (fill?.kind !== 'spot' ||
       (fill.tint ?? 1) !== 1 ||
       spotNameKey(pageColorantBytes(fill.spot)) !== spotNameKey(spot.nameBytes) ||
-      fill.spot.alternate.space !== 'cmyk' ||
-      fill.spot.alternate.components.some((component, index) => component !== spot.components[index]))
+      (fill.spot.alternate.space === 'rgb' ? fill.spot.alternate.nativeCmyk : fill.spot.alternate.components).some(
+        (component, index) => component !== spot.components[index],
+      ))
   ) {
     throw unsupported('unsupported native spot raster', ending.offset);
   }
   if (unholdable !== undefined) {
     return unholdable;
   }
-  // A raster saved without an alpha plane is opaque.
-  const alpha = data.alpha ?? new Uint8Array(width * height).fill(255);
-  const locked = state.lock;
+  const base = {
+    kind: 'raster',
+    ...objectState(transparency),
+    locked: state.lock,
+    width,
+    height,
+    ...placement,
+    ...(data.alpha === undefined ? null : { alpha: data.alpha }),
+  } as const;
+  if (!tinted) {
+    return { ...base, color: { space: gray ? 'gray' : 'cmyk', samples: data.color } };
+  }
   // Files saved by Illustrator at compatibility 17 store a one-component raster of kind 2 as 255 less the Separation samples the page draws, which are ink amounts (ISO 32000-1:2008, 8.6.6.4, NOTE 5); by default this package writes a spot raster as kind 3 with the page's samples.
   const samples = matrix[9] === '2' ? invertedSamples(data.color) : data.color;
   if (swatch !== undefined) {
-    return { kind: 'raster', locked, width, height, ...placement, color: { space: 'process', swatch, samples, samplesAre: 'ink' }, alpha };
+    return { ...base, color: { space: 'process', swatch, samples, samplesAre: 'ink' } };
   }
   if (fill?.kind !== 'spot') {
-    return { kind: 'raster', locked, width, height, ...placement, color: { space: 'cmyk', samples: data.color }, alpha };
+    throw unsupported('missing spot raster fill', ending.offset);
   }
-  return { kind: 'raster', locked, width, height, ...placement, color: { space: 'spot', spot: fill.spot, samples, samplesAre: 'ink' }, alpha };
+  return { ...base, color: { space: 'spot', spot: fill.spot, samples, samplesAre: 'ink' } };
 };
 
 const isWriterLayerTrailer = (cursor: Cursor): boolean => {
@@ -1526,7 +1566,7 @@ interface ItemScope {
 }
 
 /**
- * Reads what follows a group's `U`, a clipping group's `Q` or another object that ends the same way: art dictionaries, then either `9 () XW`, or state lines and `0 0 Xd` with an `n () XW` line, in which case a transparency line among those state lines belongs to the object, as the writer's `0 a k 0 0 Xy` does. State lines not followed by `0 0 Xd` set state for the objects after the object, except a transparency line other than the neutral one, which is refused, since it may belong to the object. A named appearance, `n (name) XW`, or a transparency a group cannot hold leaves the object out.
+ * Reads what follows a group's `U`, a clipping group's `Q` or another object that ends the same way: art dictionaries, then either `9 () XW`, or state lines and `0 0 Xd` with an `n () XW` line, in which case a transparency line among those state lines belongs to the object, as the writer's `0 a k 0 0 Xy` does. State lines not followed by `0 0 Xd` set state for the objects after the object, except ambiguous non-neutral transparency. The raster state before %AI5_File: belongs to the raster. A named appearance, `n (name) XW`, or a transparency a group cannot hold leaves the object out.
  */
 const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip', scope: ItemScope['ending'], first: boolean): Appearance | Unholdable => {
   const neutral = { opacity: 1, isolated: false, blendMode: 'Normal' } as const;
@@ -1549,6 +1589,20 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   while (!isWriterLayerTrailer(cursor)) {
     const record = cursor.peek();
     if (record?.kind === 'line' && TRANSPARENCY_LINE.test(record.text)) {
+      // The writer puts Xy before the raster's stroke defaults, fill rule and source marker, even after a bare U.
+      const style = cursor.peekOffset(1);
+      const rule = cursor.peekOffset(2);
+      const source = cursor.peekOffset(3);
+      if (
+        style?.kind === 'line' &&
+        style.text === '0 J 0 j 1 w 10 M []0 d' &&
+        rule?.kind === 'line' &&
+        rule.text === '0 XR' &&
+        source?.kind === 'line' &&
+        source.text === '%AI5_File:'
+      ) {
+        break;
+      }
       transparency = record;
     }
     const line = peekLine(cursor);

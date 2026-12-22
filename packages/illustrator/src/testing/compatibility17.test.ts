@@ -37,6 +37,7 @@ const withPlanes = (document: IllustratorDocument<Uint8Array>, rows: number): Il
       case 'cmyk': {
         return { space: 'cmyk', samples: plane(item.color.samples, item, 4) };
       }
+      case 'gray':
       case 'process': {
         return { ...item.color, samples: plane(item.color.samples, item, 1) };
       }
@@ -48,7 +49,7 @@ const withPlanes = (document: IllustratorDocument<Uint8Array>, rows: number): Il
   const compressed = (item: Item<Uint8Array>): Item => {
     switch (item.kind) {
       case 'raster': {
-        return { ...item, color: color(item), alpha: plane(item.alpha, item, 1) };
+        return { ...item, color: color(item), ...(item.alpha === undefined ? null : { alpha: plane(item.alpha, item, 1) }) };
       }
       case 'clipGroup':
       case 'group': {
@@ -138,6 +139,9 @@ describe('the native form of compatibility 17', () => {
         return [];
       }
       const { width, height, color, alpha } = item;
+      if (alpha === undefined) {
+        throw new Error('missing alpha');
+      }
       const ink = color.space === 'spot' ? new Uint8Array(width * height).fill(255) : undefined;
       const samples = ink ?? (color.space === 'cmyk' ? color.samples : new Uint8Array());
       return [{ length: samples.length + alpha.length, digests: [md5(samples), md5(alpha)] }];

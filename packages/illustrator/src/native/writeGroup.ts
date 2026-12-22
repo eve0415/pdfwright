@@ -8,7 +8,7 @@ import { blendModeCode, isCodedBlendMode } from './blendModeCodes.ts';
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { fillRuleLine, writeNativeGeometry } from './writePath.ts';
 
-/** Whether the last `Xy` line written in the native stream is the neutral `0 1 0 0 0 Xy`, which every path and raster writes, or another, which a group's or a layer's transparency trailer writes. */
+/** Whether the last `Xy` line written in the native stream is the neutral `0 1 0 0 0 Xy`, or another. */
 export interface TransparencyState {
   value: 'neutral' | 'other';
 }
@@ -24,7 +24,9 @@ export interface WriteGroupOptions {
 
 /**
  * Writes a clipping group with its clipping path after the painted items.
- * A clipping path writes `XR` only when its fill rule differs from the one its layer last selected, as the clipping paths in Illustrator 30.8.2 saves carry no `XR`. When the last `Xy` line written before it is not the neutral one, as after a group's or a layer's transparency trailer, it writes the neutral `0 1 0 0 0 Xy` first, in the place a path's own state gives that line, so that the clipping path does not stand under the earlier line. A closed clipping subpath ends with `h W n` and an open one with `H W N`, the grammar the reader accepts from files saved by Illustrator 28 to 31. A clip of several subpaths is a compound path whose members each end that way; those saves contain no compound clipping path, so this form is inferred from their compound paths.
+ * The clip sets XR only when its fill rule changes and resets a non-neutral Xy before clipping.
+ * Files saved by Illustrator 28 to 31 end closed clipping subpaths with `h W n` and open ones with `H W N`.
+ * A compound clip repeats those endings, inferred from the compound paths in those files.
  */
 export const writeClipGroup = (writer: NativeWriter, group: ClipGroup, options: WriteGroupOptions): void => {
   const state = options.fillRuleState ?? { value: 'nonzero' };

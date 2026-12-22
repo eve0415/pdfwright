@@ -21,6 +21,7 @@ import {
   contiguousStreamBytes,
   createDocument,
   createImagePlaneEncoder,
+  imagePlaneFromFlate,
   joinFlateRuns,
   loadDocument,
   pdfDate,
@@ -243,6 +244,31 @@ const shadedArtwork = (end: GradientStopColor = { kind: 'spot', spot: cut, tint:
 };
 
 describe('attachIllustratorData', () => {
+  it('reads repeated layers with gray, spot, process and CMYK planes without alpha', () => {
+    const base = { kind: 'raster', width: 3, height: 1, bounds: { x: 3, y: 5, width: 9, height: 2 } } as const;
+    const spot: SpotColor = { name: 'Sky', alternate: { space: 'rgb', components: [0.4, 0.7, 1], nativeCmyk: [0.6, 0.3, 0, 0] } };
+    const gray = plane(plateSamples, 3, 1, 1);
+    const compressed = contiguousStreamBytes(joinFlateRuns([gray.run]));
+    const digestless = imagePlaneFromFlate({ width: 3, height: 1, components: 1 }, compressed, { md5: false });
+    const items: ReadonlyArray<Item> = [
+      { ...base, color: { space: 'gray', samples: digestless } },
+      { ...base, color: { space: 'gray', samples: gray }, alpha: Uint8Array.of(0, 71, 250) },
+      { ...base, color: { space: 'spot', spot, samples: digestless, samplesAre: 'complement' } },
+      { ...base, color: { space: 'process', swatch: black, samples: plateSamples } },
+      { ...base, color: { space: 'cmyk', samples: designSamples.subarray(0, 12) } },
+    ];
+    const model = {
+      ...artwork(),
+      layers: [
+        { name: 'Art', items },
+        { name: 'Art', items: [...items].reverse() },
+      ],
+    };
+    const read = readIllustratorPdf(attached(model).full);
+    expect(read.document).toStrictEqual(normalizeModel(model));
+    expect(read.skipped).toStrictEqual([]);
+  });
+
   it('writes the native copy of compatibility 17 that reads back as the model after a full and an incremental save', () => {
     const model = artwork();
     const { full, incremental } = attached(model);
@@ -351,9 +377,9 @@ describe('attachIllustratorData', () => {
         { x: 300, width: 200, height: 100 },
       ],
     };
-    const duplicateLayers: IllustratorDocument = { ...artwork(), layers: [...artwork().layers, ...artwork().layers] };
+    const invalidLayers: IllustratorDocument = { ...artwork(), layers: [{ name: '', items: [] }] };
     const cases = [
-      { case: 'an invalid model', pdf: source, model: duplicateLayers, error: ValidationError, field: { reason: 'illustrator-model' } },
+      { case: 'an invalid model', pdf: source, model: invalidLayers, error: ValidationError, field: { reason: 'illustrator-model' } },
       { case: 'two pages', pdf: twoPages, model: artwork(), error: ValidationError, field: { reason: 'illustrator-page-count' } },
       { case: 'no page', pdf: zeroPages, model: artwork(), error: ValidationError, field: { reason: 'illustrator-page-count' } },
       {
@@ -437,7 +463,7 @@ describe('attachIllustratorData', () => {
       };
       expect(artboards).toThrow(UnsupportedFeatureError);
       expect(artboards).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
-      const invalidTwoArtboards = { ...twoArtboards, layers: duplicateLayers.layers };
+      const invalidTwoArtboards = { ...twoArtboards, layers: invalidLayers.layers };
       const invalid = (): void => {
         attachIllustratorData(loadDocument(twoPages), invalidTwoArtboards);
       };

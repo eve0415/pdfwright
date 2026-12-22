@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Item, Layer, LinearGradient, PathItem, SpotColor, Subpath } from '../model/illustratorDocument.ts';
+import type { Gradient, IllustratorDocument, Item, Layer, LinearGradient, PathItem, SpotColor, Subpath } from '../model/illustratorDocument.ts';
 
 import { ValidationError, pdfDate } from '@pdfwright/core';
 import fc from 'fast-check';
@@ -63,6 +63,7 @@ describe('layer XML identifiers', () => {
   });
 
   it.each([
+    { case: 'two identical names', names: ['A%', 'A%'], expected: ['A_x25_', 'A_x25__1_'] },
     // A percent sign and the space-delimited text of its escape both escape to A_x25_.
     { case: 'two names whose escaped names agree', names: ['A%', 'A x25 '], expected: ['A_x25_', 'A_x25__1_'] },
     { case: 'the same two names in the other order', names: ['A x25 ', 'A%'], expected: ['A_x25_', 'A_x25__1_'] },
@@ -77,11 +78,6 @@ describe('layer XML identifiers', () => {
     const { bytes } = writeNative(namedLayers(names));
     expect(xmlIdentifiers(bytes)).toStrictEqual(expected);
     expect(readNative(bytes, date).document.layers.map(layer => layer.name)).toStrictEqual(names);
-  });
-
-  it('still refuses two layers with the same name', () => {
-    expect(() => writeNative(namedLayers(['A%', 'A%']))).toThrow(ValidationError);
-    expect(() => writeNative(namedLayers(['A%', 'A%']))).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
   });
 });
 
@@ -260,7 +256,7 @@ const alpha: LinearGradient = {
   ],
   name: 'Alpha',
 };
-const shaded = (gradient: LinearGradient): PathItem => ({ kind: 'path', geometry: path.geometry, fill: { paint: { kind: 'gradient', gradient } } });
+const shaded = (gradient: Gradient): PathItem => ({ kind: 'path', geometry: path.geometry, fill: { paint: { kind: 'gradient', gradient } } });
 const shadedDocument: IllustratorDocument = {
   ...document,
   layers: [
@@ -282,6 +278,17 @@ const grey = twoStops([0, 0, 0, 0.4], [0, 1, 0, 0]);
 const unnamed = (stops: LinearGradient['stops']): PathItem => shaded({ shape: zeta.shape, stops });
 
 describe('gradient definitions', () => {
+  it('names radial and linear definitions separately and writes radial stops from the centre out', () => {
+    const radial = { shape: { kind: 'radial', center: [6, 7], radius: 3 }, stops: zeta.stops } as const;
+    const model = { ...document, gradientName: 'Ramp', layers: [{ name: 'Art', items: [shaded(radial), unnamed(radial.stops)] }] };
+    const lines = text(writeNative(model).bytes);
+    expect(between(lines, '(Ramp) 1 2 Bd', '%AI5_EndGradient')).toBe(
+      '(Ramp) 1 2 Bd\r[\r1 0 0 0 1 1 6 35 0 %_BS\r%_1 0 0 0 1 1 6 35 0 Bs\r0 0 0 1 1 1 6 50 100 %_BS\r%_0 0 0 1 1 1 6 50 100 Bs\rBD\r',
+    );
+    expect(lines).toContain('(Ramp 2) 0 2 Bd\r');
+    expect(lines).toContain('Bb\r0 0 0 0 Bh\r1 (Ramp) 0 0 0 0.6 1 0 0 1 0 0 1 Bg\r3 0 0 -3 6 7 Bm\rf\r0 BB\r');
+  });
+
   it('writes each definition once in name order, its stops from the end of the ramp back with a commented twin each', () => {
     expect(between(text(writeNative(shadedDocument).bytes), '%%BeginSetup', '%AI5_BeginPalette')).toBe(
       [

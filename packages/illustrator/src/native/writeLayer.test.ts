@@ -32,6 +32,13 @@ const render = (layer: Layer, index = 0, xmlIdentifier = escapeXmlIdentifier(lay
 };
 
 describe('native layers', () => {
+  it('sets transparency once per compound path or raster and resets it before clipping', () => {
+    const transparency = { blendMode: 'Screen', opacity: 0.27, alphaIsShape: true } as const;
+    const compound = { ...path, geometry: { subpaths: [square, square] }, transparency };
+    const items: ReadonlyArray<Item> = [compound, { ...raster, transparency: { opacity: 0.6 } }];
+    const lines = render({ name: 'Layer', items: [{ kind: 'clipGroup', clip: path.geometry, items }] }).split('\r');
+    expect(lines.filter(line => line.endsWith(' Xy') || line === 'W')).toStrictEqual(['2 0.27 0 0 1 Xy', '0 0.6 0 0 0 Xy', '0 1 0 0 0 Xy', 'W']);
+  });
   it('cycles through all five default layer colours before repeating', () => {
     const colours = ['79 128 255', '255 79 79', '79 255 79', '79 79 255', '255 79 255', '79 128 255'];
     expect(colours.map((_, index) => render({ name: 'A', items: [] }, index))).toStrictEqual(

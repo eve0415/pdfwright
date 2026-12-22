@@ -9,8 +9,9 @@ import type {
   IllustratorDocument,
   Item,
   Layer,
-  LinearGradient,
+  Gradient,
   Paint,
+  ObjectTransparency,
   PathGeometry,
   PathItem,
   Point,
@@ -25,11 +26,12 @@ import type {
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
-import { gradientDefinitions, rampPercent, toGradientGrid } from '../model/gradientDefinitions.ts';
+import { gradientDefinitions, rampPercent } from '../model/gradientDefinitions.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { sampleBytes } from '../model/rasterPlanes.ts';
 import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
+import { canonicalLinear, linearVector } from '../native/gradientRamp.ts';
 
 const number = (value: Coordinate): number => Number(formatNativeNumber(value));
 const rawNumber = coordinateNumber;
@@ -106,9 +108,7 @@ const stop = (value: GradientStop, index: number, stops: ReadonlyArray<GradientS
   return index === stops.length - 1 ? { offset, color } : { offset, midpoint: Number(rampPercent(value.midpoint ?? 0.5)) / 100, color };
 };
 
-const gridPoint = (value: Point): Point => [toGradientGrid(rawNumber(value[0])), toGradientGrid(rawNumber(value[1]))];
-
-type GradientNames = ReadonlyMap<LinearGradient, string>;
+type GradientNames = ReadonlyMap<Gradient, string>;
 
 const fill = (value: Fill, gradientNames: GradientNames): Fill => {
   if (value.paint.kind !== 'gradient') {
@@ -119,15 +119,14 @@ const fill = (value: Fill, gradientNames: GradientNames): Fill => {
   if (name === undefined) {
     throw new Error('gradient has no name');
   }
+  const common = { name, stops: gradient.stops.map(stop) };
+  const { shape } = gradient;
+  const normalized: Gradient =
+    shape.kind === 'radial'
+      ? { ...common, shape: { kind: 'radial', center: point(shape.center), radius: number(shape.radius) } }
+      : { ...common, shape: canonicalLinear([number(shape.start[0]), number(shape.start[1])], linearVector(shape.start, shape.end)) };
   return {
-    paint: {
-      kind: 'gradient',
-      gradient: {
-        shape: { kind: 'linear', start: gridPoint(gradient.shape.start), end: gridPoint(gradient.shape.end) },
-        stops: gradient.stops.map(stop),
-        name,
-      },
-    },
+    paint: { kind: 'gradient', gradient: normalized },
     overprint: false,
   };
 };
@@ -191,8 +190,8 @@ const placement = (value: RasterItem): RasterPlacement => {
 
 const raster = (value: RasterItem): RasterItem<Uint8Array> => {
   const color =
-    value.color.space === 'cmyk'
-      ? { space: 'cmyk' as const, samples: new Uint8Array(sampleBytes(value.color.samples)) }
+    value.color.space === 'cmyk' || value.color.space === 'gray'
+      ? { space: value.color.space, samples: new Uint8Array(sampleBytes(value.color.samples)) }
       : value.color.space === 'process'
         ? {
             space: 'process' as const,
@@ -216,18 +215,24 @@ const raster = (value: RasterItem): RasterItem<Uint8Array> => {
     height: value.height,
     ...placement(value),
     color,
-    alpha: new Uint8Array(sampleBytes(value.alpha)),
+    ...(value.alpha === undefined ? null : { alpha: new Uint8Array(sampleBytes(value.alpha)) }),
   };
 };
 
+const objectState = (value: ObjectTransparency | undefined) => {
+  const opacity = number(value?.opacity ?? 1);
+  const blendMode = value?.blendMode ?? 'Normal';
+  const alphaIsShape = value?.alphaIsShape ?? false;
+  return opacity === 1 && blendMode === 'Normal' && !alphaIsShape ? {} : { transparency: { opacity, blendMode, alphaIsShape } };
+};
 const item = (value: Item, gradientNames: GradientNames): Item<Uint8Array> => {
   const child = (entry: Item): Item<Uint8Array> => item(entry, gradientNames);
   switch (value.kind) {
     case 'path': {
-      return path(value, gradientNames);
+      return { ...path(value, gradientNames), ...objectState(value.transparency) };
     }
     case 'raster': {
-      return raster(value);
+      return { ...raster(value), ...objectState(value.transparency) };
     }
     case 'clipGroup': {
       return { kind: 'clipGroup', locked: value.locked ?? false, clip: geometry(value.clip), items: value.items.map(child) };
@@ -280,7 +285,7 @@ const bleedSides = (bleed: Bleed): Bleed =>
     ? { top: number(bleed), right: number(bleed), bottom: number(bleed), left: number(bleed) }
     : { top: number(bleed.top), right: number(bleed.right), bottom: number(bleed.bottom), left: number(bleed.left) };
 
-/** Materializes defaults and the native writer's decimal rounding for comparison with its reader, including each gradient's name, its ends on the 0.0001 pt grid and its offsets and midpoints through their written percentages, which gives a registration name only when a path paints registration under a name other than the default. */
+/** Materializes defaults and the native writer's decimal rounding for comparison with its reader, including each gradient's name, its canonical placement and its offsets and midpoints through their written percentages, which gives a registration name only when a path paints registration under a name other than the default. */
 export const normalizeModel = (document: IllustratorDocument): IllustratorDocument<Uint8Array> => {
   const { names } = gradientDefinitions(document);
   const normalized: IllustratorDocument<Uint8Array> = {

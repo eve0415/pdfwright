@@ -68,6 +68,13 @@ const artboardIdentifier = (samplesAre: 'ink' | 'complement') =>
 const contains = (haystack: Uint8Array, needle: Uint8Array): boolean => latin1(haystack).includes(latin1(needle));
 
 describe('one-component rasters of complement samples', () => {
+  it.each(forms)('draws a raster without alpha opaque under %s', compatibility => {
+    const opaque = rasterOf('process', planeOf(complement), 'complement', new Uint8Array(6).fill(255));
+    const bare: RasterItem = { kind: 'raster', width: 3, height: 2, bounds: { x: 0, y: 0, width: 3, height: 2 }, color: opaque.color };
+    const draw = (item: RasterItem) => pixels(writeIllustratorPdf(documentOf([item]), { compatibility }));
+    expect(draw(bare)).toStrictEqual(draw(opaque));
+  });
+
   // The form of the PDF stores a spot raster as kind 3 with the ink amounts, and every other one-component raster as kind 2 with 255 less each.
   it.each(forms.flatMap(compatibility => spaces.map(space => ({ compatibility, space }))))(
     'store what ink samples store, with their kind, and read back as the ink amounts, in the $space form of $compatibility',
@@ -83,7 +90,9 @@ describe('one-component rasters of complement samples', () => {
       expect(read.map(({ native }) => rasters(native))).toStrictEqual([expected, expected, expected]);
       const colors = read.map(({ document }) => {
         const item = document.layers[0]?.items[0];
-        return item?.kind === 'raster' && item.color.space !== 'cmyk' ? { samples: item.color.samples, samplesAre: item.color.samplesAre } : undefined;
+        return item?.kind === 'raster' && (item.color.space === 'spot' || item.color.space === 'process')
+          ? { samples: item.color.samples, samplesAre: item.color.samplesAre }
+          : undefined;
       });
       expect(colors).toStrictEqual(Array.from({ length: 3 }, () => ({ samples: ink, samplesAre: 'ink' })));
       expect(read.map(({ skipped }) => skipped)).toStrictEqual([[], [], []]);
@@ -106,6 +115,24 @@ describe('one-component rasters of complement samples', () => {
     const document = documentOf([rasterOf('spot', complement, 'complement'), rasterOf('process', planeOf(complement), 'complement', planeOf(alpha))]);
     expect(readIllustratorPdf(writeIllustratorPdf(document, { compatibility })).document).toStrictEqual(normalizeModel(document));
     expect(normalizeModel(document)).toStrictEqual(normalizeModel(documentOf([rasterOf('spot', ink, 'ink'), rasterOf('process', ink, 'ink')])));
+  });
+
+  it('reuses compressed gray and RGB spot planes in the attached form', () => {
+    const spot: SpotColor = { name: 'Sky', alternate: { space: 'rgb', components: [0.2, 0.6, 1], nativeCmyk: [0.8, 0.3, 0, 0] } };
+    const base = { kind: 'raster', width: 3, height: 2, bounds: { x: 0, y: 0, width: 3, height: 2 } } as const;
+    const light = planeOf(ink, { md5: false });
+    const dark = planeOf(complement);
+    const document = documentOf([
+      { ...base, color: { space: 'gray', samples: light } },
+      { ...base, color: { space: 'spot', spot, samples: dark }, alpha: light },
+      { ...base, color: { space: 'spot', spot, samples: light, samplesAre: 'complement' } },
+    ]);
+    const { runs } = writeNativeRuns(document, { compatibility: 'illustrator-17' }, prepareDocument(document));
+    expect(runs).toHaveLength(8);
+    expect(runs[1]).toBe(light.run);
+    expect(runs[3]).toBe(dark.run);
+    expect(runs[4]).toBe(light.run);
+    expect(runs[6]).toBe(light.run);
   });
 
   // Counted without a double: the native copy holds the runs it is given, so the caller's runs in it show that the plane was not compressed again.

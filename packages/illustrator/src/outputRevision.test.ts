@@ -233,7 +233,7 @@ const rawFrame = (bytes: Uint8Array): Uint8Array => {
 };
 
 // A page core draws at the artboard's size, with the plated artwork's native copy attached and saved in full.
-const attachedPage = (): Uint8Array<ArrayBuffer> => {
+const attachedPage = (model: IllustratorDocument = plated): Uint8Array<ArrayBuffer> => {
   const page = createDocument();
   page.addPage({ mediaBox: rect(pt(0), pt(0), pt(40), pt(35)) }).draw(content => {
     content.fillColor(cmyk(0, 0.24, 0.65, 0.1));
@@ -241,7 +241,7 @@ const attachedPage = (): Uint8Array<ArrayBuffer> => {
     content.fill('nonzero');
   });
   const document = loadDocument(page.save().toBytes());
-  const { digest } = attachIllustratorData(document, plated);
+  const { digest } = attachIllustratorData(document, model);
   return document.save({ mode: 'full', fileIdentifier: [digest, digest] }).toBytes();
 };
 
@@ -259,6 +259,34 @@ it('pins the Illustrator output revision and written PDF bytes', async () => {
       artboards: await sha256(writeIllustratorPdf(severalArtboards)),
       platedCompatibility17: await sha256(writeIllustratorPdf(plated, { compatibility: 'illustrator-17' })),
       attachedCompatibility17: await sha256(attachedPage()),
+      linearGradient: await sha256(
+        attachedPage({
+          ...artwork,
+          layers: [
+            {
+              name: 'Ramp',
+              items: [
+                {
+                  kind: 'path',
+                  geometry,
+                  fill: {
+                    paint: {
+                      kind: 'gradient',
+                      gradient: {
+                        shape: { kind: 'linear', start: [4, 8], end: [21, 17] },
+                        stops: [
+                          { offset: 0, color: { kind: 'process', cmyk: [0, 1, 0, 0] } },
+                          { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      ),
       registration: await sha256(writeIllustratorPdf(registration)),
       matrixRasters: await sha256(writeIllustratorPdf(matrixRasters)),
     },

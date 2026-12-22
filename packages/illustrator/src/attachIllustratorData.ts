@@ -23,7 +23,7 @@ import { writeNativeCopy } from './native/writeNative.ts';
 export interface AttachIllustratorDataOptions {
   /** ASCII Creator comment in the native header; `Adobe Illustrator(R) 17.0` by default, as the form of compatibility 17 writes. */
   readonly creator?: string;
-  /** Deflate level, 0 to 9, of the native copy's text and of the raster planes the call compresses from arrays; 6 by default. A plane given as an `ImagePlane` keeps its own run. */
+  /** Deflate level, 0 to 9, of the native copy's text and of the raster planes the call compresses from arrays; 6 by default. An ImagePlane keeps its run when its samples already have the native packing. */
   readonly level?: DeflateOptions['level'];
 }
 
@@ -95,6 +95,7 @@ const readPieceInfo = (document: LoadedDocument, page: LoadedPage, pageEntries: 
 /**
  * Writes the Illustrator-native copy of `model` into the page-piece data of the document's only page, in the form of files saved by Illustrator at compatibility 17, and sets the page's `LastModified` to the model's `lastModified`, which the Illustrator entry carries too (ISO 32000-1:2008, 14.5).
  *
+ * The native copy accepts linear and centred radial gradients, path and raster transparency, gray rasters and RGB-alternate spot rasters. All rasters may omit alpha.
  * The function draws nothing and reads neither the page's content nor its resources; it reads only the boxes the size check needs, and changes none of them. The caller keeps the page and the artwork the same, since a PDF reader shows the page and Illustrator edits the native copy. A spot whose `nameBytes` are not its name in UTF-8 is recovered by `readIllustratorPdf` only from a page that paints it under those bytes.
  *
  * Every check runs before the document changes, in this order: the options, where a value other than an object or undefined, a `level` that is not an integer from 0 to 9 and a `creator` that is not printable ASCII raise `InvalidArgumentError`; the model, which `ValidationError` with reason `illustrator-model` refuses as `writeIllustratorPdf` does, with miter limits and dashes judged at ten fractional digits, since no page is drawn; a model of more than one artboard, `UnsupportedFeatureError` with reason `illustrator-artboards`; a document of other than one page, `ValidationError` with reason `illustrator-page-count`; a page whose TrimBox, reduced to its MediaBox and scaled by its UserUnit, differs from the artboard by more than 0.005 pt on a side, `ValidationError` with reason `illustrator-page-size`; and a page PieceInfo that is not a dictionary, or that names the page or its resource dictionary, its own or inherited, `ParseError`. Unknown option keys are ignored.

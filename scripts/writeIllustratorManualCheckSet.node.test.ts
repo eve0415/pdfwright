@@ -20,6 +20,8 @@ import {
   attachedPageManualCheckModel,
   blendManualCheckModel,
   gradientManualCheckModel,
+  radialManualCheckModel,
+  objectManualCheckModel,
   manualCheckModel,
   nonPrintingLayerManualCheckModel,
   matrixRasterManualCheckModel,
@@ -421,6 +423,32 @@ describe('illustrator manual-check file set', () => {
       // Seven definitions: the first is used twice and the unnamed one takes the default name.
       expect(latin1.decode(read.native)).toContain('\r7 Bn\r');
       expect(latin1.decode(read.native)).toContain('\r%AI5_BeginGradient: (Unnamed gradient)\r');
+    });
+  });
+
+  it('attaches radial, transparency and raster checks with distinct layers of the same name', async () => {
+    await withManualCheckSet(async directory => {
+      const radial = readIllustratorPdf(await readFile(path.join(directory, '23-radial.ai')));
+      const objects = readIllustratorPdf(await readFile(path.join(directory, '24-objects.ai')));
+      expect(radial.document).toStrictEqual(normalizeModel(radialManualCheckModel()));
+      expect(objects.document).toStrictEqual(normalizeModel(objectManualCheckModel()));
+      expect(radial.skipped).toStrictEqual([]);
+      expect(objects.skipped).toStrictEqual([]);
+      expect(
+        radial.document.layers.map(layer =>
+          layer.items.map(item => (item.kind === 'path' && item.fill?.paint.kind === 'gradient' ? item.fill.paint.gradient.name : undefined)),
+        ),
+      ).toStrictEqual([['Farbverlauf', 'Farbverlauf 2']]);
+      expect(objects.document.layers.map(layer => layer.name)).toStrictEqual(['Art', 'Art']);
+      expect(
+        objects.document.layers.flatMap(layer =>
+          layer.items.map(item => (item.kind === 'raster' ? [item.color.space, item.alpha, item.transparency] : item.kind)),
+        ),
+      ).toStrictEqual([
+        ['gray', undefined, undefined],
+        ['spot', Uint8Array.of(255, 192, 128, 64), { blendMode: 'Multiply', opacity: 0.7, alphaIsShape: true }],
+        'path',
+      ]);
     });
   });
 

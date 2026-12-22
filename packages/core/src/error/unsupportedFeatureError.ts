@@ -23,11 +23,13 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `icc-mpet` — The ICC profile uses multi-process element tags.
  * - `icc-version-5` — The ICC profile uses version 5.
  * - `illustrator-artboards` — The Illustrator artwork has more than one artboard and is to be written in the form of compatibility 17 or with its native origin at the artboard's upper-left corner.
- * - `illustrator-blend-mode` — An Illustrator group has a blend mode whose native code is not confirmed.
- * - `illustrator-gradient` — An Illustrator gradient fill is to be written with a drawn page, which cannot paint a shading, or with a stroke, overprint or more than one subpath, which its native form cannot hold.
+ * - `illustrator-blend-mode` — An Illustrator group, path or raster has a blend mode whose native code is not confirmed.
+ * - `illustrator-raster-gray` — A gray raster requires a supplied page.
+ * - `illustrator-object-transparency` — Object transparency requires a supplied page.
+ * - `illustrator-gradient` — A gradient requires a supplied page, one subpath, no stroke or overprint and a centred circle for a radial fill.
  * - `illustrator-layer-print` — An Illustrator layer that is shown but does not print is to be written with a drawn page, which cannot mark a layer as not printing.
  * - `illustrator-raster-process-swatch` — An Illustrator raster tints a process swatch that is not one process colorant at full tint.
- * - `illustrator-raster-spot-alternate` — The Illustrator artwork has a spot raster with an RGB alternate.
+ * - `illustrator-raster-spot-alternate` — A spot raster with an RGB alternate requires a supplied page.
  * - `illustrator-stroke-transform` — A stroke drawn under a matrix would be an ellipse whose edge moves by more than 0.01 pt between its axes, or would move its miter joins or dashes by as much, which an Illustrator stroke of one width and dash cannot draw.
  * - `jpeg-12-bit` — The JPEG uses 12-bit samples.
  * - `jpeg-arithmetic` — The JPEG uses arithmetic coding.
@@ -82,6 +84,8 @@ export type UnsupportedFeatureReason =
   | 'icc-version-5'
   | 'illustrator-artboards'
   | 'illustrator-blend-mode'
+  | 'illustrator-raster-gray'
+  | 'illustrator-object-transparency'
   | 'illustrator-gradient'
   | 'illustrator-layer-print'
   | 'illustrator-raster-process-swatch'

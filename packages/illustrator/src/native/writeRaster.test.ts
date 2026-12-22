@@ -63,6 +63,30 @@ describe('native rasters', () => {
     expect(text).toMatch(/N\r%_\/ArtDictionary :\r%_3 \/Real \(Raster Art Original Scale\) ,\r/u);
   });
 
+  it('writes gray without a fill and with the samples unchanged', () => {
+    const item = { ...cmyk, color: { space: 'gray', samples: Uint8Array.of(17, 98) } } as const;
+    const text = latin1(render(item, { itemPath: '0' }));
+    expect(text.split('%_/ArtDictionary')[0]).toBe(
+      '0 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:\r%AI5_BeginRaster\r() 1 XG\r/DeviceGray XN\r[ 3 0 0 2 10 22 ] 2 1 0 Xh\r[ 3 0 0 2 10 22 ] 0 0 2 1 2 1 8 1 1 16 1 0 4 4 0 0\r%%BeginData: 5\rXI\n\u0011bÿ\u0000%%EndData\rXH\r%AI17_Begin_Content_if_version_gt:24 17\r72 72 Xr\r%AI17_End_Versioned_Content\r%AI5_EndRaster\rN\r',
+    );
+  });
+
+  it('declares the native CMYK of an RGB spot fill', () => {
+    const spot: SpotColor = { name: 'Sky', alternate: { space: 'rgb', components: [0.1, 0.7, 1], nativeCmyk: [0.9, 0.2, 0, 0] } };
+    const text = latin1(render({ ...cmyk, color: { space: 'spot', spot } }, { itemPath: '0' }));
+    expect(text.split('\r').filter(line => / (Xx|XC)$/u.test(line))).toStrictEqual([
+      '0.9 0.2 0 0 0.1 0.7 1 (Sky) 0 1 Xx',
+      '1 [0.9 0.2 0 0 /DeviceCMYK (Sky) /Separation] XC',
+    ]);
+  });
+
+  it('writes the colour bytes alone and an identifier for absent alpha', () => {
+    const item = { kind: 'raster', width: 2, height: 1, bounds: { x: 10, y: 20, width: 6, height: 2 }, color: cmyk.color } as const;
+    const bytes = render(item, { itemPath: '0' });
+    expect(latin1(bytes)).toContain('8 4 0 2 1 0 4 4 0 0\r%%BeginData: 11\rXI\n\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008%%EndData\r');
+    expect(uuids(bytes).alpha).toBe(nameBasedUuid('raster-no-alpha', new Uint8Array(), '0'));
+  });
+
   it('moves the matrix origin by the y offset', () => {
     expect(latin1(render(cmyk, { itemPath: 'layer/0', yOffset: -70 }))).toContain('\r[ 3 0 0 2 10 -48 ] 2 1 0 Xh\r');
   });

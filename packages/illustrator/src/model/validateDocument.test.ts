@@ -2,6 +2,7 @@ import type {
   Artboard,
   Coordinate,
   Fill,
+  Gradient,
   GradientStop,
   IllustratorDocument,
   Item,
@@ -133,6 +134,7 @@ const nested = (levels: number): Item => {
   return item;
 };
 
+const gray = (count: number) => withItems([{ ...raster, color: { space: 'gray', samples: new Uint8Array(count) } }]);
 describe('illustrator document validation', () => {
   it('counts clipping groups toward the 128-level nesting limit', () => {
     let item: Item = path;
@@ -143,6 +145,29 @@ describe('illustrator document validation', () => {
     const validate = validates(withItems([{ kind: 'clipGroup', clip: path.geometry, items: [item] }]));
     expect(validate).toThrow(ValidationError);
     expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+  });
+
+  it.each([path, raster])('checks object transparency on a $kind before drawing', item => {
+    for (const opacity of [0, 1]) {
+      expect(outcomeOf(withItems([{ ...item, transparency: { opacity } }]))).toBe('accepted');
+    }
+    for (const opacity of [-0.01, 1.01]) {
+      expect(outcomeOf(withItems([{ ...item, transparency: { opacity } }]))).toBe('model');
+    }
+    for (const blendMode of ['Darken', 'Lighten', 'SoftLight', 'HardLight'] as const) {
+      const validate = validates(withItems([{ ...item, transparency: { blendMode } }]));
+      expect(validate).toThrow(UnsupportedFeatureError);
+      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-blend-mode' }));
+    }
+    // Alpha as shape alone, and an opacity the native copy writes as 1, draw as an opaque object does.
+    for (const transparency of [{ alphaIsShape: true }, { opacity: 1 - 2 ** -40 }] as const) {
+      expect(() => writeIllustratorPdf(withItems([{ ...item, transparency }]))).not.toThrow();
+    }
+    for (const transparency of [{ opacity: 0.999 }, { blendMode: 'Multiply', alphaIsShape: true }] as const) {
+      const write = () => writeIllustratorPdf(withItems([{ ...item, transparency }]));
+      expect(write).toThrow(UnsupportedFeatureError);
+      expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-object-transparency' }));
+    }
   });
 
   it('accepts a CMYK artboard with a spot path and an alpha raster', () => {
@@ -165,8 +190,8 @@ describe('illustrator document validation', () => {
     expect(validates({ ...document, layers: [{ ...layer, locked: true, items: [{ ...path, locked: true }] }] })).not.toThrow();
   });
 
-  it('rejects duplicate and control-character layer names', () => {
-    expect(validates({ ...document, layers: [layer, layer] })).toThrow(ValidationError);
+  it('accepts repeated names and rejects controls in layer names', () => {
+    expect(validates({ ...document, layers: [layer, layer] })).not.toThrow();
     expect(validates({ ...document, layers: [{ name: 'Bad\nname', items: [path] }] })).toThrow(ValidationError);
   });
 
@@ -194,15 +219,6 @@ describe('illustrator document validation', () => {
     expect(validates({ ...document, layers: [{ name: '\uD800', items: [] }] })).toThrow(ValidationError);
   });
 
-  // A Set of names would tell a String object apart from the string it wraps.
-  it('rejects a String object that repeats another layer name', () => {
-    const layers = [
-      { name: 'Art', items: [] },
-      { name: boxed('Art'), items: [] },
-    ];
-    expect(validates(corrupt(document, 'layers', layers))).toThrow(ValidationError);
-  });
-
   it.each([
     { case: 'an artboard wider than the canvas', candidate: { ...document, artboards: [{ width: 16_384, height: 10 }] } },
     { case: 'a layer opacity above 1', candidate: { ...document, layers: [{ name: 'A', opacity: 1.1, items: [path] }] } },
@@ -219,7 +235,7 @@ describe('illustrator document validation', () => {
 
   it('gives caller validation failures a typed reason', () => {
     const invalid: Array<IllustratorDocument> = [
-      { ...document, layers: [layer, layer] },
+      { ...document, layers: [{ ...layer, name: '' }] },
       { ...document, layers: [{ ...layer, opacity: 2 }] },
       { ...document, layers: [{ ...layer, items: [{ ...raster, alpha: new Uint8Array(1) }] }] },
     ];
@@ -560,6 +576,14 @@ describe('illustrator document validation', () => {
       const write = () => writeIllustratorPdf(withItems([spotPath(glaze), spotPath({ ...glaze, alternate })]));
       expect(write).toThrow(ValidationError);
       expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-spot-identity' }));
+    });
+
+    it('accepts exactly one gray byte per pixel only in the native copy', () => {
+      expect(outcomeOf(gray(2))).toBe('accepted');
+      expect(outcomeOf(gray(3))).toBe('model');
+      const write = () => writeIllustratorPdf(gray(2));
+      expect(write).toThrow(UnsupportedFeatureError);
+      expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-raster-gray' }));
     });
 
     it('refuses a spot raster with an RGB alternate', () => {
@@ -1174,7 +1198,7 @@ const ramp = (gradient: Partial<LinearGradient> & { readonly start?: Point; read
   const { start = [2, 5], end = [8, 5], ...rest } = gradient;
   return { shape: { kind: 'linear', start, end }, stops: twoStops, ...rest };
 };
-const gradientPath = (gradient: LinearGradient = ramp(), subpaths: ReadonlyArray<Subpath> = [square]): PathItem => ({
+const gradientPath = (gradient: Gradient = ramp(), subpaths: ReadonlyArray<Subpath> = [square]): PathItem => ({
   kind: 'path',
   geometry: { subpaths },
   fill: { paint: { kind: 'gradient', gradient } },
@@ -1203,7 +1227,17 @@ const stopSpot = (spotColor: SpotColor): LinearGradient =>
     ],
   });
 
+const radialModel = (center: Point, radius = 1) => withItems([gradientPath({ shape: { kind: 'radial', center, radius }, stops: twoStops }, [box(3)])]);
 describe('gradient fills', () => {
+  it('checks both centre offsets and the stored radius of a radial gradient', () => {
+    expect(outcomeOf(radialModel([1.5001, 0.4999]))).toBe('accepted');
+    refusesAsGradient(radialModel([1.50010000001, 0.5]));
+    refusesAsGradient(radialModel([1.5001000001, 0.5]));
+    refusesAsGradient(radialModel([1.5, 0.4998999999]));
+    expect(outcomeOf(radialModel([1.5, 0.5], 1e-10))).toBe('accepted');
+    expect(outcomeOf(radialModel([1.5, 0.5], 1e-11))).toBe('model');
+    expect(outcomeOf(radialModel([1.5, 0.5], -1))).toBe('model');
+  });
   it('accepts a linear gradient fill of two process stops on a closed path', () => {
     expect(outcomeOf(withItems([gradientPath()]))).toBe('accepted');
   });
@@ -1250,20 +1284,18 @@ describe('gradient fills', () => {
   it.each([
     { case: 'start equal to end', start: [5, 5], end: [5, 5], outcome: 'model' },
     { case: 'a start off the canvas to the left', start: [-9000, 5], end: [8, 5], outcome: 'model' },
-    { case: 'an end on the grid at 12.0001', start: [2, 5], end: [12.0001, 5], outcome: 'accepted' },
-    { case: 'an end off the grid at 12.00005', start: [2, 5], end: [12 + 5e-5, 5], outcome: 'model' },
-    { case: 'a start off the grid in y', start: [2, 5 + 5e-5], end: [8, 5], outcome: 'model' },
+    { case: 'a displacement of one native unit', start: [2, 5], end: [2 + 1e-10, 5], outcome: 'accepted' },
+    { case: 'a displacement rounding to zero', start: [2, 5], end: [2 + 1e-11, 5], outcome: 'model' },
+    { case: 'a fractional start', start: [2, 5 + 5e-5], end: [8, 5], outcome: 'accepted' },
     { case: 'an end of 0.1 + 0.2, which ten digits write as 0.3', start: [2, 5], end: [8, 0.1 + 0.2], outcome: 'accepted' },
   ] as const)('gives $case the outcome $outcome', ({ start, end, outcome }) => {
     expect(outcomeOf(withItems([gradientPath(ramp({ start, end }))]))).toBe(outcome);
   });
 
-  it('requires an extent of at least 1 pt along the ramp, measured to one native unit', () => {
-    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0.5], end: [1, 0.5] }), [box(1)])]))).toBe('accepted');
-    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0.5], end: [1, 0.5] }), [box(1 - 1e-10)])]))).toBe('model');
-    // Across the ramp the box is 1 pt high, which does not count.
-    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [0, 1] }), [box(0.5)])]))).toBe('accepted');
-    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [1, 0] }), [box(0.5)])]))).toBe('model');
+  it('requires a positive extent at native precision along the ramp', () => {
+    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [1, 0] }), [box(1e-10)])]))).toBe('accepted');
+    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [1, 0] }), [box(1e-11)])]))).toBe('model');
+    expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [0, 1] }), [box(1e-11)])]))).toBe('accepted');
   });
 
   it('refuses one name with two stop lists and accepts it with one', () => {
@@ -1299,7 +1331,7 @@ describe('gradient fills', () => {
     }
   });
 
-  it('refuses a radial shape as unsupported', () => {
+  it('refuses a radial shape with linear endpoints', () => {
     const gradient = { shape: { kind: 'radial', start: [2, 5], end: [8, 5] }, stops: twoStops };
     const validate = validates(withUntypedItems([{ kind: 'path', geometry: { subpaths: [square] }, fill: { paint: { kind: 'gradient', gradient } } }]));
     expect(validate).toThrow(UnsupportedFeatureError);

@@ -45,7 +45,7 @@ export const writeNativeCopy = (
   const layerWriter = createNativeWriter();
   const yOffset = options.nativeOrigin === 'artboard-top-left' ? -number(firstArtboard(document).height) : 0;
   const xmlIdentifiers = layerXmlIdentifiers(document.layers.map(layer => layer.name));
-  // Which object Illustrator applies a transparency line to is not known, so one state follows the whole stream, across layers.
+  // Carry the last Xy across layers so a clipping path can reset it.
   const transparencyState: TransparencyState = { value: 'neutral' };
   for (const [index, layer] of document.layers.entries()) {
     writeLayer(layerWriter, layer, {

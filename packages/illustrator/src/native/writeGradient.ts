@@ -30,20 +30,19 @@ const writeStop = (writer: NativeWriter, stop: GradientStop, midpoint: string): 
   writer.line(typeof head === 'string' ? `%_${head}` : head, ...rest, 'Bs');
 };
 
-/**
- * Writes the gradient definitions of the setup section, nothing when there are none: their count with `Bn`, then each definition between `%AI5_BeginGradient:` and `%AI5_EndGradient`, a linear one (type 0) with `Bd`, its stops from the end of the ramp back to its start and `BD`.
- * The Adobe Illustrator File Format Specification (1998) defines `Bn`, `Bd`, `Bs` and `BD`; the stop operands written here and the commented twin of each stop go beyond it, and no save by Illustrator has confirmed them. Each stop's line carries the midpoint of the span from it to the next stop, and the last stop's line, whose stop has no span after it, carries 50.
- */
+// Files saved by Illustrator 28 to 31 list linear stops backwards and radial stops forwards.
+// Each midpoint belongs to the span after its stop in ramp order, with 50 on the last stop.
 export const writeGradientDefinitions = (writer: NativeWriter, definitions: ReadonlyArray<GradientDefinition>): void => {
   if (definitions.length === 0) {
     return;
   }
   writer.line(String(definitions.length), 'Bn');
-  for (const { name, stops } of definitions) {
+  for (const { name, kind, stops } of definitions) {
     writer.line('%AI5_BeginGradient:', { utf8: name });
-    writer.line({ utf8: name }, '0', String(stops.length), 'Bd');
+    writer.line({ utf8: name }, kind === 'linear' ? '0' : '1', String(stops.length), 'Bd');
     writer.line('[');
-    for (let index = stops.length - 1; index >= 0; index--) {
+    for (let position = 0; position < stops.length; position++) {
+      const index = kind === 'linear' ? stops.length - 1 - position : position;
       const stop = stops[index];
       if (stop !== undefined) {
         writeStop(writer, stop, index === stops.length - 1 ? '50' : rampPercent(stop.midpoint ?? 0.5));

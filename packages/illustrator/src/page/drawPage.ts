@@ -149,6 +149,9 @@ const rasterColor = (
 ): { readonly colorSpace: 'DeviceCMYK' | Separation; readonly samples: RasterSamples; readonly complement: boolean } => {
   const { color } = item;
   switch (color.space) {
+    case 'gray': {
+      throw new UnsupportedFeatureError('a drawn page cannot paint a gray raster', 'illustrator-raster-gray');
+    }
     case 'cmyk': {
       return { colorSpace: 'DeviceCMYK', samples: color.samples, complement: false };
     }
@@ -182,7 +185,7 @@ const rasterImage = (item: RasterItem, resources: PageResources): PdfImage => {
   }
   const color = planes.plane(samples, { width, height, components: colorSpace === 'DeviceCMYK' ? 4 : 1 });
   return document.image({
-    source: planes.image(color, planes.plane(alpha, { width, height, components: 1 }), complement ? 'inverted' : 'default'),
+    source: planes.image(color, alpha === undefined ? undefined : planes.plane(alpha, { width, height, components: 1 }), complement ? 'inverted' : 'default'),
     colorSpace,
   });
 };

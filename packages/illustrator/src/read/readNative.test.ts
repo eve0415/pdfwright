@@ -7,7 +7,6 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
-import { gradientRamp } from '../native/gradientRamp.ts';
 import { writeNative } from '../native/writeNative.ts';
 import { MATRIX_PLACEMENTS, cornerRaster } from '../testing/matrixRasters.ts';
 import {
@@ -84,6 +83,15 @@ const document: IllustratorDocument = {
 };
 const encoder = new TextEncoder();
 const nativeBytes = writeNative(document).bytes;
+const shapedRaster = normalizeModel({
+  ...document,
+  layers: document.layers.map(layer => ({
+    ...layer,
+    items: layer.items.map(item =>
+      item.kind === 'clipGroup' ? { ...item, items: item.items.map(child => ({ ...child, transparency: { alphaIsShape: true } })) } : item,
+    ),
+  })),
+});
 
 const matchesAt = (bytes: Uint8Array, pattern: Uint8Array, start: number): boolean => pattern.every((byte, index) => bytes[start + index] === byte);
 
@@ -639,8 +647,17 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     '\u0001\u0002\u0003\u0004%%EndData',
   );
 
+  it('keeps the next raster or path transparency separate from a group without a trailer', () => {
+    const transparency = { opacity: 0.62, blendMode: 'Hue' } as const;
+    const group = { kind: 'group', items: [savedPath] } as const;
+    const model = { ...saved, layers: [{ name: 'Art', items: [group, { ...savedRaster, transparency }, group, { ...savedPath, transparency }] }] };
+    expect(readNative(writeNative(model).bytes, date, 'refuse').document).toStrictEqual(normalizeModel(model));
+  });
+
   it('reads a raster without an alpha plane as opaque', () => {
-    const expected: IllustratorDocument = { ...saved, layers: [{ name: 'Art', items: [savedPath, { ...savedRaster, alpha: Uint8Array.of(255) }] }] };
+    const { alpha, ...bare } = savedRaster;
+    expect(alpha).toStrictEqual(Uint8Array.of(9));
+    const expected: IllustratorDocument = { ...saved, layers: [{ name: 'Art', items: [savedPath, bare] }] };
     expect(readNative(opaque, date).document).toStrictEqual(normalizeModel(expected));
   });
 
@@ -680,8 +697,7 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     expect(readNative(writeNative(saved, { creator: '/String (ArtboardUUID) ,' }).bytes, date).document).toStrictEqual(normalizeModel(saved));
   });
 
-  // The model has no opacity, blending or knockout on a path, so only the neutral state line can be read; the raster after the path is painted under the neutral line set before it.
-  it.each(['0 0.5 0 0 0 Xy', '0 1 1 0 0 Xy', '0 1 0 0 1 Xy'])('skips a path whose transparency line is %s as object transparency', line => {
+  it.each(['0 1 0 1 0 Xy', '0 1 1 0 0 Xy', '0 1 0 0 2 Xy'])('skips a path whose transparency line is %s as object transparency', line => {
     const text = edited(savedBytes, '\r0 1 0 0 0 Xy\r', `\r${line}\r`);
     const read = readNative(text, date);
     expect(read.document).toStrictEqual(normalizeModel({ ...saved, layers: [{ name: 'Art', items: [savedRaster] }] }));
@@ -1285,7 +1301,7 @@ describe('grammar of files saved by Illustrator', () => {
     it('reads a CMYK raster after the alpha-is-shape transparency line', () => {
       const raster = '0 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:';
       const alphaIsShape = edited(nativeBytes, `q\r${raster}`, `q\r${raster.replace('0 1 0 0 0 Xy', '0 1 0 0 1 Xy')}`);
-      expect(readNative(alphaIsShape, date).document).toStrictEqual(normalizeModel(document));
+      expect(readNative(alphaIsShape, date).document).toStrictEqual(shapedRaster);
     });
 
     it.each([
@@ -1879,6 +1895,14 @@ describe('grammar of files saved by Illustrator', () => {
     { name: 'a paint line inside an art dictionary', body: ['%_/ArtDictionary :', '1 0 0 0 k', ...savedPath(first, ['f']), '%_;', '%_'], at: '1 0 0 0 k' },
   ] as const;
 
+  it('leaves out a compound path whose members differ in transparency, and reads the path after it', () => {
+    const compound = ['0 Ae', '*u', ...savedPath(first, ['f']), '0 0.3 0 0 0 Xy', ...savedPath(second, ['f']), '*U'];
+    const alone = readNative(savedNative([[...lead, ...savedPath(first, ['f'])]], date), date);
+    const read = readNative(savedNative([[...lead, ...compound, '0 1 0 0 0 Xy', ...savedPath(first, ['f'])]], date), date);
+    expect(read.document.layers).toStrictEqual(alone.document.layers);
+    expect(read.skipped).toMatchObject([{ kind: 'object-transparency', count: 1 }]);
+  });
+
   it.each(refusalRows)('refuses $name with UnsupportedFeatureError at its line', ({ body, at }) => {
     const bytes = savedNative([[...lead, ...body]], date);
     const error = thrown(() => readNative(bytes, date));
@@ -1929,7 +1953,7 @@ describe('skipped content', () => {
     {
       name: 'a path under a transparency',
       kind: 'object-transparency',
-      lines: ['0 0.5 0 0 0 Xy', ...savedPath(outline(8), ['f']), '0 1 0 0 0 Xy'],
+      lines: ['0 0.5 1 0 0 Xy', ...savedPath(outline(8), ['f']), '0 1 0 0 0 Xy'],
       start: '8 10 m',
     },
     { name: 'a filled path of a single point', kind: 'point-path', lines: savedPath([[14, 10]], ['f']), start: '14 10 m' },
@@ -2048,7 +2072,7 @@ describe('skipped content', () => {
     { name: 'a guide', kind: 'guide', member: savedPath(fourth, ['(placeholder) *']) },
     { name: 'an unpainted path', kind: 'unpainted-path', member: savedPath(fourth, ['n']) },
     { name: 'a hidden path', kind: 'hidden-object', member: ['1 Xw', ...savedPath(fourth, ['f']), '0 Xw'] },
-    { name: 'a path under a transparency', kind: 'object-transparency', member: ['0 0.5 0 0 0 Xy', ...savedPath(fourth, ['f']), '0 1 0 0 0 Xy'] },
+    { name: 'a path under a transparency', kind: 'object-transparency', member: ['0 0.5 1 0 0 Xy', ...savedPath(fourth, ['f']), '0 1 0 0 0 Xy'] },
   ] as const;
   const clipping = (member: ReadonlyArray<string>): Array<string> => [
     ...blackFill,
@@ -2918,7 +2942,7 @@ describe('skipped content', () => {
       kinds: ['plugin-art', 'object-transparency'],
     },
   ])('keeps a transparency line in effect after $name for the path after it', ({ object, kinds }) => {
-    const { items, skipped } = readBody([...blackFill, '0 0.5 0 0 0 Xy', ...object, ...savedPath(first, ['f'])]);
+    const { items, skipped } = readBody([...blackFill, '0 0.5 1 0 0 Xy', ...object, ...savedPath(first, ['f'])]);
     expect(items).toStrictEqual([]);
     expect(skipped.map(({ kind, count }) => ({ kind, count }))).toStrictEqual(kinds.map(kind => ({ kind, count: 1 })));
   });
@@ -2929,7 +2953,7 @@ describe('skipped content', () => {
       '0 Ae',
       'u',
       ...savedPath(second, ['f']),
-      '0 0.5 0 0 0 Xy',
+      '0 0.5 1 0 0 Xy',
       'U',
       '0 0.3 0 0 0 Xy',
       '0 0 Xd',
@@ -3026,7 +3050,7 @@ describe('skipped content', () => {
     it.each([
       { case: 'without area', kind: 'raster-transform', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ 3 6 1 2 1 6 ] 1 1 0 Xh' },
       { case: 'with a zero column', kind: 'raster-transform', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ 0 0 1 4 1 6 ] 1 1 0 Xh' },
-      { case: 'under a transparency', kind: 'object-transparency', needle: 'q\r0 1 0 0 0 Xy\r', replacement: 'q\r0 0.5 0 0 0 Xy\r' },
+      { case: 'under a transparency', kind: 'object-transparency', needle: 'q\r0 1 0 0 0 Xy\r', replacement: 'q\r0 0.5 0 1 0 Xy\r' },
     ] as const)('leaves out a CMYK raster $case and the clipping group it was the only item of', ({ kind, needle, replacement }) => {
       const bytes = edited(nativeBytes, needle, replacement);
       const read = readNative(bytes, date);
@@ -3040,7 +3064,7 @@ describe('skipped content', () => {
 
     it('reads a CMYK raster after the alpha-is-shape line', () => {
       const read = readNative(edited(nativeBytes, 'q\r0 1 0 0 0 Xy\r', 'q\r0 1 0 0 1 Xy\r'), date);
-      expect(read.document).toStrictEqual(normalizeModel(document));
+      expect(read.document).toStrictEqual(shapedRaster);
       expect(read.skipped).toStrictEqual([]);
     });
 
@@ -3354,7 +3378,10 @@ describe('blend mode codes', () => {
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(native, start))));
   };
 
-  it.each(underCodes(objects))('leaves out $name under blend code $code as object transparency', expectLeftOut);
+  it.each([...underCodes(objects.slice(2)), ...objects.slice(0, 2).flatMap(object => ['4', '5', '8', '9'].map(code => ({ ...object, code })))])(
+    'leaves out $name under blend code $code as object transparency',
+    expectLeftOut,
+  );
 
   // The code of each blend mode whose code is known, written out rather than taken from the writer's table.
   const codedModes = [
@@ -3371,6 +3398,15 @@ describe('blend mode codes', () => {
     ['14', 'Color'],
     ['15', 'Luminosity'],
   ] as const;
+  it.each(objects.slice(0, 2).flatMap(object => codedModes.map(([code, mode]) => ({ ...object, code, mode }))))(
+    'reads $name under $mode',
+    ({ bytes, code, mode }) => {
+      const item = readNative(bytes(code), date, 'refuse').document.layers[0]?.items[0];
+      expect(item?.kind === 'path' || item?.kind === 'raster' ? item.transparency : undefined).toStrictEqual(
+        mode === 'Normal' ? undefined : { opacity: 1, blendMode: mode, alphaIsShape: false },
+      );
+    },
+  );
   it.each(groups.flatMap(group => codedModes.map(([code, mode]) => ({ ...group, code, mode }))))(
     'reads $name under blend code $code as $mode, leaving nothing out',
     ({ bytes, code, isolated, mode, around }) => {
@@ -4143,7 +4179,7 @@ describe('gradient fills', () => {
       paint: {
         kind: 'gradient',
         gradient: {
-          shape: { kind: 'linear', start: [1, 2], end: [9, 7] },
+          shape: { kind: 'linear', start: [2.25, 0], end: [10.25, 5] },
           stops: [
             { offset: 0, midpoint: 0.3, color: { kind: 'process', cmyk: [1, 0, 0, 0] } },
             { offset: 0.4, midpoint: 0.7, color: { kind: 'spot', spot: gold, tint: 1 - 0.7 } },
@@ -4162,15 +4198,19 @@ describe('gradient fills', () => {
   });
 
   it('reads an end of 0.1 + 0.2 back as 0.3, as normalizeModel gives it', () => {
-    const model = shadedModel(shadedPath([1, 2], [9, 0.1 + 0.2]));
+    const model = shadedModel(shadedPath([0, 2], [0, 0.1 + 0.2]));
     const read = readNative(writeNative(model).bytes, date).document;
     expect(read).toStrictEqual(normalizeModel(model));
     const item = read.layers[0]?.items[0];
-    expect(item?.kind === 'path' && item.fill?.paint.kind === 'gradient' ? item.fill.paint.gradient.shape.end : undefined).toStrictEqual([9, 0.3]);
+    expect(
+      item?.kind === 'path' && item.fill?.paint.kind === 'gradient' && item.fill.paint.gradient.shape.kind === 'linear'
+        ? item.fill.paint.gradient.shape.end
+        : undefined,
+    ).toStrictEqual([0, 0.3]);
   });
 
   it.each([
-    { case: 'a radial definition', from: '(Ramp) 0 3 Bd', to: '(Ramp) 1 3 Bd', at: '(Ramp) 1 3 Bd' },
+    { case: 'an unknown definition type', from: '(Ramp) 0 3 Bd', to: '(Ramp) 2 3 Bd', at: '(Ramp) 2 3 Bd' },
     { case: 'a count below its stops', from: '(Ramp) 0 3 Bd', to: '(Ramp) 0 2 Bd', at: '1 0 0 0 1 1 6 30 0 %_BS' },
     { case: 'a count above its stops', from: '(Ramp) 0 3 Bd', to: '(Ramp) 0 4 Bd', at: '(Ramp) 0 4 Bd' },
     { case: 'a gradient with no definition', from: '\rBb\r1 (Ramp)', to: '\rBb\r1 (Other)', at: '1 (Other)' },
@@ -4242,16 +4282,33 @@ describe('gradient fills', () => {
     expect(refusals(text)).toStrictEqual(atLine(text, at));
   });
 
-  it('reads a path that extends 1 pt along its ramp, and refuses one a native unit narrower at its Bg line', () => {
-    const model = shadedModel({ kind: 'path', geometry: { subpaths: [narrowBox(1)] }, fill: { paint: { kind: 'gradient', gradient: acrossBox } } });
-    const written = new TextDecoder().decode(writeNative(model).bytes);
-    expect(readNative(encoder.encode(written), date).document).toStrictEqual(normalizeModel(model));
-    // The Bg and Xm lines the narrower path is written with, so that only its extent can refuse it.
-    const ramp = gradientRamp(narrowBox(0.9999999999), [0, 5], [10, 5], [0, 0]);
-    const bg = `1 (Ramp) ${ramp?.bg ?? ''}`;
-    const narrower = replaced(written, '\r1 0 L\r1 10 L\r', '\r0.9999999999 0 L\r0.9999999999 10 L\r');
-    const text = replaced(replaced(narrower, lineOf(written, /^1 \(Ramp\) [^\r]* Bg$/mu), bg), lineOf(written, /^[^\r]* Xm$/mu), ramp?.xm ?? '');
-    expect(refusals(text)).toStrictEqual(atLine(text, bg));
+  it('round trips one native unit of extent', () => {
+    const model = shadedModel({ kind: 'path', geometry: { subpaths: [narrowBox(1e-10)] }, fill: { paint: { kind: 'gradient', gradient: acrossBox } } });
+    const written = writeNative(model).bytes;
+    const read = readNative(written, date);
+    expect(read.document).toStrictEqual(normalizeModel(model));
+    expect(writeNative(read.document).bytes).toStrictEqual(written);
+  });
+
+  it('reads circular gradients and refuses a shifted highlight, an ellipse and printing steps', () => {
+    const model = shadedModel({
+      kind: 'path',
+      geometry,
+      fill: { paint: { kind: 'gradient', gradient: { shape: { kind: 'radial', center: [5, 5], radius: 3 }, stops: rampStops } } },
+    });
+    const written = writeNative(model, { nativeOrigin: 'artboard-top-left' }).bytes;
+    const text = new TextDecoder().decode(written);
+    expect(readNative(written, date).document).toStrictEqual(normalizeModel(model));
+    for (const [from, to] of [
+      ['0 0 0 0 Bh', '1 0 0 0 Bh'],
+      ['3 0 0 -3 5 -65 Bm', '3 0 0 -4 5 -65 Bm'],
+      ['3 0 0 -3 5 -65 Bm', '3 0 0 -3 5.1 -65 Bm'],
+    ] as const) {
+      const changed = replaced(text, from, to);
+      expect(refusals(changed)).toStrictEqual(atLine(changed, to));
+    }
+    const steps = replaced(shadedText, 'Xm\rf', 'Xm\r1 2 Bc\r3 4 Bm\rf');
+    expect(refusals(steps)).toStrictEqual(atLine(steps, '1 2 Bc'));
   });
 
   // Each end is within the native number range, but the ramp between them is about 1.8e15 times the path's extent, more than a Bg line can hold.
@@ -4303,9 +4360,18 @@ describe('gradient fills', () => {
     ]);
   });
 
-  // The model has no opacity or blending on a path, so a gradient path under any other transparency line is left out as a solid path is.
-  it('skips a gradient path under a transparency line other than the neutral one as object transparency', () => {
-    const text = replaced(shadedText, '0 O\r0 1 0 0 0 Xy\r', '0 O\r0 0.5 0 0 0 Xy\r');
+  it('reads transparency on a gradient and compound path and restores neutral before a clip', () => {
+    const transparency = { opacity: 0.37, blendMode: 'Overlay', alphaIsShape: true } as const;
+    const compound = { ...yellowPath, geometry: { subpaths: [square, square] }, transparency };
+    const model = shadedModel({ kind: 'clipGroup', clip: geometry, items: [{ ...shadedPath([1, 2], [9, 7]), transparency }, compound] }, yellowPath);
+    const bytes = writeNative(model).bytes;
+    const read = readNative(bytes, date, 'refuse');
+    expect(read.document).toStrictEqual(normalizeModel(model));
+    expect(writeNative(read.document).bytes).toStrictEqual(bytes);
+  });
+
+  it('skips a gradient with an unsupported transparency operand', () => {
+    const text = replaced(shadedText, '0 O\r0 1 0 0 0 Xy\r', '0 O\r0 0.5 0 1 0 Xy\r');
     const read = readNative(encoder.encode(text), date);
     expect(read.document).toStrictEqual(normalizeModel(shadedModel(yellowPath)));
     expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: lineStart(encoder.encode(text), '4 As') }]);
@@ -4329,10 +4395,10 @@ describe('gradient fills', () => {
     expect(refusals(text)).toStrictEqual(atLine(text, changed));
   });
 
-  it.each([0, 2, 5])('refuses an Xm line whose entry %i is one unit off, at the line', index => {
+  it.each([0, 2, 5])('refuses an Xm line whose entry %i is one unit off at the first disagreement', index => {
     const changed = withToken(xmLine, index, nudged(xmLine.split(' ')[index] ?? ''));
     const text = replaced(shadedText, xmLine, changed);
-    expect(refusals(text)).toStrictEqual(atLine(text, changed));
+    expect(refusals(text)).toStrictEqual(atLine(text, index === 0 ? bgLine : changed));
   });
 
   it('refuses an Xm that only scales and moves the frame, with the rotation left to the Bg angle', () => {

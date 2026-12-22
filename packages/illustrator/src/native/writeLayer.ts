@@ -1,4 +1,4 @@
-import type { Item, Layer, LinearGradient } from '../model/illustratorDocument.ts';
+import type { Item, Layer, Gradient } from '../model/illustratorDocument.ts';
 import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
 import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeWriter } from './nativeWriter.ts';
@@ -7,6 +7,7 @@ import type { FillRuleState } from './writePath.ts';
 
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 
+import { neutralObject } from './blendModeCodes.ts';
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { escapeNativeString } from './nativeString.ts';
 import { writeClipGroup, writeGroup } from './writeGroup.ts';
@@ -25,7 +26,7 @@ export interface NativeLayerOptions {
   /** The name of the registration swatch a registration paint names, `'[Registration]'` when omitted. */
   readonly registrationName?: string | undefined;
   /** The name each gradient is written under, from `gradientDefinitions`. */
-  readonly gradientNames?: ReadonlyMap<LinearGradient, string> | undefined;
+  readonly gradientNames?: ReadonlyMap<Gradient, string> | undefined;
 }
 
 interface ItemPosition {
@@ -37,7 +38,7 @@ interface ItemPosition {
   readonly compatibility: NativeCompatibility;
   readonly planes: RasterPlaneStore;
   readonly registrationName: string | undefined;
-  readonly gradientNames: ReadonlyMap<LinearGradient, string> | undefined;
+  readonly gradientNames: ReadonlyMap<Gradient, string> | undefined;
 }
 
 const encoder = new TextEncoder();
@@ -68,14 +69,14 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
         registrationName: position.registrationName,
         gradientNames: position.gradientNames,
       });
-      position.transparencyState.value = 'neutral';
+      position.transparencyState.value = neutralObject(item.transparency) ? 'neutral' : 'other';
       break;
     }
     case 'raster': {
       writeRaster(writer, item, { itemPath: position.path, yOffset: position.yOffset, compatibility: position.compatibility, planes: position.planes });
-      // The raster's state lines hold the neutral Xy line and end with 0 XR.
+      // The raster's state lines end with 0 XR.
       position.fillRuleState.value = 'nonzero';
-      position.transparencyState.value = 'neutral';
+      position.transparencyState.value = neutralObject(item.transparency) ? 'neutral' : 'other';
       break;
     }
     case 'clipGroup': {
