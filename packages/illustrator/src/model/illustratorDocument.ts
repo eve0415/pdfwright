@@ -73,6 +73,11 @@ export interface Subpath {
   readonly segments: ReadonlyArray<Segment>;
   /** Whether a straight line joins the end back to the start, as `h` does (ISO 32000-1:2008, 8.5.2.1); a fill and a clip enclose the same area either way, and only a stroke differs. `true` by default. */
   readonly closed?: boolean;
+  /**
+   * What the anchors are in the native copy whose segments give no `anchor`, the one a closing line the writer adds ends on included: `'corner'`, the default, or `'tangent'`, smooth where the path goes through the anchor turning by less than about 1° and a corner elsewhere.
+   * The ends of an open subpath are corners.
+   */
+  readonly anchors?: 'corner' | 'tangent';
 }
 
 /** The nonzero winding number rule or the even-odd rule of ISO 32000-1:2008, 8.5.3.3. */
@@ -84,7 +89,7 @@ export type Segment =
   | { readonly kind: 'curve'; readonly control1: Point; readonly control2: Point; readonly to: Point; readonly anchor?: Anchor }
   | { readonly kind: 'quadratic'; readonly control: Point; readonly to: Point; readonly anchor?: Anchor };
 
-/** Whether the anchor a segment ends on is a corner or a smooth point in the native copy; `'corner'` by default. */
+/** Whether the anchor a segment ends on is a corner or a smooth point in the native copy; as the subpath's `anchors` says by default. */
 export type Anchor = 'corner' | 'smooth';
 
 /** A named spot colorant with its alternate colour. */

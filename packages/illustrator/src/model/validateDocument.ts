@@ -555,8 +555,12 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
   };
   const subpath = (value: Subpath): void => {
-    knownFields(value, ['start', 'segments', 'closed'], 'subpath');
+    knownFields(value, ['start', 'segments', 'closed', 'anchors'], 'subpath');
     optionalBoolean(value.closed, 'subpath closed');
+    const anchors: unknown = value.anchors;
+    if (anchors !== undefined && anchors !== 'corner' && anchors !== 'tangent') {
+      throw new ValidationError('subpath anchors must be corner or tangent', 'illustrator-model');
+    }
     point(value.start);
     if (value.segments.length === 0) {
       throw new ValidationError('subpath requires at least one segment', 'illustrator-model');

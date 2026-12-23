@@ -97,6 +97,10 @@ const subpath = (value: unknown, argument: string): Subpath => {
   if (closed !== undefined && typeof closed !== 'boolean') {
     return refuse(argument, 'has a subpath whose closed field is not a boolean');
   }
+  const anchors = 'anchors' in value ? value.anchors : undefined;
+  if (anchors !== undefined && anchors !== 'corner' && anchors !== 'tangent') {
+    return refuse(argument, "has a subpath whose anchors field is neither 'corner' nor 'tangent'");
+  }
   const start = point(value.start, argument);
   const { segments } = value;
   if (!Array.isArray(segments) || segments.length === 0) {
@@ -104,7 +108,12 @@ const subpath = (value: unknown, argument: string): Subpath => {
   }
   // Array.from visits a hole as undefined, which is refused, where map would skip it.
   const copied: ReadonlyArray<unknown> = segments;
-  return { start, segments: Array.from(copied, entry => segment(entry, argument)), ...(closed === false ? { closed } : null) };
+  return {
+    start,
+    segments: Array.from(copied, entry => segment(entry, argument)),
+    ...(closed === false ? { closed } : null),
+    ...(anchors === undefined ? null : { anchors }),
+  };
 };
 
 // A clip copied as a PathGeometry the writer accepts.

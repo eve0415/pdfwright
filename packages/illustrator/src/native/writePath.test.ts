@@ -35,6 +35,12 @@ const render = (item: PathItem, options?: NativePathOptions): string => {
   return new TextDecoder().decode(writer.finish());
 };
 
+// Each path is drawn in lines of `l` and `c` for smooth anchors, and `L` and `C` for corners.
+const drawn = (subpath: Subpath): ReadonlyArray<string> =>
+  render({ kind: 'path', geometry: { subpaths: [subpath] }, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } })
+    .split('\r')
+    .filter(line => /^[-\d. ]+ [clCL]$/u.test(line));
+
 describe('native paths', () => {
   it('writes a spot fill and hairline stroke as one closed object', () => {
     expect(render(rectangle)).toBe(
@@ -94,6 +100,80 @@ describe('native paths', () => {
       fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } },
     };
     expect(render(smooth)).toMatch(/\r0 0 m\r5 0 l\r5 5 L\r0 0 L\rf\r$/u);
+  });
+
+  it('tells anchors apart by the tangents, those of the closing line and the start too', () => {
+    // A side of a rounded shape, whose closing line runs straight on through the start and out of the last curve.
+    const subpath: Subpath = {
+      start: [10, 0],
+      segments: [
+        { kind: 'line', to: [20, 0] },
+        { kind: 'curve', control1: [25, 0], control2: [30, 5], to: [30, 10] },
+        { kind: 'line', to: [0, 10] },
+        { kind: 'curve', control1: [0, 5], control2: [2, 0], to: [5, 0] },
+      ],
+    };
+    expect(drawn({ ...subpath, anchors: 'tangent' })).toStrictEqual(['20 0 l', '25 0 30 5 30 10 C', '0 10 L', '0 5 2 0 5 0 c', '10 0 l']);
+    expect(drawn(subpath)).toStrictEqual(['20 0 L', '25 0 30 5 30 10 C', '0 10 L', '0 5 2 0 5 0 C', '10 0 L']);
+    expect(drawn({ ...subpath, anchors: 'corner' })).toStrictEqual(drawn(subpath));
+  });
+
+  it.each([
+    ['a turn of just under 1 in 60', [70, 0.999], ['10 0 l', '70 0.999 L', '0 0 L']],
+    ['a turn of 1 in 60', [70, 1], ['10 0 L', '70 1 L', '0 0 L']],
+    ['a turn straight back', [5, 0], ['10 0 L', '5 0 l', '0 0 L']],
+  ] as const)('takes %s for what it is', (_name, to, lines) => {
+    expect(
+      drawn({
+        start: [0, 0],
+        segments: [
+          { kind: 'line', to: [10, 0] },
+          { kind: 'line', to },
+        ],
+        anchors: 'tangent',
+      }),
+    ).toStrictEqual(lines);
+  });
+
+  it('tells the tangents from the coordinates it writes', () => {
+    // Raised to a cubic, the quadratic's control on its anchor comes out at 0.10000000000000002.
+    const quadratic: Subpath = {
+      start: [0, 0.1],
+      segments: [
+        { kind: 'line', to: [10, 0.1] },
+        { kind: 'quadratic', control: [10, 0.1], to: [20, 0.1] },
+      ],
+      closed: false,
+      anchors: 'tangent',
+    };
+    expect(drawn(quadratic)[0]).toBe('10 0.1 l');
+    // The end lies on the start as written, so the control beside it is no tangent, however the unwritten digits differ.
+    const closed = [4e-11, 0].map(y =>
+      drawn({
+        start: [10, 0],
+        segments: [
+          { kind: 'line', to: [20, 0] },
+          { kind: 'line', to: [0, 10] },
+          { kind: 'curve', control1: [5, 0], control2: [10, 0], to: [10, y] },
+        ],
+        anchors: 'tangent',
+      }),
+    );
+    expect(closed).toStrictEqual(Array.from({ length: 2 }, () => ['20 0 L', '0 10 L', '5 0 10 0 10 0 c']));
+  });
+
+  it('keeps a given anchor, makes corners of open ends, and looks past control points that lie on their anchor', () => {
+    const subpath: Subpath = {
+      start: [0, 0],
+      segments: [
+        { kind: 'line', to: [10, 0], anchor: 'corner' },
+        { kind: 'curve', control1: [12, 0], control2: [20, 0], to: [20, 0] },
+        { kind: 'curve', control1: [20, 0], control2: [25, 0], to: [30, 5] },
+        { kind: 'line', to: [35, 10] },
+      ],
+      anchors: 'tangent',
+    };
+    expect(drawn({ ...subpath, closed: false })).toStrictEqual(['10 0 L', '12 0 20 0 20 0 c', '20 0 25 0 30 5 c', '35 10 L']);
   });
 
   it('decides the closing line on formatted coordinates', () => {
