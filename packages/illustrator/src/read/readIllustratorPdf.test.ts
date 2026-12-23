@@ -395,11 +395,19 @@ describe('refusals', () => {
     expect(() => readIllustratorPdf(writeIllustratorPdf(pathOnly), { ...options, maxNativeBytes: -1 })).toThrow(InvalidArgumentError);
   });
 
-  it('refuses a missing or non-function Zstandard decoder', () => {
-    const missing: ReadIllustratorPdfOptions = { zstandard: decompress };
-    Object.defineProperty(missing, 'zstandard', { value: 'fzstd' });
+  it('refuses a Zstandard decoder that is not a function', () => {
+    const wrong: ReadIllustratorPdfOptions = { zstandard: decompress };
+    Object.defineProperty(wrong, 'zstandard', { value: 'fzstd' });
     const pdf = writeIllustratorPdf(pathOnly);
-    expect(() => readIllustratorPdf(pdf, missing)).toThrow(InvalidArgumentError);
+    expect(() => readIllustratorPdf(pdf, wrong)).toThrow(InvalidArgumentError);
+  });
+
+  it('needs a Zstandard decoder for a Zstandard payload alone', () => {
+    const zlib = writeIllustratorPdf(pathOnly, { compatibility: 'illustrator-17' });
+    expect(readIllustratorPdf(zlib, {}).document).toStrictEqual(readIllustratorPdf(zlib, options).document);
+    const read = () => readIllustratorPdf(writeIllustratorPdf(pathOnly), {});
+    expect(read).toThrow(UnsupportedFeatureError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'zstandard-decoder' }));
   });
 
   it.each([null, undefined])('refuses options of %s', value => {

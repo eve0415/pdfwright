@@ -253,6 +253,7 @@ describe('public API', () => {
         'OUTPUT_REVISION',
         'attachIllustratorData',
         'convertPageToItems',
+        'coordinateNumber',
         'outlineText',
         'readIllustratorPdf',
         'saveIllustratorPdf',
