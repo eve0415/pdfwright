@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import fograV4Bytes from '../../../../tests/fixtures/icc/fogra28l-v4.icc?icc-bytes';
@@ -356,8 +356,8 @@ describe('icc profile tags', () => {
   describe('properties', () => {
     const fixtures = [srgbV4Bytes, srgbArgyllBytes, fograBytes, fograV4Bytes];
 
-    it('returns or refuses a committed profile with any one byte of a header or tag head changed', () => {
-      fc.assert(
+    it('returns or refuses a committed profile with any one byte of a header or tag head changed', async () => {
+      await fc.assert(
         fc.property(fc.constantFrom(...fixtures), fc.nat(), fc.integer({ min: 0, max: 255 }), (fixture, pick, value) => {
           const choices = regions(fixture);
           const [start, end] = choices[pick % choices.length] ?? [0, 0];
@@ -374,8 +374,8 @@ describe('icc profile tags', () => {
       );
     });
 
-    it('returns or refuses a committed profile cut short with its size field rewritten', () => {
-      fc.assert(
+    it('returns or refuses a committed profile cut short with its size field rewritten', async () => {
+      await fc.assert(
         fc.property(fc.constantFrom(...fixtures), fc.nat(), (fixture, cut) => {
           const length = 132 + (cut % (fixture.length - 132));
           const truncated = Uint8Array.from(fixture.subarray(0, length));

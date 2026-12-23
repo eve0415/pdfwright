@@ -3,7 +3,7 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { TestSection } from '../testing/pdfBuilder.ts';
 import type { Reconstruction } from './recover.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { currentMeter, withOperation } from '../document/operation.ts';
@@ -981,8 +981,8 @@ describe('properties', () => {
     readonly value: PdfObject;
   }
 
-  it('locates the latest copy of each object and reports exactly the objects with a copy whose value differs from it', () => {
-    fc.assert(
+  it('locates the latest copy of each object and reports exactly the objects with a copy whose value differs from it', async () => {
+    await fc.assert(
       fc.property(fc.array(unit, { minLength: 1, maxLength: 6 }), units => {
         let text = '%PDF-1.5\n';
         const topLevel: Array<ExpectedCopy> = [];
@@ -1026,8 +1026,8 @@ describe('properties', () => {
     );
   });
 
-  it('rebuilds the index the cross-reference chain of an intact file gives', () => {
-    fc.assert(
+  it('rebuilds the index the cross-reference chain of an intact file gives', async () => {
+    await fc.assert(
       fc.property(files, pdf => {
         const source = new ByteSource(pdf.bytes);
         const chain = readSectionChain(source, { startxref: locateStartxref(source)?.offset ?? -1, shift: 0 }, context);
@@ -1039,8 +1039,8 @@ describe('properties', () => {
     );
   });
 
-  it('reconstructs the same index whatever the segment sizes', () => {
-    fc.assert(
+  it('reconstructs the same index whatever the segment sizes', async () => {
+    await fc.assert(
       fc.property(files, fc.integer({ min: 1, max: 64 }), (pdf, size) => {
         const chunks = Array.from({ length: Math.ceil(pdf.bytes.length / size) }, (_, index) => pdf.bytes.subarray(index * size, index * size + size));
         expect(summary(reconstructIndex(new ByteSource(chunks), context))).toStrictEqual(summary(reconstructIndex(new ByteSource(pdf.bytes), context)));

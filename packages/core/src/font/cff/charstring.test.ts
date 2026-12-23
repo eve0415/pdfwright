@@ -1,7 +1,7 @@
 import type { CffLayout } from './cffTable.ts';
 import type { CffGlyphWalks, CharstringMode, CharstringOwner, CharstringVisitor, SubroutineCall } from './charstring.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { charstringPowerOfTwo, syntheticCffTable } from '../../testing/syntheticCff.ts';
@@ -1309,8 +1309,8 @@ describe('walkGlyph with skipBounds', () => {
         return { font, mode };
       });
 
-    it('walks a glyph as a walk with bounds does, refusals included, and reports the bounds as empty unless they are undetermined', () => {
-      fc.assert(
+    it('walks a glyph as a walk with bounds does, refusals included, and reports the bounds as empty unless they are undetermined', async () => {
+      await fc.assert(
         fc.property(generated, ({ font, mode }) => {
           const full = planned(font, false, mode);
           const expected = 'bounds' in full && full.bounds !== 'undetermined' ? { ...full, bounds: 'empty' } : full;

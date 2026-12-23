@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { deflateRaw as deflateRawPako, Z_FIXED } from 'pako';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -44,7 +44,7 @@ describe('code tables built on first use', () => {
 
   it('encodes every length and distance as the bases give them on a fresh module', async () => {
     const { matchToken } = await import('./lz77.ts');
-    fc.assert(
+    await fc.assert(
       fc.property(fc.integer({ min: 3, max: 258 }), fc.integer({ min: 1, max: 32_768 }), (length, distance) => {
         expect(matchToken(length, distance)).toBe(referenceToken(length, distance));
       }),

@@ -3,7 +3,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { SourceNode } from '../parse/parseObject.ts';
 import type { SaveWarning } from './saveWarning.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -283,8 +283,8 @@ const applyEdit = (value: PdfDirectObject, edit: Edit): PdfDirectObject => {
 };
 
 describe('properties', () => {
-  it('copies an unchanged value byte for byte, and writes an edited one so that it parses back to the edited value', () => {
-    fc.assert(
+  it('copies an unchanged value byte for byte, and writes an edited one so that it parses back to the edited value', async () => {
+    await fc.assert(
       fc.property(spelled, edits, (original, changes) => {
         const parsed = parse(original.text);
         const value = changes.reduce((current, change) => applyEdit(current, change), cloneDirect(parsed.node.value));
@@ -298,8 +298,8 @@ describe('properties', () => {
     );
   });
 
-  it('gives the bytes each save mode writes for a changed object', () => {
-    fc.assert(
+  it('gives the bytes each save mode writes for a changed object', async () => {
+    await fc.assert(
       fc.property(spelled, edits, fc.constantFrom('incremental', 'full'), (original, changes, mode) => {
         const source = buildPdf([{ xref: 'classic', objects: [catalog, pages, { number: 3, body: original.text }], trailer: '/Root 1 0 R' }]);
         const document = loadDocument(source.bytes);

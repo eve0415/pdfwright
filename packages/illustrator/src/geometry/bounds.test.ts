@@ -1,7 +1,7 @@
 import type { IllustratorDocument, Paint, PathGeometry, PathItem, Stroke, Subpath } from '../model/illustratorDocument.ts';
 
 import { mm, pdfDate } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { writeNative } from '../native/writeNative.ts';
@@ -710,8 +710,8 @@ describe('native art bounds', () => {
     const coordinate = fc.integer({ min: -1000, max: 1000 });
     const point = fc.tuple(coordinate, coordinate);
 
-    it('agrees with a refined sampling of each cubic segment', () => {
-      fc.assert(
+    it('agrees with a refined sampling of each cubic segment', async () => {
+      await fc.assert(
         fc.property(point, point, point, point, (start, control1, control2, to) => {
           const [minX, maxX] = sampledRange([start[0], control1[0], control2[0], to[0]]);
           const [minY, maxY] = sampledRange([start[1], control1[1], control2[1], to[1]]);
@@ -723,8 +723,8 @@ describe('native art bounds', () => {
       );
     });
 
-    it('agrees with the closed-form extremes of each quadratic segment', () => {
-      fc.assert(
+    it('agrees with the closed-form extremes of each quadratic segment', async () => {
+      await fc.assert(
         fc.property(point, point, point, (start, control, to) => {
           const [minX, maxX] = quadraticRange(start[0], control[0], to[0]);
           const [minY, maxY] = quadraticRange(start[1], control[1], to[1]);

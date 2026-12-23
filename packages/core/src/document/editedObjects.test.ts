@@ -4,7 +4,7 @@ import type { TestPdf } from '../testing/pdfBuilder.ts';
 import type { SaveHook } from './editedObjects.ts';
 import type { LoadedDocument, LoadOptions } from './loadDocument.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
@@ -775,8 +775,8 @@ describe('properties', () => {
     fc.record({ kind: fc.constant('trailer'), key: fc.constantFrom('Info', 'Custom'), value: fc.option(value, { nil: undefined }) }),
   );
 
-  it('behaves as a map of numbered objects that never reuses a number and hands out copies', () => {
-    fc.assert(
+  it('behaves as a map of numbered objects that never reuses a number and hands out copies', async () => {
+    await fc.assert(
       fc.property(fc.array(operation, { maxLength: 30 }), operations => {
         const objects = editsOf(load());
         const generations = new Map([
@@ -826,8 +826,8 @@ describe('properties', () => {
     );
   });
 
-  it('gives a document that adopts a fork the same edits as one edited directly', () => {
-    fc.assert(
+  it('gives a document that adopts a fork the same edits as one edited directly', async () => {
+    await fc.assert(
       fc.property(fc.array(operation, { maxLength: 30 }), operations => {
         const generations = new Map([[5, 2]]);
         const direct = editsOf(load());
@@ -1043,8 +1043,8 @@ describe('the objects edits changed since an object revision', () => {
       number: fc.constantFrom(1, 2, 3),
     });
 
-    it('agrees with a record of every change, asking at most once for each object changed since the revision', () => {
-      fc.assert(
+    it('agrees with a record of every change, asking at most once for each object changed since the revision', async () => {
+      await fc.assert(
         fc.property(fc.array(step, { maxLength: 40 }), fc.subarray([1, 2, 3]), (steps, numbers) => {
           const objects = editsOf(load());
           // The object revision after each step, and the number each step changed, or `all` for a trailer edit or an adoption, after which any object may resolve differently.
@@ -1071,8 +1071,8 @@ describe('the objects edits changed since an object revision', () => {
       );
     });
 
-    it('agrees with a record of every change between any two reads of the object revision within a scoped history', () => {
-      fc.assert(
+    it('agrees with a record of every change between any two reads of the object revision within a scoped history', async () => {
+      await fc.assert(
         fc.property(fc.array(fc.tuple(step, fc.boolean()), { maxLength: 40 }), fc.subarray([1, 2, 3]), (steps, numbers) => {
           const objects = editsOf(load());
           objects.withEditHistory(changedBetween => {

@@ -2,7 +2,7 @@ import type { RasterItem } from '../model/illustratorDocument.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 
 import { ParseError, UnsupportedFeatureError } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { escapeNativeString } from '../native/nativeString.ts';
@@ -350,8 +350,8 @@ const nameText = fc.string({ unit: fc.constantFrom('a', ' ', '(', ')', '\\', 'é
 const ruledLine = fc.record({ text: lineText.filter(text => !text.startsWith('\n')), end: fc.constantFrom('\r', '\r\n') });
 
 describe('properties', () => {
-  it('splits text ended by CR or CR LF back into its lines at their byte offsets', () => {
-    fc.assert(
+  it('splits text ended by CR or CR LF back into its lines at their byte offsets', async () => {
+    await fc.assert(
       fc.property(fc.array(ruledLine, { maxLength: 8 }), lineList => {
         const records = tokenizeNative(encoder.encode(lineList.map(({ text, end }) => `${text}${end}`).join('')));
         const offsets = lineList.map((_, index) => lineList.slice(0, index).reduce((sum, { text, end }) => sum + encoder.encode(text).length + end.length, 0));
@@ -393,8 +393,8 @@ describe('properties', () => {
   it.each([
     { name: 'at its start', before: /^/u, after: /^ \*$/u, whole: new RegExp(String.raw`^${LITERAL} \*$`, 'u') },
     { name: 'between operands', before: /^(\S+) /u, after: /^ (\S+) X$/u, whole: new RegExp(String.raw`^(\S+) ${LITERAL} (\S+) X$`, 'u') },
-  ])('splits a line with a literal string $name as one expression over the whole line does', ({ before, after, whole }) => {
-    fc.assert(
+  ])('splits a line with a literal string $name as one expression over the whole line does', async ({ before, after, whole }) => {
+    await fc.assert(
       fc.property(literalLine, text => {
         const expected = whole.exec(text);
         expect(matchLiteralLine(text, before, after)).toStrictEqual(expected === null ? undefined : [...expected]);
@@ -402,8 +402,8 @@ describe('properties', () => {
     );
   });
 
-  it('reads back every name the native writer escapes', () => {
-    fc.assert(
+  it('reads back every name the native writer escapes', async () => {
+    await fc.assert(
       fc.property(nameText, name => {
         expect(parseNativeLiteral(new TextDecoder().decode(escapeNativeString(name)), 0)).toBe(name);
       }),

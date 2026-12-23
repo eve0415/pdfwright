@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
@@ -190,8 +190,8 @@ describe('icc basic tags', () => {
   describe('properties', () => {
     const int32 = fc.integer({ min: -(2 ** 31), max: 2 ** 31 - 1 });
 
-    it('reads every s15Fixed16 value an XYZType or s15Fixed16ArrayType holds', () => {
-      fc.assert(
+    it('reads every s15Fixed16 value an XYZType or s15Fixed16ArrayType holds', async () => {
+      await fc.assert(
         fc.property(fc.array(int32, { minLength: 9, maxLength: 9 }), raw => {
           const xyz = new Uint8Array(20);
           type(xyz, 'XYZ ');
@@ -219,16 +219,16 @@ describe('icc basic tags', () => {
       ),
     );
 
-    it('decodes an encoded curve and reports its encoded length as consumed', () => {
-      fc.assert(
+    it('decodes an encoded curve and reports its encoded length as consumed', async () => {
+      await fc.assert(
         fc.property(curveTags, ({ bytes, curve }) => {
           expect(readCurve(bytes, 0, bytes.length)).toStrictEqual({ curve, consumed: bytes.length });
         }),
       );
     });
 
-    it('rejects every truncation of an encoded curve as bad tag data', () => {
-      fc.assert(
+    it('rejects every truncation of an encoded curve as bad tag data', async () => {
+      await fc.assert(
         fc.property(curveTags, fc.nat(), ({ bytes }, cut) => {
           const limit = cut % bytes.length;
           for (const truncated of [bytes.slice(0, limit), bytes]) {

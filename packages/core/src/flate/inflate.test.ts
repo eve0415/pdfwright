@@ -2,7 +2,7 @@ import type { StreamBytes } from '../object/publicObject.ts';
 import type { Run } from './dynamicBlockFixture.ts';
 import type { FlateWarning } from './inflate.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { zlibSync as compressFflate, unzlibSync as inflateFflate } from 'fflate';
 import { deflate, inflate as inflatePako, Z_DEFAULT_STRATEGY, Z_FILTERED, Z_FIXED, Z_HUFFMAN_ONLY, Z_RLE } from 'pako';
 import { describe, expect, it } from 'vitest';
@@ -236,8 +236,8 @@ describe('inflate output', () => {
         .map(({ reach, length }) => ({ kind: 'copy', reach, length }) as const),
     );
 
-    it('holds the same bytes as a plain array model after every literal, stored run and back-reference', () => {
-      fc.assert(
+    it('holds the same bytes as a plain array model after every literal, stored run and back-reference', async () => {
+      await fc.assert(
         fc.property(fc.array(step, { maxLength: 60, size: 'medium' }), steps => {
           const output = new InflateOutput(Number.MAX_SAFE_INTEGER, undefined);
           const model: Array<number> = [];
@@ -912,8 +912,8 @@ describe('properties', () => {
     return data;
   };
 
-  it('yields chunks that join to what inflateZlib returns, with the same warnings or the same error', () => {
-    fc.assert(
+  it('yields chunks that join to what inflateZlib returns, with the same warnings or the same error', async () => {
+    await fc.assert(
       fc.property(input, level, damage, (data, chosen, change) => {
         const stream = damaged(deflateZlib(data, { level: chosen }), change);
         const whole = outcome(() => inflateZlib(stream));
@@ -936,7 +936,7 @@ describe('properties', () => {
     );
   });
 
-  it('inflates what pako and fflate write to the bytes they inflate it to, whole and in chunks', () => {
+  it('inflates what pako and fflate write to the bytes they inflate it to, whole and in chunks', async () => {
     // A pattern of up to eight bytes repeated over up to 140,000 gives overlapping copies at short distances, the longest matches and copies across the 64 KiB chunks.
     const repeated = fc
       .tuple(fc.uint8Array({ minLength: 1, maxLength: 8 }), fc.integer({ min: 0, max: 140_000 }))
@@ -950,7 +950,7 @@ describe('properties', () => {
       ),
       level.map(chosen => (data: Uint8Array) => compressFflate(data, { level: chosen })),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.oneof(seededInput(4096), seededInput(4096, 3), repeated), compress, (data, write) => {
         const stream = write(data);
         const byPako = inflatePako(stream);
@@ -963,8 +963,8 @@ describe('properties', () => {
     );
   });
 
-  it('decodes what deflateZlib writes at every level under the zlib tree check', () => {
-    fc.assert(
+  it('decodes what deflateZlib writes at every level under the zlib tree check', async () => {
+    await fc.assert(
       fc.property(input, level, (data, chosen) => {
         const stream = deflateZlib(data, { level: chosen });
         expect(inflateZlibInto(stream, new InflateOutput(data.length, undefined), 'zlib')).toStrictEqual({ data, warnings: [], end: stream.length });
@@ -972,10 +972,10 @@ describe('properties', () => {
     );
   });
 
-  it('either decodes arbitrary bytes or refuses them with a library error', () => {
+  it('either decodes arbitrary bytes or refuses them with a library error', async () => {
     const library = new Set(['ParseError', 'ResourceLimitError', 'UnsupportedFeatureError']);
     const zlibLike = fc.uint8Array({ maxLength: 512, size: 'max' }).map(bytes => concat([Uint8Array.of(0x78, 0x9c), bytes]));
-    fc.assert(
+    await fc.assert(
       fc.property(fc.oneof(fc.uint8Array({ maxLength: 512, size: 'max' }), zlibLike), data => {
         for (const decode of decoders(data, data)) {
           const result = outcome(decode);
@@ -1178,8 +1178,8 @@ describe('segmented zlib streams', () => {
   });
 
   describe('properties', () => {
-    it('matches contiguous decoding across generated cuts and block types', () => {
-      fc.assert(
+    it('matches contiguous decoding across generated cuts and block types', async () => {
+      await fc.assert(
         fc.property(seededInput(4096, 31), fc.constantFrom(0, 1, 6, 9), cutPositions, (bytes, level, cuts) => {
           const encoded = deflate(bytes, { level });
           expect(readZlibSpans(atCuts(encoded, cuts), bytes.length)).toStrictEqual(readZlibSpans(encoded, bytes.length));

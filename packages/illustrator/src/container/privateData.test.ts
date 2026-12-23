@@ -12,7 +12,7 @@ import {
   pt,
   rect,
 } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
@@ -240,8 +240,8 @@ describe('properties', () => {
   // Lengths stay inside one 65,536-byte block, whose boundaries the tests above cover.
   const nativeLength = fc.integer({ min: 0, max: 1024 });
 
-  it('reads back the native bytes and metadata prefix it packages', () => {
-    fc.assert(
+  it('reads back the native bytes and metadata prefix it packages', async () => {
+    await fc.assert(
       fc.property(nativeLength, fc.nat(), fc.integer(), (length, metaDataSeed, seed) => {
         const bytes = new Uint8Array(length);
         let state = seed >>> 0;

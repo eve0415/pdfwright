@@ -2,7 +2,7 @@ import type { Bounds, DevicePath, FlatPath, FlatSubpath, PathSegment, Point } fr
 import type { CoverageMode } from './scan.ts';
 import type { StrokeStyle } from './stroke.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { operationBudgets, withBudgets } from '../document/operation.ts';
@@ -400,10 +400,10 @@ it('strokes a cusp and a loop as round joins stroke them', () => {
 });
 
 describe('properties', () => {
-  it('strokes a single open curve with butt caps under every join as under round joins', () => {
+  it('strokes a single open curve with butt caps under every join as under round joins', async () => {
     const coordinate = fc.integer({ min: 0, max: 200 });
     const point = fc.record({ x: coordinate, y: coordinate });
-    fc.assert(
+    await fc.assert(
       fc.property(point, point, point, point, fc.integer({ min: 1, max: 24 }), fc.constantFrom(...joins), (start, first, second, end, width, join) => {
         const flat = flattenPath(curve(start, false, { kind: 'cubic', first, second, end }), { curveVertices: true });
         expect(strokePath(flat, { width, join })).toStrictEqual(strokePath(flat, { width, join: 'round' }));

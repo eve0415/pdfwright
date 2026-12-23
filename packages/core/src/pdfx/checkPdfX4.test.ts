@@ -3,7 +3,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { PdfX4RuleId } from './checkPdfX4.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import profile from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
@@ -981,8 +981,8 @@ describe('pdfx structural checker', () => {
   });
 
   describe('properties', () => {
-    it('reports the same statuses after a save and reload', () => {
-      fc.assert(
+    it('reports the same statuses after a save and reload', async () => {
+      await fc.assert(
         fc.property(
           fc.record({
             trapped: fc.constantFrom('', '/Trapped/True', '/Trapped/False', '/Trapped(True)'),

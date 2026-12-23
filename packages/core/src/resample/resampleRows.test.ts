@@ -1,6 +1,6 @@
 import type { ResampleRowsOptions } from './resampleRows.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
@@ -418,8 +418,8 @@ describe('resampleRows', () => {
   });
 
   describe('properties', () => {
-    it('gives back an image whose every sample was repeated k by k when reduced by k', () => {
-      fc.assert(
+    it('gives back an image whose every sample was repeated k by k when reduced by k', async () => {
+      await fc.assert(
         fc.property(
           fc.record({
             width: fc.integer({ min: 1, max: 5 }),

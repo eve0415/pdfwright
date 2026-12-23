@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { md5 } from '../hash/md5.ts';
@@ -57,8 +57,8 @@ describe('icc profile identity', () => {
   describe('properties', () => {
     const profileBytes = fc.uint8Array({ minLength: 132, maxLength: 4096 });
 
-    it('ignores the flags, intent and profile ID fields', () => {
-      fc.assert(
+    it('ignores the flags, intent and profile ID fields', async () => {
+      await fc.assert(
         fc.property(profileBytes, fc.uint8Array({ minLength: 24, maxLength: 24 }), (bytes, replacement) => {
           const changed = Uint8Array.from(bytes);
           changed.set(replacement.subarray(0, 4), 44);
@@ -69,8 +69,8 @@ describe('icc profile identity', () => {
       );
     });
 
-    it('changes when any other byte changes', () => {
-      fc.assert(
+    it('changes when any other byte changes', async () => {
+      await fc.assert(
         fc.property(profileBytes, fc.nat(), fc.integer({ min: 1, max: 255 }), (bytes, position, mask) => {
           const index = position % bytes.length;
           fc.pre(zeroed.every(([start, end]) => index < start || index >= end));
@@ -81,10 +81,10 @@ describe('icc profile identity', () => {
       );
     });
 
-    it('ignores bytes past the declared size and reports them as trailing data', () => {
+    it('ignores bytes past the declared size and reports them as trailing data', async () => {
       const bytes = iccProfileBytes({ profileClass: 'mntr', colorSpace: 'RGB ', pcs: 'XYZ ', tags: [['bkpt', xyzTag([0.25, 0.5, 0.125])]] });
       const identity = parseIccStructure(bytes).identity;
-      fc.assert(
+      await fc.assert(
         fc.property(fc.uint8Array({ minLength: 1, maxLength: 64 }), trailing => {
           const padded = new Uint8Array(bytes.length + trailing.length);
           padded.set(bytes);

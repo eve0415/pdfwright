@@ -1,6 +1,6 @@
 import type { LutTag } from '../icc/iccProfile.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { decodePcs, encodePcs, labToXyz, xyzToLab } from './pcs.ts';
@@ -110,28 +110,28 @@ describe('PCS encoding for LUT tags', () => {
 });
 
 describe('properties', () => {
-  it('recovers XYZ from its L*a*b*', () => {
-    fc.assert(
+  it('recovers XYZ from its L*a*b*', async () => {
+    await fc.assert(
       fc.property(fc.tuple(component(2), component(2), component(2)), xyz => {
         expect(largestDifference(labToXyz(xyzToLab(xyz)), xyz)).toBeLessThan(1e-12);
       }),
     );
   });
 
-  it('recovers L*a*b* from its XYZ', () => {
-    fc.assert(
+  it('recovers L*a*b* from its XYZ', async () => {
+    await fc.assert(
       fc.property(fc.tuple(component(100), fc.double({ min: -128, max: 127, noNaN: true }), fc.double({ min: -128, max: 127, noNaN: true })), lab => {
         expect(largestDifference(xyzToLab(labToXyz(lab)), lab)).toBeLessThan(1e-9);
       }),
     );
   });
 
-  it('recovers an in-range PCS value from its LUT encoding for every tag and lut8 option', () => {
+  it('recovers an in-range PCS value from its LUT encoding for every tag and lut8 option', async () => {
     const tag = fc.constantFrom(lut8Tag, lut16Tag, lutBtoATag);
     const option = fc.constantFrom('icc' as const, 'adobe' as const);
     const lab = fc.tuple(component(100), fc.double({ min: -128, max: 127, noNaN: true }), fc.double({ min: -128, max: 127, noNaN: true }));
     const xyz = fc.tuple(component(1 + 32_767 / 32_768), component(1 + 32_767 / 32_768), component(1 + 32_767 / 32_768));
-    fc.assert(
+    await fc.assert(
       fc.property(
         tag,
         option,

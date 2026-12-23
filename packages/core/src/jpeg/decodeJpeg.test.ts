@@ -2,7 +2,7 @@ import type { StreamBytes } from '../object/publicObject.ts';
 import type { DcImage } from '../testing/jpegFixture.ts';
 import type { DecodeJpegOptions } from './decodeJpeg.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -2254,8 +2254,8 @@ const referenceInverseDct = (block: Int32Array): Uint8Array => {
 };
 
 describe('properties', () => {
-  it.each(['full', 'eighth'] as const)('reports the SOF Y bytes at %s scale', scale => {
-    fc.assert(
+  it.each(['full', 'eighth'] as const)('reports the SOF Y bytes at %s scale', async scale => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: 65_535 }), fc.integer({ min: 1, max: 32 }), (declaredHeight, height) => {
         const picture = sampled(9, height, [0x11]);
         const bytes = dcJpeg({ ...picture, dnl: { frameHeight: declaredHeight, lines: height } });
@@ -2266,8 +2266,8 @@ describe('properties', () => {
     );
   });
 
-  it('decodes a DC-only grey image to 128 plus each data unit’s predicted DC, on every iteration of rows', () => {
-    fc.assert(
+  it('decodes a DC-only grey image to 128 plus each data unit’s predicted DC, on every iteration of rows', async () => {
+    await fc.assert(
       fc.property(grayImages, image => {
         const decoded = decodeJpeg(dcJpeg(image));
         expect([...decoded.rows()]).toStrictEqual(grayDcRows(image));
@@ -2276,8 +2276,8 @@ describe('properties', () => {
     );
   });
 
-  it('reports every prefix of a valid JPEG as truncated', () => {
-    fc.assert(
+  it('reports every prefix of a valid JPEG as truncated', async () => {
+    await fc.assert(
       fc.property(grayImages, image => {
         const bytes = dcJpeg(image);
         for (let length = 0; length < bytes.length; length++) {
@@ -2287,9 +2287,9 @@ describe('properties', () => {
     );
   });
 
-  it('decodes or refuses with a library error after any one byte changes', () => {
+  it('decodes or refuses with a library error after any one byte changes', async () => {
     const base = dcJpeg(ROBUSTNESS_BASE);
-    fc.assert(
+    await fc.assert(
       // Every offset takes its own generated value, so each run changes the scan header's table selectors as well as every other byte, one at a time.
       fc.property(fc.uint8Array({ minLength: base.length, maxLength: base.length }), values => {
         for (const [offset, value] of values.entries()) {
@@ -2301,7 +2301,7 @@ describe('properties', () => {
     );
   });
 
-  it('writes the samples of the direct inverse DCT, into any place of a destination and with a scratch reused across blocks', () => {
+  it('writes the samples of the direct inverse DCT, into any place of a destination and with a scratch reused across blocks', async () => {
     // Mostly zeros, as dequantized blocks are, with magnitudes from a single step up to the whole Int32 range, which saturates the samples.
     const coefficient = fc.oneof(
       { weight: 6, arbitrary: fc.constant(0) },
@@ -2309,7 +2309,7 @@ describe('properties', () => {
       { weight: 1, arbitrary: fc.integer({ min: -(2 ** 31), max: 2 ** 31 - 1 }) },
     );
     const block = fc.array(coefficient, { minLength: 64, maxLength: 64 }).map(values => Int32Array.from(values));
-    fc.assert(
+    await fc.assert(
       fc.property(block, block, fc.integer({ min: 0, max: 8 }), fc.integer({ min: 0, max: 8 }), (first, second, column, row) => {
         const scratch = createInverseDctScratch();
         const stride = 24;
@@ -2332,9 +2332,9 @@ describe('properties', () => {
     );
   });
 
-  it('turns a DC-only block into the uniform sample 128 + DC / 8', () => {
+  it('turns a DC-only block into the uniform sample 128 + DC / 8', async () => {
     // ITU-T T.81 (1992), A.3.3: with only S00 nonzero, every sample is S00 × (1/√2)² / 4 plus the level shift of 128. Exact halves are left out, because T.81 does not fix how the IDCT rounds them.
-    fc.assert(
+    await fc.assert(
       fc.property(fc.integer({ min: -256, max: 255 }), fc.integer({ min: -3, max: 3 }), (eighth, remainder) => {
         const block = new Int32Array(64);
         block[0] = eighth * 8 + remainder;
@@ -2343,8 +2343,8 @@ describe('properties', () => {
     );
   });
 
-  it('agrees within 1 with the T.871 YCbCr to RGB conversion of the untransformed samples', () => {
-    fc.assert(
+  it('agrees within 1 with the T.871 YCbCr to RGB conversion of the untransformed samples', async () => {
+    await fc.assert(
       fc.property(colourImages, image => {
         const bytes = dcJpeg(image);
         expect(
@@ -2359,8 +2359,8 @@ describe('properties', () => {
 
   it.each([1, 3, 4] as const)(
     'decodes a DC-only image of %i components and any sampling factors to each component replicated to the largest factors',
-    count => {
-      fc.assert(
+    async count => {
+      await fc.assert(
         fc.property(sampledImages(count), image => {
           expect(decodedRows(dcJpeg(image), { colorTransform: 0 })).toStrictEqual(dcSamples(image));
         }),
@@ -2368,7 +2368,7 @@ describe('properties', () => {
     },
   );
 
-  it('decodes a frame split into scans in any order, each with its own restart interval, to the rows of the same blocks in one interleaved scan', () => {
+  it('decodes a frame split into scans in any order, each with its own restart interval, to the rows of the same blocks in one interleaved scan', async () => {
     const splits = fc.record({
       width: fc.integer({ min: 1, max: 40 }),
       height: fc.integer({ min: 1, max: 40 }),
@@ -2379,7 +2379,7 @@ describe('properties', () => {
       intervals: fc.array(fc.integer({ min: 0, max: 3 }), { minLength: 5, maxLength: 5 }),
       seed: fc.integer(),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(splits, ({ width, height, count, factors, labels, intervals, seed }) => {
         const sampling = samplingOf(factors.slice(0, count));
         const next = seeded(seed);
@@ -2404,8 +2404,8 @@ describe('properties', () => {
     );
   });
 
-  it('converts YCCK to the complement of the T.871 YCbCr to RGB conversion and keeps K as stored', () => {
-    fc.assert(
+  it('converts YCCK to the complement of the T.871 YCbCr to RGB conversion and keeps K as stored', async () => {
+    await fc.assert(
       fc.property(sampledImages(4), image => {
         const bytes = dcJpeg(image);
         const stored = decodedRows(bytes, { colorTransform: 0 });
@@ -2586,13 +2586,13 @@ describe('JPEG stream spans', () => {
   });
 
   describe('properties', () => {
-    it('decodes sampled JPEGs with the same result across arbitrary cuts', () => {
+    it('decodes sampled JPEGs with the same result across arbitrary cuts', async () => {
       const factors = fc.tuple(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 4 }));
       const sampling = fc
         .array(factors, { minLength: 3, maxLength: 4 })
         .filter(items => items.reduce((sum, [horizontal, vertical]) => sum + horizontal * vertical, 0) <= 10)
         .map(items => items.map(([horizontal, vertical]) => horizontal * 16 + vertical));
-      fc.assert(
+      await fc.assert(
         fc.property(fc.integer({ min: 9, max: 37 }), fc.integer({ min: 9, max: 43 }), sampling, cutPositions, (width, height, sampling, cuts) => {
           const data = dcJpeg(sampled(width, height, sampling));
           const one = jpegResult(data);
@@ -2681,9 +2681,9 @@ it('refuses an entropy span detached between MCU rows', () => {
 describe('properties', () => {
   const data = dcJpeg({ width: 9, height: 8, differences: [1, -2] });
 
-  it.each(spanKinds)('reads a %s span at every position in a JPEG', { timeout: 3000 }, kind => {
+  it.each(spanKinds)('reads a %s span at every position in a JPEG', { timeout: 3000 }, async kind => {
     const expected = jpegResult(data);
-    fc.assert(
+    await fc.assert(
       fc.property(spanCuts, cuts => {
         const layout = atCuts(data, cuts);
         if (!('spans' in layout)) {
@@ -2698,8 +2698,8 @@ describe('properties', () => {
     );
   });
 
-  it('refuses a detached span at every position in a JPEG', { timeout: 3000 }, () => {
-    fc.assert(
+  it('refuses a detached span at every position in a JPEG', { timeout: 3000 }, async () => {
+    await fc.assert(
       fc.property(spanCuts, cuts => {
         const layout = atCuts(data, cuts);
         if (!('spans' in layout)) {

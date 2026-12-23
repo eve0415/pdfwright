@@ -1,7 +1,7 @@
 import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 import type { WalkLimits } from './valueWalk.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -396,8 +396,8 @@ describe('properties', () => {
       .map(([item, data]): PdfObject => ({ kind: 'stream', dictionary: new PdfDictionaryEntries([[pdfName('K').bytes, item]]), data })),
   );
 
-  it('clones a value strictly equal to it that shares no array with it', () => {
-    fc.assert(
+  it('clones a value strictly equal to it that shares no array with it', async () => {
+    await fc.assert(
       fc.property(object, original => {
         const clone = cloneObject(original);
         expect([deepEqual(clone, original, 'strict'), shared(original, clone)]).toStrictEqual([true, []]);

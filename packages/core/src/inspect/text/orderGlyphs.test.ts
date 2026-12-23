@@ -1,7 +1,7 @@
 import type { PageGlyph } from './extractText.ts';
 import type { GlyphLayout } from './orderGlyphs.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
@@ -145,8 +145,8 @@ describe('properties', () => {
     .chain(placed => fc.tuple(fc.constant(placed), fc.shuffledSubarray(placed, { minLength: placed.length, maxLength: placed.length })));
   const layout = fc.constantFrom(...LAYOUTS);
 
-  it('orders every glyph once, whatever order they are given in', () => {
-    fc.assert(
+  it('orders every glyph once, whatever order they are given in', async () => {
+    await fc.assert(
       fc.property(shuffled, layout, ([placed, permuted], chosen) => {
         const ordered = indexes(orderGlyphs(placed, chosen));
         expect([ordered.toSorted((a, b) => a - b), indexes(orderGlyphs(permuted, chosen))]).toStrictEqual([indexes(placed), ordered]);

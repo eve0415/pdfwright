@@ -3,7 +3,7 @@ import type { NativeRecord } from './nativeTokenizer.ts';
 import type { SkippedNativeKind } from './skippedNativeContent.ts';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, pdfDate } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
@@ -714,8 +714,8 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
       .tuple(fc.integer({ min: -999_999_999_999, max: 999_999_999_999 }), fc.integer({ min: 0, max: 14 }))
       .map(([digits, places]) => (digits / 10 ** places).toFixed(places));
 
-    it('reads every restored coordinate as the writer formats it', () => {
-      fc.assert(
+    it('reads every restored coordinate as the writer formats it', async () => {
+      await fc.assert(
         fc.property(decimal, decimal, (x, left) => {
           const corner = Number(left);
           const text = edited(moved(savedBytes, [corner, 0, corner + 100, 70]), '\r2 3 m\r', `\r${x} 3 m\r`);
@@ -3233,8 +3233,8 @@ describe('skipped content', () => {
 
   describe('properties', () => {
     // Inserting a construct anywhere among paths that are read leaves the model as it is without the construct and counts the construct once, from its first line.
-    it('leaves the model unchanged and counts one construct inserted between paths that are read', () => {
-      fc.assert(
+    it('leaves the model unchanged and counts one construct inserted between paths that are read', async () => {
+      await fc.assert(
         fc.property(fc.integer({ min: 1, max: 4 }), fc.nat(), fc.constantFrom(...constructs), (count, at, { kind, lines, start }) => {
           const paths = Array.from({ length: count }, (_, index) => savedPath(outline(20 + index * 3), ['f']));
           const position = at % (count + 1);

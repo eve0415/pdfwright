@@ -1,6 +1,6 @@
 import type { CMapCode } from './mappingTable.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { currentMeter } from '../../document/operation.ts';
@@ -324,8 +324,8 @@ describe('properties', () => {
   const value = fc.integer({ min: 0, max: 64 });
   const codeRange = fc.record({ length, low: value, high: value });
 
-  it('agrees with a linear scan for sorted and unsorted CMaps with overlapping, nested, duplicate and reversed ranges', () => {
-    fc.assert(
+  it('agrees with a linear scan for sorted and unsorted CMaps with overlapping, nested, duplicate and reversed ranges', async () => {
+    await fc.assert(
       fc.property(length, fc.integer({ min: 0, max: 40 }), fc.array(codeRange, { maxLength: 15 }), (size, base, extra) => {
         const local = (low: number, high: number) => ({ length: size, low: base + low, high: base + high });
         const mappings = [local(0, 16), local(7, 20), local(4, 6), local(7, 13), local(7, 13), local(10, 10), local(10, 10), local(15, 11), ...extra].map(
@@ -355,8 +355,8 @@ describe('properties', () => {
     );
   });
 
-  it('splits any string into codes that consume it exactly, each valid one matching a range and each invalid one matching none', () => {
-    fc.assert(
+  it('splits any string into codes that consume it exactly, each valid one matching a range and each invalid one matching none', async () => {
+    await fc.assert(
       fc.property(fc.array(range, { maxLength: 6 }), fc.uint8Array({ max: 7, maxLength: 24 }), (ranges, bytes) => {
         const text = `${String(ranges.length)} begincodespacerange ${ranges.map(({ low, high }) => `${hexOf([...low])} ${hexOf([...high])}`).join(' ')} endcodespacerange`;
         const cmap = cmapOf(text);

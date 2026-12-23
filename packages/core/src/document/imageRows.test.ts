@@ -4,7 +4,7 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { ImageRowsLayout, ImageRowsOptions } from './imageRows.ts';
 import type { LoadedDocument, LoadOptions } from './loadDocument.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
@@ -2956,9 +2956,9 @@ describe('imageRows', () => {
   });
 
   describe('properties', () => {
-    it('yields the rows a cut leaves whole and then throws image-truncated at the length decoded, or reads every row where the cut falls after them, for every cut of FlateDecode, FlateDecode with a PNG predictor and RunLengthDecode data', () => {
+    it('yields the rows a cut leaves whole and then throws image-truncated at the length decoded, or reads every row where the cut falls after them, for every cut of FlateDecode, FlateDecode with a PNG predictor and RunLengthDecode data', async () => {
       const document = load();
-      fc.assert(
+      await fc.assert(
         fc.property(
           fc.integer({ min: 1, max: 7 }),
           fc.integer({ min: 1, max: 5 }),
@@ -2984,9 +2984,9 @@ describe('imageRows', () => {
       );
     });
 
-    it('reads the rows decodeStream gives for images past 64 KiB, whatever the offset of a 64 KiB chunk boundary in a row and the input spans', () => {
+    it('reads the rows decodeStream gives for images past 64 KiB, whatever the offset of a 64 KiB chunk boundary in a row and the input spans', async () => {
       const document = load();
-      fc.assert(
+      await fc.assert(
         fc.property(fc.integer({ min: 1, max: 2100 }), fc.constantFrom(1, 3, 4), fc.nat(4), cutPositions, (width, components, firstTag, cuts) => {
           const size = width * components;
           const height = Math.ceil(70_000 / size);

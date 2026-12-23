@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -81,8 +81,8 @@ describe('deterministic calculator math', () => {
 
 describe('properties', () => {
   // The remainder of an integer by 360 is exact, so whole turns added to an angle of the same sign leave its sine and cosine unchanged.
-  it('repeats degree sine and cosine exactly every 360 degrees', () => {
-    fc.assert(
+  it('repeats degree sine and cosine exactly every 360 degrees', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: 1_000_000 }), fc.integer({ min: 0, max: 1_000_000 }), fc.boolean(), (degrees, turns, negative) => {
         const angle = negative ? -degrees : degrees;
         const turned = angle + (negative ? -360 : 360) * turns;

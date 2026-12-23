@@ -8,7 +8,7 @@ import path from 'node:path';
 import { env, execPath, stdout } from 'node:process';
 import { zstdDecompressSync } from 'node:zlib';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createDocument, loadDocument, pdfName } from '../packages/core/src/index.ts';
@@ -588,8 +588,8 @@ describe('content-size frame', () => {
       fc.array(fc.integer({ min: 0, max: 3 }), { maxLength: 4096 }).map(values => Uint8Array.from(values)),
     );
 
-    it('decodes to the input and declares its length', () => {
-      fc.assert(
+    it('decodes to the input and declares its length', async () => {
+      await fc.assert(
         fc.property(bytes, native => {
           expect(frameFacts(native)).toStrictEqual({ magic, descriptor: 0xa0, contentSize: native.length, decoded: native });
         }),

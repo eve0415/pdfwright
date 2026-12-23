@@ -1,6 +1,6 @@
 import type { FlateRunOptions } from './flateRun.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { unzlibSync as inflateFflate, zlibSync as deflateFflate } from 'fflate';
 import { inflate as inflatePako } from 'pako';
 import { describe, expect, it } from 'vitest';
@@ -222,9 +222,9 @@ describe('flate runs', () => {
 });
 
 describe('properties', () => {
-  it('inflate to the joined bytes at any mix of levels, with and without a digest, in any order', () => {
+  it('inflate to the joined bytes at any mix of levels, with and without a digest, in any order', async () => {
     const part = fc.record({ data: seededInput(3000, 7), level: fc.constantFrom(...LEVELS), md5: fc.boolean() });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(part, { minLength: 1, maxLength: 5 }), fc.array(fc.nat(4), { maxLength: 8 }), (parts, picks) => {
         const runs = parts.map(({ data, ...options }) => runOf(data, options));
         const order = picks.map(pick => pick % parts.length);
@@ -234,12 +234,12 @@ describe('properties', () => {
     );
   });
 
-  it('join to the bytes of the runs in order, with the checksum of those bytes', () => {
+  it('join to the bytes of the runs in order, with the checksum of those bytes', async () => {
     const part = fc.oneof(
       fc.uint8Array({ maxLength: 300 }),
       fc.tuple(fc.integer({ min: 0, max: 255 }), fc.nat(9000)).map(([value, length]) => new Uint8Array(length).fill(value)),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(part, { maxLength: 6 }), fc.integer({ min: 1, max: 500 }), (parts, piece) => {
         const stream = zlib(parts.map(data => runOf(data, { piece })));
         const data = concat(parts);
@@ -249,8 +249,8 @@ describe('properties', () => {
     );
   });
 
-  it('report the checksum their joined stream ends with', () => {
-    fc.assert(
+  it('report the checksum their joined stream ends with', async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ maxLength: 20_000 }), fc.integer({ min: 1, max: 6000 }), fc.boolean(), (data, piece, digest) => {
         const run = runOf(data, { piece, md5: digest });
         expect(run.adler32).toBe(checksumOf(zlib([run])));

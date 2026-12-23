@@ -1,6 +1,6 @@
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { pdfArray, pdfInteger, pdfReal } from '../../object/pdfObject.ts';
@@ -99,8 +99,8 @@ describe('cidWidths', () => {
   });
 
   describe('properties', () => {
-    it('writes the shortest W array that gives every CID its width, as an exhaustive search over up to 8 CIDs finds', () => {
-      fc.assert(
+    it('writes the shortest W array that gives every CID its width, as an exhaustive search over up to 8 CIDs finds', async () => {
+      await fc.assert(
         fc.property(
           fc.array(fc.constantFrom(250, 500, 1000, 333.5, 1024), { minLength: 1, maxLength: 8 }),
           fc.constantFrom(0, 3, 6, 95, 9993),

@@ -2,7 +2,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { encodeAscii85 } from '../colorConvert/inlineAscii85.ts';
@@ -510,8 +510,8 @@ const twoStageArbitrary = fc.record({
 
 describe('streamedChunks', () => {
   describe('properties', () => {
-    it('yields what decodeStream gives, charged what it charges less the encoded length, for chains of up to four filters', () => {
-      fc.assert(
+    it('yields what decodeStream gives, charged what it charges less the encoded length, for chains of up to four filters', async () => {
+      await fc.assert(
         fc.property(chainArbitrary, cutPositions, ({ data, specs, crypt }, cuts) => {
           const encoded = encodeChain(data, specs);
           const stream = streamOf(atCuts(encoded, cuts), linksOf(specs, crypt));
@@ -526,8 +526,8 @@ describe('streamedChunks', () => {
       );
     });
 
-    it('throws the error class, reason and offset decodeStream throws for damaged data through a single filter without a predictor, and yields its bytes and warnings when it throws none', () => {
-      fc.assert(
+    it('throws the error class, reason and offset decodeStream throws for damaged data through a single filter without a predictor, and yields its bytes and warnings when it throws none', async () => {
+      await fc.assert(
         fc.property(singleStageArbitrary, fc.nat(), fc.option(fc.nat(255), { nil: undefined }), ({ data, specs, crypt }, position, replacement) => {
           const encoded = encodeChain(data, specs);
           const at = position % (encoded.length + 1);
@@ -546,8 +546,8 @@ describe('streamedChunks', () => {
         }),
       );
     });
-    it('marks the errors of FlateDecode, RunLengthDecode and ASCII85Decode data cut at every position as data that ends inside an element, and of data with a byte replaced as decodeStream marks them', () => {
-      fc.assert(
+    it('marks the errors of FlateDecode, RunLengthDecode and ASCII85Decode data cut at every position as data that ends inside an element, and of data with a byte replaced as decodeStream marks them', async () => {
+      await fc.assert(
         fc.property(
           fc.uint8Array({ maxLength: 200 }),
           fc.constantFrom('FlateDecode', 'RunLengthDecode', 'ASCII85Decode'),
@@ -580,8 +580,8 @@ describe('streamedChunks', () => {
       );
     });
 
-    it("throws the first failure in streaming order through two filters: the later filter's own, none where it ends first, or the earlier filter's once the later has read all of that filter's output", () => {
-      fc.assert(
+    it("throws the first failure in streaming order through two filters: the later filter's own, none where it ends first, or the earlier filter's once the later has read all of that filter's output", async () => {
+      await fc.assert(
         fc.property(twoStageArbitrary, ({ data, later, laterFails, after, cut, earlier, size }) => {
           const second = layerOf(later, data, size, laterFails);
           // Bytes after the later filter's data only where it reads no further than its own end or failure.
@@ -607,7 +607,7 @@ describe('streamedChunks', () => {
       );
     });
 
-    it('decodes LZWDecode data as decodeStream does through a full table, with either EarlyChange, whole or damaged', () => {
+    it('decodes LZWDecode data as decodeStream does through a full table, with either EarlyChange, whole or damaged', async () => {
       // Up to 12,000 unstructured bytes fill the 4,096-entry table; a block of 4,500 to 6,000 such bytes written twice fills it and then reads entries made just before it filled; bytes of two values build long entries and codes that define the entry they name.
       const bytes = fc.oneof(
         seeded(0, 12_000, 255),
@@ -615,7 +615,7 @@ describe('streamedChunks', () => {
         seeded(0, 2000, 1),
       );
       const damage = fc.option(fc.tuple(fc.nat(), fc.option(fc.nat(255), { nil: undefined })), { nil: undefined });
-      fc.assert(
+      await fc.assert(
         fc.property(bytes, fc.constantFrom<0 | 1>(0, 1), fc.boolean(), damage, cutPositions, (data, early, clear, damaged, cuts) => {
           const encoded = lzwEncode(data, early, clear);
           // Either the data is cut at `at`, or the byte there is replaced.
@@ -1390,8 +1390,8 @@ describe('streamedChunks', () => {
   });
 
   describe('properties of the FlateDecode reader after another filter', () => {
-    it('yields the bytes and throws the error inflate.ts gives on the stream data, for whole, cut and changed zlib data', () => {
-      fc.assert(
+    it('yields the bytes and throws the error inflate.ts gives on the stream data, for whole, cut and changed zlib data', async () => {
+      await fc.assert(
         fc.property(
           fc.uint8Array({ maxLength: 3000 }),
           fc.constantFrom<0 | 1 | 6>(0, 1, 6),

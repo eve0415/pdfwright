@@ -2,7 +2,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
 import type { SourceEntry, SourceNode, ValueLimit } from './parseObject.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
@@ -567,8 +567,8 @@ describe('properties', () => {
     ),
   }));
 
-  it('reads back what serializeObject writes', () => {
-    fc.assert(
+  it('reads back what serializeObject writes', async () => {
+    await fc.assert(
       fc.property(value, original => {
         const written = serializeObject(original, { fractionDigits: 6 });
         const lexer = new Lexer({ bytes: written, base: 0, final: true }, 0, {
@@ -641,8 +641,8 @@ describe('properties', () => {
     ];
   };
 
-  it('parses a value nested past the recursion depth as it parses the same value a level deep', () => {
-    fc.assert(
+  it('parses a value nested past the recursion depth as it parses the same value a level deep', async () => {
+    await fc.assert(
       fc.property(
         source,
         fc.integer({ min: 250, max: 300 }),
@@ -679,8 +679,8 @@ describe('properties', () => {
     return [outcome, warnings.map(warning => [warning.code, warning.detail, warning.key, warning.offset]), lexer.values, lexer.scanned, lexer.position];
   };
 
-  it('parses any input past a lowered recursion depth as it parses it recursively, cut anywhere, at the end of the data or of a window', () => {
-    fc.assert(
+  it('parses any input past a lowered recursion depth as it parses it recursively, cut anywhere, at the end of the data or of a window', async () => {
+    await fc.assert(
       fc.property(
         source.chain(input => fc.tuple(fc.constant(input), fc.integer({ min: 0, max: input.length }))),
         fc.integer({ min: 0, max: 3 }),

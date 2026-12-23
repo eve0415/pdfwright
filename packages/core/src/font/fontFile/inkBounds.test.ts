@@ -2,7 +2,7 @@ import type { SyntheticCffGlyph } from '../../testing/syntheticCff.ts';
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
@@ -195,9 +195,9 @@ const expectedInk = (font: OpenTypeFont, text: string, size: number): ReadonlyAr
 };
 
 describe('properties', () => {
-  it('equals the union of glyphBounds moved by the cumulative advance widths for text without marks', () => {
+  it('equals the union of glyphBounds moved by the cumulative advance widths for text without marks', async () => {
     const alphabet = fc.constantFrom('A', 'B', ' ', '\u4e00', '\u00a0', 'C');
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom(TRUE_TYPE, CFF),
         fc.array(alphabet, { maxLength: 12 }).map(characters => characters.join('')),

@@ -3,7 +3,7 @@ import type { ContentBuilder, PathBuilder } from './contentBuilder.ts';
 import type { PdfFont } from './fontRecord.ts';
 import type { TextBuilder } from './textObject.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -1031,9 +1031,9 @@ describe('content.text', () => {
   });
 
   describe('properties', () => {
-    it('places each glyph where textWidth, Tc and Tz put it, with its text and glyph, and matchText finds it unverified only for the missing cmap', () => {
+    it('places each glyph where textWidth, Tc and Tz put it, with its text and glyph, and matchText finds it unverified only for the missing cmap', async () => {
       const characters = ['A', 'B', ' ', '\u{A0}', '\u{20BB7}', '\u{845B}', '\u{845B}\u{E0100}'];
-      fc.assert(
+      await fc.assert(
         fc.property(
           fc.array(fc.constantFrom(...characters), { minLength: 1, maxLength: 30 }),
           fc.integer({ min: 4, max: 40 }),

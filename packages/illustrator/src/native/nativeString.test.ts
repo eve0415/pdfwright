@@ -1,5 +1,5 @@
 import { ValidationError } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { parseNativeLiteral } from '../read/nativeTokenizer.ts';
@@ -99,18 +99,18 @@ describe('properties', () => {
     fc.string({ unit: 'binary' }).filter(value => value.isWellFormed() && !hasControl(value)),
   );
 
-  it('reads back every printable string it escapes', () => {
-    fc.assert(
+  it('reads back every printable string it escapes', async () => {
+    await fc.assert(
       fc.property(printable, value => {
         expect(parseNativeLiteral(decode(escapeNativeString(value)), 0)).toBe(value);
       }),
     );
   });
 
-  it('gives distinct names distinct XML names, keeping the first layer of each escaped name unchanged', () => {
+  it('gives distinct names distinct XML names, keeping the first layer of each escaped name unchanged', async () => {
     // Five characters spell an escape and its space-delimited lookalike, so collisions and suffix lookalikes are common.
     const names = fc.uniqueArray(fc.string({ unit: fc.constantFrom(' ', '_', '%', 'x', '2', '5', '1', 'A'), maxLength: 8 }), { maxLength: 8 });
-    fc.assert(
+    await fc.assert(
       fc.property(names, values => {
         const identifiers = layerXmlIdentifiers(values);
         const escaped = values.map(value => escapeXmlIdentifier(value));
@@ -127,8 +127,8 @@ describe('properties', () => {
     );
   });
 
-  it('writes only XML name characters, starting with a letter or underscore', () => {
-    fc.assert(
+  it('writes only XML name characters, starting with a letter or underscore', async () => {
+    await fc.assert(
       fc.property(printable, value => {
         expect(escapeXmlIdentifier(value)).toMatch(/^(?:[\p{L}_][\p{L}\p{M}\p{N}_.-]*)?$/u);
       }),

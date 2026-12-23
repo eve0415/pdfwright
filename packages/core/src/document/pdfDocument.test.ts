@@ -3,7 +3,7 @@ import type { PdfVersion } from '../write/writeDocument.ts';
 import type { CreatedSaveOptions, PageOptions } from './pdfDocument.ts';
 import type { PdfRect } from './rect.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -326,8 +326,8 @@ describe('values the save refuses', () => {
 });
 
 describe('properties', () => {
-  it('writes supplied page boxes at the document precision, or refuses them when a rounded box has no area or leaves the MediaBox', () => {
-    fc.assert(
+  it('writes supplied page boxes at the document precision, or refuses them when a rounded box has no area or leaves the MediaBox', async () => {
+    await fc.assert(
       fc.property(pageBoxes, fc.integer({ min: 0, max: 4 }), ([mediaBox, cropBox, bleedBox, trimBox, artBox], fractionDigits) => {
         const options: PageOptions = { mediaBox };
         if (cropBox !== undefined) {

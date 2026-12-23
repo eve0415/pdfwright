@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { runChecked, runQpdf } from '../../../../scripts/readerOracle.ts';
@@ -1163,8 +1163,8 @@ const barycentric = (
 };
 
 describe('properties', () => {
-  it('rewrites only the colour fields, so an identity conversion returns the mesh unchanged', () => {
-    fc.assert(
+  it('rewrites only the colour fields, so an identity conversion returns the mesh unchanged', async () => {
+    await fc.assert(
       fc.property(meshLayout, fc.array(fc.nat(), { minLength: 1, maxLength: 64 }), fc.integer({ min: 1, max: 6 }), (layout, pool, records) => {
         const mesh = randomMesh(layout, pool, records);
         const converted = convertMeshSamples(mesh.data, {
@@ -1188,13 +1188,13 @@ describe('properties', () => {
     );
   });
 
-  it('emits subdivided vertices inside the source triangle and within the byte budget', () => {
+  it('emits subdivided vertices inside the source triangle and within the byte budget', async () => {
     const corner = fc.record({
       x: fc.integer({ min: 0, max: 255 }),
       y: fc.integer({ min: 0, max: 255 }),
       color: fc.array(fc.integer({ min: 0, max: 255 }), { minLength: 3, maxLength: 3 }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(corner, { minLength: 3, maxLength: 3 }), fc.integer({ min: 27, max: 4096 }), (corners, maxBytes) => {
         const [a, b, c] = corners;
         fc.pre(a !== undefined && b !== undefined && c !== undefined && Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) >= 100);

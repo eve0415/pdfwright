@@ -1,7 +1,7 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
@@ -511,8 +511,8 @@ describe('properties', () => {
   });
   const backdrop = fc.record({ red: byte, green: byte, blue: byte, alpha: fc.integer({ min: 1, max: 255 }).map(value => value / 255), rectangle });
 
-  it('composites a group at alpha a holding one fill as the fill at ca a clipped to the BBox, over any backdrop', () => {
-    fc.assert(
+  it('composites a group at alpha a holding one fill as the fill at ca a clipped to the BBox, over any backdrop', async () => {
+    await fc.assert(
       fc.property(
         alpha,
         rectangle,
@@ -550,8 +550,8 @@ describe('properties', () => {
 
   const opaqueBackdrop = fc.option(fc.record({ red: byte, green: byte, blue: byte, rectangle }), { nil: undefined });
 
-  it('composites a group at alpha a holding one fill at its own alpha b within one level of the fill at ca a × b, over an opaque backdrop', () => {
-    fc.assert(
+  it('composites a group at alpha a holding one fill at its own alpha b within one level of the fill at ca a × b, over an opaque backdrop', async () => {
+    await fc.assert(
       fc.property(
         alpha,
         alpha,
@@ -588,8 +588,8 @@ describe('properties', () => {
     );
   });
 
-  it('composites two nested groups at alphas a and a2 holding one opaque fill within one level of the fill at ca a × a2, over an opaque backdrop', () => {
-    fc.assert(
+  it('composites two nested groups at alphas a and a2 holding one opaque fill within one level of the fill at ca a × a2, over an opaque backdrop', async () => {
+    await fc.assert(
       fc.property(
         alpha,
         alpha,

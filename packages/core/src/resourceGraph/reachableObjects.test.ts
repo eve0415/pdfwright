@@ -2,7 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
@@ -239,8 +239,8 @@ describe('properties', () => {
     return [1, 2, 3, 4, 5, ...[...reached].map(index => FIRST + index)].toSorted((left, right) => left - right);
   };
 
-  it('lists the closure of the references, whatever order they are written in, resolving each object once', () => {
-    fc.assert(
+  it('lists the closure of the references, whatever order they are written in, resolving each object once', async () => {
+    await fc.assert(
       fc.property(tables, table => {
         const document = loadTable(table, items => items);
         const parts = internals(document);

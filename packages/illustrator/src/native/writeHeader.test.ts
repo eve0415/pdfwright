@@ -3,7 +3,7 @@ import type { DocumentColors } from './writeHeader.ts';
 import type { ImagePlane } from '@pdfwright/core';
 
 import { InvalidArgumentError, ValidationError, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createNativeWriter } from './nativeWriter.ts';
@@ -516,9 +516,9 @@ describe('properties', () => {
   });
   const plates = ['Cyan', 'Magenta', 'Yellow', 'Black'];
 
-  it('takes the plates of raster samples that have a nonzero sample, at every length and plate', () => {
+  it('takes the plates of raster samples that have a nonzero sample, at every length and plate', async () => {
     const samples = fc.array(fc.oneof({ weight: 6, arbitrary: fc.constant(0) }, { weight: 1, arbitrary: fc.integer({ min: 1, max: 255 }) }), { maxLength: 40 });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(samples, { maxLength: 3 }), fc.tuple(plate, plate, plate, plate), (rasters, cmyk) => {
         const items = [{ ...rectangle, fill: { paint: { kind: 'process', cmyk } } } satisfies PathItem, ...rasters.map(raster)];
         const expected = plates.filter(
@@ -529,12 +529,12 @@ describe('properties', () => {
     );
   });
 
-  it('takes the same plates from compressed samples as from the array', () => {
+  it('takes the same plates from compressed samples as from the array', async () => {
     const samples = fc.array(fc.oneof({ weight: 6, arbitrary: fc.constant(0) }, { weight: 1, arbitrary: fc.integer({ min: 1, max: 255 }) }), {
       minLength: 8,
       maxLength: 8,
     });
-    fc.assert(
+    await fc.assert(
       fc.property(samples, values => {
         const encoder = createImagePlaneEncoder({ width: 2, height: 1, components: 4 });
         encoder.push(Uint8Array.from(values));
@@ -544,8 +544,8 @@ describe('properties', () => {
     );
   });
 
-  it('lists spots in code point order and plates in plate order, whatever the layer order', () => {
-    fc.assert(
+  it('lists spots in code point order and plates in plate order, whatever the layer order', async () => {
+    await fc.assert(
       fc.property(fc.array(layer, { maxLength: 4 }), layers => {
         const colors = documentColors({ ...document, layers });
         expect(colors.spots.map(color => color.name)).toStrictEqual(colors.spots.map(color => color.name).toSorted(codePointOrder));

@@ -1,7 +1,7 @@
 import type { Quad } from '../../content/clip.ts';
 import type { CoverEvent } from '../../content/interpreter.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { Clip, rectanglePath } from '../../content/clip.ts';
@@ -286,8 +286,8 @@ describe('properties', () => {
     }),
   });
 
-  it('hides a point inside the bounds exactly when some fill’s rectangle contains it', () => {
-    fc.assert(
+  it('hides a point inside the bounds exactly when some fill’s rectangle contains it', async () => {
+    await fc.assert(
       fc.property(scene, ({ width, height, count, rectangles, points }) => {
         const index = new CoverIndex({ left: 0, bottom: 0, right: width, top: height }, count);
         for (const [sequence, rectangle] of rectangles.entries()) {

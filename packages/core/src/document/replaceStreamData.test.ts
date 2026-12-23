@@ -1,6 +1,6 @@
 import type { PdfObject } from '../object/publicObject.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -84,8 +84,8 @@ const limitAndData = fc.integer({ min: 1, max: 64 }).chain(limit =>
 );
 
 describe('properties', () => {
-  it('saves and reloads any data up to the limit and refuses one byte more without changing the object', () => {
-    fc.assert(
+  it('saves and reloads any data up to the limit and refuses one byte more without changing the object', async () => {
+    await fc.assert(
       fc.property(limitAndData, ([maxDecodedBytes, data]) => {
         const document = loadDocument(source.bytes, { maxDecodedBytes });
         const reference = pdfReference(3, 0);

@@ -2,7 +2,7 @@ import type { Coordinate, Subpath } from './illustratorDocument.ts';
 import type { Length } from '@pdfwright/core';
 
 import { mm } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { cubicSegments } from './cubicSegments.ts';
@@ -95,8 +95,8 @@ describe('cubic segments', () => {
     const coordinate = fc.integer({ min: -100_000, max: 100_000 });
     const point = fc.tuple(coordinate, coordinate);
 
-    it('traces the same points as the quadratic it raises', () => {
-      fc.assert(
+    it('traces the same points as the quadratic it raises', async () => {
+      await fc.assert(
         fc.property(point, point, point, fc.double({ min: 0, max: 1, noNaN: true }), (start, control, to, t) => {
           const [raised] = cubicSegments({ start, segments: [{ kind: 'quadratic', control, to }] });
           const control1 = raised?.kind === 'curve' ? raised.control1 : undefined;
@@ -114,8 +114,8 @@ describe('cubic segments', () => {
       .tuple(fc.bigInt({ min: -(10n ** 12n), max: 10n ** 12n }), fc.bigInt({ min: 1n, max: 10n ** 12n }))
       .map(([numerator, denominator]) => reduce(numerator, denominator));
 
-    it('raises exact lengths to the exact rationals (P + 2Q) / 3', () => {
-      fc.assert(
+    it('raises exact lengths to the exact rationals (P + 2Q) / 3', async () => {
+      await fc.assert(
         fc.property(fc.tuple(length, length), fc.tuple(length, length), fc.tuple(length, length), (start, control, to) => {
           expect(cubicSegments({ start, segments: [{ kind: 'quadratic', control, to }] })).toStrictEqual([
             {

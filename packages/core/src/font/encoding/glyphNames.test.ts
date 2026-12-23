@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { glyphNameText } from './glyphNames.ts';
@@ -74,16 +74,16 @@ describe('properties', () => {
   const scalar = fc.oneof(fc.integer({ min: 0, max: 0xd7_ff }), fc.integer({ min: 0xe0_00, max: 0x10_ff_ff }));
   const bmpScalar = fc.oneof(fc.integer({ min: 0, max: 0xd7_ff }), fc.integer({ min: 0xe0_00, max: 0xff_ff }));
 
-  it('reads uni followed by four digits as the scalar value they give, for every value in the Basic Multilingual Plane', () => {
-    fc.assert(
+  it('reads uni followed by four digits as the scalar value they give, for every value in the Basic Multilingual Plane', async () => {
+    await fc.assert(
       fc.property(bmpScalar, value => {
         expect(glyphNameText(`uni${hexDigits(value, 4)}`)).toBe(String.fromCodePoint(value));
       }),
     );
   });
 
-  it('reads u followed by four to six digits as the scalar value they give', () => {
-    fc.assert(
+  it('reads u followed by four to six digits as the scalar value they give', async () => {
+    await fc.assert(
       fc.property(scalar, fc.integer({ min: 4, max: 6 }), (value, width) => {
         expect(glyphNameText(`u${hexDigits(value, width)}`)).toBe(String.fromCodePoint(value));
       }),

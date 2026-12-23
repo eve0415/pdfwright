@@ -3,7 +3,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DecodedObjectStream } from './objectStream.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
@@ -221,8 +221,8 @@ const memberEnd = (data: Uint8Array, starts: ReadonlyArray<number>, start: numbe
 };
 
 describe('properties', () => {
-  it('walks at most the decoded data once, however many members share an offset, and ends each span as a walk of its own would', () => {
-    fc.assert(
+  it('walks at most the decoded data once, however many members share an offset, and ends each span as a walk of its own would', async () => {
+    await fc.assert(
       fc.property(
         fc
           .array(fc.constantFrom(0x20, 0x0a, 0x78), { maxLength: 40 })
@@ -243,8 +243,8 @@ describe('properties', () => {
   // Values whose serialization is the text they are written as.
   const body = fc.constantFrom('5', '-3', 'null', 'true', '(abc)', '/Name', '[1 2]', '<</A 1>>', '<</A[1 (x)]>>', '2 0 R');
 
-  it('parses every member back to its body, and warns exactly when the header lists offsets out of order', () => {
-    fc.assert(
+  it('parses every member back to its body, and warns exactly when the header lists offsets out of order', async () => {
+    await fc.assert(
       fc.property(
         fc
           .array(body, { minLength: 1, maxLength: 8 })

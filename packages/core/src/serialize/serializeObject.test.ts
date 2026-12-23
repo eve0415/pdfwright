@@ -1,7 +1,7 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { WalkLimits } from '../object/valueWalk.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -656,8 +656,8 @@ describe('properties', () => {
     ),
   })).object;
 
-  it('reads back every direct object it writes', () => {
-    fc.assert(
+  it('reads back every direct object it writes', async () => {
+    await fc.assert(
       fc.property(direct, object => {
         const bytes = serializeObject(object, { fractionDigits: 5 });
         const lexer = new Lexer({ bytes, base: 0, final: true }, 0, {

@@ -3,7 +3,7 @@ import type { PdfObject } from '../object/pdfObject.ts';
 import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, inject, it } from 'vitest';
 
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
@@ -783,8 +783,8 @@ const objectEdits = fc.array(fc.record({ operation: fc.constantFrom('set', 'dele
 });
 
 describe('properties', () => {
-  it('rewrites any set of edits with prediction so that a reload is intact and reads every object', () => {
-    fc.assert(
+  it('rewrites any set of edits with prediction so that a reload is intact and reads every object', async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(...roundTripSources), objectEdits, (sections, changes) => {
         const document = loadDocument(buildPdf(sections).bytes);
         const live = new Set<number>(editable);

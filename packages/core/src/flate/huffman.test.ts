@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { SpanCursor } from '../bytes/spanCursor.ts';
@@ -177,8 +177,8 @@ const codedInput = (lengths: ReadonlyArray<number>) => {
 };
 
 describe('properties', () => {
-  it('reads the symbols, the error and its offset that a bit-at-a-time canonical decoder reads, over one array and over two spans', () => {
-    fc.assert(
+  it('reads the symbols, the error and its offset that a bit-at-a-time canonical decoder reads, over one array and over two spans', async () => {
+    await fc.assert(
       fc.property(
         codeLengths.chain(lengths => fc.tuple(fc.constant(lengths), codedInput(lengths), fc.nat())),
         ([lengths, bytes, cut]) => {

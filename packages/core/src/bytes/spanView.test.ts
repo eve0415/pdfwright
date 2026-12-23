@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -171,9 +171,9 @@ it('copies a range that exactly fills the destination from offset zero', () => {
 });
 
 describe('properties', () => {
-  it('agrees with joined bytes across generated spans and refuses ranges outside them', () => {
+  it('agrees with joined bytes across generated spans and refuses ranges outside them', async () => {
     const layouts = fc.array(fc.uint8Array({ minLength: 1, maxLength: 8 }), { minLength: 2, maxLength: 8 });
-    fc.assert(
+    await fc.assert(
       fc.property(layouts, fc.nat(), fc.nat(), (spans, left, right) => {
         const { view, joined } = fixture(spans);
         const a = left % (joined.length + 1);

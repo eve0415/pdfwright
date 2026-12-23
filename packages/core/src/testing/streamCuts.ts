@@ -1,7 +1,7 @@
 import type { MemoryStreamBytes, SegmentedStreamBytes } from '../object/streamBytes.ts';
 import type { Arbitrary } from 'fast-check';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';

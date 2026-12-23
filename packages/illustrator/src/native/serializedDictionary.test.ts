@@ -1,7 +1,7 @@
 import type { SerializedDictionaryWriter } from './serializedDictionary.ts';
 
 import { InvalidArgumentError, ValidationError, mm } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createNativeWriter } from './nativeWriter.ts';
@@ -115,8 +115,8 @@ describe('properties', () => {
     },
   ];
 
-  it('accepts every balanced sequence of opens and closes and rejects one close more', () => {
-    fc.assert(
+  it('accepts every balanced sequence of opens and closes and rejects one close more', async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.record({ open: fc.boolean(), kind: fc.constantFrom('Document', 'Dictionary', 'Array'), closer: fc.integer({ min: 0, max: 3 }) }), {
           maxLength: 16,

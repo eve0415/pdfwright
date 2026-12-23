@@ -3,7 +3,7 @@ import type { NativeRasterOptions } from './writeRaster.ts';
 import type { FlateRunOptions, ImagePlane } from '@pdfwright/core';
 
 import { ResourceLimitError, ValidationError, contiguousStreamBytes, createImagePlaneEncoder, joinFlateRuns, md5, pdfDate } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { isUint8Array } from '../isUint8Array.ts';
@@ -445,8 +445,8 @@ describe('native rasters placed by a matrix', () => {
       height: fc.double({ min: 0.01, max: 100, noNaN: true }),
     });
 
-    it.each(['pdf', 'illustrator-17'] as const)('writes an upright matrix as the bounds it fills, at compatibility %s', compatibility => {
-      fc.assert(
+    it.each(['pdf', 'illustrator-17'] as const)('writes an upright matrix as the bounds it fills, at compatibility %s', async compatibility => {
+      await fc.assert(
         fc.property(placement, ({ pixels: [columns, rows], x, y, width, height }) => {
           const fields = {
             kind: 'raster',

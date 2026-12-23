@@ -4,7 +4,7 @@ import type { TestPage } from '../../testing/textPdf.ts';
 import type { GeometryClip, GeometryPaint, PaintClip, PaintGlyph, PaintLine, PaintPath, WalkGeometryOptions } from './walkGeometry.ts';
 import type { PagePaint, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { interpretPage } from '../../content/interpreter.ts';
@@ -2193,8 +2193,8 @@ const modelled = (operations: ReadonlyArray<Construction>, close: boolean): { re
 const written = (operation: Construction): string => (operation.op === 'h' ? 'h' : `${operation.at.join(' ')} ${operation.op}`);
 
 describe('properties', () => {
-  it('reports each point as its matrix maps its operands, or no path where one is not finite, with the segments of Table 59', () => {
-    fc.assert(
+  it('reports each point as its matrix maps its operands, or no path where one is not finite, with the segments of Table 59', async () => {
+    await fc.assert(
       fc.property(
         opening,
         fc.array(construction, { maxLength: 12 }),

@@ -1,6 +1,6 @@
 import type { Clut } from '../icc/iccLut.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { evaluateClut } from './clut.ts';
@@ -333,8 +333,8 @@ describe('properties', () => {
   const coefficient = fc.integer({ min: 0, max: 4000 });
   const unit = fc.double({ min: 0, max: 1, noNaN: true });
 
-  it('reproduces an affine CLUT exactly at any input in both modes', () => {
-    fc.assert(
+  it('reproduces an affine CLUT exactly at any input in both modes', async () => {
+    await fc.assert(
       fc.property(
         grid,
         fc.tuple(coefficient, coefficient, coefficient, coefficient),
@@ -358,8 +358,8 @@ describe('properties', () => {
     );
   });
 
-  it('returns the node value at every grid node in both modes', () => {
-    fc.assert(
+  it('returns the node value at every grid node in both modes', async () => {
+    await fc.assert(
       fc.property(
         grid,
         fc.uint16Array({ minLength: 125, maxLength: 125 }),
@@ -398,8 +398,8 @@ describe('properties', () => {
     { arbitrary: fc.oneof(fc.double({ min: -0.25, max: 0, noNaN: true }), fc.double({ min: 1, max: 1.25, noNaN: true })), weight: 1 },
   );
 
-  it('interpolates trilinearly to the doubles of multilinear interpolation in the documented order', () => {
-    fc.assert(
+  it('interpolates trilinearly to the doubles of multilinear interpolation in the documented order', async () => {
+    await fc.assert(
       fc.property(anyClut, fc.array(fc.array(clutInput, { minLength: 4, maxLength: 4 }), { minLength: 1, maxLength: 30 }), (clut, inputs) => {
         const used = inputs.map(input => input.slice(0, clut.inputChannels));
         expect(used.map(input => evaluateClut(clut, input, 'trilinear'))).toStrictEqual(used.map(input => multilinear(clut, input)));

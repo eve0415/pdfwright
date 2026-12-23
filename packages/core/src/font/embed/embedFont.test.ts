@@ -8,7 +8,7 @@ import type { SyntheticCffOptions } from '../../testing/syntheticCff.ts';
 import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { internalsOf } from '../../document/documentInternals.ts';
@@ -844,9 +844,9 @@ describe('embedFont', () => {
   });
 
   describe('properties', () => {
-    it('shows any string of mapped characters so that extractText returns its text, glyph IDs and widths', () => {
+    it('shows any string of mapped characters so that extractText returns its text, glyph IDs and widths', async () => {
       const characters = ['A', 'B', '\u{C4}', ' ', '\u{A0}', '\u{845B}', '\u{845B}\u{E0100}', 'H', '\u{20BB7}'];
-      fc.assert(
+      await fc.assert(
         fc.property(fc.array(fc.constantFrom(...characters), { minLength: 1, maxLength: 40 }), units => {
           const text = units.join('');
           const glyphs = extractText(drawn(text), 0).glyphs;
@@ -1531,8 +1531,8 @@ describe('embedFont with CFF outlines', () => {
           .map(parts => parts.flat()),
       });
 
-      it('refuses such a font only for its FontMatrix, and saves every document in which embedding it and showing text with it succeeded', () => {
-        fc.assert(
+      it('refuses such a font only for its FontMatrix, and saves every document in which embedding it and showing text with it succeeded', async () => {
+        await fc.assert(
           fc.property(dicts, extraDict => {
             const font = cffFontOf({ extraDict });
             const document = createDocument();

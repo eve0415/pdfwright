@@ -1,7 +1,7 @@
 import type { Length } from '@pdfwright/core';
 
 import { InvalidArgumentError, formatLength, formatNumber, mm, pt } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
@@ -128,8 +128,8 @@ describe('properties', () => {
     .map(([whole, fraction, negative]) => (negative ? -1 : 1) * (Number(whole) + fraction / 2 ** 30))
     .filter(input => Math.abs(input) < 999_999_999_999_999.5);
 
-  it('rounds to the fraction digits the 15-digit budget leaves', () => {
-    fc.assert(
+  it('rounds to the fraction digits the 15-digit budget leaves', async () => {
+    await fc.assert(
       fc.property(accepted, input => {
         const output = formatNativeNumber(input);
         const [integer = '', fraction = ''] = output.replace('-', '').split('.');
@@ -166,8 +166,8 @@ describe('properties', () => {
       return length(negative ? -numerator : numerator, denominator);
     });
 
-  it('agrees with the formatting that counts the digits of every value', () => {
-    fc.assert(
+  it('agrees with the formatting that counts the digits of every value', async () => {
+    await fc.assert(
       fc.property(fc.array(fc.oneof(generatedNumber, generatedLength), { minLength: 10, maxLength: 10 }), values => {
         expect(values.map(value => outcome(formatNativeNumber, value))).toStrictEqual(values.map(value => outcome(countedFormat, value)));
       }),

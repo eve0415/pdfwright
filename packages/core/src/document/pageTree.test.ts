@@ -1,7 +1,7 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { LoadOptions, LoadedDocument } from './loadDocument.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, inject, it } from 'vitest';
 
 import { compareDocuments } from '../compare/compareDocuments.ts';
@@ -421,8 +421,8 @@ const treeOf = (tokens: ReadonlyArray<TreeToken>): BuiltTree => {
 };
 
 describe('properties', () => {
-  it('lists the leaves of any page tree in pre-order, each inheriting the MediaBox of its nearest ancestor that has one', () => {
-    fc.assert(
+  it('lists the leaves of any page tree in pre-order, each inheriting the MediaBox of its nearest ancestor that has one', async () => {
+    await fc.assert(
       fc.property(fc.array(fc.constantFrom<TreeToken>('open', 'open-media', 'close', 'leaf', 'leaf', 'leaf-media'), { maxLength: 40 }), tokens => {
         const { objects, pages } = treeOf(tokens);
         const document = loadDocument(buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }]).bytes);

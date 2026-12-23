@@ -1,6 +1,6 @@
 import type { DeviceColor } from './color.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../error/validationError.ts';
@@ -105,16 +105,16 @@ describe('properties', () => {
   // A component drawn from every double, with the interval's edges and the values just past them made likely.
   const component = fc.oneof(fc.double(), fc.double({ min: 0, max: 1 }), fc.constantFrom(0, 1, 1 + Number.EPSILON, -Number.MIN_VALUE));
 
-  it('accepts a gray level exactly when it is a finite number in [0, 1] and writes it with the g operator', () => {
-    fc.assert(
+  it('accepts a gray level exactly when it is a finite number in [0, 1] and writes it with the g operator', async () => {
+    await fc.assert(
       fc.property(component, value => {
         expect(written(() => gray(value))).toBe(expected([value], 'g'));
       }),
     );
   });
 
-  it('accepts RGB and CMYK colours exactly when every component is valid and writes them in order', () => {
-    fc.assert(
+  it('accepts RGB and CMYK colours exactly when every component is valid and writes them in order', async () => {
+    await fc.assert(
       fc.property(component, component, component, component, (c, m, y, k) => {
         expect([written(() => rgb(c, m, y)), written(() => cmyk(c, m, y, k))]).toStrictEqual([expected([c, m, y], 'rg'), expected([c, m, y, k], 'k')]);
       }),

@@ -2,7 +2,7 @@ import type { IccProfile } from '../icc/iccProfile.ts';
 import type { Xyz } from '../icc/iccStructure.ts';
 import type { ColorSource, ColorTransform, ColorTransformOptions } from './createColorTransform.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
@@ -695,9 +695,9 @@ describe('properties', () => {
   ];
   const row = fc.array(fc.constantFrom(...palette), { maxLength: 40 });
 
-  it('converts any 8-bit RGB row like scalar calls, over many calls on one transform', () => {
+  it('converts any 8-bit RGB row like scalar calls, over many calls on one transform', async () => {
     const transform = createColorTransform(calRgb, rowDestination(), relative);
-    fc.assert(
+    await fc.assert(
       fc.property(row, row, (first, second) => {
         expect(row8(transform, first)).toStrictEqual(scalarRow8(transform, first));
         expect(row8(transform, second)).toStrictEqual(scalarRow8(transform, second));

@@ -1,6 +1,6 @@
 import type { Curve } from '../icc/iccTags.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { compileCurve, evaluateCurve, invertCurve } from './curve.ts';
@@ -229,8 +229,8 @@ describe('properties', () => {
     .map(([samples, increasing]) => samples.toSorted((left, right) => (increasing ? left - right : right - left)));
   const unit = fc.double({ min: 0, max: 1, noNaN: true });
 
-  it('inverts a strictly monotonic table to an input it maps back to the target', () => {
-    fc.assert(
+  it('inverts a strictly monotonic table to an input it maps back to the target', async () => {
+    await fc.assert(
       fc.property(strictTable, unit, (samples, position) => {
         const curve = table(samples);
         const low = Math.min(evaluateCurve(curve, 0), evaluateCurve(curve, 1));
@@ -245,8 +245,8 @@ describe('properties', () => {
   const edgeTable = fc
     .tuple(fc.array(fc.integer({ min: 0, max: 256 }), { maxLength: 40 }), fc.boolean())
     .map(([steps, increasing]) => [0, ...steps, 256].map(step => step * 255).toSorted((left, right) => (increasing ? left - right : right - left)));
-  it('inverts a monotonic table to the doubles a scan of every sample gives, at and beside each sample value', () => {
-    fc.assert(
+  it('inverts a monotonic table to the doubles a scan of every sample gives, at and beside each sample value', async () => {
+    await fc.assert(
       fc.property(edgeTable, fc.nat(), fc.constantFrom(-1, 0, 1), (samples, pick, step: -1 | 0 | 1) => {
         const output = adjacent((samples[pick % samples.length] ?? 0) / 65_535, step);
         expect(invertCurve(table(samples), output)).toBe(scanned(samples, output));
@@ -289,8 +289,8 @@ describe('properties', () => {
       .map(([g, a, b, c, d, e]): Curve => ({ kind: 'parametric', functionType: 4, params: [g, a, b, c, d, e, (a * d + b) ** g + e - c * d] })),
   );
 
-  it('inverts an increasing parametric curve to an input it maps back to the target', () => {
-    fc.assert(
+  it('inverts an increasing parametric curve to an input it maps back to the target', async () => {
+    await fc.assert(
       fc.property(parametric, unit, (curve, position) => {
         const low = evaluateCurve(curve, 0);
         const target = low + position * (evaluateCurve(curve, 1) - low);
@@ -300,8 +300,8 @@ describe('properties', () => {
   });
 
   // ICC.1:2022, Annex F.1: a flat stretch inverts to its highest x unless it ends at the end of the domain, where it inverts to its lowest x.
-  it('inverts a flat stretch to its highest input, or to its lowest when it ends the domain', () => {
-    fc.assert(
+  it('inverts a flat stretch to its highest input, or to its lowest when it ends the domain', async () => {
+    await fc.assert(
       fc.property(
         strictTable.filter(samples => samples.length >= 3),
         fc.nat(),
@@ -337,8 +337,8 @@ describe('properties', () => {
     fc.double({ min: -0.5, max: 1.5, noNaN: true }),
   );
 
-  it('compiles a curve into the function evaluateCurve applies, for rows on a value it has kept and for any value', () => {
-    fc.assert(
+  it('compiles a curve into the function evaluateCurve applies, for rows on a value it has kept and for any value', async () => {
+    await fc.assert(
       fc.property(anyCurve, fc.array(curveInput, { minLength: 1, maxLength: 40 }), (curve, inputs) => {
         const rows = compileCurve(curve, 'rows');
         const values = compileCurve(curve, 'values');

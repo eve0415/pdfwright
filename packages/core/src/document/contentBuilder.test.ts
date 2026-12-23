@@ -1,7 +1,7 @@
 import type { ContentBuilder, GraphicsStateOptions, PathBuilder } from './contentBuilder.ts';
 import type { PdfImage } from './image.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -582,8 +582,8 @@ describe('properties', () => {
   // Balanced sequences reach the valid branch and the 28-level limit; unconstrained ones mostly underflow or end unbalanced.
   const sequence = fc.oneof(balanced, fc.array(fc.boolean(), { maxLength: 40 }));
 
-  it('accepts a save and restore sequence exactly when it stays within 0 to 28 levels and ends balanced', () => {
-    fc.assert(
+  it('accepts a save and restore sequence exactly when it stays within 0 to 28 levels and ends balanced', async () => {
+    await fc.assert(
       fc.property(sequence, operations => {
         expect(nesting(operations)).toStrictEqual(modelNesting(operations));
       }),
@@ -603,8 +603,8 @@ describe('properties', () => {
     { requiredKeys: [] },
   );
 
-  it('gives two graphics states one name exactly when they set the same parameters, whatever their key order', () => {
-    fc.assert(
+  it('gives two graphics states one name exactly when they set the same parameters, whatever their key order', async () => {
+    await fc.assert(
       fc.property(options, options, (first, donor) => {
         // The reordered copy and each one-key change are the near misses of equality, which two independent records rarely are.
         for (const second of [reordered(first), donor, ...OPTION_KEYS.map(key => swapped(first, donor, key))]) {

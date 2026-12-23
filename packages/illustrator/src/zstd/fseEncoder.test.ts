@@ -1,5 +1,5 @@
 import { InvalidArgumentError } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { buildFseTable, InvalidFseDistributionError } from './fseEncoder.ts';
@@ -147,9 +147,9 @@ describe('predefined FSE tables', () => {
 
 describe('properties', () => {
   // RFC 8878, 4.1: a decoder emits its state's symbol, then moves to Baseline plus Number_of_Bits read from the stream.
-  it.each(TABLES)('decodes with the RFC $name table what initialState and invert encode', ({ distribution, accuracy, cells: rfcCells }) => {
+  it.each(TABLES)('decodes with the RFC $name table what initialState and invert encode', async ({ distribution, accuracy, cells: rfcCells }) => {
     const table = buildFseTable(distribution, accuracy);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(fc.integer({ min: 0, max: distribution.length - 1 }), { minLength: 1, maxLength: 200 }), symbols => {
         let state = table.initialState(symbols.at(-1) ?? 0);
         const transitions: Array<{ readonly bits: number; readonly value: number }> = [];

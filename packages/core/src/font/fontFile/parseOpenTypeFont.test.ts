@@ -4,7 +4,7 @@ import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
 import type { OpenTypeVerticalMetrics } from './fontMetrics.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -1460,8 +1460,8 @@ describe('properties', () => {
       return { options, characters, compress };
     });
 
-  it('reads the same font from its WOFF wrapping as from its sfnt', () => {
-    fc.assert(
+  it('reads the same font from its WOFF wrapping as from its sfnt', async () => {
+    await fc.assert(
       fc.property(font, ({ options, characters, compress }) => {
         const sfnt = syntheticTrueType(options);
         const raw = parseOpenTypeFont(sfnt);
@@ -1483,8 +1483,8 @@ describe('properties', () => {
     );
   });
 
-  it('measures unmarked text as the sum of its code point advances', () => {
-    fc.assert(
+  it('measures unmarked text as the sum of its code point advances', async () => {
+    await fc.assert(
       fc.property(
         font,
         // Default-ignorable characters, which the generated fonts rarely map, are drawn often enough to reach the rule for unmapped ones.

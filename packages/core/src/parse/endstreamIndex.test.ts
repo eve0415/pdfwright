@@ -1,6 +1,6 @@
 import type { BlankReach } from './endstreamIndex.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -525,16 +525,16 @@ describe('properties', () => {
       return { text, segments, starts: starts.map(start => start % (bytes.length + 2)) };
     });
 
-  it('finds what the rule over the whole text finds, for searches made in any order on one index, however the source is split', () => {
-    fc.assert(
+  it('finds what the rule over the whole text finds, for searches made in any order on one index, however the source is split', async () => {
+    await fc.assert(
       fc.property(input, ({ text, segments, starts }) => {
         expect(searches(new ByteSource(segments), starts).map(([found]) => found)).toStrictEqual(starts.map(start => expected(text, start)));
       }),
     );
   });
 
-  it('ends white space, with or without comments, where a read of the whole text does, in any order, however the source is split', () => {
-    fc.assert(
+  it('ends white space, with or without comments, where a read of the whole text does, in any order, however the source is split', async () => {
+    await fc.assert(
       fc.property(input, ({ text, segments, starts }) => {
         const index = new EndstreamIndex(new ByteSource(segments));
         expect(starts.map(start => [index.blankEnd(start, unlimited()).end, index.commentEnd(start, unlimited()).end])).toStrictEqual(
@@ -544,8 +544,8 @@ describe('properties', () => {
     );
   });
 
-  it('reads white space and comments after a keyword, retried under any budgets, to where a read of the whole text ends, charging each byte once', () => {
-    fc.assert(
+  it('reads white space and comments after a keyword, retried under any budgets, to where a read of the whole text ends, charging each byte once', async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.constantFrom(' ', '%', 'c', '\n', '\r', 'x'), { maxLength: 6 }),
         fc.boolean(),
@@ -578,8 +578,8 @@ describe('properties', () => {
     );
   });
 
-  it('charges nothing for searches and reads of white space made again, in any order', () => {
-    fc.assert(
+  it('charges nothing for searches and reads of white space made again, in any order', async () => {
+    await fc.assert(
       fc.property(input, ({ segments, starts }) => {
         const index = new EndstreamIndex(new ByteSource(segments));
         searches(index.source, starts, index);

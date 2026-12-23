@@ -1,7 +1,7 @@
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { ImageOptions } from './image.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../error/validationError.ts';
@@ -219,8 +219,8 @@ describe('image XObjects', () => {
 describe('properties', () => {
   const channels = { DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 } as const;
 
-  it('accepts samples exactly when their length fills the image', () => {
-    fc.assert(
+  it('accepts samples exactly when their length fills the image', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 20 }),
         fc.integer({ min: 1, max: 4 }),

@@ -2,7 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadOptions } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
@@ -407,14 +407,14 @@ const sameness = (values: ReadonlyArray<string>): Array<Array<boolean>> => value
 
 describe('properties', () => {
   // Each object gets two copies whose links lead to copies or to the objects themselves, as chosen: the copies unfold like the objects, though the graph holds a different number of each. The objects are described first, so that the copies' cycles lead into cycles already described.
-  it('gives an object and a copy of it that leads to other copies the same text', () => {
+  it('gives an object and a copy of it that leads to other copies the same text', async () => {
     const copied = anyBodies.chain(bodies =>
       fc.record({
         bodies: fc.constant(bodies),
         copies: fc.array(fc.integer({ min: 0, max: 2 }), { minLength: bodies.length * 6, maxLength: bodies.length * 6 }),
       }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(copied, ({ bodies, copies }) => {
         const count = bodies.length;
         // Copy `round` of object `index` is object `index + count * round`; round 0 is the object itself, whose links stay among the objects.
@@ -437,7 +437,7 @@ describe('properties', () => {
   });
 
   // Arrays of references, some with a number among them, and three rounds of copies whose links lead to copies of any round, as chosen: each copy unfolds like its object, though the copies hold a different number of each, so the numbering of a cycle's classes cannot follow how many objects each holds.
-  it('gives an object the same text as its copies in a graph of copies apart from it', () => {
+  it('gives an object the same text as its copies in a graph of copies apart from it', async () => {
     const graphs = fc.integer({ min: 3, max: 7 }).chain(count =>
       fc.record({
         shapes: fc.array(
@@ -447,7 +447,7 @@ describe('properties', () => {
         copies: fc.array(fc.integer({ min: 1, max: 3 }), { minLength: count * 6, maxLength: count * 6 }),
       }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(graphs, ({ shapes, copies }) => {
         const count = shapes.length;
         const all = [0, 1, 2, 3].flatMap(round =>
@@ -503,8 +503,8 @@ describe('properties', () => {
   });
 
   // Values in a graph of n objects that differ, differ within n arrays and dictionaries of their start, so unfolding one more than that tells them apart.
-  it('gives two objects the same text exactly when they unfold to the same value', () => {
-    fc.assert(
+  it('gives two objects the same text exactly when they unfold to the same value', async () => {
+    await fc.assert(
       fc.property(anyBodies, bodies => {
         const internals = internalsOrThrow(bodies.map(written));
         const texts = new ResolvedTexts(internals);
@@ -516,7 +516,7 @@ describe('properties', () => {
   });
 
   // Each object is asked for by its reference or as the value it holds, in any order, so that what one ResolvedTexts kept from earlier values is reused across both forms.
-  it('gives two objects the same text exactly when they unfold to the same value, in any order and whether asked for directly or by reference', () => {
+  it('gives two objects the same text exactly when they unfold to the same value, in any order and whether asked for directly or by reference', async () => {
     const graphs = anyBodies.chain(bodies =>
       fc.record({
         bodies: fc.constant(bodies),
@@ -524,7 +524,7 @@ describe('properties', () => {
         direct: fc.array(fc.boolean(), { minLength: bodies.length, maxLength: bodies.length }),
       }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(graphs, ({ bodies, order, direct }) => {
         const internals = internalsOrThrow(bodies.map(written));
         const asked = (index: number) =>
@@ -541,11 +541,11 @@ describe('properties', () => {
     );
   });
 
-  it('gives an object the same text whichever objects had their texts worked out before it, when references form cycles', () => {
+  it('gives an object the same text whichever objects had their texts worked out before it, when references form cycles', async () => {
     const graphs = anyObjects.chain(bodies =>
       fc.record({ bodies: fc.constant(bodies), order: fc.shuffledSubarray([...bodies.keys()], { minLength: bodies.length, maxLength: bodies.length }) }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(graphs, ({ bodies, order }) => {
         const { shared, alone } = textsInOrder(bodies, order);
         expect(shared).toStrictEqual(alone);
@@ -553,11 +553,11 @@ describe('properties', () => {
     );
   });
 
-  it('gives an object the same text whichever objects had their texts worked out before it', () => {
+  it('gives an object the same text whichever objects had their texts worked out before it', async () => {
     const graphs = acyclicObjects.chain(bodies =>
       fc.record({ bodies: fc.constant(bodies), order: fc.shuffledSubarray([...bodies.keys()], { minLength: bodies.length, maxLength: bodies.length }) }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(graphs, ({ bodies, order }) => {
         const internals = internalsFor(bodies);
         if (internals === undefined) {

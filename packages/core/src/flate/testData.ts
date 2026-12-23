@@ -2,7 +2,7 @@
 
 import type { Arbitrary } from 'fast-check';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { seededBytes } from '../testing/seededBytes.ts';
 

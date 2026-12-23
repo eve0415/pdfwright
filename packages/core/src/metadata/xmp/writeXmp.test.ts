@@ -1,7 +1,7 @@
 import type { XmpValue } from './readXmp.ts';
 import type { ManagedValues } from './writeXmp.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../../error/validationError.ts';
@@ -98,8 +98,8 @@ describe('properties', () => {
     .array(fc.constantFrom('a', ' ', '&', '<', '>', '"', '\t', '\r', '\n', '山', '\u{1F600}'), { maxLength: 12 })
     .map(characters => characters.join(''));
 
-  it('writes a new packet that reads back with the values given', () => {
-    fc.assert(
+  it('writes a new packet that reads back with the values given', async () => {
+    await fc.assert(
       fc.property(value, value, value, (title, author, keywords) => {
         const bytes = newPacket({ ...VALUES, title, author, keywords });
         expect([valueOf(bytes, 'title'), valueOf(bytes, 'creator'), valueOf(bytes, 'Keywords')]).toStrictEqual([

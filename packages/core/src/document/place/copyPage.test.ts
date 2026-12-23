@@ -5,7 +5,7 @@ import type { PdfDocument } from '../pdfDocument.ts';
 import type { CopiedPage } from './copyPage.ts';
 import type { CopiedObject } from './placementHost.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
@@ -1597,8 +1597,8 @@ describe('properties', () => {
     return { numbers: [...reached].map(index => FIRST + index).toSorted((left, right) => left - right), severed };
   };
 
-  it('copies exactly what an independent search reaches, and nothing more when copied again', () => {
-    fc.assert(
+  it('copies exactly what an independent search reaches, and nothing more when copied again', async () => {
+    await fc.assert(
       fc.property(graphs, graph => {
         const page = `/Resources<</Properties<<${graph.roots.map((root, index) => `/R${String(index)} ${String(FIRST + root)} 0 R`).join('')}>>>>`;
         const source = load(

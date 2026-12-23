@@ -1,7 +1,7 @@
 import type { Entry } from '../save/xrefWriter.ts';
 import type { ClassicSection } from './classicSection.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -240,8 +240,8 @@ describe('properties', () => {
     )
     .map(list => list.toSorted((left, right) => left.objectNumber - right.objectNumber));
 
-  it('reads back the entries the writer writes, each 20 bytes long', () => {
-    fc.assert(
+  it('reads back the entries the writer writes, each 20 bytes long', async () => {
+    await fc.assert(
       fc.property(tableEntries, (list: ReadonlyArray<Entry>) => {
         const writer = new ByteWriter();
         writeTable(writer, list);

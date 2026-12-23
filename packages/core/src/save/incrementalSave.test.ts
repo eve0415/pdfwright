@@ -4,7 +4,7 @@ import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { TestPdf, TestSection } from '../testing/pdfBuilder.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { pdfDate } from '../date/pdfDate.ts';
@@ -645,8 +645,8 @@ const objectEdits = fc.array(fc.record({ operation: fc.constantFrom('set', 'dele
 });
 
 describe('properties', () => {
-  it('appends any set of edits so that the source bytes stay and a reload reads every edited value', () => {
-    fc.assert(
+  it('appends any set of edits so that the source bytes stay and a reload reads every edited value', async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(...roundTripSources), objectEdits, (sections, changes) => {
         const pdf = buildPdf(sections);
         const source = pdf.bytes;

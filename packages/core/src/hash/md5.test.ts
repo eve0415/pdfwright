@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createMd5, md5 } from './md5.ts';
@@ -81,14 +81,14 @@ describe('message digest', () => {
 });
 
 describe('properties', () => {
-  it('gives the one-shot digest for input split at any points', () => {
+  it('gives the one-shot digest for input split at any points', async () => {
     const splitInput = fc.uint8Array({ maxLength: 400, size: 'max' }).chain(bytes =>
       fc.tuple(
         fc.constant(bytes),
         fc.uniqueArray(fc.integer({ min: 0, max: bytes.length }), { maxLength: 8 }).map(cuts => cuts.toSorted((left, right) => left - right)),
       ),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(splitInput, ([bytes, cuts]) => {
         const hash = createMd5();
         let start = 0;

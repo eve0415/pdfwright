@@ -1,7 +1,7 @@
 import type { StreamBytes } from '../object/publicObject.ts';
 import type { DecodedLzw } from './lzw.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
@@ -489,8 +489,8 @@ describe('where filtered data ends', () => {
 describe('properties', () => {
   const insertions = fc.array(fc.tuple(fc.nat({ max: 4096 }), fc.constantFrom(...WHITE_SPACE)), { maxLength: 12, size: 'max' });
 
-  it('decodes ASCIIHexDecode data written by a test-side encoder, wherever white space falls', () => {
-    fc.assert(
+  it('decodes ASCIIHexDecode data written by a test-side encoder, wherever white space falls', async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ maxLength: 512, size: 'max' }), insertions, fc.boolean(), (data, spaces, upper) => {
         const text = hexEncode(data);
         expect(decodeAsciiHex(latin1Bytes(`${withWhiteSpace(upper ? text.toUpperCase() : text, spaces)}>`), LIMIT)).toStrictEqual(data);
@@ -498,23 +498,23 @@ describe('properties', () => {
     );
   });
 
-  it('decodes ASCII85Decode data written by a test-side encoder, wherever white space falls', () => {
+  it('decodes ASCII85Decode data written by a test-side encoder, wherever white space falls', async () => {
     const data = fc.oneof(fc.uint8Array({ maxLength: 512, size: 'max' }), fc.uint8Array({ max: 1, maxLength: 64, size: 'max' }));
-    fc.assert(
+    await fc.assert(
       fc.property(data, insertions, (bytes, spaces) => {
         expect(decodeAscii85(latin1Bytes(`${withWhiteSpace(ascii85Encode(bytes), spaces)}~>`), LIMIT)).toStrictEqual(bytes);
       }),
     );
   });
 
-  it('decodes RunLengthDecode data built from literal and repeated runs', () => {
+  it('decodes RunLengthDecode data built from literal and repeated runs', async () => {
     const run = fc.oneof(
       fc.uint8Array({ minLength: 1, maxLength: 128, size: 'max' }).map(bytes => ({ encoded: [bytes.length - 1, ...bytes], decoded: [...bytes] })),
       fc
         .tuple(fc.integer({ min: 2, max: 128 }), fc.nat({ max: 255 }))
         .map(([count, byte]) => ({ encoded: [257 - count, byte], decoded: Array.from({ length: count }, () => byte) })),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(run, { maxLength: 20, size: 'max' }), fc.boolean(), (runs, terminated) => {
         const encoded = [...runs.flatMap(({ encoded: bytes }) => bytes), ...(terminated ? [128] : [])];
         expect(decodeRunLength(Uint8Array.from(encoded), LIMIT)).toStrictEqual(Uint8Array.from(runs.flatMap(({ decoded }) => decoded)));
@@ -522,10 +522,10 @@ describe('properties', () => {
     );
   });
 
-  it('decodes LZWDecode data written by a test-side encoder, through a full table and with either EarlyChange', () => {
+  it('decodes LZWDecode data written by a test-side encoder, through a full table and with either EarlyChange', async () => {
     // Long unstructured inputs fill the 4,096-entry table; inputs from two byte values build long entries.
     const data = fc.oneof(seeded(12_000, 255), seeded(2000, 1));
-    fc.assert(
+    await fc.assert(
       fc.property(data, fc.constantFrom(0, 1), fc.boolean(), (bytes, earlyChange, clearWhenFull) => {
         const decoded = decodeLzw(packCodes(lzwEncode(bytes, earlyChange, clearWhenFull)), { earlyChange, maxOutputBytes: LIMIT });
         expect(comparison(decoded, bytes)).toStrictEqual([bytes.byteLength, -1]);
@@ -533,7 +533,7 @@ describe('properties', () => {
     );
   });
 
-  it('decodes LZWDecode data as the reference decoder does, with the same bytes, end, error and written and uncharged counts', () => {
+  it('decodes LZWDecode data as the reference decoder does, with the same bytes, end, error and written and uncharged counts', async () => {
     // Encoder output, whole, cut short or with one bit flipped, or random bytes, which soon read a code past the table; a block of 4,500 to 6,000 random bytes written twice fills the table and then reads entries made just before it filled.
     const repeatedBlock = fc
       .tuple(fc.integer({ min: 4500, max: 6000 }), fc.nat({ max: 0xff_ff_ff_ff }))
@@ -558,7 +558,7 @@ describe('properties', () => {
     const random = fc.record({ data: seeded(600, 255), earlyChange: fc.constantFrom<0 | 1>(0, 1) });
     const limit = fc.oneof(fc.constant(LIMIT), fc.nat(16_000));
     const budget = fc.option(fc.nat(16_000), { nil: undefined });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.oneof(encoded, random), cutPositions, limit, budget, ({ data, earlyChange }, cuts, outputLimit, meterLimit) => {
         expect(decodeLzwWith(output => decodeLzwWithEnd(atCuts(data, cuts), { earlyChange, output }), outputLimit, meterLimit)).toStrictEqual(
           decodeLzwWith(output => referenceLzw(data, earlyChange, output), outputLimit, meterLimit),
@@ -601,8 +601,8 @@ describe('segmented AsciiHex', () => {
   });
 
   describe('properties', () => {
-    it('decodes generated input equivalently across cuts', () => {
-      fc.assert(
+    it('decodes generated input equivalently across cuts', async () => {
+      await fc.assert(
         fc.property(seeded(2048, 255), fc.boolean(), cutPositions, (bytes, upper, cuts) => {
           const text = hexEncode(bytes);
           const data = latin1Bytes(`${upper ? text.toUpperCase() : text}>`);
@@ -638,8 +638,8 @@ describe('segmented Ascii85', () => {
   });
 
   describe('properties', () => {
-    it('decodes generated input equivalently across cuts', () => {
-      fc.assert(
+    it('decodes generated input equivalently across cuts', async () => {
+      await fc.assert(
         fc.property(seeded(2048, 255), cutPositions, (bytes, cuts) => {
           const data = latin1Bytes(`${ascii85Encode(bytes)}~>`);
           expect(readAscii85Spans(atCuts(data, cuts))).toStrictEqual(readAscii85Spans(data));
@@ -690,12 +690,12 @@ describe('segmented RunLength', () => {
   });
 
   describe('properties', () => {
-    it('decodes generated runs equivalently across cuts', () => {
+    it('decodes generated runs equivalently across cuts', async () => {
       const run = fc.oneof(
         fc.uint8Array({ minLength: 1, maxLength: 128 }).map(bytes => [bytes.length - 1, ...bytes]),
         fc.tuple(fc.integer({ min: 129, max: 255 }), fc.integer({ min: 0, max: 255 })),
       );
-      fc.assert(
+      await fc.assert(
         fc.property(fc.array(run, { minLength: 16, maxLength: 64 }), cutPositions, (runs, cuts) => {
           const data = Uint8Array.of(...runs.flat(), 128);
           expect(readRunLengthSpans(atCuts(data, cuts))).toStrictEqual(readRunLengthSpans(data));
@@ -737,8 +737,8 @@ describe('segmented Lzw', () => {
   });
 
   describe('properties', () => {
-    it('decodes generated codes equivalently across cuts, including width changes and table clears', () => {
-      fc.assert(
+    it('decodes generated codes equivalently across cuts, including width changes and table clears', async () => {
+      await fc.assert(
         fc.property(seeded(12_000, 255), fc.constantFrom(0, 1), fc.boolean(), cutPositions, (bytes, earlyChange, clear, cuts) => {
           const data = packCodes(lzwEncode(bytes, earlyChange, clear));
           expect(readLzwSpans(atCuts(data, cuts), earlyChange)).toStrictEqual(readLzwSpans(data, earlyChange));

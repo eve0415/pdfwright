@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { md5 } from '../hash/md5.ts';
@@ -133,16 +133,16 @@ describe('deterministic ICC math', () => {
 
 describe('properties', () => {
   // Bases from 1e-6 to 1e6 and exponents from -8 to 8 give results from 1e-48 to 1e48, all normal doubles.
-  it('raises a positive base to a power within 2 ulp of the engine pow', () => {
-    fc.assert(
+  it('raises a positive base to a power within 2 ulp of the engine pow', async () => {
+    await fc.assert(
       fc.property(fc.double({ min: 1e-6, max: 1e6, noNaN: true }), fc.double({ min: -8, max: 8, noNaN: true }), (base, exponent) => {
         expect(ulpsBetween(deterministicPow(base, exponent), base ** exponent)).toBeLessThanOrEqual(2);
       }),
     );
   });
 
-  it('takes a cube root within 1 ulp of the engine cbrt', () => {
-    fc.assert(
+  it('takes a cube root within 1 ulp of the engine cbrt', async () => {
+    await fc.assert(
       fc.property(fc.double({ noNaN: true, noDefaultInfinity: true }), value => {
         expect(ulpsBetween(deterministicCbrt(value), Math.cbrt(value))).toBeLessThanOrEqual(1);
       }),

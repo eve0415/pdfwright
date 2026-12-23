@@ -1,6 +1,6 @@
 import type { SubsampleRowsOptions } from './subsampleRows.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -399,16 +399,16 @@ describe('subsampleRows', () => {
         }),
       );
 
-    it('agrees with an independent BigInt reading of the index formula', () => {
-      fc.assert(
+    it('agrees with an independent BigInt reading of the index formula', async () => {
+      await fc.assert(
         fc.property(layout, ({ options, rows }) => {
           expect(Array.from(subsampleRows(rows, options), row => [...row])).toStrictEqual(reference(rows, options));
         }),
       );
     });
 
-    it('gives back an image whose every sample was repeated k by k when reduced by k', () => {
-      fc.assert(
+    it('gives back an image whose every sample was repeated k by k when reduced by k', async () => {
+      await fc.assert(
         fc.property(
           fc.record({
             width: fc.integer({ min: 1, max: 6 }),

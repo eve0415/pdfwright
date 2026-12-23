@@ -1,7 +1,7 @@
 import type { PositionedGlyph, ShapedGlyph } from '@pdfwright/core';
 
 import { InvalidArgumentError, ResourceLimitError, glyphClustersFromShaping } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { clustersFromRun } from './shapedClusters.ts';
@@ -254,9 +254,9 @@ describe('glyphClustersFromShaping', () => {
   });
 
   describe('properties', () => {
-    it.each(['ltr', 'rtl', 'ttb', 'btt'] as const)('returns the selected source text in logical order in %s', direction => {
+    it.each(['ltr', 'rtl', 'ttb', 'btt'] as const)('returns the selected source text in logical order in %s', async direction => {
       const segment = fc.array(fc.constantFrom('a', 'ß', '\u0301', '😀'), { minLength: 1, maxLength: 8 }).map(codePoints => codePoints.join(''));
-      fc.assert(
+      await fc.assert(
         fc.property(segment, fc.array(fc.tuple(segment, fc.integer({ min: 1, max: 4 }))), segment, (prefix, segments, suffix) => {
           let text = prefix;
           const groups = segments.map(([part, count]) => {

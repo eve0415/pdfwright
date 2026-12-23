@@ -4,7 +4,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
 import { readFile } from 'node:fs/promises';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createColorTransform } from '../color/createColorTransform.ts';
@@ -746,8 +746,8 @@ describe('properties', () => {
     channels: fc.array(channel, { minLength: 4, maxLength: 4 }),
   });
 
-  it('writes a sampled function whose value at every grid point is the evaluated colour at 16 bits', () => {
-    fc.assert(
+  it('writes a sampled function whose value at every grid point is the evaluated colour at 16 bits', async () => {
+    await fc.assert(
       fc.property(config, ({ dimensions, low, width, channels }) => {
         const domain = Array.from({ length: dimensions }, () => [low, low + width]).flat();
         const evaluate = (inputs: ReadonlyArray<number>): Float64Array =>

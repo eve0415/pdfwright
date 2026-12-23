@@ -1,6 +1,6 @@
 import type { DeviceColor } from './color.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { compareDocuments } from '../compare/compareDocuments.ts';
@@ -225,8 +225,8 @@ const asciiPolicyNames: fc.Arbitrary<Uint8Array> = fc
   .filter(bytes => !isReserved(bytes));
 
 describe('properties', () => {
-  it('keeps any colorant name of 1 to 127 non-null bytes through a save and reload', () => {
-    fc.assert(
+  it('keeps any colorant name of 1 to 127 non-null bytes through a save and reload', async () => {
+    await fc.assert(
       fc.property(colorantNames(127), name => {
         const document = createDocument();
         const spot = document.separation({ name, alternate: cmyk(0, 0, 0, 1) });
@@ -240,8 +240,8 @@ describe('properties', () => {
     );
   });
 
-  it('accepts a name under the ASCII policy exactly when every byte is printable ASCII', () => {
-    fc.assert(
+  it('accepts a name under the ASCII policy exactly when every byte is printable ASCII', async () => {
+    await fc.assert(
       fc.property(asciiPolicyNames, name => {
         const document = createDocument({ colorantPolicy: { asciiOnly: true } });
         // ISO 32000-1:2008, 7.3.5 allows any byte but null in a name; the policy narrows that to 0x21 to 0x7E.

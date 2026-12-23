@@ -2,7 +2,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { PdfDifference } from './pdfDifference.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { cmyk } from '../document/color.ts';
@@ -571,8 +571,8 @@ const sortedByText = (differences: ReadonlyArray<PdfDifference>): Array<PdfDiffe
   differences.toSorted((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
 
 describe('properties', () => {
-  it('finds no difference between a document and its full and incremental saves', () => {
-    fc.assert(
+  it('finds no difference between a document and its full and incremental saves', async () => {
+    await fc.assert(
       fc.property(documentSpec, spec => {
         const document = loadDocument(writeSpec(spec));
         const saves = (['full', 'incremental'] as const).map(mode => compareDocuments(document, loadDocument(document.save({ mode }).chunks)));
@@ -584,12 +584,12 @@ describe('properties', () => {
     );
   });
 
-  it('finds no difference between documents that number the same objects differently and list fonts in another order', () => {
+  it('finds no difference between documents that number the same objects differently and list fonts in another order', async () => {
     const renumbered = documentSpec.chain(spec => {
       const numbers = objectNumbers(spec);
       return fc.record({ spec: fc.constant(spec), order: fc.shuffledSubarray(numbers, { minLength: numbers.length, maxLength: numbers.length }) });
     });
-    fc.assert(
+    await fc.assert(
       fc.property(renumbered, ({ spec, order }) => {
         const numbers = objectNumbers(spec);
         const mapping = new Map(numbers.map((logical, index) => [logical, order[index] ?? logical]));
@@ -599,8 +599,8 @@ describe('properties', () => {
     );
   });
 
-  it('reports the same differences with the sides swapped when the documents are swapped', () => {
-    fc.assert(
+  it('reports the same differences with the sides swapped when the documents are swapped', async () => {
+    await fc.assert(
       fc.property(documentSpec, documentSpec, (specA, specB) => {
         const [a, b] = [loadDocument(writeSpec(specA)), loadDocument(writeSpec(specB))];
         const forward = compareDocuments(a, b);

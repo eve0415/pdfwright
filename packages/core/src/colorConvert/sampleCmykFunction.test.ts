@@ -1,7 +1,7 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { CmykFunctionConfig, SampledCmykFunction } from './sampleCmykFunction.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
@@ -148,8 +148,8 @@ const wave =
   (input: number): ReadonlyArray<number> => [0.5 + 0.5 * Math.sin(frequency * input + phase), 0.5 + 0.5 * Math.cos(frequency * input), 0, 0];
 
 describe('properties', () => {
-  it('chooses the first doubled grid whose own midpoint error meets the tolerance, up to 4096', () => {
-    fc.assert(
+  it('chooses the first doubled grid whose own midpoint error meets the tolerance, up to 4096', async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: 1, max: 60, noNaN: true }),
         fc.double({ min: 0, max: 6, noNaN: true }),

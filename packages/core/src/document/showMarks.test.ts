@@ -1,7 +1,7 @@
 import type { PageText } from '../inspect/text/extractText.ts';
 import type { TextBuilder } from './textObject.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -470,7 +470,7 @@ describe('combining marks in show', () => {
   );
 
   describe('properties', () => {
-    it('measures the pen movement produced by show over composed, positioned and nominal glyphs', () => {
+    it('measures the pen movement produced by show over composed, positioned and nominal glyphs', async () => {
       const clusters = [
         { text: 'S\u0301', advance: 840 },
         { text: 'S\u0301\u3099', advance: 840 },
@@ -480,7 +480,7 @@ describe('combining marks in show', () => {
         { text: '神', advance: 850 },
         { text: 'a', advance: 490 },
       ];
-      fc.assert(
+      await fc.assert(
         fc.property(fc.array(fc.constantFrom(...clusters), { maxLength: 20 }), fc.integer({ min: 1, max: 72 }), (input, size) => {
           const text = input.map(cluster => cluster.text).join('');
           const page = show(text, size, undefined, builder => {

@@ -34,7 +34,7 @@ import {
 } from '@pdfwright/core';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { assert, describe, expect, it } from 'vitest';
 
 import { attachIllustratorData } from './attachIllustratorData.ts';
@@ -766,7 +766,7 @@ describe('attachIllustratorData', () => {
   });
 
   describe('properties', () => {
-    it('reads back every generated one-artboard model after a full save', () => {
+    it('reads back every generated one-artboard model after a full save', async () => {
       const point = fc.tuple(real(0, 100), real(0, 100));
       const spot: SpotColor = { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
       const path = fc
@@ -798,7 +798,7 @@ describe('attachIllustratorData', () => {
           lastModified: date,
           layers: layers.map((items, index) => ({ name: `Layer ${String(index)}`, items })),
         }));
-      fc.assert(
+      await fc.assert(
         fc.property(model, generated => {
           const [artboard] = generated.artboards;
           assert(artboard !== undefined && typeof artboard.width === 'number' && typeof artboard.height === 'number');

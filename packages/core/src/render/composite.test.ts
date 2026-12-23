@@ -1,7 +1,7 @@
 import type { CoverageMask, KnockoutPart, Raster } from './composite.ts';
 import type { Bounds } from './path.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -87,8 +87,8 @@ describe('compositeKnockout', () => {
     const byte = fc.integer({ min: 0, max: 255 });
     const pixel = fc.tuple(byte, byte, byte, byte);
 
-    it('composites a pixel only the fill or only the stroke covers as compositeSpan does', () => {
-      fc.assert(
+    it('composites a pixel only the fill or only the stroke covers as compositeSpan does', async () => {
+      await fc.assert(
         fc.property(pixel, pixel, pixel, byte, byte, (backdrop, fillColour, strokeColour, fillCoverage, strokeCoverage) => {
           const knockout = Uint8ClampedArray.from([...backdrop, ...backdrop]);
           compositeKnockout(knockout, 2, part(0, [fillCoverage, 0], fillColour), part(0, [0, strokeCoverage], strokeColour));
@@ -441,8 +441,8 @@ describe('masked and buffered compositing properties', () => {
     ),
   );
 
-  it('composites a band into the page as compositeBand and compositeColours do with no mask, and as with no mask under a mask of 255', () => {
-    fc.assert(
+  it('composites a band into the page as compositeBand and compositeColours do with no mask, and as with no mask under a mask of 255', async () => {
+    await fc.assert(
       fc.property(pagePixels, banded, pixel, opaqueMask, (pixels, [band, coverage, colours], colour, masked) => {
         const expectedBand = pageOf(pixels);
         compositeBand(expectedBand.rgba, 5, band, coverage, colour);
@@ -460,8 +460,8 @@ describe('masked and buffered compositing properties', () => {
     );
   });
 
-  it('composites a knockout into a buffer over any box as compositeKnockout does on the page there, with no mask and under a mask of 255', () => {
-    fc.assert(
+  it('composites a knockout into a buffer over any box as compositeKnockout does on the page there, with no mask and under a mask of 255', async () => {
+    await fc.assert(
       fc.property(
         pagePixels,
         bandIn,
@@ -524,8 +524,8 @@ describe('masked and buffered compositing properties', () => {
     return target;
   };
 
-  it('composites one object whose own alpha is 1 through one buffered group as it composites straight at the folded alpha, byte for byte', () => {
-    fc.assert(
+  it('composites one object whose own alpha is 1 through one buffered group as it composites straight at the folded alpha, byte for byte', async () => {
+    await fc.assert(
       fc.property(pagePixels, bandIn, banded, pixel, byte, (pixels, box, [band, coverage], [red, green, blue], alpha) => {
         expect([...buffered(pixels, box, band, coverage, [red, green, blue, 255], [alpha]).rgba]).toStrictEqual([
           ...direct(pixels, box, band, coverage, [red, green, blue], alpha).rgba,
@@ -538,8 +538,8 @@ describe('masked and buffered compositing properties', () => {
   // Over a backdrop that is not opaque, or at an alpha between two bytes, the bound does not hold: a difference of one level in the composited alpha can move a colour by more than 1.
   const opaquePixels = fc.array(fc.tuple(byte, byte, byte, fc.constant(255)), { minLength: 20, maxLength: 20 });
 
-  it('keeps each channel within 1 of the straight composite over an opaque backdrop, at alphas that are whole bytes, for an own alpha below 1 at one level', () => {
-    fc.assert(
+  it('keeps each channel within 1 of the straight composite over an opaque backdrop, at alphas that are whole bytes, for an own alpha below 1 at one level', async () => {
+    await fc.assert(
       fc.property(
         opaquePixels,
         bandIn,
@@ -559,8 +559,8 @@ describe('masked and buffered compositing properties', () => {
     );
   });
 
-  it('keeps each channel within 1 of the straight composite over an opaque backdrop, at alphas that are whole bytes, for an own alpha of 1 at two levels', () => {
-    fc.assert(
+  it('keeps each channel within 1 of the straight composite over an opaque backdrop, at alphas that are whole bytes, for an own alpha of 1 at two levels', async () => {
+    await fc.assert(
       fc.property(opaquePixels, bandIn, banded, pixel, byte, byte, (pixels, box, [band, coverage], [red, green, blue], outer, inner) => {
         expect(
           largestDifference(
@@ -716,8 +716,8 @@ describe('blended kernels', () => {
     );
     const normal = { mode: 'Normal', groupAlpha: undefined } as const;
 
-    it('composites under Normal into a buffer with no group alpha as the Normal kernels do', () => {
-      fc.assert(
+    it('composites under Normal into a buffer with no group alpha as the Normal kernels do', async () => {
+      await fc.assert(
         fc.property(pixels, pixels, coverage, masks, byte, (backdropPixels, colours, covered, drawn, alpha) => {
           const [red = 0, green = 0, blue = 0] = colours[0] ?? [];
           const colour = [red, green, blue, alpha] as const;
@@ -750,8 +750,8 @@ describe('blended kernels', () => {
       );
     });
 
-    it('composites a fill and stroke under Normal into a buffer with no group alpha as compositeKnockoutIn does', () => {
-      fc.assert(
+    it('composites a fill and stroke under Normal into a buffer with no group alpha as compositeKnockoutIn does', async () => {
+      await fc.assert(
         fc.property(pixels, pixels, coverage, coverage, masks, (backdropPixels, colours, fillCoverage, strokeCoverage, drawn) => {
           const [fillColour = [0, 0, 0, 0], strokeColour = [0, 0, 0, 0]] = colours;
           const fill: KnockoutPart = {
@@ -779,8 +779,8 @@ describe('blended kernels', () => {
     });
 
     // ISO 32000-1:2008, 11.3.6: where the backdrop's alpha is 0, (1 − αb) Cs + αb B(Cb, Cs) is Cs, so every mode composites as Normal.
-    it('composites over a transparent backdrop under any mode as Normal', () => {
-      fc.assert(
+    it('composites over a transparent backdrop under any mode as Normal', async () => {
+      await fc.assert(
         fc.property(pixels, pixels, coverage, modes, byte, (backdropPixels, colours, covered, mode, alpha) => {
           const transparent = backdropPixels.map(([red, green, blue]) => [red, green, blue, 0]);
           const flat = Uint8Array.from(colours.flat());
@@ -794,8 +794,8 @@ describe('blended kernels', () => {
     });
 
     // 11.4.8: at q = 1 under Normal the group's result composited onto its backdrop is the buffer that holds both, so taking the backdrop in and compositing the group back gives the buffer wherever the group painted.
-    it('gives back the buffer that holds the backdrop when the group is composited at alpha 255 under Normal', () => {
-      fc.assert(
+    it('gives back the buffer that holds the backdrop when the group is composited at alpha 255 under Normal', async () => {
+      await fc.assert(
         fc.property(pixels, pixels, (backdropPixels, groupPixels) => {
           const group = raster(box, groupPixels);
           const groupAlpha = new Float32Array(3);

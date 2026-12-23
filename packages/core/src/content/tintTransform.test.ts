@@ -2,7 +2,7 @@ import type { Bounded } from '../function/boundedFunction.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
@@ -1234,9 +1234,9 @@ describe('tint transforms', () => {
     });
 
     describe('properties', () => {
-      it('gives the colours of an unbounded instance under any bound', () => {
+      it('gives the colours of an unbounded instance under any bound', async () => {
         const draws = fc.array(fc.tuple(fc.constantFrom(100, 101, 102, 103, 104), fc.constantFrom(0, 0.5, 1)), { maxLength: 24 });
-        fc.assert(
+        await fc.assert(
           fc.property(draws, fc.constantFrom(0, 7300, 14_600, 22_000), (sequence, maxKeptBytes) => {
             const colours = (bound: number | undefined): ReadonlyArray<ReadonlyArray<number> | undefined> =>
               keptDraws(bound, sequence).map(([, , colour]) => colour);

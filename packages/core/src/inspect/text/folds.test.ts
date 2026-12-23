@@ -1,6 +1,6 @@
 import type { TextFold } from './folds.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { TEXT_FOLDS, foldOf, foldText } from './folds.ts';
@@ -110,8 +110,8 @@ describe('properties', () => {
   const text = fc.array(fc.oneof(fc.constantFrom(...SOURCES), fc.string({ unit: 'binary', maxLength: 2 })), { maxLength: 12 }).map(parts => parts.join(''));
   const folds = fc.subarray([...TEXT_FOLDS]);
 
-  it('folds a text once for good, and lists one use per character it changes', () => {
-    fc.assert(
+  it('folds a text once for good, and lists one use per character it changes', async () => {
+    await fc.assert(
       fc.property(text, folds, (value, chosen) => {
         const once = foldText(value, chosen);
         const changed = Array.from(value).filter(character => chosen.some(fold => foldOf(fold, character.codePointAt(0) ?? 0) !== undefined));

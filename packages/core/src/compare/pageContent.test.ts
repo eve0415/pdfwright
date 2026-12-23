@@ -3,7 +3,7 @@ import type { WorkBudget } from '../error/workBudget.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { DocumentComparison, PdfDifference } from './pdfDifference.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { MAX_CONTENT_OPERANDS, readContentOperations } from '../content/contentOperations.ts';
@@ -541,8 +541,8 @@ const operationLists = fc.oneof(
 );
 
 describe('properties', () => {
-  it('finds no content difference however the same operations are spaced, spelled, split or compressed', () => {
-    fc.assert(
+  it('finds no content difference however the same operations are spaced, spelled, split or compressed', async () => {
+    await fc.assert(
       fc.property(respelling, ({ operations, separators, cuts, compressed }) => {
         const spelled = tokens(operations, true).map((token, index) => `${token}${separators[index] ?? ' '}`);
         const bounds = [0, ...cuts.filter(cut => cut < spelled.length).toSorted((left, right) => left - right), spelled.length];
@@ -552,8 +552,8 @@ describe('properties', () => {
     );
   });
 
-  it('reports one content difference, placed at the operation, when one operation gains an operand', () => {
-    fc.assert(
+  it('reports one content difference, placed at the operation, when one operation gains an operand', async () => {
+    await fc.assert(
       fc.property(changedOperation, ({ operations, index }) => {
         const extra: Operand = { kind: 'integer', value: 1000 };
         const edited = operations.map((each, position) => (position === index ? { ...each, operands: [extra, ...each.operands] } : each));
@@ -572,8 +572,8 @@ describe('properties', () => {
     );
   });
 
-  it('reports the longest common prefix and the longest suffix that does not overlap it', () => {
-    fc.assert(
+  it('reports the longest common prefix and the longest suffix that does not overlap it', async () => {
+    await fc.assert(
       fc.property(operationLists, ([a, b]) => {
         const { prefix, suffix } = sharedEnds(a, b);
         const expected = sameList(a, b)

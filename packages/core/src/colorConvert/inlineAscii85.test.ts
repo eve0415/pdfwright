@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { decodeAscii85 } from '../filter/ascii85.ts';
@@ -19,9 +19,9 @@ describe('inline ASCII85 encoding', () => {
     expect(latin1Text(encodeAscii85(Uint8Array.from(data)))).toBe(text);
   });
 
-  it('writes text without white space that decodes to the data', () => {
+  it('writes text without white space that decodes to the data', async () => {
     const data = fc.oneof(fc.uint8Array({ maxLength: 64 }), fc.uint8Array({ max: 1, maxLength: 16 }));
-    fc.assert(
+    await fc.assert(
       fc.property(data, bytes => {
         const text = encodeAscii85(bytes);
         expect(latin1Text(text)).toMatch(/^[!-uz]*~>$/u);

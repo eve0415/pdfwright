@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { BitReader } from './bitReader.ts';
@@ -150,8 +150,8 @@ describe('properties', () => {
     fc.tuple(fc.array(frequency, { minLength: 1, maxLength: 19, size: 'max' }), fc.constant(7)),
   );
 
-  it('gives used symbols lengths within the limit that form a complete code, longer for rarer symbols', () => {
-    fc.assert(
+  it('gives used symbols lengths within the limit that form a complete code, longer for rarer symbols', async () => {
+    await fc.assert(
       fc.property(alphabet, ([frequencies, maxBits]) => {
         const lengths = buildCodeLengths(frequencies, maxBits);
         const used = frequencies.filter(frequency => frequency > 0).length;
@@ -183,8 +183,8 @@ describe('properties', () => {
     fc.tuple(fc.array(tied, { minLength: 1, maxLength: 64, size: 'max' }), fc.integer({ min: 6, max: 15 })),
   );
 
-  it('gives the lengths of the tree built by sorting the queue before every merge', () => {
-    fc.assert(
+  it('gives the lengths of the tree built by sorting the queue before every merge', async () => {
+    await fc.assert(
       fc.property(tiedAlphabet, ([frequencies, maxBits]) => {
         expect(buildCodeLengths(frequencies, maxBits)).toStrictEqual(referenceCodeLengths(frequencies, maxBits));
       }),
@@ -202,12 +202,12 @@ describe('properties', () => {
     expect(buildCodeLengths(frequencies, maxBits)).toStrictEqual(referenceCodeLengths(frequencies, maxBits));
   });
 
-  it('writes symbols that the decoder reads back through the same code lengths', () => {
+  it('writes symbols that the decoder reads back through the same code lengths', async () => {
     const coded = fc.array(fc.nat({ max: 100_000 }), { minLength: 1, maxLength: 286, size: 'max' }).chain(frequencies => {
       const used = frequencies.flatMap((frequency, symbol) => (frequency > 0 ? [symbol] : []));
       return fc.tuple(fc.constant(frequencies), used.length === 0 ? fc.constant([]) : fc.array(fc.constantFrom(...used), { maxLength: 200, size: 'max' }));
     });
-    fc.assert(
+    await fc.assert(
       fc.property(coded, ([frequencies, symbols]) => {
         const lengths = buildCodeLengths(frequencies, 15);
         const codes = canonicalCodes(lengths);

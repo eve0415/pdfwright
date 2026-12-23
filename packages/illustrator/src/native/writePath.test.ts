@@ -2,7 +2,7 @@ import type { Coordinate, PathItem, Point, SpotColor, Stroke, Subpath } from '..
 import type { FillRuleState, NativePathOptions } from './writePath.ts';
 import type { Length } from '@pdfwright/core';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createNativeWriter } from './nativeWriter.ts';
@@ -408,8 +408,8 @@ describe('native closing line', () => {
         };
       });
 
-    it('counts the anchors and writes the closing line from the formatted start and last point', () => {
-      fc.assert(
+    it('counts the anchors and writes the closing line from the formatted start and last point', async () => {
+      await fc.assert(
         fc.property(subpath, offset, (path, yOffset) => {
           const [startX, startY] = formatNativePoint(path.start, yOffset);
           const [lastX, lastY] = formatNativePoint(path.segments.at(-1)?.to ?? path.start, yOffset);

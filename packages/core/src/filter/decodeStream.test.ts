@@ -2,7 +2,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { encodeAscii85 } from '../colorConvert/inlineAscii85.ts';
@@ -928,8 +928,8 @@ describe('segmented filter chains', () => {
   });
 
   describe('properties', () => {
-    it('decodes generated chains with and without prediction equivalently across cuts', () => {
-      fc.assert(
+    it('decodes generated chains with and without prediction equivalently across cuts', async () => {
+      await fc.assert(
         fc.property(
           fc.uint8Array({ minLength: 512, maxLength: 1536 }),
           cutPositions,

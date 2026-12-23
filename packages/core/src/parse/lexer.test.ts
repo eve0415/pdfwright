@@ -2,7 +2,7 @@ import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts
 import type { IrregularToken, Keyword, Token } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { byteView } from '../bytes/spanView.ts';
@@ -1003,8 +1003,8 @@ const nameWord = fc
 
 describe('names and keywords', () => {
   describe('properties', () => {
-    it('reads names and keywords as 7.3.5 and Table C.1 describe, in one window or across cuts, with or without a name table', () => {
-      fc.assert(
+    it('reads names and keywords as 7.3.5 and Table C.1 describe, in one window or across cuts, with or without a name table', async () => {
+      await fc.assert(
         fc.property(
           fc.array(fc.oneof(nameWord, nameWord, keywordWord), { minLength: 1, maxLength: 12 }),
           fc.constantFrom(undefined, { maxNames: 2 }, { maxNames: 1000 }),
@@ -1165,8 +1165,8 @@ describe('properties', () => {
     .filter(([, zeros, integer, fraction]) => zeros + integer.length + fraction.length > 0)
     .map(([sign, zeros, integer, fraction]) => `${sign}${'0'.repeat(zeros)}${integer}.${fraction}`);
 
-  it('reads every real as Number() rounds its spelling, with zero unsigned', () => {
-    fc.assert(
+  it('reads every real as Number() rounds its spelling, with zero unsigned', async () => {
+    await fc.assert(
       fc.property(real, text => {
         const number = Number(text);
         const value = number === 0 ? 0 : number;

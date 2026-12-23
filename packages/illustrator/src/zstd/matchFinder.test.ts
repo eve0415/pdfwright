@@ -1,7 +1,7 @@
 import type { MatchParse, MatchSequence } from './matchFinder.ts';
 
 import { InvalidArgumentError } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { comparison } from '../../../core/src/testing/byteComparison.ts';
@@ -345,8 +345,8 @@ describe('properties', () => {
     .map(([length, seed, alphabet]) => pseudoRandom(length, seed, alphabet));
   const blockSizes = fc.array(fc.oneof(fc.integer({ min: 0, max: 64 }), fc.integer({ min: 1, max: 512 })), { maxLength: 8 });
 
-  it('reconstructs every block from bounded sequences', () => {
-    fc.assert(
+  it('reconstructs every block from bounded sequences', async () => {
+    await fc.assert(
       fc.property(input, blockSizes, (bytes, sizes) => {
         const parses = parseAll(bytes, sizes);
         expect(comparison(reconstructAll(parses, bytes.length), bytes)).toStrictEqual([bytes.byteLength, -1]);
@@ -360,8 +360,8 @@ describe('properties', () => {
     );
   });
 
-  it('parses as the reference parse does', () => {
-    fc.assert(
+  it('parses as the reference parse does', async () => {
+    await fc.assert(
       fc.property(input, blockSizes, (bytes, sizes) => {
         const blocks: Array<readonly [number, number]> = [];
         for (let start = 0, index = 0; start < bytes.length; index++) {

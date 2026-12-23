@@ -2,7 +2,7 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { Entry } from '../save/xrefWriter.ts';
 import type { StreamSection } from './xrefStream.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { currentMeter } from '../document/operation.ts';
@@ -263,8 +263,8 @@ describe('properties', () => {
     .map(list => list.toSorted((left, right) => left.objectNumber - right.objectNumber));
   const names = { 0: 'free', 1: 'file', 2: 'compressed' } as const;
 
-  it('reads back the entries the writer encodes', () => {
-    fc.assert(
+  it('reads back the entries the writer encodes', async () => {
+    await fc.assert(
       fc.property(streamEntries, (list: ReadonlyArray<Entry>) => {
         const [second, third] = fieldWidths(list);
         const index = latin1(serializeObject(indexRuns(list), { fractionDigits: 0 }));

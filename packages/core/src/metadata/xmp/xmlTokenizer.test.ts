@@ -1,6 +1,6 @@
 import type { XmlAttribute, XmlToken } from './xmlTokenizer.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { decodeXml, tokenizeXml, visitXml } from './xmlTokenizer.ts';
@@ -276,8 +276,8 @@ describe('properties', () => {
     node: fc.oneof({ depthSize: 'small', withCrossShrink: true }, fc.constantFrom('x', 'y z', '&amp;', '&#65;'), arbitrary('tree')),
   }));
 
-  it('balances start and end tokens and covers a generated document with its spans', () => {
-    fc.assert(
+  it('balances start and end tokens and covers a generated document with its spans', async () => {
+    await fc.assert(
       fc.property(tree, value => {
         const text = written(value);
         const result = tokenizeXml(text);

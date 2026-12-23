@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { coordinateNumber } from './coordinateNumber.ts';
@@ -81,8 +81,8 @@ describe('coordinate numbers', () => {
   });
 
   describe('properties', () => {
-    it('agrees with the decimal quotient to within 1e-15', () => {
-      fc.assert(
+    it('agrees with the decimal quotient to within 1e-15', async () => {
+      await fc.assert(
         fc.property(pair, ([numerator, denominator]) => {
           const actual = coordinateNumber({ numerator, denominator });
           // An infinite quotient must be met exactly, since Infinity − Infinity is NaN and any finite error is within Infinity × 1e-15.

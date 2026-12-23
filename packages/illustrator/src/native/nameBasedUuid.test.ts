@@ -1,5 +1,5 @@
 import { InvalidArgumentError, md5 } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { nameBasedUuid, nameBasedUuidOfDigest, uuidV3 } from './nameBasedUuid.ts';
@@ -52,8 +52,8 @@ describe('name-based native identifiers', () => {
 });
 
 describe('properties', () => {
-  it('derives a repeatable UUIDv3 from any role, content and path', () => {
-    fc.assert(
+  it('derives a repeatable UUIDv3 from any role, content and path', async () => {
+    await fc.assert(
       fc.property(fc.string(), fc.uint8Array({ maxLength: 64 }), fc.string(), (role, content, path) => {
         const uuid = nameBasedUuid(role, content, path);
         expect(uuid).toMatch(uuidV3Pattern);

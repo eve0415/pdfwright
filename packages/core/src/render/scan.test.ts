@@ -1,7 +1,7 @@
 import type { Bounds, FillRule, FlatPath, Point } from './path.ts';
 import type { CoverageMode } from './scan.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -148,8 +148,8 @@ const areaInPixel = (points: ReadonlyArray<Point>, x: number, y: number): number
 
 describe('properties', () => {
   // rectangleCoverage gives the byte the scan gives a pixel of a fill of the rectangle from the origin in each mode, without scanning it; 10 + 0.5 / 255 puts the right side where rounding the part of the height right of it decides the byte, 1 rather than 0; a bottom of 3.52 puts 33 of a row's 64 sample midpoints above it, which overlapping mode counts as 131 where the row's height gives 133; 1.0078125 puts the bottom on the row's first midpoint, which lies outside it.
-  it.each(['accumulate', 'overlapping'] as const)('gives each pixel a rectangle from the origin reaches the coverage the %s scan gives it', mode => {
-    fc.assert(
+  it.each(['accumulate', 'overlapping'] as const)('gives each pixel a rectangle from the origin reaches the coverage the %s scan gives it', async mode => {
+    await fc.assert(
       fc.property(fc.double({ min: 0.001, max: 40, noNaN: true }), fc.double({ min: 0.001, max: 40, noNaN: true }), (right, bottom) => {
         const columns = Math.ceil(right);
         const rows = Math.ceil(bottom);
@@ -176,8 +176,8 @@ describe('properties', () => {
   const width = band.right - band.left;
   const height = band.bottom - band.top;
 
-  it('matches the clipped area in every pixel of a convex polygon', () => {
-    fc.assert(
+  it('matches the clipped area in every pixel of a convex polygon', async () => {
+    await fc.assert(
       fc.property(convex, points => {
         const [start, ...rest] = points;
         if (start === undefined) {
@@ -194,8 +194,8 @@ describe('properties', () => {
     );
   });
 
-  it.each<CoverageMode>(['accumulate', 'overlapping'])('keeps tile and band coverage invariant for a crossing contour in %s mode', mode => {
-    fc.assert(
+  it.each<CoverageMode>(['accumulate', 'overlapping'])('keeps tile and band coverage invariant for a crossing contour in %s mode', async mode => {
+    await fc.assert(
       fc.property(convex, fc.integer({ min: 0, max: 2 }), (points, inset) => {
         const [a, b, c, ...rest] = points;
         if (a === undefined || b === undefined || c === undefined) {
@@ -500,8 +500,8 @@ describe('the accumulate scan of a box of more than 16,384 cells, which it scans
     rectangle(300, 5, 310, 50),
   ];
 
-  it.each(bands)('gives every pixel of the band $left $top $right $bottom the coverage of the whole-box integration under both fill rules', band => {
-    fc.assert(
+  it.each(bands)('gives every pixel of the band $left $top $right $bottom the coverage of the whole-box integration under both fill rules', async band => {
+    await fc.assert(
       fc.property(contours(band), fc.boolean(), fc.constantFrom<FillRule>('nonzero', 'even-odd'), (subpaths, spanned, fillRule) => {
         const path = { fillRule, subpaths: spanned ? [across(band), ...subpaths] : subpaths };
         expect(draw(path.subpaths, band, fillRule)).toStrictEqual(referenceAccumulate(path, band));

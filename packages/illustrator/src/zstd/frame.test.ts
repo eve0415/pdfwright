@@ -1,5 +1,5 @@
 import { InvalidArgumentError, UnsupportedFeatureError } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
@@ -314,8 +314,8 @@ describe('properties', () => {
     .tuple(fc.integer({ min: 0, max: 1024 }), fc.integer(), fc.constantFrom(2, 4, 16, 256))
     .map(([size, seed, alphabet]) => seeded(size, seed, alphabet));
 
-  it('decodes what both encoders write, deterministically', () => {
-    fc.assert(
+  it('decodes what both encoders write, deterministically', async () => {
+    await fc.assert(
       fc.property(content, input => {
         const compressed = encodeZstandardFrame(input);
         expect(comparison(decompress(compressed), input)).toStrictEqual([input.byteLength, -1]);
@@ -345,8 +345,8 @@ describe('properties', () => {
       return true;
     });
 
-  it('normalizes a caller frame to the fixed header without changing its content', () => {
-    fc.assert(
+  it('normalizes a caller frame to the fixed header without changing its content', async () => {
+    await fc.assert(
       fc.property(callerFrame, ({ input, singleSegment, sizeFlag, checksum, window, compressed }) => {
         const blocks = (compressed ? encodeZstandardFrame(input) : encodeRawFrame(input)).slice(6);
         const fieldSize = sizeFlag === 0 ? (singleSegment ? 1 : 0) : 2 ** sizeFlag;

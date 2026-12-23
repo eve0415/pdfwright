@@ -2,7 +2,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PagePaint } from '../inspect/paints/walkPaints.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../document/budget.ts';
@@ -867,8 +867,8 @@ describe('fonts that saved graphics states select', () => {
       });
     };
 
-    it('draws what a page whose fonts the cache never drops draws, and as many paints once per state as on every draw, whatever states select and edits change', () => {
-      fc.assert(
+    it('draws what a page whose fonts the cache never drops draws, and as many paints once per state as on every draw, whatever states select and edits change', async () => {
+      await fc.assert(
         fc.property(fc.array(step, { minLength: 1, maxLength: 12 }), steps => {
           const padded = walkEditing(documentFor(steps, BIG), steps, 'every-draw');
           const once = walkEditing(documentFor(steps, BIG), steps, 'once-per-state');

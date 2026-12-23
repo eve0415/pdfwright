@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { codeOf, rowBytes, unpackRow } from './samples.ts';
@@ -41,8 +41,8 @@ describe('codeOf', () => {
   });
 
   describe('properties', () => {
-    it('maps a 16-bit sample c onto c / 257 rounded to the nearest code', () => {
-      fc.assert(
+    it('maps a 16-bit sample c onto c / 257 rounded to the nearest code', async () => {
+      await fc.assert(
         fc.property(fc.integer({ min: 0, max: 65_535 }), sample => {
           // Rounding c / 257 half up in integers: floor((2c + 257) / 514).
           expect(codeOf(sample, 16)).toBe(Math.floor((2 * sample + 257) / 514));

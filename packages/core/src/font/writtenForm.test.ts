@@ -1,6 +1,6 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
@@ -494,8 +494,8 @@ describe('properties', () => {
       .map(([item, choices]) => [rebuilt(item, choices), item] as const),
   );
 
-  it('compares two values through the form of the left one as compareFontValues compares them, in the same steps when they are equal', () => {
-    fc.assert(
+  it('compares two values through the form of the left one as compareFontValues compares them, in the same steps when they are equal', async () => {
+    await fc.assert(
       fc.property(pair, ([left, right]) => {
         const expected = compareFontValues(left, right);
         const actual = compareWithForm(writtenForm(left, MAX_COMPARED_FONT_STEPS), right);
@@ -514,8 +514,8 @@ describe('properties', () => {
     [pdfString(latin1Bytes('A'), 'hex'), pdfString(latin1Bytes('A'))],
   );
 
-  it('finds two values unequal, through the form and as compareFontValues compares them, when they differ only by a near miss beside an equal value', () => {
-    fc.assert(
+  it('finds two values unequal, through the form and as compareFontValues compares them, when they differ only by a near miss beside an equal value', async () => {
+    await fc.assert(
       fc.property(compared, fc.array(fc.integer({ min: 0, max: 3 }), { minLength: 1, maxLength: 8 }), nearMiss, (item, choices, [nearLeft, nearRight]) => {
         const left = dictionary([
           ['N', nearLeft],

@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { magick, runChecked, runQpdf } from '../../../../scripts/readerOracle.ts';
@@ -1089,11 +1089,11 @@ const packSamples = (samples: ReadonlyArray<number>, bits: number): Uint8Array =
 const jp2Signature = jp2Color(16).subarray(0, 12);
 
 describe('properties', () => {
-  it('reads back every sample packed high bit first', () => {
+  it('reads back every sample packed high bit first', async () => {
     const packed = fc
       .constantFrom(1, 2, 4, 8, 16)
       .chain(bits => fc.record({ bits: fc.constant(bits), samples: fc.array(fc.integer({ min: 0, max: 2 ** bits - 1 }), { minLength: 1, maxLength: 40 }) }));
-    fc.assert(
+    await fc.assert(
       fc.property(packed, ({ bits, samples }) => {
         const row = packSamples(samples, bits);
         expect(samples.map((_, index) => readImageSample(row, index, bits))).toStrictEqual(samples);
@@ -1101,7 +1101,7 @@ describe('properties', () => {
     );
   });
 
-  it('classifies any byte string as RGB or not, or refuses it only for its profile size', () => {
+  it('classifies any byte string as RGB or not, or refuses it only for its profile size', async () => {
     const bytes = fc.oneof(
       fc.uint8Array({ maxLength: 64 }),
       fc.uint8Array({ maxLength: 64 }).map(tail => joined([jp2Signature, tail])),
@@ -1112,7 +1112,7 @@ describe('properties', () => {
         .tuple(fc.constantFrom(1, 2), fc.uint8Array({ maxLength: 6 }))
         .map(([method, payload]) => joined([jp2Signature, jp2Box('jp2h', jp2Box('colr', Uint8Array.of(method, ...payload)))])),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(bytes, input => {
         let outcome: string;
         try {
@@ -1125,7 +1125,7 @@ describe('properties', () => {
     );
   });
 
-  it('removes a matte by the preblending formula whenever the result needs no clipping', () => {
+  it('removes a matte by the preblending formula whenever the result needs no clipping', async () => {
     // ISO 32000-1:2008, 11.6.5.3: c' = m + alpha * (c - m), so c = m + (c' - m) / alpha.
     const transform = createColorTransform({ kind: 'icc', profile: source }, destination, DEFAULT_TRANSFORM);
     const unit = fc.double({ min: 0, max: 1, noNaN: true });
@@ -1134,7 +1134,7 @@ describe('properties', () => {
       matte: fc.array(unit, { minLength: 3, maxLength: 3 }),
       alpha: fc.double({ min: 0.05, max: 1, noNaN: true }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(input, ({ stored, matte, alpha }) => {
         const straight = stored.map((sample, channel) => (matte[channel] ?? 0) + (sample / 255 - (matte[channel] ?? 0)) / alpha);
         fc.pre(straight.every(value => value >= 0 && value <= 1));

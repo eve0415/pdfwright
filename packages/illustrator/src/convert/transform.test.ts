@@ -1,7 +1,7 @@
 import type { PathGeometry, Point, Segment } from '../model/illustratorDocument.ts';
 import type { AffineMatrix } from './convertPageToItems.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ACCURACY, dashRange, keepsStroke, penWidth, scaledDash, singularValues } from './transform.ts';
@@ -289,8 +289,8 @@ describe('properties', () => {
       return spikes || (source.ratio < limit && target.ratio < limit && apart <= ACCURACY - 1e-9);
     });
 
-  it('keeps every corner whose tips lie within 0.01 pt of each other or whose miters both reach at most 0.01 pt past their bevels', () => {
-    fc.assert(
+  it('keeps every corner whose tips lie within 0.01 pt of each other or whose miters both reach at most 0.01 pt past their bevels', async () => {
+    await fc.assert(
       fc.property(corner, ({ incoming, outgoing, width, limit, matrix }) => {
         const [x, y] = apply(matrix, incoming);
         const [u, v] = apply(matrix, outgoing);

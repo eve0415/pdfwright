@@ -4,7 +4,7 @@ import type { CMapProvider } from './cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel, FontString, FontWarning } from './fontModel.ts';
 import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
@@ -4140,7 +4140,7 @@ describe('properties', () => {
     return differences;
   };
 
-  it('reads each font as a fresh cache reads it from the same value through drops, forgotten records and edits of any object, and gives no two models of one key and serial different fields, glyphs or programs', () => {
+  it('reads each font as a fresh cache reads it from the same value through drops, forgotten records and edits of any object, and gives no two models of one key and serial different fields, glyphs or programs', async () => {
     const document = fontDocument(DOCUMENT_OBJECTS, { maxObjectValues: 1_000_000 });
     // A Type 3 font shown, dropped or its record forgotten, read again without showing a glyph, and shown after an edit of the procedure its first model read.
     const reread = {
@@ -4149,7 +4149,7 @@ describe('properties', () => {
       edit: { object: 11, value: 1 },
       after: { target: 0, snapshot: null, glyphs: true, program: false },
     };
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(round, { minLength: 1, maxLength: 3 }), rounds => {
         expect(run(document, rounds)).toStrictEqual([]);
       }),
@@ -4251,7 +4251,7 @@ describe('direct fonts edited during the call', () => {
       return differences;
     };
 
-    it('serves no glyph a direct font gave before an edit of its W item, its descriptor entry or its Differences, or of the dictionary holding it, made during the call: each selection shows what a fresh cache shows', () => {
+    it('serves no glyph a direct font gave before an edit of its W item, its descriptor entry or its Differences, or of the dictionary holding it, made during the call: each selection shows what a fresh cache shows', async () => {
       const document = fontDocument(DOCUMENT_OBJECTS, { maxObjectValues: 1_000_000 });
       // K shown, then the holder set to one whose K gives CID 2 another width; S shown, then the holder set to an equal copy, then to one whose S has other Differences.
       const widthEdited = {
@@ -4267,7 +4267,7 @@ describe('direct fonts edited during the call', () => {
         after: { font: 'S', snapshot: null },
       } satisfies Round;
       const differencesEdited = { before: [], drop: false, edit: { object: 0, value: 3 }, after: { font: 'S', snapshot: null } } satisfies Round;
-      fc.assert(
+      await fc.assert(
         fc.property(fc.array(round, { minLength: 1, maxLength: 4 }), rounds => {
           expect(run(document, rounds)).toStrictEqual([]);
         }),

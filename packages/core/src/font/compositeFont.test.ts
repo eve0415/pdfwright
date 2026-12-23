@@ -1,6 +1,6 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { operationBudgets, withBudgets } from '../document/operation.ts';
@@ -293,8 +293,8 @@ describe('properties', () => {
     range: fc.boolean(),
   });
 
-  it('gives each CID the width its W group gives, and DW to the others', () => {
-    fc.assert(
+  it('gives each CID the width its W group gives, and DW to the others', async () => {
+    await fc.assert(
       fc.property(fc.array(group, { maxLength: 30 }), fc.integer({ min: 0, max: 2000 }), (groups, dw) => {
         // 9.7.4.3: "c [ w1 w2 … wn ]" gives CIDs c to c + n − 1 their widths; "cfirst clast w" gives every CID from cfirst to clast the width w.
         const expected = new Map<number, number>();
@@ -319,8 +319,8 @@ describe('properties', () => {
 
   const CIDS = [...Array.from({ length: 60 }, (_, cid) => cid), ...Array.from({ length: 50 }, (_, index) => 65_486 + index)];
 
-  it('reads the W of valid overlapping and repeated groups as the reference reading does', () => {
-    fc.assert(
+  it('reads the W of valid overlapping and repeated groups as the reference reading does', async () => {
+    await fc.assert(
       fc.property(overlapping(1), groups => {
         const { written, find } = reference(groups);
         const read = cidWidths(...cidFont(`<</W[${written}]/DW 3333>>`));
@@ -329,8 +329,8 @@ describe('properties', () => {
     );
   });
 
-  it('reads the W2 of valid overlapping and repeated groups as the reference reading does', () => {
-    fc.assert(
+  it('reads the W2 of valid overlapping and repeated groups as the reference reading does', async () => {
+    await fc.assert(
       fc.property(overlapping(3), groups => {
         const { written, find } = reference(groups);
         const read = cidVertical(...cidFont(`<</W2[${written}]/DW2[880 -1000]>>`));

@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
@@ -204,8 +204,8 @@ describe('icc lut8 and lut16 tags', () => {
   });
 
   describe('properties', () => {
-    it.each(['lut8', 'lut16'] as const)('decodes an encoded %s tag and rejects every truncation of it', kind => {
-      fc.assert(
+    it.each(['lut8', 'lut16'] as const)('decodes an encoded %s tag and rejects every truncation of it', async kind => {
+      await fc.assert(
         fc.property(lutSpec(kind), fc.nat(), (lut, cut) => {
           const bytes = lutTag(kind, lut);
           expect(readLut(bytes, 0, bytes.length)).toStrictEqual(expected(kind, lut));

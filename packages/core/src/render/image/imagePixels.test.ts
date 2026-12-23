@@ -1,7 +1,7 @@
 import type { IccProfile } from '../../icc/iccProfile.ts';
 import type { Rgba } from '../../testing/imagePage.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createColorTransform } from '../../color/createColorTransform.ts';
@@ -451,7 +451,7 @@ describe('resampling', () => {
   });
 
   describe('properties', () => {
-    it('renders an image page to the same bytes and warnings twice', () => {
+    it('renders an image page to the same bytes and warnings twice', async () => {
       const depth = fc.constantFrom(1, 2, 4, 8, 16);
       const matrix = fc
         .tuple(
@@ -474,7 +474,7 @@ describe('resampling', () => {
             }),
           }),
         );
-      fc.assert(
+      await fc.assert(
         fc.property(image, ({ shape, data }) => {
           const { width, height, bits, rgb } = shape;
           const document = loadDocument(
@@ -861,7 +861,7 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
   });
 
   describe('properties', () => {
-    it('draws each sample of an image at its size once, in its place, at any offset in hundredths in any quarter turn or flip, and once within a pixel of its place when turned from it by 10^-12 to 10^-6', () => {
+    it('draws each sample of an image at its size once, in its place, at any offset in hundredths in any quarter turn or flip, and once within a pixel of its place when turned from it by 10^-12 to 10^-6', async () => {
       // A DeviceGray image 3 by 4 whose sample at column c and row r is 10 + 20 × (3r + c), drawn through [3a 3b 4c 4d e f] for a quarter turn or flip [a b c d], on a page 12 wide and between 12.01 and 14 tall.
       // Its footprint is the device box from `left` to `top`, both in hundredths and either any hundredth or on a pixel centre, the top edge reached by the device matrix as height − f − the image's own extent, and its pixels are those whose centres lie in it (ISO 32000-1:2008, 10.6.4).
       // Each device cell of the footprint holds one sample, which the pixel whose centre it holds takes: the cell of sample (c, r) is found by mapping its centre, u = (c + 0.5) / 3 and v = 1 − (r + 0.5) / 4, through the orientation.
@@ -886,7 +886,7 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
         tilts: fc.oneof(fc.constant([0, 0] as const), fc.tuple(fc.oneof(fc.constant(0), tilt), tilt)),
       });
       const data = Uint8Array.from({ length: 12 }, (_, index) => 10 + 20 * index);
-      fc.assert(
+      await fc.assert(
         fc.property(placement, ({ orientation: [a, b, c, d], left, top, height, tilts: [first, second] }) => {
           const e = left - Math.min(0, 300 * a) - Math.min(0, 400 * c);
           const raised = Math.max(0, 300 * b) + Math.max(0, 400 * d);

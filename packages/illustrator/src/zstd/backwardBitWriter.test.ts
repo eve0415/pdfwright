@@ -1,5 +1,5 @@
 import { InvalidArgumentError } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createBackwardBitWriter } from './backwardBitWriter.ts';
@@ -91,8 +91,8 @@ describe('backward bit writer', () => {
 describe('properties', () => {
   const group = fc.integer({ min: 0, max: 24 }).chain(bits => fc.tuple(fc.integer({ min: 0, max: 2 ** bits - 1 }), fc.constant(bits)));
 
-  it('writes what a bit-at-a-time writer writes', () => {
-    fc.assert(
+  it('writes what a bit-at-a-time writer writes', async () => {
+    await fc.assert(
       fc.property(fc.array(group, { maxLength: 400, size: 'max' }), groups => {
         expect(written(groups)).toStrictEqual(reference(groups));
       }),

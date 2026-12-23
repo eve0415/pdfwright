@@ -4,7 +4,7 @@ import type { IndirectObjectContext, ParsedIndirectObject } from './indirectObje
 import type { LexContext } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
@@ -480,8 +480,8 @@ describe('properties', () => {
       return whole;
     });
 
-  it('parses an object the same way however the file is split, warning once', () => {
-    fc.assert(
+  it('parses an object the same way however the file is split, warning once', async () => {
+    await fc.assert(
       fc.property(object, fc.array(fc.nat(), { maxLength: 6 }), (whole, cuts) => {
         const points = [...new Set(cuts.map(cut => cut % (whole.length + 1)))].toSorted((left, right) => left - right);
         const segments = [0, ...points].map((start, index) => whole.subarray(start, points[index] ?? whole.length));
@@ -493,8 +493,8 @@ describe('properties', () => {
     );
   });
 
-  it.each(['source', 'indexed'] as const)('parses an object the same way reading from the %s as from windows, however the file is split', reading => {
-    fc.assert(
+  it.each(['source', 'indexed'] as const)('parses an object the same way reading from the %s as from windows, however the file is split', async reading => {
+    await fc.assert(
       fc.property(object, fc.array(fc.nat(), { maxLength: 6 }), (whole, cuts) => {
         const points = [...new Set(cuts.map(cut => cut % (whole.length + 1)))].toSorted((left, right) => left - right);
         const segments = [0, ...points].map((start, index) => whole.subarray(start, points[index] ?? whole.length));

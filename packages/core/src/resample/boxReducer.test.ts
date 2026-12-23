@@ -1,6 +1,6 @@
 import type { CellGrid } from './boxReducer.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { BoxReducer } from './boxReducer.ts';
@@ -353,8 +353,8 @@ describe('BoxReducer', () => {
         }),
       );
 
-    it('returns every sample unchanged, with its alpha, onto a grid of one cell a sample', () => {
-      fc.assert(
+    it('returns every sample unchanged, with its alpha, onto a grid of one cell a sample', async () => {
+      await fc.assert(
         fc.property(image, ({ width, height, channels, codes, alpha }) => {
           const rows = codes.map((row, index) => ({ codes: row, alpha: alpha[index] ?? [] }));
           expect(reduce(width, height, wholeGrid(width, height), channels, rows)).toStrictEqual(rows.map((row, index) => ({ row: index, ...row })));
@@ -362,8 +362,8 @@ describe('BoxReducer', () => {
       );
     });
 
-    it('reduces or enlarges an opaque constant image to the same constant in every cell', () => {
-      fc.assert(
+    it('reduces or enlarges an opaque constant image to the same constant in every cell', async () => {
+      await fc.assert(
         fc.property(
           fc.integer({ min: 1, max: 12 }),
           fc.integer({ min: 1, max: 12 }),
@@ -385,7 +385,7 @@ describe('BoxReducer', () => {
       );
     });
 
-    it('gives the area-weighted mean of the samples, rounded half up, over sizes, grids that reduce or enlarge, alpha and windows', () => {
+    it('gives the area-weighted mean of the samples, rounded half up, over sizes, grids that reduce or enlarge, alpha and windows', async () => {
       const reduction = fc
         .record({
           width: fc.integer({ min: 1, max: 14 }),
@@ -413,7 +413,7 @@ describe('BoxReducer', () => {
             }),
           }),
         );
-      fc.assert(
+      await fc.assert(
         fc.property(reduction, ({ width, height, channels, opaque, grid, codes, alpha }) => {
           const emitted: Array<CellRow> = [];
           const reducer = new BoxReducer(width, height, grid, channels, (row, cellCodes, cellAlpha) => {

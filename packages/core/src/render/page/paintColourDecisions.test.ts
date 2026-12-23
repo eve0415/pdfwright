@@ -4,7 +4,7 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { RenderedPage } from '../renderPage.ts';
 import type { DecodedStream } from './paintColour.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../../document/documentInternals.ts';
@@ -230,8 +230,8 @@ describe('the reason a shading whose stream cannot be decoded is not drawn with'
     const FILTERS = ['FlateDecode', 'LZWDecode', 'ASCIIHexDecode', 'ASCII85Decode', 'RunLengthDecode', 'DCTDecode', 'JBIG2Decode', 'JPXDecode', 'Foo'] as const;
     const PREFIXES = { function: 'a function stream cannot be decoded: ', mesh: "a mesh shading's stream cannot be decoded: " } as const;
 
-    it('warns of a shading whose stream cannot be decoded with the reason and message decodeStream throws for that stream', () => {
-      fc.assert(
+    it('warns of a shading whose stream cannot be decoded with the reason and message decodeStream throws for that stream', async () => {
+      await fc.assert(
         fc.property(
           fc.constantFrom('function', 'mesh'),
           fc.constantFrom(...FILTERS),

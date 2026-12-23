@@ -1,7 +1,7 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { FontEntry } from './listFonts.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
@@ -164,8 +164,8 @@ describe('properties', () => {
   } as const;
   const kinds = fc.array(fc.constantFrom(...Object.values(KINDS)), { minLength: 1, maxLength: GLYPH_NAMES.length });
 
-  it('summarises the procedures whatever their order: their number, the d0 ones, and what they paint', () => {
-    fc.assert(
+  it('summarises the procedures whatever their order: their number, the d0 ones, and what they paint', async () => {
+    await fc.assert(
       fc.property(kinds, chosen => {
         const paints = new Set(chosen.map(kind => kind.paints));
         let glyphs = 'vector';

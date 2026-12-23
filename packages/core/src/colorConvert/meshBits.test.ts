@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
@@ -157,8 +157,8 @@ const referencePacking = (fields: ReadonlyArray<Field>): Uint8Array => {
 };
 
 describe('properties', () => {
-  it('writes the reference packing and reads back every field', () => {
-    fc.assert(
+  it('writes the reference packing and reads back every field', async () => {
+    await fc.assert(
       fc.property(fc.array(fieldArbitrary, { maxLength: 40 }), fields => {
         const writer = new MeshBitWriter();
         for (const field of fields) {

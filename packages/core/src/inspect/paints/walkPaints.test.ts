@@ -4,7 +4,7 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
 import type { PagePaint, PaintColour, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
@@ -946,8 +946,8 @@ describe('transformation matrices that are not finite', () => {
     const numbersIn = (value: unknown): Array<number> =>
       typeof value === 'number' ? [value] : typeof value === 'object' && value !== null ? Object.values(value).flatMap(numbersIn) : [];
 
-    it('reports the concatenated matrix where it is finite, and no number that is not finite', () => {
-      fc.assert(
+    it('reports the concatenated matrix where it is finite, and no number that is not finite', async () => {
+      await fc.assert(
         fc.property(fc.array(matrix, { maxLength: 48, size: 'max' }), chain => {
           const content = `${chain.map(operands => `${operands.join(' ')} cm`).join(' ')} 1 0 0 rg ${FILL}`;
           const { paints, walk: result } = walkOnce(textPdfBytes({ pages: [{ content }] }), {});
@@ -3675,8 +3675,8 @@ describe('properties', () => {
     `/P0 cs 0 1 0 /U scn ${FILL}`,
   );
 
-  it('gives the judgement every draw gives on pages that draw forms in changing states', () => {
-    fc.assert(
+  it('gives the judgement every draw gives on pages that draw forms in changing states', async () => {
+    await fc.assert(
       fc.property(fc.array(operation, { maxLength: 24 }), operations => {
         const bytes = textPdfBytes({ pages: [{ content: operations.join(' '), resources }], objects: [...GROUPS, ...objects], catalog: CATALOG });
         expect(judged(walkOnce(bytes, { forms: 'once-per-state' }))).toStrictEqual(judged(walkOnce(bytes, {})));
@@ -3735,10 +3735,10 @@ describe('paint colorant names', () => {
   });
 
   describe('properties', () => {
-    it('reports text exactly for names whose original bytes round trip through UTF-8', () => {
+    it('reports text exactly for names whose original bytes round trip through UTF-8', async () => {
       const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
       const encoder = new TextEncoder();
-      fc.assert(
+      await fc.assert(
         fc.property(fc.array(fc.integer({ min: 1, max: 255 }), { maxLength: 127 }), values => {
           const bytes = Uint8Array.from(values);
           const name = values.map(byte => `#${byte.toString(16).padStart(2, '0')}`).join('');
@@ -4194,8 +4194,8 @@ describe('fonts edited while a page is walked', () => {
       last: fc.option(fc.nat({ max: unitNames.length - 1 }), { freq: 2 }),
     });
 
-    it('gives the paints every draw gives when it walks each form once for each state, and draws each unit after an edit as a walk of the edited document draws it', () => {
-      fc.assert(
+    it('gives the paints every draw gives when it walks each form once for each state, and draws each unit after an edit as a walk of the edited document draws it', async () => {
+      await fc.assert(
         fc.property(fc.array(editRound, { minLength: 1, maxLength: 2 }), rounds => {
           const chosen: Array<Unit> = [];
           const edits: Array<Edit> = [];
@@ -4399,7 +4399,7 @@ describe('direct fonts whose dictionaries an edit changes while a page is walked
       };
     };
 
-    it('gives the paints every draw gives when it walks each form once for each state, and draws each unit after an edit of a direct W item, Differences or descriptor entry, or of the dictionary holding the fonts, as a walk of the edited document draws it', () => {
+    it('gives the paints every draw gives when it walks each form once for each state, and draws each unit after an edit of a direct W item, Differences or descriptor entry, or of the dictionary holding the fonts, as a walk of the edited document draws it', async () => {
       // K drawn, then the holder set to an equal copy or to one whose K gives CID 2 another width, or its CID 1 width edited after K was dropped; Y drawn, then the holder set to one whose Y names A otherwise; S drawn, then its MissingWidth edited; form 85 drawn twice, then the holder set to one whose Y names A otherwise or to an equal copy.
       const examples: ReadonlyArray<Page> = [
         { chosen: ['composite', 'composite'], edits: [{ at: 1, object: 0, value: 1 }] },
@@ -4416,7 +4416,7 @@ describe('direct fonts whose dictionaries an edit changes while a page is walked
         { chosen: ['form', 'form', 'form', 'form'], edits: [{ at: 2, object: 0, value: 3 }] },
         { chosen: ['form', 'form', 'form'], edits: [{ at: 1, object: 0, value: 1 }] },
       ];
-      fc.assert(
+      await fc.assert(
         fc.property(page, chosen => {
           const { judgements, complete, units } = walkedWithEdits(chosen);
           expect(judgements[0]).toStrictEqual(judgements[1]);

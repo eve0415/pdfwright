@@ -1,6 +1,6 @@
 import type { ExifOrientation, ParseReason } from '../index.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
@@ -300,8 +300,8 @@ const exifCases = fc.record({
 });
 
 describe('properties', () => {
-  it('reassembles an ICC profile from chunks in any order', () => {
-    fc.assert(
+  it('reassembles an ICC profile from chunks in any order', async () => {
+    await fc.assert(
       fc.property(iccCases, ({ profile, chunks, order }) => {
         const segments = order.flatMap(index => iccSegment(index + 1, chunks.length, chunks[index] ?? new Uint8Array()));
         expect(profileOf(grayJpeg(segments))).toStrictEqual(profile);
@@ -309,8 +309,8 @@ describe('properties', () => {
     );
   });
 
-  it('reads Orientation wherever it sits among the IFD0 entries', () => {
-    fc.assert(
+  it('reads Orientation wherever it sits among the IFD0 entries', async () => {
+    await fc.assert(
       fc.property(exifCases, ({ order, value, fillers, position }) => {
         const entries = fillers.map(filler => ({ tag: filler.tag, type: 3, count: 1, value: filler.value }));
         entries.splice(Math.min(position, entries.length), 0, { tag: 0x01_12, type: 3, count: 1, value });

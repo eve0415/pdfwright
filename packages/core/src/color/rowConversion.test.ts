@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createColorTransform } from './createColorTransform.ts';
@@ -94,7 +94,7 @@ describe('colour row conversion', () => {
 });
 
 describe('properties', () => {
-  it('converts any RGB8 rows like the scalar transform, over several rows on one converter', () => {
+  it('converts any RGB8 rows like the scalar transform, over several rows on one converter', async () => {
     const transform = createColorTransform(
       { kind: 'calRGB', whitePoint: { x: 0.9505, y: 1, z: 1.089 }, gamma: [2.2, 1.8, 2], matrix: [0.41, 0.21, 0.02, 0.36, 0.72, 0.12, 0.18, 0.07, 0.95] },
       iccProfile({
@@ -107,7 +107,7 @@ describe('properties', () => {
     // Pixels drawn half from a small palette, so rows repeat pixels and hit the cache, and half from the whole 8-bit cube.
     const pixel = fc.oneof(fc.constantFrom([100, 120, 80], [96, 114, 69], [0, 0, 0], [255, 255, 255]), fc.tuple(fc.nat(255), fc.nat(255), fc.nat(255)));
     const row = fc.array(pixel, { maxLength: 64 }).map(pixels => pixels.flat());
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(row, { minLength: 1, maxLength: 4 }), rows => {
         for (const input of rows) {
           const output = new Uint8Array((input.length / 3) * 4);

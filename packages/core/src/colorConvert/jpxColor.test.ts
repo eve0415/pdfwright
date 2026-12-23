@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { srgbProfileBytes } from '../color/srgbSource.ts';
@@ -77,8 +77,8 @@ it('charges one copy of a split ICC profile and none for a profile that fits in 
 });
 
 describe('properties', () => {
-  it('skips unrecognized boxes and reads the same colr probe at arbitrary cuts', () => {
-    fc.assert(
+  it('skips unrecognized boxes and reads the same colr probe at arbitrary cuts', async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ maxLength: 256 }), cutPositions, (payload, cuts) => {
         const input = jpx(rgb, 16, box('free', payload));
         expect(jpxHasRgbColor(input, 0)).toBe(true);

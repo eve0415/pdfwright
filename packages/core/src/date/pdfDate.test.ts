@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../error/validationError.ts';
@@ -214,17 +214,17 @@ describe('properties', () => {
     }),
   );
 
-  it('reads back every date it writes, at second precision with an explicit zone', () => {
-    fc.assert(
+  it('reads back every date it writes, at second precision with an explicit zone', async () => {
+    await fc.assert(
       fc.property(components, value => {
         expect(parsePdfDate(pdfDateString(pdfDate(value)))).toStrictEqual({ date: pdfDate(value), precision: 'second', zone: 'explicit' });
       }),
     );
   });
 
-  it('names the instant of the Date it converts, truncated to whole seconds', () => {
+  it('names the instant of the Date it converts, truncated to whole seconds', async () => {
     const instant = fc.date({ min: new Date('0000-01-02T00:00:00Z'), max: new Date('9999-12-30T23:59:59.999Z'), noInvalidDate: true });
-    fc.assert(
+    await fc.assert(
       fc.property(instant, fc.integer({ min: -1439, max: 1439 }), (date, offsetMinutes) => {
         const parsed = parsePdfDate(pdfDateString(pdfDateFromDate(date, offsetMinutes)));
         const local = new Date(0);
