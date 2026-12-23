@@ -15,8 +15,8 @@ import { readNative } from './readNative.ts';
 
 /** Options for `readIllustratorPdf`. */
 export interface ReadIllustratorPdfOptions {
-  /** Decodes the `%AI24_ZStandard_Data` payload's Zstandard frame; the package supplies no Zstandard decoder. A `%AI12_CompressedData` payload is zlib data and is inflated without it. */
-  readonly zstandard: ZstandardDecompressor;
+  /** Decodes the `%AI24_ZStandard_Data` payload's Zstandard frame; the package supplies no Zstandard decoder, and refuses such a payload with `UnsupportedFeatureError` reason `zstandard-decoder` without one. A `%AI12_CompressedData` payload, such as the form of compatibility 17 holds, is zlib data and is inflated without it. */
+  readonly zstandard?: ZstandardDecompressor;
   /** The largest decompressed native payload accepted, in bytes. Defaults to 256 MiB. A zlib payload stops inflating at the limit, while a Zstandard payload is measured after `zstandard` returns. The private-data blocks share this limit plus 1 MiB for unfiltered bytes and the output of all filter and predictor stages. Exceeding either limit raises `ResourceLimitError` with reason `max-native-bytes`. */
   readonly maxNativeBytes?: number;
   /** What the reader does with native content `IllustratorDocument` cannot hold, such as text: `'skip'`, the default, leaves it out of `document` and counts it in `skipped`; `'refuse'` raises `UnsupportedFeatureError` at the first such construct, with the reason `native-<kind>` that names its `SkippedNativeKind`. */
@@ -90,7 +90,7 @@ const checkPages = (facts: ContainerFacts, artboards: IllustratorDocument['artbo
 /** Reads the container and its native data; every public refusal comes from here. */
 export const readIllustratorPdfParts = (
   pdf: Uint8Array | ReadonlyArray<Uint8Array>,
-  zstandard: ZstandardDecompressor,
+  zstandard: ZstandardDecompressor | undefined,
   maxNativeBytes?: number,
   unsupportedContent?: UnsupportedNativeContent,
   load?: ContainerLoadOptions,
@@ -113,7 +113,10 @@ export const readIllustratorPdfParts = (
  */
 export const readIllustratorPdf = (pdf: Uint8Array | ReadonlyArray<Uint8Array>, options: ReadIllustratorPdfOptions): IllustratorPdfContents => {
   const supplied: unknown = options;
-  if (typeof supplied !== 'object' || supplied === null || !('zstandard' in supplied) || typeof supplied.zstandard !== 'function') {
+  if (typeof supplied !== 'object' || supplied === null) {
+    throw new InvalidArgumentError('options must be an object');
+  }
+  if ('zstandard' in supplied && supplied.zstandard !== undefined && typeof supplied.zstandard !== 'function') {
     throw new InvalidArgumentError('options.zstandard must be a Zstandard frame decoder');
   }
   const unsupportedContent: unknown = 'unsupportedContent' in supplied ? supplied.unsupportedContent : undefined;

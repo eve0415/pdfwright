@@ -201,7 +201,10 @@ const singleFrameContentSize = (frame: Uint8Array, descriptor: number, headerEnd
   return typeof blockEnd === 'number' && blockEnd + checksumBytes === frame.length ? contentSize : undefined;
 };
 
-const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, zstandard: ZstandardDecompressor, maxNativeBytes: number): Decoded => {
+const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, zstandard: ZstandardDecompressor | undefined, maxNativeBytes: number): Decoded => {
+  if (zstandard === undefined) {
+    throw new UnsupportedFeatureError('Illustrator native data is compressed with Zstandard, which options.zstandard must decode', 'zstandard-decoder');
+  }
   const frameOffset = wrapperOffset + WRAPPER_LENGTH;
   // RFC 8878, 3.1.1: a four-byte magic number precedes the Frame_Header_Descriptor, which the Window_Descriptor follows.
   const frameHeaderDescriptor = frame.at(4);
@@ -254,7 +257,7 @@ const wrapperOffset = (joined: Uint8Array, blockLengths: ReadonlyArray<number>):
   throw new UnsupportedFeatureError('Illustrator native data has an unsupported compression wrapper');
 };
 
-const decodeWrapped = (joined: Uint8Array, offset: number, zstandard: ZstandardDecompressor, maxNativeBytes: number): Decoded => {
+const decodeWrapped = (joined: Uint8Array, offset: number, zstandard: ZstandardDecompressor | undefined, maxNativeBytes: number): Decoded => {
   const data = joined.subarray(offset + WRAPPER_LENGTH);
   if (decoder.decode(joined.subarray(offset, offset + WRAPPER_LENGTH)) === ZSTANDARD_WRAPPER) {
     return decompressZstandard(data, offset, zstandard, maxNativeBytes);
@@ -277,7 +280,7 @@ const decodeWrapped = (joined: Uint8Array, offset: number, zstandard: ZstandardD
 /** Resolves the first page's Illustrator page-piece data, joins its private-data blocks and decompresses the native payload they wrap, limiting the blocks' stored or filter-produced bytes to `maxNativeBytes` plus 1 MiB and the payload to `maxNativeBytes`; `load` is given to `loadDocument`, so its limits bound the load and every later read of the document. */
 export const readIllustratorContainer = (
   pdf: Uint8Array | ReadonlyArray<Uint8Array>,
-  zstandard: ZstandardDecompressor,
+  zstandard: ZstandardDecompressor | undefined,
   maxNativeBytes: number = DEFAULT_MAX_NATIVE_BYTES,
   load: ContainerLoadOptions = {},
 ): ContainerFacts => {

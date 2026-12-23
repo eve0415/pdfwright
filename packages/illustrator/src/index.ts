@@ -52,4 +52,5 @@ export type {
   Stroke,
   Subpath,
 } from './model/illustratorDocument.ts';
+export { coordinateNumber } from './model/coordinateNumber.ts';
 export type { NativeCompression, ZstandardCompressor } from './zstd/frame.ts';

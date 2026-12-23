@@ -61,6 +61,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `stream-filter` — The stream uses a filter pdfwright does not decode (ISO 32000-1:2008, 7.4.1, Table 6).
  * - `vertical-text-form` — Vertical text shows a Tu or Tr character with no vertical alternate in a font without a `vert` feature.
  * - `vertical-text-mark` — Vertical text shows a combining mark attached to a base and not composed with it, which mark placement positions only for horizontal text.
+ * - `zstandard-decoder` — Illustrator native data is compressed with Zstandard and the caller supplied no decoder.
  */
 export type UnsupportedFeatureReason =
   | 'compressed-rgb-image'
@@ -120,7 +121,8 @@ export type UnsupportedFeatureReason =
   | 'shared-carrier'
   | 'stream-filter'
   | 'vertical-text-form'
-  | 'vertical-text-mark';
+  | 'vertical-text-mark'
+  | 'zstandard-decoder';
 
 /** An input uses a feature the requested operation cannot process. */
 export class UnsupportedFeatureError extends PdfwrightError {
