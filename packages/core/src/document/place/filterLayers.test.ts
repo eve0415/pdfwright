@@ -605,6 +605,11 @@ describe('filterLayers', () => {
     expect(render(KEPT_PAGE, 'ignore')).toStrictEqual(render(PAGE, 'default'));
   });
 
+  it('removes adjacent hidden path segments while preserving comments and other operators between them', () => {
+    const content = '/OC /A BDC 0 0 m\r\n1 2 l\t3 4 l % keep this comment\n5 6 l 2 w 7 8 l S EMC 0 0 9 9 re f';
+    expect(filter(content)).toBe('% keep this comment\n2 w 0 0 9 9 re f');
+  });
+
   it('hides content of a membership dictionary whose reading renderers contest, as the renderer hides it', () => {
     const page = '/OC /C BDC 1 0 0 rg 0 0 30 10 re f EMC /OC /B BDC 0 0 1 rg 0 40 10 20 re f EMC';
     const filtered = filter(page);

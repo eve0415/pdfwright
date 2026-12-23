@@ -1261,7 +1261,9 @@ describe('text extraction', () => {
         `${FONT_RESOURCES}${states}`,
       );
       expect(shown.map(glyph => glyph.covered)).toStrictEqual([true, false, true]);
-      expect(glyphs('1 g 90 190 30 30 re f BT /F1 10 Tf 100 200 Td (A) Tj ET').map(glyph => glyph.covered)).toStrictEqual([false]);
+      expect(glyphs('1 g 90 190 30 30 re f BT /F1 10 Tf 100 200 Td (A) Tj ET').map(glyph => [glyph.covered, glyph.coreHidden])).toStrictEqual([
+        [false, 'none'],
+      ]);
     });
 
     it('marks glyphs a later rectangle covers when another glyph on the page has a quad that is not finite', () => {

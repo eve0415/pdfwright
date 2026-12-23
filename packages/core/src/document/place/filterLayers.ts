@@ -12,7 +12,7 @@ import type { Pruning, ResourceCategory, UsedNames } from './resourceNames.ts';
 
 import { ByteWriter } from '../../bytes/byteWriter.ts';
 import { byteAt, byteView, writeByteRange } from '../../bytes/spanView.ts';
-import { readContentByteSpans } from '../../content/contentOperations.ts';
+import { readTransientContent } from '../../content/contentOperations.ts';
 import { interpreterLimits } from '../../content/interpreter.ts';
 import { checkOperands } from '../../content/operands.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -24,6 +24,7 @@ import { decodedBytesOrError, latin1, numberOf } from '../../font/fontValues.ts'
 import { nameIs } from '../../object/nameBytes.ts';
 import { entryNamed, PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { isSourceStreamBytes } from '../../object/streamBytes.ts';
 import { isRegular, isWhitespace } from '../../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../../parse/lexer.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
@@ -261,7 +262,7 @@ interface Marked {
   readonly sequence: Sequence | undefined;
 }
 
-// The construction operators of the path being built, as start and end offsets.
+// Runs of construction operators of the path being built, as start and end offsets.
 interface Path {
   readonly spans: Array<number>;
   // Set when q or Q falls inside the path object, which malformed content can hold: its construction stays, and a hidden paint ends it with n.
@@ -371,13 +372,19 @@ class Filter {
   private useStarts = new Float64Array(16);
   private useIds = new Uint32Array(16);
   private useCount = 0;
+  private operationStart = 0;
+  private readonly useName = (category: ResourceCategory, name: Uint8Array): void => {
+    this.use(this.operationStart, category, name);
+  };
   private readonly storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
   private readonly bytes: ByteView;
+  private readonly joinPathSpans: boolean;
 
-  constructor(context: LayerFilter, resources: PdfDictionaryEntries | undefined, bytes: ByteView, start: StreamStart) {
+  constructor(context: LayerFilter, resources: PdfDictionaryEntries | undefined, bytes: ByteView, start: StreamStart, joinPathSpans: boolean) {
     this.context = context;
     this.resources = resources;
     this.bytes = bytes;
+    this.joinPathSpans = joinPathSpans;
     this.start = start;
     this.text = start.text;
   }
@@ -529,14 +536,13 @@ class Filter {
 
   // The resource names the operations the edits leave in place look up, by category, and whether one of them is absent from the resources. An edit that removes or rewrites an operation covers its first byte; one that only inserts bytes covers none.
   kept(): KeptNames {
-    const covering = this.edits.filter(edit => edit.end > edit.start).toSorted((left, right) => left.start - right.start);
     const names: UsedNames = new Map();
     let absent = false;
     let index = 0;
     let reach = 0;
     for (let at = 0; at < this.useCount; at++) {
       const start = this.useStarts[at] ?? 0;
-      for (let edit = covering[index]; edit !== undefined && edit.start <= start; edit = covering[++index]) {
+      for (let edit = this.edits[index]; edit !== undefined && edit.start <= start; edit = this.edits[++index]) {
         reach = Math.max(reach, edit.end);
       }
       const use = this.nameUses[this.useIds[at] ?? 0];
@@ -579,9 +585,8 @@ class Filter {
       return;
     }
     const { values } = checked;
-    forEachNameUse(operator, values, operation.inlineImage, (category, name) => {
-      this.use(start, category, name);
-    });
+    this.operationStart = start;
+    forEachNameUse(operator, values, operation.inlineImage, this.useName);
     if (ENDS_HIDDEN_RUN.has(operator)) {
       this.run = undefined;
     }
@@ -615,8 +620,7 @@ class Filter {
     } else if (operator === 'EMC') {
       this.endSequence(start, end);
     } else if (CONSTRUCTION.has(operator)) {
-      this.path ??= { spans: [], pinned: false };
-      this.path.spans.push(start, end);
+      this.construct(start, end);
     } else if (operator === 'W' || operator === 'W*') {
       this.clip = true;
     } else if (PAINTING.has(operator) || operator === 'n') {
@@ -799,6 +803,29 @@ class Filter {
     return variant;
   }
 
+  // A removal already skips the whitespace after it, so consecutive construction operators separated only by whitespace can share one span.
+  private construct(start: number, end: number): void {
+    const path = (this.path ??= { spans: [], pinned: false });
+    if (path.pinned) {
+      return;
+    }
+    const { spans } = path;
+    const last = spans.length - 1;
+    const previous = spans[last];
+    // Examining a short gap saves recording the common case. Paged input is read only by the existing lexing and writing passes.
+    if (this.joinPathSpans && previous !== undefined && start - previous <= 64) {
+      let cursor = previous;
+      while (cursor < start && isWhitespace(byteAt(this.bytes, cursor) ?? 0)) {
+        cursor++;
+      }
+      if (cursor === start) {
+        spans[last] = end;
+        return;
+      }
+    }
+    spans.push(start, end);
+  }
+
   // 8.5.3 and 8.5.4: a hidden path paints nothing, and a pending W or W* still clips, so with a clip its painting operator becomes n; without one the path object is removed, since the current point does not outlive it (8.5.2). Visibility is decided at the painting operator, as the interpreter decides it.
   private paint(operator: string, start: number, end: number): void {
     const { path, clip } = this;
@@ -829,6 +856,7 @@ class Filter {
       return false;
     }
     this.path.pinned = true;
+    this.path.spans.length = 0;
     return true;
   }
 
@@ -941,7 +969,7 @@ const writeEdited = (bytes: ReturnType<typeof byteView>, length: number, edits: 
     }
     writeByteRange(writer, bytes, from, to);
   };
-  for (const edit of edits.toSorted((left, right) => left.start - right.start || left.end - right.end)) {
+  for (const edit of edits) {
     write(cursor, edit.start);
     if (edit.text !== '') {
       const last = writer.last;
@@ -974,8 +1002,8 @@ const filterStream = (
     throw tooManyBytes(budget.maxContentBytes);
   }
   const bytes = byteView(content);
-  const filtering = new Filter(filter, resources, bytes, start);
-  for (const operation of readContentByteSpans(content, filter.document.maxNesting)) {
+  const filtering = new Filter(filter, resources, bytes, start, !isSourceStreamBytes(content));
+  for (const operation of readTransientContent([content], filter.document.maxNesting)) {
     if (++budget.operations > budget.maxOperations) {
       throw tooManyOperations(budget.maxOperations);
     }
@@ -987,6 +1015,8 @@ const filterStream = (
   if (budget.contentBytes > budget.maxContentBytes) {
     throw tooManyBytes(budget.maxContentBytes);
   }
+  // Writing and resource pruning both walk the same edits in byte order.
+  filtering.edits.sort((left, right) => left.start - right.start || left.end - right.end);
   return { content: { bytes: writeEdited(bytes, content.byteLength, filtering.edits), names: filtering.names }, filtering };
 };
 
@@ -1135,7 +1165,10 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     }
     const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
     const names: UsedNames = new Map();
-    for (const operation of readContentByteSpans(decoded, document.maxNesting)) {
+    const useName = (category: ResourceCategory, name: Uint8Array): void => {
+      addName(names, category, latin1(name));
+    };
+    for (const operation of readTransientContent([decoded], document.maxNesting)) {
       if (++budget.operations > budget.maxOperations) {
         throw tooManyOperations(budget.maxOperations);
       }
@@ -1147,19 +1180,16 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
       if (checked.kind !== 'known' || resources === undefined) {
         continue;
       }
-      const [tag, list] = checked.values;
       if (
         operator === 'BDC' &&
-        tag?.kind === 'name' &&
-        nameIs(tag.bytes, 'OC') &&
-        list?.kind === 'name' &&
-        lookup(resources, 'Properties', latin1(list.bytes)) !== undefined
+        checked.values[0]?.kind === 'name' &&
+        nameIs(checked.values[0].bytes, 'OC') &&
+        checked.values[1]?.kind === 'name' &&
+        lookup(resources, 'Properties', latin1(checked.values[1].bytes)) !== undefined
       ) {
         throw usesOptionalContent();
       }
-      forEachNameUse(operator, checked.values, operation.inlineImage, (category, name) => {
-        addName(names, category, latin1(name));
-      });
+      forEachNameUse(operator, checked.values, operation.inlineImage, useName);
     }
     if (resources === undefined) {
       return;
