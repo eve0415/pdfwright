@@ -16,8 +16,8 @@
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.3.0",
-    "@cloudflare/vitest-plugin": "1.11.3",
-    "@cloudflare/workers-types": "5.20261211.1",
+    "@cloudflare/vitest-plugin": "1.13.2",
+    "@cloudflare/workers-types": "5.20261217.1",
     "@pdfwright/core": "workspace:*",
     "@pdfwright/illustrator": "workspace:*",
     "@types/node": "26.6.12",
