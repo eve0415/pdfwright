@@ -1,6 +1,5 @@
 import type { IllustratorDocument, Item, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from './model/illustratorDocument.ts';
 import type { WriteNativeOptions } from './native/writeNative.ts';
-import type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
 
 import { UnsupportedFeatureError, ValidationError, listColorants, loadDocument, pdfDate, pdfName, pdfString } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
@@ -243,8 +242,8 @@ const nativePositions = (options: WriteNativeOptions) => {
 };
 
 describe('writing several artboards', () => {
-  it('reads back three artboards', () => {
-    expect(readIllustratorPdf(writeIllustratorPdf(boards)).document).toStrictEqual(normalizeModel(boards));
+  it.each(['pdf', 'illustrator-17'] as const)('reads back three artboards in the %s form', compatibility => {
+    expect(readIllustratorPdf(writeIllustratorPdf(boards, { compatibility })).document).toStrictEqual(normalizeModel(boards));
   });
 
   // The native copy can be written under a top-left origin too, although the writer refuses that origin for several artboards.
@@ -278,9 +277,9 @@ describe('writing several artboards', () => {
     ]);
   });
 
-  // Illustrator 31.0.1 opens several artboards as editable only when every page refers to one application data dictionary, as its own saves do.
-  it('names one application data dictionary and the same date from every page', () => {
-    const loaded = loadDocument(writeIllustratorPdf(boards));
+  // Illustrator 31.0.1 opens several artboards as editable only when every page refers to one application data dictionary, as its own saves do in either form.
+  it.each(['pdf', 'illustrator-17'] as const)('names one application data dictionary and the same date from every page in the %s form', compatibility => {
+    const loaded = loadDocument(writeIllustratorPdf(boards, { compatibility }));
     const [first, ...later] = [0, 1, 2].map(index => {
       const page = loaded.get(loaded.page(index).reference);
       const pieceInfo = page.kind === 'dictionary' ? page.entries.get(pdfName('PieceInfo').bytes) : undefined;
@@ -323,6 +322,7 @@ describe('writing several artboards', () => {
     },
   ] as const)('writes the native positions of every artboard and item under $nativeOrigin', ({ nativeOrigin, expected }) => {
     expect(nativePositions({ nativeOrigin })).toStrictEqual(expected);
+    expect(nativePositions({ nativeOrigin, compatibility: 'illustrator-17' })).toStrictEqual(expected);
   });
 
   // The first artboard's identifier is the one the writer gives a document of that artboard alone, and each later one's is derived from the same layer data with its index in the artboards as the path.
@@ -333,13 +333,11 @@ describe('writing several artboards', () => {
     expect(new Set(uuids).size).toBe(3);
   });
 
-  it.each([
-    { case: 'compatibility 17', options: { compatibility: 'illustrator-17' } },
-    { case: 'a top-left native origin', options: { nativeOrigin: 'artboard-top-left' } },
-  ] as const satisfies Array<{ case: string; options: WriteIllustratorPdfOptions }>)(
-    'refuses several artboards with $case, and writes the first alone',
-    ({ options }) => {
-      const write = (count: number) => () => writeIllustratorPdf({ ...boards, artboards: boards.artboards.slice(0, count) }, options);
+  it.each(['pdf', 'illustrator-17'] as const)(
+    'refuses several artboards with a top-left native origin in the %s form, and writes the first alone',
+    compatibility => {
+      const write = (count: number) => () =>
+        writeIllustratorPdf({ ...boards, artboards: boards.artboards.slice(0, count) }, { compatibility, nativeOrigin: 'artboard-top-left' });
       expect(write(2)).toThrow(UnsupportedFeatureError);
       expect(write(2)).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
       expect(write(1)).not.toThrow();

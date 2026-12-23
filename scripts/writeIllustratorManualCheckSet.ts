@@ -61,6 +61,7 @@ const FILENAMES = [
   '22-gradients.ai',
   '23-radial.ai',
   '24-objects.ai',
+  '25-artboards-17.ai',
 ] as const;
 const CHECKLIST = `# Illustrator 30.8.2 manual check
 
@@ -89,6 +90,7 @@ Every file must open with the artboard in view. For each file, record the initia
 - \`22-gradients.ai\`: This file has its own artwork, a 400 × 300 pt page drawn by \`@pdfwright/core\`, which cannot paint a gradient: the page shows no gradients, only a black outline of each gradient-filled shape, with a filled square on the start of its ramp and a hollow one on its end, and \`attachIllustratorData\` attached the native copy with the gradients, as for 17. It must open with no dialog offering to import the page. Measured in points from the artboard's lower-left corner, the layer \`Gradients\` holds eight paths in three rows. Top row: a rectangle from x 20 to 120 and y 200 to 260 filled with \`Cyan to black\`, cyan at 0 % to black at 100 %, at 0°, its ramp from (40, 230) to (100, 230), 20 % inside each side; a shape from x 150 to 250 whose top is a curve, filled with the same \`Cyan to black\` at 30°, its ramp from (170, 190) to (221.9615, 220); and a rectangle from x 280 to 380 filled with \`Yellow to cyan\`, yellow to cyan, pointing down and to the left at about −148°, its ramp from (370, 255) to (290, 205). Middle row, y 100 to 160, each ramp running at 0° from the left edge to the right: \`Three stops\`, white at 0 %, magenta at 30 % and black at 100 %, with the midpoint between white and magenta at 20 % and the one between magenta and black at 80 %; \`Gold to white\`, the spot \`Gold\` at 30 % tint to white; and \`Sky to yellow\`, the spot \`Sky\`, whose alternate is RGB, at 100 % to process yellow. Bottom row, y 20 to 80: a rectangle from x 20 to 120 with an unnamed gradient from magenta at the bottom to yellow at the top, at 90°, and an open path from (150, 20) to (250, 20) to (200, 80) filled with \`Open path\`, black to cyan, from (150, 50) to (250, 50). Select each object and check that it is one path whose Gradient panel shows a Linear gradient with the angle, stop locations, colours, tints and midpoints given here: the asymmetric midpoints of \`Three stops\` show which stop's line carries a span's midpoint, and \`Gold\` at 30 % shows whether the tint is written as the tint or as its complement. Check the ramp ends along the direction of the gradient against the squares. The position across the ramp is arbitrary. Record the definition names and whether Illustrator adds printing steps on save. The reader refuses those steps.
 - \`23-radial.ai\`: Check two circular gradients named Farbverlauf and Farbverlauf 2. The rectangle runs from cyan to black over 35 pt. The curved path runs from magenta to yellow over 48 pt at 65 % opacity with a 30 % midpoint. Check the centre at (180, 52.5) on the curve bounds. The page marks both centres and radii.
 - \`24-objects.ai\`: Check that both layers named Art are independently editable. The lower one holds four opaque steps from black to white below four fading Sky tints with an RGB alternate above. Check Multiply at 70 % on Sky and Screen at 40 % on the upper layer's magenta compound frame. The page shows the outlines.
+- \`25-artboards-17.ai\`: The artwork of 11 in the native form of compatibility 17. It must open as editable layers without the dialog that offers to import pages. Make every check of 11 but its save, then save a copy as an Illustrator file at Illustrator CC compatibility and record any warning.
 `;
 
 /** Re-encodes the native data as a single-segment Zstandard frame that declares its 4-byte content size (RFC 8878, 3.1.1.1.1 and 3.1.1.1.4). */
@@ -303,6 +305,7 @@ export const writeManualCheckSet = async (directory: string): Promise<ReadonlyAr
     referencePage(gradientManualCheckModel()),
     referencePage(radialManualCheckModel()),
     referencePage(objectManualCheckModel()),
+    writeIllustratorPdf(artboardManualCheckModel(), { compatibility: 'illustrator-17' }),
   ];
   await Promise.all(
     FILENAMES.map(async (filename, index) => {

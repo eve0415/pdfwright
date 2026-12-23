@@ -1,5 +1,5 @@
 import type { IllustratorDocument, Item, RasterItem } from '../model/illustratorDocument.ts';
-import type { ImagePlane } from '@pdfwright/core';
+import type { ImagePlane, LoadedDocument, PdfObject } from '@pdfwright/core';
 
 import { InvalidArgumentError, ValidationError, createImagePlaneEncoder, loadDocument, md5, pdfName, pdfReference } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
@@ -81,6 +81,13 @@ const content = (bytes: Uint8Array) => {
     boxes: page.boxes(),
     operators: contents?.kind === 'reference' ? latin1(loaded.decodeStream(contents).data) : '',
   };
+};
+
+// The references of the image objects a page's resources name.
+const imageReferences = (loaded: LoadedDocument, page: number): ReadonlyArray<PdfObject> => {
+  const named = loaded.page(page).resources().get(pdfName('XObject').bytes);
+  const images = named?.kind === 'reference' ? loaded.get(named) : named;
+  return images?.kind === 'dictionary' ? [...images.entries.entries()].map(([, value]) => value) : [];
 };
 
 describe('the native form of compatibility 17', () => {
@@ -204,6 +211,44 @@ describe('the native form of compatibility 17', () => {
     // Two soft masks, then the plate, the design and the ramp.
     expect(images.filter(Boolean)).toHaveLength(3);
     expect(images.filter(masked => !masked)).toHaveLength(2);
+  });
+
+  // The raster runs from the first artboard over the gap onto the second, and the native copy holds it once.
+  it('writes several artboards in this form, and a raster that two of them show as one image', () => {
+    const samples = Uint8Array.of(1, 2, 3, 4, 50, 60, 70, 80);
+    const document: IllustratorDocument<Uint8Array> = {
+      artboards: [
+        { width: 100, height: 70 },
+        { x: 120, y: 10, width: 60, height: 50, name: '台座' },
+      ],
+      layers: [
+        {
+          name: 'Art',
+          items: [
+            {
+              kind: 'raster',
+              width: 2,
+              height: 1,
+              bounds: { x: 50, y: 20, width: 100, height: 20 },
+              color: { space: 'cmyk', samples },
+              alpha: Uint8Array.of(200, 90),
+            },
+          ],
+        },
+      ],
+      lastModified: manualCheckModel().lastModified,
+    };
+    const bytes = saveIllustratorPdf(withPlanes(document, 1), { compatibility }).toBytes();
+    const read = readIllustratorPdf(bytes);
+    expect(latin1(bytes.subarray(0, 9))).toBe('%PDF-1.5\n');
+    expect(read.compression).toStrictEqual({ kind: 'zlib' });
+    expect(read.header.get('%AI5_FileFormat')).toBe('13.0');
+    expect(read.document).toStrictEqual(normalizeModel(document));
+    expect(rasters(read.native)).toStrictEqual([{ flag: '1', kind: '0', stored: samples }]);
+    const loaded = loadDocument(bytes);
+    const [first, second] = [0, 1].map(index => imageReferences(loaded, index));
+    expect(first).toHaveLength(1);
+    expect(second).toStrictEqual(first);
   });
 
   it('keeps a creator the caller gives', () => {
