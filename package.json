@@ -33,7 +33,7 @@
     "oxlint": "1.99.0",
     "pako": "3.0.3",
     "playwright": "1.66.1",
-    "rolldown": "1.5.0",
+    "rolldown": "1.5.1",
     "tsrs": "7.1.0",
     "vitest": "5.1.2"
   },
