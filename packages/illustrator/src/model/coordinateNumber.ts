@@ -19,7 +19,7 @@ const divide = (dividend: bigint, divisor: bigint, exponent: number): Division =
 const SUBNORMAL_EXPONENT = -1074;
 const NORMAL_EXPONENT = -1022;
 
-/** Converts an exact length to the nearest number, dividing the bigint terms themselves when either is beyond Number range. */
+/** The number a coordinate stands for, as the writers take it: a number as it is, and an exact length divided, which can miss the nearest number by a unit or two in the last place when a term is beyond 2^53. It is finite wherever the quotient is, by dividing the bigint terms themselves when either is beyond Number range. */
 export const coordinateNumber = (value: Coordinate): number => {
   if (typeof value === 'number') {
     return value;
