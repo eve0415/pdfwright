@@ -91,6 +91,54 @@ describe('buffered saved PDFs', () => {
   });
 });
 
+// The middle chunk is a view inside a larger buffer, whose other bytes an owned chunk must not carry along.
+const threeChunks = (): ReadonlyArray<Uint8Array> => [Uint8Array.of(1, 2), Uint8Array.of(9, 3, 4, 9).subarray(1, 3), new Uint8Array()];
+
+const streamedFrom = (chunks: ReadonlyArray<Uint8Array>): SavedPdf =>
+  streamedPdf(
+    [
+      {
+        length: 4,
+        produce: function* () {
+          yield* chunks;
+        },
+      },
+    ],
+    {
+      mode: 'full',
+      warnings: [],
+      maxProcessedBytes: Number.MAX_SAFE_INTEGER,
+      maxImageBytes: Number.MAX_SAFE_INTEGER,
+      maxSourceReadBytes: 0,
+      owner: {},
+    },
+  );
+
+describe('owned streams', () => {
+  it.each([
+    ['buffered', savedPdf],
+    ['streamed', streamedFrom],
+  ] as const)('gives the reader of a %s save chunks to transfer, and keeps its own', async (_kind, save) => {
+    const saved = save(threeChunks());
+    const taken: Array<ArrayBuffer> = [];
+    for await (const chunk of saved.toStream({ owned: true })) {
+      taken.push(chunk.buffer.transfer());
+    }
+    expect(taken.map(buffer => new Uint8Array(buffer))).toStrictEqual([Uint8Array.of(1, 2), Uint8Array.of(3, 4), new Uint8Array()]);
+    expect(await readAll(saved.toStream())).toStrictEqual([Uint8Array.of(1, 2), Uint8Array.of(3, 4), new Uint8Array()]);
+  });
+
+  it('shares its chunks unless they are asked to be owned', async () => {
+    const chunks = threeChunks();
+    const saved = savedPdf(chunks);
+    const [plain, unowned] = [await readAll(saved.toStream()), await readAll(saved.toStream({ owned: false }))];
+    expect([plain, unowned].map(read => read.map((chunk, index) => chunk === chunks[index]))).toStrictEqual([
+      [true, true, true],
+      [true, true, true],
+    ]);
+  });
+});
+
 interface CountedOutput {
   readonly produce: () => Generator<Uint8Array>;
   readonly runs: () => number;

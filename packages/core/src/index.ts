@@ -275,7 +275,7 @@ export type {
 } from './document/image.ts';
 export type { GroupOptions, PdfGroup } from './document/group.ts';
 export type { DocumentPieceInfoInput, PieceData, PieceDataEntries, PieceInfoInput } from './document/pieceInfo.ts';
-export type { BufferedSavedPdf, SavedPdf, StreamedSavedPdf } from './write/savedPdf.ts';
+export type { BufferedSavedPdf, SavedPdf, SavedPdfStream, StreamedSavedPdf } from './write/savedPdf.ts';
 export type { PdfVersion } from './write/writeDocument.ts';
 export { rect } from './document/rect.ts';
 export type { PdfRect } from './document/rect.ts';

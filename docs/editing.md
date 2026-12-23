@@ -82,7 +82,7 @@ Edits made through the document after a save, such as `set`, `replaceStreamData`
 
 ### Views that run the other way
 
-A chunk, whether read from `chunks` or from `toStream()`, can be the input's bytes or the document's own stream data, such as what `replaceStreamData` or a colour conversion wrote. Changing a chunk therefore changes the document and its later saves. When `encodedStream(reference).data` is an array or spans borrowed from the input or an edit, changing those bytes changes later decodes and what later saves write.
+A chunk, whether read from `chunks` or from `toStream()`, can be the input's bytes or the document's own stream data, such as what `replaceStreamData` or a colour conversion wrote. Changing a chunk therefore changes the document and its later saves. A reader that changes or transfers its chunks, as a readable byte stream or `postMessage` does, asks for copies with `toStream({ owned: true })`. When `encodedStream(reference).data` is an array or spans borrowed from the input or an edit, changing those bytes changes later decodes and what later saves write.
 
 ### Detached buffers
 
