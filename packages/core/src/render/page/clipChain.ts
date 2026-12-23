@@ -10,7 +10,7 @@ import type { FillSurface, FlatPart } from './pageRender.ts';
 import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
 
 import { multiply } from '../../content/matrix.ts';
-import { allocate } from '../../error/allocation.ts';
+import { allocateBytes } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
@@ -23,7 +23,7 @@ import { HeldTally, MAX_PATH_SEGMENTS, bandPixels, checkPoint, intersectBounds, 
 
 import { checkRecordedSegments, mapRawPath, rawFlatPart, rawPathBytes } from './drawPath.ts';
 import { shapePath } from './drawText.ts';
-import { chargedFlatten, chargedScan, flatDevicePart, geometry } from './pageRender.ts';
+import { chargedFlatten, chargedScan, chargedZeroedScan, flatDevicePart, geometry } from './pageRender.ts';
 import { chargeModeSteps } from './renderCharges.ts';
 
 // A clip node as built: what it clips to, and the bytes its mask holds reserved while the node is in the chain.
@@ -46,7 +46,10 @@ interface FlatGlyph {
 
 const NOTHING: Clip = { rect: { left: 0, top: 0, right: 0, bottom: 0 } };
 
-const roundByte = (value: number): number => Math.floor(value + 0.5);
+const multiplyByte = (a: number, b: number): number => {
+  const product = a * b + 128;
+  return (product + (product >> 8)) >> 8;
+};
 
 const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
 
@@ -234,7 +237,7 @@ export class ClipChain {
     const { memory, charges } = this.surface;
     memory.reserve(pixels);
     try {
-      const mask = { bounds: box, coverage: allocate(Uint8Array, pixels, "a clip's mask") };
+      const mask = { bounds: box, coverage: allocateBytes(pixels, "a clip's mask") };
       fill(mask);
       if (parent.mask !== undefined) {
         charges.cells(pixels);
@@ -263,16 +266,18 @@ export class ClipChain {
     // A path the coverage mode test would not read, inside the guard box, is flattened from its arrays; it has too many segments to be a rectangle.
     const part = rawFlatPart(this.surface, node.path, matrix, node.rule, held);
     if (part !== undefined) {
-      return this.mask(this.maskBox(pathBounds(part.flat), parent), parent, mask => {
-        chargedScan(this.surface, part.flat, mask.bounds, mask.coverage, part.mode);
+      const flatBounds = pathBounds(part.flat);
+      return this.mask(this.maskBox(flatBounds, parent), parent, mask => {
+        chargedZeroedScan(this.surface, part.flat, flatBounds, mask.bounds, mask.coverage, part.mode);
       });
     }
     const built = this.mappedPart(node, matrix, parent, held);
     if (!('flat' in built)) {
       return built;
     }
-    return this.mask(this.maskBox(pathBounds(built.flat), parent), parent, mask => {
-      chargedScan(this.surface, built.flat, mask.bounds, mask.coverage, built.mode);
+    const flatBounds = pathBounds(built.flat);
+    return this.mask(this.maskBox(flatBounds, parent), parent, mask => {
+      chargedZeroedScan(this.surface, built.flat, flatBounds, mask.bounds, mask.coverage, built.mode);
     });
   }
 
@@ -382,24 +387,27 @@ export class ClipChain {
   // Scans one glyph of a text clip built glyph by glyph in the overlapping mode, which reads any path exactly, into a coverage buffer over its box within the mask, reserved while it is used, and unites it into the mask as a + b − ab; the pixels of its box are charged as cells for the union beside what the scan charges.
   private unite(flat: FlatPath, mask: Mask): void {
     const { memory, charges } = this.surface;
-    const band = intersectBounds(pixelBounds(pathBounds(flat)), mask.bounds);
+    const flatBounds = pathBounds(flat);
+    const band = intersectBounds(pixelBounds(flatBounds), mask.bounds);
     const pixels = bandPixels(band);
     if (pixels === 0) {
       return;
     }
     charges.cells(pixels);
     memory.withBytes(pixels, () => {
-      const coverage = allocate(Uint8Array, pixels, "a clip glyph's coverage");
-      chargedScan(this.surface, flat, band, coverage, 'overlapping');
+      const coverage = allocateBytes(pixels, "a clip glyph's coverage");
+      chargedZeroedScan(this.surface, flat, flatBounds, band, coverage, 'overlapping');
       const stride = mask.bounds.right - mask.bounds.left;
       const width = band.right - band.left;
       for (let y = band.top; y < band.bottom; y++) {
         let source = (y - band.top) * width;
         let target = (y - mask.bounds.top) * stride + band.left - mask.bounds.left;
         for (let x = band.left; x < band.right; x++) {
-          const a = mask.coverage[target] ?? 0;
           const b = coverage[source] ?? 0;
-          mask.coverage[target] = a + b - roundByte((a * b) / 255);
+          if (b !== 0) {
+            const a = mask.coverage[target] ?? 0;
+            mask.coverage[target] = b === 255 || a === 255 ? 255 : a === 0 ? b : a + b - multiplyByte(a, b);
+          }
           source++;
           target++;
         }

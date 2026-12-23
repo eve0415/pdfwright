@@ -152,6 +152,32 @@ export class PathSegments {
 
 export const samePoint = (a: Point, b: Point): boolean => a.x === b.x && a.y === b.y;
 
+const axis = (a: Point, b: Point): 'x' | 'y' | undefined => {
+  if (a.x === b.x && a.y !== b.y) {
+    return 'y';
+  }
+  return a.y === b.y && a.x !== b.x ? 'x' : undefined;
+};
+
+/** The axis-aligned rectangle a flat path of one subpath with four corners traces, or undefined for any other path. */
+export const rectangle = (path: FlatPath): Bounds | undefined => {
+  const [subpath] = path.subpaths;
+  if (path.subpaths.length !== 1 || subpath === undefined) {
+    return undefined;
+  }
+  const { start: a, points } = subpath;
+  const [b, c, d, end] = points;
+  if (b === undefined || c === undefined || d === undefined || points.length > 4 || (end !== undefined && !samePoint(a, end))) {
+    return undefined;
+  }
+  const first = axis(a, b);
+  const second = axis(b, c);
+  if (first === undefined || second === undefined || first === second || first !== axis(c, d) || second !== axis(d, a)) {
+    return undefined;
+  }
+  return { left: Math.min(a.x, c.x), top: Math.min(a.y, c.y), right: Math.max(a.x, c.x), bottom: Math.max(a.y, c.y) };
+};
+
 export const checkPoint = ({ x, y }: Point): void => {
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
     throw new RangeError('Device coordinates must be finite.');
@@ -190,15 +216,28 @@ export const pathBounds = (path: FlatPath): Bounds => {
   let top = Infinity;
   let right = -Infinity;
   let bottom = -Infinity;
-  const segments = new PathSegments();
-  for (const { start, points, closed } of path.subpaths) {
-    segments.add(points.length + (closed ? 1 : 0));
+  let used = 0;
+  const { subpaths } = path;
+  for (let s = 0; s < subpaths.length; s++) {
+    const subpath = subpaths[s];
+    if (subpath === undefined) {
+      continue;
+    }
+    const { start, points, closed } = subpath;
+    used += points.length + (closed ? 1 : 0);
+    if (used > MAX_PATH_SEGMENTS) {
+      throw new ResourceLimitError('render-path-segments', `A flattened path exceeds ${String(MAX_PATH_SEGMENTS)} segments.`);
+    }
     checkPoint(start);
     left = Math.min(left, start.x);
     top = Math.min(top, start.y);
     right = Math.max(right, start.x);
     bottom = Math.max(bottom, start.y);
-    for (const point of points) {
+    for (let i = 0; i < points.length; i++) {
+      const point = points[i];
+      if (point === undefined) {
+        continue;
+      }
       checkPoint(point);
       left = Math.min(left, point.x);
       top = Math.min(top, point.y);

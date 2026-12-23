@@ -1,11 +1,13 @@
-import type { Bounds, FlatPath, Point } from './path.ts';
+import type { Bounds, FlatPath } from './path.ts';
 import type { RenderMemory } from './renderMemory.ts';
 import type { CoverageMode } from './scan.ts';
 
-import { allocate } from '../error/allocation.ts';
+import { allocateBytes } from '../error/allocation.ts';
 
-import { bandPixels, intersectBounds, pathBounds, pixelBounds, samePoint } from './path.ts';
-import { rectangleCoverage, scanCoverage } from './scan.ts';
+import { bandPixels, intersectBounds, pathBounds, pixelBounds, rectangle } from './path.ts';
+import { rectangleCoverage, scanZeroedCoverage } from './scan.ts';
+
+export { rectangle };
 
 /** An 8-bit coverage mask over integer device bounds, one byte per pixel, rows top to bottom. */
 export interface Mask {
@@ -21,43 +23,31 @@ export interface Clip {
 
 export const rectangleClip = (rect: Bounds): Clip => ({ rect });
 
-const axis = (a: Point, b: Point): 'x' | 'y' | undefined => {
-  if (a.x === b.x && a.y !== b.y) {
-    return 'y';
-  }
-  return a.y === b.y && a.x !== b.x ? 'x' : undefined;
+// Exact integer form of Math.floor((a * b) / 255 + 0.5) for all bytes a, b in [0, 255].
+const multiply = (a: number, b: number): number => {
+  const product = a * b + 128;
+  return (product + (product >> 8)) >> 8;
 };
-
-/** The axis-aligned rectangle a flat path of one subpath with four corners traces, or undefined for any other path. */
-export const rectangle = (path: FlatPath): Bounds | undefined => {
-  const [subpath] = path.subpaths;
-  if (path.subpaths.length !== 1 || subpath === undefined) {
-    return undefined;
-  }
-  const { start: a, points } = subpath;
-  const [b, c, d, end] = points;
-  if (b === undefined || c === undefined || d === undefined || points.length > 4 || (end !== undefined && !samePoint(a, end))) {
-    return undefined;
-  }
-  const first = axis(a, b);
-  const second = axis(b, c);
-  if (first === undefined || second === undefined || first === second || first !== axis(c, d) || second !== axis(d, a)) {
-    return undefined;
-  }
-  return { left: Math.min(a.x, c.x), top: Math.min(a.y, c.y), right: Math.max(a.x, c.x), bottom: Math.max(a.y, c.y) };
-};
-
-const multiply = (a: number, b: number): number => Math.floor((a * b) / 255 + 0.5);
 
 /** Multiplies each byte of the child mask by the parent's byte at the same pixel, the child's bounds lying within the parent's. */
 export const intersectMask = (child: Mask, parent: Mask): void => {
   const { left, top, right, bottom } = child.bounds;
+  const childCoverage = child.coverage;
+  const parentCoverage = parent.coverage;
   const parentStride = parent.bounds.right - parent.bounds.left;
   let index = 0;
   for (let y = top; y < bottom; y++) {
     let source = (y - parent.bounds.top) * parentStride + left - parent.bounds.left;
     for (let x = left; x < right; x++) {
-      child.coverage[index] = multiply(child.coverage[index] ?? 0, parent.coverage[source] ?? 0);
+      const m = parentCoverage[source] ?? 0;
+      if (m === 0) {
+        childCoverage[index] = 0;
+      } else if (m !== 255) {
+        const c = childCoverage[index] ?? 0;
+        if (c !== 0) {
+          childCoverage[index] = multiply(c, m);
+        }
+      }
       index++;
       source++;
     }
@@ -74,7 +64,8 @@ export const withClip = <T>(parent: Clip, path: FlatPath, band: Bounds, memory: 
   if (rect !== undefined) {
     return use({ ...parent, rect: intersectBounds(parent.rect, rect) });
   }
-  const box = intersectBounds(band, pixelBounds(intersectBounds(parent.rect, pathBounds(path))));
+  const flatBounds = pathBounds(path);
+  const box = intersectBounds(band, pixelBounds(intersectBounds(parent.rect, flatBounds)));
   const bounds = parent.mask === undefined ? box : intersectBounds(box, parent.mask.bounds);
   const pixels = bandPixels(bounds);
   memory.checkPixels(pixels);
@@ -82,8 +73,8 @@ export const withClip = <T>(parent: Clip, path: FlatPath, band: Bounds, memory: 
     return use(rectangleClip(bounds));
   }
   return memory.withBytes(pixels, () => {
-    const coverage = allocate(Uint8Array, pixels, "a clip's mask");
-    scanCoverage(path, bounds, coverage, memory, mode);
+    const coverage = allocateBytes(pixels, "a clip's mask");
+    scanZeroedCoverage(path, flatBounds, bounds, coverage, memory, mode);
     const mask = { bounds, coverage };
     if (parent.mask !== undefined) {
       intersectMask(mask, parent.mask);
@@ -110,6 +101,24 @@ const edgeShare = (from: number, to: number, pageFrom: number | undefined, pageT
  */
 export type RectangleCoverage = 'clipped' | 'unclipped';
 
+const multiplyMaskSpan = (coverage: Uint8Array, maskCoverage: Uint8Array, startIndex: number, endIndex: number, startSource: number): void => {
+  let source = startSource;
+  for (let index = startIndex; index < endIndex; index++, source++) {
+    const m = maskCoverage[source] ?? 0;
+    if (m === 255) {
+      continue;
+    }
+    if (m === 0) {
+      coverage[index] = 0;
+    } else {
+      const c = coverage[index] ?? 0;
+      if (c !== 0) {
+        coverage[index] = multiply(c, m);
+      }
+    }
+  }
+};
+
 /**
  * Applies a clip to a tightly packed band in place: clears every pixel outside the pixel box of the clip's rectangle and its mask, multiplies each pixel inside by the mask's byte there, and by the rectangle's area in it when `rectangle` is `unclipped`.
  * With `page`, the page box, which holds the clip's rectangle, the rectangle's area in a pixel is taken as a share of the page box's own area there, so that a rectangle whose side is the page's side multiplies the pixels that side crosses by 1 (CompositeTarget.partialPage).
@@ -129,10 +138,13 @@ export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rec
     return;
   }
   const stride = band.right - band.left;
-  const maskStride = mask === undefined ? 0 : mask.bounds.right - mask.bounds.left;
   coverage.fill(0, 0, (box.top - band.top) * stride);
   coverage.fill(0, (box.bottom - band.top) * stride);
-  const sides = box.left > band.left || box.right < band.right;
+  const leftPad = box.left - band.left;
+  const rightStart = box.right - band.left;
+  const hasLeftPad = leftPad > 0;
+  const hasRightPad = box.right < band.right;
+  const sides = hasLeftPad || hasRightPad;
   const lastX = box.right - 1;
   const lastY = box.bottom - 1;
   const leftShare = rectangle === 'clipped' ? 1 : edgeShare(rect.left, rect.right, page?.left, page?.right, box.left);
@@ -140,27 +152,86 @@ export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rec
   const topShare = rectangle === 'clipped' ? 1 : edgeShare(rect.top, rect.bottom, page?.top, page?.bottom, box.top);
   const bottomShare = rectangle === 'clipped' || box.top === lastY ? 1 : edgeShare(rect.top, rect.bottom, page?.top, page?.bottom, lastY);
   const unscaled = leftShare === 1 && rightShare === 1 && topShare === 1 && bottomShare === 1;
-  // Rows whose columns all lie inside the box are left as they are when nothing is multiplied in.
-  if (!sides && unscaled && mask === undefined) {
+
+  if (mask === undefined) {
+    // Rows whose columns all lie inside the box are left as they are when nothing is multiplied in.
+    if (!sides && unscaled) {
+      return;
+    }
+    for (let y = box.top; y < box.bottom; y++) {
+      const row = (y - band.top) * stride;
+      if (hasLeftPad) {
+        coverage.fill(0, row, row + leftPad);
+      }
+      if (hasRightPad) {
+        coverage.fill(0, row + rightStart, row + stride);
+      }
+      const dy = y === box.top ? topShare : y === lastY ? bottomShare : 1;
+      if (dy === 1) {
+        if (leftShare !== 1) {
+          const idx = row + leftPad;
+          const c = coverage[idx] ?? 0;
+          if (c !== 0) {
+            coverage[idx] = Math.floor(c * leftShare + 0.5);
+          }
+        }
+        if (rightShare !== 1) {
+          const idx = row + lastX - band.left;
+          const c = coverage[idx] ?? 0;
+          if (c !== 0) {
+            coverage[idx] = Math.floor(c * rightShare + 0.5);
+          }
+        }
+      } else {
+        for (let x = box.left; x < box.right; x++) {
+          const index = row + x - band.left;
+          const c = coverage[index] ?? 0;
+          if (c !== 0) {
+            const dx = x === box.left ? leftShare : x === lastX ? rightShare : 1;
+            coverage[index] = Math.floor(c * (dy * dx) + 0.5);
+          }
+        }
+      }
+    }
     return;
   }
+
+  const maskCoverage = mask.coverage;
+  const maskStride = mask.bounds.right - mask.bounds.left;
+  const maskTop = mask.bounds.top;
+  const maskColOffset = box.left - mask.bounds.left;
+  const unscaledSides = leftShare === 1 && rightShare === 1;
+
   for (let y = box.top; y < box.bottom; y++) {
     const row = (y - band.top) * stride;
-    if (sides) {
-      coverage.fill(0, row, row + box.left - band.left);
-      coverage.fill(0, row + box.right - band.left, row + stride);
+    if (hasLeftPad) {
+      coverage.fill(0, row, row + leftPad);
     }
-    if (unscaled && mask === undefined) {
-      continue;
+    if (hasRightPad) {
+      coverage.fill(0, row + rightStart, row + stride);
     }
     const dy = y === box.top ? topShare : y === lastY ? bottomShare : 1;
-    let source = mask === undefined ? 0 : (y - mask.bounds.top) * maskStride + box.left - mask.bounds.left;
-    for (let x = box.left; x < box.right; x++) {
-      const index = row + x - band.left;
-      const masked = mask === undefined ? (coverage[index] ?? 0) : multiply(coverage[index] ?? 0, mask.coverage[source] ?? 0);
-      const dx = x === box.left ? leftShare : x === lastX ? rightShare : 1;
-      coverage[index] = dx === 1 && dy === 1 ? masked : Math.floor(masked * (dy * dx) + 0.5);
-      source++;
+    const rowSource = (y - maskTop) * maskStride + maskColOffset;
+    if (dy === 1 && unscaledSides) {
+      multiplyMaskSpan(coverage, maskCoverage, row + leftPad, row + rightStart, rowSource);
+    } else if (dy === 1) {
+      const firstIndex = row + leftPad;
+      const firstMasked = multiply(coverage[firstIndex] ?? 0, maskCoverage[rowSource] ?? 0);
+      coverage[firstIndex] = leftShare === 1 ? firstMasked : Math.floor(firstMasked * leftShare + 0.5);
+      if (box.left < lastX) {
+        multiplyMaskSpan(coverage, maskCoverage, firstIndex + 1, row + rightStart - 1, rowSource + 1);
+        const lastIndex = row + rightStart - 1;
+        const lastMasked = multiply(coverage[lastIndex] ?? 0, maskCoverage[rowSource + lastX - box.left] ?? 0);
+        coverage[lastIndex] = rightShare === 1 ? lastMasked : Math.floor(lastMasked * rightShare + 0.5);
+      }
+    } else {
+      let source = rowSource;
+      for (let x = box.left; x < box.right; x++, source++) {
+        const index = row + x - band.left;
+        const masked = multiply(coverage[index] ?? 0, maskCoverage[source] ?? 0);
+        const dx = x === box.left ? leftShare : x === lastX ? rightShare : 1;
+        coverage[index] = Math.floor(masked * (dy * dx) + 0.5);
+      }
     }
   }
 };

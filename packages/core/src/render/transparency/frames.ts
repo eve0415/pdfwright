@@ -10,7 +10,7 @@ import type { RenderMemory } from '../renderMemory.ts';
 import type { SoftMasks } from './softMasks.ts';
 
 import { currentMeter } from '../../document/operation.ts';
-import { allocate } from '../../error/allocation.ts';
+import { allocate, allocateBytes } from '../../error/allocation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import {
   blendBandIn,
@@ -29,9 +29,11 @@ import {
   underlayBackdrop,
 } from '../composite.ts';
 import { bufferLimitName } from '../page/renderWarnings.ts';
-import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES } from '../path.ts';
+import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, intersectBounds, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES } from '../path.ts';
 
-import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask } from './softMasks.ts';
+import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMaskArea } from './softMasks.ts';
+
+const LITTLE_ENDIAN = new Uint8Array(Uint16Array.of(1).buffer, 0, 1)[0] === 1;
 
 /** The bytes a buffered frame's record is reserved at beside its pixels: the frame, its raster, its box, the wrapper of its pixel array without the pixels, the entry and level that hold it, and for a soft mask's frame what it is reduced with. Measured at 430 to 500 bytes of heap on Node for a group's, and about 50 more for a soft mask's. */
 export const BUFFER_RECORD_BYTES = 1024;
@@ -316,11 +318,11 @@ export class Frames {
       const rgba = allocate(Uint8ClampedArray, 4 * pixels, "a soft mask's group buffer");
       if (build.luminosity) {
         const [red, green, blue] = build.backdrop;
-        for (let at = 0; at < rgba.length; at += 4) {
-          rgba[at] = red;
-          rgba[at + 1] = green;
-          rgba[at + 2] = blue;
-          rgba[at + 3] = 255;
+        if (red === 255 && green === 255 && blue === 255) {
+          rgba.fill(255);
+        } else {
+          const packed = LITTLE_ENDIAN ? ((255 << 24) | (blue << 16) | (green << 8) | red) >>> 0 : ((red << 24) | (green << 16) | (blue << 8) | 255) >>> 0;
+          new Uint32Array(rgba.buffer, rgba.byteOffset, pixels).fill(packed);
         }
       }
       return {
@@ -383,7 +385,7 @@ export class Frames {
       if (frame.kind === 'group') {
         this.compositeBack(frame);
       } else if (frame.build !== undefined) {
-        this.keep(frame.raster, frame.build);
+        this.keep(frame.raster, frame.dirty, frame.build);
       }
     } finally {
       this.memory.release(frame.reserved + groupAlphaBytes(frame));
@@ -485,12 +487,20 @@ export class Frames {
     }
   }
 
-  private keep({ rgba, box }: Raster, build: MaskBuild): void {
+  private keep({ rgba, box }: Raster, dirty: Bounds | undefined, build: MaskBuild): void {
     const pixels = bandPixels(box);
     this.charges.cells(pixels);
     currentMeter().charge(KEPT_MASK_CHARGE_BYTES);
-    const bytes = allocate(Uint8Array, pixels, 'a soft mask');
-    reduceMask(rgba, bytes, build.table, build.luminosity);
+    const bytes = allocateBytes(pixels, 'a soft mask');
+    if (build.outside !== 0) {
+      bytes.fill(build.outside);
+    }
+    if (dirty !== undefined) {
+      const area = intersectBounds(box, dirty);
+      if (area.left < area.right && area.top < area.bottom) {
+        reduceMaskArea(rgba, box, bytes, area, build.table, build.luminosity);
+      }
+    }
     this.masks.keep(build.begin, { bytes, box, outside: build.outside });
   }
 

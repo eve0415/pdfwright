@@ -15,7 +15,7 @@ import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage, renderPageObserved } from '../renderPage.ts';
 
-import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask, SoftMasks } from './softMasks.ts';
+import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask, reduceMaskArea, SoftMasks } from './softMasks.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
@@ -74,6 +74,21 @@ describe('reduceMask', () => {
       [255, 255, 255, 255],
     ];
     expect(reduced(pixels, IDENTITY, true)).toStrictEqual([77, 150, 28, 0, 1, 128, 254, 255]);
+  });
+
+  it('reduces only the dirty sub-rectangle and leaves surrounding outside bytes untouched', () => {
+    const box = { left: 10, top: 20, right: 14, bottom: 23 };
+    const area = { left: 11, top: 21, right: 13, bottom: 23 };
+    const rgba = new Uint8ClampedArray(12 * 4).fill(200);
+    // Row 1 cols 1..2 (indices 5, 6) and row 2 cols 1..2 (indices 9, 10).
+    rgba.set([255, 0, 0, 40, 0, 255, 0, 80], 5 * 4);
+    rgba.set([0, 0, 255, 120, 90, 90, 90, 160], 9 * 4);
+    const alphaBytes = new Uint8Array(12).fill(19);
+    reduceMaskArea(rgba, box, alphaBytes, area, IDENTITY, false);
+    expect([...alphaBytes]).toStrictEqual([19, 19, 19, 19, 19, 40, 80, 19, 19, 120, 160, 19]);
+    const lumBytes = new Uint8Array(12).fill(19);
+    reduceMaskArea(rgba, box, lumBytes, area, HALVING, true);
+    expect([...lumBytes]).toStrictEqual([19, 19, 19, 19, 19, 138, 175, 19, 19, 114, 145, 19]);
   });
 });
 

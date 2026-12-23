@@ -1,9 +1,8 @@
 import type { SoftMask } from '../../content/interpreter.ts';
 import type { CoverageMask } from '../composite.ts';
 import type { RenderWarningReason } from '../page/renderWarnings.ts';
+import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
-
-import { luminosityByte } from '../composite.ts';
 
 /** The processed bytes charged for each soft mask kept: its entry in the registry, found again at each paint under it, and its release when it is dropped. */
 export const KEPT_MASK_CHARGE_BYTES = 256;
@@ -23,13 +22,76 @@ interface Kept {
   readonly reserved: number;
 }
 
+const isIdentityTable = (table: Uint8Array): boolean => {
+  if (table.length < 256) {
+    return false;
+  }
+  for (let i = 0; i < 256; i++) {
+    if (table[i] !== i) {
+      return false;
+    }
+  }
+  return true;
+};
+
+// Exact integer form of ⌊(30 R + 59 G + 11 B + 50) / 100⌋ for all byte-valued RGB channels.
+const fastLuminosity = (red: number, green: number, blue: number): number => ((30 * red + 59 * green + 11 * blue + 50) * 5243) >> 19;
+
+const reduceSpan = (
+  rgba: Uint8ClampedArray,
+  rgbaStart: number,
+  bytes: Uint8Array,
+  byteStart: number,
+  count: number,
+  table: Uint8Array,
+  luminosity: boolean,
+  identity: boolean,
+): void => {
+  let at = rgbaStart;
+  const end = byteStart + count;
+  if (!luminosity) {
+    if (identity) {
+      for (let index = byteStart; index < end; index++, at += 4) {
+        bytes[index] = rgba[at + 3] ?? 0;
+      }
+    } else {
+      for (let index = byteStart; index < end; index++, at += 4) {
+        bytes[index] = table[rgba[at + 3] ?? 0] ?? 0;
+      }
+    }
+    return;
+  }
+  if (identity) {
+    for (let index = byteStart; index < end; index++, at += 4) {
+      bytes[index] = fastLuminosity(rgba[at] ?? 0, rgba[at + 1] ?? 0, rgba[at + 2] ?? 0);
+    }
+  } else {
+    for (let index = byteStart; index < end; index++, at += 4) {
+      bytes[index] = table[fastLuminosity(rgba[at] ?? 0, rgba[at + 1] ?? 0, rgba[at + 2] ?? 0)] ?? 0;
+    }
+  }
+};
+
 /**
  * Reduces a soft mask's group, drawn into `rgba` over a box of `bytes.length` pixels, to one byte a pixel in `bytes` (ISO 32000-1:2008, 11.6.5.2): the alpha for S Alpha, the luminosity for S Luminosity, ⌊(30 R + 59 G + 11 B + 50) / 100⌋ of its sRGB bytes (11.5.3, the weights of its NOTE 3), each then mapped through the transfer table `table`.
  */
 export const reduceMask = (rgba: Uint8ClampedArray, bytes: Uint8Array, table: Uint8Array, luminosity: boolean): void => {
-  for (let index = 0, at = 0; index < bytes.length; index++, at += 4) {
-    const value = luminosity ? luminosityByte(rgba[at] ?? 0, rgba[at + 1] ?? 0, rgba[at + 2] ?? 0) : (rgba[at + 3] ?? 0);
-    bytes[index] = table[value] ?? 0;
+  reduceSpan(rgba, 0, bytes, 0, bytes.length, table, luminosity, isIdentityTable(table));
+};
+
+/** Reduces only the `area` sub-rectangle of `box` from `rgba` into `bytes`, leaving pixels outside `area` at their existing values. */
+export const reduceMaskArea = (rgba: Uint8ClampedArray, box: Bounds, bytes: Uint8Array, area: Bounds, table: Uint8Array, luminosity: boolean): void => {
+  if (area.left === box.left && area.right === box.right && area.top === box.top && area.bottom === box.bottom) {
+    reduceMask(rgba, bytes, table, luminosity);
+    return;
+  }
+  const identity = isIdentityTable(table);
+  const boxWidth = box.right - box.left;
+  const spanWidth = area.right - area.left;
+  const colOffset = area.left - box.left;
+  for (let y = area.top; y < area.bottom; y++) {
+    const rowStart = (y - box.top) * boxWidth + colOffset;
+    reduceSpan(rgba, rowStart * 4, bytes, rowStart, spanWidth, table, luminosity, identity);
   }
 };
 

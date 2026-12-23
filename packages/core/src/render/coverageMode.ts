@@ -12,14 +12,19 @@ const MAX_DEPTH = 6;
 // Cross products of differences of coordinates up to 1e150 stay below 1e301, so no product overflows.
 const MAX_COORDINATE = 1e150;
 
-/** A line has two control points and a cubic four, in path order. */
+/** A line has two control points (p0, p1, with p2 and p3 repeating p1) and a cubic four, in path order. */
 interface Piece {
-  readonly points: ReadonlyArray<Point>;
+  readonly count: 2 | 4;
+  readonly p0: Point;
+  readonly p1: Point;
+  readonly p2: Point;
+  readonly p3: Point;
   readonly depth: number;
   readonly left: number;
   readonly top: number;
   readonly right: number;
   readonly bottom: number;
+  marked: boolean;
 }
 
 interface Placed {
@@ -28,54 +33,73 @@ interface Placed {
   readonly position: number;
 }
 
-const pieceOf = (points: ReadonlyArray<Point>, depth: number): Piece => {
-  let left = Infinity;
-  let top = Infinity;
-  let right = -Infinity;
-  let bottom = -Infinity;
-  for (const { x, y } of points) {
-    left = Math.min(left, x);
-    top = Math.min(top, y);
-    right = Math.max(right, x);
-    bottom = Math.max(bottom, y);
-  }
-  return { points, depth, left, top, right, bottom };
-};
+const linePiece = (a: Point, b: Point): Piece => ({
+  count: 2,
+  p0: a,
+  p1: b,
+  p2: b,
+  p3: b,
+  depth: 0,
+  left: Math.min(a.x, b.x),
+  top: Math.min(a.y, b.y),
+  right: Math.max(a.x, b.x),
+  bottom: Math.max(a.y, b.y),
+  marked: false,
+});
+
+const cubicPiece = (a: Point, b: Point, c: Point, d: Point, depth: number): Piece => ({
+  count: 4,
+  p0: a,
+  p1: b,
+  p2: c,
+  p3: d,
+  depth,
+  left: Math.min(Math.min(Math.min(a.x, b.x), c.x), d.x),
+  top: Math.min(Math.min(Math.min(a.y, b.y), c.y), d.y),
+  right: Math.max(Math.max(Math.max(a.x, b.x), c.x), d.x),
+  bottom: Math.max(Math.max(Math.max(a.y, b.y), c.y), d.y),
+  marked: false,
+});
 
 const midpoint = (a: Point, b: Point): Point => ({ x: a.x / 2 + b.x / 2, y: a.y / 2 + b.y / 2 });
 
-const halves = (piece: Piece): ReadonlyArray<Piece> => {
-  const [a, b, c, d] = piece.points;
-  if (a === undefined || b === undefined || c === undefined || d === undefined) {
-    return [piece];
-  }
+const pushHalves = (piece: Piece, into: Array<Piece>): void => {
+  const { p0: a, p1: b, p2: c, p3: d, depth } = piece;
   const ab = midpoint(a, b);
   const bc = midpoint(b, c);
   const cd = midpoint(c, d);
   const abc = midpoint(ab, bc);
   const bcd = midpoint(bc, cd);
   const middle = midpoint(abc, bcd);
-  return [pieceOf([a, ab, abc, middle], piece.depth + 1), pieceOf([middle, bcd, cd, d], piece.depth + 1)];
+  const nextDepth = depth + 1;
+  into.push(cubicPiece(a, ab, abc, middle, nextDepth), cubicPiece(middle, bcd, cd, d, nextDepth));
 };
 
-const splittable = (piece: Piece): boolean => piece.points.length === 4 && piece.depth < MAX_DEPTH;
+// Scratch buffer for at most six unit control-polygon difference vectors (x, y) in joinOnly.
+const JOIN_VECTORS = new Float64Array(12);
 
-const unit = (x: number, y: number): Point => {
-  const scale = Math.max(Math.abs(x), Math.abs(y));
-  const u = x / scale;
-  const v = y / scale;
-  const length = Math.sqrt(u * u + v * v);
-  return { x: u / length, y: v / length };
-};
-
-const directions = (piece: Piece, into: Array<Point>): void => {
-  for (let index = 1; index < piece.points.length; index++) {
-    const from = piece.points[index - 1];
-    const to = piece.points[index];
-    if (from !== undefined && to !== undefined && !samePoint(from, to)) {
-      into.push(unit(to.x - from.x, to.y - from.y));
-    }
+const pushDirection = (from: Point, to: Point, at: number): number => {
+  if (samePoint(from, to)) {
+    return at;
   }
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const scale = Math.max(Math.abs(dx), Math.abs(dy));
+  const u = dx / scale;
+  const v = dy / scale;
+  const length = Math.sqrt(u * u + v * v);
+  JOIN_VECTORS[at] = u / length;
+  JOIN_VECTORS[at + 1] = v / length;
+  return at + 2;
+};
+
+const pieceDirections = (piece: Piece, startAt: number): number => {
+  let at = pushDirection(piece.p0, piece.p1, startAt);
+  if (piece.count === 4) {
+    at = pushDirection(piece.p1, piece.p2, at);
+    at = pushDirection(piece.p2, piece.p3, at);
+  }
+  return at;
 };
 
 /**
@@ -84,14 +108,21 @@ const directions = (piece: Piece, into: Array<Point>): void => {
  * When such a d exists, the sum of the unit vectors at the two extremes of the differences' angular range is one.
  */
 const joinOnly = (first: Piece, second: Piece): boolean => {
-  const vectors: Array<Point> = [];
-  directions(first, vectors);
-  directions(second, vectors);
-  for (let i = 0; i < vectors.length; i++) {
-    for (let j = i; j < vectors.length; j++) {
-      const a = vectors[i];
-      const b = vectors[j];
-      if (a !== undefined && b !== undefined && vectors.every(({ x, y }) => (a.x + b.x) * x + (a.y + b.y) * y > 0)) {
+  const end = pieceDirections(second, pieceDirections(first, 0));
+  for (let i = 0; i < end; i += 2) {
+    const ax = JOIN_VECTORS[i] ?? 0;
+    const ay = JOIN_VECTORS[i + 1] ?? 0;
+    for (let j = i; j < end; j += 2) {
+      const sx = ax + (JOIN_VECTORS[j] ?? 0);
+      const sy = ay + (JOIN_VECTORS[j + 1] ?? 0);
+      let allPositive = true;
+      for (let k = 0; k < end; k += 2) {
+        if (!(sx * (JOIN_VECTORS[k] ?? 0) + sy * (JOIN_VECTORS[k + 1] ?? 0) > 0)) {
+          allPositive = false;
+          break;
+        }
+      }
+      if (allPositive) {
         return true;
       }
     }
@@ -99,40 +130,47 @@ const joinOnly = (first: Piece, second: Piece): boolean => {
   return false;
 };
 
-const separatedOn = (axis: Point, first: Piece, second: Piece): boolean => {
-  let firstLow = Infinity;
-  let firstHigh = -Infinity;
-  let secondLow = Infinity;
-  let secondHigh = -Infinity;
-  for (const { x, y } of first.points) {
-    const value = axis.x * x + axis.y * y;
-    firstLow = Math.min(firstLow, value);
-    firstHigh = Math.max(firstHigh, value);
+const separatedOn = (axisX: number, axisY: number, first: Piece, second: Piece): boolean => {
+  const f0 = axisX * first.p0.x + axisY * first.p0.y;
+  const f1 = axisX * first.p1.x + axisY * first.p1.y;
+  let firstLow = Math.min(f0, f1);
+  let firstHigh = Math.max(f0, f1);
+  if (first.count === 4) {
+    const f2 = axisX * first.p2.x + axisY * first.p2.y;
+    const f3 = axisX * first.p3.x + axisY * first.p3.y;
+    firstLow = Math.min(Math.min(firstLow, f2), f3);
+    firstHigh = Math.max(Math.max(firstHigh, f2), f3);
   }
-  for (const { x, y } of second.points) {
-    const value = axis.x * x + axis.y * y;
-    secondLow = Math.min(secondLow, value);
-    secondHigh = Math.max(secondHigh, value);
+  const s0 = axisX * second.p0.x + axisY * second.p0.y;
+  const s1 = axisX * second.p1.x + axisY * second.p1.y;
+  let secondLow = Math.min(s0, s1);
+  let secondHigh = Math.max(s0, s1);
+  if (second.count === 4) {
+    const s2 = axisX * second.p2.x + axisY * second.p2.y;
+    const s3 = axisX * second.p3.x + axisY * second.p3.y;
+    secondLow = Math.min(Math.min(secondLow, s2), s3);
+    secondHigh = Math.max(Math.max(secondHigh, s2), s3);
   }
   return firstHigh < secondLow || secondHigh < firstLow;
 };
 
-/**
- * Proves that the convex hulls of two pieces' control points are disjoint, which keeps the pieces apart because each lies in its hull.
- * Disjoint convex polygons are separated along the normal of one of their edges, so the normals between every two control points of either piece suffice.
- * Two segments on one line are separated along that line only when their boxes are disjoint, and only pieces with intersecting boxes are compared.
- */
-const hullsApart = (first: Piece, second: Piece): boolean => {
-  for (const piece of [first, second]) {
-    for (let i = 0; i < piece.points.length; i++) {
-      for (let j = i + 1; j < piece.points.length; j++) {
-        const a = piece.points[i];
-        const b = piece.points[j];
-        if (a !== undefined && b !== undefined && !samePoint(a, b)) {
-          const direction = unit(b.x - a.x, b.y - a.y);
-          if (separatedOn({ x: -direction.y, y: direction.x }, first, second)) {
-            return true;
-          }
+const pointAt = (piece: Piece, index: number): Point => (index === 0 ? piece.p0 : index === 1 ? piece.p1 : index === 2 ? piece.p2 : piece.p3);
+
+const separatedByEdgesOf = (piece: Piece, first: Piece, second: Piece): boolean => {
+  const { count } = piece;
+  for (let i = 0; i < count; i++) {
+    const a = pointAt(piece, i);
+    for (let j = i + 1; j < count; j++) {
+      const b = pointAt(piece, j);
+      if (!samePoint(a, b)) {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const scale = Math.max(Math.abs(dx), Math.abs(dy));
+        const u = dx / scale;
+        const v = dy / scale;
+        const length = Math.sqrt(u * u + v * v);
+        if (separatedOn(-(v / length), u / length, first, second)) {
+          return true;
         }
       }
     }
@@ -141,33 +179,43 @@ const hullsApart = (first: Piece, second: Piece): boolean => {
 };
 
 /**
+ * Proves that the convex hulls of two pieces' control points are disjoint, which keeps the pieces apart because each lies in its hull.
+ * Disjoint convex polygons are separated along the normal of one of their edges, so the normals between every two control points of either piece suffice.
+ * Two segments on one line are separated along that line only when their boxes are disjoint, and only pieces with intersecting boxes are compared.
+ */
+const hullsApart = (first: Piece, second: Piece): boolean => separatedByEdgesOf(first, first, second) || separatedByEdgesOf(second, first, second);
+
+/**
  * Returns the orientation of a simple closed curve, the sign of its area, or 0 when rounding could have flipped the sign.
  * Green's theorem gives twice the signed area as the sum over the pieces of the integral of B(t) × B'(t).
  * Coordinates are taken relative to the first point, so that the error scales with the curve's size rather than with its distance from the origin, and each term's magnitude bounds its error.
  */
 const orientationOf = (pieces: ReadonlyArray<Piece>): number => {
-  const origin = pieces[0]?.points[0];
+  const origin = pieces[0]?.p0;
   if (origin === undefined) {
     return 0;
   }
   let sum = 0;
   let magnitude = 0;
+  const ox = origin.x;
+  const oy = origin.y;
   const term = (weight: number, a: Point, b: Point): void => {
-    const ax = a.x - origin.x;
-    const ay = a.y - origin.y;
-    const bx = b.x - origin.x;
-    const by = b.y - origin.y;
+    const ax = a.x - ox;
+    const ay = a.y - oy;
+    const bx = b.x - ox;
+    const by = b.y - oy;
     sum += weight * (ax * by - ay * bx);
     magnitude += weight * (Math.abs(ax * by) + Math.abs(ay * bx));
   };
-  for (const { points } of pieces) {
-    const [a, b, c, d] = points;
-    if (a === undefined || b === undefined) {
+  for (let i = 0; i < pieces.length; i++) {
+    const piece = pieces[i];
+    if (piece === undefined) {
       continue;
     }
-    if (c === undefined || d === undefined) {
-      term(1, a, b);
+    if (piece.count === 2) {
+      term(1, piece.p0, piece.p1);
     } else {
+      const { p0: a, p1: b, p2: c, p3: d } = piece;
       term(0.6, a, b);
       term(0.3, a, c);
       term(0.1, a, d);
@@ -183,30 +231,45 @@ const orientationOf = (pieces: ReadonlyArray<Piece>): number => {
   return sum < -bound ? -1 : 0;
 };
 
+const edgeWinding = (from: Point, to: Point, point: Point): -1 | 0 | 1 | undefined => {
+  const upward = from.y <= point.y && to.y > point.y;
+  const downward = from.y > point.y && to.y <= point.y;
+  if (!upward && !downward) {
+    return 0;
+  }
+  const side = (to.x - from.x) * (point.y - from.y) - (point.x - from.x) * (to.y - from.y);
+  if (side === 0) {
+    return undefined;
+  }
+  if (upward && side > 0) {
+    return 1;
+  }
+  return downward && side < 0 ? -1 : 0;
+};
+
 /** The winding number of the closed control polygon around a point off every edge, or undefined when the point lies on an edge's line within its height. */
 const windingAround = (pieces: ReadonlyArray<Piece>, point: Point): number | undefined => {
   let winding = 0;
-  for (const { points } of pieces) {
-    for (let index = 1; index < points.length; index++) {
-      const from = points[index - 1];
-      const to = points[index];
-      if (from === undefined || to === undefined) {
-        continue;
-      }
-      const upward = from.y <= point.y && to.y > point.y;
-      const downward = from.y > point.y && to.y <= point.y;
-      if (!upward && !downward) {
-        continue;
-      }
-      const side = (to.x - from.x) * (point.y - from.y) - (point.x - from.x) * (to.y - from.y);
-      if (side === 0) {
+  for (let i = 0; i < pieces.length; i++) {
+    const piece = pieces[i];
+    if (piece === undefined) {
+      continue;
+    }
+    const w0 = edgeWinding(piece.p0, piece.p1, point);
+    if (w0 === undefined) {
+      return undefined;
+    }
+    winding += w0;
+    if (piece.count === 4) {
+      const w1 = edgeWinding(piece.p1, piece.p2, point);
+      if (w1 === undefined) {
         return undefined;
       }
-      if (upward && side > 0) {
-        winding++;
-      } else if (downward && side < 0) {
-        winding--;
+      const w2 = edgeWinding(piece.p2, piece.p3, point);
+      if (w2 === undefined) {
+        return undefined;
       }
+      winding += w1 + w2;
     }
   }
   return winding;
@@ -220,30 +283,89 @@ interface Contour {
   bottom: number;
 }
 
+const withinMaxCoordinate = ({ x, y }: Point): boolean => Math.abs(x) <= MAX_COORDINATE && Math.abs(y) <= MAX_COORDINATE;
+
 const contoursOf = (subpaths: ReadonlyArray<PathSubpath>): Array<Contour> | undefined => {
   const contours: Array<Contour> = [];
-  for (const { start, segments } of subpaths) {
-    const pieces: Array<Piece> = [];
-    const all = [start, ...segments.flatMap(segment => (segment.kind === 'line' ? [segment.end] : [segment.first, segment.second, segment.end]))];
-    if (!all.every(({ x, y }) => Math.abs(x) <= MAX_COORDINATE && Math.abs(y) <= MAX_COORDINATE)) {
-      return undefined;
-    }
-    const second = all.find(point => !samePoint(point, start));
-    // A subpath with at most two distinct points lies on one segment: it winds zero times around every point off it, and its edges cancel in the scan.
-    if (second === undefined || all.every(point => samePoint(point, start) || samePoint(point, second))) {
+  for (let s = 0; s < subpaths.length; s++) {
+    const subpath = subpaths[s];
+    if (subpath === undefined) {
       continue;
     }
+    const { start, segments } = subpath;
+    if (!withinMaxCoordinate(start)) {
+      return undefined;
+    }
+    let second: Point | undefined;
+    let hasThird = false;
+    for (let i = 0; i < segments.length; i++) {
+      const segment = segments[i];
+      if (segment === undefined) {
+        continue;
+      }
+      if (segment.kind === 'line') {
+        const { end } = segment;
+        if (!withinMaxCoordinate(end)) {
+          return undefined;
+        }
+        if (!samePoint(end, start)) {
+          if (second === undefined) {
+            second = end;
+          } else if (!samePoint(end, second)) {
+            hasThird = true;
+          }
+        }
+      } else {
+        const { first, second: control2, end } = segment;
+        if (!withinMaxCoordinate(first) || !withinMaxCoordinate(control2) || !withinMaxCoordinate(end)) {
+          return undefined;
+        }
+        if (!samePoint(first, start)) {
+          if (second === undefined) {
+            second = first;
+          } else if (!samePoint(first, second)) {
+            hasThird = true;
+          }
+        }
+        if (!samePoint(control2, start)) {
+          if (second === undefined) {
+            second = control2;
+          } else if (!samePoint(control2, second)) {
+            hasThird = true;
+          }
+        }
+        if (!samePoint(end, start)) {
+          if (second === undefined) {
+            second = end;
+          } else if (!samePoint(end, second)) {
+            hasThird = true;
+          }
+        }
+      }
+    }
+    // A subpath with at most two distinct points lies on one segment: it winds zero times around every point off it, and its edges cancel in the scan.
+    if (second === undefined || !hasThird) {
+      continue;
+    }
+    const pieces: Array<Piece> = [];
     let from = start;
-    for (const segment of segments) {
-      const points = segment.kind === 'line' ? [from, segment.end] : [from, segment.first, segment.second, segment.end];
-      if (points.some(point => !samePoint(point, from))) {
-        pieces.push(pieceOf(points, 0));
+    for (let i = 0; i < segments.length; i++) {
+      const segment = segments[i];
+      if (segment === undefined) {
+        continue;
+      }
+      if (segment.kind === 'line') {
+        if (!samePoint(segment.end, from)) {
+          pieces.push(linePiece(from, segment.end));
+        }
+      } else if (!samePoint(segment.first, from) || !samePoint(segment.second, from) || !samePoint(segment.end, from)) {
+        pieces.push(cubicPiece(from, segment.first, segment.second, segment.end, 0));
       }
       from = segment.end;
     }
     // ISO 32000-1:2008, 8.5.3.3.1.
     if (!samePoint(from, start)) {
-      pieces.push(pieceOf([from, start], 0));
+      pieces.push(linePiece(from, start));
     }
     contours.push({ pieces, left: 0, top: 0, right: 0, bottom: 0 });
   }
@@ -256,59 +378,128 @@ interface Budget {
   placed: number;
 }
 
+const comparePlaced = (a: Placed, b: Placed): number => a.piece.left - b.piece.left || a.subpath - b.subpath || a.position - b.position;
+
 /** Splits pieces until every pair is proven apart, returning false when a pair cannot be or the steps run out. */
 const separate = (contours: ReadonlyArray<Contour>, budget: Budget): boolean => {
+  const placed: Array<Placed> = [];
+  const active: Array<Placed> = [];
   for (;;) {
-    const marked = new Set<Piece>();
-    // Marks the pieces that can still be split, returning false when neither can.
-    const mark = (pieces: ReadonlyArray<Piece>): boolean => {
-      const open = pieces.filter(splittable);
-      for (const piece of open) {
-        marked.add(piece);
-      }
-      return open.length > 0;
-    };
+    let markedCount = 0;
+    placed.length = 0;
     // Two pieces of one subpath share both end points, so their hulls meet and both are split.
     // A lone piece is a cubic whose end points coincide, which is its one double point, so it is a simple closed curve.
-    const placed: Array<Placed> = [];
-    contours.forEach(({ pieces }, subpath) => {
-      pieces.forEach((piece, position) => placed.push({ piece, subpath, position }));
-    });
+    for (let subpath = 0; subpath < contours.length; subpath++) {
+      const pieces = contours[subpath]?.pieces;
+      if (pieces === undefined) {
+        continue;
+      }
+      for (let position = 0; position < pieces.length; position++) {
+        const piece = pieces[position];
+        if (piece !== undefined) {
+          placed.push({ piece, subpath, position });
+        }
+      }
+    }
     budget.placed += placed.length;
-    placed.sort((a, b) => a.piece.left - b.piece.left || a.subpath - b.subpath || a.position - b.position);
-    let active: Array<Placed> = [];
-    for (const current of placed) {
-      active = active.filter(({ piece }) => piece.right >= current.piece.left);
-      for (const other of active) {
+    placed.sort(comparePlaced);
+    active.length = 0;
+    for (let idx = 0; idx < placed.length; idx++) {
+      const current = placed[idx];
+      if (current === undefined) {
+        continue;
+      }
+      const currentLeft = current.piece.left;
+      let keep = 0;
+      for (let k = 0; k < active.length; k++) {
+        const item = active[k];
+        if (item !== undefined && item.piece.right >= currentLeft) {
+          active[keep++] = item;
+        }
+      }
+      active.length = keep;
+
+      const b = current.piece;
+      const currentSubpath = current.subpath;
+      const currentPos = current.position;
+      const count = contours[currentSubpath]?.pieces.length ?? 0;
+      for (let k = 0; k < active.length; k++) {
+        const other = active[k];
+        if (other === undefined) {
+          continue;
+        }
         budget.steps--;
         if (budget.steps < 0) {
           return false;
         }
         const a = other.piece;
-        const b = current.piece;
         if (a.top > b.bottom || b.top > a.bottom) {
           continue;
         }
-        const count = contours[current.subpath]?.pieces.length ?? 0;
         let apart: boolean;
-        if (other.subpath === current.subpath && count >= 3 && (other.position + 1) % count === current.position) {
-          apart = joinOnly(a, b);
-        } else if (other.subpath === current.subpath && count >= 3 && (current.position + 1) % count === other.position) {
-          apart = joinOnly(b, a);
+        if (other.subpath === currentSubpath && count >= 3) {
+          const nextOfOther = other.position + 1 === count ? 0 : other.position + 1;
+          const nextOfCurrent = currentPos + 1 === count ? 0 : currentPos + 1;
+          if (nextOfOther === currentPos) {
+            apart = joinOnly(a, b);
+          } else if (nextOfCurrent === other.position) {
+            apart = joinOnly(b, a);
+          } else {
+            apart = hullsApart(a, b);
+          }
         } else {
           apart = hullsApart(a, b);
         }
-        if (!apart && !mark([a, b])) {
-          return false;
+        if (!apart) {
+          const splitA = a.count === 4 && a.depth < MAX_DEPTH;
+          const splitB = b.count === 4 && b.depth < MAX_DEPTH;
+          if (!splitA && !splitB) {
+            return false;
+          }
+          if (splitA && !a.marked) {
+            a.marked = true;
+            markedCount++;
+          }
+          if (splitB && !b.marked) {
+            b.marked = true;
+            markedCount++;
+          }
         }
       }
       active.push(current);
     }
-    if (marked.size === 0) {
+    if (markedCount === 0) {
       return true;
     }
-    for (const contour of contours) {
-      contour.pieces = contour.pieces.flatMap(piece => (marked.has(piece) ? halves(piece) : [piece]));
+    for (let c = 0; c < contours.length; c++) {
+      const contour = contours[c];
+      if (contour === undefined) {
+        continue;
+      }
+      const oldPieces = contour.pieces;
+      let hasMarked = false;
+      for (let i = 0; i < oldPieces.length; i++) {
+        if (oldPieces[i]?.marked === true) {
+          hasMarked = true;
+          break;
+        }
+      }
+      if (!hasMarked) {
+        continue;
+      }
+      const nextPieces: Array<Piece> = [];
+      for (let i = 0; i < oldPieces.length; i++) {
+        const piece = oldPieces[i];
+        if (piece === undefined) {
+          continue;
+        }
+        if (piece.marked) {
+          pushHalves(piece, nextPieces);
+        } else {
+          nextPieces.push(piece);
+        }
+      }
+      contour.pieces = nextPieces;
     }
   }
 };
@@ -339,11 +530,17 @@ export const coverageModeOf = (subpaths: ReadonlyArray<PathSubpath>, charge: (st
 
 const decide = (subpaths: ReadonlyArray<PathSubpath>, budget: Budget): CoverageMode => {
   let segments = 0;
-  for (const { start, segments: list } of subpaths) {
-    segments += list.length + (samePoint(list.at(-1)?.end ?? start, start) ? 0 : 1);
-  }
-  if (segments > MAX_SEGMENTS) {
-    return 'overlapping';
+  for (let i = 0; i < subpaths.length; i++) {
+    const subpath = subpaths[i];
+    if (subpath === undefined) {
+      continue;
+    }
+    const { start, segments: list } = subpath;
+    const lastEnd = list.at(-1)?.end ?? start;
+    segments += list.length + (samePoint(lastEnd, start) ? 0 : 1);
+    if (segments > MAX_SEGMENTS) {
+      return 'overlapping';
+    }
   }
   const contours = contoursOf(subpaths);
   if (contours === undefined) {
@@ -353,32 +550,50 @@ const decide = (subpaths: ReadonlyArray<PathSubpath>, budget: Budget): CoverageM
     return 'overlapping';
   }
   const orientations: Array<number> = [];
-  for (const contour of contours) {
+  for (let c = 0; c < contours.length; c++) {
+    const contour = contours[c];
+    if (contour === undefined) {
+      continue;
+    }
     const orientation = orientationOf(contour.pieces);
     if (orientation === 0) {
       return 'overlapping';
     }
     orientations.push(orientation);
-    const bounds = pieceOf(
-      contour.pieces.flatMap(({ points }) => points),
-      0,
-    );
-    contour.left = bounds.left;
-    contour.top = bounds.top;
-    contour.right = bounds.right;
-    contour.bottom = bounds.bottom;
+    let left = Infinity;
+    let top = Infinity;
+    let right = -Infinity;
+    let bottom = -Infinity;
+    for (let i = 0; i < contour.pieces.length; i++) {
+      const piece = contour.pieces[i];
+      if (piece !== undefined) {
+        left = Math.min(left, piece.left);
+        top = Math.min(top, piece.top);
+        right = Math.max(right, piece.right);
+        bottom = Math.max(bottom, piece.bottom);
+      }
+    }
+    contour.left = left;
+    contour.top = top;
+    contour.right = right;
+    contour.bottom = bottom;
   }
   // Each piece of an inner subpath lies in its hull, which meets no hull of the outer subpath and so lies wholly inside it, and so does the inner subpath's control box.
   // Moving each piece of the outer subpath straight to its control polygon stays within its hull, away from the inner subpath's start, so the control polygon winds around that point as the curve does.
   let outermost = 0;
-  for (const [index, contour] of contours.entries()) {
-    const start = contour.pieces[0]?.points[0];
-    if (start === undefined) {
+  for (let index = 0; index < contours.length; index++) {
+    const contour = contours[index];
+    const start = contour?.pieces[0]?.p0;
+    if (contour === undefined || start === undefined) {
       return 'overlapping';
     }
     let depth = 0;
-    for (const [other, outer] of contours.entries()) {
-      if (other === index || contour.left < outer.left || contour.right > outer.right || contour.top < outer.top || contour.bottom > outer.bottom) {
+    for (let other = 0; other < contours.length; other++) {
+      if (other === index) {
+        continue;
+      }
+      const outer = contours[other];
+      if (outer === undefined || contour.left < outer.left || contour.right > outer.right || contour.top < outer.top || contour.bottom > outer.bottom) {
         continue;
       }
       budget.steps -= outer.pieces.length;

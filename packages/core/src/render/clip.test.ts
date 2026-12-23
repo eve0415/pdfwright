@@ -1,11 +1,13 @@
-import type { RectangleCoverage } from './clip.ts';
+import type { Clip, RectangleCoverage } from './clip.ts';
 import type { Bounds, FlatPath } from './path.ts';
 
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { clipCoverage, rectangleClip, stretchPageEdge, withClip } from './clip.ts';
+import { intersectBounds, pixelBounds } from './path.ts';
 import { RenderMemory } from './renderMemory.ts';
 import { thinRowMidpoint } from './scan.ts';
 
@@ -282,5 +284,77 @@ describe('stretchPageEdge', () => {
     const coverage = Uint8Array.from([77]);
     stretchPageEdge({ left: 0, top: 0, right: 1, bottom: 1 }, coverage, { left: 0, top: 0, right: 0.001, bottom: 1 }, mode, undefined);
     expect([...coverage]).toStrictEqual([77]);
+  });
+});
+
+const refOverlap = (from: number, to: number, pixel: number): number => Math.min(to, pixel + 1) - Math.max(from, pixel);
+const refShare = (from: number, to: number, pageFrom: number | undefined, pageTo: number | undefined, pixel: number): number => {
+  if (from <= pixel && to >= pixel + 1) {
+    return 1;
+  }
+  const part = refOverlap(from, to, pixel);
+  return pageFrom !== undefined && pageTo !== undefined && (pageFrom > pixel || pageTo < pixel + 1) ? part / refOverlap(pageFrom, pageTo, pixel) : part;
+};
+
+const referenceClipCoverage = (clip: Clip, targetBand: Bounds, input: Uint8Array, rectangleMode: RectangleCoverage, page?: Bounds): Array<number> => {
+  const out = input.slice();
+  const { rect: clipRect, mask } = clip;
+  let box = intersectBounds(targetBand, pixelBounds(clipRect));
+  if (mask !== undefined) {
+    box = intersectBounds(box, mask.bounds);
+  }
+  if (box.left === box.right || box.top === box.bottom) {
+    out.fill(0);
+    return [...out];
+  }
+  const stride = targetBand.right - targetBand.left;
+  const maskStride = mask === undefined ? 0 : mask.bounds.right - mask.bounds.left;
+  const lastX = box.right - 1;
+  const lastY = box.bottom - 1;
+  const leftShare = rectangleMode === 'clipped' ? 1 : refShare(clipRect.left, clipRect.right, page?.left, page?.right, box.left);
+  const rightShare = rectangleMode === 'clipped' || box.left === lastX ? 1 : refShare(clipRect.left, clipRect.right, page?.left, page?.right, lastX);
+  const topShare = rectangleMode === 'clipped' ? 1 : refShare(clipRect.top, clipRect.bottom, page?.top, page?.bottom, box.top);
+  const bottomShare = rectangleMode === 'clipped' || box.top === lastY ? 1 : refShare(clipRect.top, clipRect.bottom, page?.top, page?.bottom, lastY);
+  for (let y = targetBand.top; y < targetBand.bottom; y++) {
+    for (let x = targetBand.left; x < targetBand.right; x++) {
+      const idx = (y - targetBand.top) * stride + x - targetBand.left;
+      if (x < box.left || x >= box.right || y < box.top || y >= box.bottom) {
+        out[idx] = 0;
+        continue;
+      }
+      const source = mask === undefined ? 0 : (y - mask.bounds.top) * maskStride + x - mask.bounds.left;
+      const masked = mask === undefined ? (out[idx] ?? 0) : Math.floor(((out[idx] ?? 0) * (mask.coverage[source] ?? 0)) / 255 + 0.5);
+      const dx = x === box.left ? leftShare : x === lastX ? rightShare : 1;
+      const dy = y === box.top ? topShare : y === lastY ? bottomShare : 1;
+      out[idx] = dx === 1 && dy === 1 ? masked : Math.floor(masked * (dy * dx) + 0.5);
+    }
+  }
+  return [...out];
+};
+
+describe('properties', () => {
+  it('matches per-pixel clip multiplication across fractional rectangles, masks and page bounds', async () => {
+    const testBand = { left: -1, top: -1, right: 5, bottom: 4 };
+    const pixels = (testBand.right - testBand.left) * (testBand.bottom - testBand.top);
+    const coord = fc.double({ min: -2, max: 6, noNaN: true });
+    await fc.assert(
+      fc.property(
+        coord,
+        coord,
+        coord,
+        coord,
+        fc.boolean(),
+        fc.constantFrom<RectangleCoverage>('clipped', 'unclipped'),
+        fc.uint8Array({ minLength: pixels, maxLength: pixels }),
+        fc.uint8Array({ minLength: pixels, maxLength: pixels }),
+        (x0, y0, x1, y1, masked, mode, covBytes, maskBytes) => {
+          const clipRect = { left: Math.min(x0, x1), top: Math.min(y0, y1), right: Math.max(x0, x1), bottom: Math.max(y0, y1) };
+          const clip: Clip = masked ? { rect: clipRect, mask: { bounds: testBand, coverage: maskBytes } } : { rect: clipRect };
+          const actual = covBytes.slice();
+          clipCoverage(clip, testBand, actual, mode);
+          expect([...actual]).toStrictEqual(referenceClipCoverage(clip, testBand, covBytes, mode));
+        },
+      ),
+    );
   });
 });

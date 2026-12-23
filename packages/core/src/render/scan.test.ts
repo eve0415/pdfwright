@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { RenderMemory } from './renderMemory.ts';
-import { rectangleCoverage, scanCoverage } from './scan.ts';
+import { rectangleCoverage, scanCoverage, thinRowMidpoint } from './scan.ts';
 
 const polygon = (start: Point, ...points: ReadonlyArray<Point>): FlatPath['subpaths'][number] => ({ start, points, closed: false });
 const point = (x: number, y: number): Point => ({ x, y });
@@ -221,6 +221,36 @@ describe('properties', () => {
         }
         expect(draw(shape, tile, 'even-odd', mode)).toStrictEqual(cropped);
       }),
+    );
+  });
+
+  it.each<CoverageMode>(['accumulate', 'overlapping'])('fills any axis-aligned rectangle identically to the general %s edge scan', async mode => {
+    const coord = fc.double({ min: -4, max: 8, noNaN: true });
+    await fc.assert(
+      fc.property(coord, coord, coord, coord, fc.constantFrom<FillRule>('nonzero', 'even-odd'), (x0, y0, x1, y1, fillRule) => {
+        const left = Math.min(x0, x1);
+        const right = Math.max(x0, x1);
+        const top = Math.min(y0, y1);
+        const bottom = Math.max(y0, y1);
+        const fast = [rectangle(left, top, right, bottom)];
+        // Five vertices make rectangle() decline, forcing the general edge scan over the same horizontal and vertical edges.
+        const general = [polygon(point(left, top), point(left / 2 + right / 2, top), point(right, top), point(right, bottom), point(left, bottom))];
+        const thin = thinRowMidpoint(bottom);
+        const fastOut = new Uint8Array(width * height).fill(77);
+        const generalOut = new Uint8Array(width * height).fill(77);
+        scanCoverage({ fillRule, subpaths: fast }, band, fastOut, new RenderMemory(), mode, undefined, thin);
+        scanCoverage({ fillRule, subpaths: general }, band, generalOut, new RenderMemory(), mode, undefined, thin);
+        expect([...fastOut]).toStrictEqual([...generalOut]);
+      }),
+      {
+        examples: [
+          [0.125, 0.25, 0.625, 0.75, 'nonzero'],
+          [-3, -3, 10, 10, 'even-odd'],
+          [1, 1, 2, 1.005, 'nonzero'],
+          // Interpolation at the row boundaries rounds the left side, which decides the byte.
+          [1.5000000001164153, 0, 2, 7, 'nonzero'],
+        ],
+      },
     );
   });
 });
@@ -555,4 +585,36 @@ describe('the accumulate scan of a box of more than 16,384 cells, which it scans
     expect(gauged(subpaths, wide, 145 * 113 * 8)).toStrictEqual(referenceAccumulate({ fillRule: 'nonzero', subpaths }, wide));
     expect(() => gauged(subpaths, wide, 145 * 113 * 8 - 1)).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
   });
+});
+
+it('keeps the order two crossings had before they met, which decides how far a later sort has to move them', () => {
+  // The first two edges swap within row 1 and meet at its last midpoint. Four rectangles then enter in reverse order, and ordering the ten crossings takes 39 moves, or the 40 at which insertion gives way to a full sort when the first two are in the wrong order.
+  const sides = polygon(point(1.5000000000000002, 0), point(1.4999999999999991, 0), point(1.5000000000000009, 3), point(1.5000000000000002, 3));
+  const entering = [rectangle(0.7, 2, 0.8, 3), rectangle(0.6, 2, 0.1, 3), rectangle(0.4, 2, 0.5, 3), rectangle(0.2, 2, 0.3, 3)];
+  const sorts: Array<number> = [];
+  const band = { left: 0, top: 0, right: 2, bottom: 3 };
+  scanCoverage({ fillRule: 'nonzero', subpaths: [sides, ...entering] }, band, new Uint8Array(6), new RenderMemory(), 'overlapping', crossings => {
+    sorts.push(crossings);
+  });
+  expect(sorts).toStrictEqual([]);
+});
+
+it('scans rows whose numbers a signed 32-bit integer does not hold', () => {
+  const height = 16_385;
+  const bottom = 2 ** 31;
+  const top = bottom - height;
+  const triangle = [polygon(point(0, top), point(1, top), point(0, bottom))];
+  const coverage = draw(triangle, { left: 0, top, right: 1, bottom });
+  expect(coverage).toStrictEqual(referenceAccumulate({ fillRule: 'nonzero', subpaths: triangle }, { left: 0, top, right: 1, bottom }));
+});
+
+it('counts the sample midpoints of a full row of a rectangle one by one where the last rounds onto its bottom', () => {
+  const top = 2 ** 46;
+  expect(draw([rectangle(0, top, 1, top + 1)], { left: 0, top, right: 1, bottom: top + 1 }, 'nonzero', 'overlapping')).toStrictEqual([251]);
+});
+
+it.each<CoverageMode>(['accumulate', 'overlapping'])('writes a rectangle at the largest columns whole in %s mode', mode => {
+  const right = Number.MAX_SAFE_INTEGER;
+  const band = { left: right - 2, top: 0, right, bottom: 2 };
+  expect(draw([rectangle(band.left, 0, right, 2)], band, 'nonzero', mode)).toStrictEqual([255, 255, 255, 255]);
 });
