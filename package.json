@@ -29,12 +29,12 @@
     "fast-check": "4.11.0",
     "fflate": "0.8.4",
     "fzstd": "0.1.1",
-    "oxfmt": "0.83.0",
-    "oxlint": "1.98.0",
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
     "pako": "3.0.3",
     "playwright": "1.66.0",
     "rolldown": "1.5.0",
-    "tsrs": "7.1.0-rc.4",
+    "tsrs": "7.1.0",
     "vitest": "5.1.2"
   },
   "devEngines": {
