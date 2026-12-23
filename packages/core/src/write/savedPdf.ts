@@ -5,7 +5,7 @@ import type { SaveWarning } from '../save/saveWarning.ts';
 import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { readInSteps, withRead } from '../document/operation.ts';
-import { allocate } from '../error/allocation.ts';
+import { allocate, copiedBytes } from '../error/allocation.ts';
 import { emittedChunks } from '../save/emitter.ts';
 
 /**
@@ -35,7 +35,7 @@ const streamOf = (open: () => () => Uint8Array | undefined): SavedPdfStream => {
   function toStream(options: { readonly owned: true }): ReadableStream<Uint8Array<ArrayBuffer>>;
   function toStream(options?: { readonly owned?: boolean }): ReadableStream<Uint8Array>;
   function toStream(options?: { readonly owned?: boolean }): ReadableStream<Uint8Array> {
-    return options?.owned === true ? stream(chunk => new Uint8Array(chunk)) : stream(chunk => chunk);
+    return options?.owned === true ? stream(chunk => copiedBytes(chunk, 'an owned chunk')) : stream(chunk => chunk);
   }
   return toStream;
 };
@@ -181,7 +181,7 @@ export const streamedPdf = (parts: ReadonlyArray<EmittedPart>, details: SaveDeta
       const iterator = readInSteps(generate, [], limits);
       return () => {
         const next = iterator.next();
-        return next.done === true ? undefined : next.value;
+        return next.done === true ? undefined : checkByteLength(next.value);
       };
     }),
     measureByteLength: length,

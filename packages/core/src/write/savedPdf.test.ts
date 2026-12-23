@@ -128,6 +128,15 @@ describe('owned streams', () => {
     expect(await readAll(saved.toStream())).toStrictEqual([Uint8Array.of(1, 2), Uint8Array.of(3, 4), new Uint8Array()]);
   });
 
+  it.each([true, false])('refuses a streamed chunk whose buffer is detached, owned: %s', async owned => {
+    const chunk = Uint8Array.of(17, 29);
+    const saved = streamedFrom([chunk]);
+    chunk.buffer.transfer();
+    const read = readAll(saved.toStream({ owned }));
+    await expect(read).rejects.toThrow(InvalidArgumentError);
+    await expect(read).rejects.toThrow(expect.objectContaining({ reason: 'detached-input' }));
+  });
+
   it('shares its chunks unless they are asked to be owned', async () => {
     const chunks = threeChunks();
     const saved = savedPdf(chunks);
