@@ -8,7 +8,7 @@ import type { CompositeTarget, FillSurface } from './pageRender.ts';
 import type { RenderCharges } from './renderCharges.ts';
 import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
 
-import { allocate } from '../../error/allocation.ts';
+import { allocateBytes } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { mustPropagate } from '../../error/workBudget.ts';
@@ -26,7 +26,16 @@ export const d1GlyphOf = (event: PaintEvent): ContentSource | undefined =>
   event.context.colour === 'd1-glyph' ? event.context.sources.find(source => source.kind === 'type3-glyph' && source.described === 'd1') : undefined;
 
 // ISO 32000-1:2008, 11.3.7.3: Union(b, s) = b + s − b × s, on coverage bytes, rounded half up.
-const unite = (backdrop: number, source: number): number => backdrop + Math.floor((source * (255 - backdrop) + 127) / 255);
+const unite = (backdrop: number, source: number): number => {
+  if (source === 0 || backdrop === 255) {
+    return backdrop;
+  }
+  if (backdrop === 0 || source === 255) {
+    return source;
+  }
+  const product = source * (255 - backdrop) + 128;
+  return backdrop + ((product + (product >> 8)) >> 8);
+};
 
 const sameColour = (a: Colour, b: Colour): boolean => a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
 
@@ -253,7 +262,7 @@ export class GlyphUnion {
     this.reserved = size;
     this.memory.release(held);
     this.charges.cells(size);
-    const bytes = allocate(Uint8Array, size, "a glyph's union");
+    const bytes = allocateBytes(size, "a glyph's union");
     if (old !== undefined) {
       const width = box.right - box.left;
       const oldWidth = old.right - old.left;

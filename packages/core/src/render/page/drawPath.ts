@@ -9,7 +9,7 @@ import type { FillSurface, FlatPart, FlatSource, PartCoverage } from './pageRend
 
 import { multiply } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
-import { allocate } from '../../error/allocation.ts';
+import { allocateBytes } from '../../error/allocation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { clipCoverage } from '../clip.ts';
 import { Flattener, flattenPath } from '../flatten.ts';
@@ -31,58 +31,6 @@ import { flatDevicePart, geometry, withPartCoverage, withWork } from './pageRend
 
 type Colour = readonly [red: number, green: number, blue: number];
 
-// Whether h, s, b or b* closed a subpath, and how many lines and curves it has.
-interface SubpathShape {
-  readonly closed: boolean;
-  readonly segments: number;
-}
-
-// What reads a recorded path one subpath at a time: each subpath's start point and shape, then the points of each of its lines and curves, in user space.
-interface RawVisitor {
-  subpath(x: number, y: number, shape: SubpathShape): void;
-  line(x: number, y: number): void;
-  cubic(x1: number, y1: number, x2: number, y2: number, x3: number, y3: number): void;
-}
-
-/** Reads a recorded path's subpaths from its typed arrays, as rawSubpaths would build them: a subpath begins at each move and runs to the next, closed where a close falls anywhere in it; lines and curves before the first move belong to no subpath and are passed over. */
-const walkRaw = ({ verbs, points }: RawPath, visit: RawVisitor): void => {
-  const at = (offset: number): number => points[offset] ?? 0;
-  let point = 0;
-  let index = 0;
-  while (index < verbs.length) {
-    if (verbs[index] !== PATH_MOVE) {
-      const verb = verbs[index];
-      point += verb === PATH_LINE ? 2 : verb === PATH_CURVE ? 6 : 0;
-      index++;
-      continue;
-    }
-    let end = index + 1;
-    let segments = 0;
-    let closed = false;
-    for (; end < verbs.length && verbs[end] !== PATH_MOVE; end++) {
-      const verb = verbs[end];
-      if (verb === PATH_LINE || verb === PATH_CURVE) {
-        segments++;
-      } else if (verb === PATH_CLOSE) {
-        closed = true;
-      }
-    }
-    visit.subpath(at(point), at(point + 1), { closed, segments });
-    point += 2;
-    for (let segment = index + 1; segment < end; segment++) {
-      const verb = verbs[segment];
-      if (verb === PATH_LINE) {
-        visit.line(at(point), at(point + 1));
-        point += 2;
-      } else if (verb === PATH_CURVE) {
-        visit.cubic(at(point), at(point + 1), at(point + 2), at(point + 3), at(point + 4), at(point + 5));
-        point += 6;
-      }
-    }
-    index = end;
-  }
-};
-
 /** The bytes the subpaths mapRawPath makes of a recorded path hold, counted from its verbs and points before any is made: SUBPATH_POINT_BYTES a point and SUBPATH_RECORD_BYTES a verb. */
 export const rawPathBytes = ({ verbs, points }: RawPath): number => (points.length / 2) * SUBPATH_POINT_BYTES + verbs.length * SUBPATH_RECORD_BYTES;
 
@@ -90,31 +38,67 @@ export const rawPathBytes = ({ verbs, points }: RawPath): number => (points.leng
  * The subpaths of a recorded path, lines and cubics as the content built them, each closed where h, s, b or b* closed it, with every point and control point mapped by `matrix` (ISO 32000-1:2008, 8.3.4) as it is read from the path's typed arrays.
  * The array of subpaths and each subpath's array of segments are made at their final length, one per move and one per line or curve, so that none holds the spare slots an array grown one element at a time keeps.
  */
-export const mapRawPath = (path: RawPath, [a, b, c, d, e, f]: Matrix): ReadonlyArray<PathSubpath> => {
+export const mapRawPath = ({ verbs, points }: RawPath, [a, b, c, d, e, f]: Matrix): ReadonlyArray<PathSubpath> => {
+  const verbLen = verbs.length;
   let moves = 0;
-  for (const verb of path.verbs) {
-    if (verb === PATH_MOVE) {
+  for (let i = 0; i < verbLen; i++) {
+    if (verbs[i] === PATH_MOVE) {
       moves++;
     }
   }
   const subpaths = Array.from<PathSubpath>({ length: moves });
-  const map = (x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
   let subpath = 0;
-  let segments: Array<PathSegment> = [];
-  let segment = 0;
-  walkRaw(path, {
-    subpath: (x, y, shape) => {
-      segments = Array.from<PathSegment>({ length: shape.segments });
-      segment = 0;
-      subpaths[subpath++] = { start: map(x, y), segments, closed: shape.closed };
-    },
-    line: (x, y) => {
-      segments[segment++] = { kind: 'line', end: map(x, y) };
-    },
-    cubic: (x1, y1, x2, y2, x3, y3) => {
-      segments[segment++] = { kind: 'cubic', first: map(x1, y1), second: map(x2, y2), end: map(x3, y3) };
-    },
-  });
+  let point = 0;
+  let index = 0;
+  while (index < verbLen) {
+    const firstVerb = verbs[index];
+    if (firstVerb !== PATH_MOVE) {
+      point += firstVerb === PATH_LINE ? 2 : firstVerb === PATH_CURVE ? 6 : 0;
+      index++;
+      continue;
+    }
+    let end = index + 1;
+    let segmentCount = 0;
+    let closed = false;
+    for (; end < verbLen && verbs[end] !== PATH_MOVE; end++) {
+      const verb = verbs[end];
+      if (verb === PATH_LINE || verb === PATH_CURVE) {
+        segmentCount++;
+      } else if (verb === PATH_CLOSE) {
+        closed = true;
+      }
+    }
+    const sx = points[point] ?? 0;
+    const sy = points[point + 1] ?? 0;
+    point += 2;
+    const segments = Array.from<PathSegment>({ length: segmentCount });
+    let segIdx = 0;
+    for (let s = index + 1; s < end; s++) {
+      const verb = verbs[s];
+      if (verb === PATH_LINE) {
+        const x = points[point] ?? 0;
+        const y = points[point + 1] ?? 0;
+        point += 2;
+        segments[segIdx++] = { kind: 'line', end: { x: a * x + c * y + e, y: b * x + d * y + f } };
+      } else if (verb === PATH_CURVE) {
+        const x1 = points[point] ?? 0;
+        const y1 = points[point + 1] ?? 0;
+        const x2 = points[point + 2] ?? 0;
+        const y2 = points[point + 3] ?? 0;
+        const x3 = points[point + 4] ?? 0;
+        const y3 = points[point + 5] ?? 0;
+        point += 6;
+        segments[segIdx++] = {
+          kind: 'cubic',
+          first: { x: a * x1 + c * y1 + e, y: b * x1 + d * y1 + f },
+          second: { x: a * x2 + c * y2 + e, y: b * x2 + d * y2 + f },
+          end: { x: a * x3 + c * y3 + e, y: b * x3 + d * y3 + f },
+        };
+      }
+    }
+    subpaths[subpath++] = { start: { x: a * sx + c * sy + e, y: b * sx + d * sy + f }, segments, closed };
+    index = end;
+  }
   return subpaths;
 };
 
@@ -231,20 +215,57 @@ const subpathSource = (subpaths: ReadonlyArray<PathSubpath>): StrokeSource => ({
 });
 
 /** Flattens a recorded path's points mapped by `matrix` as flattenPath flattens the subpaths mapRawPath makes of it, marking the vertices inside each curve when `curveVertices` is set, reading each point from the path's typed arrays as it is needed, so that only the flattened points are made; they are taken through `work.held` as they are emitted. */
-export const flattenRawPath = (path: RawPath, [a, b, c, d, e, f]: Matrix, rule: FillRule, work: GeometryWork, curveVertices = false): FlatPath => {
+export const flattenRawPath = ({ verbs, points }: RawPath, [a, b, c, d, e, f]: Matrix, rule: FillRule, work: GeometryWork, curveVertices = false): FlatPath => {
   const flattener = new Flattener({ curveVertices }, work);
-  const map = (x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
-  walkRaw(path, {
-    subpath: (x, y, { closed, segments }) => {
-      flattener.subpath(map(x, y), closed, segments);
-    },
-    line: (x, y) => {
-      flattener.line(map(x, y));
-    },
-    cubic: (x1, y1, x2, y2, x3, y3) => {
-      flattener.cubic(map(x1, y1), map(x2, y2), map(x3, y3));
-    },
-  });
+  const verbLen = verbs.length;
+  let point = 0;
+  let index = 0;
+  while (index < verbLen) {
+    const firstVerb = verbs[index];
+    if (firstVerb !== PATH_MOVE) {
+      point += firstVerb === PATH_LINE ? 2 : firstVerb === PATH_CURVE ? 6 : 0;
+      index++;
+      continue;
+    }
+    let end = index + 1;
+    let segments = 0;
+    let closed = false;
+    for (; end < verbLen && verbs[end] !== PATH_MOVE; end++) {
+      const verb = verbs[end];
+      if (verb === PATH_LINE || verb === PATH_CURVE) {
+        segments++;
+      } else if (verb === PATH_CLOSE) {
+        closed = true;
+      }
+    }
+    const sx = points[point] ?? 0;
+    const sy = points[point + 1] ?? 0;
+    point += 2;
+    flattener.subpath({ x: a * sx + c * sy + e, y: b * sx + d * sy + f }, closed, segments);
+    for (let s = index + 1; s < end; s++) {
+      const verb = verbs[s];
+      if (verb === PATH_LINE) {
+        const x = points[point] ?? 0;
+        const y = points[point + 1] ?? 0;
+        point += 2;
+        flattener.line({ x: a * x + c * y + e, y: b * x + d * y + f });
+      } else if (verb === PATH_CURVE) {
+        const x1 = points[point] ?? 0;
+        const y1 = points[point + 1] ?? 0;
+        const x2 = points[point + 2] ?? 0;
+        const y2 = points[point + 3] ?? 0;
+        const x3 = points[point + 4] ?? 0;
+        const y3 = points[point + 5] ?? 0;
+        point += 6;
+        flattener.cubic(
+          { x: a * x1 + c * y1 + e, y: b * x1 + d * y1 + f },
+          { x: a * x2 + c * y2 + e, y: b * x2 + d * y2 + f },
+          { x: a * x3 + c * y3 + e, y: b * x3 + d * y3 + f },
+        );
+      }
+    }
+    index = end;
+  }
   return flattener.path(rule);
 };
 
@@ -252,20 +273,44 @@ export const flattenRawPath = (path: RawPath, [a, b, c, d, e, f]: Matrix, rule: 
 const rawSource = (path: RawPath): StrokeSource => ({
   bytes: 0,
   box: ([a, b, c, d, e, f]) => {
-    const box = new PointBox();
-    const include = (x: number, y: number): void => {
-      box.include(a * x + c * y + e, b * x + d * y + f);
-    };
-    walkRaw(path, {
-      subpath: include,
-      line: include,
-      cubic: (x1, y1, x2, y2, x3, y3) => {
-        include(x1, y1);
-        include(x2, y2);
-        include(x3, y3);
-      },
-    });
-    return box.finiteBounds();
+    const { verbs, points } = path;
+    const verbLen = verbs.length;
+    let point = 0;
+    let index = 0;
+    while (index < verbLen && verbs[index] !== PATH_MOVE) {
+      const verb = verbs[index];
+      point += verb === PATH_LINE ? 2 : verb === PATH_CURVE ? 6 : 0;
+      index++;
+    }
+    if (index >= verbLen) {
+      return undefined;
+    }
+    let left = Infinity;
+    let top = Infinity;
+    let right = -Infinity;
+    let bottom = -Infinity;
+    for (; index < verbLen; index++) {
+      const verb = verbs[index];
+      const count = verb === PATH_MOVE || verb === PATH_LINE ? 1 : verb === PATH_CURVE ? 3 : 0;
+      for (let k = 0; k < count; k++) {
+        const x = points[point] ?? 0;
+        const y = points[point + 1] ?? 0;
+        point += 2;
+        const px = a * x + c * y + e;
+        const py = b * x + d * y + f;
+        left = Math.min(left, px);
+        top = Math.min(top, py);
+        right = Math.max(right, px);
+        bottom = Math.max(bottom, py);
+      }
+    }
+    if (left <= right) {
+      if (!(Number.isFinite(left) && Number.isFinite(top) && Number.isFinite(right) && Number.isFinite(bottom))) {
+        throw new RangeError('Device coordinates must be finite.');
+      }
+      return { left, top, right, bottom };
+    }
+    return undefined;
   },
   flatten: (matrix, work, curveVertices) => flattenRawPath(path, matrix, 'nonzero', work, curveVertices),
 });
@@ -467,11 +512,11 @@ export interface StrokePart {
 
 const roundByte = (value: number): number => Math.floor(value + 0.5);
 
-const coverageIndex = ({ band }: PartCoverage, x: number, y: number): number =>
-  x < band.left || x >= band.right || y < band.top || y >= band.bottom ? -1 : (y - band.top) * (band.right - band.left) + x - band.left;
-
 // The stroke coverage fs at a pixel the clip covers by k, both of 255, cut by the clip: k × fs.
-const clippedStroke = (k: number, fs: number): number => roundByte((k * fs) / 255);
+const clippedStroke = (k: number, fs: number): number => {
+  const product = k * fs + 128;
+  return (product + (product >> 8)) >> 8;
+};
 
 /**
  * Cuts the unclipped coverages of a fill and a stroke by the clip once, in place, so that the knockout of the two cut coverages is the knockout of the unclipped ones cut by the clip (ISO 32000-1:2008, 8.5.4 and 11.7.4.4).
@@ -487,27 +532,56 @@ const clipKnockout = (surface: FillSurface, clip: Clip, fill: PartCoverage, stro
   };
   const pixels = bandPixels(union);
   surface.charges.cells(pixels);
+  if (
+    clip.mask === undefined &&
+    union.left >= clip.rect.left &&
+    union.top >= clip.rect.top &&
+    union.right <= clip.rect.right &&
+    union.bottom <= clip.rect.bottom
+  ) {
+    surface.memory.withBytes(pixels, () => undefined);
+    return;
+  }
   surface.memory.withBytes(pixels, () => {
-    const clipped = allocate(Uint8Array, pixels, "a knockout's clip").fill(255);
+    const clipped = allocateBytes(pixels, "a knockout's clip").fill(255);
     clipCoverage(clip, union, clipped, 'unclipped', surface.target.partialPage);
     const stride = union.right - union.left;
-    const kAt = (x: number, y: number): number => clipped[(y - union.top) * stride + x - union.left] ?? 0;
+    const fillBand = fill.band;
+    const strokeBand = stroke.band;
+    const fillWidth = fillBand.right - fillBand.left;
+    const strokeWidth = strokeBand.right - strokeBand.left;
     // The fill first, while the stroke coverage is still unclipped.
-    for (let y = fill.band.top; y < fill.band.bottom; y++) {
-      for (let x = fill.band.left; x < fill.band.right; x++) {
-        const index = coverageIndex(fill, x, y);
-        const at = coverageIndex(stroke, x, y);
-        const k = kAt(x, y);
+    for (let y = fillBand.top; y < fillBand.bottom; y++) {
+      let index = (y - fillBand.top) * fillWidth;
+      let kIndex = (y - union.top) * stride + fillBand.left - union.left;
+      const strokeRow = y >= strokeBand.top && y < strokeBand.bottom ? (y - strokeBand.top) * strokeWidth - strokeBand.left : undefined;
+      for (let x = fillBand.left; x < fillBand.right; x++, index++, kIndex++) {
+        const k = clipped[kIndex] ?? 0;
+        if (k === 255) {
+          continue;
+        }
+        if (k === 0) {
+          fill.coverage[index] = 0;
+          continue;
+        }
         const ff = fill.coverage[index] ?? 0;
-        const fs = at < 0 ? 0 : (stroke.coverage[at] ?? 0);
+        if (ff === 0) {
+          continue;
+        }
+        const fs = strokeRow !== undefined && x >= strokeBand.left && x < strokeBand.right ? (stroke.coverage[strokeRow + x] ?? 0) : 0;
         const cut = clippedStroke(k, fs);
         fill.coverage[index] = cut === 255 ? ff : Math.min(255, roundByte((k * ff * (255 - fs)) / (255 * (255 - cut))));
       }
     }
-    for (let y = stroke.band.top; y < stroke.band.bottom; y++) {
-      for (let x = stroke.band.left; x < stroke.band.right; x++) {
-        const index = coverageIndex(stroke, x, y);
-        stroke.coverage[index] = clippedStroke(kAt(x, y), stroke.coverage[index] ?? 0);
+    for (let y = strokeBand.top; y < strokeBand.bottom; y++) {
+      let index = (y - strokeBand.top) * strokeWidth;
+      let kIndex = (y - union.top) * stride + strokeBand.left - union.left;
+      for (let x = strokeBand.left; x < strokeBand.right; x++, index++, kIndex++) {
+        const k = clipped[kIndex] ?? 0;
+        if (k === 255) {
+          continue;
+        }
+        stroke.coverage[index] = k === 0 ? 0 : clippedStroke(k, stroke.coverage[index] ?? 0);
       }
     }
   });
@@ -632,46 +706,75 @@ const MODE_TEST_SEGMENTS = 1024;
 
 // Whether a recorded path's points mapped by `matrix` can be flattened straight from its typed arrays: the coverage mode test would decide its mapped subpaths overlapping without reading them, for more than MODE_TEST_SEGMENTS segments counted as coverageModeOf counts them, and every point and control point lies inside the guard box, where the guard band keeps every subpath as it is.
 const flatWithoutRecords = (path: RawPath, [a, b, c, d, e, f]: Matrix, guard: Bounds): boolean => {
+  const { verbs, points } = path;
+  // Each move adds at most one implicit close and each line or curve one segment, so `segments` never exceeds `verbs.length`.
+  if (verbs.length <= MODE_TEST_SEGMENTS) {
+    return false;
+  }
+  const { left, top, right, bottom } = guard;
   let segments = 0;
-  let outside = 0;
   let startX = 0;
   let startY = 0;
   let endX = 0;
   let endY = 0;
   let open = false;
-  const take = (x: number, y: number): void => {
-    const deviceX = a * x + c * y + e;
-    const deviceY = b * x + d * y + f;
-    if (!(deviceX >= guard.left && deviceX <= guard.right && deviceY >= guard.top && deviceY <= guard.bottom)) {
-      outside++;
+  let pt = 0;
+  let index = 0;
+  while (index < verbs.length) {
+    if (verbs[index] !== PATH_MOVE) {
+      const verb = verbs[index];
+      pt += verb === PATH_LINE ? 2 : verb === PATH_CURVE ? 6 : 0;
+      index++;
+      continue;
     }
-    endX = deviceX;
-    endY = deviceY;
-  };
-  // A subpath counts its segments and, unless its last point is its start point, its implicit closing line.
-  const finish = (): void => {
     if (open && (endX !== startX || endY !== startY)) {
       segments++;
     }
-  };
-  walkRaw(path, {
-    subpath: (x, y, shape) => {
-      finish();
-      take(x, y);
-      startX = endX;
-      startY = endY;
-      segments += shape.segments;
-      open = true;
-    },
-    line: take,
-    cubic: (x1, y1, x2, y2, x3, y3) => {
-      take(x1, y1);
-      take(x2, y2);
-      take(x3, y3);
-    },
-  });
-  finish();
-  return outside === 0 && segments > MODE_TEST_SEGMENTS;
+    const mx = points[pt] ?? 0;
+    const my = points[pt + 1] ?? 0;
+    pt += 2;
+    const dx0 = a * mx + c * my + e;
+    const dy0 = b * mx + d * my + f;
+    if (!(dx0 >= left && dx0 <= right && dy0 >= top && dy0 <= bottom)) {
+      return false;
+    }
+    startX = dx0;
+    startY = dy0;
+    endX = dx0;
+    endY = dy0;
+    open = true;
+    index++;
+    for (; index < verbs.length && verbs[index] !== PATH_MOVE; index++) {
+      const verb = verbs[index];
+      if (verb === PATH_LINE) {
+        segments++;
+        const x = points[pt] ?? 0;
+        const y = points[pt + 1] ?? 0;
+        pt += 2;
+        endX = a * x + c * y + e;
+        endY = b * x + d * y + f;
+        if (!(endX >= left && endX <= right && endY >= top && endY <= bottom)) {
+          return false;
+        }
+      } else if (verb === PATH_CURVE) {
+        segments++;
+        for (let k = 0; k < 3; k++) {
+          const x = points[pt] ?? 0;
+          const y = points[pt + 1] ?? 0;
+          pt += 2;
+          endX = a * x + c * y + e;
+          endY = b * x + d * y + f;
+          if (!(endX >= left && endX <= right && endY >= top && endY <= bottom)) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  if (open && (endX !== startX || endY !== startY)) {
+    segments++;
+  }
+  return segments > MODE_TEST_SEGMENTS;
 };
 
 /**

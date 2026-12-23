@@ -33,44 +33,66 @@ export type GlyphShape =
 const mapPoint = ([a, b, c, d, e, f]: Matrix, x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
 
 /** A glyph path's subpaths mapped by `matrix`, each closed, quadratic curves raised to the cubics that trace them: control points p0 + 2/3 (q − p0) and p2 + 2/3 (q − p2). */
-export const glyphSubpaths = (path: GlyphPath, matrix: Matrix): ReadonlyArray<PathSubpath> => {
+export const glyphSubpaths = (path: GlyphPath, [a, b, c, d, e, f]: Matrix): ReadonlyArray<PathSubpath> => {
   const subpaths: Array<PathSubpath> = [];
   const { verbs, points } = path;
+  const verbLen = verbs.length;
   let start: Point | undefined;
   let segments: Array<PathSegment> = [];
   let at = 0;
-  let pen = { x: 0, y: 0 };
-  const next = (): readonly [number, number] => {
-    const pair = [points[at] ?? 0, points[at + 1] ?? 0] as const;
-    at += 2;
-    return pair;
-  };
-  for (const verb of verbs) {
+  let penX = 0;
+  let penY = 0;
+  for (let i = 0; i < verbLen; i++) {
+    const verb = verbs[i];
     if (verb === MOVE) {
-      const [x, y] = next();
-      pen = { x, y };
-      start = mapPoint(matrix, x, y);
+      const x = points[at] ?? 0;
+      const y = points[at + 1] ?? 0;
+      at += 2;
+      penX = x;
+      penY = y;
+      start = { x: a * x + c * y + e, y: b * x + d * y + f };
       segments = [];
     } else if (verb === LINE) {
-      const [x, y] = next();
-      pen = { x, y };
-      segments.push({ kind: 'line', end: mapPoint(matrix, x, y) });
+      const x = points[at] ?? 0;
+      const y = points[at + 1] ?? 0;
+      at += 2;
+      penX = x;
+      penY = y;
+      segments.push({ kind: 'line', end: { x: a * x + c * y + e, y: b * x + d * y + f } });
     } else if (verb === QUADRATIC) {
-      const [qx, qy] = next();
-      const [x, y] = next();
+      const qx = points[at] ?? 0;
+      const qy = points[at + 1] ?? 0;
+      const x = points[at + 2] ?? 0;
+      const y = points[at + 3] ?? 0;
+      at += 4;
+      const c1x = penX + ((qx - penX) * 2) / 3;
+      const c1y = penY + ((qy - penY) * 2) / 3;
+      const c2x = x + ((qx - x) * 2) / 3;
+      const c2y = y + ((qy - y) * 2) / 3;
       segments.push({
         kind: 'cubic',
-        first: mapPoint(matrix, pen.x + ((qx - pen.x) * 2) / 3, pen.y + ((qy - pen.y) * 2) / 3),
-        second: mapPoint(matrix, x + ((qx - x) * 2) / 3, y + ((qy - y) * 2) / 3),
-        end: mapPoint(matrix, x, y),
+        first: { x: a * c1x + c * c1y + e, y: b * c1x + d * c1y + f },
+        second: { x: a * c2x + c * c2y + e, y: b * c2x + d * c2y + f },
+        end: { x: a * x + c * y + e, y: b * x + d * y + f },
       });
-      pen = { x, y };
+      penX = x;
+      penY = y;
     } else if (verb === CUBIC) {
-      const [x1, y1] = next();
-      const [x2, y2] = next();
-      const [x, y] = next();
-      segments.push({ kind: 'cubic', first: mapPoint(matrix, x1, y1), second: mapPoint(matrix, x2, y2), end: mapPoint(matrix, x, y) });
-      pen = { x, y };
+      const x1 = points[at] ?? 0;
+      const y1 = points[at + 1] ?? 0;
+      const x2 = points[at + 2] ?? 0;
+      const y2 = points[at + 3] ?? 0;
+      const x = points[at + 4] ?? 0;
+      const y = points[at + 5] ?? 0;
+      at += 6;
+      segments.push({
+        kind: 'cubic',
+        first: { x: a * x1 + c * y1 + e, y: b * x1 + d * y1 + f },
+        second: { x: a * x2 + c * y2 + e, y: b * x2 + d * y2 + f },
+        end: { x: a * x + c * y + e, y: b * x + d * y + f },
+      });
+      penX = x;
+      penY = y;
     } else if (verb === CLOSE && start !== undefined) {
       subpaths.push({ start, segments, closed: true });
       start = undefined;

@@ -11,7 +11,7 @@ import type { RenderCharges } from './renderCharges.ts';
 import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
 
 import { currentMeter } from '../../document/operation.ts';
-import { allocate } from '../../error/allocation.ts';
+import { allocateBytes } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
 import { isExhausted } from '../../error/workBudget.ts';
 import { clipCoverage, stretchPageEdge } from '../clip.ts';
@@ -20,7 +20,7 @@ import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
 import { HeldTally, bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
-import { scanCoverage, thinRowMidpoint } from '../scan.ts';
+import { scanCoverage, scanZeroedCoverage, thinRowMidpoint } from '../scan.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
 
@@ -160,23 +160,41 @@ const SUBROWS = 64;
 /** The overlapping scan's subrow midpoints along the path's nonhorizontal edges within the band. A path clipped to a thin last page row can have one visit at `thinSample` in that row, where no regular midpoint reaches it. */
 export const sampleVisits = (path: FlatPath, band: Bounds, thinSample?: number): number => {
   let visits = 0;
-  const visit = (from: number, to: number): void => {
-    const top = Math.max(Math.min(from, to), band.top);
-    const bottom = Math.min(Math.max(from, to), band.bottom);
+  const bandTop = band.top;
+  const bandBottom = band.bottom;
+  const { subpaths } = path;
+  for (let s = 0; s < subpaths.length; s++) {
+    const subpath = subpaths[s];
+    if (subpath === undefined) {
+      continue;
+    }
+    const { start, points } = subpath;
+    let from = start.y;
+    for (let i = 0; i < points.length; i++) {
+      const y = points[i]?.y ?? from;
+      const low = from <= y ? from : y;
+      const high = from <= y ? y : from;
+      const top = low > bandTop ? low : bandTop;
+      const bottom = high < bandBottom ? high : bandBottom;
+      if (top < bottom) {
+        visits += Math.ceil(bottom * SUBROWS - 0.5) - Math.ceil(top * SUBROWS - 0.5);
+        if (thinSample !== undefined && top <= thinSample && thinSample < bottom) {
+          visits++;
+        }
+      }
+      from = y;
+    }
+    const sy = start.y;
+    const low = from <= sy ? from : sy;
+    const high = from <= sy ? sy : from;
+    const top = low > bandTop ? low : bandTop;
+    const bottom = high < bandBottom ? high : bandBottom;
     if (top < bottom) {
       visits += Math.ceil(bottom * SUBROWS - 0.5) - Math.ceil(top * SUBROWS - 0.5);
       if (thinSample !== undefined && top <= thinSample && thinSample < bottom) {
         visits++;
       }
     }
-  };
-  for (const { start, points } of path.subpaths) {
-    let from = start.y;
-    for (const { y } of points) {
-      visit(from, y);
-      from = y;
-    }
-    visit(from, start.y);
   }
   return visits;
 };
@@ -201,6 +219,23 @@ export const chargedScan = (surface: FillSurface, path: FlatPath, band: Bounds, 
   }
   surface.charges.cells(bandPixels(band));
   scanCoverage(path, band, coverage, surface.memory, mode, chargeSort, thinSample);
+};
+
+/** As chargedScan when `bounds` (`pathBounds(path)`) is already computed and `coverage` is already zero-filled. */
+export const chargedZeroedScan = (
+  surface: FillSurface,
+  path: FlatPath,
+  bounds: Bounds,
+  band: Bounds,
+  coverage: Uint8Array,
+  mode: CoverageMode,
+  thinSample?: number,
+): void => {
+  if (mode === 'overlapping') {
+    surface.charges.visits(sampleVisits(path, band, thinSample));
+  }
+  surface.charges.cells(bandPixels(band));
+  scanZeroedCoverage(path, bounds, band, coverage, surface.memory, mode, chargeSort, thinSample);
 };
 
 /** The coverage of one part of a paint: one byte per pixel of `band`, which lies inside the target, rows top to bottom. */
@@ -242,7 +277,8 @@ const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCov
     const clipped = withWork(surface.charges, work => clipToBox(part.flat, clip.rect, work), held);
     const flat = clipped ?? part.flat;
     const { target } = surface;
-    let band = intersectBounds(pixelBounds(pathBounds(flat)), pixelBounds(clip.rect));
+    const flatBounds = pathBounds(flat);
+    let band = intersectBounds(pixelBounds(flatBounds), pixelBounds(clip.rect));
     if (clip.mask !== undefined) {
       band = intersectBounds(band, clip.mask.bounds);
     }
@@ -254,12 +290,12 @@ const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCov
     surface.charges.cells(pixels);
     surface.memory.reserve(pixels);
     try {
-      const coverage = allocate(Uint8Array, pixels, "a path's coverage");
+      const coverage = allocateBytes(pixels, "a path's coverage");
       const page = target.partialPage;
       // While a soft mask's group is drawn, a clipped path's coverage of the page's partial last column and row is stretched to the part on the page, both scanned with the same sample of a thin last row.
       const stretched = clipped === undefined ? undefined : page;
       const thinSample = stretched !== undefined && part.mode === 'overlapping' ? thinRowMidpoint(stretched.bottom) : undefined;
-      chargedScan(surface, flat, band, coverage, part.mode, thinSample);
+      chargedZeroedScan(surface, flat, flatBounds, band, coverage, part.mode, thinSample);
       clipCoverage(clip, band, coverage, clipped === undefined ? 'unclipped' : 'clipped', page);
       if (stretched !== undefined) {
         stretchPageEdge(band, coverage, stretched, part.mode, thinSample);
