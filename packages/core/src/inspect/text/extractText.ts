@@ -973,8 +973,12 @@ const collectText = (
         collector.drawn(event);
       },
       cover: event => {
+        // Keep the reservation for every fill. Only fills after the first glyph can enter the cover index.
         coversHeld?.reserve(COVER_HELD_BYTES);
-        covers.push(event);
+        const first = collector.sequences[0];
+        if (first !== undefined && event.sequence > first) {
+          covers.push(event);
+        }
       },
       warning: ({ code, detail, reason }) => {
         warnings.add(code, detail, 0, reason);

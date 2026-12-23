@@ -50,7 +50,7 @@ export const forEachNameUse = (
   use: (category: ResourceCategory, name: Uint8Array) => void,
 ): void => {
   const first = FIRST_OPERAND.get(operator);
-  const [head, second] = values;
+  const head = values[0];
   if (first !== undefined) {
     if (head?.kind === 'name') {
       use(first, head.bytes);
@@ -65,6 +65,7 @@ export const forEachNameUse = (
       use('Pattern', last.bytes);
     }
   } else if (operator === 'BDC' || operator === 'DP') {
+    const second = values[1];
     if (second?.kind === 'name') {
       use('Properties', second.bytes);
     }
