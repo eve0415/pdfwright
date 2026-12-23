@@ -41,8 +41,5 @@
   "scripts": {
     "build": "tsdown",
     "prepublishOnly": "node ../../scripts/requirePnpmPublisher.ts"
-  },
-  "devDependencies": {
-    "tsdown": "catalog:"
   }
 }
