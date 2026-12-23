@@ -20,14 +20,18 @@ const collect = async (): Promise<void> => {
   }
 };
 
-// A whole block of zeros compresses to a few hundred bytes, while its encoder works in a 256 KiB block and 1 MiB of tokens.
+// A whole block of zeros compresses to a few hundred bytes, while its encoder, given it in two pieces, joins them in a 256 KiB block.
 const runOfZeros = () => {
   const encoder = createFlateRunEncoder();
-  encoder.push(new Uint8Array(256 * 1024));
+  for (const piece of [new Uint8Array(128 * 1024), new Uint8Array(128 * 1024)]) {
+    encoder.push(piece);
+  }
   return encoder.finish();
 };
 
 it('keeps a run’s compressed bytes and none of its encoder’s buffers', async () => {
+  // The encoders share one pair of match-finding tables, which the first run allocates.
+  runOfZeros();
   await collect();
   const before = memoryUsage().arrayBuffers;
   const runs = Array.from({ length: 16 }, runOfZeros);

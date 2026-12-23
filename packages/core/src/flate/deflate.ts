@@ -3,7 +3,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { updateAdler32 } from './adler32.ts';
 import { BitWriter } from './bitWriter.ts';
 import { writeCompressedBlock } from './deflateBlock.ts';
-import { tokenize } from './lz77.ts';
+import { TokenBuffer, tokenize } from './lz77.ts';
 
 /** Selects compression level 0–9, default 6; invalid levels raise InvalidArgumentError without a reason, and compressed input blocks are at most 1 MiB under RFC 1951, 3.2. */
 export interface DeflateOptions {
@@ -39,18 +39,52 @@ export const writeStored = (writer: BitWriter, data: Uint8Array, final: boolean)
   } while (offset < data.length);
 };
 
-// Writes data as Huffman-coded blocks of at most BLOCK_BYTES; tokens holds at least min(data.length, BLOCK_BYTES) entries.
-const writeCompressed = (writer: BitWriter, data: Uint8Array, { final, level, tokens }: { final: boolean; level: number; tokens: Uint32Array }): void => {
+// Writes data as Huffman-coded blocks of at most BLOCK_BYTES.
+const writeCompressed = (writer: BitWriter, data: Uint8Array, { final, level, tokens }: { final: boolean; level: number; tokens: TokenBuffer }): void => {
   if (data.length === 0) {
     if (final) {
-      writeCompressedBlock(writer, { words: new Uint32Array(), count: 0 }, true);
+      tokens.reset(0);
+      writeCompressedBlock(writer, tokens, true);
     }
     return;
   }
   for (let offset = 0; offset < data.length; offset += BLOCK_BYTES) {
     const end = Math.min(offset + BLOCK_BYTES, data.length);
-    const count = tokenize(data.subarray(offset, end), level, tokens);
-    writeCompressedBlock(writer, { words: tokens, count }, final && end === data.length);
+    tokenize(offset === 0 && end === data.length ? data : data.subarray(offset, end), level, tokens);
+    writeCompressedBlock(writer, tokens, final && end === data.length);
+  }
+};
+
+const writeHeader = (writer: BitWriter, level: number): void => {
+  // RFC 1950, 2.2 stores CMF/FLG with FCHECK making the header divisible by 31.
+  let flevel = 3;
+  if (level <= 1) {
+    flevel = 0;
+  } else if (level <= 5) {
+    flevel = 1;
+  } else if (level === 6) {
+    flevel = 2;
+  }
+  const baseFlag = flevel << 6;
+  writer.writeByte(0x78);
+  writer.writeByte(baseFlag + ((31 - ((0x78 * 256 + baseFlag) % 31)) % 31));
+};
+
+// RFC 1950, 2.2: the Adler-32 trailer is big-endian.
+const finishZlib = (writer: BitWriter, checksum: number): Uint8Array<ArrayBuffer> => {
+  writer.alignByte();
+  for (let shift = 24; shift >= 0; shift -= 8) {
+    writer.writeByte((checksum >>> shift) & 255);
+  }
+  return writer.finish();
+};
+
+// A complete input can be compressed in place through the last block, since its final bit is already known.
+const writeRaw = (writer: BitWriter, data: Uint8Array, level: number): void => {
+  if (level === 0) {
+    writeStored(writer, data, true);
+  } else {
+    writeCompressed(writer, data, { final: true, level, tokens: new TokenBuffer() });
   }
 };
 
@@ -58,11 +92,7 @@ const writeCompressed = (writer: BitWriter, data: Uint8Array, { final, level, to
 export const deflateRaw = (data: Uint8Array, options?: DeflateOptions): Uint8Array<ArrayBuffer> => {
   const level = compressionLevel(options);
   const writer = new BitWriter();
-  if (level === 0) {
-    writeStored(writer, data, true);
-  } else {
-    writeCompressed(writer, data, { final: true, level, tokens: new Uint32Array(Math.min(data.length, BLOCK_BYTES)) });
-  }
+  writeRaw(writer, data, level);
   return writer.finish();
 };
 
@@ -77,33 +107,19 @@ export class ZlibDeflater {
   private readonly writer = new BitWriter();
   private block = new Uint8Array(0);
   private used = 0;
-  private tokens = new Uint32Array(0);
+  private readonly tokens = new TokenBuffer();
   private checksum = 1;
 
   constructor(options?: DeflateOptions) {
     this.level = compressionLevel(options);
     this.blockBytes = this.level === 0 ? 65_535 * 16 : BLOCK_BYTES;
-    // RFC 1950, 2.2 stores CMF/FLG with FCHECK making the header divisible by 31.
-    let flevel = 3;
-    if (this.level <= 1) {
-      flevel = 0;
-    } else if (this.level <= 5) {
-      flevel = 1;
-    } else if (this.level === 6) {
-      flevel = 2;
-    }
-    const baseFlag = flevel << 6;
-    this.writer.writeByte(0x78);
-    this.writer.writeByte(baseFlag + ((31 - ((0x78 * 256 + baseFlag) % 31)) % 31));
+    writeHeader(this.writer, this.level);
   }
 
   private encode(data: Uint8Array, final: boolean): void {
     if (this.level === 0) {
       writeStored(this.writer, data, final);
       return;
-    }
-    if (this.tokens.length < data.length) {
-      this.tokens = new Uint32Array(data.length);
     }
     writeCompressed(this.writer, data, { final, level: this.level, tokens: this.tokens });
   }
@@ -142,11 +158,7 @@ export class ZlibDeflater {
   finish(): Uint8Array<ArrayBuffer> {
     this.encode(this.block.subarray(0, this.used), true);
     this.used = 0;
-    this.writer.alignByte();
-    for (const shift of [24, 16, 8, 0]) {
-      this.writer.writeByte(Math.floor(this.checksum / 2 ** shift) % 256);
-    }
-    return this.writer.finish();
+    return finishZlib(this.writer, this.checksum);
   }
 }
 
@@ -187,13 +199,20 @@ export const createDeflateStream = (options?: DeflateOptions): DeflateStream => 
 
 /** Compresses bytes into a zlib stream with an Adler-32 trailer. */
 export const deflateZlib = (data: Uint8Array, options?: DeflateOptions): Uint8Array<ArrayBuffer> => {
-  const deflater = new ZlibDeflater(options);
-  deflater.write(data);
-  return deflater.finish();
+  const level = compressionLevel(options);
+  const writer = new BitWriter();
+  writeHeader(writer, level);
+  const checksum = updateAdler32(1, data);
+  writeRaw(writer, data, level);
+  return finishZlib(writer, checksum);
 };
 
 /** Compresses ordered byte arrays into one zlib stream. */
 export const deflateSpans = (spans: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => {
+  const first = spans[0];
+  if (spans.length === 1 && first !== undefined) {
+    return deflateZlib(first);
+  }
   const deflater = new ZlibDeflater();
   for (const span of spans) {
     deflater.write(span);

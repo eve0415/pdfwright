@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { comparison } from '../testing/byteComparison.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
-import { matchToken, tokenize } from './lz77.ts';
+import { matchToken, TokenBuffer, tokenize } from './lz77.ts';
 import { DISTANCE_BASE, DISTANCE_EXTRA, LENGTH_BASE, LENGTH_EXTRA } from './tables.ts';
 import { seededInput } from './testData.ts';
 
@@ -27,8 +27,9 @@ const decodeToken = (token: number): Token => {
 };
 
 const tokens = (data: Uint8Array, level: number): Array<Token> => {
-  const words = new Uint32Array(data.length);
-  const count = tokenize(data, level, words);
+  const buffer = new TokenBuffer();
+  tokenize(data, level, buffer);
+  const { words, count } = buffer;
   return [...words.subarray(0, count)].map(decodeToken);
 };
 
@@ -166,6 +167,29 @@ describe('LZ77 tokens', () => {
     const list = tokens(data, 9);
     expect(comparison(replay(list), data)).toStrictEqual([data.byteLength, -1]);
     expect(farMatches(list)).toStrictEqual([]);
+  });
+
+  it('keeps the same matches as full chains when the 32 KiB window wraps twice', () => {
+    const data = seededBytes(65_900, 52).map(byte => byte & 31);
+    data.copyWithin(65_536, 32_768, 33_026);
+    expect(tokens(data, 6)).toStrictEqual(referenceTokens(data, 6));
+  });
+
+  it('keeps the newest keys at the end of overlapping matches and across their boundary', () => {
+    const data = new TextEncoder().encode('abcde'.repeat(125) + 'FdeFabcde'.repeat(7));
+    for (const level of [1, 3, 6]) {
+      expect(tokens(data, level)).toStrictEqual(referenceTokens(data, level));
+    }
+  });
+
+  it('switches level one to four-byte matches after 8192 tokens and retains every skipped literal', () => {
+    // Alternating low and high bytes make each adjacent triple unique. The suffix has a repeat of three bytes, then a run of four.
+    const prefix = Uint8Array.from({ length: 8192 }, (_, i) => (i % 2 === 0 ? (i >>> 1) & 127 : 128 + (i >>> 8)));
+    const suffix = [31, 32, 33, 34, 31, 32, 33, 35, 51, 52, 53, 54];
+    const bytes = new Uint8Array([...prefix, ...suffix, 51, 52, 53, 54, ...seededBytes(300, 13)]);
+    const list = tokens(bytes, 1);
+    expect(list.slice(0, prefix.length + suffix.length + 1)).toStrictEqual([...prefix, ...suffix, [4, 4]]);
+    expect(comparison(replay(list), bytes)).toStrictEqual([bytes.length, -1]);
   });
 
   // RFC 1951, 3.2.5: match lengths run from 3 to 258.

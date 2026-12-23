@@ -1,5 +1,5 @@
 /**
- * For the pages this package's render revision test pins, identical input and options produce identical RGBA samples from renderPage and identical PNG bytes from encodePng in every supported runtime while this revision stays the same, and so do the fixed rows it reduces with resampleRows: 8-bit RGBA of 37 by 23 samples onto 10 by 7, 2-bit grey of 19 by 11 onto 6 by 5 and 16-bit RGB of 9 by 7 onto 4 by 3, which give identical codes, and the fixed rows it reduces with subsampleRows: 4-bit grey of 19 by 11 samples onto 6 by 5 and 8-bit RGBA of 37 by 23 onto 10 by 7, which give identical rows.
+ * For the pages this package's render revision test pins, identical input and options produce identical RGBA samples from renderPage and identical PNG bytes from encodePng in every supported runtime while this revision stays the same, and so does the PNG of a detailed page of 256 by 192 pixels it computes, and the fixed rows it reduces with resampleRows: 8-bit RGBA of 37 by 23 samples onto 10 by 7, 2-bit grey of 19 by 11 onto 6 by 5 and 16-bit RGB of 9 by 7 onto 4 by 3, which give identical codes, and the fixed rows it reduces with subsampleRows: 4-bit grey of 19 by 11 samples onto 6 by 5 and 8-bit RGBA of 37 by 23 onto 10 by 7, which give identical rows.
  *
  * - `fillRules` fills a star and two nested squares wound the same way under the nonzero and even-odd rules.
  * - `strokes` strokes open polylines with each cap and join, a dashed curve with round caps, and a filled and stroked rectangle.
@@ -44,4 +44,4 @@
  *
  * Raise this revision whenever identical input and options produce different pixels, PNG bytes or resampled codes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 28;
+export const RENDER_REVISION: number = 29;

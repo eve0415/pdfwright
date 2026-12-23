@@ -1006,6 +1006,22 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
   assert.deepEqual(outputs, expected.hashes, revisionMessage);
 });
 
+// 256 by 192 opaque pixels computed in integers, detailed enough that one deflate block holds more than 8,192 tokens, past which level 1 searches for matches another way.
+const detailedPage = (): Parameters<typeof encodePng>[0] => {
+  const [width, height] = [256, 192];
+  const rgba = Uint8ClampedArray.from({ length: width * height * 4 }, (_, at) => {
+    const x = Math.floor(at / 4) % width;
+    const y = Math.floor(at / 4 / width);
+    return at % 4 === 3 ? 255 : (x * x * 31 + y * y * 17 + Math.floor((x * y) / 7) + (at % 4) * 61) % 256;
+  });
+  return { width, height, rgba };
+};
+
+it('pins the PNG bytes of a detailed page', async () => {
+  expect(RENDER_REVISION, 'Set expected.revision to RENDER_REVISION and record the hashes for it.').toBe(expected.revision);
+  assert.equal(await sha256(encodePng(detailedPage())), expected.detailedPng, revisionMessage);
+});
+
 // The source rows of the pinned resampling: 8-bit RGBA of 37 by 23 samples onto 10 by 7, 2-bit grey of 19 by 11 onto 6 by 5, and 16-bit RGB of 9 by 7 onto 4 by 3, each ratio off whole samples on both axes and each value computed in integers.
 const resampleSources = (): Array<{ rows: Array<Uint8Array<ArrayBuffer>>; options: ResampleRowsOptions }> => {
   const rgba = Array.from({ length: 23 }, (_, y) =>

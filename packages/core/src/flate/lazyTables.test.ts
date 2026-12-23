@@ -52,12 +52,13 @@ describe('code tables built on first use', () => {
   });
 
   it('tokenizes a repeat on the first call of a fresh module', async () => {
-    const { tokenize } = await import('./lz77.ts');
+    const { TokenBuffer, tokenize } = await import('./lz77.ts');
     // 256 distinct bytes give no match inside the first half, so the second half is one match of length 256 at distance 256.
     const half = Uint8Array.from({ length: 256 }, (_, index) => index);
     const data = new Uint8Array([...half, ...half]);
-    const words = new Uint32Array(data.length);
-    const count = tokenize(data, 6, words);
+    const buffer = new TokenBuffer();
+    tokenize(data, 6, buffer);
+    const { words, count } = buffer;
     expect([...words.subarray(0, count)]).toStrictEqual([...half, referenceToken(256, 256)]);
   });
 

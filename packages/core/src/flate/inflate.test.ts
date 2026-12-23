@@ -142,6 +142,15 @@ describe('inflate output', () => {
     expect(output.length).toBe(1);
   });
 
+  it('keeps the prefix and the exact error offset when a match reaches before the start of the output', () => {
+    // Three literals and a three-byte match at distance three, followed by a match at distance seven with plenty of input left.
+    const raw = fixedBlock(fixedSymbol(17), fixedSymbol(43), fixedSymbol(97), fixedSymbol(257), fixedDistance(2), fixedSymbol(257), fixedDistance(5));
+    const input = zlib(concat([raw, new Uint8Array(12)]));
+    const output = new InflateOutput(100, undefined);
+    expect(decodeOutcome(() => inflateZlibInto(input, output))).toStrictEqual({ type: ParseError, reason: 'stream-data', offset: 7 });
+    expect(output.toUint8Array()).toStrictEqual(Uint8Array.of(17, 43, 97, 17, 43, 97));
+  });
+
   it('runs the stop checks once the literals written reach each further 65,536 bytes, before the byte that reaches it is written', () => {
     const bytes = literals(200_000);
     const seen: Array<number> = [];

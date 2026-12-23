@@ -735,12 +735,13 @@ const optionalContentOrder = (): Uint8Array<ArrayBuffer> => {
   return document.save().toBytes();
 };
 
-const imagePlanes = (): Uint8Array<ArrayBuffer> => {
+const imagePlanes = (level?: 1): Uint8Array<ArrayBuffer> => {
   // Wide enough that the colour plane fills more than one block of a flate run.
   const width = 300;
   const height = 240;
-  const color = createImagePlaneEncoder({ width, height, components: 4 });
-  const softMask = createImagePlaneEncoder({ width, height, components: 1 });
+  const options = level === undefined ? {} : { level };
+  const color = createImagePlaneEncoder({ width, height, components: 4 }, options);
+  const softMask = createImagePlaneEncoder({ width, height, components: 1 }, options);
   const colorRow = new Uint8Array(width * 4);
   const maskRow = new Uint8Array(width);
   for (let y = 0; y < height; y++) {
@@ -819,6 +820,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     optionalContentStates: optionalContentStates(),
     optionalContentOrder: optionalContentOrder(),
     imagePlanes: imagePlanes(),
+    fastImagePlanes: imagePlanes(1),
   };
   assert.deepEqual(await hashBytes(outputs), expected.hashes, revisionMessage);
 });

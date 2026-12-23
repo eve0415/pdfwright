@@ -20,6 +20,8 @@ export const huffmanEntry = (table: Uint32Array, rootBits: number, bits: number)
 };
 
 // Scratch for one table build at a time, written before it is read: each code bit-reversed, by symbol, and under each root prefix the longest code, which a build resets to 0 when it ends, and the offset of the prefix's subtable.
+const COUNTS = new Uint16Array(16);
+const NEXT = new Uint16Array(16);
 const REVERSED = new Uint16Array(1 << HUFFMAN_SYMBOL_BITS);
 const LONGEST = new Uint8Array(1 << HUFFMAN_ROOT_BITS);
 const STARTS = new Uint32Array(1 << HUFFMAN_ROOT_BITS);
@@ -30,16 +32,17 @@ export class Huffman {
    * Canonical codes (RFC 1951, 3.2.2) fill the code space from its start in order of length, an incomplete code leaving only the end unused, so every prefix that codes longer than the root share is filled by them but the last, and the subtables, each sized by its prefix's longest code, hold at most 408 entries for a code of at most 288 symbols: 920 with the root, where a single table of `1 << maxBits` entries has 32,768.
    */
   readonly table: Uint32Array;
-  private readonly rootBits: number;
+  readonly rootBits: number;
   private readonly maxBits: number;
   readonly empty: boolean;
   readonly shape: HuffmanShape;
 
-  constructor(codeLengths: ReadonlyArray<number>, offset: number) {
+  constructor(codeLengths: ArrayLike<number>, offset: number) {
     // RFC 1951, 3.2.2 assigns canonical codes by length and symbol order.
-    const counts = new Uint16Array(16);
+    const counts = COUNTS.fill(0);
     let maxBits = 0;
-    for (const length of codeLengths) {
+    for (let symbol = 0; symbol < codeLengths.length; symbol++) {
+      const length = codeLengths[symbol] ?? 0;
       if (length < 0 || length > 15) {
         throw new ParseError('invalid Huffman code length', offset, 'stream-data');
       }
@@ -48,8 +51,10 @@ export class Huffman {
         maxBits = Math.max(maxBits, length);
       }
     }
+    const nextCodes = NEXT;
     let space = 1;
-    for (let bits = 1; bits <= 15; bits++) {
+    for (let bits = 1; bits <= maxBits; bits++) {
+      nextCodes[bits] = (1 << bits) - 2 * space;
       space = space * 2 - (counts[bits] ?? 0);
       if (space < 0) {
         throw new ParseError('oversubscribed Huffman tree', offset, 'stream-data');
@@ -61,37 +66,28 @@ export class Huffman {
     const rootBits = Math.min(maxBits, HUFFMAN_ROOT_BITS);
     this.rootBits = rootBits;
     const rootSize = 1 << rootBits;
-    const nextCodes = new Uint16Array(16);
-    let code = 0;
-    for (let bits = 1; bits <= 15; bits++) {
-      code = (code + (counts[bits - 1] ?? 0)) << 1;
-      nextCodes[bits] = code;
-    }
-    // Each code, bit-reversed so that its first bit is bit 0 of a table index (RFC 1951, 3.1.1).
+    // Reverse codes once (RFC 1951, 3.1.1) and record the longest code below each prefix for sizing the subtables.
     const reversed = REVERSED;
-    for (let symbol = 0; symbol < codeLengths.length; symbol++) {
-      const length = codeLengths[symbol] ?? 0;
-      if (length > 0) {
-        reversed[symbol] = reverseBits(nextCodes[length] ?? 0, length);
-        nextCodes[length] = (nextCodes[length] ?? 0) + 1;
-      }
-    }
-    // The longest code under each root prefix that codes longer than the root share decides the size of that prefix's subtable.
     const longest = LONGEST;
     const starts = STARTS;
     const prefixes: Array<number> = [];
-    if (maxBits > rootBits) {
-      for (let symbol = 0; symbol < codeLengths.length; symbol++) {
-        const length = codeLengths[symbol] ?? 0;
-        if (length > rootBits) {
-          const prefix = (reversed[symbol] ?? 0) & (rootSize - 1);
-          const known = longest[prefix] ?? 0;
-          if (known === 0) {
-            prefixes.push(prefix);
-          }
-          if (length > known) {
-            longest[prefix] = length;
-          }
+    for (let symbol = 0; symbol < codeLengths.length; symbol++) {
+      const length = codeLengths[symbol] ?? 0;
+      if (length === 0) {
+        continue;
+      }
+      const code = nextCodes[length] ?? 0;
+      nextCodes[length] = code + 1;
+      const bits = reverseBits(code, length);
+      reversed[symbol] = bits;
+      if (length > rootBits) {
+        const prefix = bits & (rootSize - 1);
+        const known = longest[prefix] ?? 0;
+        if (known === 0) {
+          prefixes.push(prefix);
+        }
+        if (length > known) {
+          longest[prefix] = length;
         }
       }
     }

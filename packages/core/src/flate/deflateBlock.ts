@@ -66,10 +66,9 @@ const runLengthCodes = (lengths: ReadonlyArray<number>): Array<CodedValue> => {
 
 // Token layout: see matchToken in lz77.ts.
 const frequencies = (tokens: TokenList): [Array<number>, Array<number>] => {
-  const literal = Array.from({ length: 286 }, () => 0);
-  const distance = Array.from({ length: 30 }, () => 0);
+  const literal = Array<number>(286).fill(0);
+  const distance = Array<number>(30).fill(0);
   literal[256] = 1;
-  let matches = false;
   for (let index = 0; index < tokens.count; index++) {
     const token = tokens.words[index] ?? 0;
     const symbol = token & 511;
@@ -77,52 +76,58 @@ const frequencies = (tokens: TokenList): [Array<number>, Array<number>] => {
     if (symbol > 256) {
       const distanceSymbol = (token >>> 9) & 31;
       distance[distanceSymbol] = (distance[distanceSymbol] ?? 0) + 1;
-      matches = true;
     }
-  }
-  if (!matches) {
-    distance[0] = 1;
   }
   return [literal, distance];
 };
 
-const tokenBitCost = (tokens: TokenList, literal: Codebook, distance: Codebook): number => {
-  let bits = literal.lengths[256] ?? 0;
-  for (let index = 0; index < tokens.count; index++) {
-    const token = tokens.words[index] ?? 0;
-    const symbol = token & 511;
-    bits += literal.lengths[symbol] ?? 0;
-    if (symbol > 256) {
-      const distanceSymbol = (token >>> 9) & 31;
-      bits += (LENGTH_EXTRA[symbol - 257] ?? 0) + (distance.lengths[distanceSymbol] ?? 0) + (DISTANCE_EXTRA[distanceSymbol] ?? 0);
-    }
+// The end marker is already in the counts. The length and distance extras cost the same with either tree (RFC 1951, 3.2.5).
+const bitSavings = (counts: ReadonlyArray<number>, fixed: ReadonlyArray<number>, dynamic: ReadonlyArray<number>): number => {
+  let saved = 0;
+  for (let symbol = 0; symbol < counts.length; symbol++) {
+    saved += (counts[symbol] ?? 0) * ((fixed[symbol] ?? 0) - (dynamic[symbol] ?? 0));
   }
-  return bits;
+  return saved;
 };
 
 const writeSymbol = (writer: BitWriter, codes: Codebook, symbol: number): void => {
   writer.writeBits(codes.codes[symbol] ?? 0, codes.lengths[symbol] ?? 0);
 };
 
+// A code and its extra bits fit in one write with up to seven pending bits, except for distance codes longer than 12 bits.
 const writeTokens = (writer: BitWriter, tokens: TokenList, books: readonly [Codebook, Codebook]): void => {
+  const literal = books[0];
+  const distance = books[1];
   for (let index = 0; index < tokens.count; index++) {
     const token = tokens.words[index] ?? 0;
     const symbol = token & 511;
-    writeSymbol(writer, books[0], symbol);
-    if (symbol > 256) {
-      const distanceSymbol = (token >>> 9) & 31;
-      writer.writeBits((token >>> 14) & 31, LENGTH_EXTRA[symbol - 257] ?? 0);
-      writeSymbol(writer, books[1], distanceSymbol);
-      writer.writeBits(token >>> 19, DISTANCE_EXTRA[distanceSymbol] ?? 0);
+    const code = literal.codes[symbol] ?? 0;
+    const bits = literal.lengths[symbol] ?? 0;
+    if (symbol < 256) {
+      writer.writeBits(code, bits);
+      continue;
+    }
+    writer.writeBits(code | (((token >>> 14) & 31) << bits), bits + (LENGTH_EXTRA[symbol - 257] ?? 0));
+    const distanceSymbol = (token >>> 9) & 31;
+    const distanceCode = distance.codes[distanceSymbol] ?? 0;
+    const distanceBits = distance.lengths[distanceSymbol] ?? 0;
+    const extra = DISTANCE_EXTRA[distanceSymbol] ?? 0;
+    if (distanceBits + extra <= 25) {
+      writer.writeBits(distanceCode | ((token >>> 19) << distanceBits), distanceBits + extra);
+    } else {
+      writer.writeBits(distanceCode, distanceBits);
+      writer.writeBits(token >>> 19, extra);
     }
   }
-  writeSymbol(writer, books[0], 256);
+  writeSymbol(writer, literal, 256);
 };
 
-export const writeCompressedBlock = (writer: BitWriter, tokens: TokenList, final: boolean): void => {
+// Write the dynamic header only when its codes save more bits than the header costs.
+const dynamicCodebooks = (writer: BitWriter, tokens: TokenList, final: boolean): [Codebook, Codebook] | undefined => {
   const counts = frequencies(tokens);
   const literalLengths = buildCodeLengths(counts[0], 15);
-  const distanceLengths = buildCodeLengths(counts[1], 15);
+  // Give a literal-only block a single one-bit distance code for its header, with no occurrences in the cost calculation.
+  const distanceLengths = counts[1].some(count => count > 0) ? buildCodeLengths(counts[1], 15) : [1];
   let literalCount = literalLengths.length;
   while (literalCount > 257 && literalLengths[literalCount - 1] === 0) {
     literalCount--;
@@ -131,29 +136,29 @@ export const writeCompressedBlock = (writer: BitWriter, tokens: TokenList, final
   while (distanceCount > 1 && distanceLengths[distanceCount - 1] === 0) {
     distanceCount--;
   }
-  const books: [Codebook, Codebook] = [makeCodebook(literalLengths), makeCodebook(distanceLengths)];
+  const saved = bitSavings(counts[0], FIXED_LITERAL_LENGTHS, literalLengths) + bitSavings(counts[1], FIXED_DISTANCE_LENGTHS, distanceLengths);
+  // Even before run codes, the dynamic header needs 14 bits and at least four three-bit code lengths (RFC 1951, 3.2.7).
+  if (saved <= 14 + 4 * 3) {
+    return undefined;
+  }
   const runs = runLengthCodes([...literalLengths.slice(0, literalCount), ...distanceLengths.slice(0, distanceCount)]);
   const codeFrequencies = Array.from({ length: 19 }, () => 0);
   for (const run of runs) {
     codeFrequencies[run.symbol] = (codeFrequencies[run.symbol] ?? 0) + 1;
   }
   const codeLengths = buildCodeLengths(codeFrequencies, 7);
-  const codeBook = makeCodebook(codeLengths);
   let codeCount = CODE_LENGTH_ORDER.length;
   while (codeCount > 4 && codeLengths[CODE_LENGTH_ORDER[codeCount - 1] ?? 0] === 0) {
     codeCount--;
   }
-  let dynamicBits = 3 + 5 + 5 + 4 + codeCount * 3 + tokenBitCost(tokens, books[0], books[1]);
+  let headerBits = 14 + codeCount * 3;
   for (const run of runs) {
-    dynamicBits += (codeLengths[run.symbol] ?? 0) + run.extraBits;
+    headerBits += (codeLengths[run.symbol] ?? 0) + run.extraBits;
   }
-  const fixedBooks = fixedCodebooks();
-  const fixedBits = 3 + tokenBitCost(tokens, fixedBooks[0], fixedBooks[1]);
-  if (fixedBits <= dynamicBits) {
-    writer.writeBits((final ? 1 : 0) | 2, 3);
-    writeTokens(writer, tokens, fixedBooks);
-    return;
+  if (saved <= headerBits) {
+    return undefined;
   }
+  const codeBook = makeCodebook(codeLengths);
   writer.writeBits((final ? 1 : 0) | 4, 3);
   writer.writeBits(literalCount - 257, 5);
   writer.writeBits(distanceCount - 1, 5);
@@ -165,5 +170,13 @@ export const writeCompressedBlock = (writer: BitWriter, tokens: TokenList, final
     writeSymbol(writer, codeBook, run.symbol);
     writer.writeBits(run.extra, run.extraBits);
   }
-  writeTokens(writer, tokens, books);
+  return [makeCodebook(literalLengths), makeCodebook(distanceLengths)];
+};
+
+export const writeCompressedBlock = (writer: BitWriter, tokens: TokenList, final: boolean): void => {
+  const books = dynamicCodebooks(writer, tokens, final);
+  if (books === undefined) {
+    writer.writeBits((final ? 1 : 0) | 2, 3);
+  }
+  writeTokens(writer, tokens, books ?? fixedCodebooks());
 };
