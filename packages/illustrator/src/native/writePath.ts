@@ -82,7 +82,13 @@ const writeSubpath = (writer: NativeWriter, subpath: Subpath, ends: SubpathEnds,
   const [startX, startY] = ends.start.text;
   writer.line(`${startX} ${startY} m`);
   const segments = cubicSegments(subpath);
-  const anchors = subpathAnchors(subpath, segments, ends.closingLine);
+  const anchors = subpathAnchors(subpath, segments, {
+    closingLine: ends.closingLine,
+    written: point => {
+      const [x, y] = formatNativePoint(point, yOffset);
+      return [Number(x), Number(y)];
+    },
+  });
   for (const [index, segment] of segments.entries()) {
     const [x, y] = formatSegmentEnd(segment.to, ends, yOffset);
     const smooth = anchors[index] === 'smooth';
