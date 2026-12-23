@@ -51,6 +51,48 @@ describe('soft masks', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
+  it('repeats decoded grey rows with their own alpha when enlarged and mirrored', () => {
+    const page = renderImagePage({
+      width: 2,
+      height: 4,
+      content: '-2 0 0 4 2 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 2/Decode[1 0]/SMask 101 0 R', Uint8Array.of(0x10, 0xb0)),
+        softMask(101, '/Width 2/Height 2/BitsPerComponent 8', Uint8Array.of(255, 77, 0, 200)),
+      ],
+    });
+    const top: Array<Rgba> = [
+      [170, 170, 170, 77],
+      [255, 255, 255, 255],
+    ];
+    const bottom: Array<Rgba> = [[0, 0, 0, 200], CLEAR];
+    expect([...page.rgba]).toStrictEqual(rgbaRows(top, top, bottom, bottom));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('reads the same cropped columns from byte RGB samples and a soft mask', () => {
+    // The page shows source columns 2 and 3, with one more column on each side in the sampling window.
+    const page = renderImagePage({
+      width: 2,
+      height: 1,
+      content: '6 0 0 1 -2 0 cm /Im1 Do',
+      objects: [
+        imageObject(
+          100,
+          '/Width 6/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 101 0 R',
+          Uint8Array.from({ length: 18 }, (_, i) => 10 * i),
+        ),
+        softMask(101, '/Width 6/Height 1/BitsPerComponent 8', Uint8Array.of(1, 2, 113, 201, 5, 6)),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([
+        [60, 70, 80, 113],
+        [90, 100, 110, 201],
+      ]),
+    );
+  });
+
   it('removes the Matte the colours were blended with, in each component, clamped to the codes', () => {
     // The Matte 0.2 0.6 1 is the codes m = 51, 153 and 255, and a stored component c′ of a sample of alpha a is c = m + (c′ − m) × 255 / a.
     // Alpha 77, c′ 100 120 230: 51 + 49 × 255 / 77 = 213.27 → 213, 153 − 33 × 255 / 77 = 43.71 → 44, 255 − 25 × 255 / 77 = 172.21 → 172.

@@ -134,6 +134,23 @@ describe('compositeBand', () => {
     }).toThrow(RangeError);
   });
 
+  it.each([
+    { left: 0.5, top: 0, right: 2, bottom: 2 },
+    { left: 0, top: 0.5, right: 2, bottom: 2 },
+    { left: 0, top: 0, right: 1.5, bottom: 2 },
+    { left: 0, top: 0, right: 2, bottom: 1.5 },
+  ])('refuses fractional bounds %j even when the band has an integer area', bounds => {
+    const rgba = backdrop();
+    const three = Uint8Array.of(16, 57, 255);
+    expect(() => {
+      compositeBand(rgba, 4, bounds, three, colour);
+    }).toThrow(RangeError);
+    expect(() => {
+      compositeColours(rgba, 4, bounds, three, new Uint8Array(12), 255);
+    }).toThrow(RangeError);
+    expect(rgba).toStrictEqual(backdrop());
+  });
+
   it("refuses a coverage whose length is not the band's area, or a band that starts before the buffer", () => {
     const rgba = backdrop();
     expect(() => {

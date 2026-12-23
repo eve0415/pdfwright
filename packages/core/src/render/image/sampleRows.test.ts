@@ -405,6 +405,35 @@ describe('openSampleRows', () => {
     });
 
     it.each([
+      ['no filter', ''],
+      ['only an identity Crypt filter', '/Filter/Crypt'],
+    ])('copies the rows of a stream with %s, whose bytes the caller can detach while a mask is read', (_, filter) => {
+      const { internals, streams } = load([{ dictionary: `/Width 4/Height 3/BitsPerComponent 8${filter}`, data: Uint8Array.from(SAMPLES) }]);
+      const { result } = measured(() => {
+        const step = rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 4, height: 3, channels: 1, bits: 8 }))).next();
+        return step.done === true ? undefined : { samples: [...step.value], held: step.value.buffer.byteLength };
+      });
+      // A row that borrowed the file's bytes would hold the whole file.
+      expect(result).toStrictEqual({ samples: SAMPLES.slice(0, 4), held: 4 });
+    });
+
+    it('reads rows in a single inflated chunk without allocating a buffer for each', () => {
+      const { internals, streams } = load([{ dictionary: '/Width 4/Height 3/BitsPerComponent 8/Filter/FlateDecode', data: flate(SAMPLES) }]);
+      const buffers = new Set<ArrayBufferLike>();
+      const result = measured(() => {
+        const rows = rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 4, height: 3, channels: 1, bits: 8 })));
+        const samples: Array<number> = [];
+        for (let step = rows.next(); step.done !== true; step = rows.next()) {
+          buffers.add(step.value.buffer);
+          samples.push(...step.value);
+        }
+        return samples;
+      });
+      expect(result.result).toStrictEqual(SAMPLES);
+      expect(buffers.size).toBe(1);
+    });
+
+    it.each([
       ['an indirect 1', '/DecodeParms<</Predictor 99 0 R>>'],
       ['null', '/DecodeParms<</Predictor null>>'],
     ])('inflates once, reserving nothing against the memory, a stream whose Predictor is %s, as one without a predictor', (_case, parameters) => {

@@ -41,34 +41,40 @@ const halfCorners = ([a, b, c, d, e, f]: Matrix, tolerance: number): ReadonlyArr
   ].map(([u = 0, v = 0]) => ({ x: (a * u + c * v + e) * 0.5, y: onCentre(b * u + d * v + f, tolerance) * 0.5 }));
 
 /**
- * The columns of device row `row` whose pixel centres lie within the unit square mapped by `toDevice` (ISO 32000-1:2008, 10.6.4: "only those pixels whose centres lie within the region shall be painted"), or undefined when the row's centre line misses it.
+ * Returns a function giving the columns of each device row whose pixel centres lie within the unit square mapped by `toDevice` (ISO 32000-1:2008, 10.6.4: "only those pixels whose centres lie within the region shall be painted"), or undefined when the row's centre line misses it.
  * A centre on the region's boundary belongs to the side the device grid puts after it: one on a left or top edge is inside, one on a right or bottom edge outside, device y growing downwards. The rule is decided in device space, whatever the orientation of the image, so two images that share an edge share each centre on it between them, the one to the right or below taking it, even when one of them is mirrored.
  * Each edge crosses the centre line from its upper end, so that the crossing an edge gives is the same whichever image's square it bounds, and a crossing or a corner within `tolerance` device pixels of a pixel centre (gridTolerance) is moved onto it, so that the same holds when the two squares reach the edge through different arithmetic.
  */
-export const coveredColumns = (toDevice: Matrix, row: number, tolerance: number): CoveredColumns | undefined => {
+export const coveredColumns = (toDevice: Matrix, tolerance: number): ((row: number) => CoveredColumns | undefined) => {
   const corners = halfCorners(toDevice, tolerance);
-  const centre = (row + 0.5) * 0.5;
-  let from = Number.POSITIVE_INFINITY;
-  let to = Number.NEGATIVE_INFINITY;
+  // Every row crosses the same edges. Order each once from the upper end, ignoring horizontal edges.
+  const edges: Array<{ upper: Point; lower: Point }> = [];
   for (let index = 0; index < 4; index++) {
     const p = corners[index];
     const q = corners[(index + 1) % 4];
     if (p === undefined || q === undefined || p.y === q.y) {
       continue;
     }
-    const [upper, lower] = p.y < q.y ? [p, q] : [q, p];
-    // A centre line through the upper end of an edge crosses it, and one through the lower end does not, so each vertex is crossed once.
-    if (upper.y <= centre && centre < lower.y) {
-      const x = onCentre(2 * (upper.x + ((centre - upper.y) / (lower.y - upper.y)) * (lower.x - upper.x)), tolerance);
-      from = Math.min(from, x);
-      to = Math.max(to, x);
+    edges.push(p.y < q.y ? { upper: p, lower: q } : { upper: q, lower: p });
+  }
+  return row => {
+    const centre = (row + 0.5) * 0.5;
+    let from = Number.POSITIVE_INFINITY;
+    let to = Number.NEGATIVE_INFINITY;
+    for (const { upper, lower } of edges) {
+      // A centre line through the upper end of an edge crosses it, and one through the lower end does not, so each vertex is crossed once.
+      if (upper.y <= centre && centre < lower.y) {
+        const x = onCentre(2 * (upper.x + ((centre - upper.y) / (lower.y - upper.y)) * (lower.x - upper.x)), tolerance);
+        from = Math.min(from, x);
+        to = Math.max(to, x);
+      }
     }
-  }
-  if (!(from < to)) {
-    return undefined;
-  }
-  // Column k's centre is k + 0.5, so the columns with from ≤ k + 0.5 < to are those from ⌈from − 0.5⌉ up to, not including, ⌈to − 0.5⌉; adding 0 turns the −0 that ⌈−0.5⌉ gives into 0.
-  return { first: Math.ceil(from - 0.5) + 0, end: Math.ceil(to - 0.5) + 0 };
+    if (!(from < to)) {
+      return undefined;
+    }
+    // Column k's centre is k + 0.5, so the columns with from ≤ k + 0.5 < to are those from ⌈from − 0.5⌉ up to, not including, ⌈to − 0.5⌉; adding 0 turns the −0 that ⌈−0.5⌉ gives into 0.
+    return { first: Math.ceil(from - 0.5) + 0, end: Math.ceil(to - 0.5) + 0 };
+  };
 };
 
 /**
@@ -203,9 +209,10 @@ export const hairlineOf = ([a, b, c, d, e, f]: Matrix): Hairline | undefined => 
 // Sets each pixel of `band` whose centre the square `toDevice` maps covers (coveredColumns) to 255 in `coverage`, and returns whether it set any.
 const coverCentres = (toDevice: Matrix, band: Bounds, coverage: Uint8Array, tolerance: number): boolean => {
   const width = band.right - band.left;
+  const columnsAt = coveredColumns(toDevice, tolerance);
   let covered = false;
   for (let y = band.top; y < band.bottom; y++) {
-    const columns = coveredColumns(toDevice, y, tolerance);
+    const columns = columnsAt(y);
     if (columns === undefined) {
       continue;
     }

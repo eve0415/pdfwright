@@ -291,6 +291,14 @@ const EIGHT = [
 ];
 
 describe('resampling', () => {
+  it('takes the cell to the right on a mirrored boundary even when the first row misses the image', () => {
+    // The top edge is at device y = 0.75, below the first row's centres. The centre at x = 1.5 belongs to source column 0 on every covered row.
+    const page = drawn(3, 4, '-3 0 0 3 3 0.25 cm /Im1 Do', '/Width 2/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(10, 20, 30, 40, 50, 60));
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([CLEAR, CLEAR, CLEAR], [grey(20), grey(10), grey(10)], [grey(40), grey(30), grey(30)], [grey(60), grey(50), grey(50)]),
+    );
+  });
+
   it('reduces 8 by 8 samples into 4 by 4 pixels as the mean of each 2 by 2 block, rounded half up', () => {
     // The grid has min(8, ceil(1 / 0.25)) = 4 cells along each axis, and each pixel centre (x + 0.5) / 4 falls on the centre of cell x, so each pixel is one block's mean.
     // Block sums, rows top to bottom: 128 453 778 331, 342 775 444 625, 552 333 626 403, 766 399 548 697; divided by 4 they are 32, 113.25, 194.5, 82.75 and so on, rounded half up to the pixels below (194.5 → 195, 85.5 → 86, 156.5 → 157, 191.5 → 192).

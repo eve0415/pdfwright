@@ -202,12 +202,17 @@ interface Smoothing {
   readonly rows: boolean;
 }
 
-/** A reduced plane: `channels` bytes a cell of the grid's window, rows top to bottom, and how it is sampled. */
+/** The cells of the reduced window, rows top to bottom, and how they are sampled. A separate mask keeps one alpha byte per cell. */
 interface Plane {
   readonly grid: CellGrid;
   readonly cells: Uint8Array;
-  readonly channels: number;
   readonly smooth: Smoothing;
+}
+
+interface ColourPlane extends Plane {
+  readonly nearest: boolean;
+  // Only for one component sampled by nearest selection. Each row then stores its codes followed by its alpha bytes instead of RGBA.
+  readonly expand: SampleRowConverter | undefined;
 }
 
 // How a plane of `width` by `height` samples on `grid` is sampled: an axis enlarged or drawn at its size, one cell a sample, is interpolated bilinearly only when the image asks for interpolation (ISO 32000-1:2008, 8.9.5.3, which disables it by default) and otherwise takes its nearest sample, the one whose cell the pixel centre falls in (10.6.4); an axis reduced onto fewer cells than samples takes the cell the pixel centre falls in, a box average, whether or not interpolation is asked for, so that a reduced image is not softened a second time.
@@ -336,7 +341,7 @@ const composite = (
   toDevice: Matrix,
   fromDevice: Matrix,
   alpha: number,
-  colour: Plane,
+  colour: ColourPlane,
   mask: Plane | undefined,
   fill: Srgb | undefined,
 ): void => {
@@ -350,6 +355,44 @@ const composite = (
     const [a, b, c, d, e, f] = fromDevice;
     const axes = axesOf(toDevice, fromDevice);
     const tolerance = gridTolerance(page);
+    const { grid, cells } = colour;
+    const columns = grid.window.columns.end - grid.window.columns.start;
+    if (colour.nearest) {
+      const indices = allocate(Uint32Array, width, "an image's sampled columns");
+      for (let i = 0; i < width; i++) {
+        const x = band.left + i + 0.5;
+        indices[i] = position(a * x + e, grid.columns, grid.window.columns, false, axes.columns, x, band.top + 1.5, tolerance);
+      }
+      // Expand at most one row of codes at a time, within the four bytes per column reserved alongside the reducer.
+      const { expand } = colour;
+      const rgba = expand === undefined ? cells : allocate(Uint8Array, columns * 4, "a row of an image's colours");
+      const source = new Uint32Array(rgba.buffer, rgba.byteOffset, rgba.length / 4);
+      const sampled = new Uint32Array(colours.buffer, colours.byteOffset, colours.length / 4);
+      let previous = -1;
+      for (let y = band.top; y < band.bottom; y++) {
+        const centreY = y + 0.5;
+        const row = position(1 - (d * centreY + f), grid.rows, grid.window.rows, false, axes.rows, band.left + 0.5, centreY, tolerance);
+        if (row !== previous) {
+          let offset = row * columns;
+          if (expand !== undefined) {
+            const start = offset * 2;
+            expand(cells.subarray(start, start + columns), rgba, columns);
+            for (let i = 0; i < columns; i++) {
+              rgba[i * 4 + 3] = cells[start + columns + i] ?? 0;
+            }
+            offset = 0;
+          }
+          // Copy all four bytes together, with the same byte order on both sides. Coverage is applied by the target.
+          for (let i = 0; i < width; i++) {
+            sampled[i] = source[offset + (indices[i] ?? 0)] ?? 0;
+          }
+          previous = row;
+        }
+        const start = (y - band.top) * width;
+        target.compositeColours({ left: band.left, top: y, right: band.right, bottom: y + 1 }, coverage.subarray(start, start + width), colours, alpha);
+      }
+      return;
+    }
     for (let y = band.top; y < band.bottom; y++) {
       const centreY = y + 0.5;
       const start = (y - band.top) * width;
@@ -702,13 +745,28 @@ const drawCovered = (
     }
     page.memory.reserve(reserved);
     try {
-      const colourPlane: Plane = {
-        grid,
-        cells: allocate(Uint8Array, windowCells(grid) * 4, "an image's cells"),
-        channels: 4,
-        smooth: smoothingOf(grid, description.width, description.height, description.interpolate),
-      };
-      const failures = [...readColour(page, plan, source, lockStep, colourPlane, { indices, ownBits, matte, reducerChannels })];
+      const smooth = smoothingOf(grid, description.width, description.height, description.interpolate);
+      const { band } = part;
+      // For axis-aligned nearest sampling, each column is the same on every covered row and each row is the same across all columns.
+      // An interior row keeps the centre between the two ends of each vertical boundary even after snapping them to pixel centres (pastLine).
+      // The column indices fit in the reservation of the finished reducer, even at its smallest channel count.
+      const nearest =
+        fromDevice[1] === 0 &&
+        fromDevice[2] === 0 &&
+        image.toDevice[1] === 0 &&
+        image.toDevice[2] === 0 &&
+        !smooth.columns &&
+        !smooth.rows &&
+        maskGrid === undefined &&
+        space !== undefined &&
+        band.bottom - band.top >= 3 &&
+        (band.right - band.left) * 4 <= BoxReducer.bytes(cells, 1);
+      // One component converts every possible code when the converter is built. Only its table lookup can wait until sampling.
+      const compact = nearest && channels === 1 && !indices;
+      const data = allocate(Uint8Array, windowCells(grid) * (compact ? 2 : 4), "an image's cells");
+      const converter = space === undefined ? undefined : makeConverter(page, plan, space, indices || ownBits ? source.bits : 8, windowCells(grid));
+      const colourPlane: ColourPlane = { grid, cells: data, smooth, nearest, expand: compact ? converter : undefined };
+      const failures = [...readColour(page, plan, source, lockStep, colourPlane, { indices, converter, ownBits, matte, reducerChannels })];
       source.rows.return?.(undefined);
       lockStep?.rows.return?.(undefined);
       // A mask of another size is read after the image's rows, unless a limit that bounds one image ended them; where the image's damage already gives the placeholder, its rows are read only to learn whether it is damaged too.
@@ -717,7 +775,6 @@ const drawCovered = (
         maskPlane = {
           grid: maskGrid,
           cells: allocate(Uint8Array, windowCells(maskGrid), "an image mask's cells"),
-          channels: 1,
           smooth: smoothingOf(maskGrid, mask.image.width, mask.image.height, description.interpolate),
         };
         const maskRead = readMask(page, fromDevice, mask, maskPlane, maskSource, !failures.some(failure => failure.kind === 'placeholder'));
@@ -749,34 +806,54 @@ const drawCovered = (
 /** How the samples of one image become cells. */
 interface ColourReading {
   readonly indices: boolean;
+  readonly converter: SampleRowConverter | undefined;
   readonly ownBits: boolean;
   readonly matte: ReadonlyArray<number> | undefined;
   readonly reducerChannels: number;
 }
 
-// Reads the image's rows into its colour plane, with a mask of its size read row by row beside them, each image row before the mask's: each row unpacked to codes or indices, masked by its colour key or its mask's alpha, its Matte removed, and an image that reads indices converted to sRGB, then reduced; each finished row of cells converted to sRGB. Charges each row's samples as cells before reducing them.
+// A row already in bytes can be read in place until the decoder advances. Only a cropped row needs a view.
+const byteWindow = (row: Uint8Array, columns: Span, channels: number): Uint8Array =>
+  columns.start === 0 && columns.end * channels === row.length ? row : row.subarray(columns.start * channels, columns.end * channels);
+
+// An 8-bit soft mask with the default Decode already holds the alpha bytes (ISO 32000-1:2008, 8.9.5.2 and 11.6.5.3).
+const maskReader = (columns: Span, bits: number, mask: MaskPlan, what: string): ((row: Uint8Array) => Uint8Array) => {
+  if (bits === 8 && !mask.stencil && mask.decode[0] === 0 && mask.decode[1] === 1) {
+    return row => byteWindow(row, columns, 1);
+  }
+  const alpha = allocate(Uint8Array, columns.end - columns.start, what);
+  return row => {
+    alphaRow(row, columns, bits, mask.decode, mask.stencil, alpha);
+    return alpha;
+  };
+};
+
+// Reads the image's rows into its colour plane, with a mask of its size read row by row beside them, each image row before the mask's: each row unpacked to codes or indices, masked by its colour key or its mask's alpha, its Matte removed, and an image that reads indices converted to sRGB, then reduced. Each finished row converts to sRGB unless saved for a later table lookup. Charges each row's samples as cells before reducing them.
 // Returns the failures that ended the reading, in the order they were found: after damage to the image's data or the mask's, the other stream is read on to the same last row, each row charged as readRows charges it and none drawn, only to learn whether it is damaged too; a limit that bounds one image ends both at once.
 const readColour = (
   page: PageRender,
   plan: ImagePlan,
   source: Extract<SampleRows, { readonly kind: 'rows' }>,
   lockStep: Extract<SampleRows, { readonly kind: 'rows' }> | undefined,
-  plane: Plane,
+  plane: ColourPlane,
   reading: ColourReading,
 ): ReadonlyArray<Failure> => {
   const { space, channels, mask } = plan;
-  const { indices, ownBits, matte, reducerChannels } = reading;
+  const { indices, converter, ownBits, matte, reducerChannels } = reading;
   const { grid, cells } = plane;
   const { window } = grid;
   const width = window.columns.end - window.columns.start;
-  const converter = space === undefined ? undefined : makeConverter(page, plan, space, indices || ownBits ? source.bits : 8, windowCells(grid));
-  const conversion = allocate(Uint8Array, width * 4, "a row of an image's converted cells");
   const reducer = new BoxReducer(source.width, source.height, grid, reducerChannels, (row, codes, alpha) => {
+    if (plane.expand !== undefined) {
+      const start = (row - window.rows.start) * width * 2;
+      cells.set(codes, start);
+      cells.set(alpha, start + width);
+      return;
+    }
     const offset = (row - window.rows.start) * width * 4;
     const out = cells.subarray(offset, offset + width * 4);
     if (converter !== undefined && !indices) {
-      converter(codes, conversion, width);
-      out.set(conversion);
+      converter(codes, out, width);
     } else if (indices) {
       for (let cell = 0; cell < width; cell++) {
         out[cell * 4] = codes[cell * 3] ?? 0;
@@ -790,11 +867,16 @@ const readColour = (
   });
   const { columns } = reducer;
   const samples = columns.end - columns.start;
-  const codes = allocate(Uint8Array, samples * channels, "a row of an image's codes");
+  // Removing a Matte changes the codes, so keep a private row for that even at eight bits.
+  const unpacked =
+    source.bits === 8 && matte === undefined && space !== undefined ? undefined : allocate(Uint8Array, samples * channels, "a row of an image's codes");
   const srgb = indices ? allocate(Uint8Array, samples * 4, "a row of an image's colours") : undefined;
   const packed = indices ? allocate(Uint8Array, samples * 3, "a row of an image's packed colours") : undefined;
-  const alpha =
-    plan.colourKey !== undefined || lockStep !== undefined || space === undefined ? allocate(Uint8Array, samples, "a row of an image's alpha") : undefined;
+  const readAlpha =
+    mask !== undefined && lockStep !== undefined && space !== undefined
+      ? maskReader(columns, mask.image.bitsPerComponent, mask, "a row of an image's alpha")
+      : undefined;
+  const ownAlpha = plan.colourKey !== undefined || space === undefined ? allocate(Uint8Array, samples, "a row of an image's alpha") : undefined;
   const mode = indices || ownBits ? 'indices' : 'codes';
   // Whether the error that ended the reading came from the mask's rows, read in step with the image's, and how many of the mask's rows were read.
   const failed = { mask: false, maskRows: 0 };
@@ -814,17 +896,18 @@ const readColour = (
       return;
     }
     page.charges.cells(samples * channels);
+    const codes = unpacked ?? byteWindow(row, columns, channels);
+    const alpha = maskRow !== undefined && readAlpha !== undefined ? readAlpha(maskRow) : ownAlpha;
     if (space === undefined && alpha !== undefined) {
       alphaRow(row, columns, 1, plan.stencilDecode, true, alpha);
       reducer.add(index, codes, alpha);
       return;
     }
-    unpackRow(row, columns, channels, source.bits, mode, codes);
+    if (unpacked !== undefined) {
+      unpackRow(row, columns, channels, source.bits, mode, unpacked);
+    }
     if (plan.colourKey !== undefined && alpha !== undefined) {
       colourKeyRow(row, columns, channels, source.bits, plan.colourKey, alpha);
-    }
-    if (maskRow !== undefined && mask !== undefined && alpha !== undefined) {
-      alphaRow(maskRow, columns, mask.image.bitsPerComponent, mask.decode, mask.stencil, alpha);
     }
     if (matte !== undefined && alpha !== undefined) {
       unblendRow(codes, alpha, channels, matte);
@@ -895,14 +978,13 @@ const readMask = (
     });
     const samples = reducer.columns.end - reducer.columns.start;
     const zeros = allocate(Uint8Array, samples, "a row of an image mask's codes");
-    const alpha = allocate(Uint8Array, samples, "a row of an image mask's alpha");
+    const readAlpha = maskReader(reducer.columns, source.bits, mask, "a row of an image mask's alpha");
     const read = readRows(page, source.rows, reducer.rows.end, (row, index) => {
       if (!draw || index < reducer.rows.start) {
         return;
       }
       page.charges.cells(samples);
-      alphaRow(row, reducer.columns, source.bits, mask.decode, mask.stencil, alpha);
-      reducer.add(index, zeros, alpha);
+      reducer.add(index, zeros, readAlpha(row));
     });
     // A mask none of whose rows is read gives no alpha anywhere, so nothing of the image could be drawn: the placeholder is drawn, as for an image whose own data is damaged before its first row and as for a mask of its size read row by row with it.
     const damage = read.damage === undefined ? undefined : ofMask(read.damage, mask);

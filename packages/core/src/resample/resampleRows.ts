@@ -48,7 +48,7 @@ const positive = (name: string, value: unknown): number => {
  *
  * The codes are averaged as given, so a caller applies what maps them to colours after it reduces them. Decode (ISO 32000-1:2008, 8.9.5.2) is linear and applies after averaging: a DeviceGray image with `/Decode [1 0]` reads code 0 as white, so its reduced code c stands for the grey 1 − c / 255. An Indexed image's samples are indices into its lookup table (8.6.6.3), which cannot be averaged: the caller expands them through the table first, recognising them by the layout's `colorSpaceFamily`, and passes the base space's codes, or reduces the indices themselves with `subsampleRows`, which keeps the image Indexed. A 16-bit `decodePng` result is a `Uint16Array` in the platform's byte order, so the caller writes each value as two bytes, high byte first, to pass it here; its codes are then rounded, where `pngToRgba8` takes the high byte, so the two can differ by one.
  *
- * Only reduction is offered: a target larger than the source on either axis is refused (CWE-770). Besides the rows it yields, a call holds working sums, three rows of `targetWidth` target samples of `components + 1` doubles and one row of codes, about 25 × `targetWidth` × (`components` + 1) bytes, and one source row unpacked to one byte for each value, which it allocates when the first row is asked for.
+ * Only reduction is offered: a target larger than the source on either axis is refused (CWE-770). Besides the rows it yields, a call holds working sums, two rows of `targetWidth` target samples of `components + 1` doubles and one row of codes, about 17 × `targetWidth` × (`components` + 1) bytes, and one source row unpacked to one byte for each value, which it allocates when the first row is asked for.
  *
  * The call checks its arguments and refuses before asking the rows for anything. It then asks the source for exactly `height` rows, one each time a target row needs it, and closes it with `return()` after the last, before yielding the last target row; the source is also closed when the caller stops the generator early or a row is refused. A source that ends before `height` rows yields the target rows already complete and then throws `ParseError` with reason `image-truncated`, whose `offset` is the bytes of the rows received. An error the source throws propagates unchanged after the target rows complete before it.
  *
@@ -111,7 +111,9 @@ export const resampleRows = (rows: Iterable<Uint8Array>, options: ResampleRowsOp
       const out = allocate(Uint8Array, targetWidth * channels, 'a resampled row');
       if (alpha) {
         for (let cell = 0; cell < targetWidth; cell++) {
-          out.set(cellCodes.subarray(cell * components, (cell + 1) * components), cell * channels);
+          for (let component = 0; component < components; component++) {
+            out[cell * channels + component] = cellCodes[cell * components + component] ?? 0;
+          }
           out[cell * channels + components] = cellAlpha[cell] ?? 0;
         }
       } else {

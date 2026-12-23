@@ -65,12 +65,17 @@ const positive = (name: string, value: unknown): number => {
 
 // Writes into `out` the samples of `row` the target columns take, packed as the source packs them, leaving the pad bits of a fresh row zero (ISO 32000-1:2008, 8.9.3).
 const pick = (row: Uint8Array, width: number, targetWidth: number, channels: number, bits: number, out: Uint8Array): void => {
-  const columns = nearestSteps(width, targetWidth);
+  // floor((i + 1/2) × width / targetWidth) is unchanged by dropping a half unit from the numerator.
+  // The numerator stays below width × targetWidth, a safe integer, so division cannot round a non-integer up to the next integer (the gap is at least 1 / targetWidth).
+  const centre = Math.floor(width / 2);
   if (bits >= 8) {
     const sampleBytes = (channels * bits) / 8;
+    let at = 0;
     for (let target = 0; target < targetWidth; target++) {
-      const from = columns.next() * sampleBytes;
-      out.set(row.subarray(from, from + sampleBytes), target * sampleBytes);
+      const from = Math.floor((target * width + centre) / targetWidth) * sampleBytes;
+      for (let byte = 0; byte < sampleBytes; byte++) {
+        out[at++] = row[from + byte] ?? 0;
+      }
     }
     return;
   }
@@ -78,7 +83,7 @@ const pick = (row: Uint8Array, width: number, targetWidth: number, channels: num
   let at = 0;
   let shift = 8 - bits;
   for (let target = 0; target < targetWidth; target++) {
-    const first = columns.next() * channels;
+    const first = Math.floor((target * width + centre) / targetWidth) * channels;
     for (let channel = 0; channel < channels; channel++) {
       out[at] = (out[at] ?? 0) | (sampleAt(row, first + channel, bits) << shift);
       if (shift === 0) {
@@ -94,7 +99,7 @@ const pick = (row: Uint8Array, width: number, targetWidth: number, channels: num
 /**
  * Reduces rows of samples onto `targetWidth` by `targetHeight` samples by nearest selection: target sample (i, j) is the whole source sample (floor((2i + 1) × width / (2 × targetWidth)), floor((2j + 1) × height / (2 × targetHeight))), the one under its centre, every value unchanged, an alpha among them. This is the reduction for samples that cannot be averaged: an Indexed image's indices into its lookup table (ISO 32000-1:2008, 8.6.6.3), a stencil mask or an explicit mask kept as 1-bit samples (8.9.6.2, 8.9.6.3), and an image whose colour-key Mask compares raw samples before Decode (8.9.6.4). Decode itself is linear (8.9.5.2), so an image that only has one can be reduced with `resampleRows`, which averages. Image editors and PDF writers select the centre sample the same way for such images: Pillow's `Image.resize` for its 1-bit and palette modes and Ghostscript's Subsample filter.
  *
- * It yields `targetHeight` rows, top first, each a fresh `Uint8Array<ArrayBuffer>` packed as the source rows are, `bitsPerComponent` bits for each of `channels` values of each sample, ceil(targetWidth × channels × bitsPerComponent / 8) bytes with zero pad bits, so that the rows can be written back as an image with the same ColorSpace, BitsPerComponent, Decode and Mask. The arithmetic uses integers only, and `RENDER_REVISION` covers its output.
+ * It yields `targetHeight` rows, top first, each a fresh `Uint8Array<ArrayBuffer>` packed as the source rows are, `bitsPerComponent` bits for each of `channels` values of each sample, ceil(targetWidth × channels × bitsPerComponent / 8) bytes with zero pad bits, so that the rows can be written back as an image with the same ColorSpace, BitsPerComponent, Decode and Mask. The arithmetic is exact in every runtime, and `RENDER_REVISION` covers its output.
  *
  * Only reduction is offered: a target larger than the source on either axis is refused (CWE-770). Besides the rows it yields, a call holds nothing whose size the input sets.
  *
@@ -126,7 +131,7 @@ export const subsampleRows = (rows: Iterable<Uint8Array>, options: SubsampleRows
   if (targetHeight > height) {
     throw refusedOption('targetHeight', targetHeight, `at most the height, ${String(height)}`);
   }
-  // With the target at most the source, these bound the 4 × target that nearestSteps reaches: 4T ≤ T × T ≤ source × T for T ≥ 4, and 4T < 16 below.
+  // The numerators pick divides stay below width × targetWidth, and with the target at most the source, these also bound the 4 × target that nearestSteps reaches: 4T ≤ T × T ≤ source × T for T ≥ 4, and 4T < 16 below.
   if (!Number.isSafeInteger(width * targetWidth) || !Number.isSafeInteger(height * targetHeight)) {
     throw new ResourceLimitError(
       'resample-weights',

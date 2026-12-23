@@ -101,13 +101,15 @@ const invertBySearch = (curve: Curve, inversion: Inversion): number => {
   return (low + high) / 2;
 };
 
-// The buckets a table's range of samples is split into for its inversion, each holding where the search for a value in it starts: 2,050 bytes for each table curve object inverted, constant-size scratch that is not counted against any limit.
+// The buckets a table's range of samples is split into for its inversion, each holding where the search for a value in it starts: 2,048 bytes for each table curve object inverted, constant-size scratch that is not counted against any limit.
 const BUCKETS = 1024;
 
 // Each curve's compiled inverse, computed once per curve object and shared by every evaluator built from it: the inverse holds no mutable state, and a profile's curves are read-only, so a table changed in place after its first inversion keeps the buckets computed before the change.
 const inverses = new WeakMap<Curve, (output: number) => number>();
 
-// The inverse of a sampled curve whose direction, ends and top inversion are computed once. A target below the top value inverts on the segment from the highest sample at or below it, found by bisection; on a table whose samples never fall once multiplied by `direction`, that sample is the same wherever the bisection starts, so it starts from the bounds of the target's bucket when they hold the target between them, and from the whole table otherwise. Each segment's arithmetic is the one written here for every table.
+// For a monotone table the segment starts at the highest sample at or below the target, however we find it.
+// A bucket usually spans just one or two segments. Walk them in order, falling back to bisection for a crowded bucket or when rounding puts its start above the target.
+// A table that changes direction must keep the original bisection order.
 const tableInverse = (values: Uint8Array | Uint16Array, direction: 1 | -1, bottom: number, top: number): ((output: number) => number) => {
   const scale = sampleScale(values);
   const last = values.length - 1;
@@ -131,35 +133,19 @@ const tableInverse = (values: Uint8Array | Uint16Array, direction: 1 | -1, botto
     rising = direction * (values[index] ?? 0) >= direction * (values[index - 1] ?? 0);
   }
   // Entry k is the highest sample at or below the start of bucket k, the integer comparison s × BUCKETS ≤ first × BUCKETS + k × span.
-  const starts = rising ? new Uint16Array(BUCKETS + 1) : undefined;
+  const starts = rising ? new Uint16Array(BUCKETS) : undefined;
   if (starts !== undefined) {
     let sample = 0;
-    for (let bucket = 0; bucket <= BUCKETS; bucket++) {
+    for (let bucket = 0; bucket < BUCKETS; bucket++) {
       while (sample < last && direction * (values[sample + 1] ?? 0) * BUCKETS <= first * BUCKETS + bucket * span) {
         sample++;
       }
       starts[bucket] = sample;
     }
   }
-  return output => {
-    const target = Math.min(top, Math.max(bottom, direction * output));
-    if (target >= top) {
-      return atTop;
-    }
-    // The highest sample at or below the target; the segment after it rises past the target.
+  const bisect = (target: number): number => {
     let below = 0;
     let above = last;
-    if (starts !== undefined) {
-      const bucket = Math.floor(((target * scale - first) * BUCKETS) / span);
-      if (bucket >= 0 && bucket < BUCKETS) {
-        const from = starts[bucket] ?? 0;
-        const to = Math.min(last, (starts[bucket + 1] ?? last) + 1);
-        if (at(from) <= target && (to === last || at(to) > target)) {
-          below = from;
-          above = to;
-        }
-      }
-    }
     while (above - below > 1) {
       const middle = Math.floor((below + above) / 2);
       if (at(middle) <= target) {
@@ -169,6 +155,31 @@ const tableInverse = (values: Uint8Array | Uint16Array, direction: 1 | -1, botto
       }
     }
     return (below + (target - at(below)) / (at(above) - at(below))) / last;
+  };
+  const bucketsPerCode = rising ? BUCKETS / span : 0;
+  return output => {
+    const target = Math.min(top, Math.max(bottom, direction * output));
+    if (target >= top) {
+      return atTop;
+    }
+    if (starts !== undefined) {
+      const bucket = Math.floor((target * scale - first) * bucketsPerCode);
+      let index = starts[bucket] ?? last;
+      let left = at(index);
+      if (left <= target) {
+        // Sixteen comparisons suffice to bisect even the largest bucketed table.
+        const end = Math.min(last, index + 16);
+        while (index < end) {
+          const right = at(index + 1);
+          if (right > target) {
+            return (index + (target - left) / (right - left)) / last;
+          }
+          left = right;
+          index++;
+        }
+      }
+    }
+    return bisect(target);
   };
 };
 

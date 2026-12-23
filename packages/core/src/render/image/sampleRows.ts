@@ -9,8 +9,9 @@ import type { SampleStream } from './imageDescription.ts';
 import { chargeImageRead } from '../../colorConvert/drainRows.ts';
 import { imageByteRows } from '../../colorConvert/imageRows.ts';
 import { chargeImage, currentMeter } from '../../document/operation.ts';
+import { allocateBytes } from '../../error/allocation.ts';
+import { ParseError } from '../../error/parseError.ts';
 import { untilTruncated } from '../../error/truncatedInput.ts';
-import { cutRows } from '../../filter/cutRows.ts';
 import { decodeOwnedStream } from '../../filter/decodeStream.ts';
 import { jpegRows, openJpegRows, readColorTransform } from '../../filter/jpegRows.ts';
 import { streamedChunks } from '../../filter/streamedChunks.ts';
@@ -35,7 +36,7 @@ export const undecodableFilter = (filters: ReadonlyArray<string>): string | unde
   return undefined;
 };
 
-/** What decoding a sample stream gives: its rows, top first, each `rowBytes(width, channels, bits)` bytes of packed samples, or the filter that cannot be decoded. */
+/** What decoding a sample stream gives: its rows, top first, each `rowBytes(width, channels, bits)` bytes of packed samples valid until the next step, or the filter that cannot be decoded. */
 export type SampleRows =
   | {
       readonly kind: 'rows';
@@ -99,6 +100,38 @@ const jpegRowsOf = (encoded: StreamBytes, filter: StreamFilter, document: Docume
   return { kind: 'rows', width: jpeg.width, height: jpeg.height, channels: jpeg.components, bits: 8, rows: jpegRows(opened, currentMeter(), options.memory) };
 };
 
+// The renderer consumes a row before pulling the next, so whole rows can borrow a decoder chunk and all splits can share one buffer.
+// Allocate it before the first pull so an impossible row size still fails before decoding. Source bytes that no filter decoded are copied before a mask can read from the document.
+const sampleRows = function* (chunks: Iterable<Uint8Array>, size: number, count: number, borrow: boolean): Generator<Uint8Array> {
+  const scratch = allocateBytes(size, 'an image row');
+  let filled = 0;
+  let made = 0;
+  for (const chunk of chunks) {
+    let at = 0;
+    while (at < chunk.length) {
+      if (borrow && filled === 0 && chunk.length - at >= size) {
+        yield chunk.subarray(at, at + size);
+        at += size;
+      } else {
+        const take = Math.min(size - filled, chunk.length - at);
+        scratch.set(chunk.subarray(at, at + take), filled);
+        at += take;
+        filled += take;
+        if (filled < size) {
+          break;
+        }
+        yield scratch;
+        filled = 0;
+      }
+      made++;
+      if (made === count) {
+        return;
+      }
+    }
+  }
+  throw new ParseError(`the data ends at row ${String(made)}`, made * size + filled, 'image-truncated');
+};
+
 /**
  * Decodes the rows of one sample stream as they are read, inside the running operation, charging first the stream's declared size to the image budget, once per operation, and its encoded bytes to the processed-bytes meter, which the stream decoding charges itself for the filters before DCTDecode:
  * - no filter: rows cut from the data;
@@ -141,7 +174,7 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
   const shape = { kind: 'rows', width, height, channels, bits } as const;
   chargeImageRead({ image: stream.key, declared: options.declared, encoded: stream.data });
   if (filters.length === 0) {
-    return { ...shape, rows: cutRows(imageByteRows(stream.data, size), size, height) };
+    return { ...shape, rows: sampleRows(imageByteRows(stream.data, size), size, height, false) };
   }
   const [first] = filters;
   if (filters.length === 1 && first?.name === 'FlateDecode') {
@@ -149,7 +182,7 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
     const predictor = deref(first.parameters?.get(PREDICTOR));
     if (predictor === undefined || predictor.kind === 'null' || (predictor.kind === 'integer' && predictor.value === 1)) {
       const chunks = inflateStreamChunksOnce(stream.data, { maxOutputBytes: Number.MAX_SAFE_INTEGER, meter: currentMeter() });
-      return { ...shape, rows: cutRows(untilTruncated(chunks), size, height) };
+      return { ...shape, rows: sampleRows(untilTruncated(chunks), size, height, true) };
     }
   }
   const chunks = streamedChunks(stream.data, filters, {
@@ -163,5 +196,7 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
     maxPredictorRowBytes: options.predictorRows === 'any' ? Number.POSITIVE_INFINITY : size,
   });
   // Encoded data that ends inside an element ends the rows as data that ends early does, as imageRows reads it.
-  return { ...shape, rows: cutRows(untilTruncated(chunks), size, height) };
+  // An identity Crypt filter passes the source bytes on, so a chain of nothing else gives no chunk of its own (ISO 32000-1:2008, 7.4.10).
+  const decoded = filters.some(({ name }) => name !== 'Crypt');
+  return { ...shape, rows: sampleRows(untilTruncated(chunks), size, height, decoded) };
 };

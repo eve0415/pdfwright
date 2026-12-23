@@ -222,6 +222,13 @@ const scanned = (samples: ReadonlyArray<number>, output: number): number => {
   return (below + (target - at(below)) / (at(below + 1) - at(below))) / last;
 };
 
+it('inverts crowded buckets on the last step of a short scan and beyond it, including a flat stretch', () => {
+  const samples = [...Array.from({ length: 17 }, (_, index) => index), 16, 19, 65_535];
+  const curve = table(samples);
+  const targets = [15.5, 16, 17.5].map(code => code / 65_535);
+  expect(targets.map(target => invertCurve(curve, target))).toStrictEqual(targets.map(target => scanned(samples, target)));
+});
+
 describe('properties', () => {
   // Strictly monotonic tables: distinct 16-bit samples, sorted up or down.
   const strictTable = fc
