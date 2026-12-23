@@ -1,7 +1,7 @@
 import type { SubsampleRowsOptions } from './subsampleRows.ts';
 
 import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -126,6 +126,14 @@ describe('subsampleRows', () => {
   it('keeps a 16-bit value high byte first', () => {
     const row = [0xab, 0xcd, 0x12, 0x34, 0x56, 0x78];
     expect(subsample([row], { width: 3, height: 1, channels: 1, bitsPerComponent: 16, targetWidth: 1, targetHeight: 1 })).toStrictEqual([[0x12, 0x34]]);
+  });
+
+  it('selects whole byte-aligned samples without creating a view per sample', () => {
+    const row = Uint8Array.from({ length: 21 }, (_, index) => index);
+    using views = vi.spyOn(row, 'subarray');
+    const result = Array.from(subsampleRows([row], { ...gray(7, 1, 3, 1), channels: 3 }));
+    expect(views).not.toHaveBeenCalled();
+    expect(result).toStrictEqual([Uint8Array.of(3, 4, 5, 9, 10, 11, 15, 16, 17)]);
   });
 
   it('copies an alpha as one more value, so a sample of alpha 0 keeps its colour', () => {

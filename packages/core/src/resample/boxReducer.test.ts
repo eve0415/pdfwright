@@ -181,6 +181,15 @@ describe('BoxReducer', () => {
     ]);
   });
 
+  it('finishes a partial row and clears the sums for entirely skipped rows before the next sample', () => {
+    const rows = [{ codes: [91] }, undefined, undefined, undefined, { codes: [207] }];
+    expect(reduce(1, 5, wholeGrid(1, 3), 1, rows)).toStrictEqual([
+      { row: 0, codes: [91], alpha: [153] },
+      { row: 1, codes: [0], alpha: [0] },
+      { row: 2, codes: [207], alpha: [153] },
+    ]);
+  });
+
   it("reads only the samples of the window's columns and emits only the window's rows", () => {
     // Eight by eight samples onto four by four cells, of which the window keeps columns 1 and 2 of row 2: sample columns 2 to 5 and rows 4 and 5.
     const grid: CellGrid = { columns: 4, rows: 4, window: { columns: { start: 1, end: 3 }, rows: { start: 2, end: 3 } } };
@@ -307,7 +316,26 @@ describe('BoxReducer', () => {
     });
   });
 
-  it('gives the bytes of three rows of cells of channels + 1 doubles and one row of codes and alpha bytes', () => {
+  it('splits equal four-channel runs at changes in alpha and at the edges of a cropped grid', () => {
+    const grid: CellGrid = { columns: 5, rows: 1, window: { columns: { start: 1, end: 4 }, rows: { start: 0, end: 1 } } };
+    const codes = Array.from({ length: 17 }, (_, x) => [20, 180, 73, x < 9 ? 5 : 251]).flat();
+    const alpha = [0, 0, 0, 90, 90, 90, 90, 90, 255, 255, 255, 255, 0, 0, 0, 0, 0];
+    const expected = areaMean(17, 1, grid, 4, [codes], [alpha]);
+    for (const offset of [0, 1]) {
+      const emitted: Array<CellRow> = [];
+      const reducer = new BoxReducer(17, 1, grid, 4, (row, samples, opacity) => {
+        emitted.push({ row, codes: [...samples], alpha: [...opacity] });
+      });
+      const { start, end } = reducer.columns;
+      const samples = new Uint8Array(offset + (end - start) * 4).subarray(offset);
+      samples.set(codes.slice(start * 4, end * 4));
+      reducer.add(0, samples, Uint8Array.from(alpha.slice(start, end)));
+      reducer.finish();
+      expect(emitted).toStrictEqual(expected);
+    }
+  });
+
+  it('reserves the bytes of three rows of cells of channels + 1 doubles and one row of codes and alpha bytes', () => {
     // 3 × 5 × 4 × 8 + 5 × 4 and 3 × 1 × 2 × 8 + 1 × 2.
     expect([BoxReducer.bytes(5, 3), BoxReducer.bytes(1, 1)]).toStrictEqual([500, 50]);
   });

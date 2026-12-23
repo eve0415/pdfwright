@@ -15,7 +15,7 @@ import { coveredColumns, coverHairline, hairlineOf, squareMeetsBand } from './im
 const TOLERANCE = 1e-9 * 60;
 
 // The columns coveredColumns gives rows 0 to 3.
-const firstRows = (toDevice: Matrix) => [0, 1, 2, 3].map(row => coveredColumns(toDevice, row, TOLERANCE));
+const firstRows = (toDevice: Matrix) => [0, 1, 2, 3].map(coveredColumns(toDevice, TOLERANCE));
 
 // Units of exact device geometry for the properties below: a device pixel is 10 000 units, so that a product of two hundredths and a pixel centre k + 0.5 are both whole numbers of units. Every coordinate stays below 10^6 units in magnitude, so each cross product stays an exact integer far below 2^53.
 const UNIT = 10_000;
@@ -50,11 +50,13 @@ const exactDevice = ([a, b, c, d, e, f]: Matrix, { outer: [oa, ob, oc, od], tran
 ];
 
 // For each pixel of the checked square, row by row, 1 when the pixel's centre lies in the unit square `toDevice` maps under coveredColumns, else 0.
-const libraryCover = (toDevice: Matrix): Array<number> =>
-  Array.from({ length: SIDE }, (_, row) => {
-    const columns = coveredColumns(toDevice, row, TOLERANCE);
+const libraryCover = (toDevice: Matrix): Array<number> => {
+  const columnsAt = coveredColumns(toDevice, TOLERANCE);
+  return Array.from({ length: SIDE }, (_, row) => {
+    const columns = columnsAt(row);
     return Array.from({ length: SIDE }, (_, column) => (columns !== undefined && columns.first <= column && column < columns.end ? 1 : 0));
   }).flat();
+};
 
 // The same decided exactly for a square in units by the rule ISO 32000-1:2008, 10.6.4 and coveredColumns state: along each row's centre line, each side crossed from its upper end, a centre on the left crossing in and one on the right crossing out, so a centre is inside when an odd number of crossings lie at or left of it. A crossing at x = num / den, den > 0, lies at or left of the centre cx when num ≤ cx × den.
 const exactCover = ([a, b, c, d, e, f]: Matrix): Array<number> => {
@@ -181,7 +183,7 @@ describe('coveredColumns', () => {
   it('takes a centre on a left side in and one on a right side out', () => {
     // A square 10.5 wide from x 0 and one 9.5 wide from x 10.5, each 4 tall: column 10's centre, 10.5, lies on the first square's right side and the second's left side.
     // A closed rule would give it to both, an open rule to neither.
-    expect([coveredColumns([10.5, 0, 0, 4, 0, 0], 1, TOLERANCE), coveredColumns([9.5, 0, 0, 4, 10.5, 0], 1, TOLERANCE)]).toStrictEqual([
+    expect([coveredColumns([10.5, 0, 0, 4, 0, 0], TOLERANCE)(1), coveredColumns([9.5, 0, 0, 4, 10.5, 0], TOLERANCE)(1)]).toStrictEqual([
       { first: 0, end: 10 },
       { first: 10, end: 20 },
     ]);
@@ -189,7 +191,7 @@ describe('coveredColumns', () => {
 
   it('decides a centre on a side in device space whatever the orientation of the square', () => {
     // The same two squares mirrored, the first running from x 10.5 back to 0 and the second from x 20 back to 10.5, cover the same columns.
-    expect([coveredColumns([-10.5, 0, 0, 4, 10.5, 0], 1, TOLERANCE), coveredColumns([-9.5, 0, 0, 4, 20, 0], 1, TOLERANCE)]).toStrictEqual([
+    expect([coveredColumns([-10.5, 0, 0, 4, 10.5, 0], TOLERANCE)(1), coveredColumns([-9.5, 0, 0, 4, 20, 0], TOLERANCE)(1)]).toStrictEqual([
       { first: 0, end: 10 },
       { first: 10, end: 20 },
     ]);
@@ -203,7 +205,7 @@ describe('coveredColumns', () => {
 
   it('gives no columns to a row whose centre line meets the square only at a corner', () => {
     // A square turned an eighth of a turn with its top corner at (2.5, 0.5): row 0's centre line touches only that corner.
-    expect([coveredColumns([1, 1, -1, 1, 2.5, 0.5], 0, TOLERANCE), coveredColumns([1, 1, -1, 1, 2.5, 0.5], 1, TOLERANCE)]).toStrictEqual([
+    expect([coveredColumns([1, 1, -1, 1, 2.5, 0.5], TOLERANCE)(0), coveredColumns([1, 1, -1, 1, 2.5, 0.5], TOLERANCE)(1)]).toStrictEqual([
       undefined,
       { first: 1, end: 3 },
     ]);

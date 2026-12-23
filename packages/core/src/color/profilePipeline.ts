@@ -200,9 +200,8 @@ export const compileDestination = (profile: IccProfile, intent: RenderingIntent,
       return missing('ICC RGB TRCs are missing');
     }
     const matrix = invertMatrix3(colorantsMatrix(profile));
-    const red = compileInverse(trc.red);
-    const green = compileInverse(trc.green);
-    const blue = compileInverse(trc.blue);
+    // Keep one inverse call site so a shared curve can be inlined across all three channels without boxing each input and result.
+    const curves = [compileInverse(trc.red), compileInverse(trc.green), compileInverse(trc.blue)];
     return {
       channels,
       evaluate: (input, from, out) => {
@@ -211,9 +210,13 @@ export const compileDestination = (profile: IccProfile, intent: RenderingIntent,
         const y = scratch[1] ?? 0;
         const z = scratch[2] ?? 0;
         // The + 0 is the zero offset applyMatrix adds, which turns a sum of -0 into +0.
-        out[0] = red(matrix[0] * x + matrix[1] * y + matrix[2] * z + 0);
-        out[1] = green(matrix[3] * x + matrix[4] * y + matrix[5] * z + 0);
-        out[2] = blue(matrix[6] * x + matrix[7] * y + matrix[8] * z + 0);
+        for (let index = 0; index < 3; index++) {
+          const at = index * 3;
+          const curve = curves[index];
+          if (curve !== undefined) {
+            out[index] = curve((matrix[at] ?? 0) * x + (matrix[at + 1] ?? 0) * y + (matrix[at + 2] ?? 0) * z + 0);
+          }
+        }
       },
     };
   }

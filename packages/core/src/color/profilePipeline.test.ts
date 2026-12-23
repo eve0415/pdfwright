@@ -104,6 +104,16 @@ describe('destination interpolation', () => {
 });
 
 describe('matrix/TRC destinations', () => {
+  it('applies each inverse curve to its own row of the inverse colourant matrix', () => {
+    // The colourants put green in X, blue in Y and red in Z. The inverse curves keep Z, reverse X and take the square root of Y.
+    const profile = iccProfile({
+      colorants: { red: { x: 0, y: 0, z: 1 }, green: { x: 1, y: 0, z: 0 }, blue: { x: 0, y: 1, z: 0 } },
+      trc: { red: IDENTITY_CURVE, green: { kind: 'table', values: Uint16Array.of(65_535, 0) }, blue: { kind: 'gamma', gamma: 2 } },
+    });
+    const output = destinationEvaluator(profile, 'relativeColorimetric', 'icc')({ space: 'XYZ', values: [0.25, 0.0625, 0.375] });
+    expect(output).toStrictEqual([0.375, 0.75, 0.25]);
+  });
+
   it('clips out-of-gamut channels through the inverse TRCs', () => {
     const square = { kind: 'gamma' as const, gamma: 2 };
     const profile = iccProfile({ trc: { red: square, green: square, blue: square } });

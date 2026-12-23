@@ -10,21 +10,25 @@ const BYTE = 255;
 const ALPHA_SCALE = BYTE * BYTE;
 const roundByte = (value: number): number => Math.floor(value + 0.5);
 
+// ISO 32000-1:2008, 11.3.6, Normal source-over of a byte-valued colour whose alpha is `source` out of 65,025 into the pixel from byte `at` on, rounded half up to straight RGBA bytes.
+const sourceOver = (rgba: Uint8ClampedArray, at: number, source: number, red: number, green: number, blue: number): void => {
+  const sourceWeight = source * BYTE;
+  const backdropWeight = (rgba[at + 3] ?? 0) * (ALPHA_SCALE - source);
+  const weight = sourceWeight + backdropWeight;
+  const resultAlpha = roundByte(weight / ALPHA_SCALE);
+  rgba[at] = resultAlpha === 0 ? 0 : roundByte((red * sourceWeight + (rgba[at] ?? 0) * backdropWeight) / weight);
+  rgba[at + 1] = resultAlpha === 0 ? 0 : roundByte((green * sourceWeight + (rgba[at + 1] ?? 0) * backdropWeight) / weight);
+  rgba[at + 2] = resultAlpha === 0 ? 0 : roundByte((blue * sourceWeight + (rgba[at + 2] ?? 0) * backdropWeight) / weight);
+  rgba[at + 3] = resultAlpha;
+};
+
 // Composites the coverage bytes from `from` to `to` into the RGBA pixels from byte `offset` on, one pixel per byte.
 const compositeRun = (rgba: Uint8ClampedArray, offset: number, coverage: Uint8Array, from: number, to: number, [red, green, blue, alpha]: Srgb): void => {
   let at = offset;
   for (let index = from; index < to; index++) {
-    // ISO 32000-1:2008, 11.3.6, Normal source-over.
     const source = alpha * (coverage[index] ?? 0);
     if (source !== 0) {
-      const sourceWeight = source * BYTE;
-      const backdropWeight = (rgba[at + 3] ?? 0) * (ALPHA_SCALE - source);
-      const weight = sourceWeight + backdropWeight;
-      const resultAlpha = roundByte(weight / ALPHA_SCALE);
-      rgba[at] = resultAlpha === 0 ? 0 : roundByte((red * sourceWeight + (rgba[at] ?? 0) * backdropWeight) / weight);
-      rgba[at + 1] = resultAlpha === 0 ? 0 : roundByte((green * sourceWeight + (rgba[at + 1] ?? 0) * backdropWeight) / weight);
-      rgba[at + 2] = resultAlpha === 0 ? 0 : roundByte((blue * sourceWeight + (rgba[at + 2] ?? 0) * backdropWeight) / weight);
-      rgba[at + 3] = resultAlpha;
+      sourceOver(rgba, at, source, red, green, blue);
     }
     at += 4;
   }
@@ -38,22 +42,24 @@ export const compositeSpan = (rgba: Uint8ClampedArray, startPixel: number, cover
   compositeRun(rgba, startPixel * 4, coverage, 0, coverage.length, colour);
 };
 
+// Check the coordinates without a temporary array for each row of an image.
+const outsideBuffer = (left: number, top: number, right: number, bottom: number, width: number, bytes: number): boolean =>
+  !Number.isSafeInteger(left) ||
+  !Number.isSafeInteger(top) ||
+  !Number.isSafeInteger(right) ||
+  !Number.isSafeInteger(bottom) ||
+  left < 0 ||
+  top < 0 ||
+  right > width ||
+  bottom * width * 4 > bytes;
+
 /**
  * Composites a solid byte-valued sRGB colour through `coverage`, one byte per pixel of `band`, rows top to bottom, into a straight-alpha RGBA8 buffer `width` pixels wide, each row as compositeSpan composites it, with no view or scratch buffer made per row.
  * Throws RangeError for a band that does not lie inside the buffer or a coverage that does not match it.
  */
 export const compositeBand = (rgba: Uint8ClampedArray, width: number, band: Bounds, coverage: Uint8Array, colour: Srgb): void => {
   const { left, top, right, bottom } = band;
-  if (
-    ![left, top, right, bottom].every(value => Number.isSafeInteger(value)) ||
-    left < 0 ||
-    top < 0 ||
-    right < left ||
-    bottom < top ||
-    right > width ||
-    bottom * width * 4 > rgba.length ||
-    coverage.length !== (right - left) * (bottom - top)
-  ) {
+  if (outsideBuffer(left, top, right, bottom, width, rgba.length) || right < left || bottom < top || coverage.length !== (right - left) * (bottom - top)) {
     throw new RangeError('The coverage band exceeds the RGBA buffer.');
   }
   const stride = right - left;
@@ -72,13 +78,9 @@ export const compositeColours = (rgba: Uint8ClampedArray, width: number, band: B
   const { left, top, right, bottom } = band;
   const pixels = (right - left) * (bottom - top);
   if (
-    ![left, top, right, bottom].every(value => Number.isSafeInteger(value)) ||
-    left < 0 ||
-    top < 0 ||
+    outsideBuffer(left, top, right, bottom, width, rgba.length) ||
     right < left ||
     bottom < top ||
-    right > width ||
-    bottom * width * 4 > rgba.length ||
     coverage.length !== pixels ||
     colours.length !== pixels * 4
   ) {
@@ -88,17 +90,9 @@ export const compositeColours = (rgba: Uint8ClampedArray, width: number, band: B
   for (let y = top; y < bottom; y++) {
     let at = (y * width + left) * 4;
     for (let index = (y - top) * stride, end = index + stride; index < end; index++) {
-      // ISO 32000-1:2008, 11.3.6, Normal source-over, as compositeRun computes it.
       const source = (alpha * (coverage[index] ?? 0) * (colours[index * 4 + 3] ?? 0)) / BYTE;
       if (source !== 0) {
-        const sourceWeight = source * BYTE;
-        const backdropWeight = (rgba[at + 3] ?? 0) * (ALPHA_SCALE - source);
-        const weight = sourceWeight + backdropWeight;
-        const resultAlpha = roundByte(weight / ALPHA_SCALE);
-        rgba[at] = resultAlpha === 0 ? 0 : roundByte(((colours[index * 4] ?? 0) * sourceWeight + (rgba[at] ?? 0) * backdropWeight) / weight);
-        rgba[at + 1] = resultAlpha === 0 ? 0 : roundByte(((colours[index * 4 + 1] ?? 0) * sourceWeight + (rgba[at + 1] ?? 0) * backdropWeight) / weight);
-        rgba[at + 2] = resultAlpha === 0 ? 0 : roundByte(((colours[index * 4 + 2] ?? 0) * sourceWeight + (rgba[at + 2] ?? 0) * backdropWeight) / weight);
-        rgba[at + 3] = resultAlpha;
+        sourceOver(rgba, at, source, colours[index * 4] ?? 0, colours[index * 4 + 1] ?? 0, colours[index * 4 + 2] ?? 0);
       }
       at += 4;
     }
@@ -125,7 +119,7 @@ export const compositeKnockout = (rgba: Uint8ClampedArray, width: number, fill: 
   const top = Math.min(fill.band.top, stroke.band.top);
   const right = Math.max(fill.band.right, stroke.band.right);
   const bottom = Math.max(fill.band.bottom, stroke.band.bottom);
-  if (![left, top, right, bottom].every(value => Number.isSafeInteger(value)) || left < 0 || top < 0 || right > width || bottom * width * 4 > rgba.length) {
+  if (outsideBuffer(left, top, right, bottom, width, rgba.length)) {
     throw new RangeError('The knockout bands exceed the RGBA buffer.');
   }
   const [fillRed, fillGreen, fillBlue, fillAlpha] = fill.colour;
@@ -195,18 +189,6 @@ const maskAt = ({ bytes, box, outside }: CoverageMask, x: number, y: number): nu
 
 // ISO 32000-1:2008, 11.3.7.2 and 11.6.4: an elementary object's shape multiplied by the soft mask's value, rounded half up to a byte, so that a mask value of 255 leaves the coverage as it is.
 const maskCoverage = (coverage: number, mask: number): number => Math.floor((coverage * mask + 127) / BYTE);
-
-// ISO 32000-1:2008, 11.3.6, Normal source-over of a byte-valued colour whose alpha is `source` out of 65,025 into the pixel from byte `at` on, rounded half up as compositeRun rounds.
-const sourceOver = (rgba: Uint8ClampedArray, at: number, source: number, red: number, green: number, blue: number): void => {
-  const sourceWeight = source * BYTE;
-  const backdropWeight = (rgba[at + 3] ?? 0) * (ALPHA_SCALE - source);
-  const weight = sourceWeight + backdropWeight;
-  const resultAlpha = roundByte(weight / ALPHA_SCALE);
-  rgba[at] = resultAlpha === 0 ? 0 : roundByte((red * sourceWeight + (rgba[at] ?? 0) * backdropWeight) / weight);
-  rgba[at + 1] = resultAlpha === 0 ? 0 : roundByte((green * sourceWeight + (rgba[at + 1] ?? 0) * backdropWeight) / weight);
-  rgba[at + 2] = resultAlpha === 0 ? 0 : roundByte((blue * sourceWeight + (rgba[at + 2] ?? 0) * backdropWeight) / weight);
-  rgba[at + 3] = resultAlpha;
-};
 
 /**
  * The pixels a paint over `band` can change in a buffer over `box`: the band cut to the box, and also to the mask's box when the mask's outside value is 0.
