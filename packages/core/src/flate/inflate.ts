@@ -16,9 +16,19 @@ import { isSourceStreamBytes } from '../object/streamBytes.ts';
 
 import { adler32, updateAdler32 } from './adler32.ts';
 import { BitReader, SpanBitReader } from './bitReader.ts';
-import { ChunkedInflateOutput, STOP_POLL_BLOCKS } from './chunkedInflateOutput.ts';
-import { Huffman } from './huffman.ts';
-import { CODE_LENGTH_ORDER, DISTANCE_BASE, DISTANCE_EXTRA, FIXED_DISTANCE_LENGTHS, FIXED_LITERAL_LENGTHS, LENGTH_BASE, LENGTH_EXTRA } from './tables.ts';
+import { ChunkedInflateOutput, copyMatch, STOP_POLL_BLOCKS } from './chunkedInflateOutput.ts';
+import { Huffman, huffmanEntry } from './huffman.ts';
+import {
+  CODE_LENGTH_ORDER,
+  DISTANCE_BASE,
+  DISTANCE_EXTRA,
+  FIXED_DISTANCE_LENGTHS,
+  FIXED_LITERAL_LENGTHS,
+  HUFFMAN_SYMBOL_BITS,
+  HUFFMAN_SYMBOL_MASK,
+  LENGTH_BASE,
+  LENGTH_EXTRA,
+} from './tables.ts';
 
 /** A nonfatal trailing-data, truncated-trailer, or checksum finding at a compressed byte offset under RFC 1950, 2.2. */
 export interface FlateWarning {
@@ -56,8 +66,6 @@ interface InflatedZlibWithEnd extends InflatedZlib {
 
 const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
-// Copies up to this long are written byte by byte, which costs less than a copyWithin call for the short matches of deflate data.
-const SHORT_COPY = 32;
 // The bytes of the buffer an output starts with, which doubles as it fills.
 const INITIAL_CAPACITY = 256;
 
@@ -71,7 +79,7 @@ const maxOutputBytes = (options?: InflateOptions): number => {
 
 /** Inflated bytes under `limit`, throwing `max-output-bytes` past it, or the meter's own error past what the meter has left; the caller charges `uncharged` to the meter once the inflate returns or throws, and a refusal by the meter charges the bytes inflated before it refuses. */
 export class InflateOutput {
-  private buffer: Uint8Array<ArrayBuffer>;
+  buffer: Uint8Array<ArrayBuffer>;
   private readonly held: HeldCount | undefined;
   private used = 0;
   private readonly limit: number;
@@ -115,6 +123,19 @@ export class InflateOutput {
   /** Bytes inflated so far. */
   get length(): number {
     return this.used;
+  }
+
+  get target(): number {
+    return this.used;
+  }
+
+  // How many bytes can be written before reserve must check the limit, poll or grow the buffer.
+  get writable(): number {
+    return this.room - this.used;
+  }
+
+  advance(count: number): void {
+    this.used += count;
   }
 
   /** Bytes inflated and not yet charged to the meter, which the caller charges once the inflate returns or throws; a refusal by the meter has charged them already. */
@@ -203,25 +224,7 @@ export class InflateOutput {
       throw new ParseError('invalid backward distance', offset, 'stream-data');
     }
     this.reserve(length);
-    const buffer = this.buffer;
-    const target = this.used;
-    const source = target - distance;
-    if (length <= SHORT_COPY) {
-      for (let index = 0; index < length; index++) {
-        buffer[target + index] = buffer[source + index] ?? 0;
-      }
-    } else if (distance >= length) {
-      buffer.copyWithin(target, source, source + length);
-    } else if (distance === 1) {
-      buffer.fill(buffer[source] ?? 0, target, target + length);
-    } else {
-      // Each step copies the run already written, which repeats with period distance, doubling it.
-      for (let copied = 0; copied < length;) {
-        const step = Math.min(distance + copied, length - copied);
-        buffer.copyWithin(target + copied, source, source + step);
-        copied += step;
-      }
-    }
+    copyMatch(this.buffer, this.used, distance, length);
     this.used += length;
   }
 
@@ -283,70 +286,141 @@ export const dynamicTrees = (reader: DeflateBits, check: TreeCheck): [Huffman, H
     throw new ParseError(`dynamic block declares ${String(distanceCount)} distance codes; at most 30 are allowed`, headerOffset, 'stream-data');
   }
   const codeCount = reader.readBits(4) + 4;
-  const codeLengths = Array.from({ length: 19 }, () => 0);
+  const codeLengths = new Uint8Array(19);
   for (let index = 0; index < codeCount; index++) {
     codeLengths[CODE_LENGTH_ORDER[index] ?? 0] = reader.readBits(3);
   }
   const codeTreeOffset = Math.ceil(reader.bitPosition / 8);
   const codeTree = checkTree(new Huffman(codeLengths, codeTreeOffset), check, 'code-length', codeTreeOffset);
-  const lengths: Array<number> = [];
   const total = literalCount + distanceCount;
-  while (lengths.length < total) {
+  const lengths = new Uint8Array(total);
+  let used = 0;
+  while (used < total) {
     const symbol = codeTree.read(reader);
     if (symbol <= 15) {
-      lengths.push(symbol);
-    } else {
-      if (symbol === 16 && lengths.length === 0) {
-        throw new ParseError('missing previous code length', Math.ceil(reader.bitPosition / 8), 'stream-data');
-      }
-      const repeated = symbol === 16 ? (lengths.at(-1) ?? 0) : 0;
-      const count = repeatCount(symbol, reader);
-      for (let index = 0; index < count; index++) {
-        lengths.push(repeated);
-      }
+      lengths[used++] = symbol;
+      continue;
     }
-    if (lengths.length > total) {
+    if (symbol === 16 && used === 0) {
+      throw new ParseError('missing previous code length', Math.ceil(reader.bitPosition / 8), 'stream-data');
+    }
+    const end = used + repeatCount(symbol, reader);
+    if (end > total) {
       throw new ParseError('too many code lengths', Math.ceil(reader.bitPosition / 8), 'stream-data');
     }
+    // Codes 17 and 18 repeat zero, which the array already holds.
+    if (symbol === 16) {
+      lengths.fill(lengths[used - 1] ?? 0, used, end);
+    }
+    used = end;
   }
   if (lengths[256] === 0) {
     throw new ParseError('missing end-of-block code', Math.ceil(reader.bitPosition / 8), 'stream-data');
   }
   const offset = Math.ceil(reader.bitPosition / 8);
   return [
-    checkTree(new Huffman(lengths.slice(0, literalCount), offset), check, 'literal/length', offset),
-    checkTree(new Huffman(lengths.slice(literalCount), offset), check, 'distance', offset),
+    checkTree(new Huffman(lengths.subarray(0, literalCount), offset), check, 'literal/length', offset),
+    checkTree(new Huffman(lengths.subarray(literalCount), offset), check, 'distance', offset),
   ];
 };
 
-const decodeCompressed = (reader: BitReader | SpanBitReader, output: InflateOutput, trees: readonly [Huffman, Huffman]): void => {
-  // RFC 1951, 3.2.5 maps symbols 257-285 to lengths and distance symbols 0-29 to backward distances.
-  for (;;) {
-    const symbol = trees[0].read(reader);
-    if (symbol < 256) {
-      output.push(symbol);
-    } else if (symbol === 256) {
-      return;
-    } else {
-      const index = symbol - 257;
-      const base = LENGTH_BASE[index];
-      if (base === undefined) {
-        throw new ParseError('invalid length code', Math.ceil(reader.bitPosition / 8), 'stream-data');
-      }
-      const length = base + reader.readBits(LENGTH_EXTRA[index] ?? 0);
-      // RFC 1951, 3.2.7: "One distance code of zero bits means that there are no distance codes used at all (the data is all literals)."
-      if (trees[1].empty) {
-        throw new ParseError('distance code used with an empty distance tree', Math.ceil(reader.bitPosition / 8), 'stream-data');
-      }
-      const distanceCode = trees[1].read(reader);
-      const distanceBase = DISTANCE_BASE[distanceCode];
-      if (distanceBase === undefined) {
-        throw new ParseError('invalid distance code', Math.ceil(reader.bitPosition / 8), 'stream-data');
-      }
-      const distance = distanceBase + reader.readBits(DISTANCE_EXTRA[distanceCode] ?? 0);
-      output.copy(distance, length, Math.ceil(reader.bitPosition / 8));
+type Output = InflateOutput | ChunkedInflateOutput;
+type Trees = readonly [Huffman, Huffman];
+
+// Decode within one input span and one already reserved region of output, without crossing a poll, a yield or an allocation.
+// Stop before an end marker, invalid code or boundary so decodeOne handles every exceptional case at its exact bit position.
+const decodeRun = (reader: BitReader | SpanBitReader, output: Output, trees: Trees): void => {
+  const literals = trees[0];
+  const distances = trees[1];
+  const view = reader.view;
+  const start = reader.bitPosition - reader.spanStart * 8;
+  // RFC 1951, 3.2.5: at most 15 + 5 + 15 bits precede the distance extras, so even at bit 7 the last four-byte load starts within five bytes.
+  // Keep shifts relative to a byte offset so they never wrap on inputs longer than 2^32 bits.
+  const offset = Math.floor(start / 8);
+  const end = Math.min((view.byteLength - offset - 8) * 8, 0x7f_ff_ff_ff);
+  const buffer = output.buffer;
+  const target = output.target;
+  const limit = target + output.writable;
+  const origin = target - output.length;
+  let position = start & 7;
+  let at = target;
+  while (position < end && at < limit) {
+    const word = view.getUint32(offset + (position >>> 3), true) >>> (position & 7);
+    const entry = huffmanEntry(literals.table, literals.rootBits, word);
+    const symbol = entry & HUFFMAN_SYMBOL_MASK;
+    if (entry === 0 || symbol === 256) {
+      break;
     }
+    const bits = entry >>> HUFFMAN_SYMBOL_BITS;
+    if (symbol < 256) {
+      position += bits;
+      buffer[at++] = symbol;
+      continue;
+    }
+
+    const base = LENGTH_BASE[symbol - 257];
+    const extra = LENGTH_EXTRA[symbol - 257] ?? 0;
+    if (base === undefined) {
+      break;
+    }
+    const length = base + ((word >>> bits) & ((1 << extra) - 1));
+    const next = position + bits + extra;
+    const distanceWord = view.getUint32(offset + (next >>> 3), true) >>> (next & 7);
+    const code = huffmanEntry(distances.table, distances.rootBits, distanceWord);
+    const index = code & HUFFMAN_SYMBOL_MASK;
+    const distanceBase = DISTANCE_BASE[index];
+    if (code === 0 || distanceBase === undefined || at + length > limit) {
+      break;
+    }
+    const from = next + (code >>> HUFFMAN_SYMBOL_BITS);
+    const count = DISTANCE_EXTRA[index] ?? 0;
+    const value = view.getUint32(offset + (from >>> 3), true) >>> (from & 7);
+    const distance = distanceBase + (value & ((1 << count) - 1));
+    if (at - distance < origin) {
+      break;
+    }
+    copyMatch(buffer, at, distance, length);
+    at += length;
+    position = from + count;
   }
+  reader.skipBits(position - (start & 7));
+  output.advance(at - target);
+};
+
+// Returns true at the end of the block.
+const decodeOne = (reader: DeflateBits, output: Output, trees: Trees): boolean => {
+  // RFC 1951, 3.2.5 maps symbols 257-285 to lengths and distance symbols 0-29 to backward distances.
+  const symbol = trees[0].read(reader);
+  if (symbol < 256) {
+    output.push(symbol);
+  } else if (symbol === 256) {
+    return true;
+  } else {
+    const index = symbol - 257;
+    const base = LENGTH_BASE[index];
+    if (base === undefined) {
+      throw new ParseError('invalid length code', Math.ceil(reader.bitPosition / 8), 'stream-data');
+    }
+    const length = base + reader.readBits(LENGTH_EXTRA[index] ?? 0);
+    // RFC 1951, 3.2.7: "One distance code of zero bits means that there are no distance codes used at all (the data is all literals)."
+    if (trees[1].empty) {
+      throw new ParseError('distance code used with an empty distance tree', Math.ceil(reader.bitPosition / 8), 'stream-data');
+    }
+    const distanceCode = trees[1].read(reader);
+    const distanceBase = DISTANCE_BASE[distanceCode];
+    if (distanceBase === undefined) {
+      throw new ParseError('invalid distance code', Math.ceil(reader.bitPosition / 8), 'stream-data');
+    }
+    const distance = distanceBase + reader.readBits(DISTANCE_EXTRA[distanceCode] ?? 0);
+    output.copy(distance, length, Math.ceil(reader.bitPosition / 8));
+  }
+  return false;
+};
+
+const decodeCompressed = (reader: BitReader | SpanBitReader, output: InflateOutput, trees: Trees): void => {
+  do {
+    decodeRun(reader, output, trees);
+  } while (!decodeOne(reader, output, trees));
 };
 
 // RFC 1951, 3.2.4: stored data is byte-aligned; preserve all available bytes before reporting the first missing byte.
@@ -502,33 +576,16 @@ export const inflateZlib = (data: Uint8Array, options?: InflateOptions): Inflate
 
 /** Decodes one compressed block into `output`, yielding each full chunk it holds after a symbol is decoded. */
 export const decodeCompressedChunks = function* (
-  reader: DeflateBits,
+  reader: BitReader | SpanBitReader | (DeflateBits & { view?: never }),
   output: ChunkedInflateOutput,
   trees: readonly [Huffman, Huffman],
 ): Generator<Uint8Array<ArrayBuffer>> {
-  // RFC 1951, 3.2.5 maps symbols 257-285 to lengths and distance symbols 0-29 to backward distances.
   for (;;) {
-    const symbol = trees[0].read(reader);
-    if (symbol < 256) {
-      output.push(symbol);
-    } else if (symbol === 256) {
+    if (reader.view !== undefined) {
+      decodeRun(reader, output, trees);
+    }
+    if (decodeOne(reader, output, trees)) {
       return;
-    } else {
-      const index = symbol - 257;
-      const base = LENGTH_BASE[index];
-      if (base === undefined) {
-        throw new ParseError('invalid length code', Math.ceil(reader.bitPosition / 8), 'stream-data');
-      }
-      const length = base + reader.readBits(LENGTH_EXTRA[index] ?? 0);
-      if (trees[1].empty) {
-        throw new ParseError('distance code used with an empty distance tree', Math.ceil(reader.bitPosition / 8), 'stream-data');
-      }
-      const distanceCode = trees[1].read(reader);
-      const distanceBase = DISTANCE_BASE[distanceCode];
-      if (distanceBase === undefined) {
-        throw new ParseError('invalid distance code', Math.ceil(reader.bitPosition / 8), 'stream-data');
-      }
-      output.copy(distanceBase + reader.readBits(DISTANCE_EXTRA[distanceCode] ?? 0), length, Math.ceil(reader.bitPosition / 8));
     }
     const chunk = output.take();
     if (chunk !== undefined) {
@@ -590,6 +647,7 @@ export const decodeChunks = function* (
     }
   };
   checkInput();
+  // Only a warning consumer needs the checksum. Still read the trailer on every pass so span reads and errors stay the same.
   let checksum = 1;
   let last = 0;
   let header = 0;
@@ -613,7 +671,9 @@ export const decodeChunks = function* (
       }
       let chunk = output.take();
       while (chunk !== undefined) {
-        checksum = updateAdler32(checksum, chunk);
+        if (warnings !== undefined) {
+          checksum = updateAdler32(checksum, chunk);
+        }
         yield chunk;
         checkInput();
         chunk = output.take();
@@ -622,7 +682,9 @@ export const decodeChunks = function* (
       type = blockType;
       const trees = blockType === 1 ? fixedTrees() : dynamicTrees(reader, check);
       for (const chunk of decodeCompressedChunks(reader, output, trees)) {
-        checksum = updateAdler32(checksum, chunk);
+        if (warnings !== undefined) {
+          checksum = updateAdler32(checksum, chunk);
+        }
         yield chunk;
         checkInput();
       }
@@ -632,7 +694,9 @@ export const decodeChunks = function* (
     output.endBlock();
   }
   const rest = output.finish();
-  checksum = updateAdler32(checksum, rest);
+  if (warnings !== undefined) {
+    checksum = updateAdler32(checksum, rest);
+  }
   if (rest.length > 0) {
     yield rest;
     checkInput();
@@ -645,7 +709,7 @@ export const decodeChunks = function* (
 
 const scanThenDecodeChunks = function* (data: StreamBytes, limit: number, options?: ChunkedInflateOptions): Generator<Uint8Array<ArrayBuffer>> {
   const warnings: Array<FlateWarning> = [];
-  const scan = decodeChunks(data, limit, 'oversubscribed', warnings);
+  const scan = decodeChunks(data, limit, 'oversubscribed', options === undefined ? undefined : warnings);
   let complete = false;
   while (!complete) {
     complete = scan.next().done === true;
@@ -679,7 +743,7 @@ const decodeChunksOnce = function* (
   stops: Pick<WorkMeter, 'poll'> | undefined,
   onWarning: ((warning: FlateWarning) => void) | undefined,
 ): Generator<Uint8Array<ArrayBuffer>, void, undefined> {
-  const warnings: Array<FlateWarning> = [];
+  const warnings: Array<FlateWarning> | undefined = onWarning === undefined ? undefined : [];
   const output = new ChunkedInflateOutput(limit, stops);
   try {
     for (const chunk of decodeChunks(data, limit, 'oversubscribed', warnings, output)) {
@@ -702,8 +766,10 @@ const decodeChunksOnce = function* (
     }
     throw error;
   }
-  for (const warning of warnings) {
-    onWarning?.(warning);
+  if (warnings !== undefined) {
+    for (const warning of warnings) {
+      onWarning?.(warning);
+    }
   }
 };
 

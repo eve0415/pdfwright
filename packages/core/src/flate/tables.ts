@@ -36,13 +36,11 @@ export const FIXED_DISTANCE_LENGTHS: ReadonlyArray<number> = Array.from({ length
 
 // RFC 1951, 3.1.1: "Huffman codes are packed starting with the most-significant bit of the code", so writers and readers of the least-significant-bit-first stream use each code bit-reversed.
 export const reverseBits = (code: number, length: number): number => {
-  let reversed = 0;
-  let remaining = code;
-  for (let bit = 0; bit < length; bit++) {
-    reversed = (reversed << 1) | (remaining & 1);
-    remaining >>>= 1;
-  }
-  return reversed;
+  // Reverse the low 16 bits by swapping adjacent bits, pairs, nibbles and bytes, then discard the padding.
+  const pairs = ((code & 0x55_55) << 1) | ((code >>> 1) & 0x55_55);
+  const nibbles = ((pairs & 0x33_33) << 2) | ((pairs >>> 2) & 0x33_33);
+  const bytes = ((nibbles & 0x0f_0f) << 4) | ((nibbles >>> 4) & 0x0f_0f);
+  return (((bytes & 255) << 8) | (bytes >>> 8)) >>> (16 - length);
 };
 
 // Symbol lookup for the encoder, laid out as in zlib's trees.c: LENGTH_CODE[length - 3] is the index into LENGTH_BASE, and DISTANCE_CODE is indexed by distance - 1 below 256 and by 256 + ((distance - 1) >> 7) above, where every distance code covers whole 128-byte steps. Both are empty until fillCodeTables runs, so that importing the module does not build them.

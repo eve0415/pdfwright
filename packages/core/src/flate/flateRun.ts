@@ -5,7 +5,7 @@ import type { FinalBlock, FlateWarning } from './inflate.ts';
 
 import { borrowBytes, fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { allocate, allocateBytes } from '../error/allocation.ts';
+import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { createMd5 } from '../hash/md5.ts';
@@ -16,7 +16,7 @@ import { BitWriter } from './bitWriter.ts';
 import { compressionLevel, writeStored } from './deflate.ts';
 import { writeCompressedBlock } from './deflateBlock.ts';
 import { decodeChunks } from './inflate.ts';
-import { tokenize } from './lz77.ts';
+import { TokenBuffer, tokenize } from './lz77.ts';
 
 /**
  * Bytes compressed once into DEFLATE blocks that stand on their own, so that `joinFlateRuns` can put them in any number of zlib streams, beside other runs and in any order, without compressing them again.
@@ -100,7 +100,7 @@ export const createFlateRunEncoder = (options?: FlateRunOptions): FlateRunEncode
   const writer = new BitWriter();
   const chunks: Array<Uint8Array> = [];
   let block = new Uint8Array(0);
-  let tokens = new Uint32Array(0);
+  const tokens = new TokenBuffer();
   let used = 0;
   let checksum = 1;
   let byteLength = 0;
@@ -117,20 +117,13 @@ export const createFlateRunEncoder = (options?: FlateRunOptions): FlateRunEncode
     }
   };
   // Matches are found within a block only, so a run never refers to bytes before its first.
-  const encode = (): void => {
-    if (used === 0) {
-      return;
-    }
-    const input = block.subarray(0, used);
+  const encode = (input: Uint8Array): void => {
     if (level === 0) {
       writeStored(writer, input, false);
     } else {
-      // A block never has more tokens than bytes.
-      tokens = tokens.length < used ? allocate(Uint32Array, block.length, 'the tokens of a flate run block') : tokens;
-      const count = tokenize(input, level, tokens);
-      writeCompressedBlock(writer, { words: tokens, count }, false);
+      tokenize(input, level, tokens);
+      writeCompressedBlock(writer, tokens, false);
     }
-    used = 0;
     drain();
   };
   return {
@@ -145,6 +138,12 @@ export const createFlateRunEncoder = (options?: FlateRunOptions): FlateRunEncode
       byteLength += bytes.length;
       for (let offset = 0; offset < bytes.length;) {
         const length = Math.min(bytes.length - offset, blockBytes - used);
+        // A complete block is consumed before push returns, so only partial blocks need a copy.
+        if (length === blockBytes) {
+          encode(bytes.subarray(offset, offset + length));
+          offset += length;
+          continue;
+        }
         if (block.length < used + length) {
           const grown = allocateBytes(Math.min(blockBytes, Math.max(FIRST_BLOCK_BYTES, used + length, block.length * 2)), 'a flate run block');
           grown.set(block.subarray(0, used));
@@ -154,14 +153,17 @@ export const createFlateRunEncoder = (options?: FlateRunOptions): FlateRunEncode
         used += length;
         offset += length;
         if (used === blockBytes) {
-          encode();
+          encode(block);
+          used = 0;
         }
       }
     },
     finish: (): FlateRun => {
       refuseFinished();
       finished = true;
-      encode();
+      if (used > 0) {
+        encode(block.subarray(0, used));
+      }
       // Stored blocks, which are all a run holds at level 0, end on a byte boundary already.
       if (byteLength > 0 && level > 0) {
         // RFC 1951, 3.2.4: an empty stored block that is not final, after which the next block starts on a byte boundary.

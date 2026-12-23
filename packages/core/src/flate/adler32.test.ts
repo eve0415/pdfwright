@@ -25,17 +25,17 @@ describe('adler checksum', () => {
   });
 
   it('continues a checksum across pieces as if the pieces were joined', () => {
-    // 3,855 bytes cross the 3,854-byte step after which the sums are reduced.
-    const data = seededBytes(3855 + 300, 9);
-    const first = data.subarray(0, 3855);
-    const rest = data.subarray(3855);
+    // 3,841 bytes cross the 3,840-byte step after which the sums are reduced.
+    const data = seededBytes(3841 + 300, 9);
+    const first = data.subarray(0, 3841);
+    const rest = data.subarray(3841);
     expect([updateAdler32(adler32(first), rest), updateAdler32(updateAdler32(1, data.subarray(0, 1)), data.subarray(1))]).toStrictEqual([
       reference(data),
       reference(data),
     ]);
   });
-  // The largest sums, 65,520 each, followed by bytes of 255 reach the largest values a step of 3,854 bytes can hold, on both sides of one and two steps.
-  it.each([3853, 3854, 3855, 7708, 7709])('continues the largest checksum over %i bytes of 255 as the reference does', length => {
+  // The largest sums, 65,520 each, followed by bytes of 255 reach the largest values a step of 3,840 bytes can hold, on both sides of one and two steps.
+  it.each([63, 64, 65, 3839, 3840, 3841, 7680, 7681])('continues the largest checksum over %i bytes of 255 as the reference does', length => {
     const largest = 65_520 * 65_536 + 65_520;
     const data = new Uint8Array(length).fill(255);
     expect(updateAdler32(largest, data)).toBe(reference(data, largest));

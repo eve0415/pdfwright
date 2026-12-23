@@ -17,6 +17,8 @@ const huffmanError = (position: number, available: number, length: number): Pars
 export class BitReader {
   private position = 0;
   private readonly data: Uint8Array;
+  private words: DataView | undefined;
+  readonly spanStart = 0;
   private readonly bitLength: number;
   private buffer = 0;
   private bufferStart = -32;
@@ -24,6 +26,10 @@ export class BitReader {
   constructor(data: Uint8Array) {
     this.data = data;
     this.bitLength = data.length * 8;
+  }
+
+  get view(): DataView {
+    return (this.words ??= new DataView(this.data.buffer, this.data.byteOffset, this.data.byteLength));
   }
 
   get bitPosition(): number {
@@ -112,8 +118,8 @@ export class SpanBitReader {
   private readonly cursor: SpanCursor;
   private readonly bitLength: number;
   private span: Uint8Array;
-  private view: DataView;
-  private spanStart = 0;
+  view: DataView;
+  spanStart = 0;
   private buffer = 0;
   private bufferStart = -32;
 

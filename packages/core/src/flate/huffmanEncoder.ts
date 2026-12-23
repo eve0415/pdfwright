@@ -1,125 +1,71 @@
 import { reverseBits } from './tables.ts';
 
-interface TreeNode {
-  readonly weight: number;
-  readonly minimumSymbol: number;
-  readonly symbol: number;
-  readonly left?: TreeNode;
-  readonly right?: TreeNode;
-}
+// RFC 1951, 3.2.7: at most 286 symbols, and one fewer merged node. A build finishes before the next starts.
+// Leaves and merged nodes occupy consecutive ranges in these arrays, each sorted by weight then minimum symbol.
+const WEIGHT = new Float64Array(2 * 286);
+const MINIMUM = new Uint16Array(2 * 286);
+const PARENT = new Uint16Array(2 * 286);
 
-interface TreeLengths {
-  lengths: Array<number>;
-  leaves: Array<TreeNode>;
-}
-
-const treeCodeLengths = (frequencies: ReadonlyArray<number>): TreeLengths => {
-  const lengths = Array.from({ length: frequencies.length }, () => 0);
-  const leaves: Array<TreeNode> = [];
-  for (let symbol = 0; symbol < frequencies.length; symbol++) {
-    const weight = frequencies[symbol] ?? 0;
-    if (weight > 0) {
-      leaves.push({ weight, minimumSymbol: symbol, symbol });
-    }
-  }
-  if (leaves.length === 0) {
-    return { lengths, leaves };
-  }
-  if (leaves.length === 1) {
-    const [leaf] = leaves;
-    if (leaf !== undefined) {
-      lengths[leaf.symbol] = 1;
-    }
-    return { lengths, leaves };
-  }
-  // RFC 1951, 3.2.2 uses canonical Huffman codes; ties are broken by symbol so frequencies always yield the same tree.
-  // Live nodes have distinct minimum symbols, so the order is total and a binary heap takes them in the order a full sort would.
-  const before = (left: TreeNode, right: TreeNode): boolean =>
-    left.weight < right.weight || (left.weight === right.weight && left.minimumSymbol < right.minimumSymbol);
-  const heap: Array<TreeNode> = [];
-  const push = (node: TreeNode): void => {
-    let index = heap.length;
-    heap.push(node);
-    while (index > 0) {
-      const parent = (index - 1) >> 1;
-      const above = heap[parent];
-      if (above === undefined || !before(node, above)) {
-        break;
-      }
-      heap[index] = above;
-      index = parent;
-    }
-    heap[index] = node;
-  };
-  const pop = (): TreeNode | undefined => {
-    const top = heap[0];
-    const last = heap.pop();
-    if (top === undefined || last === undefined || heap.length === 0) {
-      return top;
-    }
-    let index = 0;
-    for (;;) {
-      const first = 2 * index + 1;
-      if (first >= heap.length) {
-        break;
-      }
-      let child = first;
-      let childNode = heap[first];
-      const second = heap[first + 1];
-      if (childNode !== undefined && second !== undefined && before(second, childNode)) {
-        child = first + 1;
-        childNode = second;
-      }
-      if (childNode === undefined || !before(childNode, last)) {
-        break;
-      }
-      heap[index] = childNode;
-      index = child;
-    }
-    heap[index] = last;
-    return top;
-  };
-  for (const leaf of leaves) {
-    push(leaf);
-  }
-  while (heap.length > 1) {
-    const left = pop();
-    const right = pop();
-    if (left === undefined || right === undefined) {
-      break;
-    }
-    push({ weight: left.weight + right.weight, minimumSymbol: Math.min(left.minimumSymbol, right.minimumSymbol), symbol: -1, left, right });
-  }
-  const visit = (node: TreeNode, depth: number): void => {
-    if (node.symbol >= 0) {
-      lengths[node.symbol] = depth;
-    } else {
-      if (node.left !== undefined) {
-        visit(node.left, depth + 1);
-      }
-      if (node.right !== undefined) {
-        visit(node.right, depth + 1);
-      }
-    }
-  };
-  const [root] = heap;
-  if (root !== undefined) {
-    visit(root, 0);
-  }
-
-  return { lengths, leaves };
+const before = (a: number, b: number): boolean => {
+  const left = WEIGHT[a] ?? 0;
+  const right = WEIGHT[b] ?? 0;
+  return left < right || (left === right && (MINIMUM[a] ?? 0) < (MINIMUM[b] ?? 0));
 };
 
-const limitCodeLengths = (lengths: Array<number>, leaves: Array<TreeNode>, maxBits: number): Array<number> => {
-  const counts = Array.from({ length: maxBits + 1 }, () => 0);
-  for (const leaf of leaves) {
-    const depth = lengths[leaf.symbol] ?? 0;
-    const limited = Math.min(depth, maxBits);
-    counts[limited] = (counts[limited] ?? 0) + 1;
+// Merge the two lightest nodes at each step, breaking ties by the smallest symbol in the subtree.
+// Parents arrive in order: the weights taken never decrease, and equal sums of successive pairs require all four weights to be equal, so their minimum symbols are also in order.
+const lengthCounts = (frequencies: ReadonlyArray<number>, leaves: ReadonlyArray<number>, maxBits: number): Array<number> => {
+  const n = leaves.length;
+  for (let index = 0; index < n; index++) {
+    const symbol = leaves[index] ?? 0;
+    WEIGHT[index] = frequencies[symbol] ?? 0;
+    MINIMUM[index] = symbol;
   }
+  let leaf = 0;
+  let merged = n;
+  const root = 2 * n - 2;
+  for (let parent = n; parent <= root; parent++) {
+    const left = leaf < n && (merged === parent || before(leaf, merged)) ? leaf++ : merged++;
+    const right = leaf < n && (merged === parent || before(leaf, merged)) ? leaf++ : merged++;
+    PARENT[left] = parent;
+    PARENT[right] = parent;
+    WEIGHT[parent] = (WEIGHT[left] ?? 0) + (WEIGHT[right] ?? 0);
+    MINIMUM[parent] = Math.min(MINIMUM[left] ?? 0, MINIMUM[right] ?? 0);
+  }
+  // Walk back from the root. Each parent now holds its depth, so a child no longer needs its link after reading it.
+  const counts = Array<number>(maxBits + 1).fill(0);
+  PARENT[root] = 0;
+  for (let index = root - 1; index >= 0; index--) {
+    const depth = 1 + (PARENT[PARENT[index] ?? 0] ?? 0);
+    PARENT[index] = depth;
+    if (index < n) {
+      const length = Math.min(depth, maxBits);
+      counts[length] = (counts[length] ?? 0) + 1;
+    }
+  }
+  return counts;
+};
+
+export const buildCodeLengths = (frequencies: ReadonlyArray<number>, maxBits: number): Array<number> => {
+  const lengths = Array<number>(frequencies.length).fill(0);
+  const leaves: Array<number> = [];
+  for (let symbol = 0; symbol < frequencies.length; symbol++) {
+    if ((frequencies[symbol] ?? 0) > 0) {
+      leaves.push(symbol);
+    }
+  }
+  if (leaves.length <= 1) {
+    const only = leaves[0];
+    if (only !== undefined) {
+      lengths[only] = 1;
+    }
+    return lengths;
+  }
+  leaves.sort((a, b) => (frequencies[a] ?? 0) - (frequencies[b] ?? 0) || a - b);
+  const counts = lengthCounts(frequencies, leaves, maxBits);
   // Split shorter codes until the clipped tree satisfies the Kraft equality at the bit limit.
-  let usedSlots = counts.reduce((sum, count, bits) => sum + (bits === 0 ? 0 : count * 2 ** (maxBits - bits)), 0);
-  while (usedSlots > 2 ** maxBits) {
+  let usedSlots = counts.reduce((sum, count, bits) => sum + (bits === 0 ? 0 : count * (1 << (maxBits - bits))), 0);
+  while (usedSlots > 1 << maxBits) {
     let bits = maxBits - 1;
     while (bits > 0 && counts[bits] === 0) {
       bits--;
@@ -129,36 +75,24 @@ const limitCodeLengths = (lengths: Array<number>, leaves: Array<TreeNode>, maxBi
     counts[maxBits] = (counts[maxBits] ?? 0) - 1;
     usedSlots--;
   }
-  leaves.sort((left, right) => left.weight - right.weight || left.symbol - right.symbol);
   let index = 0;
   for (let bits = maxBits; bits > 0; bits--) {
-    for (let count = 0; count < (counts[bits] ?? 0); count++) {
-      const leaf = leaves[index++];
-      if (leaf !== undefined) {
-        lengths[leaf.symbol] = bits;
-      }
+    for (let count = counts[bits] ?? 0; count > 0; count--) {
+      lengths[leaves[index++] ?? 0] = bits;
     }
   }
   return lengths;
 };
 
-export const buildCodeLengths = (frequencies: ReadonlyArray<number>, maxBits: number): Array<number> => {
-  const tree = treeCodeLengths(frequencies);
-  if (tree.leaves.length < 2) {
-    return tree.lengths;
-  }
-  return limitCodeLengths(tree.lengths, tree.leaves, maxBits);
-};
-
 export const canonicalCodes = (lengths: ReadonlyArray<number>): Array<number> => {
   const maximum = Math.max(0, ...lengths);
-  const counts = Array.from({ length: maximum + 1 }, () => 0);
+  const counts = Array<number>(maximum + 1).fill(0);
   for (const length of lengths) {
     if (length > 0) {
       counts[length] = (counts[length] ?? 0) + 1;
     }
   }
-  const next = Array.from({ length: maximum + 1 }, () => 0);
+  const next = Array<number>(maximum + 1).fill(0);
   let code = 0;
   for (let bits = 1; bits <= maximum; bits++) {
     code = (code + (counts[bits - 1] ?? 0)) << 1;

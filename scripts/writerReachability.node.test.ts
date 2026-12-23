@@ -173,7 +173,6 @@ describe('fixture builder reachability', () => {
   it('bundles the testing entry from the builder, the error classes and Flate compression only', async () => {
     const { modules, code } = await bundled('*', 'testing.ts');
     expect(sourceModules(modules)).toStrictEqual([
-      'bytes/byteWriter.ts',
       'error/allocation.ts',
       'error/invalidArgumentError.ts',
       'error/pdfwrightError.ts',

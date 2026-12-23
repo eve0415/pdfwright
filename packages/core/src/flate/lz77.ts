@@ -1,3 +1,5 @@
+import { allocate } from '../error/allocation.ts';
+
 import { DISTANCE_BASE, DISTANCE_CODE, fillCodeTables, LENGTH_BASE, LENGTH_CODE } from './tables.ts';
 
 interface LevelLimits {
@@ -30,6 +32,34 @@ export interface TokenList {
   readonly count: number;
 }
 
+const INITIAL_TOKENS = 8192;
+
+// A block can contain one literal per byte or just one match per 258 bytes. Keep the words for the next block, starting with at most 32 KiB and growing only as the block produces more tokens.
+export class TokenBuffer implements TokenList {
+  words: Uint32Array = new Uint32Array(0);
+  count: number = 0;
+  private limit = 0;
+
+  reset(limit: number): void {
+    this.count = 0;
+    this.limit = limit;
+  }
+
+  private grow(): void {
+    const capacity = Math.min(this.limit, Math.max(INITIAL_TOKENS, 4 * this.words.length));
+    const grown = allocate(Uint32Array, capacity, 'the tokens of a flate run block');
+    grown.set(this.words);
+    this.words = grown;
+  }
+
+  push(word: number): void {
+    if (this.count === this.words.length) {
+      this.grow();
+    }
+    this.words[this.count++] = word;
+  }
+}
+
 // A token is one 32-bit word: bits 0-8 hold the literal/length symbol (a literal byte is below 256), and for a match bits 9-13 hold the distance symbol, bits 14-18 the length extra value and bits 19-31 the distance extra value (RFC 1951, 3.2.5).
 export const matchToken = (length: number, distance: number): number => {
   fillCodeTables();
@@ -38,90 +68,140 @@ export const matchToken = (length: number, distance: number): number => {
   return (257 + lengthCode) | (distanceCode << 9) | ((length - (LENGTH_BASE[lengthCode] ?? 0)) << 14) | ((distance - (DISTANCE_BASE[distanceCode] ?? 0)) << 19);
 };
 
-// Writes the tokens for data into tokens, which holds at least data.length entries, and returns how many were written.
-export const tokenize = (data: Uint8Array, level: number, tokens: Uint32Array): number => {
-  // RFC 1951, 3.2 limits backward distances to 32 KiB and match lengths to 258 bytes.
-  const end = data.length;
-  const heads = new Int32Array(65_536).fill(-1);
-  const previous = new Int32Array(end).fill(-1);
-  const limits = LEVEL_LIMITS[level] ?? DEFAULT_LIMITS;
-  let count = 0;
-  let foundDistance = 0;
+// RFC 1951, 3.2: chains only need the last 32 KiB. Links are overwritten before use, and clearing the heads makes each block independent.
+// Tokenization is synchronous and makes no callbacks, so successive blocks can share these arrays.
+const WINDOW = 32_768;
+let heads: Int32Array | undefined;
+let previous: Int32Array | undefined;
 
-  const insert = (position: number): void => {
-    if (position + 2 >= end) {
+// Compare four bytes at once. In big-endian order the leading equal bits give the number of whole bytes before the first difference.
+const matchLength = (view: DataView, position: number, candidate: number, limit: number): number => {
+  let length = 0;
+  while (length + 4 <= limit) {
+    const difference = view.getUint32(position + length) ^ view.getUint32(candidate + length);
+    if (difference !== 0) {
+      return length + (Math.clz32(difference) >>> 3);
+    }
+    length += 4;
+  }
+  while (length < limit && view.getUint8(position + length) === view.getUint8(candidate + length)) {
+    length++;
+  }
+  return length;
+};
+
+// The best match longer than the threshold, packed as distance and a nine-bit length, or zero.
+const findMatch = (view: DataView, links: Int32Array, position: number, head: number, chain: number, threshold: number): number => {
+  const limit = Math.min(258, view.byteLength - position);
+  const oldest = Math.max(0, position - WINDOW);
+  let best = threshold;
+  let tail = view.getUint16(position + best - 1);
+  let match = 0;
+  let candidate = head;
+  for (let left = chain; candidate >= oldest && left > 0; left--) {
+    // A longer match must agree on the two bytes ending at offset best. Rejections still count against the chain limit.
+    if (view.getUint16(candidate + best - 1) === tail) {
+      const length = matchLength(view, position, candidate, limit);
+      if (length > best) {
+        match = ((position - candidate) << 9) | length;
+        if (length === limit) {
+          break;
+        }
+        best = length;
+        tail = view.getUint16(position + best - 1);
+      }
+    }
+    candidate = links[candidate & (WINDOW - 1)] ?? -1;
+  }
+  return match;
+};
+
+// For large token lists level one probes only the most recent occurrence of a four-byte key. After a string of misses, probe at increasing intervals, still emitting every intervening byte as a literal.
+const fastTokens = (view: DataView, table: Int32Array, tokens: TokenBuffer, start: number): void => {
+  const end = view.byteLength;
+  let position = start;
+  let misses = 0;
+  while (position + 4 <= end) {
+    const word = view.getUint32(position);
+    const hash = Math.imul(word, 0x9e_37_79_b1) >>> 16;
+    const candidate = table[hash] ?? -1;
+    table[hash] = position;
+    const distance = position - candidate;
+    if (candidate >= 0 && distance <= WINDOW && view.getUint32(candidate) === word) {
+      const length = 4 + matchLength(view, position + 4, candidate + 4, Math.min(254, end - position - 4));
+      tokens.push(matchToken(length, distance));
+      position += length;
+      misses = 0;
+      // Index one word at the end of the match so short runs can continue at the same distance.
+      if (position + 3 <= end) {
+        const at = position - Math.min(distance, 4);
+        table[Math.imul(view.getUint32(at), 0x9e_37_79_b1) >>> 16] = at;
+      }
+    } else {
+      const stop = Math.min(end, position + 1 + (misses >>> 5));
+      misses++;
+      do {
+        tokens.push(view.getUint8(position++));
+      } while (position < stop);
+    }
+  }
+  while (position < end) {
+    tokens.push(view.getUint8(position++));
+  }
+};
+
+export const tokenize = (data: Uint8Array, level: number, tokens: TokenBuffer): void => {
+  const end = data.length;
+  tokens.reset(end);
+  const view = new DataView(data.buffer, data.byteOffset, end);
+  const { chain, lazy } = LEVEL_LIMITS[level] ?? DEFAULT_LIMITS;
+  const table = (heads ??= new Int32Array(65_536));
+  table.fill(-1);
+  const links = (previous ??= new Int32Array(WINDOW));
+  let position = 0;
+  let ahead = 0;
+  // Keep short token lists on the normal chains. Once the tokens alone span a 32 KiB window, cap the cost of level one at one probe per search.
+  const fastAt = level === 1 ? INITIAL_TOKENS : Number.POSITIVE_INFINITY;
+  while (position + 2 < end) {
+    if (tokens.count === fastAt) {
+      table.fill(-1);
+      fastTokens(view, table, tokens, position);
       return;
     }
     const hash = hashAt(data, position);
-    previous[position] = heads[hash] ?? -1;
-    heads[hash] = position;
-  };
-
-  // Returns the best match length at position and leaves its distance in foundDistance.
-  const find = (position: number): number => {
-    foundDistance = 0;
-    if (position + 2 >= end) {
-      return 0;
+    const head = table[hash] ?? -1;
+    const match = ahead || findMatch(view, links, position, head, chain, 2);
+    ahead = 0;
+    links[position & (WINDOW - 1)] = head;
+    table[hash] = position;
+    if (match === 0) {
+      tokens.push(data[position++] ?? 0);
+      continue;
     }
-    let candidate = heads[hashAt(data, position)] ?? -1;
-    let bestLength = 2;
-    const limit = Math.min(258, end - position);
-    let searched = 0;
-    while (candidate >= 0 && position - candidate <= 32_768 && searched < limits.chain) {
-      // Only a match longer than bestLength replaces the best, and a candidate that differs from position at offset bestLength matches at most bestLength bytes, so it is passed over without comparing; it still counts against the chain limit. bestLength stays below limit here, so both reads are inside data.
-      if (data[candidate + bestLength] === data[position + bestLength]) {
-        let length = 0;
-        while (length < limit && data[candidate + length] === data[position + length]) {
-          length++;
-        }
-        if (length > bestLength) {
-          bestLength = length;
-          foundDistance = position - candidate;
-          if (length === limit) {
-            break;
-          }
-        }
+    const length = match & 511;
+    // RFC 1951, 4: a lazy match wins only if it beats the current length by more than lazy. Skip the search if even the longest possible match cannot win.
+    const threshold = length + lazy;
+    if (lazy > 0 && threshold < 258 && position + 1 + threshold < end) {
+      ahead = findMatch(view, links, position + 1, table[hashAt(data, position + 1)] ?? -1, chain, threshold);
+      if (ahead !== 0) {
+        tokens.push(data[position++] ?? 0);
+        continue;
       }
-      candidate = previous[candidate] ?? -1;
-      searched++;
     }
-    return bestLength;
-  };
-
-  let position = 0;
-  // The look-ahead match at position + 1 when the lazy check below emits a literal instead, or 0. No insert runs before the next position's search, so a second find there would return the same match.
-  let aheadLength = 0;
-  let aheadDistance = 0;
-  while (position < end) {
-    let length = aheadLength;
-    let distance = aheadDistance;
-    if (length === 0) {
-      length = find(position);
-      distance = foundDistance;
+    const distance = match >>> 9;
+    tokens.push(matchToken(length, distance));
+    const stop = Math.min(position + length, end - 2);
+    // In an overlapping match every three-byte key repeats at the match distance up to the last two bytes.
+    // Any key with a full chain of newer occurrences in that run is already unreachable by the next search.
+    const first = Math.max(position + 1, position + length - 2 - distance * chain);
+    for (let at = first; at < stop; at++) {
+      const key = hashAt(data, at);
+      links[at & (WINDOW - 1)] = table[key] ?? -1;
+      table[key] = at;
     }
-    aheadLength = 0;
-    insert(position);
-    if (length >= 3) {
-      // RFC 1951, 4 describes lazy matching: a literal is emitted when a longer match starts at the next byte. This implementation requires it to be longer by more than limits.lazy.
-      if (limits.lazy > 0) {
-        const next = find(position + 1);
-        if (next > length + limits.lazy) {
-          aheadLength = next;
-          aheadDistance = foundDistance;
-          tokens[count++] = data[position] ?? 0;
-          position++;
-          continue;
-        }
-      }
-      tokens[count++] = matchToken(length, distance);
-      for (let index = 1; index < length; index++) {
-        insert(position + index);
-      }
-      position += length;
-    } else {
-      tokens[count++] = data[position] ?? 0;
-      position++;
-    }
+    position += length;
   }
-  return count;
+  while (position < end) {
+    tokens.push(data[position++] ?? 0);
+  }
 };

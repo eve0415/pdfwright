@@ -10,12 +10,33 @@ const LONGEST_MATCH = 258;
 // Matches up to this long are copied byte by byte, which costs less than a copyWithin call for the short matches image data is mostly made of.
 const SHORT_MATCH = 32;
 
+// RFC 1951, 3.2.3: the caller has checked the distance and reserved room for the entire copy.
+export const copyMatch = (buffer: Uint8Array, target: number, distance: number, count: number): void => {
+  const source = target - distance;
+  if (count <= SHORT_MATCH) {
+    for (let index = 0; index < count; index++) {
+      buffer[target + index] = buffer[source + index] ?? 0;
+    }
+  } else if (distance >= count) {
+    buffer.copyWithin(target, source, source + count);
+  } else if (distance === 1) {
+    buffer.fill(buffer[source] ?? 0, target, target + count);
+  } else {
+    // RFC 1951, 3.2.3: a copy that overlaps the bytes it writes repeats the last `distance` bytes, so each step copies the run already written, doubling it.
+    for (let copied = 0; copied < count;) {
+      const step = Math.min(distance + copied, count - copied);
+      buffer.copyWithin(target + copied, source, source + step);
+      copied += step;
+    }
+  }
+};
+
 /** The deflate blocks inflated between two runs of a meter's stop checks, which see work the meter is charged for only once the inflate ends, or was charged for before it started. */
 export const STOP_POLL_BLOCKS = 256;
 
 // One buffer holds the last 32 KiB of output before the chunk (RFC 1951, 3.2: a distance reaches back at most 32,768 bytes), the 64 KiB chunk being filled and room for one match past it.
 export class ChunkedInflateOutput {
-  private readonly buffer = new Uint8Array(HISTORY + CHUNK + LONGEST_MATCH);
+  readonly buffer: Uint8Array<ArrayBuffer> = new Uint8Array(HISTORY + CHUNK + LONGEST_MATCH);
   private used = 0;
   private total = 0;
   private readonly ready: Array<Uint8Array<ArrayBuffer>> = [];
@@ -26,6 +47,24 @@ export class ChunkedInflateOutput {
   constructor(limit: number, stops?: Pick<WorkMeter, 'poll'>) {
     this.limit = limit;
     this.stops = stops;
+  }
+
+  get length(): number {
+    return this.total;
+  }
+
+  get target(): number {
+    return HISTORY + this.used;
+  }
+
+  // Leave the byte that flushes the chunk to push or copy.
+  get writable(): number {
+    return Math.min(CHUNK - 1 - this.used, this.limit - this.total);
+  }
+
+  advance(count: number): void {
+    this.used += count;
+    this.total += count;
   }
 
   /** Counts one deflate block inflated, running the stop checks of `stops` after every STOP_POLL_BLOCKS of them. */
@@ -81,25 +120,7 @@ export class ChunkedInflateOutput {
       throw new ParseError('invalid backward distance', offset, 'stream-data');
     }
     const count = Math.min(length, this.limit - this.total);
-    const buffer = this.buffer;
-    const target = HISTORY + this.used;
-    const source = target - distance;
-    if (count <= SHORT_MATCH) {
-      for (let index = 0; index < count; index++) {
-        buffer[target + index] = buffer[source + index] ?? 0;
-      }
-    } else if (distance >= count) {
-      buffer.copyWithin(target, source, source + count);
-    } else if (distance === 1) {
-      buffer.fill(buffer[source] ?? 0, target, target + count);
-    } else {
-      // RFC 1951, 3.2.3: a copy that overlaps the bytes it writes repeats the last `distance` bytes, so each step copies the run already written, doubling it.
-      for (let copied = 0; copied < count;) {
-        const step = Math.min(distance + copied, count - copied);
-        buffer.copyWithin(target + copied, source, source + step);
-        copied += step;
-      }
-    }
+    copyMatch(this.buffer, HISTORY + this.used, distance, count);
     this.used += count;
     this.total += count;
     if (this.used >= CHUNK) {

@@ -177,14 +177,6 @@ const ALLOWED = {
       sites: 1,
       why: 'A: at most UNIFORM_BYTES (256 KiB)',
     },
-  'flate/deflate.ts: new Uint32Array(Math.min(data.length, BLOCK_BYTES))': {
-    sites: 1,
-    why: 'A: one token for each byte of a block of at most BLOCK_BYTES (1 MiB)',
-  },
-  'flate/deflate.ts: new Uint32Array(data.length)': {
-    sites: 1,
-    why: 'A: one token for each byte of a block of at most BLOCK_BYTES (1 MiB), which write passes to encode',
-  },
   'flate/deflate.ts: new Uint8Array(Math.min(this.blockBytes, Math.max(this.used + length, this.block.length * 2)))': {
     sites: 1,
     why: 'A: at most blockBytes, one block of at most 1 MiB',
@@ -196,9 +188,9 @@ const ALLOWED = {
     why: 'A: the root and second-level tables of codes of at most 15 bits, at most 2^15 entries (RFC 1951, 3.2.2)',
   },
   'flate/huffman.ts: new Uint8Array(1 << HUFFMAN_ROOT_BITS)': { sites: 1, why: 'A: a root table of 2^HUFFMAN_ROOT_BITS entries' },
-  'flate/lz77.ts: new Int32Array(end)': {
+  'flate/inflate.ts: new Uint8Array(total)': {
     sites: 1,
-    why: 'A: one link for each byte of a block of at most BLOCK_BYTES (1 MiB), the only length flate/deflate.ts:51 passes',
+    why: 'A: at most 316 code lengths of a dynamic block, 286 of literals and lengths and 30 of distances, checked just before (RFC 1951, 3.2.7)',
   },
   'font/cff/cffCharset.ts: new Uint16Array(glyphCount)': {
     sites: 1,
@@ -269,7 +261,6 @@ const ALLOWED = {
     why: 'D: one byte for each code point of a JS string already held',
   },
   'font/loadFont.ts: new Uint8Array(code.length)': { sites: 1, why: 'D: a CMap code of at most four bytes (ISO 32000-1:2008, 9.7.6.2)' },
-  'hash/md5.ts: Uint32Array.from(state)': { sites: 1, why: 'A: the four words of the MD5 state (RFC 1321, 3.3)' },
   'hash/md5.ts: new Uint8Array(pendingLength < 56 ? 64 : 128)': { sites: 1, why: 'A: the 64- or 128-byte tail of the padded message (RFC 1321, 3.1)' },
   'icc/iccLut.ts: new Uint16Array(clutEntries)': {
     sites: 1,
