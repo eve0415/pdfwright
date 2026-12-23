@@ -33,8 +33,5 @@
   },
   "dependencies": {
     "@pdfwright/core": "workspace:*"
-  },
-  "devDependencies": {
-    "tsdown": "catalog:"
   }
 }

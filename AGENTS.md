@@ -119,6 +119,7 @@ Publish packages with pnpm. npm ignores `publishConfig.exports` and would packag
 - **Commit `pnpm-lock.yaml` in the same commit as the manifest change**, or the commit does not install as it was tested.
 - **A version written by hand must be one pnpm's `minimumReleaseAge` accepts** (1440 minutes by default). Never add `minimumReleaseAgeExclude`.
 - **A dependency more than one package declares goes in the `catalog`** of `pnpm-workspace.yaml` and is referenced as `catalog:`, so the packages cannot drift apart.
+- **A tool the packages' scripts run, such as tsdown, is a devDependency of the root alone**, so that a repository that holds the packages as a submodule in its own workspace needs no version of it.
 - **`allowBuilds` names every dependency that has an install script**, set to `true` or `false`. `pnpm install` fails on one it does not name.
 - **Add or update `bun` and `deno` only through the `npm:` alias form**, with the version inside the alias: `"bun": "npm:bun@1.4.2"`. `pnpm add bun` with the bare name records Bun as the package manager and removes `packageManager`, and the next install fails with `ERR_PNPM_OTHER_PM_EXPECTED`. `pnpm add -E bun@npm:bun` writes an unpinned alias, so check the manifest afterwards.
 - **GitHub Actions are pinned to a full commit SHA** with the version in a trailing comment (`# v7.0.1`). A tag can be moved; a commit cannot.

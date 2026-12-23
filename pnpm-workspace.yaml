@@ -8,6 +8,3 @@ allowBuilds:
   deno: false
   esbuild: false
   workerd: false
-
-catalog:
-  tsdown: 0.23.11

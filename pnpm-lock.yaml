@@ -181,12 +181,6 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
-catalogs:
-  default:
-    tsdown:
-      specifier: 0.23.11
-      version: 0.23.11
-
 importers:
 
   .:
@@ -251,6 +245,9 @@ importers:
       rolldown:
         specifier: 1.5.1
         version: 1.5.1
+      tsdown:
+        specifier: 0.23.11
+        version: 0.23.11(tsrs@7.1.0)
       tsrs:
         specifier: 7.1.0
         version: 7.1.0
@@ -258,21 +255,13 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.12)(@vitest/browser-playwright@5.1.2)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.5(@types/node@26.6.12)(esbuild@0.28.2))
 
-  packages/core:
-    devDependencies:
-      tsdown:
-        specifier: 'catalog:'
-        version: 0.23.11(tsrs@7.1.0)
+  packages/core: {}
 
   packages/illustrator:
     dependencies:
       '@pdfwright/core':
         specifier: workspace:*
         version: link:../core
-    devDependencies:
-      tsdown:
-        specifier: 'catalog:'
-        version: 0.23.11(tsrs@7.1.0)
 
 packages:
 
