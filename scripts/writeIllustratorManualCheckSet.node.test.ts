@@ -217,9 +217,9 @@ describe('illustrator manual-check file set', () => {
   });
 
   // Each artboard reads back with its name and its corner and size in millimetres, and has its own page.
-  it('writes the artboard variant with every artboard it lists, one page each', async () => {
+  it.each(['11-artboards.pdf', '25-artboards-17.ai'])('writes %s with every artboard it lists, one page each', async filename => {
     await withManualCheckSet(async directory => {
-      const bytes = await readFile(path.join(directory, '11-artboards.pdf'));
+      const bytes = await readFile(path.join(directory, filename));
       const read = readIllustratorPdf(bytes);
       expect(read.document.artboards.map(({ x, y, width, height, name }) => [name, toMm(x), toMm(y), toMm(width), toMm(height)])).toStrictEqual([
         ['Front', 0, 0, 100, 70],

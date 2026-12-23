@@ -52,13 +52,10 @@ const checkCompatibility = ({ compatibility, compression }: WriteIllustratorPdfO
   }
 };
 
-// Several artboards are confirmed in Illustrator in the default form alone. No save of several has been compared with the form of compatibility 17, and under a top-left origin the writer's RulerOrigin, from which each artboard's corners are measured, differs from the one Illustrator writes.
-const refuseArtboards = (model: IllustratorDocument, { compatibility, nativeOrigin }: WriteIllustratorPdfOptions): void => {
-  if (model.artboards.length > 1 && (compatibility === 'illustrator-17' || nativeOrigin === 'artboard-top-left')) {
-    throw new UnsupportedFeatureError(
-      'writing more than one artboard is unsupported with compatibility illustrator-17 or nativeOrigin artboard-top-left',
-      'illustrator-artboards',
-    );
+// Under a top-left origin the writer's RulerOrigin, from which each artboard's corners are measured, differs from the one Illustrator writes.
+const refuseArtboards = (model: IllustratorDocument, { nativeOrigin }: WriteIllustratorPdfOptions): void => {
+  if (model.artboards.length > 1 && nativeOrigin === 'artboard-top-left') {
+    throw new UnsupportedFeatureError('writing more than one artboard is unsupported with nativeOrigin artboard-top-left', 'illustrator-artboards');
   }
 };
 
