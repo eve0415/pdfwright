@@ -289,6 +289,7 @@ describe('illustrator document validation', () => {
     expect(validates(badRule)).toThrow(ValidationError);
     const badAnchors = corrupt(document, 'layers', [{ name: 'A', items: [{ ...path, geometry: { subpaths: [{ ...square, anchors: 'smooth' }] } }] }]);
     expect(validates(badAnchors)).toThrow(ValidationError);
+    expect(validates(badAnchors)).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
     const openSubpath = { ...path, geometry: { subpaths: [{ ...square, open: true }] } };
     expect(validates({ ...document, layers: [{ name: 'A', items: [openSubpath] }] })).toThrow(UnsupportedFeatureError);
     const arc = corrupt(document, 'layers', [

@@ -119,19 +119,47 @@ describe('native paths', () => {
   });
 
   it.each([
-    ['a turn of just under 1 in 60', [20, 0.166], 'l'],
-    ['a turn of just over 1 in 60', [20, 0.167], 'L'],
-    ['a turn straight back', [5, 0], 'L'],
-  ] as const)('takes %s for what it is', (_name, to, operator) => {
-    const [first] = drawn({
-      start: [0, 0],
+    ['a turn of just under 1 in 60', [70, 0.999], ['10 0 l', '70 0.999 L', '0 0 L']],
+    ['a turn of 1 in 60', [70, 1], ['10 0 L', '70 1 L', '0 0 L']],
+    ['a turn straight back', [5, 0], ['10 0 L', '5 0 l', '0 0 L']],
+  ] as const)('takes %s for what it is', (_name, to, lines) => {
+    expect(
+      drawn({
+        start: [0, 0],
+        segments: [
+          { kind: 'line', to: [10, 0] },
+          { kind: 'line', to },
+        ],
+        anchors: 'tangent',
+      }),
+    ).toStrictEqual(lines);
+  });
+
+  it('tells the tangents from the coordinates it writes', () => {
+    // Raised to a cubic, the quadratic's control on its anchor comes out at 0.10000000000000002.
+    const quadratic: Subpath = {
+      start: [0, 0.1],
       segments: [
-        { kind: 'line', to: [10, 0] },
-        { kind: 'line', to },
+        { kind: 'line', to: [10, 0.1] },
+        { kind: 'quadratic', control: [10, 0.1], to: [20, 0.1] },
       ],
+      closed: false,
       anchors: 'tangent',
-    });
-    expect(first).toBe(`10 0 ${operator}`);
+    };
+    expect(drawn(quadratic)[0]).toBe('10 0.1 l');
+    // The end lies on the start as written, so the control beside it is no tangent, however the unwritten digits differ.
+    const closed = [4e-11, 0].map(y =>
+      drawn({
+        start: [10, 0],
+        segments: [
+          { kind: 'line', to: [20, 0] },
+          { kind: 'line', to: [0, 10] },
+          { kind: 'curve', control1: [5, 0], control2: [10, 0], to: [10, y] },
+        ],
+        anchors: 'tangent',
+      }),
+    );
+    expect(closed).toStrictEqual(Array.from({ length: 2 }, () => ['20 0 L', '0 10 L', '5 0 10 0 10 0 c']));
   });
 
   it('keeps a given anchor, makes corners of open ends, and looks past control points that lie on their anchor', () => {
