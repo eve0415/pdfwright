@@ -99,7 +99,7 @@ const streamedFrom = (chunks: ReadonlyArray<Uint8Array>): SavedPdf =>
     [
       {
         length: 4,
-        produce: function* () {
+        *produce() {
           yield* chunks;
         },
       },
