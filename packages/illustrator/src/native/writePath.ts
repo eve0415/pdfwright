@@ -11,6 +11,7 @@ import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
 import { objectLine } from './blendModeCodes.ts';
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { gradientRamp, radialRamp } from './gradientRamp.ts';
+import { subpathAnchors } from './subpathAnchors.ts';
 import { writeSpotPaint } from './writeSpotPaint.ts';
 
 /** The fill rule selected by the last `XR` operator written in one layer, which later path objects inherit until another `XR` changes it. */
@@ -80,9 +81,11 @@ const anchorCount = (subpath: Subpath, ends: SubpathEnds): number => subpath.seg
 const writeSubpath = (writer: NativeWriter, subpath: Subpath, ends: SubpathEnds, yOffset: number): void => {
   const [startX, startY] = ends.start.text;
   writer.line(`${startX} ${startY} m`);
-  for (const segment of cubicSegments(subpath)) {
+  const segments = cubicSegments(subpath);
+  const anchors = subpathAnchors(subpath, segments, ends.closingLine);
+  for (const [index, segment] of segments.entries()) {
     const [x, y] = formatSegmentEnd(segment.to, ends, yOffset);
-    const smooth = segment.anchor === 'smooth';
+    const smooth = anchors[index] === 'smooth';
     if (segment.kind === 'line') {
       writer.line(`${x} ${y} ${smooth ? 'l' : 'L'}`);
     } else {
@@ -92,7 +95,7 @@ const writeSubpath = (writer: NativeWriter, subpath: Subpath, ends: SubpathEnds,
     }
   }
   if (ends.closingLine) {
-    writer.line(`${startX} ${startY} L`);
+    writer.line(`${startX} ${startY} ${anchors.at(-1) === 'smooth' ? 'l' : 'L'}`);
   }
 };
 

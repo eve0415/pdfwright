@@ -283,10 +283,12 @@ describe('illustrator document validation', () => {
     expect(validates({ ...document, layers: [{ name: 'A', items: [compound, clip] }] })).not.toThrow();
   });
 
-  it('rejects a path without subpaths, an unknown fill rule and unknown subpath fields', () => {
+  it('rejects a path without subpaths, an unknown fill rule or anchors value and unknown subpath fields', () => {
     expect(validates({ ...document, layers: [{ name: 'A', items: [{ ...path, geometry: { subpaths: [] } }] }] })).toThrow(ValidationError);
     const badRule = corrupt(document, 'layers', [{ name: 'A', items: [{ ...path, geometry: { subpaths: [square], fillRule: 'winding' } }] }]);
     expect(validates(badRule)).toThrow(ValidationError);
+    const badAnchors = corrupt(document, 'layers', [{ name: 'A', items: [{ ...path, geometry: { subpaths: [{ ...square, anchors: 'smooth' }] } }] }]);
+    expect(validates(badAnchors)).toThrow(ValidationError);
     const openSubpath = { ...path, geometry: { subpaths: [{ ...square, open: true }] } };
     expect(validates({ ...document, layers: [{ name: 'A', items: [openSubpath] }] })).toThrow(UnsupportedFeatureError);
     const arc = corrupt(document, 'layers', [

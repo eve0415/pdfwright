@@ -431,6 +431,7 @@ describe('option validation', () => {
       { subpaths: [subpath], fillRule: 'winding' },
       { subpaths: [{ start: [0, 0], segments: [] }] },
       { subpaths: [{ ...subpath, closed: 1 }] },
+      { subpaths: [{ ...subpath, anchors: 'smooth' }] },
       { subpaths: [{ start: [0, 0], segments: [{ kind: 'arc', to: [1, 1] }] }] },
       { subpaths: [{ start: [0, 0], segments: [{ ...line, anchor: 'sharp' }] }] },
       { subpaths: [{ start: [0, Number.POSITIVE_INFINITY], segments: [line] }] },
@@ -445,8 +446,8 @@ describe('option validation', () => {
     );
   });
 
-  it('keeps a clip open, and writes it', () => {
-    const clip: PathGeometry = { subpaths: rectangle(0, 0, 200, 100).subpaths.map(subpath => ({ ...subpath, closed: false })) };
+  it('keeps a clip open and its anchors told from its tangents, and writes it', () => {
+    const clip: PathGeometry = { subpaths: rectangle(0, 0, 200, 100).subpaths.map(subpath => ({ ...subpath, closed: false, anchors: 'tangent' })) };
     const item = convert(DESIGN, { placements: [{ matrix: [1, 0, 0, 1, 0, 0], clip }] }).placements[0]?.item;
     expect(item?.clip).toStrictEqual(clip);
   });
