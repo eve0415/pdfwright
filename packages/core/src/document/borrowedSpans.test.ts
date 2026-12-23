@@ -1,6 +1,6 @@
 import type { PagePaint, SegmentedStreamBytes } from '../index.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError, loadDocument, PdfDictionaryEntries, pdfReference, readContentOperations, walkPaints } from '../index.ts';
@@ -82,11 +82,11 @@ const withSpans = (cuts: ReadonlyArray<number>, run: (layout: SegmentedStreamByt
 };
 
 describe('properties', () => {
-  it.each(spanKinds)('reads a %s span at every position in a content stream', { timeout: 3000 }, kind => {
+  it.each(spanKinds)('reads a %s span at every position in a content stream', { timeout: 3000 }, async kind => {
     const base = page(content);
     const expectedPaints = paints(loadDocument(base));
     const expectedOperations = [...readContentOperations(paintBytes)];
-    fc.assert(
+    await fc.assert(
       fc.property(spanCuts, cuts => {
         withSpans(cuts, layout => {
           for (const [position, bytes] of layout.spans.entries()) {
@@ -103,9 +103,9 @@ describe('properties', () => {
     );
   });
 
-  it('refuses a detached span at every position in a content stream', { timeout: 3000 }, () => {
+  it('refuses a detached span at every position in a content stream', { timeout: 3000 }, async () => {
     const base = page(content);
-    fc.assert(
+    await fc.assert(
       fc.property(spanCuts, cuts => {
         withSpans(cuts, layout => {
           for (const [position, bytes] of layout.spans.entries()) {

@@ -3,7 +3,7 @@ import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
 import type { OpenTypeFont, ParseOpenTypeFontOptions } from './parseOpenTypeFont.ts';
 import type { VerticalAlternateOptions } from './verticalAlternates.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -1183,8 +1183,8 @@ describe('properties', () => {
     order: fc.array(fc.nat(), { minLength: 1, maxLength: 8 }),
   });
 
-  it('agrees with composing the lookups by hand in LookupList order, the first covering subtable deciding', () => {
-    fc.assert(
+  it('agrees with composing the lookups by hand in LookupList order, the first covering subtable deciding', async () => {
+    await fc.assert(
       fc.property(rules, ({ lookups, order }) => {
         const named = order.map(index => index % lookups.length);
         const gsub = layout(

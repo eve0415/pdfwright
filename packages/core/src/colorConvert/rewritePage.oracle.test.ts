@@ -5,7 +5,7 @@ import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { readFile } from 'node:fs/promises';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { magick } from '../../../../scripts/readerOracle.ts';
@@ -374,11 +374,11 @@ describe('page colour conversion', () => {
     expect(inlineParameters(result.bytes)).toBe('BI /W 1 /H 1 /BPC 8 /CS /CMYK /F [/A85 /Fl]');
   });
 
-  it('writes every small converted inline image so that it reads back as one image with its converted samples', () => {
+  it('writes every small converted inline image so that it reads back as one image with its converted samples', async () => {
     const image = fc
       .integer({ min: 1, max: 4 })
       .chain(width => fc.uint8Array({ minLength: width * 3, maxLength: width * 3 }).map(pixels => ({ width, pixels })));
-    fc.assert(
+    await fc.assert(
       fc.property(image, ({ width, pixels }) => {
         const result = rewrite(`BI /W ${String(width)} /H 1 /BPC 8 /CS /RGB ID\n${latin1Text(pixels)}\nEI`);
         expect(readInlineImage(result.bytes)).toStrictEqual({ operators: ['BI'], warnings: [], samples: rgbRow([...pixels]) });
@@ -803,8 +803,8 @@ const operations = (operators: ReadonlyArray<string>) =>
     .map(items => items.map(item => operation(item.operator, item.numbers)).join('\n'));
 
 describe('properties', () => {
-  it('copies content without colour operators byte for byte', () => {
-    fc.assert(
+  it('copies content without colour operators byte for byte', async () => {
+    await fc.assert(
       fc.property(operations(PAINT_ONLY), text => {
         const result = rewrite(text);
         expect([latin1Text(result.bytes), result.operators]).toStrictEqual([text, 0]);
@@ -812,8 +812,8 @@ describe('properties', () => {
     );
   });
 
-  it('converts nothing more when run on its own output', () => {
-    fc.assert(
+  it('converts nothing more when run on its own output', async () => {
+    await fc.assert(
       fc.property(operations([...PAINT_ONLY, ...COLOUR]), text => {
         const once = rewrite(text);
         const twice = rewrite(once.bytes);

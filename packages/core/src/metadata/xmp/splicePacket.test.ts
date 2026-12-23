@@ -1,7 +1,7 @@
 import type { XmpValue } from './readXmp.ts';
 import type { ManagedValues } from './writeXmp.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../../error/validationError.ts';
@@ -375,7 +375,7 @@ describe('properties', () => {
   const unmanaged = fc.array(fc.tuple(fc.constantFrom('a', 'b', 'c'), text), { maxLength: 6 });
   const managed = fc.subarray(['<pdf:Producer>old</pdf:Producer>', '<pdf:Title>legacy</pdf:Title>', '<pdf:Keywords>k</pdf:Keywords>']);
 
-  it('writes the same packet when it splices its own result again', () => {
+  it('writes the same packet when it splices its own result again', async () => {
     const description = fc
       .tuple(unmanaged, managed)
       .map(([others, ours]) =>
@@ -386,7 +386,7 @@ describe('properties', () => {
           '</rdf:Description>',
         ].join(''),
       );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(description, { maxLength: 3 }), text, (descriptions, title) => {
         const values = { ...VALUES, title };
         const spliceWith = (bytes: Uint8Array | undefined): Uint8Array | undefined => {
@@ -403,8 +403,8 @@ describe('properties', () => {
     );
   });
 
-  it('keeps the unmanaged properties of a packet in order', () => {
-    fc.assert(
+  it('keeps the unmanaged properties of a packet in order', async () => {
+    await fc.assert(
       fc.property(unmanaged, managed, text, text, (others, ours, title, producer) => {
         const body = [...others.map(([name, value]) => `<p:${name}>${escaped(value)}</p:${name}>`), ...ours].join('');
         const read = parseXmp(

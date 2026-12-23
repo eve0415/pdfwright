@@ -2,7 +2,7 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { BoxName, LoadedPage } from './loadedPage.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
@@ -426,8 +426,8 @@ const savedCorners = (save: () => Uint8Array | ReadonlyArray<Uint8Array>, name: 
 };
 
 describe('properties', () => {
-  it('saves a changed box exactly when its rounded corners have area inside the written MediaBox, and reloads the rounded corners', () => {
-    fc.assert(
+  it('saves a changed box exactly when its rounded corners have area inside the written MediaBox, and reloads the rounded corners', async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom<BoxName>('CropBox', 'BleedBox', 'TrimBox', 'ArtBox'),
         fc.tuple(corner, corner, corner, corner),

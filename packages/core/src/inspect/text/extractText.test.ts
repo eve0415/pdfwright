@@ -5,7 +5,7 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
 import type { ExtractTextOptions, PageGlyph, PageText } from './extractText.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
@@ -1892,8 +1892,8 @@ describe('transformation matrices that are not finite', () => {
     const numbersIn = (value: unknown): Array<number> =>
       typeof value === 'number' ? [value] : typeof value === 'object' && value !== null ? Object.values(value).flatMap(numbersIn) : [];
 
-    it('reports the glyph exactly when the call is complete, and no number that is not finite', () => {
-      fc.assert(
+    it('reports the glyph exactly when the call is complete, and no number that is not finite', async () => {
+      await fc.assert(
         fc.property(fc.array(matrix, { maxLength: 48, size: 'max' }), chain => {
           const content = `${chain.map(operands => `${operands.join(' ')} cm`).join(' ')} BT /F1 12 Tf (A) Tj ET`;
           const text = extract({ content, resources: FONT_RESOURCES });
@@ -1919,9 +1919,9 @@ describe('properties', () => {
     scaling: fc.integer({ min: 1, max: 300 }),
   });
 
-  it('places each glyph of an unrotated line at the previous origin plus its advance', () => {
+  it('places each glyph of an unrotated line at the previous origin plus its advance', async () => {
     // 9.4.4: after each glyph the text matrix moves by tx = ((w0 − Tj/1000) × Tfs + Tc + Tw) × Th, which `advance` reports.
-    fc.assert(
+    await fc.assert(
       fc.property(line, ({ codes, size, charSpacing, wordSpacing, scaling }) => {
         const shown = glyphs(`BT /F1 ${String(size)} Tf ${String(charSpacing)} Tc ${String(wordSpacing)} Tw ${String(scaling)} Tz 100 200 Td (${codes}) Tj ET`);
         const next = shown.slice(0, -1).map(glyph => round([glyph.origin[0] + glyph.advance[0], glyph.origin[1] + glyph.advance[1]]));

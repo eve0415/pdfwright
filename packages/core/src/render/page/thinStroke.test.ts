@@ -1,6 +1,6 @@
 import type { RenderedPage } from '../renderPage.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
@@ -761,7 +761,7 @@ describe('the limits of a dashed line drawn with a widened pen', () => {
 
 describe('properties', () => {
   // A similarity [a b −b a] or, reflected, [a b b −a], from eighths a and b, scales every direction by s = √(a² + b²); a width w with w × s under 1, in 1,024ths, draws as the width 0 does, one pixel across, on a line through the middle of a page 16 by 16.
-  it('draws a straight line of any width under a pixel across under a similarity as it draws the width 0', () => {
+  it('draws a straight line of any width under a pixel across under a similarity as it draws the width 0', async () => {
     const eighth = fc.integer({ min: -16, max: 16 }).map(value => value / 8);
     const similarity = fc
       .record({
@@ -773,7 +773,7 @@ describe('properties', () => {
         shiftY: fc.integer({ min: -16, max: 16 }),
       })
       .filter(({ a, b }) => a !== 0 || b !== 0);
-    fc.assert(
+    await fc.assert(
       fc.property(similarity, ({ a, b, reflected, share, shiftX, shiftY }) => {
         const s = Math.sqrt(a * a + b * b);
         // The largest width in 1,024ths whose product with s is at most share / 1,000 of a pixel, and at least 1 / 1,024.

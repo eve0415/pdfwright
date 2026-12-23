@@ -13,7 +13,7 @@ const nodeInclude = ['packages/*/src/**/*.node.test.ts', 'tests/**/*.node.test.t
 
 const testTimeout = 30_000;
 
-const WORKERS_COMPATIBILITY_DATE = '2026-09-23';
+const WORKERS_COMPATIBILITY_DATE = '2026-12-17';
 
 const project = (runtime: Runtime) => ({ name: runtime, include, exclude: [...oracleInclude, ...nodeInclude], provide: { runtime }, testTimeout });
 

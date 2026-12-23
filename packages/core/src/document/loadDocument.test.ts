@@ -4,7 +4,7 @@ import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
 import type { DocumentLimits, LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { compareDocuments } from '../compare/compareDocuments.ts';
@@ -1848,8 +1848,8 @@ it.each([
 });
 
 describe('properties', () => {
-  it('saves a document so that it loads back the same in every mode', () => {
-    fc.assert(
+  it('saves a document so that it loads back the same in every mode', async () => {
+    await fc.assert(
       fc.property(files, fc.constantFrom('auto', 'incremental', 'full'), (bytes, mode) => {
         const document = loadDocument(bytes);
         expect(compareDocuments(document, loadDocument(document.save({ mode }).chunks)).differences).toStrictEqual([]);
@@ -1857,8 +1857,8 @@ describe('properties', () => {
     );
   });
 
-  it('loads input split into segments at any bytes as it loads the contiguous bytes', () => {
-    fc.assert(
+  it('loads input split into segments at any bytes as it loads the contiguous bytes', async () => {
+    await fc.assert(
       fc.property(
         files.chain(bytes => fc.tuple(fc.constant(bytes), fc.uniqueArray(fc.integer({ min: 1, max: bytes.length - 1 }), { maxLength: 6 }))),
         ([bytes, cuts]) => {
@@ -1870,8 +1870,8 @@ describe('properties', () => {
     );
   });
 
-  it('loads a file cut at any byte or throws one of the documented errors', () => {
-    fc.assert(
+  it('loads a file cut at any byte or throws one of the documented errors', async () => {
+    await fc.assert(
       fc.property(
         files.chain(bytes => fc.tuple(fc.constant(bytes), fc.integer({ min: 0, max: bytes.length }))),
         ([bytes, cut]) => {

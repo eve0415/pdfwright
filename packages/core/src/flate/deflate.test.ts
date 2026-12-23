@@ -1,7 +1,7 @@
 import type { Runtime } from '../../../../tests/providedContext.ts';
 import type { DeflateOptions } from './deflate.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { unzlibSync as inflateFflate } from 'fflate';
 import { deflate as deflatePako, inflate as inflatePako, inflateRaw as inflateRawPako } from 'pako';
 import { describe, expect, inject, it } from 'vitest';
@@ -268,8 +268,8 @@ describe('properties', () => {
   const input = fc.oneof(seededInput(2048), seededInput(4096, 3));
   const level = fc.constantFrom(...LEVELS);
 
-  it('inflates what it deflates at every level', () => {
-    fc.assert(
+  it('inflates what it deflates at every level', async () => {
+    await fc.assert(
       fc.property(input, level, (data, chosen) => {
         const { data: decoded, ...fields } = inflateZlib(deflateZlib(data, { level: chosen }));
         expect(fields).toStrictEqual({ warnings: [] });
@@ -278,8 +278,8 @@ describe('properties', () => {
     );
   });
 
-  it('writes streams two independent decoders inflate to the input, raw and zlib, at every level', () => {
-    fc.assert(
+  it('writes streams two independent decoders inflate to the input, raw and zlib, at every level', async () => {
+    await fc.assert(
       fc.property(input, level, (data, chosen) => {
         const raw = deflateRaw(data, { level: chosen });
         const zlib = deflateZlib(data, { level: chosen });
@@ -290,14 +290,14 @@ describe('properties', () => {
     );
   });
 
-  it('writes the same zlib stream for any split of the input into pieces', () => {
+  it('writes the same zlib stream for any split of the input into pieces', async () => {
     const pieced = input.chain(data =>
       fc.tuple(
         fc.constant(data),
         fc.uniqueArray(fc.integer({ min: 0, max: data.length }), { maxLength: 8, size: 'max' }).map(cuts => cuts.toSorted((left, right) => left - right)),
       ),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(pieced, level, ([data, cuts], chosen) => {
         const bounds = [0, ...cuts, data.length];
         const pieces = bounds.slice(1).map((end, index) => data.subarray(bounds[index], end));

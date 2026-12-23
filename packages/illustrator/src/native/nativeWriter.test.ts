@@ -2,7 +2,7 @@ import type { NativePlane, NativeToken, NativeWriter } from './nativeWriter.ts';
 import type { FlateRun } from '@pdfwright/core';
 
 import { InvalidArgumentError, contiguousStreamBytes, createFlateRunEncoder, inflateZlib, joinFlateRuns, md5 } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { assert, describe, expect, it } from 'vitest';
 
 import { storedBlockData } from '../testing/storedDeflate.ts';
@@ -243,8 +243,8 @@ describe('properties', () => {
     fc.record({ kind: fc.constant('line'), tokens: fc.array(fc.string({ maxLength: 6 }), { maxLength: 4 }) }),
   );
 
-  it('concatenates each call’s bytes and counts them in offset', () => {
-    fc.assert(
+  it('concatenates each call’s bytes and counts them in offset', async () => {
+    await fc.assert(
       fc.property(fc.array(call, { maxLength: 12 }), calls => {
         const writer = createNativeWriter();
         const expected: Array<Uint8Array> = [];
@@ -308,8 +308,8 @@ describe('properties', () => {
     }
   };
 
-  it('agrees with each call’s own encoding on the bytes, offset, digest and runs, across batches, planes and appended writers', () => {
-    fc.assert(
+  it('agrees with each call’s own encoding on the bytes, offset, digest and runs, across batches, planes and appended writers', async () => {
+    await fc.assert(
       fc.property(
         fc.array(
           fc.oneof(

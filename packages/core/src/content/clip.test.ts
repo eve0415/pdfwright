@@ -1,7 +1,7 @@
 import type { Quad } from './clip.ts';
 import type { Matrix } from './matrix.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { currentMeter, withOperation } from '../document/operation.ts';
@@ -964,32 +964,37 @@ const walkQuad = (
 };
 
 describe('properties', () => {
-  it(
-    'classifies points the same whichever way each subpath is drawn',
-    inOperationOf(() => {
-      fc.assert(
-        fc.property(polygons, fc.tuple(small, small), (shape, [x, y]) => {
+  it('classifies points the same whichever way each subpath is drawn', async () => {
+    await fc.assert(
+      fc.property(
+        polygons,
+        fc.tuple(small, small),
+        inOperationOf((shape, [x, y]) => {
           const forward = pathOf(shape);
           const backward = pathOf(shape.map(polygon => polygon.toReversed()));
           expect(RULES.map(rule => Clip.NONE.intersect(backward, rule).classifyPoint(x / 2, y / 2))).toStrictEqual(
             RULES.map(rule => Clip.NONE.intersect(forward, rule).classifyPoint(x / 2, y / 2)),
           );
         }),
-      );
-    }),
-  );
+      ),
+    );
+  });
 
-  it(
-    'classifies points and quads against a rectangle as the intervals they span relate',
-    inOperationOf(() => {
-      const span = fc.tuple(fc.integer({ min: -50, max: 50 }), fc.integer({ min: 1, max: 50 }));
-      // Points fall on quarters, so each is on the rectangle's boundary or at least 0.25 from it; quads fall on halves, so none touches it.
-      const point = fc.tuple(fc.integer({ min: -400, max: 400 }), fc.integer({ min: -400, max: 400 })).map(([x, y]) => [x / 4, y / 4] as const);
-      const halves = fc
-        .tuple(fc.integer({ min: -110, max: 110 }), fc.integer({ min: 1, max: 100 }))
-        .map(([start, length]) => [start + 0.5, start + 0.5 + length] as const);
-      fc.assert(
-        fc.property(span, span, point, halves, halves, ([left, width], [bottom, height], [x, y], [qLeft, qRight], [qBottom, qTop]) => {
+  it('classifies points and quads against a rectangle as the intervals they span relate', async () => {
+    const span = fc.tuple(fc.integer({ min: -50, max: 50 }), fc.integer({ min: 1, max: 50 }));
+    // Points fall on quarters, so each is on the rectangle's boundary or at least 0.25 from it; quads fall on halves, so none touches it.
+    const point = fc.tuple(fc.integer({ min: -400, max: 400 }), fc.integer({ min: -400, max: 400 })).map(([x, y]) => [x / 4, y / 4] as const);
+    const halves = fc
+      .tuple(fc.integer({ min: -110, max: 110 }), fc.integer({ min: 1, max: 100 }))
+      .map(([start, length]) => [start + 0.5, start + 0.5 + length] as const);
+    await fc.assert(
+      fc.property(
+        span,
+        span,
+        point,
+        halves,
+        halves,
+        inOperationOf(([left, width], [bottom, height], [x, y], [qLeft, qRight], [qBottom, qTop]) => {
           const [right, top] = [left + width, bottom + height];
           const clip = Clip.NONE.intersect(rectanglePath([left, bottom, right, top], IDENTITY), 'nonzero');
           const pointInside = left <= x && x <= right && bottom <= y && y <= top;
@@ -1000,202 +1005,190 @@ describe('properties', () => {
             quadInside ? 'inside' : quadOutside ? 'outside' : 'partial',
           ]);
         }),
-      );
-    }),
-  );
+      ),
+    );
+  });
 
-  it(
-    'answers and charges points and quads the same with and without subpaths of one point',
-    inOperationOf(() => {
-      // Subpaths of one point, each inserted before a subpath of the shape, or after the last, and left open or closed.
-      const stray = fc.array(fc.tuple(fc.nat(), small, small, fc.boolean()), { maxLength: 6 });
-      fc.assert(
-        fc.property(
-          polygons,
-          stray,
-          fc.constantFrom(...RULES),
-          fc.array(fc.tuple(small, small, small, small), { minLength: 1, maxLength: 6 }),
-          (shape, extra, rule, picks) => {
-            const plain = new PathBuilder(IDENTITY);
-            const scattered = new PathBuilder(IDENTITY);
-            for (const [index, polygon] of [...shape, undefined].entries()) {
-              for (const [before, x, y, closed] of extra) {
-                if (before % (shape.length + 1) === index) {
-                  scattered.moveTo(x, y);
-                  if (closed) {
-                    scattered.close();
-                  }
+  it('answers and charges points and quads the same with and without subpaths of one point', async () => {
+    // Subpaths of one point, each inserted before a subpath of the shape, or after the last, and left open or closed.
+    const stray = fc.array(fc.tuple(fc.nat(), small, small, fc.boolean()), { maxLength: 6 });
+    await fc.assert(
+      fc.property(
+        polygons,
+        stray,
+        fc.constantFrom(...RULES),
+        fc.array(fc.tuple(small, small, small, small), { minLength: 1, maxLength: 6 }),
+        inOperationOf((shape, extra, rule, picks) => {
+          const plain = new PathBuilder(IDENTITY);
+          const scattered = new PathBuilder(IDENTITY);
+          for (const [index, polygon] of [...shape, undefined].entries()) {
+            for (const [before, x, y, closed] of extra) {
+              if (before % (shape.length + 1) === index) {
+                scattered.moveTo(x, y);
+                if (closed) {
+                  scattered.close();
                 }
               }
-              if (polygon !== undefined) {
-                trace(plain, polygon);
-                trace(scattered, polygon);
-              }
             }
-            const answers = (clip: Clip): ReadonlyArray<unknown> =>
-              picks.flatMap(([x, y, width, height]) => [
-                measured(() => clip.classifyPoint(x / 2, y / 2)),
-                measured(() => clip.classifyQuad(quad([x + 0.3137, y + 0.3137, x + 0.3137 + Math.abs(width) + 1, y + 0.3137 + Math.abs(height) + 1]))),
-              ]);
-            expect(answers(Clip.NONE.intersect(scattered, rule))).toStrictEqual(answers(Clip.NONE.intersect(plain, rule)));
-          },
-        ),
-      );
-    }),
-  );
-
-  it(
-    'classifies a quad inside one clip path only when every point of a grid over it is inside, and outside only when none is',
-    inOperationOf(() => {
-      fc.assert(
-        fc.property(
-          polygons,
-          fc.constantFrom(...RULES),
-          offCoordinate,
-          offCoordinate,
-          fc.integer({ min: 1, max: 20 }),
-          fc.integer({ min: 1, max: 20 }),
-          (shape, rule, left, bottom, width, height) => {
-            const clip = Clip.NONE.intersect(pathOf(shape), rule);
-            const found = clip.classifyQuad(quad([left, bottom, left + width, bottom + height]));
-            const grid = Array.from({ length: 81 }, (_, index) =>
-              clip.classifyPoint(left + (width * (index % 9)) / 8, bottom + (height * Math.floor(index / 9)) / 8),
-            );
-            const disagreeing = found === 'partial' ? [] : grid.filter(point => point !== found);
-            expect(disagreeing).toStrictEqual([]);
-          },
-        ),
-      );
-    }),
-  );
-
-  it(
-    'answers points and quads against chains of axis-aligned rectangles as the walk over their edges does',
-    inOperationOf(() => {
-      // 2^1014 keeps 50 times a coordinate within the magnitude the rectangle test takes and 2^1016 does not, 3e306 makes differences of coordinates overflow, and 1e308 makes coordinates overflow.
-      const scale = fc.constantFrom(1, 1e-7, 1e-3, 1e3, 1e150, 2 ** 1014, 2 ** 1016, 3e306, 1e308);
-      const corner = fc.integer({ min: -50, max: 50 });
-      // Opposite corners, drawn by re, by lines counter-clockwise, or by lines clockwise back to the first corner and closed.
-      const rectangle = fc.tuple(corner, corner, corner, corner, fc.constantFrom('re', 'counter-clockwise', 'clockwise'));
-      const matrix = fc.constantFrom<Matrix>(IDENTITY, [2, 0, 0, 0.5, 3, -7], [0, 1, -1, 0, 0, 0], [-1, 0, 0, 1, 0, 0], [0.5, 0, 0, -4, 1e-3, 0], TURN_30);
-      // A point between opposite corners of a rectangle in page space, at each corner or at a fraction of the way, which takes no difference of coordinates that could overflow, moved by a multiple of 1e-7 to land on either side of 1e-6 from a side.
-      const between = fc.oneof({ arbitrary: fc.constantFrom(0, 1), weight: 3 }, { arbitrary: fc.double({ min: -0.5, max: 1.5, noNaN: true }), weight: 1 });
-      const step = fc.integer({ min: -12, max: 12 });
-      const point = fc.tuple(fc.nat(), between, between, step, step);
-      fc.assert(
-        fc.property(
-          scale,
-          fc.array(rectangle, { minLength: 1, maxLength: 3 }),
-          matrix,
-          fc.array(point, { minLength: 1, maxLength: 12 }),
-          (factor, shapes, ctm, picks) => {
-            const rectangles = shapes.map(([x0, y0, x1, y1, how]) => [x0 * factor, y0 * factor, x1 * factor, y1 * factor, how] as const);
-            // The rectangle alone, and the same rectangle drawn three times, which is no longer read as a rectangle and so is walked edge by edge, under the even-odd rule, by which three copies of a rectangle drawn the same way fill what one does.
-            let [plain, walked] = [Clip.NONE, Clip.NONE];
-            for (const box of rectangles) {
-              const alone = new PathBuilder(ctm);
-              draw(alone, box);
-              const thrice = new PathBuilder(ctm);
-              draw(thrice, box);
-              draw(thrice, box);
-              draw(thrice, box);
-              [plain, walked] = [plain.intersect(alone, 'nonzero'), walked.intersect(thrice, 'even-odd')];
+            if (polygon !== undefined) {
+              trace(plain, polygon);
+              trace(scattered, polygon);
             }
-            const points = picks.map(([which, u, v, stepX, stepY]) => {
-              const [x0, y0, x1, y1] = rectangles[which % rectangles.length] ?? [0, 0, 0, 0];
-              const [[ax, ay], [bx, by]] = [transformPoint(ctm, x0, y0), transformPoint(ctm, x1, y1)];
-              return [(1 - u) * ax + u * bx + stepX * 1e-7, (1 - v) * ay + v * by + stepY * 1e-7] as const;
-            });
-            const quads = points.map(([x, y], index) => {
-              const [otherX, otherY] = points[(index + 1) % points.length] ?? [x, y];
-              return quad([Math.min(x, otherX), Math.min(y, otherY), Math.max(x, otherX), Math.max(y, otherY)]);
-            });
-            const answers = (clip: Clip): ReadonlyArray<unknown> => [
-              ...points.map(([x, y]) => clip.classifyPoint(x, y)),
-              ...quads.map(corners => clip.classifyQuad(corners)),
-            ];
-            expect(answers(plain)).toStrictEqual(answers(walked));
-          },
-        ),
-        // A rectangle from y −1.5e308 to 1.5e308, where the difference between a point high inside it and its lower side overflows.
-        { examples: [[3e306, [[0, -50, 1, 50, 'counter-clockwise']], IDENTITY, [[0, 0.5, 0.85, 0, 0]]]] },
-      );
-    }),
-  );
-  it(
-    'answers points and quads against a path it indexes as the walk over every edge does',
-    inOperationOf(() => {
-      // Paths of 16 to 120 edges: stars and jittered circles, two subpaths, or points scattered at random, at scales and offsets where rounding near edges is large.
-      const offset = fc.constantFrom(0, 1e8, 2 ** 40, 1e15, -(2 ** 52));
-      const scale = fc.constantFrom(1, 1e-3, 1e3, 1e6);
-      const shape = fc.oneof(
-        fc.tuple(fc.integer({ min: 16, max: 120 }), fc.integer({ min: 1, max: 400 }), fc.boolean()).map(([count, radius, star]) => [
-          Array.from({ length: count }, (_, index) => {
-            const reach = star && index % 2 === 1 ? radius / 3 : radius;
-            return [reach * Math.cos((2 * Math.PI * index) / count), reach * Math.sin((2 * Math.PI * index) / count)] as const;
-          }),
-        ]),
-        fc.array(fc.tuple(fc.integer({ min: -50, max: 50 }), fc.integer({ min: -50, max: 50 })), { minLength: 16, maxLength: 60 }).map(points => [points]),
-        fc
-          .tuple(fc.integer({ min: 8, max: 60 }), fc.integer({ min: 20, max: 300 }))
-          .map(([count, radius]) => [
-            Array.from(
-              { length: count },
-              (_, index) => [radius * Math.cos((2 * Math.PI * index) / count), radius * Math.sin((2 * Math.PI * index) / count)] as const,
-            ),
-            Array.from(
-              { length: count },
-              (_, index) => [(radius / 2) * Math.cos((-2 * Math.PI * index) / count), (radius / 2) * Math.sin((-2 * Math.PI * index) / count)] as const,
-            ),
-          ]),
-      );
-      // A point at a vertex, moved by a few units in the last place, by about 1e-6, or a fraction of the way to another vertex.
-      const pick = fc.tuple(
-        fc.nat(),
-        fc.nat(),
-        fc.integer({ min: -3, max: 3 }),
-        fc.constantFrom(0, 0, 1e-6, -1e-6, 2e-6, -2e-6),
-        fc.double({ min: -0.2, max: 1.2, noNaN: true }),
-      );
-      fc.assert(
-        fc.property(
-          shape,
-          offset,
-          offset,
-          scale,
-          fc.constantFrom(...RULES),
-          fc.array(pick, { minLength: 4, maxLength: 24 }),
-          (polygons, dx, dy, factor, rule, picks) => {
-            const path = pathOf(polygons.map(polygon => polygon.map(([x, y]) => [dx + x * factor, dy + y * factor] as const)));
-            const placed = path.polygons();
-            const vertices = placed.flat();
-            const clip = Clip.NONE.intersect(path, rule);
-            const points = picks.map(([first, second, units, step, fraction]) => {
-              const [ax, ay] = vertices[first % vertices.length] ?? [0, 0];
-              const [bx, by] = vertices[second % vertices.length] ?? [0, 0];
-              return [nudge(ax + (bx - ax) * fraction + step, units), nudge(ay + (by - ay) * fraction + step, -units)] as const;
-            });
-            const boxes = points.map(([x, y], index) => {
-              const [otherX, otherY] = points[(index + 1) % points.length] ?? [x, y];
-              return [Math.min(x, otherX), Math.min(y, otherY), Math.max(x, otherX), Math.max(y, otherY)] as const;
-            });
-            // Boxes about vertices, a few bands high, which hold a vertex of a concave corner with every sample on one side.
-            const [, low, , high] = boundsOfPolygons(placed);
-            const around = picks.map(([first, , , , fraction]) => {
-              const [x, y] = vertices[first % vertices.length] ?? [0, 0];
-              const half = (high - low) * (0.02 + Math.abs(fraction) / 8);
-              return [x - half, y - half, x + half, y + half] as const;
-            });
-            const quads = [...boxes, ...around].map(([left, bottom, right, top], index): Quad =>
-              index % 3 === 2 ? [left, bottom, right, bottom + (top - bottom) / 8, right, top, left, top] : quad([left, bottom, right, top]),
-            );
-            expect([...points.map(([x, y]) => clip.classifyPoint(x, y)), ...quads.map(corners => clip.classifyQuad(corners))]).toStrictEqual([
-              ...points.map(point => (walkPoint(placed, rule, point) ? 'inside' : 'outside')),
-              ...quads.map(corners => walkQuad(placed, rule, cornersOf(corners))),
+          }
+          const answers = (clip: Clip): ReadonlyArray<unknown> =>
+            picks.flatMap(([x, y, width, height]) => [
+              measured(() => clip.classifyPoint(x / 2, y / 2)),
+              measured(() => clip.classifyQuad(quad([x + 0.3137, y + 0.3137, x + 0.3137 + Math.abs(width) + 1, y + 0.3137 + Math.abs(height) + 1]))),
             ]);
-          },
-        ),
-      );
-    }),
-  );
+          expect(answers(Clip.NONE.intersect(scattered, rule))).toStrictEqual(answers(Clip.NONE.intersect(plain, rule)));
+        }),
+      ),
+    );
+  });
+
+  it('classifies a quad inside one clip path only when every point of a grid over it is inside, and outside only when none is', async () => {
+    await fc.assert(
+      fc.property(
+        polygons,
+        fc.constantFrom(...RULES),
+        offCoordinate,
+        offCoordinate,
+        fc.integer({ min: 1, max: 20 }),
+        fc.integer({ min: 1, max: 20 }),
+        inOperationOf((shape, rule, left, bottom, width, height) => {
+          const clip = Clip.NONE.intersect(pathOf(shape), rule);
+          const found = clip.classifyQuad(quad([left, bottom, left + width, bottom + height]));
+          const grid = Array.from({ length: 81 }, (_, index) =>
+            clip.classifyPoint(left + (width * (index % 9)) / 8, bottom + (height * Math.floor(index / 9)) / 8),
+          );
+          const disagreeing = found === 'partial' ? [] : grid.filter(point => point !== found);
+          expect(disagreeing).toStrictEqual([]);
+        }),
+      ),
+    );
+  });
+
+  it('answers points and quads against chains of axis-aligned rectangles as the walk over their edges does', async () => {
+    // 2^1014 keeps 50 times a coordinate within the magnitude the rectangle test takes and 2^1016 does not, 3e306 makes differences of coordinates overflow, and 1e308 makes coordinates overflow.
+    const scale = fc.constantFrom(1, 1e-7, 1e-3, 1e3, 1e150, 2 ** 1014, 2 ** 1016, 3e306, 1e308);
+    const corner = fc.integer({ min: -50, max: 50 });
+    // Opposite corners, drawn by re, by lines counter-clockwise, or by lines clockwise back to the first corner and closed.
+    const rectangle = fc.tuple(corner, corner, corner, corner, fc.constantFrom('re', 'counter-clockwise', 'clockwise'));
+    const matrix = fc.constantFrom<Matrix>(IDENTITY, [2, 0, 0, 0.5, 3, -7], [0, 1, -1, 0, 0, 0], [-1, 0, 0, 1, 0, 0], [0.5, 0, 0, -4, 1e-3, 0], TURN_30);
+    // A point between opposite corners of a rectangle in page space, at each corner or at a fraction of the way, which takes no difference of coordinates that could overflow, moved by a multiple of 1e-7 to land on either side of 1e-6 from a side.
+    const between = fc.oneof({ arbitrary: fc.constantFrom(0, 1), weight: 3 }, { arbitrary: fc.double({ min: -0.5, max: 1.5, noNaN: true }), weight: 1 });
+    const step = fc.integer({ min: -12, max: 12 });
+    const point = fc.tuple(fc.nat(), between, between, step, step);
+    await fc.assert(
+      fc.property(
+        scale,
+        fc.array(rectangle, { minLength: 1, maxLength: 3 }),
+        matrix,
+        fc.array(point, { minLength: 1, maxLength: 12 }),
+        inOperationOf((factor, shapes, ctm, picks) => {
+          const rectangles = shapes.map(([x0, y0, x1, y1, how]) => [x0 * factor, y0 * factor, x1 * factor, y1 * factor, how] as const);
+          // The rectangle alone, and the same rectangle drawn three times, which is no longer read as a rectangle and so is walked edge by edge, under the even-odd rule, by which three copies of a rectangle drawn the same way fill what one does.
+          let [plain, walked] = [Clip.NONE, Clip.NONE];
+          for (const box of rectangles) {
+            const alone = new PathBuilder(ctm);
+            draw(alone, box);
+            const thrice = new PathBuilder(ctm);
+            draw(thrice, box);
+            draw(thrice, box);
+            draw(thrice, box);
+            [plain, walked] = [plain.intersect(alone, 'nonzero'), walked.intersect(thrice, 'even-odd')];
+          }
+          const points = picks.map(([which, u, v, stepX, stepY]) => {
+            const [x0, y0, x1, y1] = rectangles[which % rectangles.length] ?? [0, 0, 0, 0];
+            const [[ax, ay], [bx, by]] = [transformPoint(ctm, x0, y0), transformPoint(ctm, x1, y1)];
+            return [(1 - u) * ax + u * bx + stepX * 1e-7, (1 - v) * ay + v * by + stepY * 1e-7] as const;
+          });
+          const quads = points.map(([x, y], index) => {
+            const [otherX, otherY] = points[(index + 1) % points.length] ?? [x, y];
+            return quad([Math.min(x, otherX), Math.min(y, otherY), Math.max(x, otherX), Math.max(y, otherY)]);
+          });
+          const answers = (clip: Clip): ReadonlyArray<unknown> => [
+            ...points.map(([x, y]) => clip.classifyPoint(x, y)),
+            ...quads.map(corners => clip.classifyQuad(corners)),
+          ];
+          expect(answers(plain)).toStrictEqual(answers(walked));
+        }),
+      ),
+      // A rectangle from y −1.5e308 to 1.5e308, where the difference between a point high inside it and its lower side overflows.
+      { examples: [[3e306, [[0, -50, 1, 50, 'counter-clockwise']], IDENTITY, [[0, 0.5, 0.85, 0, 0]]]] },
+    );
+  });
+  it('answers points and quads against a path it indexes as the walk over every edge does', async () => {
+    // Paths of 16 to 120 edges: stars and jittered circles, two subpaths, or points scattered at random, at scales and offsets where rounding near edges is large.
+    const offset = fc.constantFrom(0, 1e8, 2 ** 40, 1e15, -(2 ** 52));
+    const scale = fc.constantFrom(1, 1e-3, 1e3, 1e6);
+    const shape = fc.oneof(
+      fc.tuple(fc.integer({ min: 16, max: 120 }), fc.integer({ min: 1, max: 400 }), fc.boolean()).map(([count, radius, star]) => [
+        Array.from({ length: count }, (_, index) => {
+          const reach = star && index % 2 === 1 ? radius / 3 : radius;
+          return [reach * Math.cos((2 * Math.PI * index) / count), reach * Math.sin((2 * Math.PI * index) / count)] as const;
+        }),
+      ]),
+      fc.array(fc.tuple(fc.integer({ min: -50, max: 50 }), fc.integer({ min: -50, max: 50 })), { minLength: 16, maxLength: 60 }).map(points => [points]),
+      fc
+        .tuple(fc.integer({ min: 8, max: 60 }), fc.integer({ min: 20, max: 300 }))
+        .map(([count, radius]) => [
+          Array.from(
+            { length: count },
+            (_, index) => [radius * Math.cos((2 * Math.PI * index) / count), radius * Math.sin((2 * Math.PI * index) / count)] as const,
+          ),
+          Array.from(
+            { length: count },
+            (_, index) => [(radius / 2) * Math.cos((-2 * Math.PI * index) / count), (radius / 2) * Math.sin((-2 * Math.PI * index) / count)] as const,
+          ),
+        ]),
+    );
+    // A point at a vertex, moved by a few units in the last place, by about 1e-6, or a fraction of the way to another vertex.
+    const pick = fc.tuple(
+      fc.nat(),
+      fc.nat(),
+      fc.integer({ min: -3, max: 3 }),
+      fc.constantFrom(0, 0, 1e-6, -1e-6, 2e-6, -2e-6),
+      fc.double({ min: -0.2, max: 1.2, noNaN: true }),
+    );
+    await fc.assert(
+      fc.property(
+        shape,
+        offset,
+        offset,
+        scale,
+        fc.constantFrom(...RULES),
+        fc.array(pick, { minLength: 4, maxLength: 24 }),
+        inOperationOf((polygons, dx, dy, factor, rule, picks) => {
+          const path = pathOf(polygons.map(polygon => polygon.map(([x, y]) => [dx + x * factor, dy + y * factor] as const)));
+          const placed = path.polygons();
+          const vertices = placed.flat();
+          const clip = Clip.NONE.intersect(path, rule);
+          const points = picks.map(([first, second, units, step, fraction]) => {
+            const [ax, ay] = vertices[first % vertices.length] ?? [0, 0];
+            const [bx, by] = vertices[second % vertices.length] ?? [0, 0];
+            return [nudge(ax + (bx - ax) * fraction + step, units), nudge(ay + (by - ay) * fraction + step, -units)] as const;
+          });
+          const boxes = points.map(([x, y], index) => {
+            const [otherX, otherY] = points[(index + 1) % points.length] ?? [x, y];
+            return [Math.min(x, otherX), Math.min(y, otherY), Math.max(x, otherX), Math.max(y, otherY)] as const;
+          });
+          // Boxes about vertices, a few bands high, which hold a vertex of a concave corner with every sample on one side.
+          const [, low, , high] = boundsOfPolygons(placed);
+          const around = picks.map(([first, , , , fraction]) => {
+            const [x, y] = vertices[first % vertices.length] ?? [0, 0];
+            const half = (high - low) * (0.02 + Math.abs(fraction) / 8);
+            return [x - half, y - half, x + half, y + half] as const;
+          });
+          const quads = [...boxes, ...around].map(([left, bottom, right, top], index): Quad =>
+            index % 3 === 2 ? [left, bottom, right, bottom + (top - bottom) / 8, right, top, left, top] : quad([left, bottom, right, top]),
+          );
+          expect([...points.map(([x, y]) => clip.classifyPoint(x, y)), ...quads.map(corners => clip.classifyQuad(corners))]).toStrictEqual([
+            ...points.map(point => (walkPoint(placed, rule, point) ? 'inside' : 'outside')),
+            ...quads.map(corners => walkQuad(placed, rule, cornersOf(corners))),
+          ]);
+        }),
+      ),
+    );
+  });
 });

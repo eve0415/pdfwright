@@ -4,7 +4,7 @@ import type { ContentBuilder } from './contentBuilder.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { OptionalContentGroupOptions, OptionalContentOrder, PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { assert, describe, expect, it } from 'vitest';
 
 import { interpretPage } from '../content/interpreter.ts';
@@ -836,9 +836,9 @@ describe('layer order', () => {
 });
 
 describe('properties', () => {
-  it('round-trips generated layer names in creation order', () => {
+  it('round-trips generated layer names in creation order', async () => {
     const name = fc.string({ unit: 'binary', minLength: 1, maxLength: 24 }).filter(value => !value.includes('\u001B'));
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(name, { minLength: 1, maxLength: 6 }), names => {
         const document = createDocument();
         for (const value of names) {

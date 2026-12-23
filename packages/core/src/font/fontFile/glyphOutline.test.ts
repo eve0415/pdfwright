@@ -2,7 +2,7 @@ import type { SyntheticCffGlyph, SyntheticCffOptions } from '../../testing/synth
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -265,8 +265,8 @@ describe('properties', () => {
     return { advance: 500, contours, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] };
   });
 
-  it('gives the box of the outline points as glyphBounds gives it', () => {
-    fc.assert(
+  it('gives the box of the outline points as glyphBounds gives it', async () => {
+    await fc.assert(
       fc.property(fc.array(glyph, { minLength: 2, maxLength: 6 }), glyphs => {
         const font = trueTypeOf(glyphs);
         for (let index = 0; index < font.glyphCount; index++) {

@@ -2,7 +2,7 @@ import type { ImageOptions, PdfImage } from './image.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { PdfDocument } from './pdfDocument.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -252,8 +252,8 @@ describe('interleaved alpha refusals', () => {
 });
 
 describe('properties', () => {
-  it('writes interleaved alpha as the split form, or as the colour samples alone when every alpha is 255', () => {
-    fc.assert(
+  it('writes interleaved alpha as the split form, or as the colour samples alone when every alpha is 255', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 6 }),
         fc.integer({ min: 1, max: 4 }),

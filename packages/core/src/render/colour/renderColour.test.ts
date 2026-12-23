@@ -8,7 +8,7 @@ import type { TextPdf } from '../../testing/textPdf.ts';
 import type { RenderedPage } from '../renderPage.ts';
 import type { ColourMode, RenderColourWarning, RenderColoursOptions, RenderSpace } from './renderColour.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import publishedCmykBytes from '../../../../../tests/fixtures/icc/CGATS001Compat-v2-micro.icc?icc-bytes';
@@ -1895,11 +1895,11 @@ describe('sample rows', () => {
   });
 
   describe('properties', () => {
-    it('converts every CMYK and RGB sample row as the paints of its colours convert', () => {
+    it('converts every CMYK and RGB sample row as the paints of its colours convert', async () => {
       const cmyk = converter(`${C1} k 0 0 1 1 re f`, '', []);
       const p3 = converter('/P cs 0 0 0 sc 0 0 1 1 re f', '/ColorSpace<</P[/ICCBased 100 0 R]>>', [iccStream(100, 3, displayP3Bytes)]);
       const byte = fc.integer({ min: 0, max: 255 });
-      fc.assert(
+      await fc.assert(
         fc.property(fc.array(fc.tuple(byte, byte, byte, byte), { minLength: 1, maxLength: 16 }), pixels => {
           for (const [space, width] of [
             [cmyk, 4],

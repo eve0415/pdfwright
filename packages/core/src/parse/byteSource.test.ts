@@ -3,7 +3,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
 import type { RandomAccessSource } from './sourcePages.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
@@ -504,8 +504,8 @@ describe('properties', () => {
   });
   const pattern = fc.uint8Array({ max: 3, maxLength: 4 });
 
-  it('reads the same bytes and finds the same patterns however the input is split', () => {
-    fc.assert(
+  it('reads the same bytes and finds the same patterns however the input is split', async () => {
+    await fc.assert(
       fc.property(input, pattern, fc.integer({ min: -2, max: 70 }), fc.integer({ min: -2, max: 70 }), ({ data, segments }, wanted, start, end) => {
         const source = new ByteSource(segments);
         const indexes = naiveIndexes(data, wanted);
@@ -533,13 +533,13 @@ describe('properties', () => {
     );
   });
 
-  it('ends white space and comments where a lexer of the whole input ends them, however the input is split', () => {
+  it('ends white space and comments where a lexer of the whole input ends them, however the input is split', async () => {
     // White space, comments ended by either end-of-line byte or by the end of the input, and regular characters.
     const text = fc.tuple(
       fc.array(fc.constantFrom(' ', '\0', '\n', '\r', '%', '%x', 'A')).map(parts => encode(parts.join(''))),
       fc.array(fc.nat(), { maxLength: 6 }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(text, fc.nat({ max: 3 }), ([data, cuts], from) => {
         const points = [...new Set(cuts.map(cut => cut % (data.length + 1)))].toSorted((left, right) => left - right);
         const source = new ByteSource([0, ...points].map((start, index) => data.subarray(start, points[index] ?? data.length)));

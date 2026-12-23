@@ -1,6 +1,6 @@
 import type { ParsedPdfDate } from '../../date/pdfDate.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { parsePdfDate, pdfDate, pdfDateString } from '../../date/pdfDate.ts';
@@ -170,16 +170,16 @@ describe('properties', () => {
     })
     .map(pdfDate);
 
-  it('reads back every PDF date it writes as an XMP date', () => {
-    fc.assert(
+  it('reads back every PDF date it writes as an XMP date', async () => {
+    await fc.assert(
       fc.property(date, value => {
         expect(parseXmpDate(xmpDateString(value))).toStrictEqual({ date: value, precision: 'second', zone: 'explicit' });
       }),
     );
   });
 
-  it('writes a time with a time zone as a PDF date and an XMP date that compare equal at its precision', () => {
-    fc.assert(
+  it('writes a time with a time zone as a PDF date and an XMP date that compare equal at its precision', async () => {
+    await fc.assert(
       fc.property(date, fc.constantFrom('hour' as const, 'minute' as const, 'second' as const), (value, precision) => {
         // A coarser precision leaves the finer fields at their defaults, as parsePdfDate reads them.
         const parsed: ParsedPdfDate = {

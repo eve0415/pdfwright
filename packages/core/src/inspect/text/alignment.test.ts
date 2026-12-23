@@ -1,6 +1,6 @@
 import type { AlignmentStep } from './alignment.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -123,8 +123,8 @@ describe('properties', () => {
     fc.string({ unit: fc.constantFrom('a', 'b', 'c', 'd'), maxLength: 300, size: 'max' }),
   );
 
-  it('matches a longest common subsequence of long sequences and lists every item once, in order', () => {
-    fc.assert(
+  it('matches a longest common subsequence of long sequences and lists every item once, in order', async () => {
+    await fc.assert(
       fc.property(sequence, sequence, (a, b) => {
         expect(coverage(a, b)).toStrictEqual([positions(a.length), positions(b.length), lcsLength(a, b), true]);
       }),

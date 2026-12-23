@@ -1,6 +1,6 @@
 import type { PredictorParameters } from './predictor.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { HeldBytes } from '../document/heldBytes.ts';
@@ -303,8 +303,8 @@ describe('properties', () => {
       });
     });
 
-  it('undoes what a PNG encoder predicted, with any tag on each row', () => {
-    fc.assert(
+  it('undoes what a PNG encoder predicted, with any tag on each row', async () => {
+    await fc.assert(
       fc.property(image, fc.integer({ min: 10, max: 15 }), ({ parameters, rows: decoded, tags }, predictor) => {
         const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
         expect(undoPredictor(pngEncode(decoded, tags, bytesPerPixel), { predictor, ...parameters })).toStrictEqual(Uint8Array.from(decoded.flat()));
@@ -312,7 +312,7 @@ describe('properties', () => {
     );
   });
 
-  it('undoes a PNG row in any pieces as the byte-at-a-time reference does, in every layout', () => {
+  it('undoes a PNG row in any pieces as the byte-at-a-time reference does, in every layout', async () => {
     const pieces = fc
       .record({
         tag: fc.integer({ min: 0, max: 4 }),
@@ -331,7 +331,7 @@ describe('properties', () => {
           cuts: fc.array(fc.nat({ max: length }), { maxLength: 6 }),
         }),
       );
-    fc.assert(
+    await fc.assert(
       fc.property(pieces, ({ rest, filtered, above, cuts }) => {
         const { actual, expected } = undoInPieces({ ...rest, filtered, above, cuts });
         expect(actual).toStrictEqual(expected);
@@ -339,8 +339,8 @@ describe('properties', () => {
     );
   });
 
-  it('undoes what a TIFF Predictor 2 encoder predicted', () => {
-    fc.assert(
+  it('undoes what a TIFF Predictor 2 encoder predicted', async () => {
+    await fc.assert(
       fc.property(image, ({ parameters, rows: decoded }) => {
         const { colors, bitsPerComponent, columns } = parameters;
         expect(undoPredictor(tiffEncode(decoded, colors, bitsPerComponent, columns), { predictor: 2, ...parameters })).toStrictEqual(

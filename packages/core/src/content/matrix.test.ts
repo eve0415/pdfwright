@@ -1,6 +1,6 @@
 import type { Matrix } from './matrix.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { IDENTITY, multiply, multiplyAt, transformPoint } from './matrix.ts';
@@ -39,8 +39,8 @@ const entry = fc.integer({ min: -1000, max: 1000 });
 const matrices = fc.tuple(entry, entry, entry, entry, entry, entry);
 
 describe('properties', () => {
-  it('transforms a point by a product as by its left factor and then its right one', () => {
-    fc.assert(
+  it('transforms a point by a product as by its left factor and then its right one', async () => {
+    await fc.assert(
       fc.property(matrices, matrices, fc.integer({ min: -1000, max: 1000 }), fc.integer({ min: -1000, max: 1000 }), (left, right, x, y) => {
         const [x1, y1] = transformPoint(left, x, y);
         expect(transformPoint(multiply(left, right), x, y)).toStrictEqual(transformPoint(right, x1, y1));
@@ -48,14 +48,14 @@ describe('properties', () => {
     );
   });
 
-  it('multiplies each matrix packed in a Float64Array in place as multiply does, to the bit', () => {
+  it('multiplies each matrix packed in a Float64Array in place as multiply does, to the bit', async () => {
     // Sevenths, which no double holds exactly, so that a reordered sum rounds differently, and −0, infinities and NaN, so that a simplified product shows.
     const value = fc.oneof(
       fc.integer({ min: -1_000_000, max: 1_000_000 }).map(numerator => numerator / 7),
       fc.constantFrom(-0, Infinity, -Infinity, Number.NaN),
     );
     const doubles = fc.tuple(value, value, value, value, value, value);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(doubles, { minLength: 1, maxLength: 4 }), doubles, (packed, right) => {
         const values = Float64Array.from(packed.flat());
         expect(packed.map((_, index) => multiplyAt(values, 6 * index, right))).toStrictEqual(packed.map(left => multiply(left, right)));
@@ -63,8 +63,8 @@ describe('properties', () => {
     );
   });
 
-  it('multiplies associatively', () => {
-    fc.assert(
+  it('multiplies associatively', async () => {
+    await fc.assert(
       fc.property(matrices, matrices, matrices, (a, b, c) => {
         expect(multiply(multiply(a, b), c)).toStrictEqual(multiply(a, multiply(b, c)));
       }),

@@ -3,7 +3,7 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
 import type { ColorantUse, ListColorantsOptions, PageColorants } from './listColorants.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
@@ -1355,8 +1355,8 @@ describe('properties', () => {
   const SELECTED = ['colour-space-only', 'invisible-text', 'clip-only'];
   const DECLARED = ['resources', 'soft-mask', 'd1-glyph', 'uncoloured-pattern', 'annotation-not-printed', 'nchannel-colorants', 'separation-info'];
 
-  it('lists each colorant once in byte order, with consistent painted, selected and declared lists', () => {
-    fc.assert(
+  it('lists each colorant once in byte order, with consistent painted, selected and declared lists', async () => {
+    await fc.assert(
       fc.property(page, ({ content, info }) => {
         const [result] = pagesOf([{ content, resources: RESOURCES, entries: info }], OBJECTS);
         const uses = result?.colorants ?? [];
@@ -1372,7 +1372,7 @@ describe('properties', () => {
     );
   });
 
-  it('reports the pages asked for in the order asked, each as the whole document reports it', () => {
+  it('reports the pages asked for in the order asked, each as the whole document reports it', async () => {
     const pages: ReadonlyArray<TestPage> = [
       { content: '/CS1 cs 1 scn 0 0 10 10 re f', resources: RESOURCES },
       { content: 'BT /F1 12 Tf 3 Tr /CS2 cs 1 scn (a) Tj ET', resources: RESOURCES },
@@ -1380,7 +1380,7 @@ describe('properties', () => {
     ];
     const document = loadDocument(textPdfBytes({ pages, objects: OBJECTS }));
     const whole = listColorants(document);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.uniqueArray(fc.integer({ min: 0, max: 2 }), { maxLength: 3 }), indexes => {
         expect(listColorants(document, { pages: indexes })).toStrictEqual(indexes.map(index => whole[index]));
       }),

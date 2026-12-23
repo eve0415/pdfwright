@@ -1,7 +1,7 @@
 import type { Gradient, IllustratorDocument, Item, Layer, LinearGradient, PathItem, SpotColor, Subpath } from '../model/illustratorDocument.ts';
 
 import { ValidationError, pdfDate } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { comparison } from '../../../core/src/testing/byteComparison.ts';
@@ -226,8 +226,8 @@ describe('properties', () => {
     )
     .map((layers): IllustratorDocument => ({ ...document, layers: layers.map((layer, index): Layer => ({ ...layer, name: `Layer ${String(index + 1)}` })) }));
 
-  it('writes the same bytes again after reading its own output', () => {
-    fc.assert(
+  it('writes the same bytes again after reading its own output', async () => {
+    await fc.assert(
       fc.property(model, original => {
         const first = writeNative(original).bytes;
         expect(comparison(writeNative(readNative(first, date).document).bytes, first)).toStrictEqual([first.byteLength, -1]);

@@ -1,6 +1,6 @@
 import type { BlendMode } from './blend.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { blendColour, blendModeOf } from './blend.ts';
@@ -86,8 +86,8 @@ describe('blendColour', () => {
     const unit = fc.double({ min: 0, max: 1, noNaN: true });
     const colour = fc.tuple(unit, unit, unit);
 
-    it('gives the source colour under Normal', () => {
-      fc.assert(
+    it('gives the source colour under Normal', async () => {
+      await fc.assert(
         fc.property(colour, colour, (backdrop, source) => {
           expect(blended('Normal', backdrop, source)).toStrictEqual([...source]);
         }),
@@ -97,8 +97,8 @@ describe('blendColour', () => {
     // Table 136: these blend functions are symmetric in cb and cs.
     it.each(['Multiply', 'Screen', 'Darken', 'Lighten', 'Difference', 'Exclusion'] as const)(
       'gives %s the same colour with backdrop and source swapped',
-      mode => {
-        fc.assert(
+      async mode => {
+        await fc.assert(
           fc.property(colour, colour, (backdrop, source) => {
             expect(blended(mode, backdrop, source)).toStrictEqual(blended(mode, source, backdrop));
           }),
@@ -110,8 +110,8 @@ describe('blendColour', () => {
     it.each([
       ['Overlay', 'HardLight'],
       ['Color', 'Luminosity'],
-    ] as const)('gives %s what %s gives with backdrop and source swapped', (mode, swapped) => {
-      fc.assert(
+    ] as const)('gives %s what %s gives with backdrop and source swapped', async (mode, swapped) => {
+      await fc.assert(
         fc.property(colour, colour, (backdrop, source) => {
           expect(blended(mode, backdrop, source)).toStrictEqual(blended(swapped, source, backdrop));
         }),

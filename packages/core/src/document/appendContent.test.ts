@@ -4,7 +4,7 @@ import type { ContentBuilder } from './contentBuilder.ts';
 import type { ImageOptions } from './image.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { pdfDate } from '../date/pdfDate.ts';
@@ -741,8 +741,8 @@ describe('properties', () => {
   } as const;
   const original = { absent: '', stream: '0 0 m 10 10 l S', array: '0 0 m 10 10 l S\n2 w', indirect: '0 0 m 10 10 l S\n2 w' } as const;
 
-  it('adds content after the existing streams, leaving them and an indirect Contents array unchanged', () => {
-    fc.assert(
+  it('adds content after the existing streams, leaving them and an indirect Contents array unchanged', async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom('absent', 'stream', 'array', 'indirect'),
         fc.boolean(),

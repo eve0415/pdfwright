@@ -12,7 +12,7 @@ import {
   pt,
   rect,
 } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { buildPdf } from '../testing/pdfBuilder.ts';
@@ -356,8 +356,8 @@ describe('drawGlyphs', () => {
   });
 
   describe('properties', () => {
-    it('writes every supplied origin and final pen without accumulating serialization rounding', () => {
-      fc.assert(
+    it('writes every supplied origin and final pen without accumulating serialization rounding', async () => {
+      await fc.assert(
         fc.property(
           fc.array(
             fc.tuple(

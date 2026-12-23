@@ -1,6 +1,6 @@
 import type { SectionStart } from './locate.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { currentMeter, stopCheck, withOperation } from '../document/operation.ts';
@@ -356,14 +356,14 @@ describe('the bytes after %%EOF', () => {
 describe('properties', () => {
   const chunk = fc.constantFrom(0, 1, 3, 7, 64);
 
-  it('finds a lone section from any offset within 64 bytes, and reports a correction unless only white space lies between', () => {
+  it('finds a lone section from any offset within 64 bytes, and reports a correction unless only white space lies between', async () => {
     // Padding of white space and one regular letter holds no keyword xref and no "n g obj" header; 80 bytes on each side keep every drawn offset inside the file.
     const padding = fc.array(fc.constantFrom(' ', '\n', '\r', 'z'), { minLength: 80, maxLength: 160 }).map(characters => characters.join(''));
     // A regular byte before the line ending ends the white space there; a long run of white space lets the skip reach past the window.
     const separator = fc.constantFrom('z', ' \r\n'.repeat(30));
     // Half the distances sit on either side of the 64-byte edge of the window.
     const distance = fc.oneof(fc.constantFrom(-65, -64, 64, 65), fc.integer({ min: -80, max: 80 }));
-    fc.assert(
+    await fc.assert(
       fc.property(padding, separator, padding, chunk, distance, (before, between, after, size, delta) => {
         const prefix = `${before}${between}\n`;
         const start = prefix.length;
@@ -376,9 +376,9 @@ describe('properties', () => {
     );
   });
 
-  it('locates the same startxref whatever the segment sizes', () => {
+  it('locates the same startxref whatever the segment sizes', async () => {
     // Up to 6,000 bytes after %%EOF puts the keyword on either side of the 4,096-byte tail.
-    fc.assert(
+    await fc.assert(
       fc.property(fc.nat(6000), fc.nat(6000), fc.constantFrom(5, 1024), (before, after, size) => {
         const text = `${'x'.repeat(before)}\nstartxref\n99\n%%EOF${' '.repeat(after)}`;
         expect(locateStartxref(source(text, size))).toStrictEqual({ keyword: before + 1, offset: 99 });
@@ -386,8 +386,8 @@ describe('properties', () => {
     );
   });
 
-  it('locates the same header whatever the segment sizes', () => {
-    fc.assert(
+  it('locates the same header whatever the segment sizes', async () => {
+    await fc.assert(
       fc.property(fc.nat(2100), chunk, fc.constantFrom('1.4', '1.7', '2.0'), (offset, size, version) => {
         expect(locateHeader(source(`${'x'.repeat(offset)}%PDF-${version}\n`, size))).toStrictEqual({ offset, version });
       }),

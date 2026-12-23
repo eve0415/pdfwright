@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { seededBytes } from '../testing/seededBytes.ts';
@@ -43,8 +43,8 @@ describe('adler checksum', () => {
 });
 
 describe('properties', () => {
-  it('continues a checksum over any split as the reference does over the whole', () => {
-    fc.assert(
+  it('continues a checksum over any split as the reference does over the whole', async () => {
+    await fc.assert(
       fc.property(seededInput(12_000), seededInput(12_000), (first, rest) => {
         const joined = new Uint8Array([...first, ...rest]);
         expect(updateAdler32(adler32(first), rest)).toBe(reference(joined));

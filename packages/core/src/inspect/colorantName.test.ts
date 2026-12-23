@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -75,8 +75,8 @@ describe('readColorantName', () => {
 });
 
 describe('properties', () => {
-  it('reads every UTF-8 encoding back as the text it encodes', () => {
-    fc.assert(
+  it('reads every UTF-8 encoding back as the text it encodes', async () => {
+    await fc.assert(
       fc.property(fc.string({ unit: 'binary' }), text => {
         expect(readColorantName(new TextEncoder().encode(text))).toStrictEqual({ text, encoding: 'utf8' });
       }),
@@ -105,8 +105,8 @@ describe('properties', () => {
   );
   const runs = fc.array(fc.oneof(ascii, katakana, pairs, unshared), { maxLength: 8 });
 
-  it('reads bytes that are not UTF-8 as Shift_JIS, without the code points runtimes read differently', () => {
-    fc.assert(
+  it('reads bytes that are not UTF-8 as Shift_JIS, without the code points runtimes read differently', async () => {
+    await fc.assert(
       fc.property(runs, ascii, katakana, ascii, runs, (before, left, kana, right, after) => {
         // An ASCII byte then a byte from A1 to DF is never UTF-8, so every input reaches the Shift_JIS reading.
         const all = [...before, left, kana, right, ...after];

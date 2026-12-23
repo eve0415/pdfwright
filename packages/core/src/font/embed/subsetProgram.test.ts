@@ -1,6 +1,6 @@
 import type { SyntheticFontOptions, SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
@@ -169,9 +169,9 @@ describe('subsetProgram', () => {
   });
 
   describe('properties', () => {
-    it('keeps the advance of every kept glyph and empties every other glyph', () => {
+    it('keeps the advance of every kept glyph and empties every other glyph', async () => {
       const glyph = fc.record({ advance: fc.integer({ min: 20, max: 2000 }), left: fc.integer({ min: 0, max: 10 }) });
-      fc.assert(
+      await fc.assert(
         fc.property(
           fc.array(glyph, { minLength: 2, maxLength: 12 }),
           fc.integer({ min: 1, max: 12 }),

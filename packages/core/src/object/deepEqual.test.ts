@@ -1,6 +1,6 @@
 import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -410,16 +410,16 @@ describe('properties', () => {
     fc.tuple(container, fc.nat()).map(([left, at]) => [left, oneOff(left, at)] as const),
   );
 
-  it('is reflexive, also against a clone', () => {
-    fc.assert(
+  it('is reflexive, also against a clone', async () => {
+    await fc.assert(
       fc.property(object, mode, (left, chosen) => {
         expect([deepEqual(left, left, chosen), deepEqual(left, cloneObject(left), chosen)]).toStrictEqual([true, true]);
       }),
     );
   });
 
-  it('is symmetric, and strict equality implies lenient equality', () => {
-    fc.assert(
+  it('is symmetric, and strict equality implies lenient equality', async () => {
+    await fc.assert(
       fc.property(pair, ([left, right]) => {
         const strict = deepEqual(left, right, 'strict');
         const lenient = deepEqual(left, right, 'lenient');

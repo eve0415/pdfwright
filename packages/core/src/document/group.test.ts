@@ -1,6 +1,6 @@
 import type { ContentBuilder } from './contentBuilder.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../error/validationError.ts';
@@ -227,8 +227,8 @@ describe('properties', () => {
   // Coordinates on a grid finer than the last written digit, so that many boxes collapse to zero area only once rounded.
   const coordinate = fc.integer({ min: -20, max: 20 }).map(step => step * 0.000003);
 
-  it('accepts a bounding box exactly when it keeps non-zero width and height once written at the fraction digits', () => {
-    fc.assert(
+  it('accepts a bounding box exactly when it keeps non-zero width and height once written at the fraction digits', async () => {
+    await fc.assert(
       fc.property(coordinate, coordinate, coordinate, coordinate, fc.constantFrom(4, 5, 6), (x1, y1, x2, y2, digits) => {
         const written = [x1, y1, x2, y2].map(value => Number(formatLength(pt(value), digits)));
         const [left = 0, bottom = 0, right = 0, top = 0] = written;

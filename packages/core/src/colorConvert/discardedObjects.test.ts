@@ -3,7 +3,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
@@ -129,8 +129,8 @@ const modelObjects = (nodes: ReadonlyArray<FunctionNode>): Array<number> => {
 const graphArbitrary = fc.integer({ min: 1, max: 8 }).chain(count => fc.tuple(...Array.from({ length: count }, (_, index) => nodeAt(index))));
 
 describe('properties', () => {
-  it('lists each object a function graph reaches exactly once', () => {
-    fc.assert(
+  it('lists each object a function graph reaches exactly once', async () => {
+    await fc.assert(
       fc.property(graphArbitrary, nodes => {
         const { internals } = loaded('', graphObjects(nodes));
         const root: PdfReference = pdfReference(functionNumber(nodes.length - 1), 0);

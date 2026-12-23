@@ -3,7 +3,7 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { Curve } from '../icc/iccTags.ts';
 import type { ColorTransformOptions } from './createColorTransform.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createColorTransform } from './createColorTransform.ts';
@@ -207,8 +207,8 @@ describe('properties', () => {
   const unit = fc.double({ min: 0, max: 1, noNaN: true });
 
   // Both profiles lift device values linearly to a black of lift · D50 (L* below 50, so LittleCMS 2.16 cmssamp.c keeps it), and compensation maps one black to the other with D50 fixed, so every device value converts to itself.
-  it('converts every device value to itself between linearly lifted matrix/TRC profiles', () => {
-    fc.assert(
+  it('converts every device value to itself between linearly lifted matrix/TRC profiles', async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: 0.11, max: 0.18, noNaN: true }),
         fc.double({ min: 0, max: 0.1, noNaN: true }),

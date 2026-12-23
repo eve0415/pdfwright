@@ -20,7 +20,7 @@ import type {
 } from '../model/illustratorDocument.ts';
 
 import { ValidationError, createDocument, listColorants, loadDocument, md5, mm, pdfDate, pt, rect, rgb } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { comparison } from '../../../core/src/testing/byteComparison.ts';
@@ -345,7 +345,7 @@ describe('rasters placed by a matrix', () => {
   });
 
   // The reader's matrix [T0·W T1·W T2·H T3·H x − T2·H y − T3·H] of the stored tokens writes them back unchanged.
-  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('rewrites the same %s native bytes for any matrix with area', nativeOrigin => {
+  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('rewrites the same %s native bytes for any matrix with area', async nativeOrigin => {
     const entry = fc.double({ min: -60, max: 60, noNaN: true });
     const placement = fc
       .record({
@@ -353,7 +353,7 @@ describe('rasters placed by a matrix', () => {
         matrix: fc.tuple(entry, entry, entry, entry, fc.double({ min: -100, max: 200, noNaN: true }), fc.double({ min: -100, max: 200, noNaN: true })),
       })
       .filter(({ pixels: [width, height], matrix }) => !rasterWithoutArea(matrix, { width, height }));
-    fc.assert(
+    await fc.assert(
       fc.property(placement, ({ pixels: [width, height], matrix }) => {
         const raster: RasterItem = {
           kind: 'raster',
@@ -907,7 +907,7 @@ const withoutDefaultFields = (items: ReadonlyArray<Item>): Array<Item> =>
   });
 
 describe('properties', () => {
-  it('round trips colorant bytes whose names differ into a model that validates', () => {
+  it('round trips colorant bytes whose names differ into a model that validates', async () => {
     const bytes = fc.array(fc.integer({ min: 1, max: 255 }), { minLength: 1, maxLength: 127 }).map(values => Uint8Array.from(values));
     const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
     const spotNames = fc.oneof(
@@ -921,7 +921,7 @@ describe('properties', () => {
     // The native copy names a spot by its decoded name, so colorants whose bytes decode to one name are one swatch there, which the writer refuses.
     const decodedName = (nameBytes: Uint8Array): string =>
       Array.from(decoder.decode(nameBytes), character => (character < ' ' || character === '\u007f' ? '�' : character)).join('');
-    fc.assert(
+    await fc.assert(
       fc.property(fc.uniqueArray(spotNames, { minLength: 2, maxLength: 2, selector: decodedName }), names => {
         const spots = names.map(nameBytes => {
           const name = decodedName(nameBytes);
@@ -940,8 +940,8 @@ describe('properties', () => {
   });
 
   // The closing and stroke style fields leave the output as it is without them when they hold their defaults.
-  it('writes the same bytes whether the closing and stroke style fields are absent or hold their defaults', () => {
-    fc.assert(
+  it('writes the same bytes whether the closing and stroke style fields are absent or hold their defaults', async () => {
+    await fc.assert(
       fc.property(modelsFrom(nativeNumbers), generated => {
         const bare = { ...generated, layers: generated.layers.map(layer => ({ ...layer, items: withoutDefaultFields(layer.items) })) };
         const expected = writeIllustratorPdf(bare);
@@ -951,8 +951,8 @@ describe('properties', () => {
     );
   });
 
-  it('reads every generated model back as its normalized form, which the model accepts, leaving nothing out', () => {
-    fc.assert(
+  it('reads every generated model back as its normalized form, which the model accepts, leaving nothing out', async () => {
+    await fc.assert(
       fc.property(modelsFrom(anyNumbers), generated => {
         const { document: read, skipped } = readNative(writeNative(generated).bytes, date);
         expect(read).toStrictEqual(normalizeModel(generated));
@@ -966,8 +966,8 @@ describe('properties', () => {
 
   it.each(['artboard-bottom-left', 'artboard-top-left'] as const)(
     'rewrites the same %s native bytes from a model at native precision it reads',
-    nativeOrigin => {
-      fc.assert(
+    async nativeOrigin => {
+      await fc.assert(
         fc.property(modelsFrom(nativeNumbers), generated => {
           const first = writeNative(generated, { nativeOrigin });
           const read = readNative(first.bytes, date);
@@ -978,8 +978,8 @@ describe('properties', () => {
     },
   );
 
-  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('rewrites the same %s native bytes from any artwork it reads', nativeOrigin => {
-    fc.assert(
+  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('rewrites the same %s native bytes from any artwork it reads', async nativeOrigin => {
+    await fc.assert(
       fc.property(modelsFrom(anyArtworkNumbers), generated => {
         const first = writeNative(generated, { nativeOrigin });
         expect(comparison(writeNative(readNative(first.bytes, date).document, { nativeOrigin }).bytes, first.bytes)).toStrictEqual([
@@ -1084,20 +1084,23 @@ describe('gradient fills', () => {
     { nativeOrigin: 'artboard-bottom-left', compared: (document: IllustratorDocument<Uint8Array>) => document },
     // Under the top-left origin a path point can come back one unit of its last digit off, as for any path, but the canonical ramp is unchanged.
     { nativeOrigin: 'artboard-top-left', compared: firstFill },
-  ] as const)('reads every gradient back from $nativeOrigin data as its normalized form and writes the same bytes again', ({ nativeOrigin, compared }) => {
-    fc.assert(
-      fc.property(shaded, ({ shape: { subpath, start, end: finish }, stops: list, name }) => {
-        const gradient = { shape: { kind: 'linear', start, end: finish }, stops: list, ...(name === undefined ? null : { name }) } as const;
-        const model = board([{ kind: 'path', geometry: { subpaths: [subpath] }, fill: { paint: { kind: 'gradient', gradient } } }]);
-        validateDocument(model);
-        const first = writeNative(model, { nativeOrigin });
-        const read = readNative(first.bytes, date);
-        expect(compared(read.document)).toStrictEqual(compared(normalizeModel(model)));
-        expect(read.skipped).toStrictEqual([]);
-        expect(comparison(writeNative(read.document, { nativeOrigin }).bytes, first.bytes)).toStrictEqual([first.bytes.byteLength, -1]);
-      }),
-    );
-  });
+  ] as const)(
+    'reads every gradient back from $nativeOrigin data as its normalized form and writes the same bytes again',
+    async ({ nativeOrigin, compared }) => {
+      await fc.assert(
+        fc.property(shaded, ({ shape: { subpath, start, end: finish }, stops: list, name }) => {
+          const gradient = { shape: { kind: 'linear', start, end: finish }, stops: list, ...(name === undefined ? null : { name }) } as const;
+          const model = board([{ kind: 'path', geometry: { subpaths: [subpath] }, fill: { paint: { kind: 'gradient', gradient } } }]);
+          validateDocument(model);
+          const first = writeNative(model, { nativeOrigin });
+          const read = readNative(first.bytes, date);
+          expect(compared(read.document)).toStrictEqual(compared(normalizeModel(model)));
+          expect(read.skipped).toStrictEqual([]);
+          expect(comparison(writeNative(read.document, { nativeOrigin }).bytes, first.bytes)).toStrictEqual([first.bytes.byteLength, -1]);
+        }),
+      );
+    },
+  );
 
   // Shifting this parallelogram changes the last digit of its projected extent.
   it.each([842, 595])('preserves the written projections under a top-left origin on an artboard %i pt high', height => {

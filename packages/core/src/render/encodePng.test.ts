@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -437,7 +437,7 @@ describe.each([
 });
 
 describe('properties', () => {
-  it('filters images of repeated rows, flat areas and noise as the reference does', () => {
+  it('filters images of repeated rows, flat areas and noise as the reference does', async () => {
     const value = fc.constantFrom(0, 1, 127, 128, 129, 255);
     const image = fc.tuple(fc.integer({ min: 1, max: 16 }), fc.integer({ min: 1, max: 16 })).chain(([width, height]) =>
       fc.record({
@@ -456,7 +456,7 @@ describe('properties', () => {
         ),
       }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(image, ({ width, height, opaque, rows }) => {
         const stride = width * 4;
         const rgba = new Uint8Array(width * height * 4);
@@ -492,7 +492,7 @@ describe('properties', () => {
     );
   });
 
-  it('round-trips small images with generated encoding options', () => {
+  it('round-trips small images with generated encoding options', async () => {
     const image = fc.tuple(fc.integer({ min: 1, max: 12 }), fc.integer({ min: 1, max: 12 })).chain(([width, height]) =>
       fc.record({
         width: fc.constant(width),
@@ -501,7 +501,7 @@ describe('properties', () => {
       }),
     );
     const level = fc.constantFrom(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
-    fc.assert(
+    await fc.assert(
       fc.property(image, level, fc.constantFrom('adaptive', 'none'), fc.boolean(), ({ width, height, rgba }, chosenLevel, filter, opaque) => {
         if (opaque) {
           for (let index = 3; index < rgba.length; index += 4) {

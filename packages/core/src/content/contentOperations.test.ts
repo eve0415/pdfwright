@@ -2,7 +2,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/publicObject.ts';
 import type { ContentOperand, ContentOperation, ReadContentOptions, SpannedContentOperation } from './contentOperations.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
@@ -1471,9 +1471,9 @@ const withoutPlaces = (read: ReadonlyArray<ContentOperation>): Array<Pick<Conten
   read.map(({ operator, operands, inlineImage }) => (inlineImage === undefined ? { operator, operands } : { operator, operands, inlineImage }));
 
 describe('properties', () => {
-  it('reads the same operations from content split into streams at any token boundaries', () => {
+  it('reads the same operations from content split into streams at any token boundaries', async () => {
     // ISO 32000-1:2008, 7.7.3.3, Table 30, Contents: "The division between streams may occur only at the boundaries between lexical tokens".
-    fc.assert(
+    await fc.assert(
       fc.property(tokens, fc.array(fc.boolean(), { maxLength: 60 }), (sequence, cuts) => {
         const streams: Array<Array<string>> = [[]];
         for (const [index, unit] of sequence.entries()) {
@@ -1495,12 +1495,12 @@ describe('properties', () => {
     );
   });
 
-  it('reads each operation again from its span alone', () => {
+  it('reads each operation again from its span alone', async () => {
     // An inline image follows an operator, an operand that BI then carries, or whatever unit comes before it.
     const image = fc
       .tuple(fc.constantFrom('q ', '0 ', ''), fc.integer({ min: 0, max: 255 }))
       .map(([before, sample]) => `${before}BI /W 1 /H 1 /BPC 8 /CS /G ID ${String.fromCodePoint(sample)} EI`);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(fc.oneof(fc.constantFrom(...OPERAND_UNITS, ...OPERATOR_UNITS), image), { maxLength: 30 }), sequence => {
         const bytes = latin1Bytes(sequence.join(' '));
         for (const operation of readContentSpans(bytes, 32)) {
@@ -1510,16 +1510,16 @@ describe('properties', () => {
       }),
     );
   });
-  it('yields the operations and returns the operands that generated content was written from', () => {
-    fc.assert(
+  it('yields the operations and returns the operands that generated content was written from', async () => {
+    await fc.assert(
       fc.property(content, ({ streams, outcome: expected }) => {
         expect([outcome(readContentOperations(streams.map(text => latin1Bytes(text)))), pulledRead(streams)]).toStrictEqual([expected, expected]);
       }),
     );
   });
 
-  it('reads content pulled from an iterable as it reads the same streams in an array, wherever the content ends', () => {
-    fc.assert(
+  it('reads content pulled from an iterable as it reads the same streams in an array, wherever the content ends', async () => {
+    await fc.assert(
       fc.property(tokens, fc.array(fc.boolean(), { maxLength: 60 }), fc.nat(), (sequence, cuts, end) => {
         const streams: Array<Array<string>> = [[]];
         for (const [index, unit] of sequence.slice(0, end % (sequence.length + 1)).entries()) {
@@ -1635,8 +1635,8 @@ B) Tj [(C) -15 <4445>] TJ ET 0 0 m 2 3 l 0 0 1 1 re W* n 1 0 0 rg 1 0 0 0 K S f*
   });
 
   describe('properties', () => {
-    it('keeps a long literal string and the operators around it at arbitrary cuts', () => {
-      fc.assert(
+    it('keeps a long literal string and the operators around it at arbitrary cuts', async () => {
+      await fc.assert(
         fc.property(fc.integer({ min: 500, max: 1600 }), cutPositions, (size, cuts) => {
           const data = latin1Bytes(`[(${'(a)\\053\r\n'.repeat(size)}) 12 <ff01>] TJ Q`);
           expect(contentResult(atCuts(data, cuts))).toStrictEqual(contentResult(data));

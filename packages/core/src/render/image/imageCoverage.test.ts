@@ -3,7 +3,7 @@ import type { Rgba } from '../../testing/imagePage.ts';
 import type { Bounds } from '../path.ts';
 import type { Hairline } from './imageCoverage.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { multiply } from '../../content/matrix.ts';
@@ -215,8 +215,8 @@ describe('coveredColumns', () => {
       ['two bands that share an edge on a pixel centre, through any quarter turn or flip', bandPairs(100)],
       ['two bands in scan pixels that share an edge on a pixel centre, under an outer scale of 0.24', bandPairs(24)],
       ['two parallelograms that share a slanted side through pixel centres', slantedPairs],
-    ])('covers each pixel of %s once', (_, pairs) => {
-      fc.assert(
+    ])('covers each pixel of %s once', async (_, pairs) => {
+      await fc.assert(
         fc.property(pairs, pair => {
           const { library, exact } = pairCover(pair);
           expect({ library, twice: exact.filter(value => value > 1).length }).toStrictEqual({ library: exact, twice: 0 });

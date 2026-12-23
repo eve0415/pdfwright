@@ -3,7 +3,7 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import displayP3Bytes from '../../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
@@ -706,9 +706,9 @@ describe('a layer drawn as Illustrator writes it', () => {
 });
 
 describe('properties', () => {
-  it('masks an opaque red fill by exactly the grey g a DeviceGray group fills', () => {
+  it('masks an opaque red fill by exactly the grey g a DeviceGray group fills', async () => {
     // g / 255 to six places converts back to g, of luminosity ⌊(100 g + 50) / 100⌋ = g, and the identity TR keeps it; the fill's coverage of 255 becomes ⌊(255 × g + 127) / 255⌋ = g.
-    fc.assert(
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: 255 }), grey => {
         const page = render({
           content: `/Sm gs ${RED_FILL}`,

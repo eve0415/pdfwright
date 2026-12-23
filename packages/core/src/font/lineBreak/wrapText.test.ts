@@ -1,6 +1,6 @@
 import type { TextMeasure, WrappedLine } from './wrapText.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -447,8 +447,8 @@ describe('wrapText', () => {
   describe('properties', () => {
     const texts = fc.string({ unit: fc.constantFrom('a', 'b', ' ', '\n', '漢', 'ぁ', '、', '「', '\u200B') });
 
-    it('returns lines that join back to the text, measure their text without trailing spaces, and take every segment that fits', () => {
-      fc.assert(
+    it('returns lines that join back to the text, measure their text without trailing spaces, and take every segment that fits', async () => {
+      await fc.assert(
         fc.property(texts, fc.integer({ min: 0, max: 60 }), (text, maxWidth) => {
           const lines = wrapText(text, checkedWeigh, maxWidth);
           const breaks = lineBreaks(text);
@@ -473,8 +473,8 @@ describe('wrapText', () => {
       );
     });
 
-    it('under anywhere, splits only overflowing segments and only between clusters', () => {
-      fc.assert(
+    it('under anywhere, splits only overflowing segments and only between clusters', async () => {
+      await fc.assert(
         fc.property(clusterTexts, fc.integer({ min: 0, max: 40 }), (text, maxWidth) => {
           const lines = wrapText(text, checkedWeigh, maxWidth, { overflowWrap: 'anywhere' });
           const breaks = lineBreaks(text).map(({ offset }) => offset);
@@ -503,8 +503,8 @@ describe('wrapText', () => {
       );
     });
 
-    it('under anywhere, gives the lines and calls of normal when every segment fits', () => {
-      fc.assert(
+    it('under anywhere, gives the lines and calls of normal when every segment fits', async () => {
+      await fc.assert(
         fc.property(clusterTexts, fc.integer({ min: 0, max: 20 }), (text, slack) => {
           const breaks = lineBreaks(text).map(({ offset }) => offset);
           const widest = Math.max(0, ...breaks.map((offset, index) => weigh(trimmed(text.slice(breaks[index - 1] ?? 0, offset)))));

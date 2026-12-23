@@ -1,6 +1,6 @@
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -115,8 +115,8 @@ it('bounds repeated values in a deeply nested group', () => {
 });
 
 describe('properties', () => {
-  it('agrees with recursive comparison on generated group dictionaries', () => {
-    fc.assert(
+  it('agrees with recursive comparison on generated group dictionaries', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 1, max: 999 }), fc.integer({ min: -999, max: 999 }), (fraction, marker) => {
         const digits = String(fraction).padStart(3, '0');
         const shared = nestedValue(`.${digits}`, marker);

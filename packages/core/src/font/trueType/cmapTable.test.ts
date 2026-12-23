@@ -1,7 +1,7 @@
 import type { CmapReading, TrueTypeCmap } from './cmapTable.ts';
 import type { TestSegment } from './cmapTableFixture.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../../error/parseError.ts';
@@ -647,8 +647,8 @@ describe('properties', () => {
   });
   const group = fc.record({ gap: fc.integer({ min: 1, max: 30_000 }), span: fc.integer({ min: 0, max: 8 }), glyph: fc.integer({ min: 0, max: 60 }) });
 
-  it('inverts format 4 segments exactly', () => {
-    fc.assert(
+  it('inverts format 4 segments exactly', async () => {
+    await fc.assert(
       fc.property(fc.array(segment, { minLength: 1, maxLength: 40 }), items => {
         let next = 0;
         const segments = items.map(({ gap, span, delta, glyphs }): TestSegment => {
@@ -666,8 +666,8 @@ describe('properties', () => {
     );
   });
 
-  it('inverts format 12 groups exactly', () => {
-    fc.assert(
+  it('inverts format 12 groups exactly', async () => {
+    await fc.assert(
       fc.property(fc.array(group, { minLength: 1, maxLength: 30 }), items => {
         let next = 0;
         const groups = items.map(({ gap, span, glyph }) => {

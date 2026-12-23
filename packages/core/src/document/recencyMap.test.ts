@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { RecencyMap } from './recencyMap.ts';
@@ -340,8 +340,8 @@ describe('RecencyMap', () => {
   });
 
   describe('properties', () => {
-    it('holds the same entries in the same order and evicts the same keys as a Map that moves an entry by deleting and setting it, and unlinks every value that leaves it', () => {
-      fc.assert(
+    it('holds the same entries in the same order and evicts the same keys as a Map that moves an entry by deleting and setting it, and unlinks every value that leaves it', async () => {
+      await fc.assert(
         fc.property(fc.integer({ min: 0, max: 160 }), fc.array(command, { minLength: 200, maxLength: 2000 }), (budget, commands) => {
           const expected = mapCache(budget);
           const actual = recencyCache(budget);

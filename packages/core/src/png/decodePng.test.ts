@@ -1,7 +1,7 @@
 import type { DecodedPng, ParseReason, PngBitDepth, PngColorType, UnsupportedFeatureReason } from '../index.ts';
 import type { TestPng } from './pngTestEncoder.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import srgbV4Bytes from '../../../../tests/fixtures/icc/sRGB-v4.icc?icc-bytes';
@@ -763,16 +763,16 @@ const sample = (levels: number): fc.Arbitrary<number> =>
 const optionalBytes = (maxLength: number): fc.Arbitrary<Uint8Array | undefined> => fc.option(fc.uint8Array({ maxLength }), { nil: undefined });
 
 describe('properties', () => {
-  it('decodes every colour type, bit depth, size, interlace and filter choice to the encoded samples', () => {
-    fc.assert(
+  it('decodes every colour type, bit depth, size, interlace and filter choice to the encoded samples', async () => {
+    await fc.assert(
       fc.property(pngImages(40), source => {
         expect([...decodePng(encodeTestPng(source)).samples]).toStrictEqual(source.samples);
       }),
     );
   });
 
-  it('refuses a change to any byte of a chunk’s type, data or CRC by CRC, or by type when it stops being a letter', () => {
-    fc.assert(
+  it('refuses a change to any byte of a chunk’s type, data or CRC by CRC, or by type when it stops being a letter', async () => {
+    await fc.assert(
       fc.property(smallImages, fc.nat(), fc.nat(), fc.integer({ min: 1, max: 255 }), (source, chunk, position, delta) => {
         const png = encodeTestPng(source);
         const fields = chunkFields(png);
@@ -787,8 +787,8 @@ describe('properties', () => {
     );
   });
 
-  it('reports every prefix of a valid PNG as truncated', () => {
-    fc.assert(
+  it('reports every prefix of a valid PNG as truncated', async () => {
+    await fc.assert(
       fc.property(smallImages, fc.nat(), (source, cut) => {
         const png = encodeTestPng(source);
         expect(decodeReason(png.subarray(0, cut % png.length))).toBe('image-truncated');
@@ -796,11 +796,11 @@ describe('properties', () => {
     );
   });
 
-  it('scales grey samples below 16 bits to v × 255 / (2^d − 1) with opaque alpha', () => {
+  it('scales grey samples below 16 bits to v × 255 / (2^d − 1) with opaque alpha', async () => {
     const greyRows = fc
       .constantFrom(1, 2, 4, 8)
       .chain(bitDepth => fc.array(fc.integer({ min: 0, max: 2 ** bitDepth - 1 }), { minLength: 1, maxLength: 40 }).map(samples => ({ bitDepth, samples })));
-    fc.assert(
+    await fc.assert(
       fc.property(greyRows, ({ bitDepth, samples }) => {
         // PNG Third Edition, 13.12: at these depths the scaled value is an exact integer.
         const expected = samples.flatMap(value => {
@@ -812,7 +812,7 @@ describe('properties', () => {
     );
   });
 
-  it('expands any decoded PNG to the RGBA that PNG Third Edition, 13.12 and 11.3.2 describe, including a palette shorter than its indices', () => {
+  it('expands any decoded PNG to the RGBA that PNG Third Edition, 13.12 and 11.3.2 describe, including a palette shorter than its indices', async () => {
     const images = fc
       .constantFrom<PngColorType>('gray', 'gray-alpha', 'rgb', 'rgba', 'indexed')
       .chain(colorType =>
@@ -841,7 +841,7 @@ describe('properties', () => {
           transparentColor: fc.option(fc.array(sample(levels), { minLength: keyLength, maxLength: keyLength }), { nil: undefined }),
         });
       });
-    fc.assert(
+    await fc.assert(
       fc.property(images, ({ colorType, bitDepth, width, height, samples, palette, paletteAlpha, transparentColor }) => {
         const channels = CHANNELS_OF[colorType];
         const png: DecodedPng = {
@@ -885,16 +885,16 @@ describe('properties', () => {
     );
   });
 
-  it('agrees with the bit-at-a-time CRC for any bytes, continuing from any CRC', () => {
-    fc.assert(
+  it('agrees with the bit-at-a-time CRC for any bytes, continuing from any CRC', async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ maxLength: 40 }), fc.integer({ min: 0, max: 0xff_ff_ff_ff }), (bytes, crc) => {
         expect(crc32(bytes, crc)).toBe(crcByBit(bytes, crc));
       }),
     );
   });
 
-  it('continues a CRC-32 across a split', () => {
-    fc.assert(
+  it('continues a CRC-32 across a split', async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ maxLength: 64 }), fc.uint8Array({ maxLength: 64 }), (first, second) => {
         expect(crc32(Uint8Array.from([...first, ...second]))).toBe(crc32(second, crc32(first)));
       }),

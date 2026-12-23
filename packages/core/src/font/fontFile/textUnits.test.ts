@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -109,7 +109,7 @@ describe('sourceClusterStarts', () => {
   });
 
   describe('properties', () => {
-    it('agrees with the groups of sourceClusters', () => {
+    it('agrees with the groups of sourceClusters', async () => {
       const texts = fc.string({
         unit: fc.constantFrom(
           'a',
@@ -130,7 +130,7 @@ describe('sourceClusterStarts', () => {
         ),
         maxLength: 40,
       });
-      fc.assert(
+      await fc.assert(
         fc.property(texts, text => {
           expect(starts(text)).toStrictEqual(groupStarts(text));
         }),

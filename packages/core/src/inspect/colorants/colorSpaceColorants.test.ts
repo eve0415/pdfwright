@@ -1,7 +1,7 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { ColorantsBudget, SpaceColorants } from './colorSpaceColorants.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -303,16 +303,16 @@ describe('properties', () => {
     ),
   );
 
-  it('gives one definition to a tint transform whatever its key order, indirection and number form', () => {
-    fc.assert(
+  it('gives one definition to a tint transform whatever its key order, indirection and number form', async () => {
+    await fc.assert(
       fc.property(written, ([original, rewritten]) => {
         expect(entryDefinition(rewritten)).toBe(entryDefinition(original));
       }),
     );
   });
 
-  it('gives another definition when a number of the tint transform changes', () => {
-    fc.assert(
+  it('gives another definition when a number of the tint transform changes', async () => {
+    await fc.assert(
       fc.property(written, ([original]) => {
         const [first, ...rest] = original;
         if (first === undefined) {

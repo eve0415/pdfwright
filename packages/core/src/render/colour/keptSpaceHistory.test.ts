@@ -2,7 +2,7 @@ import type { PdfObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TextPdf } from '../../testing/textPdf.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import displayP3Bytes from '../../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
@@ -562,8 +562,8 @@ describe('properties', () => {
     { space: pdfReference(16, 0), components: RGB, name: '/H' },
   ];
 
-  it('gives each lookup what it gives alone, whatever was resolved before it, at any keptStateScaleBytes', () => {
-    fc.assert(
+  it('gives each lookup what it gives alone, whatever was resolved before it, at any keptStateScaleBytes', async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.integer({ min: 0, max: lookups.length - 1 }), { minLength: 1, maxLength: 8 }),
         fc.integer({ min: 0, max: 40_000 }),

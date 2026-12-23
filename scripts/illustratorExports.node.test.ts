@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { readIllustratorExportManifest } from './illustratorExports.ts';
@@ -295,7 +295,7 @@ describe('local Illustrator export manifest', () => {
 
     it('returns a path inside the directory that names the same file and reads back unchanged, or refuses one outside it', async () => {
       await fc.assert(
-        fc.asyncProperty(relative, async file =>
+        fc.property(relative, async file =>
           inExportDirectory(async root => {
             const target = path.resolve(root, file);
             const fromRoot = path.relative(root, target);

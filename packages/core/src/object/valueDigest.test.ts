@@ -1,6 +1,6 @@
 import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -159,8 +159,8 @@ describe('properties', () => {
       .map(entries => pdfDictionary(new PdfDictionaryEntries(entries.map(([key, item]) => [pdfName(key).bytes, item])))),
   }));
 
-  it('gives values that deepEqual finds equal equal digests', () => {
-    fc.assert(
+  it('gives values that deepEqual finds equal equal digests', async () => {
+    await fc.assert(
       fc.property(value, value, (left, right) => {
         expect(deepEqual(left, right, 'strict') && digest(left) !== digest(right)).toBe(false);
       }),

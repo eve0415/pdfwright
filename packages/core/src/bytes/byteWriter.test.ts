@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { HeldBytes } from '../document/heldBytes.ts';
@@ -104,8 +104,8 @@ describe('properties', () => {
     fc.constant({ kind: 'drain' } as const),
   );
 
-  it('holds the same bytes as a plain array model after every step', () => {
-    fc.assert(
+  it('holds the same bytes as a plain array model after every step', async () => {
+    await fc.assert(
       fc.property(fc.array(step, { maxLength: 40, size: 'medium' }), steps => {
         const writer = new ByteWriter();
         let model: Array<number> = [];

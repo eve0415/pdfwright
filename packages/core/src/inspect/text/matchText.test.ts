@@ -3,7 +3,7 @@ import type { SyntheticVariations } from '../../testing/syntheticTrueType.ts';
 import type { ExtractTextOptions, PageText } from './extractText.ts';
 import type { MatchTextOptions, TextMatch } from './matchText.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
@@ -1106,8 +1106,8 @@ describe('properties', () => {
     }),
   );
 
-  it('matches the text a page draws one glyph per character, and finds one substitution where one character differs', () => {
-    fc.assert(
+  it('matches the text a page draws one glyph per character, and finds one substitution where one character differs', async () => {
+    await fc.assert(
       fc.property(drawn, ({ characters, at, replacement }) => {
         const shown = page({ texts: characters, content: line(characters.length) });
         const text = characters.join('');

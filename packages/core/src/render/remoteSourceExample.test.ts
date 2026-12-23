@@ -1,7 +1,7 @@
 import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { RenderWarning } from './page/renderWarnings.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
@@ -109,7 +109,7 @@ describe('readme remote-source example', () => {
   describe('properties', () => {
     it('renders as from memory when the cache holds as many chunks as a call reads, and refuses the call otherwise', async () => {
       await fc.assert(
-        fc.asyncProperty(
+        fc.property(
           fc.integer({ min: 0, max: 20_000 }),
           fc.integer({ min: 0, max: 12_000 }),
           fc.integer({ min: 0, max: 12 }),

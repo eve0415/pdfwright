@@ -1,6 +1,6 @@
 import type { PathSegment, PathSubpath, Point } from './path.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { coverageModeOf } from './coverageMode.ts';
@@ -241,9 +241,9 @@ describe('coverageModeOf', () => {
     });
     const shape = fc.oneof({ arbitrary: rectangle, weight: 2 }, { arbitrary: fc.array(vertex, { minLength: 3, maxLength: 6 }), weight: 1 });
 
-    it('accumulates only paths whose winding takes one sign besides zero', () => {
+    it('accumulates only paths whose winding takes one sign besides zero', async () => {
       let accumulated = 0;
-      fc.assert(
+      await fc.assert(
         fc.property(fc.array(shape, { minLength: 1, maxLength: 3 }), shapes => {
           if (modeOf(shapes.map(points => polygon(...points))) === 'overlapping') {
             return;

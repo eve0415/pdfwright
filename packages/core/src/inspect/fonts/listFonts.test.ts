@@ -4,7 +4,7 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage, TextPdf } from '../../testing/textPdf.ts';
 import type { FontEntry, FontInventory, ListFontsOptions } from './listFonts.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
@@ -789,8 +789,8 @@ describe('properties', () => {
   );
 
   // ISO 32000-1:2008, 9.6.4: a subset name begins with "exactly six uppercase letters" and a plus sign.
-  it('reads a subset tag exactly when six uppercase letters precede a plus sign, and a malformed one when other characters do', () => {
-    fc.assert(
+  it('reads a subset tag exactly when six uppercase letters precede a plus sign, and a malformed one when other characters do', async () => {
+    await fc.assert(
       fc.property(name, baseFont => {
         const font = onPage(`/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/${baseFont}/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor 101 0 R>>>>`, [
           { number: 101, body: `<</Type/FontDescriptor/FontName/${baseFont}/Flags 32>>` },
@@ -809,8 +809,8 @@ describe('properties', () => {
     .uniqueArray(fc.integer({ min: 100, max: 1500 }), { minLength: 1, maxLength: 5 })
     .chain(numbers => fc.array(fc.record({ fonts: fc.shuffledSubarray(numbers), direct: fc.boolean() }), { minLength: 1, maxLength: 4 }));
 
-  it('orders fonts by the first page that reaches them, then indirect fonts by object number before direct fonts', () => {
-    fc.assert(
+  it('orders fonts by the first page that reaches them, then indirect fonts by object number before direct fonts', async () => {
+    await fc.assert(
       fc.property(pages, generated => {
         const numbers = [...new Set(generated.flatMap(page => page.fonts))];
         const result = inventory(
@@ -837,8 +837,8 @@ describe('properties', () => {
     .uniqueArray(fc.integer({ min: 100, max: 1500 }), { minLength: 1, maxLength: 6 })
     .chain(numbers => fc.record({ pages: fc.array(fc.shuffledSubarray(numbers), { minLength: 1, maxLength: 3 }), acroForm: fc.shuffledSubarray(numbers) }));
 
-  it('orders fonts only AcroForm default resources name after the fonts pages reach, by object number', () => {
-    fc.assert(
+  it('orders fonts only AcroForm default resources name after the fonts pages reach, by object number', async () => {
+    await fc.assert(
       fc.property(withAcroForm, ({ pages: generated, acroForm }) => {
         const result = listFonts(
           loadDocument(

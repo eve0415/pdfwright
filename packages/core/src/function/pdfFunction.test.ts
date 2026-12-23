@@ -1,7 +1,7 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { PdfObject, StreamBytes } from '../object/publicObject.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { currentMeter, withOperation } from '../document/operation.ts';
@@ -655,8 +655,8 @@ describe('properties', () => {
       }),
     );
 
-  it('returns each sample exactly at its grid point', () => {
-    fc.assert(
+  it('returns each sample exactly at its grid point', async () => {
+    await fc.assert(
       fc.property(grid, ({ shape: { width, height, outputs }, samples }) => {
         const evaluate = gridFunction(width, height, outputs, samples);
         const points = Array.from({ length: width * height }, (_, index) => [index % width, Math.floor(index / width)] as const);
@@ -667,8 +667,8 @@ describe('properties', () => {
     );
   });
 
-  it('interpolates linearly along the first input between two grid points', () => {
-    fc.assert(
+  it('interpolates linearly along the first input between two grid points', async () => {
+    await fc.assert(
       fc.property(
         grid,
         fc.constantFrom(0.25, 0.5, 0.75),

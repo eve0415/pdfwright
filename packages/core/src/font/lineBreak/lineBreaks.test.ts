@@ -1,6 +1,6 @@
 import type { LineBreak, LineBreakStrictness } from './lineBreaks.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -144,8 +144,8 @@ describe('lineBreaks', () => {
     // CJ, PO with East_Asian_Width Na and F, PR with Na and F, ID, NS, IN, BA and HH characters, among them those the levels name.
     const character = fc.constantFrom('ッ', 'ー', '%', '％', '$', '￥', '漢', '々', '〜', '…', '–', '‐');
 
-    it('allows every break of strict under normal, and every break of normal under loose', () => {
-      fc.assert(
+    it('allows every break of strict under normal, and every break of normal under loose', async () => {
+      await fc.assert(
         fc.property(fc.array(character, { maxLength: 12 }), characters => {
           const { strict, normal, loose } = byLevel(characters.join(''));
           expect([union(strict, normal), union(normal, loose)]).toStrictEqual([normal, loose]);

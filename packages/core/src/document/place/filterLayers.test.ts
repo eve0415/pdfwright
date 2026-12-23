@@ -3,7 +3,7 @@ import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { LoadedDocument, LoadOptions } from '../loadDocument.ts';
 import type { FilteredContent, FormVariant, LayerFilterBudget, LayerResources } from './filterLayers.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { OptionalContent } from '../../content/optionalContent.ts';
@@ -2122,8 +2122,8 @@ describe('filterLayers', () => {
       ...rgba.subarray((y * SIZE + x) * 4, (y * SIZE + x) * 4 + 3),
     ];
 
-    it('draws with optional content ignored what the original draws under the selection, pixel for pixel, a form drawn in a kept group, in an off group and outside any optional content included', () => {
-      fc.assert(
+    it('draws with optional content ignored what the original draws under the selection, pixel for pixel, a form drawn in a kept group, in an off group and outside any optional content included', async () => {
+      await fc.assert(
         fc.property(layered, fc.constantFrom<'keep' | 'drop'>('keep', 'drop'), (generated, unlayered) => {
           const hide = unlayered === 'drop';
           const reference = render(contentOf(generated, generated.pieces, hide), 'default', fixtureOf(generated, hide));

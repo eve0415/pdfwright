@@ -2,7 +2,7 @@ import type { LoadedDocument, LoadOptions } from '../document/loadDocument.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
@@ -1258,8 +1258,8 @@ describe('pdfx page preparation', () => {
       bleed: fc.option(outset, { nil: undefined }),
     });
 
-    it('derives the inward-rounded intersection of the media, crop and bleed boxes, which the checker passes before and after a reload', () => {
-      fc.assert(
+    it('derives the inward-rounded intersection of the media, crop and bleed boxes, which the checker passes before and after a reload', async () => {
+      await fc.assert(
         fc.property(boxes, ({ core: [x, y, width, height], media, crop, bleed }) => {
           const shared = [x, y, x + width, y + height] as const;
           const limits = [grow(shared, media), ...(crop === undefined ? [] : [grow(shared, crop)]), ...(bleed === undefined ? [] : [grow(shared, bleed)])];

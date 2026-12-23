@@ -1,6 +1,6 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { byteView, SpanView } from '../bytes/spanView.ts';
@@ -257,7 +257,7 @@ describe('inline image data', () => {
 const COMPONENTS = { G: 1, RGB: 3, CMYK: 4 } as const;
 
 describe('properties', () => {
-  it('returns the samples of an unfiltered image whatever bytes they hold, and stops after its EI', () => {
+  it('returns the samples of an unfiltered image whatever bytes they hold, and stops after its EI', async () => {
     const shape = fc.record({
       width: fc.integer({ min: 1, max: 16 }),
       height: fc.integer({ min: 1, max: 16 }),
@@ -272,7 +272,7 @@ describe('properties', () => {
         })
         .map(samples => ({ parameters: image(width, height, bits, space), samples: samples.join('') })),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(sampled, ({ parameters, samples }) => {
         expect(read(`ID\n${samples}\nEI Q`, parameters)).toStrictEqual([samples, ' Q']);
       }),

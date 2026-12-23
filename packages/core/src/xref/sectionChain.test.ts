@@ -4,7 +4,7 @@ import type { XrefEntry } from '../testing/xrefEntries.ts';
 import type { SectionChain } from './sectionChain.ts';
 import type { XrefSection } from './xrefSection.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
@@ -216,8 +216,8 @@ const viewOf = (bytes: Uint8Array | ReadonlyArray<Uint8Array>, startxref: number
 describe('properties', () => {
   const formats = fc.array(fc.constantFrom<'classic' | 'stream' | 'hybrid'>('classic', 'stream', 'hybrid'), { minLength: 1, maxLength: 3 });
 
-  it('reads the same chain whatever the segment sizes', () => {
-    fc.assert(
+  it('reads the same chain whatever the segment sizes', async () => {
+    await fc.assert(
       fc.property(formats, fc.integer({ min: 1, max: 64 }), (drawn, size) => {
         const pdf = buildPdf(
           drawn.map((xref, index): TestSection => ({

@@ -2,7 +2,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { XrefEntry } from '../testing/xrefEntries.ts';
 import type { Entry } from './xrefWriter.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -283,8 +283,8 @@ describe('predicted cross-reference streams', () => {
 });
 
 describe('properties', () => {
-  it('reads back every entry of a cross-reference stream written from its entries', () => {
-    fc.assert(
+  it('reads back every entry of a cross-reference stream written from its entries', async () => {
+    await fc.assert(
       fc.property(entryLists(fc.constantFrom(0, 1, 2), 2 ** 40 - 1), entries => {
         const widths = fieldWidths(entries);
         const data = latin1Text(streamData(entries, widths));
@@ -297,8 +297,8 @@ describe('properties', () => {
     );
   });
 
-  it('reads back every entry of a classic table written from its entries, each 20 bytes long', () => {
-    fc.assert(
+  it('reads back every entry of a classic table written from its entries, each 20 bytes long', async () => {
+    await fc.assert(
       fc.property(entryLists(fc.constantFrom(0, 1), 9_999_999_999), entries => {
         const table = written(writer => {
           writeTable(writer, entries);
@@ -309,8 +309,8 @@ describe('properties', () => {
     );
   });
 
-  it('reads back every entry of a predicted cross-reference stream with the gaps filled', () => {
-    fc.assert(
+  it('reads back every entry of a predicted cross-reference stream with the gaps filled', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 200 }),
         fc.uniqueArray(fc.tuple(fc.nat({ max: 199 }), fc.constantFrom(0, 1, 2), fc.nat({ max: 2 ** 32 - 1 }), fc.nat({ max: 65_535 })), {

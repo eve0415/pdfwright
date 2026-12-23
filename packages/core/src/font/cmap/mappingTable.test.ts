@@ -1,6 +1,6 @@
 import type { CMapCode } from './mappingTable.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { MappingTable } from './mappingTable.ts';
@@ -257,8 +257,8 @@ describe('properties', () => {
   // Every code of every length from 0 to 84, past the highest range end of 80, so each set of mappings is checked at every code that could tell two lookups apart.
   const everyCode = fc.constant([1, 2, 3, 4].flatMap(size => Array.from({ length: 85 }, (_, code): CMapCode => ({ length: size, value: code }))));
 
-  it('finds what a linear scan finds', () => {
-    fc.assert(
+  it('finds what a linear scan finds', async () => {
+    await fc.assert(
       fc.property(mappings, everyCode, (items, codes) => {
         const find = lookupOf(items);
         expect(codes.map(code => find(code)?.id)).toStrictEqual(codes.map(code => reference(items, code)));

@@ -1,7 +1,7 @@
 import type { SyntheticCffOptions } from '../../testing/syntheticCff.ts';
 import type { CffLayout, CffOperator } from './cffTable.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
@@ -209,8 +209,8 @@ describe('cffSubset', () => {
   });
 
   describe('properties', () => {
-    it('writes a program the checker reads, whose every glyph is the charstring and Font DICT of the glyph its CID shows', () => {
-      fc.assert(
+    it('writes a program the checker reads, whose every glyph is the charstring and Font DICT of the glyph its CID shows', async () => {
+      await fc.assert(
         fc.property(fc.array(fc.integer({ min: 0, max: SOURCE.glyphs.length - 1 }), { maxLength: 30 }), glyphs => {
           const { subset, layout } = written(glyphs);
           const shown = [0, ...glyphs];

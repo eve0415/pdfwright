@@ -3,7 +3,7 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
@@ -438,8 +438,8 @@ const colorSpaceNames = (document: LoadedDocument, index: number): Array<string>
 };
 
 describe('properties', () => {
-  it('adds under the lowest free ordinal and leaves the other page’s resources as they were, whatever the sharing', () => {
-    fc.assert(
+  it('adds under the lowest free ordinal and leaves the other page’s resources as they were, whatever the sharing', async () => {
+    await fc.assert(
       fc.property(
         fc.subarray([1, 2, 3, 4, 5, 6]),
         fc.constantFrom<Layout>('own', 'shared-object', 'shared-category', 'inherited', 'inherited-object'),

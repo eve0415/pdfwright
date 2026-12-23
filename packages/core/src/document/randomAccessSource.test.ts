@@ -7,7 +7,7 @@ import type { SavedPdf } from '../write/savedPdf.ts';
 import type { LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 import type { DecodedStream } from './loadedStreams.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
@@ -3062,8 +3062,8 @@ describe('properties', () => {
   // Where a page boundary falls: in the header of an object, in its obj keyword, or in the trailer keyword.
   const cut = fc.constantFrom('header', 'obj', 'trailer');
 
-  it('renders, warns and charges as the segment array of the same page size, intact, damaged, packed or with little cache, with tokens split across pages', () => {
-    fc.assert(
+  it('renders, warns and charges as the segment array of the same page size, intact, damaged, packed or with little cache, with tokens split across pages', async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.integer({ min: 0, max: 9000 }), { minLength: 1, maxLength: 3 }),
         fc.option(fc.constantFrom<ImageEncoding>('raw', 'flate', 'hex-flate'), { nil: undefined }),

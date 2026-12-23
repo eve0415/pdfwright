@@ -1,6 +1,6 @@
 import type { RenderWarningKind } from './renderWarnings.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { PendingWarnings, RenderWarnings } from './renderWarnings.ts';
@@ -127,8 +127,8 @@ describe('PendingWarnings', () => {
   });
 
   describe('properties', () => {
-    it('lists what adding each forwarded warning in turn lists, and holds one warning for each of the first 256 keys', () => {
-      fc.assert(
+    it('lists what adding each forwarded warning in turn lists, and holds one warning for each of the first 256 keys', async () => {
+      await fc.assert(
         fc.property(
           fc.array(added(['image-not-drawn', ...KINDS], 300), { maxLength: 300 }),
           fc.array(added(KINDS, 400), { maxLength: 1200 }),

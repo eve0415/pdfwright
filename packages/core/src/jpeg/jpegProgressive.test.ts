@@ -1,6 +1,6 @@
 import type { DecodeJpegOptions } from './decodeJpeg.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
@@ -1139,8 +1139,8 @@ describe('properties', () => {
     intervals: fc.array(fc.integer({ min: 0, max: 3 }), { minLength: 64, maxLength: 64 }),
   });
 
-  it('decodes a random complete progression of seeded blocks, in any valid order, to the rows of the same blocks in a baseline file', () => {
-    fc.assert(
+  it('decodes a random complete progression of seeded blocks, in any valid order, to the rows of the same blocks in a baseline file', async () => {
+    await fc.assert(
       fc.property(scripts, ({ width, height, count, factors, seed, dcLow, dcInterleaved, cuts, lows, order, intervals }) => {
         const sampling = samplingOf(factors.slice(0, count));
         const picture = seededPicture(width, height, sampling, seed);
@@ -1176,7 +1176,7 @@ describe('properties', () => {
     );
   });
 
-  it('decodes or refuses with a library error after any one byte of a progressive file changes, and reports every prefix as truncated', () => {
+  it('decodes or refuses with a library error after any one byte of a progressive file changes, and reports every prefix as truncated', async () => {
     const base = progressiveJpeg(
       seededPicture(16, 16, [0x21, 0x11, 0x11], 14),
       standardScans(3).map((scan, index) => ({ ...scan, interval: index % 2 })),
@@ -1185,7 +1185,7 @@ describe('properties', () => {
     for (let length = 0; length < base.length; length++) {
       expect(failure(() => decodedRows(base.subarray(0, length)))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
     }
-    fc.assert(
+    await fc.assert(
       fc.property(fc.uint8Array({ minLength: base.length, maxLength: base.length }), values => {
         for (const [offset, value] of values.entries()) {
           const bytes = Uint8Array.from(base);

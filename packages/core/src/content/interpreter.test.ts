@@ -15,7 +15,7 @@ import type {
   TextShowEvent,
 } from './interpreter.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
@@ -2054,8 +2054,8 @@ const stackSteps = fc.array(
 );
 
 describe('properties', () => {
-  it('shows text under the CTM a stack of q, Q and cm gives', () => {
-    fc.assert(
+  it('shows text under the CTM a stack of q, Q and cm gives', async () => {
+    await fc.assert(
       fc.property(stackSteps, steps => {
         const operators: Array<string> = [];
         const expected: Array<Six> = [];

@@ -2,7 +2,7 @@ import type { FixtureBlock } from '../flate/finalBlockFixture.ts';
 import type { FlateRun, FlateRunOptions } from '../flate/flateRun.ts';
 import type { ImagePlane, ImagePlaneLayout } from './imagePlane.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { deflate as deflatePako, inflate as inflatePako, Z_DEFAULT_STRATEGY, Z_FIXED } from 'pako';
 import { describe, expect, it } from 'vitest';
 
@@ -484,7 +484,7 @@ describe('image planes from zlib data', () => {
 
     it('join runs taken from zlib data and encoded runs, in any order, into a stream the runtime inflates to their samples', async () => {
       await fc.assert(
-        fc.asyncProperty(fc.array(segment, { maxLength: 5 }), async segments => {
+        fc.property(fc.array(segment, { maxLength: 5 }), async segments => {
           const runs = segments.map(({ samples, how }) =>
             how.kind === 'encode'
               ? encodedRun(samples, how.level)

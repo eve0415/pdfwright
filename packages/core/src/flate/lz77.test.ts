@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { comparison } from '../testing/byteComparison.ts';
@@ -206,25 +206,25 @@ describe('properties', () => {
     expect(pairs.map(([length, distance]) => decodeToken(matchToken(length, distance)))).toStrictEqual(pairs);
   });
 
-  it('decodes any length and distance RFC 1951 allows back to itself', () => {
-    fc.assert(
+  it('decodes any length and distance RFC 1951 allows back to itself', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 3, max: 258 }), fc.integer({ min: 1, max: 32_768 }), (length, distance) => {
         expect(decodeToken(matchToken(length, distance))).toStrictEqual([length, distance]);
       }),
     );
   });
 
-  it('writes the tokens of a matcher that compares every candidate in full at every level', () => {
-    fc.assert(
+  it('writes the tokens of a matcher that compares every candidate in full at every level', async () => {
+    await fc.assert(
       fc.property(repetitiveInput(4096), data => {
         expect(LEVELS.map((_, level) => tokens(data, level))).toStrictEqual(LEVELS.map((_, level) => referenceTokens(data, level)));
       }),
     );
   });
 
-  it('writes tokens that replay to the input at every level', () => {
+  it('writes tokens that replay to the input at every level', async () => {
     const input = fc.oneof(seededInput(2048), seededInput(4096, 3));
-    fc.assert(
+    await fc.assert(
       fc.property(input, fc.integer({ min: 0, max: 9 }), (data, level) => {
         expect(comparison(replay(tokens(data, level)), data)).toStrictEqual([data.byteLength, -1]);
       }),

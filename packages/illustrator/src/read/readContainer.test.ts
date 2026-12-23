@@ -15,7 +15,7 @@ import {
   pt,
   rect,
 } from '@pdfwright/core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
@@ -1009,8 +1009,8 @@ const payload = fc.oneof(
 );
 
 describe('properties', () => {
-  it('reads back the native bytes, metadata prefix and 65,536-byte blocks the container writer stored', () => {
-    fc.assert(
+  it('reads back the native bytes, metadata prefix and 65,536-byte blocks the container writer stored', async () => {
+    await fc.assert(
       fc.property(
         payload,
         fc.double({ min: 0, max: 1, noNaN: true }),

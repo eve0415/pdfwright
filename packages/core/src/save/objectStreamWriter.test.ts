@@ -3,7 +3,7 @@ import type { PdfObject } from '../object/publicObject.ts';
 import type { PackCandidate, PackedObjects } from './objectStreamWriter.ts';
 import type { Entry } from './xrefWriter.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
@@ -396,8 +396,8 @@ describe('properties', () => {
     maxObjectStreamMembers: 100,
   };
 
-  it('packs every candidate once, and its object stream gives back each value packed', () => {
-    fc.assert(
+  it('packs every candidate once, and its object stream gives back each value packed', async () => {
+    await fc.assert(
       fc.property(fc.array(direct, { maxLength: 250 }), values => {
         const candidates = values.map((value, index) => candidate(index + 1, value));
         const packed = pack(candidates);

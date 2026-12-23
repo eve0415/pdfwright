@@ -4,7 +4,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { ResourceOrigin, ResourceVisit, UnreadableObject } from './walkResources.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { interpretPage as interpretPageRaw } from '../content/interpreter.ts';
@@ -611,8 +611,8 @@ describe('properties', () => {
     };
   };
 
-  it('reports every reachable resource dictionary once, with one origin per owner that names it, and reads each object once', () => {
-    fc.assert(
+  it('reports every reachable resource dictionary once, with one origin per owner that names it, and reads each object once', async () => {
+    await fc.assert(
       fc.property(graphs, graph => {
         const document = internals(`/Resources ${String(DICTIONARY)} 0 R`, objectsOf(graph));
         const page = firstPage(document);

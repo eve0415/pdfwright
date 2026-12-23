@@ -1,6 +1,6 @@
 import type { RenderedPage } from './renderPage.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
@@ -38,8 +38,8 @@ const paint = fc.oneof(
 const paints = fc.array(paint, { minLength: 1, maxLength: 4 });
 
 describe('properties', () => {
-  it('renders a page twice to identical bytes and warnings', () => {
-    fc.assert(
+  it('renders a page twice to identical bytes and warnings', async () => {
+    await fc.assert(
       fc.property(paints, items => {
         const document = loadDocument(textPdfBytes({ pages: [{ content: items.flat().join(' '), entries: '/CropBox[0 0 8 8]' }] }));
         const first = renderPage(document, 0, { size: PPI_72 });
@@ -50,8 +50,8 @@ describe('properties', () => {
   });
 
   // ISO 32000-1:2008, 8.5.3.3: the nonzero rule tests whether the winding number is 0 and the even-odd rule its parity, and reversing a subpath negates the winding number it adds everywhere.
-  it('fills a path and the same path with every subpath reversed to identical pixels', () => {
-    fc.assert(
+  it('fills a path and the same path with every subpath reversed to identical pixels', async () => {
+    await fc.assert(
       fc.property(polygons, rule, (subpaths, operator) => {
         const forward = render(`${pathOperators(subpaths).join(' ')} ${operator}`);
         const reversed = render(`${pathOperators(subpaths.map(points => points.toReversed())).join(' ')} ${operator}`);
@@ -61,8 +61,8 @@ describe('properties', () => {
   });
 
   // ISO 32000-1:2008, 7.8.2 and Table 30: a page's content streams are read as if concatenated, and the division between them may fall at any boundary between tokens, inside an operation's operands too.
-  it('draws content split across two content streams between any two tokens to identical pixels', () => {
-    fc.assert(
+  it('draws content split across two content streams between any two tokens to identical pixels', async () => {
+    await fc.assert(
       fc.property(
         paints.chain(items => {
           const tokens = items.flat().join(' ').split(' ');
@@ -78,8 +78,8 @@ describe('properties', () => {
   });
 
   // ISO 32000-1:2008, 8.4.2: q and Q save and restore the graphics state, and each paint sets every parameter it uses, so wrapping each paint in q and Q changes nothing drawn.
-  it('draws each paint wrapped in q and Q to identical pixels', () => {
-    fc.assert(
+  it('draws each paint wrapped in q and Q to identical pixels', async () => {
+    await fc.assert(
       fc.property(paints, items => {
         const plain = render(items.flat().join(' '));
         const wrapped = render(items.map(operators => `q ${operators.join(' ')} Q`).join(' '));
@@ -103,8 +103,8 @@ describe('properties', () => {
   const statePaint = fc.tuple(polygons, fc.constantFrom('f', 'f*', 'S')).map(([subpaths, operator]) => [...pathOperators(subpaths), operator].join(' '));
 
   // ISO 32000-1:2008, 8.4.2: Q restores the state q saved, so state changed between them reaches nothing painted after Q.
-  it('draws content after q and Q as if the state changes between them were absent', () => {
-    fc.assert(
+  it('draws content after q and Q as if the state changes between them were absent', async () => {
+    await fc.assert(
       fc.property(fc.array(stateChange, { minLength: 1, maxLength: 4 }), fc.array(statePaint, { minLength: 1, maxLength: 3 }), (changes, after) => {
         const plain = render(after.join(' '));
         const isolated = render(`q ${changes.join(' ')} Q ${after.join(' ')}`);

@@ -1,7 +1,7 @@
 import type { CodespaceBudget } from './cmap.ts';
 import type { CMapCode } from './mappingTable.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -618,8 +618,8 @@ describe('properties', () => {
   });
   const unicodeText = fc.string({ unit: 'binary', minLength: 1, maxLength: 3 });
 
-  it('maps every code as the cidrange, cidchar and bfchar entries written for it say', () => {
-    fc.assert(
+  it('maps every code as the cidrange, cidchar and bfchar entries written for it say', async () => {
+    await fc.assert(
       fc.property(
         fc.array(segment, { maxLength: 60 }),
         fc.array(fc.tuple(fc.integer({ min: 0, max: 400 }), unicodeText), { maxLength: 60 }),
@@ -654,10 +654,10 @@ describe('properties', () => {
     );
   });
 
-  it('reports an unpaired surrogate in a destination exactly when its code units are not well-formed UTF-16', () => {
+  it('reports an unpaired surrogate in a destination exactly when its code units are not well-formed UTF-16', async () => {
     // An odd-length destination's leading byte is a code unit of its own.
     const units = fc.array(fc.oneof(fc.integer({ min: 0, max: 0xff_ff }), fc.integer({ min: 0xd8_00, max: 0xdf_ff })), { maxLength: 24 });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.option(fc.integer({ min: 0, max: 0xff }), { nil: undefined }), units, (lead, rest) => {
         const hex = `${lead === undefined ? '' : lead.toString(16).padStart(2, '0')}${rest.map(hex4).join('')}`;
         const parsed = parse(toUnicode(`1 beginbfchar <01> <${hex}> endbfchar`));

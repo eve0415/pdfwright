@@ -5,7 +5,7 @@ import type { XrefEntry } from '../testing/xrefEntries.ts';
 import type { DecodedObjectStream } from '../xref/objectStream.ts';
 import type { LoadOptions, SourceRead } from './loadDocument.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
@@ -1866,9 +1866,9 @@ describe('properties', () => {
   ]);
   const numbers = [1, 2, ...Array.from({ length: 12 }, (_, index) => 20 + index)];
 
-  it('resolves every object to the same value whatever the cache budget and access order', () => {
+  it('resolves every object to the same value whatever the cache budget and access order', async () => {
     const unbounded = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: Number.MAX_SAFE_INTEGER }).store;
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.oneof(fc.integer({ min: 0, max: 4000 }), fc.integer({ min: 0, max: 1_048_576 })),
         fc.array(fc.constantFrom(...numbers), { minLength: 1, maxLength: 40 }),

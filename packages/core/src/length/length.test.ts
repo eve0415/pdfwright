@@ -1,6 +1,6 @@
 import type { Length } from './length.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -104,16 +104,16 @@ describe('properties', () => {
     decimal.map(value => inch(value)),
   );
 
-  it('subtracts what it adds', () => {
-    fc.assert(
+  it('subtracts what it adds', async () => {
+    await fc.assert(
       fc.property(length, length, (left, right) => {
         expect(subtract(add(left, right), right)).toStrictEqual(left);
       }),
     );
   });
 
-  it('compares antisymmetrically, and equal exactly when the difference is zero', () => {
-    fc.assert(
+  it('compares antisymmetrically, and equal exactly when the difference is zero', async () => {
+    await fc.assert(
       fc.property(length, length, (left, right) => {
         const { numerator } = subtract(left, right);
         const sign = Number(numerator > 0n) - Number(numerator < 0n);
@@ -122,16 +122,16 @@ describe('properties', () => {
     );
   });
 
-  it('negates twice to the same length', () => {
-    fc.assert(
+  it('negates twice to the same length', async () => {
+    await fc.assert(
       fc.property(length, value => {
         expect(negate(negate(value))).toStrictEqual(value);
       }),
     );
   });
 
-  it('keeps every result in lowest terms with a positive denominator', () => {
-    fc.assert(
+  it('keeps every result in lowest terms with a positive denominator', async () => {
+    await fc.assert(
       fc.property(length, length, fc.double({ min: -1000, max: 1000, noNaN: true }), (left, right, factor) => {
         const results = [add(left, right), subtract(left, right), multiply(left, factor), negate(left)];
         expect(

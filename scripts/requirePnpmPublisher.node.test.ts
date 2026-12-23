@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { env, execPath } from 'node:process';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 const publisher = new URL('requirePnpmPublisher.ts', import.meta.url);
@@ -51,8 +51,8 @@ describe('package publisher guard', () => {
       .tuple(fc.constantFrom('', 'pnpm/', 'npm/', ' pnpm/', 'pnpm'), fc.constantFrom('', '1', '9.0', 'x', ' '), fc.array(fragment, { maxLength: 3 }))
       .map(([start, version, rest]) => [start, version, ...rest].join(''));
 
-    it('exits 0 exactly when the user agent starts with pnpm and a version digit', () => {
-      fc.assert(
+    it('exits 0 exactly when the user agent starts with pnpm and a version digit', async () => {
+      await fc.assert(
         fc.property(userAgent, value => {
           expect(run(value).status).toBe(isPnpm(value) ? 0 : 1);
         }),

@@ -1,7 +1,7 @@
 import type { Length } from '../length/length.ts';
 import type { PdfRect } from './rect.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../error/validationError.ts';
@@ -66,8 +66,8 @@ describe('properties', () => {
     fc.integer({ min: -100_000, max: 100_000 }).map(value => mm(value / 100)),
   );
 
-  it('orders the corners of any rectangle whichever diagonal and direction gives it', () => {
-    fc.assert(
+  it('orders the corners of any rectangle whichever diagonal and direction gives it', async () => {
+    await fc.assert(
       fc.property(length, length, length, length, (x1: Length, y1: Length, x2: Length, y2: Length) => {
         const normal = rect(x1, y1, x2, y2);
         const [left, bottom, right, top] = normal;

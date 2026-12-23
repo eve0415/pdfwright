@@ -1,6 +1,6 @@
 import type { PdfDirectObject } from './pdfObject.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -139,8 +139,8 @@ describe('properties', () => {
     entries: observation.entries.toSorted(([left], [right]) => left.localeCompare(right)),
   });
 
-  it('reads an entry by the spelling of its name as get reads it by its bytes, and visits the entries entries() yields in its order', () => {
-    fc.assert(
+  it('reads an entry by the spelling of its name as get reads it by its bytes, and visits the entries entries() yields in its order', async () => {
+    await fc.assert(
       fc.property(fc.array(fc.oneof(set, remove, setNull), { maxLength: 12 }), operations => {
         const entries = apply(operations);
         const visited: Array<[string, PdfDirectObject]> = [];
@@ -156,8 +156,8 @@ describe('properties', () => {
   });
 
   // A Map keeps first-insertion order, keeps a replaced key in place and forgets a deleted key's position, which is the order a rewritten dictionary keeps.
-  it('matches a Map under set and delete, order included', () => {
-    fc.assert(
+  it('matches a Map under set and delete, order included', async () => {
+    await fc.assert(
       fc.property(fc.array(fc.oneof(set, remove), { maxLength: 12 }), operations => {
         const model = new Map<string, number>();
         for (const operation of operations) {
@@ -173,8 +173,8 @@ describe('properties', () => {
   });
 
   // ISO 32000-1:2008, 7.3.7: an entry whose value is null is equivalent to an absent entry. Only content is compared here, not where a key set to null later reappears.
-  it('reads a key set to null as absent', () => {
-    fc.assert(
+  it('reads a key set to null as absent', async () => {
+    await fc.assert(
       fc.property(fc.array(fc.oneof(set, remove, setNull), { maxLength: 12 }), operations => {
         const model = new Map<string, number>();
         const nulls = new Set<string>();

@@ -3,7 +3,7 @@ import type { XrefEntry } from '../testing/xrefEntries.ts';
 import type { IndexEntry } from './objectIndex.ts';
 import type { XrefSection } from './xrefSection.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { PdfDictionaryEntries } from '../object/pdfObject.ts';
@@ -489,8 +489,8 @@ describe('properties', () => {
   };
 
   // Every listed number, the numbers either side of it and the numbers past the highest, and every number up to 2,048, so that both layouts are probed where entries are absent too.
-  it('answers every number as the first entry the generated sections list for it, newest section first', () => {
-    fc.assert(
+  it('answers every number as the first entry the generated sections list for it, newest section first', async () => {
+    await fc.assert(
       fc.property(fc.array(sectionOf, { minLength: 1, maxLength: 3 }), fc.integer({ min: 0, max: 64 }), (sections, shift) => {
         const { text, startxref } = written(sections);
         const chain = readSectionChain(new ByteSource(latin1Bytes(`${'J'.repeat(shift)}${text}`)), { startxref, shift }, chainContext([]));
@@ -535,8 +535,8 @@ describe('properties', () => {
   });
 
   // Up to 20 entries numbered up to 3,000 fall on both sides of the dense limit of 4 slots per entry plus 1,024.
-  it('agrees with a first-wins map on every number, in both the dense and the sparse layout', () => {
-    fc.assert(
+  it('agrees with a first-wins map on every number, in both the dense and the sparse layout', async () => {
+    await fc.assert(
       fc.property(fc.array(entryOf, { maxLength: 20 }), fc.integer({ min: 0, max: 5000 }), (entries, shift) => {
         const model = new Map<number, XrefEntry>();
         for (const item of entries) {

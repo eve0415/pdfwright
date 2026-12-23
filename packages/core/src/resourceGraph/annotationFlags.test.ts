@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { annotationFlags } from './annotationFlags.ts';
@@ -43,8 +43,8 @@ describe('annotation flags', () => {
 describe('properties', () => {
   const WORD = 2n ** 32n;
 
-  it('reads Hidden, Print and NoView from the low 32 bits of any integer', () => {
-    fc.assert(
+  it('reads Hidden, Print and NoView from the low 32 bits of any integer', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: Number.MIN_SAFE_INTEGER + 2 ** 32, max: Number.MAX_SAFE_INTEGER - 2 ** 32 }), value => {
         // An independent reading of the two's-complement word in exact integer arithmetic.
         const word = ((BigInt(value) % WORD) + WORD) % WORD;

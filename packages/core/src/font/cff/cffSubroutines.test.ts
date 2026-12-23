@@ -1,7 +1,7 @@
 import type { SubroutinePlan } from './cffSubroutines.ts';
 import type { CffLayout } from './cffTable.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
@@ -555,8 +555,8 @@ describe('planSubroutines', () => {
         };
       });
 
-    it('writes a program the checker reads, whose glyphs walk as their source glyphs do, with only the global subroutines the walks reach', () => {
-      fc.assert(
+    it('writes a program the checker reads, whose glyphs walk as their source glyphs do, with only the global subroutines the walks reach', async () => {
+      await fc.assert(
         fc.property(
           generated.chain(font => fc.tuple(fc.constant(font), fc.array(fc.integer({ min: 1, max: font.glyphs.length }), { maxLength: 12 }))),
           ([{ globals, locals, glyphs }, shown]) => {

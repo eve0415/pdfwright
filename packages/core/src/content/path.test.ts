@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { Clip } from './clip.ts';
@@ -160,8 +160,8 @@ const rounded = (points: ReadonlyArray<readonly [number, number]>): Array<Array<
 const coordinate = fc.integer({ min: -1000, max: 1000 });
 
 describe('properties', () => {
-  it('places the vertices of a flattened cubic on the curve at equal parameter steps from its start to its end', () => {
-    fc.assert(
+  it('places the vertices of a flattened cubic on the curve at equal parameter steps from its start to its end', async () => {
+    await fc.assert(
       fc.property(fc.tuple(coordinate, coordinate, coordinate, coordinate, coordinate, coordinate, coordinate, coordinate), controls => {
         const [x0, y0, x1, y1, x2, y2, x3, y3] = controls;
         const path = new PathBuilder(IDENTITY);
@@ -174,7 +174,7 @@ describe('properties', () => {
     );
   });
 
-  it('reads disjoint rectangles under a positive scale and a translation as their transformed corners', () => {
+  it('reads disjoint rectangles under a positive scale and a translation as their transformed corners', async () => {
     // Each rectangle lies in its own cell 20 wide, so no two overlap.
     const cell = fc.record({
       x: fc.integer({ min: 0, max: 5 }),
@@ -183,7 +183,7 @@ describe('properties', () => {
       height: fc.integer({ min: 1, max: 10 }),
     });
     const scale = fc.integer({ min: 1, max: 40 }).map(value => value / 4);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(cell, { minLength: 1, maxLength: 64 }), scale, scale, coordinate, coordinate, (cells, sx, sy, tx, ty) => {
         const path = new PathBuilder([sx, 0, 0, sy, tx, ty]);
         const placed = cells.map(({ x, y, width, height }, index) => [index * 20 + x, y, width, height] as const);

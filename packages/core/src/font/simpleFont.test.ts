@@ -2,7 +2,7 @@ import type { LoadOptions } from '../document/loadDocument.ts';
 import type { FontSubtype } from './fontModel.ts';
 import type { SimpleFontInput, SimpleWidths } from './simpleFont.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { operationBudgets, withBudgets } from '../document/operation.ts';
@@ -60,8 +60,8 @@ describe('properties', () => {
     subtype: fc.constantFrom<FontSubtype>('Type1', 'TrueType', 'Type3'),
   });
 
-  it('takes each code from FirstChar to LastChar from Widths, and the rest from MissingWidth, or 0 in a Type 3 font', () => {
-    fc.assert(
+  it('takes each code from FirstChar to LastChar from Widths, and the rest from MissingWidth, or 0 in a Type 3 font', async () => {
+    await fc.assert(
       fc.property(layout, ({ first, widths, lastChar, subtype }) => {
         // Table 111, Widths: "The first element in the array shall be the width of the glyph for the character code that equals FirstChar"; outside FirstChar to LastChar, MissingWidth; Table 112 gives a Type 3 font 0 there.
         const last = first + widths.length - 1;

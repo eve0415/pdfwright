@@ -2,7 +2,7 @@ import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { Matrix3 } from '../icc/iccTags.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
@@ -118,8 +118,8 @@ describe('properties', () => {
     .tuple(entry, entry, entry, entry, entry, entry, entry, entry, entry)
     .filter(([a, b, c, d, e, f, g, h, i]) => Math.abs(a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)) > 0.01);
 
-  it('undoes a well-conditioned matrix with its inverse', () => {
-    fc.assert(
+  it('undoes a well-conditioned matrix with its inverse', async () => {
+    await fc.assert(
       fc.property(matrix, fc.tuple(entry, entry, entry), (values: Matrix3, vector) => {
         expect(largestDifference(applyMatrix(applyMatrix(vector, values), invertMatrix3(values)), vector)).toBeLessThan(1e-9);
       }),

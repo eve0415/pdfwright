@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { createDocument } from '../../document/pdfDocument.ts';
@@ -365,9 +365,9 @@ describe('splitByFont', () => {
   });
 
   describe('properties', () => {
-    it('splits text into runs that join back to it and that each run font shows without a missing glyph', () => {
+    it('splits text into runs that join back to it and that each run font shows without a missing glyph', async () => {
       const characters = ['A', 'B', 'C', 'Z', '\u{845B}', '\u{E0100}', '\u{FE00}', '\u{D800}', '\u{1F600}'];
-      fc.assert(
+      await fc.assert(
         fc.property(fc.array(fc.constantFrom(...characters), { maxLength: 30 }), units => {
           const text = units.join('');
           const fonts = [FIRST, SECOND];

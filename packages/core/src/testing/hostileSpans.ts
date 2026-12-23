@@ -1,6 +1,6 @@
 import type { Arbitrary } from 'fast-check';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 export const spanCuts: Arbitrary<Array<number>> = fc.array(fc.nat(), { minLength: 1, maxLength: 4 });
 

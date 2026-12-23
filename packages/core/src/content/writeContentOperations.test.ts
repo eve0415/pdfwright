@@ -3,7 +3,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ContentOperand, ContentOperation } from './contentOperations.ts';
 import type { WriteContentOptions } from './writeContentOperations.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -471,8 +471,8 @@ describe('writeContentOperations', () => {
       { maxLength: 8 },
     );
 
-    it('reads back the operations it writes, over operands of every kind', () => {
-      fc.assert(
+    it('reads back the operations it writes, over operands of every kind', async () => {
+      await fc.assert(
         fc.property(operations, list => {
           expect(read(written(list))).toEqual(list);
         }),
@@ -509,8 +509,8 @@ describe('writeContentOperations', () => {
       separator: fc.constantFrom(' ', '\n'),
     });
 
-    it('reads back the operations of generated source text, or refuses exactly an unterminated image whose trailing data is white space', () => {
-      fc.assert(
+    it('reads back the operations of generated source text, or refuses exactly an unterminated image whose trailing data is white space', async () => {
+      await fc.assert(
         fc.property(source, ({ first, last, second, separator }) => {
           const streams = [[...first, ...(last === undefined ? [] : [last.text])].join(separator), ...(second === undefined ? [] : [second.join(separator)])];
           const operations = read(streams);

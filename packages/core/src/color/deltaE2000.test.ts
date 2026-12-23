@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { md5 } from '../hash/md5.ts';
@@ -108,16 +108,16 @@ describe('properties', () => {
   // An integer grid keeps distinct colours far enough apart that a positive difference cannot round to zero.
   const lab = fc.tuple(fc.integer({ min: 0, max: 100 }), fc.integer({ min: -128, max: 127 }), fc.integer({ min: -128, max: 127 }));
 
-  it('is symmetric in its two colours', () => {
-    fc.assert(
+  it('is symmetric in its two colours', async () => {
+    await fc.assert(
       fc.property(lab, lab, (first, second) => {
         expect(deltaE2000(first, second)).toBeCloseTo(deltaE2000(second, first), 12);
       }),
     );
   });
 
-  it('is zero exactly when the two colours are equal', () => {
-    fc.assert(
+  it('is zero exactly when the two colours are equal', async () => {
+    await fc.assert(
       fc.property(lab, lab, fc.boolean(), (first, other, same) => {
         const second = same ? first : other;
         const equal = first.every((value, index) => value === second[index]);

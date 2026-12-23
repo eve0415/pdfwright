@@ -1,7 +1,7 @@
 import type { ObjectChange } from '../document/editedObjects.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../error/validationError.ts';
@@ -107,8 +107,8 @@ describe('properties', () => {
   );
   const changes = fc.uniqueArray(fc.tuple(fc.integer({ min: 1, max: 40 }), change), { selector: ([objectNumber]) => objectNumber, maxLength: 8 });
 
-  it('digests the same changes the same in any insertion order', () => {
-    fc.assert(
+  it('digests the same changes the same in any insertion order', async () => {
+    await fc.assert(
       fc.property(changes, fc.func(fc.integer()), (entries, order) => {
         const shuffled = entries.toSorted((left, right) => order(left[0]) - order(right[0]) || left[0] - right[0]);
         expect(digestOf(shuffled)).toBe(digestOf(entries));
@@ -141,8 +141,8 @@ describe('properties', () => {
     }
   };
 
-  it('digests differently when an included object gains another number, generation or value, or is deleted or restored', () => {
-    fc.assert(
+  it('digests differently when an included object gains another number, generation or value, or is deleted or restored', async () => {
+    await fc.assert(
       fc.property(
         changes.filter(entries => entries.some(([objectNumber, change]) => objectNumber !== 9 && !('deleted' in change))),
         fc.nat(),
@@ -159,8 +159,8 @@ describe('properties', () => {
     );
   });
 
-  it('formats any 16 bytes as a uuid: GUID that spells out every byte', () => {
-    fc.assert(
+  it('formats any 16 bytes as a uuid: GUID that spells out every byte', async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ minLength: 16, maxLength: 16 }), value => {
         const formatted = formatUuid(value);
         expect(formatted).toMatch(/^uuid:[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/u);

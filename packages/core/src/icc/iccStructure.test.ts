@@ -1,6 +1,6 @@
 import type { RawIccTagRecord } from '../testing/iccProfileBytes.ts';
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
@@ -301,8 +301,8 @@ describe('icc structure', () => {
       .uniqueArray(fc.stringMatching(/^[a-z]{4}$/u), { minLength: 0, maxLength: 6 })
       .map(names => names.filter(name => !['desc', 'cprt', 'wtpt'].includes(name)));
 
-    it('reads back each tag a builder wrote, and accepts the identity as profile ID', () => {
-      fc.assert(
+    it('reads back each tag a builder wrote, and accepts the identity as profile ID', async () => {
+      await fc.assert(
         fc.property(
           signatures.chain(names =>
             fc.tuple(fc.constant(names), fc.array(fc.uint8Array({ minLength: 8, maxLength: 40 }), { minLength: names.length, maxLength: names.length })),
@@ -319,10 +319,10 @@ describe('icc structure', () => {
       );
     });
 
-    it('accepts a tag table exactly when every two tags are disjoint or identical', () => {
+    it('accepts a tag table exactly when every two tags are disjoint or identical', async () => {
       // ICC.1:2022, 7.3.1: tags may share one data element but must not partially overlap.
       const record = fc.record({ step: fc.integer({ min: 0, max: 8 }), size: fc.constantFrom(8, 12, 16, 20) });
-      fc.assert(
+      await fc.assert(
         fc.property(fc.array(record, { minLength: 1, maxLength: 5 }), records => {
           const tableEnd = 132 + records.length * 12;
           const tags = records.map(({ step, size }, index) => ({ signature: `t${String(index).padStart(3, '0')}`, offset: tableEnd + step * 4, size }));
