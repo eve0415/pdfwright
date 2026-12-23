@@ -5,8 +5,40 @@ import type { SaveWarning } from '../save/saveWarning.ts';
 import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { readInSteps, withRead } from '../document/operation.ts';
-import { allocate } from '../error/allocation.ts';
+import { allocate, copiedBytes } from '../error/allocation.ts';
 import { emittedChunks } from '../save/emitter.ts';
+
+/**
+ * Reads a save as a stream of its bytes, from the start at every call.
+ * With `owned: true` each chunk is a copy in a buffer of its own, which the reader may change or transfer, as a readable byte stream or `postMessage` does; without it a chunk can share memory with the save and its document and must stay unchanged, with its buffer attached.
+ */
+export interface SavedPdfStream {
+  (options: { readonly owned: true }): ReadableStream<Uint8Array<ArrayBuffer>>;
+  (options?: { readonly owned?: boolean }): ReadableStream<Uint8Array>;
+}
+
+// The stream of a save's chunks, `next` giving undefined after the last one.
+const streamOf = (open: () => () => Uint8Array | undefined): SavedPdfStream => {
+  const stream = <Chunk extends Uint8Array>(own: (chunk: Uint8Array) => Chunk): ReadableStream<Chunk> => {
+    const next = open();
+    return new ReadableStream<Chunk>({
+      pull: controller => {
+        const chunk = next();
+        if (chunk === undefined) {
+          controller.close();
+        } else {
+          controller.enqueue(own(chunk));
+        }
+      },
+    });
+  };
+  function toStream(options: { readonly owned: true }): ReadableStream<Uint8Array<ArrayBuffer>>;
+  function toStream(options?: { readonly owned?: boolean }): ReadableStream<Uint8Array>;
+  function toStream(options?: { readonly owned?: boolean }): ReadableStream<Uint8Array> {
+    return options?.owned === true ? stream(chunk => copiedBytes(chunk, 'an owned chunk')) : stream(chunk => chunk);
+  }
+  return toStream;
+};
 
 /**
  * A saved PDF held as ordered chunks with views of the source file, segmented stream spans, contiguous stream data of 16,384 bytes or more, and new buffers.
@@ -22,8 +54,8 @@ export interface BufferedSavedPdf {
   readonly warnings: ReadonlyArray<SaveWarning>;
   /** Joins the chunks into one new array, which doubles the memory a large file needs; an array the engine refuses to allocate throws ResourceLimitError reason `allocation-failed`. */
   toBytes: () => Uint8Array<ArrayBuffer>;
-  /** Reads the same chunks, which must remain unchanged with their buffers attached. */
-  toStream: () => ReadableStream<Uint8Array>;
+  /** Reads the same chunks, which must remain unchanged with their buffers attached, or with `owned: true` copies of them. */
+  toStream: SavedPdfStream;
 }
 
 /**
@@ -40,7 +72,7 @@ export interface StreamedSavedPdf extends SaveDetails {
   readonly byteLength: number;
   /** Joins newly generated chunks into one new array; an array the engine refuses to allocate throws ResourceLimitError reason `allocation-failed`. */
   readonly toBytes: () => Uint8Array<ArrayBuffer>;
-  readonly toStream: () => ReadableStream<Uint8Array>;
+  readonly toStream: SavedPdfStream;
   readonly measureByteLength: () => number;
 }
 
@@ -72,19 +104,13 @@ export const savedPdf = (input: ReadonlyArray<Uint8Array>, details: SaveDetails 
       }
       return bytes;
     },
-    toStream: (): ReadableStream<Uint8Array> => {
+    toStream: streamOf(() => {
       let index = 0;
-      return new ReadableStream<Uint8Array>({
-        pull: controller => {
-          const chunk = chunks[index++];
-          if (chunk === undefined) {
-            controller.close();
-          } else {
-            controller.enqueue(checkByteLength(chunk));
-          }
-        },
-      });
-    },
+      return () => {
+        const chunk = chunks[index++];
+        return chunk === undefined ? undefined : checkByteLength(chunk);
+      };
+    }),
   };
 };
 
@@ -151,19 +177,13 @@ export const streamedPdf = (parts: ReadonlyArray<EmittedPart>, details: SaveDeta
       }
       return bytes;
     },
-    toStream: (): ReadableStream<Uint8Array> => {
+    toStream: streamOf(() => {
       const iterator = readInSteps(generate, [], limits);
-      return new ReadableStream<Uint8Array>({
-        pull: controller => {
-          const next = iterator.next();
-          if (next.done === true) {
-            controller.close();
-          } else {
-            controller.enqueue(next.value);
-          }
-        },
-      });
-    },
+      return () => {
+        const next = iterator.next();
+        return next.done === true ? undefined : checkByteLength(next.value);
+      };
+    }),
     measureByteLength: length,
   };
 };
