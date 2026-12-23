@@ -22,7 +22,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `font-woff2` — The font uses WOFF2 compression.
  * - `icc-mpet` — The ICC profile uses multi-process element tags.
  * - `icc-version-5` — The ICC profile uses version 5.
- * - `illustrator-artboards` — The Illustrator artwork has more than one artboard and is to be written with its native origin at the artboard's upper-left corner.
+ * - `illustrator-artboards` — The Illustrator artwork has more than one artboard and is to be written with its native origin at the artboard's upper-left corner or attached to an existing page.
  * - `illustrator-blend-mode` — An Illustrator group, path or raster has a blend mode whose native code is not confirmed.
  * - `illustrator-raster-gray` — A gray raster requires a supplied page.
  * - `illustrator-object-transparency` — Object transparency requires a supplied page.
