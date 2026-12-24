@@ -1,5 +1,6 @@
 import type { PdfDate } from '../date/pdfDate.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/publicObject.ts';
 import type { IndirectObject } from '../write/writeDocument.ts';
 import type { DocumentInfo } from './documentInfo.ts';
 import type { ManagedValues } from './xmp/writeXmp.ts';
@@ -23,6 +24,22 @@ export interface CreatedMetadataOptions {
   /** The xmpMM:InstanceID to write; by default it is derived deterministically from the document bytes. */
   instanceId?: string;
 }
+
+/** A complete XMP packet for a new document without Info, written unfiltered as the catalog's metadata stream under ISO 32000-1:2008, 14.3.2. */
+export interface SuppliedMetadata {
+  /** The packet's bytes, written as given and not checked, since only its author knows its schemas; keep them unchanged until the document is saved. */
+  packet: StreamBytes;
+}
+
+// ISO 32000-1:2008, Table 315: Type "shall be Metadata for a metadata stream", and Subtype "shall be XML"; the packet is left unfiltered, so that it stays visible to tools that do not parse PDF (14.3.2, NOTE 2).
+export const packetStream = (data: StreamBytes): PdfObject => ({
+  kind: 'stream',
+  dictionary: new PdfDictionaryEntries([
+    [pdfName('Type').bytes, pdfName('Metadata')],
+    [pdfName('Subtype').bytes, pdfName('XML')],
+  ]),
+  data,
+});
 
 const requireMetadataDate = (info: DocumentInfo | undefined): PdfDate => {
   if (info?.modificationDate === undefined) {
@@ -109,11 +126,5 @@ export const createdPacket = (input: CreatedPacketInput): CreatedPacket => {
   const fileIdentifier = input.fileIdentifier ?? [digest, digest];
   const documentId = resolveDocumentId({ existing: undefined, fileIdentifier: fileIdentifier[0], supplied: input.options.documentId });
   const instanceId = input.options.instanceId ?? deriveInstanceId({ documentId, metadataDate: modified, previous: undefined, changes: digest });
-  const data = newPacket(managedValues(info, modified, { documentId, instanceId }));
-  // ISO 32000-1:2008, Table 315: Type "shall be Metadata for a metadata stream", and Subtype "shall be XML"; the packet is left unfiltered, so that it stays visible to tools that do not parse PDF (14.3.2, NOTE 2).
-  const dictionary = new PdfDictionaryEntries([
-    [pdfName('Type').bytes, pdfName('Metadata')],
-    [pdfName('Subtype').bytes, pdfName('XML')],
-  ]);
-  return { packet: { kind: 'stream', dictionary, data }, fileIdentifier };
+  return { packet: packetStream(newPacket(managedValues(info, modified, { documentId, instanceId }))), fileIdentifier };
 };

@@ -2,7 +2,7 @@ import type { IllustratorDocument } from './model/illustratorDocument.ts';
 import type { NativeCompatibility } from './native/nativeCompatibility.ts';
 import type { NativeOrigin } from './native/nativeOrigin.ts';
 import type { NativeCompression } from './zstd/frame.ts';
-import type { BufferedSavedPdf, DocumentInfo } from '@pdfwright/core';
+import type { BufferedSavedPdf, DocumentInfo, StreamBytes } from '@pdfwright/core';
 
 import { saveIllustratorFile } from './writeIllustratorFile.ts';
 
@@ -18,6 +18,8 @@ export interface WriteIllustratorPdfOptions {
   readonly nativeOrigin?: NativeOrigin;
   /** Values for the PDF's document information dictionary, written with an agreeing XMP packet; `modificationDate` defaults to the model's `lastModified`. Without `info` the PDF has neither. */
   readonly info?: DocumentInfo;
+  /** A complete XMP packet, written as given and not checked in place of the one `info` brings, so `InvalidArgumentError` refuses it beside `info`. Properties of a namespace of the caller's own were still in the packet after Illustrator 31.0 had opened and saved a file, while page-piece data of another application was not. */
+  readonly xmp?: StreamBytes;
   /** Fractional digits, 0 to 10, for the reals written on the visible page, such as coordinates and spot alternate components; 5 by default. The native copy uses its own number formatting. */
   readonly fractionDigits?: number;
 }
