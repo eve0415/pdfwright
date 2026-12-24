@@ -11,6 +11,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 import { walkedPackets } from '../testing/walkedPackets.ts';
 
@@ -86,6 +87,33 @@ describe('metadata in created documents', () => {
     const first = latin1Text(bytes({ info: INFO }));
     const second = latin1Text(bytes({ info: INFO }));
     expect([first === second, first.includes('/Metadata'), plain.includes('/Metadata')]).toStrictEqual([true, true, false]);
+  });
+
+  // The packet is not one the library would write, so that a rewritten one differs from it.
+  const PACKET = new TextEncoder().encode(
+    '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:shop="https://example.com/ns/shop/"><shop:Order>42</shop:Order></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="r"?>',
+  );
+
+  it.each([
+    ['one array', PACKET],
+    ['spans', { byteLength: PACKET.length, spans: [PACKET.subarray(0, 100), PACKET.subarray(100)] }],
+  ])('writes a supplied packet from %s as given, unfiltered, as the only one', (_, packet) => {
+    const data = bytes({ metadata: { packet } });
+    const loaded = loadDocument(data);
+    const reference = loaded.catalog().get(new TextEncoder().encode('Metadata'));
+    const stream = reference?.kind === 'reference' ? loaded.get(reference) : undefined;
+    const metadata = readMetadata(loaded);
+    expect([
+      stream?.kind === 'stream' ? [contiguousStreamBytes(stream.data), stream.dictionary.has(new TextEncoder().encode('Filter'))] : undefined,
+      packetText(data, 'Order'),
+      metadata.info,
+      metadata.findings.map(({ code }) => code),
+      walkedPackets(metadata).scanned,
+    ]).toStrictEqual([[PACKET, false], '42', undefined, ['info-missing'], { document: 1, components: 0, orphans: 0, superseded: 0, insideOtherStreams: 0 }]);
+  });
+
+  it('refuses a supplied packet beside Info, which it could contradict', () => {
+    expect(() => createDocument({ info: INFO, metadata: { packet: PACKET } })).toThrow(InvalidArgumentError);
   });
 
   it('uses a supplied DocumentID, or derives it from a supplied file identifier', () => {

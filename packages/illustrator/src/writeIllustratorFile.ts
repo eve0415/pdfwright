@@ -19,12 +19,13 @@ const checkFractionDigits = (fractionDigits: number | undefined): void => {
 };
 
 const documentOptions = (model: IllustratorDocument, options: WriteIllustratorPdfOptions): DocumentOptions => {
-  const { compatibility, info, fractionDigits } = options;
+  const { compatibility, info, xmp, fractionDigits } = options;
   return {
     // Files saved by Illustrator at compatibility 17 are PDF 1.5, which has everything the page uses: optional content without locked groups (ISO 32000-1:2008, 8.11) and soft-masked images.
     ...(compatibility === 'illustrator-17' ? { version: '1.5' } : null),
     // ISO 32000-1:2008, 14.3.3, Table 317: ModDate is the date the document was most recently modified, which is the model's lastModified unless the caller says otherwise.
     ...(info === undefined ? null : { info: { ...info, modificationDate: info.modificationDate ?? model.lastModified } }),
+    ...(xmp === undefined ? null : { metadata: { packet: xmp } }),
     ...(fractionDigits === undefined ? null : { fractionDigits }),
   };
 };

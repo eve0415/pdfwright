@@ -1,4 +1,4 @@
-import type { CreatedMetadataOptions } from '../metadata/createdMetadata.ts';
+import type { CreatedMetadataOptions, SuppliedMetadata } from '../metadata/createdMetadata.ts';
 import type { DocumentInfo } from '../metadata/documentInfo.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
@@ -30,7 +30,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { formatLength } from '../length/length.ts';
-import { createdPacket, validateCreatedMetadata } from '../metadata/createdMetadata.ts';
+import { createdPacket, packetStream, validateCreatedMetadata } from '../metadata/createdMetadata.ts';
 import { documentInfoDictionary } from '../metadata/documentInfo.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -73,8 +73,8 @@ export interface DocumentOptions {
   colorantPolicy?: { asciiOnly?: boolean };
   /** Information dictionary values for the new PDF. */
   info?: DocumentInfo;
-  /** Info writes an agreeing XMP packet by default; { xmp: false } opts out. An XMP packet requires info.modificationDate. */
-  metadata?: CreatedMetadataOptions | { xmp: false };
+  /** Info writes an agreeing XMP packet by default; { xmp: false } opts out. An XMP packet requires info.modificationDate. { packet } writes a packet of the caller's in its place, for a document without info: with it, InvalidArgumentError, since the two could disagree. */
+  metadata?: CreatedMetadataOptions | SuppliedMetadata | { xmp: false };
 }
 
 /** Options for saving a created document. */
@@ -331,7 +331,11 @@ const documentVersion = (value: unknown): PdfVersion => {
 export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
   const version = documentVersion(options.version);
   const metadata = options.metadata ?? (options.info === undefined ? undefined : ({ xmp: true } as const));
-  if (metadata?.xmp === true) {
+  if (metadata !== undefined && 'packet' in metadata) {
+    if (options.info !== undefined) {
+      throw new InvalidArgumentError('a supplied XMP packet is for a document without info', undefined, 'options.metadata');
+    }
+  } else if (metadata?.xmp === true) {
     validateCreatedMetadata(options.info, metadata);
   }
   const pages: Array<PageRecord> = [];
@@ -602,11 +606,15 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
         }
       }
       const { info } = options;
-      if (metadata?.xmp !== true || info === undefined) {
-        return writeDocument(objects, trailer, { version, fractionDigits, fileIdentifier: options.fileIdentifier, objectStreams });
-      }
       // ISO 32000-1:2008, Table 28, Metadata: the catalog names the document packet, the last object.
       const packetNumber = objects.length + 1;
+      if (metadata !== undefined && 'packet' in metadata) {
+        catalog.set(pdfName('Metadata').bytes, pdfReference(packetNumber, 0));
+        objects.push({ objectNumber: packetNumber, generation: 0, value: packetStream(metadata.packet) });
+      }
+      if (metadata === undefined || 'packet' in metadata || !metadata.xmp || info === undefined) {
+        return writeDocument(objects, trailer, { version, fractionDigits, fileIdentifier: options.fileIdentifier, objectStreams });
+      }
       catalog.set(pdfName('Metadata').bytes, pdfReference(packetNumber, 0));
       const created = createdPacket({ objects, trailer, info, options: metadata, fileIdentifier: options.fileIdentifier, fractionDigits });
       objects.push({ objectNumber: packetNumber, generation: 0, value: created.packet });
