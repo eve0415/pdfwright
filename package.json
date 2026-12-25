@@ -15,7 +15,7 @@
     "check:packages": "node scripts/checkPackages.ts"
   },
   "devDependencies": {
-    "@cloudflare/oxlint-config": "0.3.0",
+    "@cloudflare/oxlint-config": "0.4.0",
     "@cloudflare/vitest-plugin": "1.13.2",
     "@cloudflare/workers-types": "5.20261217.1",
     "@pdfwright/core": "workspace:*",
