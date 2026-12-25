@@ -176,6 +176,13 @@ describe('native paths', () => {
     expect(drawn({ ...subpath, closed: false })).toStrictEqual(['10 0 L', '12 0 20 0 20 0 c', '20 0 25 0 30 5 c', '35 10 L']);
   });
 
+  it('counts the anchors of every subpath in the form of PDFs alone, since saves at compatibility 17 have no As operator', () => {
+    const compound: PathItem = { ...rectangle, geometry: { subpaths: [...rectangle.geometry.subpaths, ...rectangle.geometry.subpaths] } };
+    const counted = render(compound, { compatibility: 'pdf' });
+    expect(counted.match(/\d+ As\r/gu)).toStrictEqual(['4 As\r', '4 As\r']);
+    expect(render(compound, { compatibility: 'illustrator-17' })).toBe(counted.replaceAll('4 As\r', ''));
+  });
+
   it('decides the closing line on formatted coordinates', () => {
     // The last point formats to 0 0, the start, so no closing line is added; comparing raw numbers would add one and count 3 anchors.
     const nearlyClosed: PathItem = {

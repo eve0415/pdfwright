@@ -1,4 +1,5 @@
 import type { ClipGroup, Group, Item } from '../model/illustratorDocument.ts';
+import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 import type { FillRuleState } from './writePath.ts';
 
@@ -15,6 +16,8 @@ export interface TransparencyState {
 
 export interface WriteGroupOptions {
   readonly writeItem: (item: Item) => void;
+  /** The form the clipping path is written in, `'pdf'` when omitted. */
+  readonly compatibility?: NativeCompatibility;
   readonly yOffset?: number;
   /** The fill rule the layer's native stream has selected before the clipping path; nonzero when omitted. */
   readonly fillRuleState?: FillRuleState;
@@ -48,6 +51,7 @@ export const writeClipGroup = (writer: NativeWriter, group: ClipGroup, options: 
     state.value = rule;
   };
   writeNativeGeometry(writer, group.clip, {
+    compatibility: options.compatibility ?? 'pdf',
     yOffset: options.yOffset ?? 0,
     writeState,
     ending: closed => (closed ? ['h', 'W', 'n'] : ['H', 'W', 'N']),

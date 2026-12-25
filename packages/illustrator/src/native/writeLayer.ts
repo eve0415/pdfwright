@@ -64,6 +64,7 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
   switch (item.kind) {
     case 'path': {
       writePath(writer, item, {
+        compatibility: position.compatibility,
         yOffset: position.yOffset,
         fillRuleState: position.fillRuleState,
         registrationName: position.registrationName,
@@ -82,6 +83,7 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
     case 'clipGroup': {
       writeClipGroup(writer, item, {
         writeItem: writeChild,
+        compatibility: position.compatibility,
         yOffset: position.yOffset,
         fillRuleState: position.fillRuleState,
         transparencyState: position.transparencyState,
