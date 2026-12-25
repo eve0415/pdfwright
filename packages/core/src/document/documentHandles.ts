@@ -1,6 +1,9 @@
+import type { PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject } from '../object/publicObject.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { FontHost } from './fontRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
+import type { IccBased, IccBasedOptions } from './iccBased.ts';
 import type { ImageOptions, ImageRecord, ImageSourceOptions, PdfImage, PreparedImage } from './image.ts';
 import type { PieceInfoInput } from './pieceInfo.ts';
 import type { DocumentRecords, GroupRecord } from './resourceRecord.ts';
@@ -11,12 +14,15 @@ import { ValidationError } from '../error/validationError.ts';
 import { createContentBuilder } from './contentBuilder.ts';
 import { createFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { groupAttributes } from './group.ts';
+import { createIccBased, iccSpaceStream } from './iccBased.ts';
 import { createImageRecord } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
 import { createContentHooks, createResourceRecord, groupRecord, separationRecord } from './resourceRecord.ts';
 import { colorantKey, createSeparationRecord } from './separation.ts';
 
 export interface HandleOptions {
+  /** Adds an indirect object to the document. */
+  readonly object: (value: PdfObject) => PdfReference;
   readonly fractionDigits: number;
   readonly asciiOnlyColorants: boolean;
 }
@@ -30,12 +36,17 @@ export interface DocumentHandles {
   readonly images: ReadonlyArray<ImageRecord>;
   readonly groups: ReadonlyArray<GroupRecord>;
   separation: (options: SeparationOptions) => Separation;
+  iccBased: (options: IccBasedOptions) => IccBased;
   image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
+  /** Remembers the colour spaces whose objects exist now; the function returned forgets those created since, for a document that undoes the objects added since. */
+  readonly checkpoint: () => () => void;
 }
 
 export const createDocumentHandles = (options: HandleOptions): DocumentHandles => {
   const documentSeparations = new Map<string, Separation>();
+  // The compressed profile each ICCBased space retains in its stream object; Flate output is deterministic, so identical profiles compress to identical bytes.
+  const iccSpaces: Array<{ readonly data: Uint8Array; readonly space: IccBased }> = [];
   const images: Array<ImageRecord> = [];
   const preparedAttachments = new WeakMap<PreparedImage, Map<ImageRecord['colorSpace'], PdfImage>>();
   const groups: Array<GroupRecord> = [];
@@ -108,6 +119,26 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
       const handle = registerImage(record);
       attachments.set(record.colorSpace, handle);
       return handle;
+    },
+    checkpoint: () => {
+      const { length } = iccSpaces;
+      return () => {
+        for (const { space } of iccSpaces.splice(length)) {
+          records.iccSpaces.delete(space);
+        }
+      };
+    },
+    iccBased: (iccOptions): IccBased => {
+      const { components, data, object } = iccSpaceStream(iccOptions);
+      const existing = iccSpaces.find(entry => entry.data.length === data.length && entry.data.every((byte, index) => byte === data[index]));
+      if (existing !== undefined) {
+        return existing.space;
+      }
+      const reference = options.object(object);
+      const space = createIccBased(components);
+      records.iccSpaces.set(space, { reference });
+      iccSpaces.push({ data, space });
+      return space;
     },
     separation: (separationOptions): Separation => {
       const record = createSeparationRecord(separationOptions, options.asciiOnlyColorants);

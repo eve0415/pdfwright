@@ -13,6 +13,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { pt } from '../length/length.ts';
+import { dictionaryOf } from '../object/objectValues.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { checkPdfX4 } from '../pdfx/checkPdfX4.ts';
 import { preparePdfX4Pages } from '../pdfx/preparePages.ts';
@@ -160,6 +161,40 @@ describe('iccBased', () => {
     const loaded = reload(document.save());
     expect(profileStreams(loaded)).toHaveLength(2);
     expect(pageContent(loaded, 0)).toBe('q\n/CS1 cs\n0.1 0.2 0.3 0.4 scn\n/CS1 CS\n0.4 0.3 0.2 0.1 SCN\n/CS2 cs\n0.5 0.5 0.5 0.5 scn\nQ\n');
+  });
+
+  it('draws in a loaded document with one stream for both appends, and forgets a space created by content that throws', () => {
+    const created = createDocument();
+    created.addPage(PAGE);
+    const document = reload(created.save());
+    const page = document.page(0);
+    const lost: Array<IccBased> = [];
+    expect(() => {
+      page.appendContent(() => {
+        lost.push(document.iccBased({ profile: rgbProfile() }));
+        throw new RangeError('stop');
+      });
+    }).toThrow(RangeError);
+    const drawLost = (): void => {
+      page.appendContent(content => {
+        for (const space of lost) {
+          content.fillColor(space.color(0, 0, 0));
+        }
+      });
+    };
+    expect(drawLost).toThrow(expect.objectContaining({ reason: 'foreign-color-space' }));
+    const spaces = [document.iccBased({ profile: rgbProfile() }), document.iccBased({ profile: rgbProfile() })] as const;
+    expect(spaces[0]).toBe(spaces[1]);
+    for (const [index, space] of spaces.entries()) {
+      page.appendContent(content => {
+        content.fillColor(space.color(index, 0.25, 0.5));
+        content.path(path => path.rect(0, 0, 10, 10));
+        content.fill('nonzero');
+      });
+    }
+    const saved = reload(document.save());
+    expect(profileStreams(saved)).toHaveLength(1);
+    expect(dictionaryOf(saved.page(0).resources().get(pdfName('ColorSpace').bytes))?.size).toBe(1);
   });
 
   describe('refuses a profile', () => {

@@ -27,8 +27,7 @@ import { createContentBuilder, isolateContent } from './contentBuilder.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { addPageResources, takenNames } from './pageResources.ts';
-import { createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
-import { separationObject } from './separation.ts';
+import { colorSpaceValue, createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
 
 export interface ContentFeatures {
   transparency: boolean;
@@ -296,7 +295,7 @@ const sameAsWritten = (existing: PdfDirectObject, value: PdfDirectObject, fracti
 // ISO 32000-1:2008, 7.3.5: a name byte outside the printable ASCII range, a delimiter, a white-space character or NUMBER SIGN is written as a # escape; content refers to a resource by its name written verbatim, so only a name needing no escape can be reused.
 const writtenVerbatim = (name: Uint8Array): boolean => name.every(byte => byte >= 0x21 && byte <= 0x7e && byte !== 0x23 && isRegular(byte));
 
-// A name the page's resources already give the same separation, or the same image or group object written by an earlier append.
+// A name the page's resources already give the same colour space, or the same image or group object written by an earlier append.
 const existingName = (context: ContentContext, page: PageEntry, resource: RegisteredResource): string | undefined => {
   let number: number | undefined;
   if (resource.kind === 'image') {
@@ -308,10 +307,11 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
   } else if (resource.kind === 'font') {
     number = context.placed.fontNumbers.get(resource.record.font)?.[resource.record.writingMode];
   }
-  const category: ResourceCategory = resource.kind === 'separation' ? 'ColorSpace' : resource.kind === 'font' ? 'Font' : 'XObject';
+  const category: ResourceCategory =
+    resource.kind === 'separation' || resource.kind === 'ICCBased' ? 'ColorSpace' : resource.kind === 'font' ? 'Font' : 'XObject';
   let value: PdfDirectObject | undefined = number === undefined ? undefined : pdfReference(number, 0);
-  if (resource.kind === 'separation') {
-    value = separationObject(resource.record);
+  if (resource.kind === 'separation' || resource.kind === 'ICCBased') {
+    value = colorSpaceValue(resource);
   }
   if (value === undefined) {
     return undefined;
@@ -323,6 +323,19 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
   }
   return undefined;
 };
+
+/** Where a loaded document writes the objects of the forms and optional content one edit registers. */
+export const formObjects = (objects: ContentContext['objects'], placed: ResourceNumbers, catalogEdits: Set<FormCatalogEdit>): FormObjects => ({
+  copies: placed.copiedNumbers,
+  registered: placed.registeredOptionalContent,
+  catalogEdits,
+  firstNewObject: objects.size,
+  sourceData: 'part',
+  reserve: () => objects.add({ kind: 'null' }).objectNumber,
+  write: (id, value) => {
+    objects.setOwned(pdfReference(id, 0), value);
+  },
+});
 
 // Content drawn with the content builder, with resource names that the page does not use yet.
 const built = (
@@ -369,17 +382,7 @@ const built = (
       context.features.transparency = true;
     }
   }
-  place(context, record, {
-    copies: context.placed.copiedNumbers,
-    registered: context.placed.registeredOptionalContent,
-    catalogEdits,
-    firstNewObject: context.objects.size,
-    sourceData: 'part',
-    reserve: () => context.objects.add({ kind: 'null' }).objectNumber,
-    write: (id, value) => {
-      context.objects.setOwned(pdfReference(id, 0), value);
-    },
-  });
+  place(context, record, formObjects(context.objects, context.placed, catalogEdits));
   addPageResources(context, page, additions(resourceDictionary(record, context.placed)));
   return data;
 };

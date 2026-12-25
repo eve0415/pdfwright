@@ -154,9 +154,9 @@ export const fontRecord = (records: DocumentRecords, font: PdfFont): FontFace =>
 
 export type ResourcePrefix = 'GS' | 'CS' | 'Im' | 'Fm' | 'F' | 'MC';
 
-/** A separation, image, group or font being registered, for finding a name that already stands for it. */
+/** A colour space, image, group or font being registered, for finding a name that already stands for it. */
 export type RegisteredResource =
-  | { readonly kind: 'separation'; readonly record: SeparationRecord }
+  | ColorSpaceResource
   | { readonly kind: 'image'; readonly record: ImageRecord }
   | { readonly kind: 'group'; readonly record: GroupRecord }
   | { readonly kind: 'form'; readonly record: FormRecord }
@@ -217,7 +217,7 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
       if (existing !== undefined) {
         return existing.name;
       }
-      const assigned = name('CS', resources.colorSpaces.size + 1);
+      const assigned = options.existing?.({ kind: 'ICCBased', record }) ?? name('CS', resources.colorSpaces.size + 1);
       resources.colorSpaces.set(key, { name: assigned, space: { kind: 'ICCBased', record } });
       return assigned;
     },
@@ -304,6 +304,11 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
   };
 };
 
+/** The value a ColorSpace resource names a space by. */
+export const colorSpaceValue = (space: ColorSpaceResource): PdfDirectObject =>
+  // ISO 32000-1:2008, 8.6.5.5: an ICCBased space is an array of the family name and the profile stream.
+  space.kind === 'separation' ? separationObject(space.record) : pdfArray([pdfName('ICCBased'), space.record.reference]);
+
 // ISO 32000-1:2008, Tables 52, 53 and 58: reset the paint parameters with common page-initial values and let the renderer supply its device settings.
 const pageInitialState = (): PdfDirectObject => {
   const no = { kind: 'boolean', value: false } as const;
@@ -360,11 +365,7 @@ export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumb
   if (record.colorSpaces.size > 0) {
     const colorSpaces = new PdfDictionaryEntries();
     for (const { name, space } of record.colorSpaces.values()) {
-      // ISO 32000-1:2008, 8.6.5.5: an ICCBased space is an array of the family name and the profile stream.
-      colorSpaces.set(
-        pdfName(name).bytes,
-        space.kind === 'separation' ? separationObject(space.record) : pdfArray([pdfName('ICCBased'), space.record.reference]),
-      );
+      colorSpaces.set(pdfName(name).bytes, colorSpaceValue(space));
     }
     resources.set(pdfName('ColorSpace').bytes, pdfDictionary(colorSpaces));
   }

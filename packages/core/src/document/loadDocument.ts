@@ -11,19 +11,23 @@ import type { SaveWarning } from '../save/saveWarning.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
 import type { ContentContext, ContentFeatures } from './appendContent.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
+import type { DocumentHost } from './documentHost.ts';
 import type { DocumentInternals } from './documentInternals.ts';
 import type { ObjectChange } from './editedObjects.ts';
 import type { FormCatalogEdit } from './formRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
+import type { IccBased, IccBasedOptions } from './iccBased.ts';
 import type { ImageOptions, ImageSourceOptions, PdfImage } from './image.ts';
 import type { ImageRows, ImageRowsOptions } from './imageRows.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { DecodedStream, DecodeStreamOptions, EncodedStream } from './loadedStreams.ts';
 import type { ObjectStore } from './objectStore.ts';
 import type { PageEntry } from './pageTree.ts';
+import type { LoadedLayers } from './place/loadedLayers.ts';
 import type { DocumentStructure, LoadPathProbe, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
 import type { ResourceNumbers } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
+import type { OptionalContentGroupOptions, OptionalContentOrder, PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
 import { readPageContentStreams } from '../content/pageContent.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
@@ -69,7 +73,7 @@ import { locateHeader } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
 import { defaultMaxRecoveredObjects } from '../xref/recover.ts';
 
-import { materializeFonts } from './appendContent.ts';
+import { formObjects, materializeFonts } from './appendContent.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { internalsOf, registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
@@ -81,8 +85,10 @@ import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
 import { defaultMaxPinnedObjectStreamBytes } from './objectStore.ts';
 import { enumeratePages } from './pageTree.ts';
+import { createdGroupVersion, orderLoadedGroups, registerCreatedGroup } from './place/loadedLayers.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
+import { optionalContentGroupObject, optionalContentGroupState, optionalContentOrderRecord } from './writeOptionalContent.ts';
 
 /** Controls parsing and recovery. Malformed input raises ParseError and limits raise ResourceLimitError. ISO 32000-1:2008, 7.5 and 7.7 define the structures. */
 export interface LoadOptions {
@@ -277,7 +283,7 @@ export interface ReadOptions {
 }
 
 /** Reads and edits pages and indirect objects, then saves incrementally or in full; `page` is zero-based, decoded streams default to a 16 MiB cap, invalid calls raise InvalidArgumentError, and ISO 32000-1:2008, 7.3, 7.5, and 7.7 define its PDF objects. */
-export interface LoadedDocument {
+export interface LoadedDocument extends DocumentHost {
   /** A copy of the structure, so that changing it cannot change what a save writes. */
   readonly structure: DocumentStructure;
   /** The warnings so far, in the order they were reported; objects read after loading can add more, each call adding those it reported when it ends, and none when it ends with an error for which `mustPropagate` returns true. The first 1,024 are kept, and one final `warnings-truncated` warning counts the rest, repeats included. */
@@ -358,15 +364,6 @@ export interface LoadedDocument {
   delete: (reference: PdfReference) => void;
   /** Adds a new object, numbered above every number the file uses; the value, which can be borrowed from `read`, is copied as by set. */
   object: (value: PublicPdfObject | PublicReadonlyPdfObject) => PdfReference;
-  /** A Separation colour space for content appended to this document's pages. */
-  separation: (options: SeparationOptions) => Separation;
-  /**
-   * Flate-compresses raw samples and any raw soft mask at registration, even if the image is never drawn or the document is never saved. Encoded data throws InvalidArgumentError with reason `invalid-image-options`; prepare it with prepareFlateImage or prepareJpegImage and attach the source.
-   * Attaching a prepared source shares its encoding and reuses the document's handle for that source and colour space. The image objects are written when content first draws the image.
-   */
-  image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
-  /** A transparency group for content appended to this document's pages. */
-  group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
   /** Saves the document with its changes as chunks: views of the source and new buffers. A document read from a RandomAccessSource saves as a StreamedSavedPdf that reads the bytes it keeps from the source again at every read: the original file of an incremental update, or the unchanged objects and the stream data of a full rewrite. */
   save: (options?: SaveOptions) => SavedPdf;
   /** A fresh copy of the document catalog. */
@@ -526,6 +523,9 @@ class LoadedPdf implements LoadedDocument {
   };
   private readonly features: ContentFeatures = { transparency: false, optionalContentVersion: 0 };
   private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
+  private readonly layers: LoadedLayers = { groups: [], order: undefined, written: new Set() };
+  /** The handles of `layers.groups`, in the same order. */
+  private readonly layerHandles: Array<PdfOptionalContentGroup> = [];
   private readonly base: SaveBase | undefined;
   private readonly maxDecodedBytes: number;
   private readonly operationLimits: OperationLimits & { readonly maxSourceReadBytes: number };
@@ -536,7 +536,11 @@ class LoadedPdf implements LoadedDocument {
   private pdfx4CatalogLowered = false;
 
   constructor(parts: LoadedParts) {
-    this.handles = createDocumentHandles({ fractionDigits: DEFAULT_FRACTION_DIGITS, asciiOnlyColorants: parts.asciiOnlyColorants });
+    this.handles = createDocumentHandles({
+      fractionDigits: DEFAULT_FRACTION_DIGITS,
+      asciiOnlyColorants: parts.asciiOnlyColorants,
+      object: value => this.object(value),
+    });
     this.base = parts.read.base;
     this.maxDecodedBytes = parts.maxDecodedBytes;
     this.operationLimits = parts.limits;
@@ -621,6 +625,44 @@ class LoadedPdf implements LoadedDocument {
     return this.handles.group(options, render);
   }
 
+  iccBased(options: IccBasedOptions): IccBased {
+    return this.handles.iccBased(options);
+  }
+
+  optionalContentGroup(name: string, options?: OptionalContentGroupOptions): PdfOptionalContentGroup {
+    const object = optionalContentGroupObject(name);
+    const state = optionalContentGroupState(options);
+    const handle: PdfOptionalContentGroup = Object.freeze({ kind: 'PdfOptionalContentGroup' });
+    this.operation(() => {
+      this.undoneOnFailure(() => {
+        const catalogEdits = new Set<FormCatalogEdit>();
+        const forms = formObjects(this.objects, this.placed, catalogEdits);
+        const group = { reference: this.objects.add(object), ...state };
+        registerCreatedGroup(name, group, forms);
+        for (const update of catalogEdits) {
+          this.updateCatalog(update);
+        }
+        const version = createdGroupVersion(group);
+        if (version > this.features.optionalContentVersion) {
+          this.features.optionalContentVersion = version;
+        }
+        this.layers.groups.push(group);
+        this.layerHandles.push(handle);
+        this.handles.records.optionalContentGroups.set(handle, group.reference);
+      });
+    }, 'defer');
+    return handle;
+  }
+
+  optionalContentOrder(order: OptionalContentOrder): void {
+    const record = optionalContentOrderRecord(order, this.handles.records);
+    this.operation(() => {
+      this.undoneOnFailure(() => {
+        this.updateCatalog(orderLoadedGroups(this.layers, record, this.placed.copiedNumbers));
+      });
+    }, 'defer');
+  }
+
   get pageCount(): number {
     return this.pages.length;
   }
@@ -659,6 +701,8 @@ class LoadedPdf implements LoadedDocument {
     const registered = new Set(this.placed.registeredOptionalContent);
     const fontBuilds = new Map(this.fontBuilds);
     const { transparency, optionalContentVersion } = this.features;
+    const forgetSpaces = this.handles.checkpoint();
+    const layers = { ...this.layers, groups: this.layers.groups.length };
     try {
       undoUnitsOnFailure(this.handles.fontHost, 'append', run);
     } catch (error: unknown) {
@@ -681,6 +725,13 @@ class LoadedPdf implements LoadedDocument {
       }
       this.features.transparency = transparency;
       this.features.optionalContentVersion = optionalContentVersion;
+      forgetSpaces();
+      this.layers.groups.length = layers.groups;
+      for (const handle of this.layerHandles.splice(layers.groups)) {
+        this.handles.records.optionalContentGroups.delete(handle);
+      }
+      this.layers.order = layers.order;
+      this.layers.written = layers.written;
       throw error;
     }
   }
@@ -734,7 +785,13 @@ class LoadedPdf implements LoadedDocument {
       appendContent: (content, options) => {
         this.operation(() => {
           this.undoneOnFailure(() => {
+            // A placed group the order names is written by the first content that draws it, and takes its place in the tree then.
+            const { order } = this.layers;
+            const unwritten = order === undefined ? [] : [...order.placed].filter(group => group.reference(this.placed.copiedNumbers) === undefined);
             page.appendContent(content, options);
+            if (this.layers.order === order && order !== undefined && unwritten.some(group => group.reference(this.placed.copiedNumbers) !== undefined)) {
+              this.updateCatalog(orderLoadedGroups(this.layers, order, this.placed.copiedNumbers));
+            }
           });
         }, 'defer');
       },

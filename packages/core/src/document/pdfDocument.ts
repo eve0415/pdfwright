@@ -7,22 +7,14 @@ import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { BufferedSavedPdf } from '../write/savedPdf.ts';
 import type { IndirectObject, PdfVersion } from '../write/writeDocument.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
+import type { DocumentHost } from './documentHost.ts';
 import type { FontNumbers, FontRecord, WritingMode } from './fontRecord.ts';
 import type { FormCatalogEdit, FormObjects } from './formRecord.ts';
-import type { GroupOptions, PdfGroup } from './group.ts';
-import type { IccBased, IccBasedOptions } from './iccBased.ts';
-import type { ImageOptions, ImageRecord, ImageSourceOptions, PdfImage } from './image.ts';
+import type { ImageRecord } from './image.ts';
 import type { DocumentPieceInfoInput, PieceInfoInput, PieceInfoRecord } from './pieceInfo.ts';
 import type { PdfRect } from './rect.ts';
 import type { GroupRecord, ImageObjectNumbers, ResourceNumbers, ResourceRecord } from './resourceRecord.ts';
-import type { Separation, SeparationOptions } from './separation.ts';
-import type {
-  OptionalContentGroupOptions,
-  OptionalContentGroupRecord,
-  OptionalContentOrder,
-  OptionalContentOrderRecord,
-  PdfOptionalContentGroup,
-} from './writeOptionalContent.ts';
+import type { OptionalContentGroupRecord, OptionalContentOrderRecord, PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
 import { pdfDateObject } from '../date/pdfDate.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -45,7 +37,6 @@ import { createDocumentHandles } from './documentHandles.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
 import { groupObject } from './group.ts';
-import { createIccBased, iccSpaceStream } from './iccBased.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
 import { rect } from './rect.ts';
@@ -100,37 +91,8 @@ export interface PageOptions {
 }
 
 /** Creates pages, plates, images, groups, optional content, objects, and page-piece data, then saves buffered bytes under ISO 32000-1:2008, 7.7–8.11 and 14.5. */
-export interface PdfDocument {
+export interface PdfDocument extends DocumentHost {
   addPage: (options: PageOptions) => PdfPage;
-  separation: (options: SeparationOptions) => Separation;
-  /**
-   * Writes an ICCBased colour space (ISO 32000-1:2008, 8.6.5.5) as a stream holding the Flate-compressed profile, with N from the profile's data colour space and the device space of that N as Alternate, even if nothing draws with it.
-   * A profile with bytes identical to an earlier call's returns that call's space, so the document holds one stream for it.
-   * The profile must be an input, display, output or colour space profile with Gray, RGB or CMYK data and the device-to-PCS transform ICC.1 requires for that data: AToB0, or for RGB the colorant and TRC tags, or for Gray the grayTRC tag; any other throws ValidationError with reason `color-space`.
-   * A malformed profile throws InvalidProfileError, one over 24 MiB ResourceLimitError, and one with multi-process element tags UnsupportedFeatureError with reason `icc-mpet`.
-   */
-  iccBased: (options: IccBasedOptions) => IccBased;
-  /**
-   * Flate-compresses raw samples and any soft mask at registration, even if the image is never drawn or the document is never saved.
-   * Attaching a prepared source shares its encoding and reuses the document's handle for that source and colour space.
-   */
-  image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
-  group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
-  /**
-   * Creates a group listed in creation order (ISO 32000-1:2008, 8.11.2 and 8.11.4), and in the default configuration's Order in that order too unless `optionalContentOrder` names it: on in the default configuration unless `visible` is false, which lists it in OFF, and in its Locked array when `locked` is true (Table 101). The default configuration is named `Default`.
-   * A name that is empty, contains an unpaired surrogate or contains U+001B throws ValidationError with reason `optional-content-name`, and options that are not an object or a field that is not a boolean throw InvalidArgumentError with reason `optional-content-group-options`, its `argument` naming the option.
-   * A name equal to the name of a group created earlier throws ValidationError with reason `optional-content-duplicate` when either group is hidden or locked: ISO 32000 allows such groups, but some readers apply ON, OFF and Locked by comparing group dictionaries by value, so one group's state reaches the other's content; equal names that are both visible and unlocked are written as two groups.
-   * Nothing is created when the call throws.
-   */
-  optionalContentGroup: (name: string, options?: OptionalContentGroupOptions) => PdfOptionalContentGroup;
-  /**
-   * Sets the order of the groups in a viewer's layers panel, written as the default configuration's Order (ISO 32000-1:2008, 8.11.4.3, Table 101): a group, a group followed by the array of its `children`, and a label as the first element of the array of its `children`. A group whose `children` are empty is written alone.
-   * The order can name a group `placePage` carries into this document by the `target` handle its report gives. Placed groups are written when the document saves, after their placements are registered: a placed group whose placement is not drawn, by its form or by content under one of its groups, is not written, so the order leaves it out, and the items of its `children` take its place.
-   * The created groups the order does not name, whether created before or after the call, follow it in creation order, since Table 101 does not present a group that Order leaves out. The Order items the placements add follow those: their groups flat, or under `optionalContent: 'merge-all'` the source's projected Order tree, without the groups the order names, the children of such a group taking its place and a labelled collection left with no group dropped.
-   * A later call replaces the order of an earlier one. The call converts the tree at once, so changing its arrays afterwards changes nothing.
-   * A group named twice, a node reached twice, which includes a cycle, an `order` or `children` that is not an array, and a node with `children` and either both or neither of `group` and `label` throw ValidationError with reason `optional-content-order`; a group neither created by nor placed into this document throws ValidationError with reason `foreign-optional-content-group`, and a label that is not a valid group name throws ValidationError with reason `optional-content-name`. The earlier order stays when the call throws.
-   */
-  optionalContentOrder: (order: OptionalContentOrder) => void;
   /**
    * Adds an indirect object, keeping the value and snapshotting a stream's span list.
    * Stream arrays in shared or resizable memory are copied. The fixed arrays are borrowed and must stay unchanged.
@@ -344,12 +306,14 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
   let optionalContentOrder: OptionalContentOrderRecord | undefined;
   // Whether a created group of each name is hidden or locked, for the refusal of equal names in different states.
   const optionalContentNames = new Map<string, boolean>();
-  // The compressed profile each ICCBased space retains in its stream object; Flate output is deterministic, so identical profiles compress to identical bytes.
-  const iccSpaces: Array<{ readonly data: Uint8Array; readonly space: IccBased }> = [];
   let documentPieceInfo: PieceInfoRecord | undefined;
   const limits = { maxProcessedBytes: defaultMaxProcessedBytes(0), maxImageBytes: defaultMaxImageBytes(0) };
   const fractionDigits = options.fractionDigits ?? DEFAULT_FRACTION_DIGITS;
-  const handles = createDocumentHandles({ fractionDigits, asciiOnlyColorants: options.colorantPolicy?.asciiOnly === true });
+  const handles = createDocumentHandles({
+    fractionDigits,
+    asciiOnlyColorants: options.colorantPolicy?.asciiOnly === true,
+    object: value => document.object(value),
+  });
   const { records, images, groups } = handles;
 
   const document: PdfDocument = {
@@ -374,18 +338,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
     optionalContentOrder: (order): void => {
       optionalContentOrder = optionalContentOrderRecord(order, records);
     },
-    iccBased: (iccOptions): IccBased => {
-      const { components, data, object } = iccSpaceStream(iccOptions);
-      const existing = iccSpaces.find(entry => entry.data.length === data.length && entry.data.every((byte, index) => byte === data[index]));
-      if (existing !== undefined) {
-        return existing.space;
-      }
-      const reference = document.object(object);
-      const space = createIccBased(components);
-      records.iccSpaces.set(space, { reference });
-      iccSpaces.push({ data, space });
-      return space;
-    },
+    iccBased: handles.iccBased,
     object: (value): PdfReference => {
       return withOperation([document], limits, () => {
         const meter = currentMeter();

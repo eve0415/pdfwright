@@ -11,7 +11,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { dynamicBlock, lengths, zlib } from '../flate/dynamicBlockFixture.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { pt } from '../length/length.ts';
-import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
 
@@ -199,7 +199,7 @@ describe('encoded image ownership and limits', () => {
     expect(data).not.toStrictEqual(deflateZlib(samples));
     const source = prepareFlateImage({ ...flate, data, softMask: { width: 3, height: 1, data: maskData, filter: 'FlateDecode' } });
     const records = [0, 1].map(() => {
-      const handles = createDocumentHandles({ fractionDigits: 5, asciiOnlyColorants: false });
+      const handles = createDocumentHandles({ fractionDigits: 5, asciiOnlyColorants: false, object: () => pdfReference(3, 0) });
       return imageRecord(handles.records, handles.image({ source, colorSpace: 'DeviceGray' }));
     });
     const previous: Array<Uint8Array> = [];
