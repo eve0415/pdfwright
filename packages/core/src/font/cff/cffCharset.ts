@@ -1,8 +1,8 @@
 import type { CffLayout } from './cffTable.ts';
 
 import { ParseError } from '../../error/parseError.ts';
+import { latin1 } from '../../object/objectValues.ts';
 import { STANDARD_ENCODING } from '../encoding/simpleEncodings.ts';
-import { latin1 } from '../fontValues.ts';
 
 import { CFF_STANDARD_STRINGS } from './cffStandardStrings.ts';
 import { objectAt } from './cffTable.ts';

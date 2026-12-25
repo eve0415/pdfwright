@@ -1,7 +1,7 @@
 import type { ColorSource } from '../color/createColorTransform.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfFunction, PdfFunctionReader } from '../function/pdfFunction.ts';
+import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
@@ -13,7 +13,7 @@ import { sameBytes } from '../bytes/compareBytes.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData } from '../filter/readStream.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';

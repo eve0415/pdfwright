@@ -1,6 +1,6 @@
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
 
-import { latin1, numberOf } from '../../font/fontValues.ts';
+import { latin1, numberOf } from '../../object/objectValues.ts';
 import { DEFAULT_COPY_LIMITS, ValueWalk } from '../../object/valueWalk.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';

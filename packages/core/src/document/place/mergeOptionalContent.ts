@@ -11,8 +11,8 @@ import { checkOptionalContentEntries, readOptionalContentConfiguration } from '.
 import { readOptionalContentOrder } from '../../content/optionalContentOrder.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { dictionaryOf, latin1, nameOf } from '../../font/fontValues.ts';
 import { decodeTextString, utf8Marked } from '../../metadata/documentInfo.ts';
+import { dictionaryOf, latin1, nameOf } from '../../object/objectValues.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';

@@ -34,6 +34,8 @@ import { sameBytes } from '../bytes/compareBytes.ts';
 import { TakenCount } from '../error/heldCount.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
+import { decodedData } from '../filter/readStream.ts';
+import { dictionaryOf, latin1, nameOf, numbersOf } from '../object/objectValues.ts';
 import { forEachEntry, nullEntriesOf, parsedDictionaryEntries, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -43,7 +45,7 @@ import { cidToGid, cidVertical, cidWidths, collectionOf, descendantOf } from './
 import { glyphNameText } from './encoding/glyphNames.ts';
 import { readDescriptor, verticalExtent } from './fontDescriptor.ts';
 import { keepWrittenForm } from './fontValueComparison.ts';
-import { decodedData, dictionaryOf, latin1, nameOf, numbersOf, withoutSubsetTag } from './fontValues.ts';
+import { withoutSubsetTag } from './fontValues.ts';
 import { simpleGlyphNames, simpleWidths } from './simpleFont.ts';
 import { standard14Metrics } from './standard14.ts';
 import { readTrueTypeCmap } from './trueType/cmapTable.ts';

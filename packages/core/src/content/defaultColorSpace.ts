@@ -2,7 +2,8 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
-import { decodedData, dictionaryOf, latin1, numberOf } from '../font/fontValues.ts';
+import { decodedData } from '../filter/readStream.ts';
+import { dictionaryOf, latin1, numberOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 /** Reads a value, following a reference; undefined for a value that is absent or cannot be read, which the caller reports. */

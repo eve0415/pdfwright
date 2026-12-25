@@ -8,7 +8,7 @@ import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../filter/readStream.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';

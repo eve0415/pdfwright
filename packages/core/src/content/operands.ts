@@ -1,7 +1,7 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ContentOperand } from './contentOperations.ts';
 
-import { numberOf } from '../font/fontValues.ts';
+import { numberOf } from '../object/objectValues.ts';
 
 /** What one operand of an operator must be. */
 type OperandKind = 'number' | 'name' | 'string' | 'array' | 'properties';

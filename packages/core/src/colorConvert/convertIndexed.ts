@@ -1,5 +1,5 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PdfStream } from '../font/fontValues.ts';
+import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';

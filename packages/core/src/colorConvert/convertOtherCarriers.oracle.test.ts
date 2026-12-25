@@ -9,7 +9,7 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../filter/readStream.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';

@@ -30,7 +30,7 @@ import { unreadable } from '../../error/unreadable.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
 import { fontDictionaryForm, sameFontDictionary } from '../../font/fontValueComparison.ts';
-import { latin1, numberOf } from '../../font/fontValues.ts';
+import { latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
 

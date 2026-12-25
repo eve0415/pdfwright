@@ -1,15 +1,15 @@
 import type { PdfDate } from '../date/pdfDate.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PdfStream } from '../font/fontValues.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
+import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData } from '../filter/readStream.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';

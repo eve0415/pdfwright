@@ -20,7 +20,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../filter/readStream.ts';
 import { createPdfFunction, pdfFunctionReader } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';

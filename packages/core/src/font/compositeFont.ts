@@ -5,11 +5,12 @@ import type { CidFontSubtype, DescendantFont, VerticalMetrics } from './fontMode
 import type { FontSource } from './fontValues.ts';
 
 import { TakenCount } from '../error/heldCount.ts';
+import { decodedData } from '../filter/readStream.ts';
+import { dictionaryOf, latin1, nameOf, numberOf, numbersOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { MappingTable } from './cmap/mappingTable.ts';
-import { decodedData, dictionaryOf, latin1, nameOf, numberOf, numbersOf } from './fontValues.ts';
 
 const DESCENDANT_FONTS = pdfName('DescendantFonts').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;

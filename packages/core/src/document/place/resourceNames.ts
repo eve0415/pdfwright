@@ -2,7 +2,7 @@ import type { InlineImage } from '../../content/contentOperations.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../../object/streamBytes.ts';
 
-import { latin1 } from '../../font/fontValues.ts';
+import { latin1 } from '../../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 

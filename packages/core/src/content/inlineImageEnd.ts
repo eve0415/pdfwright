@@ -7,7 +7,7 @@ import { byteAt, byteView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeWithEnds } from '../filter/decodeStream.ts';
-import { numberOf } from '../font/fontValues.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { isWhitespace } from '../parse/characterClass.ts';

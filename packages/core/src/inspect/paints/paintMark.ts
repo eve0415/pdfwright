@@ -2,7 +2,7 @@ import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { ColorSpaceUse, PaintEvent } from '../../content/interpreter.ts';
 
 import { FILLING_MODES } from '../../content/interpreter.ts';
-import { dictionaryOf, numberOf } from '../../font/fontValues.ts';
+import { dictionaryOf, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 const PATTERN_TYPE = pdfName('PatternType').bytes;

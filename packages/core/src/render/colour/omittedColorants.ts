@@ -2,8 +2,8 @@ import type { ColorSpaceUse } from '../../content/interpreter.ts';
 import type { FontSource } from '../../font/fontValues.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
 
-import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { nameIs } from '../../object/nameBytes.ts';
+import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 /** The most colorant names renderPage's `omitColorants` may hold. */

@@ -4,11 +4,12 @@ import type { Descriptor } from './fontDescriptor.ts';
 import type { FontSubtype } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 
+import { latin1, nameOf, numberOf, numbersOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { STANDARD_ENCODING, SYMBOL_ENCODING, ZAPF_DINGBATS_ENCODING, namedEncoding } from './encoding/simpleEncodings.ts';
-import { latin1, nameOf, numberOf, numbersOf, withoutSubsetTag } from './fontValues.ts';
+import { withoutSubsetTag } from './fontValues.ts';
 import { STANDARD_14 } from './standard14.ts';
 
 const ENCODING = pdfName('Encoding').bytes;

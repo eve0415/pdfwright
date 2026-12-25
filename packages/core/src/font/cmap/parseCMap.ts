@@ -5,8 +5,8 @@ import type { CMapProblems } from './cmapProblems.ts';
 import { readContentByteSpans } from '../../content/contentOperations.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { latin1 } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-import { latin1 } from '../fontValues.ts';
 
 import { ProblemLog } from './cmapProblems.ts';
 import { CidMappings, GrowingArray, UnicodeColumns, UnicodeMappings } from './codeMappings.ts';

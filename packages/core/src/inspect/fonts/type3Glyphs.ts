@@ -7,7 +7,8 @@ import type { MemoryStreamBytes } from '../../object/streamBytes.ts';
 
 import { readMeteredContent } from '../../content/contentOperations.ts';
 import { unreadable } from '../../error/unreadable.ts';
-import { decodedBytes, dictionaryOf, latin1 } from '../../font/fontValues.ts';
+import { decodedBytes } from '../../filter/readStream.ts';
+import { dictionaryOf, latin1 } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 

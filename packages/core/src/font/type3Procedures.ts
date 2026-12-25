@@ -1,11 +1,12 @@
+import type { PdfStream } from '../object/objectValues.ts';
 import type { Rectangle } from './fontModel.ts';
-import type { FontSource, PdfStream } from './fontValues.ts';
+import type { FontSource } from './fontValues.ts';
 
 import { readMeteredContent } from '../content/contentOperations.ts';
 import { ParseError } from '../error/parseError.ts';
+import { decodedBytes } from '../filter/readStream.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { currentMeter } from '../operation/operation.ts';
-
-import { decodedBytes, numberOf } from './fontValues.ts';
 
 // ISO 32000-1:2008, 8.5.3.1, Table 60 path-painting operators other than n, which ends a path without painting it; sh (8.7.4.2); the text-showing operators of Table 109; Do, which paints an XObject; and BI, an inline image (8.9.7).
 const PAINTING = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'sh', 'Tj', 'TJ', "'", '"', 'Do', 'BI']);
