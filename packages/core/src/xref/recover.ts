@@ -3,8 +3,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { ParsedIndirectObject } from '../parse/indirectObject.ts';
-import type { LexWindow } from '../parse/lexer.ts';
-import type { LexContext, LexLimits } from '../parse/lexer.ts';
+import type { LexContext, LexLimits, LexWindow } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from './objectStream.ts';
 

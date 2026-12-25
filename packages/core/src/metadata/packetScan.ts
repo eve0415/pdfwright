@@ -1,7 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 
-import { currentMeter } from '../document/operation.ts';
-import { mustPropagate } from '../document/operation.ts';
+import { currentMeter, mustPropagate } from '../document/operation.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';

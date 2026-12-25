@@ -107,6 +107,8 @@ export default defineConfig({
     // The rule takes any function whose name starts with `use` for a React hook, and this repository has no React.
     'react-hooks/rules-of-hooks': 'off',
     'import/no-nodejs-modules': 'error',
+    // The preset allows console calls, and a library must not write to its caller's console.
+    'no-console': 'error',
     // fast-check has no default export, and its documentation imports it as a namespace.
     'import/no-namespace': ['error', { ignore: ['fast-check'] }],
   },

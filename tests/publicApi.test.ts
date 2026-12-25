@@ -1,23 +1,31 @@
 import type {
   CreatedSaveOptions,
+  DecodedPng,
   DocumentLimits,
   EncodedStream,
+  FontInventory,
+  FontProvider as MainFontProvider,
   ImageRows,
   ImageRowsJpegLayout,
   ImageRowsLayout,
   ImageRowsOptions,
+  MissingFont as MainMissingFont,
+  MissingFontReason as MainMissingFontReason,
   ObjectStreamMode,
   PdfDirectObject,
+  PdfName,
   PdfObject,
   PdfOptionalContentGroup,
+  PdfString,
+  PngIccProfile,
   RandomAccessSource,
+  ReadonlyPdfDictionary,
+  ReadonlyPdfDirectObject,
+  ReadonlyPdfObject,
   SaveOptions,
   SegmentedStreamBytes,
   StreamBytes,
 } from '@pdfwright/core';
-import type { DecodedPng, FontInventory, PdfName, PdfString, PngIccProfile } from '@pdfwright/core';
-import type { ReadonlyPdfDictionary, ReadonlyPdfDirectObject, ReadonlyPdfObject } from '@pdfwright/core';
-import type { FontProvider as MainFontProvider, MissingFont as MainMissingFont, MissingFontReason as MainMissingFontReason } from '@pdfwright/core';
 import type { ColorantName, FontProvider, MissingFont, MissingFontReason, RenderPageOptions } from '@pdfwright/core/render';
 import type { PathGeometry, SpotColor } from '@pdfwright/illustrator';
 

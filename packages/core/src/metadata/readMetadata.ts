@@ -10,8 +10,7 @@ import type { ReadPacket, ReadXmp, XmpPacket } from './xmp/readXmp.ts';
 
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
-import { currentMeter } from '../document/operation.ts';
-import { mustPropagate } from '../document/operation.ts';
+import { currentMeter, mustPropagate } from '../document/operation.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
