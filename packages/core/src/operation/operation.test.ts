@@ -656,8 +656,15 @@ describe('every public entry point that takes a document', () => {
     delete: { exempt: 'checks the reference against the cross-reference index, parsing no object' },
     object: { exempt: 'numbers a new object above the cross-reference index, parsing no object' },
     separation: { exempt: 'a handle for appended content, made from its options alone' },
+    iccBased: { exempt: 'adds the profile it is given as a new object, parsing none' },
     image: { exempt: 'a handle for appended content, made from its options alone' },
     group: { exempt: 'a handle for appended content, made from its options and drawing alone' },
+    optionalContentGroup: { exhausts: document => document.optionalContentGroup('Layer') },
+    optionalContentOrder: {
+      exhausts: document => {
+        document.optionalContentOrder([]);
+      },
+    },
     save: { exhausts: document => document.save() },
     catalog: {
       exempt: 'reads only the catalog, which loading read',

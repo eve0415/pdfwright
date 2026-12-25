@@ -54,6 +54,8 @@ export interface GroupRecord extends ResourceRecord {
 
 // Handles are opaque: each document maps the handles it issued to their records, so a handle from another document or built by hand has no record.
 export interface DocumentRecords {
+  /** The records and references of what a loaded document undid with the content that created it; an object number of theirs can stand for another object since. */
+  readonly undone: Set<object>;
   separations: WeakMap<Separation, SeparationRecord>;
   iccSpaces: WeakMap<IccBased, IccSpaceRecord>;
   images: WeakMap<PdfImage, ImageRecord>;
@@ -62,6 +64,8 @@ export interface DocumentRecords {
   optionalContentGroups: WeakMap<PdfOptionalContentGroup, PdfReference>;
   /** The target groups the placements into the document carry, by the handle their reports give. */
   placedOptionalContentGroups: WeakMap<PdfOptionalContentGroup, PlacedGroupRecord>;
+  /** The groups created in a loaded document by object number, which a placement of the document's own page reports by the same handles. */
+  readonly createdGroups: Map<number, PdfOptionalContentGroup>;
   fonts: WeakMap<PdfFont, FontFace>;
   /** The FontHost's commit counts, which showing text updates. */
   fontCommits: { uses: number; draws: number; appends: number };
@@ -136,11 +140,38 @@ export const imageRecord = (records: DocumentRecords, image: PdfImage): ImageRec
   return record;
 };
 
+// Whether the resources name something undone, themselves or through a group they draw.
+const namesUndone = ({ undone }: DocumentRecords, resources: ResourceRecord): boolean => {
+  const pending = new Set([resources]);
+  // A Set visits the groups added while it is walked, and each once.
+  for (const { colorSpaces, optionalContentGroups, forms, groups } of pending) {
+    if (
+      [...colorSpaces.values()].some(({ space }) => space.kind === 'ICCBased' && undone.has(space.record)) ||
+      [...optionalContentGroups.keys()].some(target => undone.has(target)) ||
+      [...forms.keys()].some(form => form.createdGroups.some(reference => undone.has(reference)))
+    ) {
+      return true;
+    }
+    for (const group of groups.keys()) {
+      pending.add(group);
+    }
+  }
+  return false;
+};
+
+/** Refuses content that names a colour space or layer a failed append created, whose object was undone with it. */
+export const refuseUndone = (records: DocumentRecords, resources: ResourceRecord): void => {
+  if (records.undone.size > 0 && namesUndone(records, resources)) {
+    throw new ValidationError('the content names a colour space or layer that was undone with the content that created it');
+  }
+};
+
 export const groupRecord = (records: DocumentRecords, group: PdfGroup): GroupRecord => {
   const record = records.groups.get(group);
   if (record === undefined) {
     throw new ValidationError('group was not created by this document, or its render callback has not returned');
   }
+  refuseUndone(records, record);
   return record;
 };
 
@@ -154,9 +185,9 @@ export const fontRecord = (records: DocumentRecords, font: PdfFont): FontFace =>
 
 export type ResourcePrefix = 'GS' | 'CS' | 'Im' | 'Fm' | 'F' | 'MC';
 
-/** A separation, image, group or font being registered, for finding a name that already stands for it. */
+/** A colour space, image, group or font being registered, for finding a name that already stands for it. */
 export type RegisteredResource =
-  | { readonly kind: 'separation'; readonly record: SeparationRecord }
+  | ColorSpaceResource
   | { readonly kind: 'image'; readonly record: ImageRecord }
   | { readonly kind: 'group'; readonly record: GroupRecord }
   | { readonly kind: 'form'; readonly record: FormRecord }
@@ -217,7 +248,7 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
       if (existing !== undefined) {
         return existing.name;
       }
-      const assigned = name('CS', resources.colorSpaces.size + 1);
+      const assigned = options.existing?.({ kind: 'ICCBased', record }) ?? name('CS', resources.colorSpaces.size + 1);
       resources.colorSpaces.set(key, { name: assigned, space: { kind: 'ICCBased', record } });
       return assigned;
     },
@@ -304,6 +335,11 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
   };
 };
 
+/** The value a ColorSpace resource names a space by. */
+export const colorSpaceValue = (space: ColorSpaceResource): PdfDirectObject =>
+  // ISO 32000-1:2008, 8.6.5.5: an ICCBased space is an array of the family name and the profile stream.
+  space.kind === 'separation' ? separationObject(space.record) : pdfArray([pdfName('ICCBased'), space.record.reference]);
+
 // ISO 32000-1:2008, Tables 52, 53 and 58: reset the paint parameters with common page-initial values and let the renderer supply its device settings.
 const pageInitialState = (): PdfDirectObject => {
   const no = { kind: 'boolean', value: false } as const;
@@ -360,11 +396,7 @@ export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumb
   if (record.colorSpaces.size > 0) {
     const colorSpaces = new PdfDictionaryEntries();
     for (const { name, space } of record.colorSpaces.values()) {
-      // ISO 32000-1:2008, 8.6.5.5: an ICCBased space is an array of the family name and the profile stream.
-      colorSpaces.set(
-        pdfName(name).bytes,
-        space.kind === 'separation' ? separationObject(space.record) : pdfArray([pdfName('ICCBased'), space.record.reference]),
-      );
+      colorSpaces.set(pdfName(name).bytes, colorSpaceValue(space));
     }
     resources.set(pdfName('ColorSpace').bytes, pdfDictionary(colorSpaces));
   }

@@ -27,11 +27,12 @@ import { createContentBuilder, isolateContent } from './contentBuilder.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { addPageResources, takenNames } from './pageResources.ts';
-import { createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
-import { separationObject } from './separation.ts';
+import { colorSpaceValue, createContentHooks, createResourceRecord, refuseUndone, resourceDictionary } from './resourceRecord.ts';
 
 export interface ContentFeatures {
   transparency: boolean;
+  /** Content draws in an ICCBased colour space. */
+  iccBased: boolean;
   optionalContentVersion: OptionalContentVersion;
 }
 
@@ -187,6 +188,9 @@ const place = (context: ContentContext, record: ResourceRecord, forms: FormObjec
     if (placed.groupNumbers.has(group)) {
       continue;
     }
+    if ([...group.colorSpaces.values()].some(({ space }) => space.kind === 'ICCBased')) {
+      context.features.iccBased = true;
+    }
     place(context, group, forms);
     const resources = resourceDictionary(group, placed) ?? pdfDictionary();
     placed.groupNumbers.set(group, objects.add(groupObject(group.attributes, group.content, resources, group.pieceInfo)).objectNumber);
@@ -296,7 +300,7 @@ const sameAsWritten = (existing: PdfDirectObject, value: PdfDirectObject, fracti
 // ISO 32000-1:2008, 7.3.5: a name byte outside the printable ASCII range, a delimiter, a white-space character or NUMBER SIGN is written as a # escape; content refers to a resource by its name written verbatim, so only a name needing no escape can be reused.
 const writtenVerbatim = (name: Uint8Array): boolean => name.every(byte => byte >= 0x21 && byte <= 0x7e && byte !== 0x23 && isRegular(byte));
 
-// A name the page's resources already give the same separation, or the same image or group object written by an earlier append.
+// A name the page's resources already give the same colour space, or the same image or group object written by an earlier append.
 const existingName = (context: ContentContext, page: PageEntry, resource: RegisteredResource): string | undefined => {
   let number: number | undefined;
   if (resource.kind === 'image') {
@@ -308,10 +312,11 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
   } else if (resource.kind === 'font') {
     number = context.placed.fontNumbers.get(resource.record.font)?.[resource.record.writingMode];
   }
-  const category: ResourceCategory = resource.kind === 'separation' ? 'ColorSpace' : resource.kind === 'font' ? 'Font' : 'XObject';
+  const category: ResourceCategory =
+    resource.kind === 'separation' || resource.kind === 'ICCBased' ? 'ColorSpace' : resource.kind === 'font' ? 'Font' : 'XObject';
   let value: PdfDirectObject | undefined = number === undefined ? undefined : pdfReference(number, 0);
-  if (resource.kind === 'separation') {
-    value = separationObject(resource.record);
+  if (resource.kind === 'separation' || resource.kind === 'ICCBased') {
+    value = colorSpaceValue(resource);
   }
   if (value === undefined) {
     return undefined;
@@ -323,6 +328,19 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
   }
   return undefined;
 };
+
+/** Where a loaded document writes the objects of the forms and optional content one edit registers. */
+const formObjects = (objects: ContentContext['objects'], placed: ResourceNumbers, catalogEdits: Set<FormCatalogEdit>): FormObjects => ({
+  copies: placed.copiedNumbers,
+  registered: placed.registeredOptionalContent,
+  catalogEdits,
+  firstNewObject: objects.size,
+  sourceData: 'part',
+  reserve: () => objects.add({ kind: 'null' }).objectNumber,
+  write: (id, value) => {
+    objects.setOwned(pdfReference(id, 0), value);
+  },
+});
 
 // Content drawn with the content builder, with resource names that the page does not use yet.
 const built = (
@@ -362,24 +380,18 @@ const built = (
   hooks.inheritsTextState = !isolate;
   const session = createContentBuilder(context.fractionDigits, hooks);
   render(session.content);
+  refuseUndone(context.handles.records, record);
   const data = isolateContent(session.finish().data);
+  if ([...record.colorSpaces.values()].some(({ space }) => space.kind === 'ICCBased')) {
+    context.features.iccBased = true;
+  }
   // ISO 32000-1:2008, 8.4.5, Table 58: CA, ca, BM and SMask are "(Optional; PDF 1.4)".
   for (const { options } of record.graphicsStates.values()) {
     if (options.fillAlpha !== undefined || options.strokeAlpha !== undefined || options.blendMode !== undefined || options.softMask !== undefined) {
       context.features.transparency = true;
     }
   }
-  place(context, record, {
-    copies: context.placed.copiedNumbers,
-    registered: context.placed.registeredOptionalContent,
-    catalogEdits,
-    firstNewObject: context.objects.size,
-    sourceData: 'part',
-    reserve: () => context.objects.add({ kind: 'null' }).objectNumber,
-    write: (id, value) => {
-      context.objects.setOwned(pdfReference(id, 0), value);
-    },
-  });
+  place(context, record, formObjects(context.objects, context.placed, catalogEdits));
   addPageResources(context, page, additions(resourceDictionary(record, context.placed)));
   return data;
 };

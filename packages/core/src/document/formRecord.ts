@@ -104,6 +104,8 @@ export type OptionalContentVersion = 0 | 15 | 16;
 /** The page form and the objects it reaches, written on the first draw that needs them. */
 export interface FormRecord {
   readonly optionalContentVersion: OptionalContentVersion;
+  /** The groups created in the target that a form placed from the target itself names, each the reference the target keeps for it. */
+  readonly createdGroups: ReadonlyArray<PdfReference>;
   readonly build: (objects: FormObjects) => number;
 }
 
@@ -119,7 +121,7 @@ export interface PlacedGroupRecord {
 }
 
 type FormRecords = WeakMap<PdfForm, FormRecord>;
-type PlacementRecords = Pick<DocumentRecords, 'forms' | 'placedOptionalContentGroups'>;
+type PlacementRecords = Pick<DocumentRecords, 'forms' | 'optionalContentGroups' | 'placedOptionalContentGroups' | 'createdGroups'>;
 const documents = new WeakMap<PdfDocument | LoadedDocument, PlacementRecords>();
 
 export const registerFormRecords = (document: PdfDocument | LoadedDocument, records: PlacementRecords): void => {

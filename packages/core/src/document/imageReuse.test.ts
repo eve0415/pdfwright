@@ -8,7 +8,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pt } from '../length/length.ts';
-import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 
 import { cmyk } from './color.ts';
 import { createDocumentHandles } from './documentHandles.ts';
@@ -137,7 +137,7 @@ describe('encoded image reuse', () => {
     const samples = Uint8Array.of(12, 34, 56, 78, 90, 123);
     const alpha = Uint8Array.of(0, 51, 153, 255);
     const expected = [deflateZlib(samples), deflateZlib(alpha)];
-    const handles = createDocumentHandles({ fractionDigits: 5, asciiOnlyColorants: false });
+    const handles = createDocumentHandles({ fractionDigits: 5, asciiOnlyColorants: false, object: () => pdfReference(3, 0) });
     const image = handles.image({
       width: 2,
       height: 1,

@@ -222,7 +222,7 @@ const orderItems = (
 };
 
 /** The default configuration's Order items: the order tree, then the created groups it does not name in creation order, since Table 101 does not present a group that Order leaves out. */
-const defaultOrder = (
+export const defaultOrder = (
   groups: ReadonlyArray<OptionalContentGroupRecord>,
   order: OptionalContentOrderRecord,
   placedReference: (group: PlacedGroupRecord) => PdfReference | undefined,
@@ -239,7 +239,7 @@ const defaultOrder = (
 const unwritten = (): undefined => undefined;
 
 // Pushed one by one, since a spread call is bounded by the engine's argument limit.
-const pushAll = (target: Array<PdfDirectObject>, items: ReadonlyArray<PdfDirectObject>): void => {
+export const pushAll = (target: Array<PdfDirectObject>, items: ReadonlyArray<PdfDirectObject>): void => {
   for (const item of items) {
     target.push(item);
   }
@@ -251,7 +251,7 @@ const isLabelled = (value: PdfDirectObject | undefined): boolean => value?.kind 
  * The Order items a placement merge wrote, without the groups in `removed`, under the rules of its projection (ISO 32000-1:2008, 8.11.4.3, Table 101): the children of a group left out take its place, a collection left with no group is dropped, and an array that is neither labelled nor after a group is replaced by its items. Everything else is kept as written.
  * The merge writes a tree that the Order reader bounds at MAX_ORDER_DEPTH arrays, so this recursion is bounded too.
  */
-const withoutGroups = (items: ReadonlyArray<PdfDirectObject>, removed: ReadonlySet<number>): Array<PdfDirectObject> => {
+export const withoutGroups = (items: ReadonlyArray<PdfDirectObject>, removed: ReadonlySet<number>): Array<PdfDirectObject> => {
   const result: Array<PdfDirectObject> = [];
   for (let index = 0; index < items.length; index++) {
     const item = items[index];
