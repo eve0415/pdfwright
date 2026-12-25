@@ -16,7 +16,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { BoundedOutput } from '../filter/boundedOutput.ts';
-import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../filter/readStream.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';

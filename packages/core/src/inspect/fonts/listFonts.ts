@@ -17,10 +17,10 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { FontCache } from '../../font/fontCache.ts';
-import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { fontKey, pageResourcesOwner } from '../../font/loadFont.ts';
 import { STANDARD_14 } from '../../font/standard14.ts';
 import { streamMd5 } from '../../hash/streamMd5.ts';
+import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { walkAcroFormResources, walkResources } from '../../resourceGraph/walkResources.ts';
 

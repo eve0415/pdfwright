@@ -1,9 +1,9 @@
 import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { WorkBudget } from '../error/workBudget.ts';
-import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
+import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ShadingIntents } from './paintScan.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
@@ -12,7 +12,7 @@ import type { ConvertedCmykFunction } from './stitchCmykFunction.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData } from '../filter/readStream.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal } from '../object/pdfObject.ts';

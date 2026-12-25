@@ -20,6 +20,7 @@ import { internalsOf, withDocumentOperation } from '../../document/documentInter
 import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
+import { decodedData } from '../../filter/readStream.ts';
 import { pt } from '../../length/length.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { CFF_STANDARD_STRINGS } from '../cff/cffStandardStrings.ts';
@@ -29,7 +30,6 @@ import { embedFont } from '../embed/embedFont.ts';
 import { readDescriptor } from '../fontDescriptor.ts';
 import { fontFileLimits, readFontFaces } from '../fontFile/fontTables.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
-import { decodedData } from '../fontValues.ts';
 import { MAC_GLYPH_NAMES } from '../trueType/postNames.ts';
 import { sfntReader } from '../trueType/sfnt.ts';
 

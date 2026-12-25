@@ -3,9 +3,8 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { VerticalExtent } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 
+import { dictionaryOf, numberOf, numbersOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
-
-import { dictionaryOf, numberOf, numbersOf } from './fontValues.ts';
 
 const FLAGS = pdfName('Flags').bytes;
 const MISSING_WIDTH = pdfName('MissingWidth').bytes;

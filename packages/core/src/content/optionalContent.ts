@@ -8,7 +8,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { unreadable } from '../error/unreadable.ts';
-import { nameOf } from '../font/fontValues.ts';
+import { nameOf } from '../object/objectValues.ts';
 import { repeatsKey, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 

@@ -19,7 +19,7 @@ import { rect } from '../document/rect.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../filter/readStream.ts';
 import { pt } from '../length/length.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { checkPdfX4 } from '../pdfx/checkPdfX4.ts';

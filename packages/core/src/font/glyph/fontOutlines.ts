@@ -2,10 +2,11 @@ import type { Matrix } from '../../content/matrix.ts';
 import type { ParseReason } from '../../error/parseError.ts';
 import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
 import type { UnsupportedFeatureReason } from '../../error/unsupportedFeatureError.ts';
+import type { PdfStream } from '../../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { OutlineFont } from '../drawFont.ts';
 import type { FontGlyph } from '../fontModel.ts';
-import type { FontSource, PdfStream } from '../fontValues.ts';
+import type { FontSource } from '../fontValues.ts';
 import type { CffOutlines } from './cffOutlines.ts';
 import type { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import type { GlyphPath, OutlineWork } from './glyphPath.ts';
@@ -17,11 +18,12 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { readDecodeInputs } from '../../filter/decodeStream.ts';
+import { decodedDataOrError } from '../../filter/readStream.ts';
+import { latin1, nameOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { CharstringRefusalError } from '../cff/charstring.ts';
 import { readDescriptorEntry } from '../fontDescriptor.ts';
-import { decodedDataOrError, latin1, nameOf } from '../fontValues.ts';
 import { knownStandardEncoding } from '../simpleFont.ts';
 import { readPostNames } from '../trueType/postNames.ts';
 import { findTable, sfntReader } from '../trueType/sfnt.ts';
@@ -402,7 +404,7 @@ const decodeProgram = (source: FontSource, location: Extract<ProgramLocation, { 
   }
   let data: Uint8Array | ParseError | UnsupportedFeatureError;
   try {
-    data = decodedDataOrError({ objects: source.objects, maxDecodedBytes: limit, maxNesting: source.maxNesting }, location.stream);
+    data = decodedDataOrError({ objects: source.objects, maxDecodedBytes: limit }, location.stream);
   } catch (error) {
     if (error instanceof ResourceLimitError && error.reason === 'max-decoded-bytes' && limit < source.maxDecodedBytes) {
       return { program: notKept(`the decoded font program passes the ${String(maxBytes)} bytes held for font programs`), data: new Uint8Array(0) };

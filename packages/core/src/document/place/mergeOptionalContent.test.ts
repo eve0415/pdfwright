@@ -3,7 +3,6 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 
 import { expect, it } from 'vitest';
 
-import { dictionaryOf } from '../../font/fontValues.ts';
 import {
   PdfDictionaryEntries,
   ResourceLimitError,
@@ -22,6 +21,7 @@ import {
   rect,
   walkPaints,
 } from '../../index.ts';
+import { dictionaryOf } from '../../object/objectValues.ts';
 import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from '../../operation/operation.ts';
 import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { withDocumentOperation } from '../documentInternals.ts';

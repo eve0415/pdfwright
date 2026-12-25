@@ -2,7 +2,7 @@ import type { PaintContext } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfDictionaryEntries, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 
-import { dictionaryOf, latin1 } from '../../font/fontValues.ts';
+import { dictionaryOf, latin1 } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 /** The key a warning about an indirect object uses as its subject, and how a detail names its object: `12 0 R`. */

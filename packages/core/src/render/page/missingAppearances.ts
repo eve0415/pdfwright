@@ -3,8 +3,8 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
 
 import { unreadable } from '../../error/unreadable.ts';
-import { dictionaryOf, nameOf, numberOf } from '../../font/fontValues.ts';
 import { nameIs } from '../../object/nameBytes.ts';
+import { dictionaryOf, nameOf, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { annotationFlags } from '../../resourceGraph/annotationFlags.ts';

@@ -9,10 +9,10 @@ import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
 import { isUint8Array } from '../../bytes/isUint8Array.ts';
 import { unreadable } from '../../error/unreadable.ts';
+import { dictionaryOf, latin1, nameOf, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { differencesItems } from '../drawFont.ts';
-import { dictionaryOf, latin1, nameOf, numberOf } from '../fontValues.ts';
 import { ReadSet } from '../readSet.ts';
 
 import { fontOutlines } from './fontOutlines.ts';

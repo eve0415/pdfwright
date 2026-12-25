@@ -7,7 +7,6 @@ import type { BoxName } from '../loadedPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { dictionaryOf, nameOf } from '../../font/fontValues.ts';
 import {
   InvalidArgumentError,
   ParseError,
@@ -30,6 +29,7 @@ import {
   walkPaints,
 } from '../../index.ts';
 import { extractText } from '../../inspect/text/extractText.ts';
+import { dictionaryOf, nameOf } from '../../object/objectValues.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { currentMeter, operationBudgets, withOperation, withScope } from '../../operation/operation.ts';
 import { renderPage } from '../../render/renderPage.ts';

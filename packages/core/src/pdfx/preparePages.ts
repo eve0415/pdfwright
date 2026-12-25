@@ -10,7 +10,7 @@ import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedBytes } from '../font/fontValues.ts';
+import { decodedBytes } from '../filter/readStream.ts';
 import { pt } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries as Entries, pdfDictionary, pdfName } from '../object/pdfObject.ts';

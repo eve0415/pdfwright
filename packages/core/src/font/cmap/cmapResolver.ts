@@ -1,13 +1,15 @@
+import type { PdfStream } from '../../object/objectValues.ts';
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
-import type { FontSource, PdfStream } from '../fontValues.ts';
+import type { FontSource } from '../fontValues.ts';
 import type { CMapProblems } from './cmapProblems.ts';
 import type { CMapProvider } from './cmapProvider.ts';
 import type { ParsedCMap } from './parseCMap.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { decodedData } from '../../filter/readStream.ts';
+import { latin1 } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { decodedData, latin1 } from '../fontValues.ts';
 
 import { CMap } from './cmap.ts';
 import { NO_CMAP_PROBLEMS } from './cmapProblems.ts';

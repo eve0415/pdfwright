@@ -7,8 +7,8 @@ import type { ChunkMemory } from './streamedChunks.ts';
 import { SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { numberOf } from '../font/fontValues.ts';
 import { decodeJpegRows, decodeViewRows } from '../jpeg/decodeJpeg.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { isSourceStreamBytes, memoryStreamBytes } from '../object/streamBytes.ts';
 

@@ -10,7 +10,7 @@ import { readDecodedStream } from '../document/loadedStreams.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
-import { decodedBytesOrError } from '../font/fontValues.ts';
+import { decodedBytesOrError } from '../filter/readStream.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
 import { truncatedDetail } from '../warning/warningText.ts';

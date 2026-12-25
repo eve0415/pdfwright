@@ -4,7 +4,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { latin1, numberOf } from '../../font/fontValues.ts';
+import { latin1, numberOf } from '../../object/objectValues.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { DEFAULT_COPY_LIMITS } from '../../object/valueWalk.ts';
 import { currentMeter, withOperation } from '../../operation/operation.ts';

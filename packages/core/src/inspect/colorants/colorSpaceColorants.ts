@@ -6,9 +6,9 @@ import type { PdfObject } from '../../object/pdfObject.ts';
 import { inspectWarning } from '../../content/inspectWarning.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
-import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { md5 } from '../../hash/md5.ts';
 import { streamMd5 } from '../../hash/streamMd5.ts';
+import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 const SUBTYPE = pdfName('Subtype').bytes;
