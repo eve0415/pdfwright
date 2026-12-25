@@ -4,8 +4,8 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfObject } from '../../object/pdfObject.ts';
 
 import { inspectWarning } from '../../content/inspectWarning.ts';
-import { unreadable } from '../../content/unreadable.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { unreadable } from '../../error/unreadable.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { md5 } from '../../hash/md5.ts';
 import { streamMd5 } from '../../hash/streamMd5.ts';

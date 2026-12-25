@@ -1,9 +1,9 @@
+import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { LoadedPage } from '../document/loadedPage.ts';
 import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
 import type { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import type { PdfObject } from '../object/publicObject.ts';
 import type { SavedPdf, StreamedSavedPdf } from '../write/savedPdf.ts';
-import type { LoadedDocument } from './loadDocument.ts';
-import type { LoadedPage } from './loadedPage.ts';
 import type { OperationLimits } from './operation.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -12,6 +12,10 @@ import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { compareDocuments } from '../compare/compareDocuments.ts';
 import { pdfDate } from '../date/pdfDate.ts';
+import { createBudget } from '../document/budget.ts';
+import { loadDocument } from '../document/loadDocument.ts';
+import { createDocument } from '../document/pdfDocument.ts';
+import { rect } from '../document/rect.ts';
 import { AllocationLengthError } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -33,8 +37,6 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBui
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { createBudget } from './budget.ts';
-import { loadDocument } from './loadDocument.ts';
 import {
   chargeImage,
   currentMeter,
@@ -53,8 +55,6 @@ import {
   withRead,
   withScope,
 } from './operation.ts';
-import { createDocument } from './pdfDocument.ts';
-import { rect } from './rect.ts';
 
 const exhausted: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
 

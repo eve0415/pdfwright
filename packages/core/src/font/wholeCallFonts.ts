@@ -10,8 +10,8 @@ import type { FontModel } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 import type { Residency, StoredTables } from './loadFont.ts';
 
-import { currentMeter } from '../document/operation.ts';
 import { TakenCount } from '../error/heldCount.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 import { instanceKey } from './drawFont.ts';
 import { loadFont } from './loadFont.ts';

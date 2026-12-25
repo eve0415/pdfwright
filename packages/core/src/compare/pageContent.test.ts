@@ -8,12 +8,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { MAX_CONTENT_OPERANDS, readContentOperations } from '../content/contentOperations.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfReference } from '../object/pdfObject.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { compareDocuments } from './compareDocuments.ts';

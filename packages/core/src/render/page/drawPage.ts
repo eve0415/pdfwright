@@ -22,7 +22,6 @@ import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts
 
 import { drawGlyphAt, FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
 import { multiply } from '../../content/matrix.ts';
-import { currentMeter } from '../../document/operation.ts';
 import { allocate } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -32,6 +31,7 @@ import { dictionaryOf, numberOf, numbersOf } from '../../font/fontValues.ts';
 import { chargeOutlinePoints } from '../../font/glyph/fontOutlines.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { blendModeOf } from '../blend.ts';
 import { luminosityByte } from '../composite.ts';
 import { drawImage } from '../image/drawImage.ts';

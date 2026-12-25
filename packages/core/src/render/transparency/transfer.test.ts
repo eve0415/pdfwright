@@ -9,7 +9,6 @@ import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransf
 import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
-import { currentMeter, withOperation } from '../../document/operation.ts';
 import { GenerationMismatchError } from '../../error/generationMismatchError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -17,6 +16,7 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { deflateZlib } from '../../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
+import { currentMeter, withOperation } from '../../operation/operation.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';

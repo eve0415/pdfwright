@@ -4,9 +4,9 @@ import type { CMapProblems } from './cmapProblems.ts';
 import type { CMapProvider } from './cmapProvider.ts';
 import type { ParsedCMap } from './parseCMap.ts';
 
-import { currentMeter } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { decodedData, latin1 } from '../fontValues.ts';
 
 import { CMap } from './cmap.ts';

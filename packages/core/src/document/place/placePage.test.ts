@@ -31,11 +31,11 @@ import {
 } from '../../index.ts';
 import { extractText } from '../../inspect/text/extractText.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
+import { currentMeter, operationBudgets, withOperation, withScope } from '../../operation/operation.ts';
 import { renderPage } from '../../render/renderPage.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
-import { currentMeter, operationBudgets, withOperation, withScope } from '../operation.ts';
 
 import { placementHostOf } from './placementHost.ts';
 

@@ -16,6 +16,7 @@ import { createMd5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { comparison } from '../testing/byteComparison.ts';
@@ -26,7 +27,6 @@ import { seededBytes } from '../testing/seededBytes.ts';
 import { cmyk } from './color.ts';
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
-import { currentMeter, withOperation } from './operation.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 

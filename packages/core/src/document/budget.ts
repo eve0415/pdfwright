@@ -2,10 +2,10 @@ import type { WorkBudget } from '../error/workBudget.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { absorbRejection, deferred } from '../operation/deferredResult.ts';
+import { isStopCallback, operationBudgets, stopCheck, withScope } from '../operation/operation.ts';
 
-import { absorbRejection, deferred } from './deferredResult.ts';
 import { internalsOf } from './documentInternals.ts';
-import { isStopCallback, operationBudgets, stopCheck, withScope } from './operation.ts';
 
 /** The limits of a budget. Each defaults to, and is capped at, the smallest of the budget's documents' own limit of that name. */
 export interface BudgetOptions {

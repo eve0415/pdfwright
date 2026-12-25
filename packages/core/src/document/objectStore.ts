@@ -1,6 +1,7 @@
 import type { ElasticCount } from '../error/heldCount.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { CallbackResult } from '../operation/deferredResult.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { FileSource } from '../parse/indirectObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
@@ -8,7 +9,6 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { FileParseLimits } from '../parse/parseObject.ts';
 import type { HeaderMismatch, ObjectIndex } from '../xref/objectIndex.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from '../xref/objectStream.ts';
-import type { CallbackResult } from './deferredResult.ts';
 import type { SourceRead } from './loadDocument.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
@@ -19,6 +19,8 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { readDecodeInputs } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { heldContiguousBytes, isSourceStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
+import { absorbRejection, deferred } from '../operation/deferredResult.ts';
+import { askLevel, currentMeter, mustPropagate, operationKey } from '../operation/operation.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
@@ -27,8 +29,6 @@ import { chargeLexer } from '../parse/parseObject.ts';
 import { ABSENT, COMPRESSED, IN_FILE, headerMatches } from '../xref/objectIndex.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
-import { absorbRejection, deferred } from './deferredResult.ts';
-import { askLevel, currentMeter, mustPropagate, operationKey } from './operation.ts';
 import { RecencyMap } from './recencyMap.ts';
 
 /** Runs a read that one object's parse makes of other objects, so that a caller can count it apart from the parse. */

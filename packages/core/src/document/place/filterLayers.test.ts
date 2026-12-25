@@ -15,6 +15,7 @@ import { extractText } from '../../inspect/text/extractText.ts';
 import { pt } from '../../length/length.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { streamBytesFromSpans } from '../../object/streamBytes.ts';
+import { stopCheck, withOperation } from '../../operation/operation.ts';
 import { renderPage } from '../../render/renderPage.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
@@ -23,7 +24,6 @@ import { textPdfBytes } from '../../testing/textPdf.ts';
 import { createBudget } from '../budget.ts';
 import { internalsOf } from '../documentInternals.ts';
 import { loadDocument } from '../loadDocument.ts';
-import { stopCheck, withOperation } from '../operation.ts';
 import { createDocument } from '../pdfDocument.ts';
 import { rect } from '../rect.ts';
 

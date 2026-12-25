@@ -3,8 +3,8 @@ import type { LexContext, LexLimits } from '../parse/lexer.ts';
 import type { XrefSection } from './xrefSection.ts';
 
 import { loadHolders, XREF_ENTRY_BYTES } from '../document/loadHeld.ts';
-import { currentMeter } from '../document/operation.ts';
 import { allocate } from '../error/allocation.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { DEFAULT_LEX_LIMITS, Lexer, isTokenLimit } from '../parse/lexer.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
 

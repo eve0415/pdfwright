@@ -1,11 +1,11 @@
-import type { OperationLimits } from '../document/operation.ts';
+import type { OperationLimits } from '../operation/operation.ts';
 import type { EmittedPart } from '../save/emitter.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
 
 import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { readInSteps, withRead } from '../document/operation.ts';
 import { allocate, copiedBytes } from '../error/allocation.ts';
+import { readInSteps, withRead } from '../operation/operation.ts';
 import { emittedChunks } from '../save/emitter.ts';
 
 /**

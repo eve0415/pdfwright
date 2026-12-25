@@ -1,12 +1,12 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 
-import { currentMeter, mustPropagate } from '../document/operation.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { currentMeter, mustPropagate } from '../operation/operation.ts';
 import { IN_FILE } from '../xref/objectIndex.ts';
 
 /** The objects that hold metadata packets, by object number. */

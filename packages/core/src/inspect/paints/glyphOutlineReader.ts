@@ -8,8 +8,6 @@ import type { PaintGlyphOutline } from './walkGeometry.ts';
 
 import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
 import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
-import { HeldBytes } from '../../document/heldBytes.ts';
-import { currentMeter, pollStop } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
@@ -23,6 +21,8 @@ import { FontProviderError } from '../../font/glyph/fontProvider.ts';
 import { GLYPH_OUTLINE_HELD } from '../../font/glyph/glyphOutlineCache.ts';
 import { writtenForm } from '../../font/writtenForm.ts';
 import { ownedCopy } from '../../object/publicObject.ts';
+import { HeldBytes } from '../../operation/heldBytes.ts';
+import { currentMeter, pollStop } from '../../operation/operation.ts';
 
 import { PaintGlyphOutlines } from './paintGlyphOutlines.ts';
 

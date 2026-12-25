@@ -10,10 +10,10 @@ import type { PaintColours } from './paintColour.ts';
 import type { RenderCharges } from './renderCharges.ts';
 import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
 
-import { currentMeter } from '../../document/operation.ts';
 import { allocateBytes } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
 import { isExhausted } from '../../error/workBudget.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { clipCoverage, stretchPageEdge } from '../clip.ts';
 import { compositeBand, compositeColours, compositeKnockout } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';

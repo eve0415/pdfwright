@@ -7,8 +7,8 @@ import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { chargeImage, currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { chargeImage, currentMeter } from '../operation/operation.ts';
 import { PdfEmitter } from '../save/emitter.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 

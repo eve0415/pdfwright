@@ -2,8 +2,8 @@ import type { Rectangle } from './fontModel.ts';
 import type { FontSource, PdfStream } from './fontValues.ts';
 
 import { readMeteredContent } from '../content/contentOperations.ts';
-import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 import { decodedBytes, numberOf } from './fontValues.ts';
 

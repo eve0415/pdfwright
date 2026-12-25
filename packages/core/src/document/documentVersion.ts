@@ -1,6 +1,6 @@
 import type { DocumentInternals } from './documentInternals.ts';
 
-import { unreadable } from '../content/unreadable.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { versionNumber } from './readStructure.ts';

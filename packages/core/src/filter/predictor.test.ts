@@ -3,9 +3,9 @@ import type { PredictorParameters } from './predictor.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { HeldBytes } from '../document/heldBytes.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 
 import { undoPngBytes, undoPredictor as undoPredictorMetered } from './predictor.ts';
 

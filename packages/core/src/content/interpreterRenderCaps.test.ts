@@ -7,10 +7,10 @@ import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { currentMeter, withOperation } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfInteger, pdfReference } from '../object/pdfObject.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { checkRecordedSegments } from '../render/page/drawPath.ts';
 import { MAX_PATH_SEGMENTS } from '../render/path.ts';
 import { inOperation } from '../testing/inOperation.ts';

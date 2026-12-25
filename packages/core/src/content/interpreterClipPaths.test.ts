@@ -4,9 +4,9 @@ import type { InterpretOptions } from './interpreter.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { currentMeter, withOperation } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';

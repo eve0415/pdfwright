@@ -1,8 +1,8 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { HeldAccount, HeldBytes } from '../operation/heldBytes.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { DocumentInternals } from './documentInternals.ts';
 import type { ObjectChange } from './editedObjects.ts';
-import type { HeldAccount, HeldBytes } from './heldBytes.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import {

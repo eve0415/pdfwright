@@ -6,18 +6,18 @@ import type { FunctionResolver, PdfFunction } from '../function/pdfFunction.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ObjectReader } from './defaultColorSpace.ts';
 
-import { currentMeter } from '../document/operation.ts';
 import { HeldMirror, TakenCount } from '../error/heldCount.ts';
 import { ParseError } from '../error/parseError.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { decodedData, numberOf } from '../font/fontValues.ts';
 import { boundedReal, createBoundedFunctionReader } from '../function/boundedFunction.ts';
 import { readCalculatorProgram } from '../function/calculatorFunction.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { forEachEntry } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
-import { unreadable } from './unreadable.ts';
 
 /** The colour a tint transform gives: the alternate space, as read, and its components. */
 export interface AlternateColour {

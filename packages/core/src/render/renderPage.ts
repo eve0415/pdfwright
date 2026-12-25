@@ -27,9 +27,7 @@ import {
 import { OptionalContent, selectedGroups } from '../content/optionalContent.ts';
 import { holdDocument, nestHeld } from '../document/documentHeld.ts';
 import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../document/documentInternals.ts';
-import { HeldBytes } from '../document/heldBytes.ts';
 import { inherited } from '../document/loadedPage.ts';
-import { currentMeter } from '../document/operation.ts';
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -41,6 +39,8 @@ import { FontProviderError } from '../font/glyph/fontProvider.ts';
 import { GLYPH_OUTLINE_HELD } from '../font/glyph/glyphOutlineCache.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 import { MAX_COLORANT_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
 import { KEPT_SPACES_HELD, RenderColours } from './colour/renderColour.ts';

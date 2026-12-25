@@ -1,8 +1,8 @@
 import type { RecencyLinks } from '../document/recencyMap.ts';
 import type { ReadSet } from './readSet.ts';
 
-import { currentMeter } from '../document/operation.ts';
 import { RecencyMap } from '../document/recencyMap.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 /** The counted bytes of the records a FontCache keeps of the fonts it dropped (see `FontCache`). */
 export const MAX_DROPPED_RECORD_BYTES: number = 4 * 1024 * 1024;

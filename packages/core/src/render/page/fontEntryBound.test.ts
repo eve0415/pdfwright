@@ -9,12 +9,12 @@ import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
-import { currentMeter } from '../../document/operation.ts';
 import { drawFont, outlineFont } from '../../font/drawFont.ts';
 import { FontCache } from '../../font/fontCache.ts';
 import { fontOutlines } from '../../font/glyph/fontOutlines.ts';
 import { GlyphOutlineCache } from '../../font/glyph/glyphOutlineCache.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';

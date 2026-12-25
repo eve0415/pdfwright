@@ -6,8 +6,7 @@ import type { DocumentStructure, SaveBase } from './readStructure.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { shownValue } from '../error/shownValue.ts';
-
-import { withCap, withOperation } from './operation.ts';
+import { withCap, withOperation } from '../operation/operation.ts';
 
 /** What other parts of the library read from a loaded document; the public interface does not expose it. */
 export interface DocumentInternals {

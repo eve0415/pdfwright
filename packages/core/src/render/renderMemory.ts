@@ -1,5 +1,5 @@
-import { HeldBytes } from '../document/heldBytes.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 
 interface RenderLimits {
   /** Maximum area of a pixel buffer, by default 2,097,152 pixels. */

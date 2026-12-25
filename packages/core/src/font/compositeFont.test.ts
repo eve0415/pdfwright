@@ -3,9 +3,9 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { operationBudgets, withBudgets } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { operationBudgets, withBudgets } from '../operation/operation.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 
 import { cidMetrics, cidVertical as readVertical, cidWidths as readWidths } from './compositeFont.ts';

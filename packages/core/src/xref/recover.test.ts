@@ -6,12 +6,12 @@ import type { Reconstruction } from './recover.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
-import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfDictionary, pdfName, pdfString } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES, parseObject } from '../parse/parseObject.ts';

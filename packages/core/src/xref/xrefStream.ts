@@ -4,10 +4,10 @@ import type { ByteSource } from '../parse/byteSource.ts';
 import type { IndirectObjectContext } from '../parse/indirectObject.ts';
 import type { XrefSection } from './xrefSection.ts';
 
-import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 
 import { COMPRESSED, FREE, IN_FILE, XrefEntries } from './objectIndex.ts';

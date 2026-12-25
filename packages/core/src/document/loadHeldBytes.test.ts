@@ -6,9 +6,9 @@ import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
 
-import { HeldBytes } from './heldBytes.ts';
 import { loadDocument, loadDocumentHeld } from './loadDocument.ts';
 
 // A bound no load here comes near, so that the ledger refuses nothing and its holders take through it.

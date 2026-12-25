@@ -5,8 +5,8 @@ import type { StrokeStyle } from './stroke.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { operationBudgets, withBudgets } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { operationBudgets, withBudgets } from '../operation/operation.ts';
 
 import { flattenPath } from './flatten.ts';
 import { PATH_TOLERANCE, geometryWork } from './path.ts';

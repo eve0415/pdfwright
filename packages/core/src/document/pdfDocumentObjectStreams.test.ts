@@ -12,6 +12,7 @@ import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
+import { operationBudgets, withBudgets } from '../operation/operation.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
@@ -19,7 +20,6 @@ import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { entry, keys, objectText, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
-import { operationBudgets, withBudgets } from './operation.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 

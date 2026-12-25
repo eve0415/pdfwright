@@ -4,9 +4,9 @@ import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
-import { withOperation } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { withOperation } from '../../operation/operation.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderColours } from '../colour/renderColour.ts';

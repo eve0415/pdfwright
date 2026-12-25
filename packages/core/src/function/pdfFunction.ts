@@ -2,12 +2,12 @@ import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } f
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 import type { FunctionResolver as PublicFunctionResolver, PdfFunctionReader as PublicPdfFunctionReader } from './publicFunction.ts';
 
-import { optionalCurrentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { entryNamed } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
+import { optionalCurrentMeter } from '../operation/operation.ts';
 
 import { createCalculatorFunction } from './calculatorFunction.ts';
 import { deterministicExp } from './deterministicMath.ts';

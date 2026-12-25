@@ -6,13 +6,13 @@ import type { PageEntry, TreeNode } from './pageTree.ts';
 
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 import { changedObjectBytes } from '../save/mergeSerialize.ts';
 
 import { readChange } from './editedObjects.ts';
 import { checkPageBox, createInheritedCache, inherited, readPageRectangle } from './loadedPage.ts';
-import { currentMeter } from './operation.ts';
 
 interface SavedBoxContext {
   readonly changes: ReadonlyMap<number, ObjectChange>;

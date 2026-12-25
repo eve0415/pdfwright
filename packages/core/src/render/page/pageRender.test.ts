@@ -2,11 +2,11 @@ import type { FlatPath, HeldRecords } from '../path.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { HeldBytes } from '../../document/heldBytes.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
-import { withBudgets } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { imageBytesBudget, processedBytesBudget, sourceReadBytesBudget, structureBytesBudget } from '../../error/workBudget.ts';
+import { HeldBytes } from '../../operation/heldBytes.ts';
+import { withBudgets } from '../../operation/operation.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { compositeBand } from '../composite.ts';
 import { DashPattern } from '../dash.ts';

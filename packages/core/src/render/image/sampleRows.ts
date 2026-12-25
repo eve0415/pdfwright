@@ -8,7 +8,6 @@ import type { SampleStream } from './imageDescription.ts';
 
 import { chargeImageRead } from '../../colorConvert/drainRows.ts';
 import { imageByteRows } from '../../colorConvert/imageRows.ts';
-import { chargeImage, currentMeter } from '../../document/operation.ts';
 import { allocateBytes } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { untilTruncated } from '../../error/truncatedInput.ts';
@@ -17,6 +16,7 @@ import { jpegRows, openJpegRows, readColorTransform } from '../../filter/jpegRow
 import { streamedChunks } from '../../filter/streamedChunks.ts';
 import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { chargeImage, currentMeter } from '../../operation/operation.ts';
 import { rowBytes } from '../../resample/samples.ts';
 
 const PREDICTOR = pdfName('Predictor').bytes;

@@ -6,13 +6,13 @@ import type { FilteredContent, FormVariant, LayerFilterBudget } from './filterLa
 import type { CopiedObject } from './placementHost.ts';
 
 import { MAX_EXPRESSION_DEPTH, OptionalContent } from '../../content/optionalContent.ts';
-import { unreadable } from '../../content/unreadable.ts';
+import { unreadable } from '../../error/unreadable.ts';
 import { deflateStreamBytes } from '../../flate/deflateStreamBytes.ts';
 import { latin1, nameOf } from '../../font/fontValues.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
-import { currentMeter } from '../operation.ts';
 
 import { filterLayers, LayerPlan, layerResources } from './filterLayers.ts';
 

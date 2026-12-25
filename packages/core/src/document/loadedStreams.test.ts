@@ -22,6 +22,7 @@ import { decodedData } from '../font/fontValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -29,7 +30,6 @@ import { createBudget } from './budget.ts';
 import { internalsOf, withDocumentOperation } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
 import { readDecodedStream } from './loadedStreams.ts';
-import { currentMeter } from './operation.ts';
 
 const reference = pdfReference(4, 0);
 const filter = pdfName('Filter').bytes;

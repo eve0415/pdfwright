@@ -4,9 +4,9 @@ import type { PdfEmitter } from './emitter.ts';
 import type { MergeContext } from './mergeSerialize.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { chargeImage } from '../document/operation.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { chargeImage } from '../operation/operation.ts';
 
 import { mergeSerialize } from './mergeSerialize.ts';
 

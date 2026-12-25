@@ -11,7 +11,6 @@ import { createBudget } from '../../document/budget.ts';
 import { gray } from '../../document/color.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
-import { currentMeter, withOperation } from '../../document/operation.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -20,6 +19,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { MAX_FONT_CACHE_BYTES } from '../../font/boundedFonts.ts';
 import { pt } from '../../length/length.ts';
 import { pdfDictionary, pdfReference } from '../../object/pdfObject.ts';
+import { currentMeter, withOperation } from '../../operation/operation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import {

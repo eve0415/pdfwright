@@ -14,11 +14,11 @@ import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { pdfReference } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { createBudget } from './budget.ts';
 import { loadDocument } from './loadDocument.ts';
-import { currentMeter } from './operation.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 

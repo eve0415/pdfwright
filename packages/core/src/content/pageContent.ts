@@ -1,21 +1,21 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
-import type { HeldAccount } from '../document/heldBytes.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { HeldAccount } from '../operation/heldBytes.ts';
 import type { InspectWarning, InspectWarningReason } from './inspectWarning.ts';
 
 import { holdDocument, nestHeld } from '../document/documentHeld.ts';
-import { HeldBytes } from '../document/heldBytes.ts';
 import { readDecodedStream } from '../document/loadedStreams.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { decodedBytesOrError } from '../font/fontValues.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 import { truncatedDetail } from '../warning/warningText.ts';
 
 import { InspectWarnings, MAX_INSPECT_WARNINGS, inspectWarning } from './inspectWarning.ts';
-import { unreadable } from './unreadable.ts';
 
 const CONTENTS = pdfName('Contents').bytes;
 

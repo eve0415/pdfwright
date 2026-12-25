@@ -26,11 +26,11 @@ import { cloneDirect } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
 import { isSourceStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
+import { currentMeter, runningMeter } from '../operation/operation.ts';
 
 import { documentHolders, ensureEnclosingHeld } from './documentHeld.ts';
 import { heldBytesCap } from './documentInternals.ts';
 import { FilterOutputMeter, isIndirectReadObserver, observedFollow, resolveStream } from './loadedStreams.ts';
-import { currentMeter, runningMeter } from './operation.ts';
 
 /** Options for reading an image's rows. An invalid value throws InvalidArgumentError with reason `stream-options`. */
 export interface ImageRowsOptions {

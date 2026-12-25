@@ -18,9 +18,9 @@ import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { cloneDirect, copyObject } from '../object/cloneObject.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 import { appendPageContent } from './appendContent.ts';
-import { currentMeter } from './operation.ts';
 import { pageGeometry } from './pageGeometry.ts';
 import { addPageResource } from './pageResources.ts';
 import { rect } from './rect.ts';

@@ -8,7 +8,6 @@ import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
-import { operationBudgets, withBudgets } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -17,6 +16,7 @@ import { deflateZlib } from '../../flate/deflate.ts';
 import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
 import { decodedBytes } from '../../font/fontValues.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
+import { operationBudgets, withBudgets } from '../../operation/operation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';

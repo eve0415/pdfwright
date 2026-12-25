@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { PdfDictionaryEntries } from '../object/pdfObject.ts';
+import { operationBudgets, withBudgets } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
@@ -13,7 +14,6 @@ import { textPdfBytes } from '../testing/textPdf.ts';
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
 import { LoadLog } from './loadLog.ts';
-import { operationBudgets, withBudgets } from './operation.ts';
 import { readFromChain, versionNumber } from './readStructure.ts';
 
 const pdf = buildPdf([

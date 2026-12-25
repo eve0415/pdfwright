@@ -7,10 +7,10 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
-import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeStream, decodeStreamBytes } from '../filter/decodeStream.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 export type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 

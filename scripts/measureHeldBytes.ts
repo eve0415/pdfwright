@@ -8,8 +8,8 @@ import { once } from 'node:events';
 import { text } from 'node:stream/consumers';
 
 import { createBudget } from '../packages/core/src/document/budget.ts';
-import { HeldBytes } from '../packages/core/src/document/heldBytes.ts';
 import { loadDocument } from '../packages/core/src/document/loadDocument.ts';
+import { HeldBytes } from '../packages/core/src/operation/heldBytes.ts';
 import { renderPage, renderPageInterpreted } from '../packages/core/src/render/renderPage.ts';
 import { buildPdf, streamBody } from '../packages/core/src/testing/pdfBuilder.ts';
 

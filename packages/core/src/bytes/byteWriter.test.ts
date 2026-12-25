@@ -1,8 +1,8 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { HeldBytes } from '../document/heldBytes.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 
 import { ByteWriter } from './byteWriter.ts';
 

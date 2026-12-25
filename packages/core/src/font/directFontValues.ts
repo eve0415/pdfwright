@@ -3,8 +3,8 @@ import type { FontModel } from './fontModel.ts';
 import type { FontValueComparison } from './fontValueComparison.ts';
 import type { WrittenForm } from './writtenForm.ts';
 
-import { currentMeter } from '../document/operation.ts';
 import { WorkBudget } from '../error/workBudget.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 import { compareFontValues, compareWithForm, keptDictionaryForm, MAX_COMPARED_FONT_STEPS, NO_FORM } from './fontValueComparison.ts';
 

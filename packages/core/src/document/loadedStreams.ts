@@ -5,8 +5,8 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
+import type { CallbackResult } from '../operation/deferredResult.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
-import type { CallbackResult } from './deferredResult.ts';
 import type { DocumentInternals } from './documentInternals.ts';
 import type { EditedObjects } from './editedObjects.ts';
 
@@ -18,11 +18,11 @@ import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
 import { chargeSourceCopy, memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
+import { absorbRejection, deferred } from '../operation/deferredResult.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
+import { currentMeter } from '../operation/operation.ts';
 
-import { absorbRejection, deferred } from './deferredResult.ts';
 import { holdDocument, nestHeld } from './documentHeld.ts';
-import { HeldBytes } from './heldBytes.ts';
-import { currentMeter } from './operation.ts';
 
 /** Options for a decoded stream read. An invalid value throws InvalidArgumentError with reason `stream-options`. */
 export interface DecodeStreamOptions {

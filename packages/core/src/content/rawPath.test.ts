@@ -2,8 +2,8 @@ import type { RawPath } from './rawPath.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 
 import { MAX_PATH_POINTS, PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE, PathRecorder } from './rawPath.ts';
 

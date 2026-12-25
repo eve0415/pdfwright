@@ -22,6 +22,7 @@ import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { decodeJpeg, decodeJpegRows } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
+import { operationBudgets, withBudgets } from '../operation/operation.ts';
 import {
   AC_EOB,
   acBandJpeg,
@@ -46,7 +47,6 @@ import { internalsOf, withDocumentOperation } from './documentInternals.ts';
 import { openImageRows } from './imageRows.ts';
 import { loadDocument } from './loadDocument.ts';
 import { readDecodedStream } from './loadedStreams.ts';
-import { operationBudgets, withBudgets } from './operation.ts';
 
 const source = buildPdf([
   {

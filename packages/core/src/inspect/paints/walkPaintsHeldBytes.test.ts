@@ -5,10 +5,10 @@ import type { PagePaint, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
 import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
-import { HeldBytes } from '../../document/heldBytes.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { HeldBytes } from '../../operation/heldBytes.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { extractText } from '../text/extractText.ts';

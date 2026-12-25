@@ -5,8 +5,8 @@ import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
-import { currentMeter } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../../testing/textPdf.ts';

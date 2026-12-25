@@ -2,8 +2,8 @@ import type { CidMappings, UnicodeMappings, UnicodeText } from './codeMappings.t
 import type { CMapCode } from './mappingTable.ts';
 import type { CidSystemInfo, ParsedCMap } from './parseCMap.ts';
 
-import { currentMeter } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { currentMeter } from '../../operation/operation.ts';
 
 import { MAX_CMAP_ENTRIES } from './parseCMap.ts';
 

@@ -3,10 +3,10 @@ import type { PdfObject } from '../object/pdfObject.ts';
 import type { WrittenForm } from './writtenForm.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
-import { currentMeter } from '../document/operation.ts';
 import { WorkBudget } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfDictionary } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 import { writtenForm } from './writtenForm.ts';
 
