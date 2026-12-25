@@ -626,7 +626,9 @@ const formRecord = (
   chunks: ReadonlyArray<Uint8Array>,
   layers: PlacedOptionalContent,
   expression: boolean,
+  createdGroups: ReadonlyArray<PdfReference>,
 ): FormRecord => ({
+  createdGroups,
   // ISO 32000-1:2008, Tables 98, 99 and 101 distinguish optional content from visibility expressions and locks.
   optionalContentVersion: expression || layers.groups.some(group => group.locked) ? 16 : layers.used ? 15 : 0,
   build: objects => materialize(at, entries, chunks, layers, objects),
@@ -714,10 +716,17 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       throw new ParseError('the effective page Resources is not a dictionary', 0);
     }
     // One handle for each target group: the one an earlier placement made for the group, or a new one that the target keeps once this call succeeds.
+    // A document placing itself reaches its own groups, and one created in it has a handle already.
     const known = placementHostOf(target)?.optionalGroups;
+    const createdGroups: Array<PdfReference> = [];
     const handles = new Map<number, PdfOptionalContentGroup>();
     const groups = layers.reported.map(({ id, source, name, state, added }) => {
-      const handle: PdfOptionalContentGroup = known?.get(id) ?? Object.freeze({ kind: 'PdfOptionalContentGroup' });
+      const created = layers.originals.has(id) ? records.createdGroups.get(source.objectNumber) : undefined;
+      const reference = created === undefined ? undefined : records.optionalContentGroups.get(created);
+      if (reference !== undefined) {
+        createdGroups.push(reference);
+      }
+      const handle: PdfOptionalContentGroup = created ?? known?.get(id) ?? Object.freeze({ kind: 'PdfOptionalContentGroup' });
       handles.set(id, handle);
       return { source, name, state, added, target: handle };
     });
@@ -771,7 +780,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       },
     };
     const handle: PdfForm = Object.freeze({ kind: 'PdfForm', width, height, placement: report });
-    return { handle, record: formRecord(copies.at, entries, contents.chunks, layers, features.expression), layers, handles, at: copies.at };
+    return { handle, record: formRecord(copies.at, entries, contents.chunks, layers, features.expression, createdGroups), layers, handles, at: copies.at };
   };
   const { handle, record, layers, handles, at } = preparePageCopy(
     target,
@@ -787,7 +796,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
   );
   const known = placementHostFor(target).optionalGroups;
   for (const [id, group] of handles) {
-    if (!known.has(id)) {
+    if (!known.has(id) && !records.optionalContentGroups.has(group)) {
       known.set(id, group);
       records.placedOptionalContentGroups.set(group, placedGroupRecord(at, layers, record, id));
     }

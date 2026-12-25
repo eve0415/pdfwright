@@ -59,6 +59,7 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
     groups: new WeakMap(),
     optionalContentGroups: new WeakMap(),
     placedOptionalContentGroups: new WeakMap(),
+    createdGroups: new Map(),
     forms: new WeakMap(),
     fonts: fontHost.records,
     fontCommits: fontHost.commits,

@@ -12,7 +12,7 @@ import { pdfArray, pdfDictionary, pdfName, pdfString } from '../object/pdfObject
 import { currentMeter } from '../operation/operation.ts';
 import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 
-import { defaultOrder, withoutGroups } from './writeOptionalContent.ts';
+import { defaultOrder, pushAll, withoutGroups } from './writeOptionalContent.ts';
 
 // This module adds one plain group at a time and stays apart from the merge of a placement's optional content in place/, so that loading a document bundles no page copier.
 
@@ -80,6 +80,31 @@ const considersView = (read: Read, configuration: PdfDictionaryEntries): boolean
   return names.includes('View') || names.includes('All');
 };
 
+// Whether the configuration names the object number already. Such a reference reads as null while no object has the number (7.3.10), and would come to mean the created group.
+const mentions = (read: Read, configuration: PdfDirectObject | undefined, number: number): boolean => {
+  const pending = [configuration];
+  const visited = new Set<number>();
+  while (pending.length > 0) {
+    const item = pending.pop();
+    if (item?.kind === 'reference') {
+      if (item.objectNumber === number) {
+        return true;
+      }
+      if (visited.has(item.objectNumber)) {
+        continue;
+      }
+      visited.add(item.objectNumber);
+    }
+    const value = read(item);
+    const members = value?.kind === 'array' ? value.items : value?.kind === 'dictionary' ? [...value.entries.entries()].map(([, member]) => member) : [];
+    currentMeter().charge(members.length * VALUE_WEIGHT);
+    for (const member of members) {
+      pending.push(member);
+    }
+  }
+  return false;
+};
+
 const append = (read: Read, entries: PdfDictionaryEntries, key: Uint8Array, group: PdfReference): void => {
   entries.set(key, pdfArray([...itemsOf(read, entries.get(key)), group]));
 };
@@ -99,10 +124,13 @@ export const listCreatedGroup =
       conflict('the document catalog writes a key twice');
     }
     const { reference } = group;
+    if (mentions(read, catalog.get(PROPERTIES), reference.objectNumber)) {
+      conflict("the file's optional content configuration names an absent object");
+    }
     const properties = parsedDictionaryEntries([...(entriesOf(read, catalog.get(PROPERTIES))?.entries() ?? [])]);
     const listed = itemsOf(read, properties.get(GROUPS));
     const own = read(reference);
-    if (own !== undefined && listed.some(item => item.kind === 'reference' && deepEqual(read(item) ?? { kind: 'null' }, own, 'strict'))) {
+    if (own !== undefined && listed.some(item => item.kind === 'reference' && deepEqual(read(item) ?? { kind: 'null' }, own, 'lenient'))) {
       separate();
     }
     const state = (configuration: PdfDictionaryEntries): PdfDictionaryEntries => {
@@ -110,8 +138,13 @@ export const listCreatedGroup =
         conflict('a configuration of the file ignores the View intent, which a created group has');
       }
       const next = parsedDictionaryEntries([...configuration.entries()]);
-      append(read, next, group.visible ? ON : OFF, reference);
-      if (read(next.get(ORDER)) !== undefined) {
+      // First, since Poppler reads such an array only up to a member that is not a reference.
+      const states = group.visible ? ON : OFF;
+      next.set(states, pdfArray([reference, ...itemsOf(read, next.get(states))]));
+      if (read(next.get(ORDER)) === undefined) {
+        // An entry that reads as null is no entry (7.3.7), and a later merge tests for the key.
+        next.delete(ORDER);
+      } else {
         append(read, next, ORDER, reference);
       }
       return next;
@@ -165,19 +198,57 @@ export interface LoadedLayers {
 export const orderAwaits = ({ written }: LoadedLayers, copies: ReadonlyMap<object, number>): boolean =>
   written !== undefined && [...written.order.placed].some(group => !written.listed.has(group) && group.reference(copies) !== undefined);
 
-// Whether an Order item names one of the groups, itself or in the arrays nested directly in it.
-const names = (item: PdfDirectObject, groups: ReadonlySet<number>): boolean =>
-  item.kind === 'reference' ? groups.has(item.objectNumber) : item.kind === 'array' && item.items.some(nested => names(nested, groups));
+// The depth of Order arrays `listOptionalContent` reads.
+const MAX_ORDER_DEPTH = 32;
 
-// The items without the moved groups. Those before the first one that names such a group are kept as written, whatever they nest; the merge and this module add only at the end.
-const withoutMoved = (items: ReadonlyArray<PdfDirectObject>, moved: ReadonlySet<number>): ReadonlyArray<PdfDirectObject> => {
-  const first = items.findIndex(item => names(item, moved));
-  if (first === -1) {
-    return items;
+// An Order item with the arrays and labels it reaches through references written in place, when it names a moved group; undefined when it names none, so that the file's own item stays as written.
+const naming = (read: Read, item: PdfDirectObject, moved: ReadonlySet<number>, depth = 0): PdfDirectObject | undefined => {
+  if (item.kind === 'reference' && moved.has(item.objectNumber)) {
+    return item;
   }
-  // The array of a group's children is read with the group before it (Table 101).
-  const start = first > 0 && items[first]?.kind === 'array' && items[first - 1]?.kind === 'reference' ? first - 1 : first;
-  return [...items.slice(0, start), ...withoutGroups(items.slice(start), moved)];
+  const value = item.kind === 'reference' ? read(item) : item;
+  if (value?.kind !== 'array' || depth === MAX_ORDER_DEPTH) {
+    return undefined;
+  }
+  currentMeter().charge(value.items.length * VALUE_WEIGHT);
+  const named = value.items.map(nested => naming(read, nested, moved, depth + 1));
+  if (named.every(nested => nested === undefined)) {
+    return undefined;
+  }
+  return pdfArray(
+    value.items.map((nested, index): PdfDirectObject => {
+      const label = index === 0 && nested.kind === 'reference' ? read(nested) : undefined;
+      return named[index] ?? (label?.kind === 'string' ? label : nested);
+    }),
+  );
+};
+
+// The items without the moved groups; an item that names none is kept as written.
+const withoutMoved = (read: Read, items: ReadonlyArray<PdfDirectObject>, moved: ReadonlySet<number>): ReadonlyArray<PdfDirectObject> => {
+  const kept: Array<PdfDirectObject> = [];
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    const named = item === undefined ? undefined : naming(read, item, moved);
+    if (item === undefined || named === undefined) {
+      pushAll(kept, item === undefined ? [] : [item]);
+    } else if (named.kind !== 'array') {
+      // ISO 32000-1:2008, 8.11.4.3, Table 101: an array without a label after a group nests under it, and takes the place of a group that moves.
+      const next = items[index + 1];
+      const children = read(next);
+      const [head] = children?.kind === 'array' ? children.items : [];
+      if (next !== undefined && children?.kind === 'array' && read(head)?.kind !== 'string') {
+        const nested = naming(read, next, moved);
+        pushAll(kept, withoutGroups(nested?.kind === 'array' ? nested.items : children.items, moved));
+        index++;
+      }
+    } else if (named.items[0]?.kind === 'string') {
+      pushAll(kept, withoutGroups([named], moved));
+    } else {
+      const rest = withoutGroups(named.items, moved);
+      pushAll(kept, rest.length === 0 ? [] : [pdfArray(rest)]);
+    }
+  }
+  return kept;
 };
 
 /**
@@ -187,8 +258,7 @@ const withoutMoved = (items: ReadonlyArray<PdfDirectObject>, moved: ReadonlySet<
 export const orderLoadedGroups =
   (layers: LoadedLayers, order: OptionalContentOrderRecord, copies: ReadonlyMap<object, number>): FormCatalogEdit =>
   (catalog, objects) => {
-    const read = (value: PdfDirectObject | undefined): PdfObject | undefined =>
-      value?.kind === 'reference' ? objects.resolve(value.objectNumber, value.generation) : value;
+    const read = reader(objects);
     const properties = dictionaryOf(read(catalog.get(PROPERTIES)));
     const defaults = dictionaryOf(read(properties?.get(DEFAULT)));
     const placed = new Set([...(layers.written?.placed ?? []), ...order.placed]);
@@ -213,6 +283,7 @@ export const orderLoadedGroups =
     const all = read(properties.get(GROUPS));
     const held = current?.kind === 'array' ? current.items : all?.kind === 'array' ? all.items : [];
     const kept = withoutMoved(
+      read,
       held.filter(item => layers.written?.items.has(item) !== true),
       moved,
     );

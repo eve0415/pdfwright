@@ -64,6 +64,8 @@ export interface DocumentRecords {
   optionalContentGroups: WeakMap<PdfOptionalContentGroup, PdfReference>;
   /** The target groups the placements into the document carry, by the handle their reports give. */
   placedOptionalContentGroups: WeakMap<PdfOptionalContentGroup, PlacedGroupRecord>;
+  /** The groups created in a loaded document by object number, which a placement of the document's own page reports by the same handles. */
+  readonly createdGroups: Map<number, PdfOptionalContentGroup>;
   fonts: WeakMap<PdfFont, FontFace>;
   /** The FontHost's commit counts, which showing text updates. */
   fontCommits: { uses: number; draws: number; appends: number };
@@ -142,10 +144,11 @@ export const imageRecord = (records: DocumentRecords, image: PdfImage): ImageRec
 const namesUndone = ({ undone }: DocumentRecords, resources: ResourceRecord): boolean => {
   const pending = new Set([resources]);
   // A Set visits the groups added while it is walked, and each once.
-  for (const { colorSpaces, optionalContentGroups, groups } of pending) {
+  for (const { colorSpaces, optionalContentGroups, forms, groups } of pending) {
     if (
       [...colorSpaces.values()].some(({ space }) => space.kind === 'ICCBased' && undone.has(space.record)) ||
-      [...optionalContentGroups.keys()].some(target => undone.has(target))
+      [...optionalContentGroups.keys()].some(target => undone.has(target)) ||
+      [...forms.keys()].some(form => form.createdGroups.some(reference => undone.has(reference)))
     ) {
       return true;
     }

@@ -1,4 +1,5 @@
 import type { ContentBuilder } from './contentBuilder.ts';
+import type { PdfForm } from './formRecord.ts';
 import type { PdfGroup } from './group.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
@@ -140,6 +141,31 @@ describe('layers of a loaded document', () => {
     expect(painted(saved)).toStrictEqual([true, false, false]);
   });
 
+  it.each(['/OFF[13 0 R]', '/Locked[13 0 R]', '/Order[[(Set) 13 0 R]]'])('refuses a configuration that names the new number already in %s', entry => {
+    // The objects end at 12, so the number 13 is free and reads as null.
+    const document = layered('/OCProperties<</OCGs[10 0 R]/D<<' + entry + '>>>>');
+    const before = properties(document);
+    const create = (): void => {
+      document.optionalContentGroup('New');
+    };
+    expect(create).toThrow(UnsupportedFeatureError);
+    expect(create).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+    expect(properties(document)).toBe(before);
+  });
+
+  it('lists its state before a member of the array that some readers stop at', () => {
+    const document = layered(CONFIGURED, [{ number: 20, body: '<</OFF[null 11 0 R]>>' }]);
+    document.optionalContentGroup('New', { visible: false });
+    expect(properties(document)).toMatch(/\/OFF\[\d+ 0 R null 11 0 R\]/u);
+  });
+
+  it('sets apart a group whose equal is written with a hexadecimal name', () => {
+    const document = layered('/OCProperties<</OCGs[21 0 R]/D<</OFF[21 0 R]>>>>', [{ number: 21, body: '<</Type/OCG/Name<58>>>' }]);
+    document.optionalContentGroup('X');
+    const texts = listOptionalContent(document).groups.map(group => objectText(document.get(group.reference)).includes('/Usage'));
+    expect(texts).toStrictEqual([false, true]);
+  });
+
   it('refuses a configuration for another intent and leaves the file as it was', () => {
     const document = layered(CONFIGURED, [{ number: 20, body: '<</Intent/Design/Order[10 0 R]>>' }]);
     const before = properties(document);
@@ -276,6 +302,79 @@ describe('layer order of a loaded document', () => {
       ['Own', 'Placed'],
       ['Placed', 'Own'],
     ]);
+  });
+
+  it('keeps the tree after a placement drawn later that it does not name, as setting it again would', () => {
+    const { document, own, form } = placing();
+    const order = [{ label: 'Set', children: [own] }];
+    document.optionalContentOrder(order);
+    document.page(0).appendContent(content => {
+      content.form(form, [1, 0, 0, 1, 0, 0]);
+    });
+    const drawn = orderNames(document);
+    document.optionalContentOrder(order);
+    expect([drawn, orderNames(document)]).toStrictEqual([
+      ['Placed', ['(Set)', 'Own']],
+      ['Placed', ['(Set)', 'Own']],
+    ]);
+  });
+
+  it('reports a created layer by its own handle when the document places its page into itself, and forgets the form with an undone one', () => {
+    const document = layered('');
+    const page = document.page(0);
+    const layer = document.optionalContentGroup('Own');
+    page.appendContent(content => {
+      content.optionalContent(layer, block(0));
+    });
+    const form = placePage(document, document, 0);
+    expect(form.placement.optionalContent.groups.map(group => group.target === layer)).toStrictEqual([true]);
+    const lost: Array<PdfForm> = [];
+    expect(() => {
+      page.appendContent(() => {
+        const gone = document.optionalContentGroup('Gone');
+        page.appendContent(content => {
+          content.optionalContent(gone, block(10));
+        });
+        lost.push(placePage(document, document, 0));
+        throw new RangeError('stop');
+      });
+    }).toThrow(RangeError);
+    // Takes the number of the undone layer.
+    document.optionalContentGroup('Other', { visible: false });
+    expect(lost).toHaveLength(1);
+    const draw = (forms: ReadonlyArray<PdfForm>) => (): void => {
+      page.appendContent(content => {
+        for (const placed of forms) {
+          content.form(placed, [1, 0, 0, 1, 0, 0]);
+        }
+      });
+    };
+    expect(draw(lost)).toThrow(ValidationError);
+    expect(draw([form])).not.toThrow();
+  });
+
+  it("moves a group of the file out of the file's own nested items, leaving the rest as written", () => {
+    // The label and the arrays are indirect, and the page draws under group 10.
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[10 0 R 11 0 R 12 0 R]/D<</Order[11 0 R 21 0 R[(Bare)]12 0 R]>>>>>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 30 20]/Resources<</Properties<</L 10 0 R>>>>/Contents 4 0 R>>' },
+            { number: 4, body: streamBody('', '/OC /L BDC 0 0 5 5 re f EMC') },
+            ...['A', 'B', 'C'].map((name, index) => ({ number: 10 + index, body: `<</Type/OCG/Name(${name})>>` })),
+            { number: 21, body: '[22 0 R 10 0 R[12 0 R]]' },
+            { number: 22, body: '(Set)' },
+          ],
+        },
+      ]).bytes,
+    );
+    const [target] = placePage(document, document, 0).placement.optionalContent.groups.map(group => group.target);
+    document.optionalContentOrder(target === undefined ? [] : [target]);
+    expect(orderNames(reopened(document))).toStrictEqual(['B', ['(Set)', 'C'], ['(Bare)'], 'C', 'A']);
   });
 
   it('applies an order set in the append that first draws a placed group it names', () => {

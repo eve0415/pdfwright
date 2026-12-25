@@ -239,7 +239,7 @@ export const defaultOrder = (
 const unwritten = (): undefined => undefined;
 
 // Pushed one by one, since a spread call is bounded by the engine's argument limit.
-const pushAll = (target: Array<PdfDirectObject>, items: ReadonlyArray<PdfDirectObject>): void => {
+export const pushAll = (target: Array<PdfDirectObject>, items: ReadonlyArray<PdfDirectObject>): void => {
   for (const item of items) {
     target.push(item);
   }

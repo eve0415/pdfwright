@@ -648,6 +648,7 @@ class LoadedPdf implements LoadedDocument {
         this.layers.groups.push(group);
         this.layerHandles.push(handle);
         this.handles.records.optionalContentGroups.set(handle, group.reference);
+        this.handles.records.createdGroups.set(group.reference.objectNumber, handle);
       });
     }, 'defer');
     return handle;
@@ -726,11 +727,12 @@ class LoadedPdf implements LoadedDocument {
       this.features.iccBased = iccBased;
       this.features.optionalContentVersion = optionalContentVersion;
       this.layers.groups.length = layers.groups;
-      const { optionalContentGroups, undone } = this.handles.records;
+      const { createdGroups, optionalContentGroups, undone } = this.handles.records;
       for (const handle of this.layerHandles.splice(layers.groups)) {
         const reference = optionalContentGroups.get(handle);
         if (reference !== undefined) {
           undone.add(reference);
+          createdGroups.delete(reference.objectNumber);
         }
         optionalContentGroups.delete(handle);
       }
@@ -789,10 +791,11 @@ class LoadedPdf implements LoadedDocument {
       appendContent: (content, options) => {
         this.operation(() => {
           this.undoneOnFailure(() => {
+            const placements = this.placed.registeredOptionalContent.size;
             page.appendContent(content, options);
-            // A placed group the order names is written by the first content that draws it, and takes its place in the tree then.
+            // A placed group is written by the first content that draws it: one the order names takes its place in the tree then, and the tree follows any other.
             const { written } = this.layers;
-            if (written !== undefined && orderAwaits(this.layers, this.placed.copiedNumbers)) {
+            if (written !== undefined && (this.placed.registeredOptionalContent.size > placements || orderAwaits(this.layers, this.placed.copiedNumbers))) {
               this.updateCatalog(orderLoadedGroups(this.layers, written.order, this.placed.copiedNumbers));
             }
           });
