@@ -701,7 +701,7 @@ class LoadedPdf implements LoadedDocument {
     const registered = new Set(this.placed.registeredOptionalContent);
     const fontBuilds = new Map(this.fontBuilds);
     const { transparency, optionalContentVersion } = this.features;
-    const forgetSpaces = this.handles.checkpoint();
+    const forgetHandles = this.handles.checkpoint();
     const layers = { ...this.layers, groups: this.layers.groups.length };
     try {
       undoUnitsOnFailure(this.handles.fontHost, 'append', run);
@@ -725,11 +725,12 @@ class LoadedPdf implements LoadedDocument {
       }
       this.features.transparency = transparency;
       this.features.optionalContentVersion = optionalContentVersion;
-      forgetSpaces();
       this.layers.groups.length = layers.groups;
-      for (const handle of this.layerHandles.splice(layers.groups)) {
+      const undoneLayers = this.layerHandles.splice(layers.groups);
+      for (const handle of undoneLayers) {
         this.handles.records.optionalContentGroups.delete(handle);
       }
+      forgetHandles(undoneLayers.length > 0);
       this.layers.order = layers.order;
       this.layers.written = layers.written;
       throw error;

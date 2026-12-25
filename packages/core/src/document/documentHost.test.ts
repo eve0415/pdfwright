@@ -1,4 +1,5 @@
 import type { ContentBuilder } from './contentBuilder.ts';
+import type { PdfGroup } from './group.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -173,6 +174,46 @@ describe('layers of a loaded document', () => {
     document.optionalContentGroup('Kept');
     document.optionalContentOrder([]);
     expect(orderNames(document)).toStrictEqual(['Kept']);
+  });
+});
+
+describe('groups created by content that throws', () => {
+  // A group drawn in a layer the failed content created would name an object the document undid.
+  it.each([
+    { name: 'one drawn in a layer created with it', withLayer: true, outcome: 'refused' },
+    { name: 'one that names nothing undone', withLayer: false, outcome: 'drawn' },
+  ])('leaves $name $outcome', ({ withLayer, outcome }) => {
+    const document = layered('');
+    const page = document.page(0);
+    const groups: Array<PdfGroup> = [];
+    expect(() => {
+      page.appendContent(() => {
+        const layer = withLayer ? document.optionalContentGroup('Lost') : undefined;
+        groups.push(
+          document.group({ bbox: mediaBox }, content => {
+            if (layer === undefined) {
+              block(0)(content);
+            } else {
+              content.optionalContent(layer, block(0));
+            }
+          }),
+        );
+        throw new RangeError('stop');
+      });
+    }).toThrow(RangeError);
+    const draw = (): string => {
+      try {
+        page.appendContent(content => {
+          for (const group of groups) {
+            content.group(group, [1, 0, 0, 1, 0, 0]);
+          }
+        });
+        return painted(reopened(document))[0] === true ? 'drawn' : 'blank';
+      } catch (error: unknown) {
+        return error instanceof ValidationError ? 'refused' : 'other';
+      }
+    };
+    expect(draw()).toBe(outcome);
   });
 });
 

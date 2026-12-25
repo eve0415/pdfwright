@@ -39,8 +39,11 @@ export interface DocumentHandles {
   iccBased: (options: IccBasedOptions) => IccBased;
   image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
-  /** Remembers the colour spaces whose objects exist now; the function returned forgets those created since, for a document that undoes the objects added since. */
-  readonly checkpoint: () => () => void;
+  /**
+   * Remembers the handles that stand for objects the document holds now, for a document that undoes the objects added since: the function returned forgets the colour spaces created since.
+   * When it forgets one, or `undone` says the document undid another object content can name, it forgets the groups created since as well, since their content may name it.
+   */
+  readonly checkpoint: () => (undone: boolean) => void;
 }
 
 export const createDocumentHandles = (options: HandleOptions): DocumentHandles => {
@@ -50,6 +53,8 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
   const images: Array<ImageRecord> = [];
   const preparedAttachments = new WeakMap<PreparedImage, Map<ImageRecord['colorSpace'], PdfImage>>();
   const groups: Array<GroupRecord> = [];
+  // The handles of `groups`, in the same order.
+  const groupHandles: Array<PdfGroup> = [];
   const fontHost = createFontHost();
   const records: DocumentRecords = {
     separations: new WeakMap(),
@@ -100,6 +105,7 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
       const record: GroupRecord = { attributes, content: data, summary, ...resources };
       records.groups.set(handle, record);
       groups.push(record);
+      groupHandles.push(handle);
       return handle;
     },
     image: (imageOptions): PdfImage => {
@@ -121,10 +127,18 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
       return handle;
     },
     checkpoint: () => {
-      const { length } = iccSpaces;
-      return () => {
-        for (const { space } of iccSpaces.splice(length)) {
+      const spaceCount = iccSpaces.length;
+      const groupCount = groups.length;
+      return undone => {
+        const spaces = iccSpaces.splice(spaceCount);
+        for (const { space } of spaces) {
           records.iccSpaces.delete(space);
+        }
+        if (undone || spaces.length > 0) {
+          groups.length = groupCount;
+          for (const handle of groupHandles.splice(groupCount)) {
+            records.groups.delete(handle);
+          }
         }
       };
     },
