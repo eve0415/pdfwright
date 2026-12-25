@@ -4,13 +4,13 @@ import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { RenderWarningReason } from '../page/renderWarnings.ts';
 
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
-import { currentMeter } from '../../document/operation.ts';
 import { HeldMirror } from '../../error/heldCount.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { nameIs } from '../../object/nameBytes.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { chargedFunction } from '../colour/renderColour.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
 import { FUNCTION_LIMITS, KEPT_SHADING_BYTES as FUNCTION_BUILD_BYTES } from '../page/paintColour.ts';

@@ -4,12 +4,12 @@ import type { PdfObject, StreamBytes } from '../object/publicObject.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
-import { currentMeter, withOperation } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { md5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfReal, pdfReference } from '../object/pdfObject.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 
 import { createPdfFunction, createPdfFunctionReader, pdfFunctionReferences } from './pdfFunction.ts';
 

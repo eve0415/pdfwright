@@ -6,10 +6,10 @@ import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../../object/streamBytes.ts';
 
 import { readMeteredContent } from '../../content/contentOperations.ts';
-import { unreadable } from '../../content/unreadable.ts';
-import { currentMeter } from '../../document/operation.ts';
+import { unreadable } from '../../error/unreadable.ts';
 import { decodedBytes, dictionaryOf, latin1 } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { currentMeter } from '../../operation/operation.ts';
 
 const XOBJECT = pdfName('XObject').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;

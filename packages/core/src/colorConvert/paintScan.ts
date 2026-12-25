@@ -19,7 +19,6 @@ import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
-import { currentMeter, mustPropagate } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -32,6 +31,7 @@ import { streamMd5 } from '../hash/streamMd5.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes, sameStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
+import { currentMeter, mustPropagate } from '../operation/operation.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { combineContentStreams } from './combinedContent.ts';

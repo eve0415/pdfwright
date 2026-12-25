@@ -5,13 +5,13 @@ import type { ObjectChange } from './editedObjects.ts';
 import { describe, expect, it } from 'vitest';
 
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 import { renderPage, renderPageInterpreted } from '../render/renderPage.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { createBudget } from './budget.ts';
 import { editedObjectsHeldBytes } from './documentHeld.ts';
 import { internalsOf } from './documentInternals.ts';
-import { HeldBytes } from './heldBytes.ts';
 import { loadDocument } from './loadDocument.ts';
 
 const OPTIONS: RenderPageOptions = { size: { kind: 'resolution', pixelsPerInch: 72 } };

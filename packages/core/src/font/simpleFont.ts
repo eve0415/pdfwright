@@ -4,8 +4,8 @@ import type { Descriptor } from './fontDescriptor.ts';
 import type { FontSubtype } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 
-import { currentMeter } from '../document/operation.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 import { STANDARD_ENCODING, SYMBOL_ENCODING, ZAPF_DINGBATS_ENCODING, namedEncoding } from './encoding/simpleEncodings.ts';
 import { latin1, nameOf, numberOf, numbersOf, withoutSubsetTag } from './fontValues.ts';

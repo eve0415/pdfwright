@@ -15,9 +15,9 @@ import { processedBytesBudget } from '../error/workBudget.ts';
 import { undoPredictor } from '../filter/predictor.ts';
 import { InflateOutput, inflateZlibInto } from '../flate/inflate.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
+import { defaultMaxProcessedBytes } from '../operation/operation.ts';
 
 import { createPreparedImage, encodeImage } from './image.ts';
-import { defaultMaxProcessedBytes } from './operation.ts';
 
 /** Flate predictor parameters with PDF defaults: predictor 1, colors 1, bitsPerComponent 8 and columns 1 (ISO 32000-1:2008, 7.4.4, Tables 8 and 10). A predictor other than 1 must match the image's row layout. */
 export interface ImageDecodeParms {

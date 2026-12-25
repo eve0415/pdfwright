@@ -14,14 +14,14 @@ import { readOptionalContentOrder } from '../../content/optionalContentOrder.ts'
 import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
 import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { documentVersion } from '../../document/documentVersion.ts';
-import { HeldBytes } from '../../document/heldBytes.ts';
-import { currentMeter } from '../../document/operation.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { nameOf } from '../../font/fontValues.ts';
 import { decodeTextString, utf8Marked } from '../../metadata/documentInfo.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { HeldBytes } from '../../operation/heldBytes.ts';
+import { currentMeter } from '../../operation/operation.ts';
 
 import { walkPages } from './optionalContentPages.ts';
 

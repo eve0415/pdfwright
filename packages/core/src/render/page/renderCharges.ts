@@ -1,6 +1,6 @@
 import type { GeometryWork } from '../path.ts';
 
-import { currentMeter } from '../../document/operation.ts';
+import { currentMeter } from '../../operation/operation.ts';
 
 /** The processed bytes each segment a flattened path or a stroke outline emits is charged: the two 8-byte coordinates of its end point. */
 export const SEGMENT_BYTES = 16;

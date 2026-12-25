@@ -4,9 +4,9 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { CidFontSubtype, DescendantFont, VerticalMetrics } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 
-import { currentMeter } from '../document/operation.ts';
 import { TakenCount } from '../error/heldCount.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 import { MappingTable } from './cmap/mappingTable.ts';
 import { decodedData, dictionaryOf, latin1, nameOf, numberOf, numbersOf } from './fontValues.ts';

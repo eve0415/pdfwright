@@ -5,9 +5,9 @@ import type { SimpleFontInput, SimpleWidths } from './simpleFont.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { operationBudgets, withBudgets } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfReference } from '../object/pdfObject.ts';
+import { operationBudgets, withBudgets } from '../operation/operation.ts';
 import { inOperation } from '../testing/inOperation.ts';
 
 import { readDescriptor } from './fontDescriptor.ts';

@@ -16,6 +16,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { PdfDictionaryEntries, pdfReference } from '../object/pdfObject.ts';
 import { heldContiguousBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { BLOCK_BYTES } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
@@ -33,7 +34,6 @@ import { createBudget } from './budget.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { loadDocument } from './loadDocument.ts';
 import { heapEstimate, ObjectStore as ObjectStoreOutsideOperation, syntaxLength } from './objectStore.ts';
-import { currentMeter, withOperation } from './operation.ts';
 
 const readSectionChain = inOperationOf(readSectionChainRaw);
 

@@ -5,11 +5,11 @@ import type { InterpretOptions } from './interpreter.ts';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { HeldBytes } from '../document/heldBytes.ts';
 import { MAX_FONT_CACHE_BYTES } from '../font/boundedFonts.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { fontDocument } from '../font/testing/fontDocument.ts';
 import { pdfReference } from '../object/pdfObject.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';

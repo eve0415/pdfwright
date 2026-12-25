@@ -2,8 +2,8 @@ import type { MarkedContent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { TextString } from '../../metadata/documentInfo.ts';
 
-import { unreadable } from '../../content/unreadable.ts';
 import { documentVersion } from '../../document/documentVersion.ts';
+import { unreadable } from '../../error/unreadable.ts';
 import { latin1 } from '../../font/fontValues.ts';
 import { decodeTextString, utf8Marked } from '../../metadata/documentInfo.ts';
 import { pdfName } from '../../object/pdfObject.ts';

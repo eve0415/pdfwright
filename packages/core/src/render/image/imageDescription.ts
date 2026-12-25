@@ -3,7 +3,6 @@ import type { StreamFilter } from '../../filter/decodeStream.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
 
-import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { LONGEST_FILTER_NAME, readStreamFilterChain } from '../../filter/decodeStream.ts';
@@ -11,6 +10,7 @@ import { MAX_FILTER_STAGES } from '../../filter/streamedChunks.ts';
 import { numberOf } from '../../font/fontValues.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { MAX_QUOTED_NAME_BYTES } from '../page/renderWarnings.ts';
 
 import { maskWords } from './imagePlan.ts';

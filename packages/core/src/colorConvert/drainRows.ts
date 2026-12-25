@@ -1,6 +1,6 @@
 import type { StreamBytes } from '../object/streamBytes.ts';
 
-import { chargeImage, currentMeter } from '../document/operation.ts';
+import { chargeImage, currentMeter } from '../operation/operation.ts';
 
 /** Decodes every row of a row iterator without keeping any, so a malformed row throws while only one row is held at a time. */
 export const drainRows = (rows: Iterator<unknown>): void => {

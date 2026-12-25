@@ -2,6 +2,8 @@ import type { StopCheck } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject, ReadonlyPdfObject as PublicReadonlyPdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
+import type { CallbackResult } from '../operation/deferredResult.ts';
+import type { OperationLimits, SourceAllowance } from '../operation/operation.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { RandomAccessSource, SourcePaging } from '../parse/sourcePages.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
@@ -9,7 +11,6 @@ import type { SaveWarning } from '../save/saveWarning.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
 import type { ContentContext, ContentFeatures } from './appendContent.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
-import type { CallbackResult } from './deferredResult.ts';
 import type { DocumentInternals } from './documentInternals.ts';
 import type { ObjectChange } from './editedObjects.ts';
 import type { FormCatalogEdit } from './formRecord.ts';
@@ -19,7 +20,6 @@ import type { ImageRows, ImageRowsOptions } from './imageRows.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { DecodedStream, DecodeStreamOptions, EncodedStream } from './loadedStreams.ts';
 import type { ObjectStore } from './objectStore.ts';
-import type { OperationLimits, SourceAllowance } from './operation.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, LoadPathProbe, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
 import type { ResourceNumbers } from './resourceRecord.ts';
@@ -39,6 +39,21 @@ import { cloneDictionaryShallow, parsedDictionaryEntries } from '../object/pdfDi
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
 import { chargeSourceCopy } from '../object/streamBytes.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
+import {
+  chargeSourceRead,
+  currentMeter,
+  defaultMaxImageBytes,
+  defaultMaxProcessedBytes,
+  isStopCallback,
+  mustPropagate,
+  observeCalls,
+  operationSpent,
+  readInSteps,
+  registerSourceOwner,
+  stopCheck,
+  withOperation,
+} from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
@@ -59,27 +74,12 @@ import { internalsOf, registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
-import { HeldBytes } from './heldBytes.ts';
 import { imageRowsHeld, imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
 import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { holdLoad } from './loadHeld.ts';
 import { LoadLog } from './loadLog.ts';
 import { defaultMaxPinnedObjectStreamBytes } from './objectStore.ts';
-import {
-  chargeSourceRead,
-  currentMeter,
-  defaultMaxImageBytes,
-  defaultMaxProcessedBytes,
-  isStopCallback,
-  mustPropagate,
-  observeCalls,
-  operationSpent,
-  readInSteps,
-  registerSourceOwner,
-  stopCheck,
-  withOperation,
-} from './operation.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';

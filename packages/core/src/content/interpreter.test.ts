@@ -20,11 +20,11 @@ import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { currentMeter, withOperation } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { FontCache } from '../font/fontCache.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';

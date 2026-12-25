@@ -4,8 +4,8 @@ import type { Token } from '../parse/lexer.ts';
 import type { EntryType } from './objectIndex.ts';
 import type { XrefSection } from './xrefSection.ts';
 
-import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 

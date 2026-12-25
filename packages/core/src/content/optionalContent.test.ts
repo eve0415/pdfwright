@@ -7,10 +7,10 @@ import type { Membership, OptionalContentReading } from './optionalContent.ts';
 import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
-import { operationBudgets, withBudgets, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { operationBudgets, withBudgets, withOperation } from '../operation/operation.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { textPdf } from '../testing/textPdf.ts';
 import { loadMisplaced, unreadableContentInternals } from '../testing/unreadableContent.ts';

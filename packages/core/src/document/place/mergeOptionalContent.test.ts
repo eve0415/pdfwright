@@ -22,9 +22,9 @@ import {
   rect,
   walkPaints,
 } from '../../index.ts';
+import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from '../../operation/operation.ts';
 import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { withDocumentOperation } from '../documentInternals.ts';
-import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from '../operation.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
 const box = rect(pt(0), pt(0), pt(100), pt(100));

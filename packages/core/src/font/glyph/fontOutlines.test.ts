@@ -11,9 +11,9 @@ import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../../document/documentInternals.ts';
-import { currentMeter } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { charstringPowerOfTwo, dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';

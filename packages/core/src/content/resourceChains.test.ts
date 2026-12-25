@@ -7,7 +7,7 @@ import { renderPage } from '@pdfwright/core/render';
 import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
-import { currentMeter, withOperation } from '../document/operation.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';

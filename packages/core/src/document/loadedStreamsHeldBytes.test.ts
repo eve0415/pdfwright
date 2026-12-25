@@ -7,11 +7,11 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pdfReference } from '../object/pdfObject.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { createBudget } from './budget.ts';
 import { internalsOf, withDocumentOperation } from './documentInternals.ts';
-import { HeldBytes } from './heldBytes.ts';
 import { loadDocument } from './loadDocument.ts';
 import { readDecodedStream } from './loadedStreams.ts';
 

@@ -25,6 +25,7 @@ import { pt } from '../../length/length.ts';
 import { setMetadata } from '../../metadata/setMetadata.ts';
 import { PdfDictionaryEntries, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { streamSpans } from '../../object/streamBytes.ts';
+import { currentMeter, withOperation } from '../../operation/operation.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
@@ -33,7 +34,6 @@ import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { internalsOf } from '../documentInternals.ts';
 import { fontHostOf } from '../fontRecord.ts';
 import { loadDocument } from '../loadDocument.ts';
-import { currentMeter, withOperation } from '../operation.ts';
 import { createDocument } from '../pdfDocument.ts';
 import { rect } from '../rect.ts';
 

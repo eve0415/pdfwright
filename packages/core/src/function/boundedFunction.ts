@@ -3,9 +3,9 @@ import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { CalculatorWord } from './calculatorFunction.ts';
 import type { EntryReader, FunctionResolver } from './pdfFunction.ts';
 
-import { currentMeter } from '../document/operation.ts';
 import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { calculatorNumber } from '../parse/numberSpelling.ts';
 
 import { readCalculatorProgram } from './calculatorFunction.ts';

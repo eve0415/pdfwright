@@ -8,7 +8,6 @@ import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { internalsOf } from '../document/documentInternals.ts';
-import { chargeImage } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -19,6 +18,7 @@ import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
+import { chargeImage } from '../operation/operation.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';

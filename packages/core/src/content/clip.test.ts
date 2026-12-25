@@ -4,8 +4,8 @@ import type { Matrix } from './matrix.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 
 import { Clip, rectanglePath } from './clip.ts';

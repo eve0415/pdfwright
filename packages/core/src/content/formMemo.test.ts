@@ -3,9 +3,9 @@ import type { ColorSpaceUse, GraphicsState, PatternUse } from './interpreter.ts'
 
 import { describe, expect, it } from 'vitest';
 
-import { HeldBytes } from '../document/heldBytes.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';

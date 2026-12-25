@@ -17,6 +17,7 @@ import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
@@ -29,7 +30,6 @@ import { EditedObjects } from './editedObjects.ts';
 import { keys } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { ObjectStore } from './objectStore.ts';
-import { currentMeter, withOperation } from './operation.ts';
 
 const source = (): TestPdf =>
   buildPdf([

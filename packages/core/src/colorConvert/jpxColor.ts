@@ -3,12 +3,12 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { byteAt, byteRange, byteView } from '../bytes/spanView.ts';
-import { currentMeter } from '../document/operation.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { parseBorrowedIccProfile } from '../icc/iccProfile.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 interface Box {
   readonly type: string;

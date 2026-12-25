@@ -3,8 +3,8 @@ import type { CachedGlyphResult } from './glyphOutlineCache.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { HeldBytes } from '../../document/heldBytes.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { HeldBytes } from '../../operation/heldBytes.ts';
 
 import { cachedBytes, cachedFontBytes, DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, GlyphOutlineCache } from './glyphOutlineCache.ts';
 

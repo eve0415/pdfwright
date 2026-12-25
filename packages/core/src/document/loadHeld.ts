@@ -1,10 +1,9 @@
+import type { HeldAccount, HeldBytes } from '../operation/heldBytes.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { EndstreamIndex } from '../parse/endstreamIndex.ts';
-import type { HeldAccount, HeldBytes } from './heldBytes.ts';
 
 import { countParseStrings } from '../error/heldCount.ts';
-
-import { operationKey } from './operation.ts';
+import { operationKey } from '../operation/operation.ts';
 
 /** The bytes the cross-reference index holds for each object number it has an entry for (docs/rendering.md, A document read from a random-access source). */
 export const XREF_ENTRY_BYTES = 16;

@@ -6,11 +6,11 @@ import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { withOperation } from '../document/operation.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { withOperation } from '../operation/operation.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';

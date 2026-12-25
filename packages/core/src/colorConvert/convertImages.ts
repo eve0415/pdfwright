@@ -16,7 +16,6 @@ import type { SourceSpace } from './sourceSpace.ts';
 
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
-import { chargeImage } from '../document/operation.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -30,6 +29,7 @@ import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
+import { chargeImage } from '../operation/operation.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { deleteDiscarded } from './discardedObjects.ts';

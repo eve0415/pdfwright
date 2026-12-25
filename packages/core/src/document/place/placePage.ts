@@ -13,12 +13,12 @@ import type { CopiedObject } from './placementHost.ts';
 import type { SelectedPlacement } from './selectedLayers.ts';
 
 import { selectedGroups } from '../../content/optionalContent.ts';
-import { unreadable } from '../../content/unreadable.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { unreadable } from '../../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../../error/validationError.ts';
 import { structureBytesBudget } from '../../error/workBudget.ts';
@@ -31,11 +31,11 @@ import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { isSourceStreamBytes, streamBytesFromSpans, streamDescriptorBytes, streamSpans } from '../../object/streamBytes.ts';
 import { DEFAULT_COPY_LIMITS, ValueWalk } from '../../object/valueWalk.ts';
+import { currentMeter, withinBudget } from '../../operation/operation.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { internalsOf } from '../documentInternals.ts';
 import { formRecordsOf } from '../formRecord.ts';
 import { createInheritedCache, inherited, readPlacementBoxes } from '../loadedPage.ts';
-import { currentMeter, withinBudget } from '../operation.ts';
 import { pageGeometry } from '../pageGeometry.ts';
 import { versionNumber } from '../readStructure.ts';
 

@@ -7,7 +7,6 @@ import { describe, expect, it } from 'vitest';
 
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { listColorants } from '../inspect/colorants/listColorants.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
@@ -16,6 +15,7 @@ import { extractText } from '../inspect/text/extractText.ts';
 import { matchText } from '../inspect/text/matchText.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { streamDescriptorBytes } from '../object/streamBytes.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';

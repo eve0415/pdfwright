@@ -5,9 +5,9 @@ import type { StreamSection } from './xrefStream.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';

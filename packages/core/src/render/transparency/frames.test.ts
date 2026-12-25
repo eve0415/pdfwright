@@ -8,8 +8,8 @@ import type { FrameEntry, FrameParts } from './frames.ts';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
-import { operationBudgets, withBudgets } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { operationBudgets, withBudgets } from '../../operation/operation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { compositeBand, compositeColours, compositeKnockout } from '../composite.ts';

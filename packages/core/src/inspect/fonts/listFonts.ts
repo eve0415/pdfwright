@@ -11,11 +11,11 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfO
 import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
 
 import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
-import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { unreadable } from '../../error/unreadable.ts';
 import { FontCache } from '../../font/fontCache.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { fontKey, pageResourcesOwner } from '../../font/loadFont.ts';

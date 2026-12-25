@@ -13,10 +13,9 @@ import { cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
 import { forEachEntry } from '../object/pdfDictionaryEntries.ts';
 import { inMemory } from '../object/publicObject.ts';
 import { retainStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { withTrailerChanges } from '../save/trailerCopy.ts';
 import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
-
-import { currentMeter } from './operation.ts';
 
 /** A trailer entry a save sets, or removes when the value is undefined. */
 export interface TrailerChange {

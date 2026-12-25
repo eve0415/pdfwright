@@ -22,12 +22,12 @@ import { DEFAULT_FRACTION_DIGITS } from '../../number/formatNumber.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { copySourceSpans, heldContiguousBytes, isSourceStreamBytes } from '../../object/streamBytes.ts';
+import { currentMeter, withinBudget } from '../../operation/operation.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { fontHostOf } from '../fontRecord.ts';
 import { effectiveBoxes, inherited, ownBox } from '../loadedPage.ts';
 import { heapEstimate, syntaxLength } from '../objectStore.ts';
-import { currentMeter, withinBudget } from '../operation.ts';
 
 import { copyLookup, placementHostFor, placementHostOf } from './placementHost.ts';
 

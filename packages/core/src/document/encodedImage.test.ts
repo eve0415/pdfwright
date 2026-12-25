@@ -13,6 +13,7 @@ import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { pt } from '../length/length.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 
 import { createDocumentHandles } from './documentHandles.ts';
 import { prepareFlateImage, prepareJpegImage } from './encodedImage.ts';
@@ -20,7 +21,6 @@ import { adobeSegment, blankImageJpeg, damagedImageJpeg, dnlImageJpeg, imageJpeg
 import { imageObject, prepareImage, softMaskObject } from './image.ts';
 import { entry, pageResource, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
-import { currentMeter, withOperation } from './operation.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 import { imageRecord } from './resourceRecord.ts';

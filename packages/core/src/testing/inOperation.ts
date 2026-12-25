@@ -1,4 +1,4 @@
-import { withOperation } from '../document/operation.ts';
+import { withOperation } from '../operation/operation.ts';
 
 /** Runs `run` inside an operation whose processed-bytes budget no test reaches, for a test that calls an internal function a public entry point would call inside its own operation. */
 export const inOperation = <T>(run: () => T): T =>

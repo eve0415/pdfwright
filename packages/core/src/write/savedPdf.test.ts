@@ -4,9 +4,9 @@ import type { SavedPdf } from './savedPdf.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { chargeSourceRead, currentMeter, OperationScopeError } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { chargeSourceRead, currentMeter, OperationScopeError } from '../operation/operation.ts';
 import { SourcePages } from '../parse/sourcePages.ts';
 
 import { savedPdf, streamedPdf } from './savedPdf.ts';

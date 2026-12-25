@@ -11,12 +11,12 @@ import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
-import { withOperation } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { writtenForm } from '../../font/writtenForm.ts';
 import { pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
 import { ownedCopy } from '../../object/publicObject.ts';
+import { withOperation } from '../../operation/operation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { dictNumber, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';

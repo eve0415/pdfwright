@@ -9,15 +9,15 @@ import type { PageCopy } from './copyPage.ts';
 
 import { checkOptionalContentEntries, readOptionalContentConfiguration } from '../../content/optionalContent.ts';
 import { readOptionalContentOrder } from '../../content/optionalContentOrder.ts';
-import { unreadable } from '../../content/unreadable.ts';
+import { unreadable } from '../../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { dictionaryOf, latin1, nameOf } from '../../font/fontValues.ts';
 import { decodeTextString, utf8Marked } from '../../metadata/documentInfo.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
-import { currentMeter } from '../operation.ts';
 import { versionNumber } from '../readStructure.ts';
 
 import { groupValue } from './groupValue.ts';

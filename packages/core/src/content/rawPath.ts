@@ -1,7 +1,7 @@
 import type { Matrix } from './matrix.ts';
 
-import { currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 /** A segment code of `RawPath.verbs`: a move begins a subpath at one point. */
 export const PATH_MOVE = 0;

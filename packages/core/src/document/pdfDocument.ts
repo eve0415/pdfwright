@@ -36,6 +36,7 @@ import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { retainStreamBytes, sameStreamBytes } from '../object/streamBytes.ts';
+import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from '../operation/operation.ts';
 import { readObjectStreamMode } from '../save/objectStreamWriter.ts';
 import { writeDocument } from '../write/writeDocument.ts';
 
@@ -46,7 +47,6 @@ import { registerFormRecords } from './formRecord.ts';
 import { groupObject } from './group.ts';
 import { createIccBased, iccSpaceStream } from './iccBased.ts';
 import { imageObject, softMaskObject } from './image.ts';
-import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from './operation.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
 import { rect } from './rect.ts';
 import { createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';

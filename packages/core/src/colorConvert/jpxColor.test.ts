@@ -2,8 +2,8 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { srgbProfileBytes } from '../color/srgbSource.ts';
-import { currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { atCuts, atEveryCut, cutPositions } from '../testing/streamCuts.ts';
 

@@ -1,7 +1,7 @@
 import type { StoredObject } from '../document/objectStore.ts';
-import type { OperationBudgets } from '../document/operation.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
+import type { OperationBudgets } from '../operation/operation.ts';
 import type { FileSource } from '../parse/indirectObject.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
 import type { SaveInput } from './incrementalSave.ts';
@@ -12,13 +12,13 @@ import type { Entry } from './xrefWriter.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { currentMeter, currentSourceReads, operationBudgets, withBudgets } from '../document/operation.ts';
 import { versionNumber } from '../document/readStructure.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { currentMeter, currentSourceReads, operationBudgets, withBudgets } from '../operation/operation.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 import { STREAM_END } from '../serialize/serializeObject.ts';
 import { savedPdf, streamedPdf } from '../write/savedPdf.ts';

@@ -2,11 +2,11 @@ import type { MissingAppearanceEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
 
-import { unreadable } from '../../content/unreadable.ts';
-import { currentMeter } from '../../document/operation.ts';
+import { unreadable } from '../../error/unreadable.ts';
 import { dictionaryOf, nameOf, numberOf } from '../../font/fontValues.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { annotationFlags } from '../../resourceGraph/annotationFlags.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledCount } from '../keptStateScale.ts';
 

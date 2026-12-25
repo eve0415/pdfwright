@@ -3,7 +3,7 @@ import type { ResourceLimitReason } from './resourceLimitError.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { OperationScopeError } from '../document/operation.ts';
+import { OperationScopeError } from '../operation/operation.ts';
 
 import { AllocationLengthError } from './allocation.ts';
 import { markPaintRefusal } from './heldCount.ts';

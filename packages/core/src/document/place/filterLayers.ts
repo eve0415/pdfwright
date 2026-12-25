@@ -15,20 +15,20 @@ import { byteAt, byteView, writeByteRange } from '../../bytes/spanView.ts';
 import { readTransientContent } from '../../content/contentOperations.ts';
 import { interpreterLimits } from '../../content/interpreter.ts';
 import { checkOperands } from '../../content/operands.ts';
-import { unreadable } from '../../content/unreadable.ts';
 import { allocate } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { unreadable } from '../../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { decodedBytesOrError, latin1, numberOf } from '../../font/fontValues.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { entryNamed, PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { isSourceStreamBytes } from '../../object/streamBytes.ts';
+import { currentMeter, pollStop } from '../../operation/operation.ts';
 import { isRegular, isWhitespace } from '../../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../../parse/lexer.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
-import { currentMeter, pollStop } from '../operation.ts';
 
 import { addName, categoryKey, forEachNameUse, prunedResources } from './resourceNames.ts';
 

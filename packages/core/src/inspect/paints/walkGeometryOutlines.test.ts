@@ -8,7 +8,6 @@ import { describe, expect, it } from 'vitest';
 
 import { transformPoint } from '../../content/matrix.ts';
 import { createBudget } from '../../document/budget.ts';
-import { HeldBytes } from '../../document/heldBytes.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
@@ -18,6 +17,7 @@ import { embedFont } from '../../font/embed/embedFont.ts';
 import { parseOpenTypeFont } from '../../font/fontFile/parseOpenTypeFont.ts';
 import { pt } from '../../length/length.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
+import { HeldBytes } from '../../operation/heldBytes.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { charstringPowerOfTwo, dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { i16, syntheticTrueType, u16 } from '../../testing/syntheticTrueType.ts';

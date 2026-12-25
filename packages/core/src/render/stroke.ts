@@ -3,8 +3,8 @@ import type { FlatPath, FlatSubpath, GeometryWork, Point } from './path.ts';
 import type { CoverageMode } from './scan.ts';
 
 import { PATH_POINT_BYTES } from '../content/rawPath.ts';
-import { optionalCurrentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { optionalCurrentMeter } from '../operation/operation.ts';
 
 import { DASH_RUN_BYTES, DashPattern } from './dash.ts';
 import { FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, HeldTally, MAX_PATH_SEGMENTS, PATH_TOLERANCE, PathSegments, checkPoint, samePoint } from './path.ts';

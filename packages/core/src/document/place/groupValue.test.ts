@@ -7,10 +7,10 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { latin1, numberOf } from '../../font/fontValues.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { DEFAULT_COPY_LIMITS } from '../../object/valueWalk.ts';
+import { currentMeter, withOperation } from '../../operation/operation.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../../parse/lexer.ts';
 import { VALUE_WEIGHT, parseObject } from '../../parse/parseObject.ts';
 import { latin1Bytes } from '../../testing/pdfBuilder.ts';
-import { currentMeter, withOperation } from '../operation.ts';
 
 import { groupValue } from './groupValue.ts';
 

@@ -8,7 +8,6 @@ import type { PrintingCondition } from './printingConditions.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
 import { createInheritedCache, effectiveResources } from '../document/loadedPage.ts';
-import { mustPropagate } from '../document/operation.ts';
 import { versionNumber } from '../document/readStructure.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -19,6 +18,7 @@ import { decodedData } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfTextString, decodeTextString } from '../metadata/documentInfo.ts';
 import { PdfDictionaryEntries as Entries, pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { mustPropagate } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 
 import { registeredPrintingConditions } from './printingConditions.ts';

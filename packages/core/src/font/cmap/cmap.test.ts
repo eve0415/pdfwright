@@ -3,7 +3,7 @@ import type { CMapCode } from './mappingTable.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
-import { currentMeter } from '../../document/operation.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes } from '../../testing/pdfBuilder.ts';
 

@@ -9,9 +9,9 @@ import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { SoftMasks } from './softMasks.ts';
 
-import { currentMeter } from '../../document/operation.ts';
 import { allocate, allocateBytes } from '../../error/allocation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import {
   blendBandIn,
   blendColoursIn,

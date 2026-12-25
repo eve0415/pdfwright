@@ -6,11 +6,11 @@ import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { MAX_FONT_CACHE_BYTES } from '../font/boundedFonts.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { pdfArray, pdfInteger, pdfReference } from '../object/pdfObject.ts';
+import { withOperation } from '../operation/operation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 

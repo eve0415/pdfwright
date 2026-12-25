@@ -1,12 +1,12 @@
-import type { CallbackResult } from '../document/deferredResult.ts';
 import type { ElasticCount } from '../error/heldCount.ts';
 import type { RangeReader } from '../object/streamBytes.ts';
+import type { CallbackResult } from '../operation/deferredResult.ts';
 
-import { absorbRejection } from '../document/deferredResult.ts';
 import { checkAllocationLength } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
+import { absorbRejection } from '../operation/deferredResult.ts';
 
 /** A file a document reads on demand: `read` fills all of `target` with the file's bytes from `offset`, synchronously, and returns the number of bytes it wrote, which must be `target.length`. */
 export interface RandomAccessSource {

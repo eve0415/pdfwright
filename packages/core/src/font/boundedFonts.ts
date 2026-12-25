@@ -9,8 +9,8 @@ import type { FontModel } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 import type { CidMetrics, LoadContext, MetricsSlot, ReadRecorder, Residency, StoredTables } from './loadFont.ts';
 
-import { currentMeter } from '../document/operation.ts';
 import { HeldMirror, TakenCount } from '../error/heldCount.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 import { DirectFontValues } from './directFontValues.ts';
 import { instanceKey } from './drawFont.ts';

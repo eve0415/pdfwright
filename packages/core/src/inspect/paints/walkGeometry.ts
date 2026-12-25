@@ -10,12 +10,12 @@ import type {
   PaintEvent,
 } from '../../content/interpreter.ts';
 import type { RawPath } from '../../content/rawPath.ts';
-import type { HeldBytes } from '../../document/heldBytes.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { GlyphOutline } from '../../font/fontFile/parseOpenTypeFont.ts';
 import type { FontProvider, MissingFontReason } from '../../font/glyph/fontProvider.ts';
 import type { PdfReference } from '../../object/pdfObject.ts';
+import type { HeldBytes } from '../../operation/heldBytes.ts';
 import type {
   PagePaint,
   PaintColour,

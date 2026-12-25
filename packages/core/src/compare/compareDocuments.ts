@@ -10,10 +10,10 @@ import type { GraphContext } from './valueGraph.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes, inherited } from '../document/loadedPage.ts';
-import { withOperation } from '../document/operation.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { withOperation } from '../operation/operation.ts';
 
 import {
   catalogDictionary,

@@ -9,13 +9,13 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pdfInteger, pdfReference } from '../object/pdfObject.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 import { renderPage, renderPageInterpreted } from '../render/renderPage.ts';
 import { dcRefinementJpeg } from '../testing/jpegFixture.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { createBudget } from './budget.ts';
-import { HeldBytes } from './heldBytes.ts';
 import { loadDocument } from './loadDocument.ts';
 
 // Eight PNG predictor rows of 12 bytes, each led by the None tag (ISO 32000-1:2008, 7.4.4.4), which make four image rows of 24 bytes.

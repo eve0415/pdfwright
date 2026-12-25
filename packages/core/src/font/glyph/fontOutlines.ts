@@ -12,13 +12,13 @@ import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 import type { CmapLookup, SimpleTrueTypeInput } from './trueTypeGlyphs.ts';
 import type { TrueTypeOutlines } from './trueTypeOutlines.ts';
 
-import { unreadable } from '../../content/unreadable.ts';
-import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { unreadable } from '../../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { readDecodeInputs } from '../../filter/decodeStream.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { CharstringRefusalError } from '../cff/charstring.ts';
 import { readDescriptorEntry } from '../fontDescriptor.ts';
 import { decodedDataOrError, latin1, nameOf } from '../fontValues.ts';

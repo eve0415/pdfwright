@@ -2,7 +2,7 @@ import type { Intervals } from './bands.ts';
 import type { Matrix } from './matrix.ts';
 import type { Point } from './path.ts';
 
-import { currentMeter } from '../document/operation.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 import { Bands } from './bands.ts';
 import { MAX_CLIP_VERTICES, PathBuilder, rectangleOf } from './path.ts';

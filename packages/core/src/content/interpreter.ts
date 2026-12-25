@@ -24,13 +24,13 @@ import type { RawPath } from './rawPath.ts';
 
 import { byteAt, byteView } from '../bytes/spanView.ts';
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
-import { currentMeter, pollStop, withCredit } from '../document/operation.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
 import { allocate, copiedBytes } from '../error/allocation.ts';
 import { HeldMirror } from '../error/heldCount.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { drawFont } from '../font/drawFont.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { decodedBytesOrError, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
@@ -38,6 +38,7 @@ import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner 
 import { nameIs } from '../object/nameBytes.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { currentMeter, pollStop, withCredit } from '../operation/operation.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
@@ -53,7 +54,6 @@ import { checkOperands } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
 import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
-import { unreadable } from './unreadable.ts';
 
 // The content operations a page executes between two runs of a caller's shouldStop.
 const STOP_POLL_OPERATIONS = 256;

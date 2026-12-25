@@ -8,9 +8,9 @@ import type { FontProvider, MissingFont, MissingFontReason } from './fontProvide
 import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
 import { isUint8Array } from '../../bytes/isUint8Array.ts';
-import { unreadable } from '../../content/unreadable.ts';
-import { currentMeter } from '../../document/operation.ts';
+import { unreadable } from '../../error/unreadable.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { differencesItems } from '../drawFont.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../fontValues.ts';
 import { ReadSet } from '../readSet.ts';

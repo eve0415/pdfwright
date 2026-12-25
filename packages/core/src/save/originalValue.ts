@@ -2,7 +2,7 @@ import type { ObjectStore } from '../document/objectStore.ts';
 import type { LexContext, LexLimits } from '../parse/lexer.ts';
 import type { FileParseLimits, SourceNode } from '../parse/parseObject.ts';
 
-import { currentMeter } from '../document/operation.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { chargeLexer, fileValueLimit, parseAnnotated } from '../parse/parseObject.ts';
 import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';

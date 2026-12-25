@@ -3,8 +3,8 @@ import type { SectionStart } from './locate.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { currentMeter, stopCheck, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { currentMeter, stopCheck, withOperation } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 
