@@ -93,7 +93,7 @@ export interface ResourceNumbers {
   fontNumbers: Map<FontRecord, FontNumbers>;
 }
 
-// ISO 32000-1:2008, 11.6.5.3, Table 144: the subtype, the group as an indirect object, and for Luminosity the backdrop, black by default.
+// ISO 32000-1:2008, 11.6.5.2, Table 144: the subtype, the group as an indirect object, and for Luminosity the backdrop, black by default.
 const softMaskDictionary = (mask: SoftMask, group: PdfReference): PdfDirectObject => {
   const entries = new PdfDictionaryEntries([
     [pdfName('Type').bytes, pdfName('Mask')],
@@ -170,11 +170,11 @@ export const imageRecord = (records: DocumentRecords, image: PdfImage): ImageRec
   return record;
 };
 
-// Whether the resources name something undone, themselves or through a group they draw.
+// Whether the resources name something undone, themselves or through a group they draw or mask with.
 const namesUndone = ({ undone }: DocumentRecords, resources: ResourceRecord): boolean => {
   const pending = new Set([resources]);
   // A Set visits the groups added while it is walked, and each once.
-  for (const { colorSpaces, shadings, optionalContentGroups, forms, groups } of pending) {
+  for (const { colorSpaces, shadings, optionalContentGroups, forms, groups, maskGroups } of pending) {
     if (
       [...colorSpaces.values()].some(({ space }) => space.kind === 'ICCBased' && undone.has(space.record)) ||
       [...shadings.keys()].some(shading => undone.has(shading)) ||
@@ -183,7 +183,7 @@ const namesUndone = ({ undone }: DocumentRecords, resources: ResourceRecord): bo
     ) {
       return true;
     }
-    for (const group of groups.keys()) {
+    for (const group of [...groups.keys(), ...maskGroups.keys()]) {
       pending.add(group);
     }
   }
@@ -216,14 +216,16 @@ const checkedSoftMask = (records: DocumentRecords, mask: SoftMask): SoftMask => 
   if (kind === 'alpha') {
     return { kind: 'alpha', group };
   }
-  // ISO 32000-1:2008, 11.6.5.3, Table 144, G: for the subtype Luminosity, "the group attributes dictionary shall contain a CS entry defining the colour space in which the compositing computation is to be performed."
+  // ISO 32000-1:2008, 11.6.5.2, Table 144, G: for the subtype Luminosity, "the group attributes dictionary shall contain a CS entry defining the colour space in which the compositing computation is to be performed."
   if (mask.kind !== 'luminosity' || colorSpace === undefined) {
     throw new ValidationError('a soft mask is alpha, or luminosity with a group that has a colour space', 'soft-mask');
   }
   if (mask.backdrop === undefined) {
     return { kind: 'luminosity', group };
   }
-  const backdrop = [...mask.backdrop];
+  // Checked apart from the value, whose declared type a caller without type checking need not meet.
+  const listed: boolean = Array.isArray(mask.backdrop);
+  const backdrop = listed ? [...mask.backdrop] : [];
   if (backdrop.length !== COMPONENTS[colorSpace] || !backdrop.every(component => typeof component === 'number' && component >= 0 && component <= 1)) {
     throw new ValidationError(`the backdrop of a soft mask in ${colorSpace} needs ${String(COMPONENTS[colorSpace])} components in [0, 1]`, 'soft-mask');
   }

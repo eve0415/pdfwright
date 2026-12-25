@@ -60,7 +60,9 @@ A gradient that would paint nothing or that ISO 32000 does not define, such as o
 
 ## Soft masks
 
-`content.graphicsState({ softMask })` masks what is painted after it with a transparency group (ISO 32000-1:2008, 11.6.5.3), until `{ softMask: 'None' }` or a `restore` ends it. `{ kind: 'alpha', group }` takes the group's opacity, and `{ kind: 'luminosity', group }` the lightness of its colours: white shows, black hides, and the grays between show in part. A luminosity mask needs a group created with a `colorSpace`, and lies over black unless `backdrop` gives another colour of that space, so by default nothing shows outside the group.
+`content.graphicsState({ softMask })` masks what is painted after it with a transparency group (ISO 32000-1:2008, 11.6.5.2), until `{ softMask: 'None' }` or a `restore` ends it. `{ kind: 'alpha', group }` takes the group's opacity, and `{ kind: 'luminosity', group }` the lightness of its colours: white shows, black hides, and the grays between show in part. A luminosity mask needs a group created with a `colorSpace`, and lies over black unless `backdrop` gives another colour of that space, so by default nothing shows outside the group.
+
+An image with a soft mask of its own is masked by that one instead (8.9.5, Table 89).
 
 The group is laid out in the user space current at the call, not in that of the content it masks. Fill a group with a gradient to fade content out: a gray gradient in a `DeviceGray` group for a luminosity mask. A luminosity mask whose group has no `colorSpace`, or whose `backdrop` is no colour of it, throws `ValidationError` with reason `soft-mask`.
 

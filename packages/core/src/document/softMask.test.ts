@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../error/validationError.ts';
 import { pt } from '../length/length.ts';
+import { pdfName } from '../object/pdfObject.ts';
 import { renderPage } from '../render/renderPage.ts';
 
 import { gray, rgb } from './color.ts';
@@ -119,6 +120,55 @@ describe('soft masks', () => {
     };
     expect(set).toThrow(ValidationError);
     expect(set).toThrow(expect.objectContaining({ reason: 'soft-mask' }));
+  });
+
+  it.each([null, 'none', { length: 1, 0: 0.5 }])('refuses the backdrop %j a caller without type checking passes', backdrop => {
+    const set = (): void => {
+      masked(document => {
+        const mask: SoftMask = { kind: 'luminosity', group: half(document, 0, 'DeviceGray') };
+        const given: object = { backdrop };
+        return Object.assign(mask, given);
+      });
+    };
+    expect(set).toThrow(ValidationError);
+    expect(set).toThrow(expect.objectContaining({ reason: 'soft-mask' }));
+  });
+
+  it('refuses a mask whose group paints a gradient an append undid', () => {
+    const created = createDocument();
+    created.addPage({ mediaBox });
+    const document = reload(created.save());
+    const page = document.page(0);
+    const groups: Array<PdfGroup> = [];
+    expect(() => {
+      page.appendContent(() => {
+        const shading = document.shading({
+          kind: 'axial',
+          start: [0, 0],
+          end: [40, 0],
+          stops: [
+            { offset: 0, color: gray(0) },
+            { offset: 1, color: gray(1) },
+          ],
+        });
+        groups.push(
+          document.group({ bbox: mediaBox }, content => {
+            content.shading(shading);
+          }),
+        );
+        throw new RangeError('stop');
+      });
+    }).toThrow(RangeError);
+    // The number of the undone gradient goes to another object.
+    document.object(pdfName('Other'));
+    expect(groups).toHaveLength(1);
+    expect(() => {
+      page.appendContent(content => {
+        for (const group of groups) {
+          content.graphicsState({ softMask: { kind: 'alpha', group } });
+        }
+      });
+    }).toThrow(ValidationError);
   });
 
   it('refuses a group of another document', () => {

@@ -31,7 +31,7 @@ export type ContentNumber = number | Length;
 const toRational = (value: ContentNumber): Rational => (typeof value === 'number' ? decimalRational(value) : value);
 
 /**
- * A mask that a transparency group gives what is painted while it is set (ISO 32000-1:2008, 11.5 and 11.6.5.3): the group's alpha, or the luminosity of its colours over `backdrop`, which hides at 0 and shows at 1.
+ * A mask that a transparency group gives what is painted while it is set (ISO 32000-1:2008, 11.5 and 11.6.5.2): the group's alpha, or the luminosity of its colours over `backdrop`, which hides at 0 and shows at 1.
  * The group is laid out in the user space current when the mask is set, whatever transforms follow, and outside its bounding box the mask is 0, or the luminosity of `backdrop`.
  */
 export type SoftMask =
@@ -749,7 +749,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
           throw new ValidationError('a soft mask needs content of the document that created its group', 'soft-mask');
         }
         const checked = hooks.softMask(mask);
-        // The mask's group is a form of its own, painted with what follows (ISO 32000-1:2008, 11.6.5.3).
+        // The mask's group is a form of its own, painted with what follows (ISO 32000-1:2008, 11.6.5.2).
         reach(depth + 1 + (hooks.groupSummary?.(checked.group) ?? EMPTY_SUMMARY).depth);
         return checked;
       });
