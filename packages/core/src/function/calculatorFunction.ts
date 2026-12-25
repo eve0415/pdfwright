@@ -2,7 +2,6 @@ import type { ParseReason } from '../error/parseError.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-
 import {
   deterministicAtanDegrees,
   deterministicCosDegrees,
@@ -10,7 +9,7 @@ import {
   deterministicLog,
   deterministicLog10,
   deterministicSinDegrees,
-} from './deterministicMath.ts';
+} from '../number/deterministicMath.ts';
 
 interface Procedure {
   readonly kind: 'procedure';

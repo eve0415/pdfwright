@@ -2,12 +2,12 @@ import type { ByteSource } from '../parse/byteSource.ts';
 import type { LexContext, LexLimits } from '../parse/lexer.ts';
 import type { XrefSection } from './xrefSection.ts';
 
-import { loadHolders, XREF_ENTRY_BYTES } from '../document/loadHeld.ts';
 import { allocate } from '../error/allocation.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { DEFAULT_LEX_LIMITS, Lexer, isTokenLimit } from '../parse/lexer.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
 
+import { loadHolders, XREF_ENTRY_BYTES } from './loadHeld.ts';
 import { MAX_GENERATION } from './xrefSection.ts';
 
 export const ABSENT = 0;

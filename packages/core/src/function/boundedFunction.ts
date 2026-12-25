@@ -3,13 +3,13 @@ import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { CalculatorWord } from './calculatorFunction.ts';
 import type { EntryReader, FunctionResolver } from './pdfFunction.ts';
 
+import { deterministicExp } from '../number/deterministicMath.ts';
 import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { calculatorNumber } from '../parse/numberSpelling.ts';
 
 import { readCalculatorProgram } from './calculatorFunction.ts';
-import { deterministicExp } from './deterministicMath.ts';
 import { entryReader, numberArray, numeric } from './pdfFunction.ts';
 
 /**

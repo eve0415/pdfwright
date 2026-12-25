@@ -1,6 +1,7 @@
 import type { Curve } from '../icc/iccTags.ts';
 
-import { deterministicPow } from './ieeeMath.ts';
+import { deterministicPow } from '../number/ieeeMath.ts';
+
 import { sampleScale } from './sampleScale.ts';
 
 const clip = (value: number): number => Math.min(1, Math.max(0, value));

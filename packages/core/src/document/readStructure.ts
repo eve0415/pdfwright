@@ -12,12 +12,12 @@ import { ParseError } from '../error/parseError.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { refuseEncryption } from '../xref/encryption.ts';
+import { loadHolders } from '../xref/loadHeld.ts';
 import { hasDataAfter, locateStartxref, locatedEofEnd } from '../xref/locate.ts';
 import { COMPRESSED, IN_FILE, ObjectIndex, validateHeaders } from '../xref/objectIndex.ts';
 import { reconstructIndex } from '../xref/recover.ts';
 import { readSectionChain, searchOrder } from '../xref/sectionChain.ts';
 
-import { loadHolders } from './loadHeld.ts';
 import { ObjectStore } from './objectStore.ts';
 
 /**

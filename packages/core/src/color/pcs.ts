@@ -2,7 +2,7 @@ import type { LutTag } from '../icc/iccProfile.ts';
 import type { Xyz } from '../icc/iccStructure.ts';
 import type { Values } from './lutPipeline.ts';
 
-import { deterministicCbrt } from './ieeeMath.ts';
+import { deterministicCbrt } from '../number/ieeeMath.ts';
 
 export const D50: Xyz = { x: 0.9642, y: 1, z: 0.8249 };
 export const XYZ_SCALE: number = 1 + 32_767 / 32_768;

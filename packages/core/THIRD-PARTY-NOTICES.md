@@ -4,7 +4,7 @@
 
 ## fdlibm mathematics
 
-`src/color/ieeeMath.ts` adapts `s_cbrt.c` and `e_pow.c` from <https://www.netlib.org/fdlibm/>. Their notices follow verbatim.
+`src/number/ieeeMath.ts` adapts `s_cbrt.c` and `e_pow.c` from <https://www.netlib.org/fdlibm/>. Their notices follow verbatim.
 
 ```text
  * ====================================================

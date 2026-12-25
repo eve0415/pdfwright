@@ -2,8 +2,8 @@ import type { Length } from '../length/length.ts';
 import type { ContentNumber } from './contentBuilder.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { deterministicCosDegrees, deterministicSinDegrees } from '../function/deterministicMath.ts';
 import { add, multiply, pt, subtract } from '../length/length.ts';
+import { deterministicCosDegrees, deterministicSinDegrees } from '../number/deterministicMath.ts';
 
 /** One path construction operator and its operands. */
 export type PathCommand = readonly [operator: 'm' | 'l' | 'c' | 'h', operands: ReadonlyArray<Length>];

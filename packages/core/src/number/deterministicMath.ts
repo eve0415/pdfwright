@@ -9,7 +9,7 @@
  * ====================================================
  */
 
-import { deterministicPow } from '../color/ieeeMath.ts';
+import { deterministicPow } from './ieeeMath.ts';
 
 // ISO 32000-1:2008, 7.10.5 and Annex B use PostScript calculator operators; these kernels follow fdlibm e_log.c, k_sin.c, k_cos.c and s_atan.c.
 const bits = new DataView(new ArrayBuffer(8));

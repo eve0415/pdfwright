@@ -16,8 +16,7 @@ import {
 } from '../content/contentOperations.ts';
 import { forEachStoredEntry } from '../object/pdfDictionaryEntries.ts';
 import { isSourceStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
-
-import { LOAD_WARNING_BYTES, XREF_ENTRY_BYTES } from './loadHeld.ts';
+import { LOAD_WARNING_BYTES, XREF_ENTRY_BYTES } from '../xref/loadHeld.ts';
 
 /** The bytes an edited object's entry is counted at beside its value: its slot in the map of changes and the change object, which holds the generation and the value. */
 export const EDIT_ENTRY_BYTES = 128;
