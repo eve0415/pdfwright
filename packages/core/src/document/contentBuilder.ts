@@ -11,6 +11,7 @@ import type { IccBased, IccColor } from './iccBased.ts';
 import type { PdfImage } from './image.ts';
 import type { PathCommand } from './pathShape.ts';
 import type { Separation } from './separation.ts';
+import type { PdfShading } from './shading.ts';
 import type { TextBuilder, TextStateKnowledge } from './textObject.ts';
 import type { PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
@@ -106,6 +107,7 @@ export interface ContentHooks {
   registerGraphicsState?: (options: GraphicsStateOptions) => string;
   registerSeparation?: (separation: Separation) => string;
   registerIccSpace?: (space: IccBased) => string;
+  registerShading?: (shading: PdfShading) => string;
   registerImage?: (image: PdfImage) => string;
   imageMask?: (image: PdfImage) => boolean;
   groupSummary?: (group: PdfGroup) => ContentSummary;
@@ -173,6 +175,12 @@ export interface ContentBuilder {
   strokeColor: (color: DeviceColor | Separation | IccColor, tint?: number) => void;
   /** Sets the graphics state parameters `options` names through an ExtGState (ISO 32000-1:2008, 8.4.5); an unknown `blendMode` throws InvalidArgumentError with reason `graphics-state-options`, and nothing is written. */
   graphicsState: (options: GraphicsStateOptions) => void;
+  /**
+   * Paints a gradient over everything the current clipping path admits, in the current user space and without the current colour (ISO 32000-1:2008, 8.7.4.2), so clip to the shape it fills first, inside a `save` and `restore`.
+   * The current opacity, blend mode and soft mask apply to it. Overprint mode 1 does not, since a gradient's colours are computed (8.6.7), so an all-zero DeviceCMYK colour in it knocks out.
+   * Throws ValidationError with reason `text-object` inside an open path or text object and `foreign-shading` for a shading of another document.
+   */
+  shading: (shading: PdfShading) => void;
   /** Paints an image XObject into the unit square under `matrix`; a stencil paints with the current nonstroking colour (ISO 32000-1:2008, 8.9.5.1, Table 89), so it takes `PaintOptions` as a fill does, and an image with its own colour space ignores them. */
   image: (image: PdfImage, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber], options?: PaintOptions) => void;
   /**
@@ -718,6 +726,14 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
         localStates.set(key, name);
       }
       push(`/${name} gs\n`);
+    },
+    shading: (shading): void => {
+      outsidePath();
+      const name = hooks.registerShading?.(shading);
+      if (name === undefined) {
+        throw new ValidationError('a shading needs content of the document that created it', 'foreign-shading');
+      }
+      push(`/${name} sh\n`);
     },
     image: (image, matrix, options): void => {
       outsidePath();

@@ -32,6 +32,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `foreign-optional-content-group` — An optional content group is drawn outside the document that owns it, or a layer order names a value that is not a group created by or placed into the document.
  * - `color-components` — A colour has a component count its colour space does not take, or a component outside 0 to 1.
  * - `foreign-color-space` — A colour is drawn outside the document that created its colour space.
+ * - `foreign-shading` — A gradient is drawn outside the document that created it.
+ * - `shading-definition` — A gradient's ends, stops or colours do not define one.
  * - `optional-content-scope` — A path or graphics state save crosses an optional content boundary, or a callback left the marked-content sequence open.
  * - `page-box-empty` — A page box selected for placement has no area inside the MediaBox.
  */
@@ -65,6 +67,8 @@ export type ValidationReason =
   | 'foreign-optional-content-group'
   | 'color-components'
   | 'foreign-color-space'
+  | 'foreign-shading'
+  | 'shading-definition'
   | 'optional-content-scope'
   | 'page-box-empty';
 

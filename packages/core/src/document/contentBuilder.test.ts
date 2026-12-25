@@ -37,6 +37,7 @@ const DRAWING_OPERATIONS = [
   'path',
   'restore',
   'save',
+  'shading',
   'stroke',
   'strokeColor',
   'text',

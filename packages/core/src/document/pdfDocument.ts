@@ -339,6 +339,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       optionalContentOrder = optionalContentOrderRecord(order, records);
     },
     iccBased: handles.iccBased,
+    shading: handles.shading,
     object: (value): PdfReference => {
       return withOperation([document], limits, () => {
         const meter = currentMeter();
