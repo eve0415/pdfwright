@@ -2579,7 +2579,7 @@ const refuseOutsideLayers = (records: ReadonlyArray<NativeRecord>, spans: Readon
 /**
  * Reads the supported native layer grammar into model coordinates, measured from the first artboard's lower-left corner wherever the native data puts it; the full PDF page date supplies the seconds and zone the native header drops.
  *
- * Content the model cannot hold is left out and counted in `skipped` by kind, or raises `UnsupportedFeatureError` with the reason that names its kind when `unsupportedContent` is `'refuse'`. Malformed bytes, numbers and strings raise `ParseError` with their offset in the native data, other grammar outside what the reader supports raises `UnsupportedFeatureError`, groups and clipping groups nested deeper than the writer allows and more than `ARTBOARD_LIMIT` artboards raise `ResourceLimitError`.
+ * Content the model cannot hold is left out and counted in `skipped` by kind, or raises `IllustratorUnsupportedFeatureError` with the reason that names its kind when `unsupportedContent` is `'refuse'`. Malformed bytes, numbers and strings raise `ParseError` with their offset in the native data, other grammar outside what the reader supports raises `UnsupportedFeatureError`, groups and clipping groups nested deeper than the writer allows and more than `ARTBOARD_LIMIT` artboards raise `ResourceLimitError`.
  */
 export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupportedContent: UnsupportedNativeContent = 'skip'): NativeReadResult => {
   const records = tokenizeNative(native);

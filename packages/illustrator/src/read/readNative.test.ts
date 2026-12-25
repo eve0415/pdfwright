@@ -484,7 +484,7 @@ describe('native grammar refusals', () => {
     const bytes = edited(nativeBytes, needle, replacement);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
   });
 
@@ -496,7 +496,7 @@ describe('native grammar refusals', () => {
     const bytes = replacement === '' ? edited(once, '%AI5_EndLayer--\r', '%AI5_EndLayer--\r%%EndSetup\r') : once;
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%AI5_BeginLayer'))));
   });
 
@@ -910,7 +910,7 @@ describe('grammar of files saved by Illustrator', () => {
     const bytes = savedNative([body], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
   });
 
@@ -1505,7 +1505,7 @@ describe('grammar of files saved by Illustrator', () => {
       const bytes = savedNative([body], date);
       const error = thrown(() => readNative(bytes, date));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
       expect(error).toHaveProperty('message', expect.stringMatching(/drawn differently/u));
     });
 
@@ -1542,7 +1542,7 @@ describe('grammar of files saved by Illustrator', () => {
       const bytes = savedNative([[...blackFill, ...savedPath(fourth, ['f']), line, ...savedPath(first, ['f'])]], date);
       const error = thrown(() => readNative(bytes, date));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, line))));
     });
 
@@ -1907,7 +1907,7 @@ describe('grammar of files saved by Illustrator', () => {
     const bytes = savedNative([[...lead, ...body]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
   });
 });
@@ -2194,7 +2194,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, '0 Ae', '*u', ...savedPath(second, ['f']), ...member, '*U']], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason });
   });
 
   it('refuses a compound path whose members are drawn differently when another member is a guide', () => {
@@ -2216,7 +2216,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, ...object, '0 R', '1 (placeholder) XW']], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '1 (placeholder) XW'))));
   });
 
@@ -2274,7 +2274,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, ...savedPath(first, ['f']), ...trailer]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.28 0 3 0 Xy'))));
   });
 
@@ -2299,7 +2299,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, ...savedPath(first, ['f']), '1 Xw', 'placeholderUnknown']], date);
     const error = refusal(bytes);
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, 'placeholderUnknown'))));
   });
 
@@ -2350,7 +2350,7 @@ describe('skipped content', () => {
     const bytes = savedNative([body], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
     const settled = readBody([...body.slice(0, -savedPath(third, ['f']).length), '0 1 0 0 k', ...savedPath(third, ['f'])]);
     expect(settled.items).toStrictEqual([
@@ -2413,7 +2413,7 @@ describe('skipped content', () => {
     );
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringContaining('native transparency state was last set inside a clipping group'));
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
   });
@@ -2446,7 +2446,7 @@ describe('skipped content', () => {
     );
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringContaining(`native ${key} state was last set inside a clipping group`));
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
   });
@@ -2467,7 +2467,7 @@ describe('skipped content', () => {
     const bytes = savedNative([body], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
   });
 
@@ -2541,7 +2541,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, '%_0 Ae', '%_u', '%_U', '%_9 () XW', '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '9 () XW', ...after]], date);
     const error = refusal(bytes);
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
   });
 
@@ -2555,7 +2555,7 @@ describe('skipped content', () => {
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(bytes, date, mode));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '3 10 m'))));
     }
   });
@@ -2568,7 +2568,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, ...savedPath(fourth, ['f']), ...source, ...plugin, ...savedPath(first, ['f'])]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, at))));
   });
 
@@ -2587,7 +2587,7 @@ describe('skipped content', () => {
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(bytes, date, mode));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, at))));
     }
   });
@@ -2605,7 +2605,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, ...wrap(plugin), ...savedPath(first, ['f'])]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '1 XR'))));
   });
 
@@ -2628,7 +2628,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, '0 Ae', 'q', ...savedPath(third, ['f']), ...plugin, '0 1 0 0 k', 'Q', '9 () XW']], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '0 1 0 0 k'))));
   });
 
@@ -2645,7 +2645,7 @@ describe('skipped content', () => {
     const bytes = savedNative([body], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '3 10 m'))));
   });
 
@@ -2758,7 +2758,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, ...clipBody, xy, ...clipOpacityTrailer.slice(1)]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(ParseError);
-    expect(error).toMatchObject({ reason: undefined, offset: startOf(bytes, xy) });
+    expect(error).toMatchObject({ name: 'ParseError', reason: undefined, offset: startOf(bytes, xy) });
   });
 
   it('requires a complete opacity trailer immediately after a clipping group', () => {
@@ -2866,7 +2866,7 @@ describe('skipped content', () => {
     );
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.42 0 3 0 Xy'))));
   });
 
@@ -2913,7 +2913,7 @@ describe('skipped content', () => {
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(bytes, date, mode));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.3 0'))));
     }
   });
@@ -2968,7 +2968,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, '0 0.5 0 0 0 Xy', '0 Ae', 'u', ...savedText, 'U', '0 1 0 0 0 Xy', ...savedPath(first, ['f'])]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.5 0 0 0 Xy'))));
   });
 
@@ -3431,7 +3431,7 @@ describe('blend mode codes', () => {
       for (const mode of ['skip', 'refuse'] as const) {
         const error = thrown(() => readNative(native, date, mode));
         expect(error).toBeInstanceOf(UnsupportedFeatureError);
-        expect(error).toMatchObject({ reason: undefined });
+        expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
         expect(error).toHaveProperty('message', expect.stringMatching(atOffset(lineStart(native, `${code} 1 `))));
       }
     },
@@ -3450,7 +3450,7 @@ describe('blend mode codes', () => {
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(native, date, mode));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(native, line))));
     }
   });
@@ -3591,7 +3591,7 @@ describe('several artboards', () => {
     const bytes = three(body, cropmarks);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%AI3_Cropmarks'))));
   });
 
@@ -3750,7 +3750,7 @@ describe('several artboards', () => {
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(bytes, date, mode));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     }
   });
 

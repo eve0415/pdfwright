@@ -265,26 +265,26 @@ export class ItemPoints {
   private counted = 0;
   private held = 0;
 
-  /** `caller` names the function whose refusal the ResourceLimitError reports. */
+  /** `caller` names the function whose refusal the IllustratorResourceLimitError reports. */
   constructor(maxItemPoints: number, caller: string) {
     this.maxItemPoints = maxItemPoints;
     this.caller = caller;
   }
 
-  /** Counts `points` more, or throws ResourceLimitError `max-item-points` where they would take the call past `maxItemPoints`. */
+  /** Counts `points` more, or throws IllustratorResourceLimitError `max-item-points` where they would take the call past `maxItemPoints`. */
   count(points: number): void {
     this.ensure(points);
     this.counted += points;
   }
 
-  /** Throws ResourceLimitError `max-item-points` where `points` more would take the call past `maxItemPoints` with the points held, counting none of them, so that items can be checked before they are built. */
+  /** Throws IllustratorResourceLimitError `max-item-points` where `points` more would take the call past `maxItemPoints` with the points held, counting none of them, so that items can be checked before they are built. */
   ensure(points: number): void {
     if (points > this.maxItemPoints - this.counted - this.held) {
       throw new IllustratorResourceLimitError('max-item-points', `${this.caller}: the items' points exceed maxItemPoints (${String(this.maxItemPoints)})`);
     }
   }
 
-  /** Holds `points` more against `maxItemPoints` for geometry kept before the result holds it, or throws ResourceLimitError `max-item-points` where they would take the call past it. */
+  /** Holds `points` more against `maxItemPoints` for geometry kept before the result holds it, or throws IllustratorResourceLimitError `max-item-points` where they would take the call past it. */
   hold(points: number): void {
     this.ensure(points);
     this.held += points;

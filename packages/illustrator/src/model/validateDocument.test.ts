@@ -982,7 +982,7 @@ describe('illustrator document validation', () => {
     it.each(['ink', 'complement'])('refuses CMYK samples that are %s as an unsupported field', samplesAre => {
       const refused = validates(withUntypedItems([{ ...raster, color: { space: 'cmyk', samples: new Uint8Array(8), samplesAre } }]));
       expect(refused).toThrow(UnsupportedFeatureError);
-      expect(refused).toThrow(expect.objectContaining({ reason: undefined }));
+      expect(refused).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: undefined }));
     });
   });
 
@@ -1331,7 +1331,7 @@ describe('gradient fills', () => {
       };
       const validate = validates(withUntypedItems([{ kind: 'path', geometry: { subpaths: [square] }, fill: { paint: { kind: 'gradient', gradient } } }]));
       expect(validate).toThrow(UnsupportedFeatureError);
-      expect(validate).toThrow(expect.objectContaining({ reason: undefined }));
+      expect(validate).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: undefined }));
     }
   });
 
@@ -1339,7 +1339,7 @@ describe('gradient fills', () => {
     const gradient = { shape: { kind: 'radial', start: [2, 5], end: [8, 5] }, stops: twoStops };
     const validate = validates(withUntypedItems([{ kind: 'path', geometry: { subpaths: [square] }, fill: { paint: { kind: 'gradient', gradient } } }]));
     expect(validate).toThrow(UnsupportedFeatureError);
-    expect(validate).toThrow(expect.objectContaining({ reason: undefined }));
+    expect(validate).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: undefined }));
   });
 
   it("checks stop spots as the document's spots", () => {
@@ -1362,6 +1362,6 @@ describe('gradient fills', () => {
   ])('refuses an unknown field on $case as unsupported', ({ at }) => {
     const validate = validates(withUntypedItems([{ kind: 'path', geometry: { subpaths: [square] }, fill: { paint: at(ramp()) } }]));
     expect(validate).toThrow(UnsupportedFeatureError);
-    expect(validate).toThrow(expect.objectContaining({ reason: undefined }));
+    expect(validate).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: undefined }));
   });
 });

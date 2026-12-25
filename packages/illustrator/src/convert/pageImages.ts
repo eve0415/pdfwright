@@ -122,7 +122,7 @@ export class ImageReads {
     return this.document.imageRows(reference, this.rowOptions);
   }
 
-  /** A plane of `length` bytes, or ResourceLimitError `max-raster-bytes` where it would take the call past `maxRasterBytes`. */
+  /** A plane of `length` bytes, or IllustratorResourceLimitError `max-raster-bytes` where it would take the call past `maxRasterBytes`. */
   allocate(length: number, what: string): Uint8Array {
     if (length > this.maxRasterBytes - this.spent) {
       throw new IllustratorResourceLimitError(
@@ -139,7 +139,7 @@ export class ImageReads {
     this.spent -= length;
   }
 
-  /** The outputs of `transform` at `tint`, counted at `weight`, or ResourceLimitError `max-tint-evaluation-bytes` where the evaluation would take the call past `maxTintEvaluationBytes`. */
+  /** The outputs of `transform` at `tint`, counted at `weight`, or IllustratorResourceLimitError `max-tint-evaluation-bytes` where the evaluation would take the call past `maxTintEvaluationBytes`. */
   evaluate(transform: PdfFunction, weight: number, tint: number): ReadonlyArray<number> {
     if (weight > this.maxTintEvaluationBytes - this.evaluated) {
       throw this.pastTintEvaluationBytes();
