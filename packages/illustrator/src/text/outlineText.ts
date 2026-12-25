@@ -2,10 +2,11 @@ import type { AffineMatrix } from '../convert/convertPageToItems.ts';
 import type { Fill, Group, PathGeometry, PathItem, Point, Segment, Stroke, Subpath } from '../model/illustratorDocument.ts';
 import type { GlyphOutline, OpenTypeFont, TextGlyph } from '@pdfwright/core';
 
-import { InvalidArgumentError, UnsupportedFeatureError } from '@pdfwright/core';
+import { InvalidArgumentError } from '@pdfwright/core';
 
 import { DEFAULT_MAX_ITEM_POINTS, ItemPoints, limit, matrixOf } from '../convert/convertOptions.ts';
 import { keepsStroke, penWidth, scaledDash } from '../convert/transform.ts';
+import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 
 /** How `outlineText` sets a label and paints its glyphs. */
@@ -73,7 +74,7 @@ const subpathsOf = (outline: GlyphOutline, glyph: TextGlyph, scale: number, matr
  *
  * The stroke's width and its dash lengths and phase are written times the mean of the two scales `matrix` applies, the singular values of its linear part. Where those scales differ, the pen would be an ellipse, which an Illustrator stroke of one width cannot draw: when its edge moves by more than 0.01 pt between the pen's two axes (ISO 32000-1:2008, 8.4.3.2), when the end of a dash could move by as much (8.4.3.6), or at a miter join (8.4.3.5) kept by none of three tests: both miters reach at most 0.01 pt past their bevels, both strokes miter and their tips lie within 0.01 pt of each other, or each mitered tip lies within 0.01 pt of the other stroke's outline along the line from the corner through it, the label is refused, as `convertPageToItems` refuses such a stroke. Every other refusal of the writer still applies when the group is written.
  *
- * Throws InvalidArgumentError when neither `fill` nor `stroke` is given, for a `matrix` that is not six finite numbers with a finite determinant other than 0, or for a `maxItemPoints` that is not a positive safe integer; ResourceLimitError with reason `max-item-points` when the label's glyphs hold more points than `maxItemPoints`, counted from their outlines before any path is built; UnsupportedFeatureError with reason `illustrator-stroke-transform` for a stroke `matrix` would distort as above; and whatever `font.textGlyphs` and `font.glyphOutline` throw, such as InvalidArgumentError for a fontSize that is not a finite number of 0 or more and MissingGlyphError for an unmapped character.
+ * Throws InvalidArgumentError when neither `fill` nor `stroke` is given, for a `matrix` that is not six finite numbers with a finite determinant other than 0, or for a `maxItemPoints` that is not a positive safe integer; IllustratorResourceLimitError with reason `max-item-points` when the label's glyphs hold more points than `maxItemPoints`, counted from their outlines before any path is built; IllustratorUnsupportedFeatureError with reason `illustrator-stroke-transform` for a stroke `matrix` would distort as above; and whatever `font.textGlyphs` and `font.glyphOutline` throw, such as InvalidArgumentError for a fontSize that is not a finite number of 0 or more and MissingGlyphError for an unmapped character.
  */
 export const outlineText = (font: OpenTypeFont, text: string, options: OutlineTextOptions): Group | undefined => {
   const { fontSize, fill, stroke, marks, missingGlyph } = options;
@@ -86,7 +87,7 @@ export const outlineText = (font: OpenTypeFont, text: string, options: OutlineTe
   if (stroke !== undefined) {
     const width = penWidth(coordinateNumber(stroke.width), matrix);
     if (width === undefined) {
-      throw new UnsupportedFeatureError(
+      throw new IllustratorUnsupportedFeatureError(
         'outlineText: the matrix scales the stroke by more than 0.01 pt unevenly between its axes',
         'illustrator-stroke-transform',
       );
@@ -115,7 +116,7 @@ export const outlineText = (font: OpenTypeFont, text: string, options: OutlineTe
     if (outline !== undefined) {
       const geometry: PathGeometry = { subpaths: subpathsOf(outline, glyph, scale, matrix), fillRule: 'nonzero' };
       if (line !== undefined && !keepsStroke(geometry, line, matrix)) {
-        throw new UnsupportedFeatureError(
+        throw new IllustratorUnsupportedFeatureError(
           'outlineText: the matrix moves a miter join or a dash of the stroke by more than 0.01 pt',
           'illustrator-stroke-transform',
         );

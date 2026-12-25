@@ -334,7 +334,7 @@ describe('native model reader', () => {
     expect(text).toContain('0 Xw\rLB\r');
     const nested = text.replace('0 Xw\rLB\r', `0 Xw\r${'0 Ae\ru\r'.repeat(depth)}${'U\r'.repeat(depth)}LB\r`);
     expect(() => readNative(new TextEncoder().encode(nested), date)).toThrow(ResourceLimitError);
-    expect(() => readNative(new TextEncoder().encode(nested), date)).toThrow(expect.objectContaining({ reason: 'native-group-depth' }));
+    expect(() => readNative(new TextEncoder().encode(nested), date)).toThrow(expect.objectContaining({ illustratorReason: 'native-group-depth' }));
   });
 });
 
@@ -484,7 +484,7 @@ describe('native grammar refusals', () => {
     const bytes = edited(nativeBytes, needle, replacement);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
   });
 
@@ -496,7 +496,7 @@ describe('native grammar refusals', () => {
     const bytes = replacement === '' ? edited(once, '%AI5_EndLayer--\r', '%AI5_EndLayer--\r%%EndSetup\r') : once;
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%AI5_BeginLayer'))));
   });
 
@@ -668,7 +668,7 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
   ])('refuses a raster $case whose placement size differs from its size line', ({ bytes }) => {
     const error = thrown(() => readNative(edited(bytes, '] 1 1 0 Xh', '] 4 1 0 Xh'), date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-raster-format' });
+    expect(error).toMatchObject({ illustratorReason: 'native-raster-format' });
   });
 
   // Two pixels of CMYK take eight colour bytes; the data holds four.
@@ -704,7 +704,7 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: offsetOf(text, '3 As') }]);
     const error = thrown(() => readNative(text, date, 'refuse'));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-object-transparency' });
+    expect(error).toMatchObject({ illustratorReason: 'native-object-transparency' });
     expect(error).toHaveProperty('message', expect.stringMatching(new RegExp(String.raw`native byte ${String(offsetOf(text, '3 As'))}\b`, 'u')));
   });
 
@@ -910,7 +910,7 @@ describe('grammar of files saved by Illustrator', () => {
     const bytes = savedNative([body], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
   });
 
@@ -1400,7 +1400,7 @@ describe('grammar of files saved by Illustrator', () => {
       );
       const read = () => readNative(bytes, date);
       expect(read).toThrow(ParseError);
-      expect(read).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(bytes, stroke) }));
+      expect(read).toThrow(expect.objectContaining({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, stroke) }));
     });
 
     it.each([
@@ -1414,7 +1414,7 @@ describe('grammar of files saved by Illustrator', () => {
       const bytes = savedNative([cutFillAndStroke(fill, stroke)], date);
       const error = thrown(() => readNative(bytes, date));
       expect(error).toBeInstanceOf(ParseError);
-      expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, '(Cut) 0.75 X') });
+      expect(error).toMatchObject({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, '(Cut) 0.75 X') });
     });
 
     const teal = '0.71 0.33 0.29 0.14 (Tidal Ink) 0.1875 x';
@@ -1446,7 +1446,7 @@ describe('grammar of files saved by Illustrator', () => {
       );
       const read = () => readNative(bytes, date);
       expect(read).toThrow(ParseError);
-      expect(read).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(bytes, laterTeal) }));
+      expect(read).toThrow(expect.objectContaining({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, laterTeal) }));
     });
 
     it('reads and writes two spot definitions that round to the same components', () => {
@@ -1460,7 +1460,7 @@ describe('grammar of files saved by Illustrator', () => {
       const conflicting = native('0.680000000051');
       const read = () => readNative(conflicting, date);
       expect(read).toThrow(ParseError);
-      expect(read).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(conflicting, '0.680000000051') }));
+      expect(read).toThrow(expect.objectContaining({ illustratorReason: 'native-spot-identity', offset: lineStart(conflicting, '0.680000000051') }));
     });
 
     it('reads a compound path whose RGB spot fill is written with two decimal spellings', () => {
@@ -1480,24 +1480,24 @@ describe('grammar of files saved by Illustrator', () => {
     });
 
     it.each([
-      { line: '0.07 0.19 0.31 0.43 (Copper Wash) 0.375 1 Xx', reason: 'native-spot-operands' },
-      { line: 'XX', reason: 'native-spot-operands' },
-      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) 0.375 1 2 XX', reason: 'native-spot-operands' },
-      { line: '0.07 0.19 0.31 0.43 nope 0.68 0.82 (Copper Wash) 0.375 1 XX', reason: 'native-spot-operands' },
-      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 /Copper 0.375 1 Xx', reason: 'native-spot-operands' },
-      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) 0.375 true Xx', reason: 'native-spot-operands' },
-      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) false 1 XX', reason: 'native-spot-operands' },
-      { line: '-0.0000000001 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) 0.375 1 Xx', reason: 'native-spot-range' },
-      { line: '0.07 0.19 0.31 1.0000000001 0.56 0.68 0.82 (Copper Wash) 0.375 1 XX', reason: 'native-spot-range' },
-      { line: '0.07 0.19 0.31 0.43 0.56 -1e-400 0.82 (Copper Wash) 0.375 1 Xx', reason: 'native-spot-range' },
-      { line: '0.07 0.19 0.31 0.43 0.56 0.68 1.00000000000000001 (Copper Wash) 0.375 1 XX', reason: 'native-spot-range' },
-      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) -0.0000000001 1 Xx', reason: 'native-spot-range' },
-      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) 1.0000000001 1 XX', reason: 'native-spot-range' },
-    ])('refuses malformed RGB spot operands in $line', ({ line, reason }) => {
+      { line: '0.07 0.19 0.31 0.43 (Copper Wash) 0.375 1 Xx', illustratorReason: 'native-spot-operands' },
+      { line: 'XX', illustratorReason: 'native-spot-operands' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) 0.375 1 2 XX', illustratorReason: 'native-spot-operands' },
+      { line: '0.07 0.19 0.31 0.43 nope 0.68 0.82 (Copper Wash) 0.375 1 XX', illustratorReason: 'native-spot-operands' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 /Copper 0.375 1 Xx', illustratorReason: 'native-spot-operands' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) 0.375 true Xx', illustratorReason: 'native-spot-operands' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) false 1 XX', illustratorReason: 'native-spot-operands' },
+      { line: '-0.0000000001 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) 0.375 1 Xx', illustratorReason: 'native-spot-range' },
+      { line: '0.07 0.19 0.31 1.0000000001 0.56 0.68 0.82 (Copper Wash) 0.375 1 XX', illustratorReason: 'native-spot-range' },
+      { line: '0.07 0.19 0.31 0.43 0.56 -1e-400 0.82 (Copper Wash) 0.375 1 Xx', illustratorReason: 'native-spot-range' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 1.00000000000000001 (Copper Wash) 0.375 1 XX', illustratorReason: 'native-spot-range' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) -0.0000000001 1 Xx', illustratorReason: 'native-spot-range' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) 1.0000000001 1 XX', illustratorReason: 'native-spot-range' },
+    ])('refuses malformed RGB spot operands in $line', ({ line, illustratorReason }) => {
       const bytes = savedNative([[...blackFill, line]], date);
       const run = () => readNative(bytes, date);
       expect(run).toThrow(ParseError);
-      expect(run).toThrow(expect.objectContaining({ reason, offset: startOf(bytes, line) }));
+      expect(run).toThrow(expect.objectContaining({ illustratorReason, offset: startOf(bytes, line) }));
     });
 
     it('refuses compound path members painted differently when one paint is a spot colour whose alternate is RGB', () => {
@@ -1505,7 +1505,7 @@ describe('grammar of files saved by Illustrator', () => {
       const bytes = savedNative([body], date);
       const error = thrown(() => readNative(bytes, date));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
       expect(error).toHaveProperty('message', expect.stringMatching(/drawn differently/u));
     });
 
@@ -1542,7 +1542,7 @@ describe('grammar of files saved by Illustrator', () => {
       const bytes = savedNative([[...blackFill, ...savedPath(fourth, ['f']), line, ...savedPath(first, ['f'])]], date);
       const error = thrown(() => readNative(bytes, date));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, line))));
     });
 
@@ -1616,7 +1616,7 @@ describe('grammar of files saved by Illustrator', () => {
       const bytes = savedNative([fillAndStroke(fill, stroke)], date);
       const refused = () => readNative(bytes, date);
       expect(refused).toThrow(ParseError);
-      expect(refused).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(bytes, stroke) }));
+      expect(refused).toThrow(expect.objectContaining({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, stroke) }));
     });
 
     it.each(['0x1 g', '0.2.5 g', '0.1 0.2 0.3 0.4 (placeholder) 0 O Xk'])('refuses %s as malformed', line => {
@@ -1907,7 +1907,7 @@ describe('grammar of files saved by Illustrator', () => {
     const bytes = savedNative([[...lead, ...body]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
   });
 });
@@ -2005,7 +2005,7 @@ describe('skipped content', () => {
       const bytes = savedNative([[...blackFill, ...savedPath(first, ['f']), ...lines, ...lines]], date);
       const error = refusal(bytes);
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: `native-${kind}` });
+      expect(error).toMatchObject({ reason: undefined, illustratorReason: `native-${kind}` });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, start))));
     });
 
@@ -2131,7 +2131,7 @@ describe('skipped content', () => {
     const { bytes, items, skipped } = readBody([...blackFill, '4 As', '1 Xw', ...savedPath(second, ['f']), '0 Xw', ...savedPath(first, ['f'])]);
     expect(items).toStrictEqual([kept]);
     expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: offsetOf(bytes, '4 As') }]);
-    expect(refusal(bytes)).toMatchObject({ reason: 'native-hidden-object' });
+    expect(refusal(bytes)).toMatchObject({ illustratorReason: 'native-hidden-object' });
   });
 
   // ISO 32000-1:2008, 8.5.3.2: an open point paints nothing and a closed one paints a dot only under round caps, which renderers disagree on.
@@ -2146,7 +2146,7 @@ describe('skipped content', () => {
     ]);
     expect(items).toStrictEqual([kept]);
     expect(skipped).toStrictEqual([{ kind: 'point-path', count: 1, firstOffset: startOf(bytes, '14 10 m') }]);
-    expect(refusal(bytes)).toMatchObject({ reason: 'native-point-path' });
+    expect(refusal(bytes)).toMatchObject({ illustratorReason: 'native-point-path' });
   });
 
   it('leaves out a compound path with a member of a single point, and a clipping group clipped by a single point, each once', () => {
@@ -2194,7 +2194,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, '0 Ae', '*u', ...savedPath(second, ['f']), ...member, '*U']], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason });
   });
 
   it('refuses a compound path whose members are drawn differently when another member is a guide', () => {
@@ -2216,7 +2216,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, ...object, '0 R', '1 (placeholder) XW']], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '1 (placeholder) XW'))));
   });
 
@@ -2274,7 +2274,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, ...savedPath(first, ['f']), ...trailer]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.28 0 3 0 Xy'))));
   });
 
@@ -2299,7 +2299,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, ...savedPath(first, ['f']), '1 Xw', 'placeholderUnknown']], date);
     const error = refusal(bytes);
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, 'placeholderUnknown'))));
   });
 
@@ -2328,7 +2328,7 @@ describe('skipped content', () => {
     expect(items).toStrictEqual([kept]);
     expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') }]);
     const error = refusal(bytes);
-    expect(error).toMatchObject({ reason: 'native-hidden-object' });
+    expect(error).toMatchObject({ illustratorReason: 'native-hidden-object' });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '2 10 m'))));
   });
 
@@ -2350,7 +2350,7 @@ describe('skipped content', () => {
     const bytes = savedNative([body], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
     const settled = readBody([...body.slice(0, -savedPath(third, ['f']).length), '0 1 0 0 k', ...savedPath(third, ['f'])]);
     expect(settled.items).toStrictEqual([
@@ -2413,7 +2413,7 @@ describe('skipped content', () => {
     );
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringContaining('native transparency state was last set inside a clipping group'));
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
   });
@@ -2446,7 +2446,7 @@ describe('skipped content', () => {
     );
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringContaining(`native ${key} state was last set inside a clipping group`));
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
   });
@@ -2467,7 +2467,7 @@ describe('skipped content', () => {
     const bytes = savedNative([body], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
   });
 
@@ -2529,7 +2529,7 @@ describe('skipped content', () => {
     expect(items).toStrictEqual([kept]);
     expect(skipped).toStrictEqual([{ kind: 'plugin-art', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') }]);
     const error = refusal(bytes);
-    expect(error).toMatchObject({ reason: 'native-plugin-art' });
+    expect(error).toMatchObject({ illustratorReason: 'native-plugin-art' });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '%_0 Ae'))));
   });
 
@@ -2541,7 +2541,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, '%_0 Ae', '%_u', '%_U', '%_9 () XW', '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '9 () XW', ...after]], date);
     const error = refusal(bytes);
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
   });
 
@@ -2555,7 +2555,7 @@ describe('skipped content', () => {
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(bytes, date, mode));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '3 10 m'))));
     }
   });
@@ -2568,7 +2568,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, ...savedPath(fourth, ['f']), ...source, ...plugin, ...savedPath(first, ['f'])]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, at))));
   });
 
@@ -2587,7 +2587,7 @@ describe('skipped content', () => {
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(bytes, date, mode));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, at))));
     }
   });
@@ -2605,7 +2605,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, ...wrap(plugin), ...savedPath(first, ['f'])]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '1 XR'))));
   });
 
@@ -2619,7 +2619,7 @@ describe('skipped content', () => {
     ]);
     expect(items).toStrictEqual([kept]);
     expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: startOf(bytes, '%_0 Ae') }]);
-    expect(refusal(bytes)).toMatchObject({ reason: 'native-hidden-object' });
+    expect(refusal(bytes)).toMatchObject({ illustratorReason: 'native-hidden-object' });
   });
 
   it('refuses a state line after the plugin line of plugin art that draws a clipping path, before Q', () => {
@@ -2628,7 +2628,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, '0 Ae', 'q', ...savedPath(third, ['f']), ...plugin, '0 1 0 0 k', 'Q', '9 () XW']], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '0 1 0 0 k'))));
   });
 
@@ -2645,7 +2645,7 @@ describe('skipped content', () => {
     const bytes = savedNative([body], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '3 10 m'))));
   });
 
@@ -2663,7 +2663,7 @@ describe('skipped content', () => {
     const { bytes, items, skipped } = readBody(body);
     expect(items).toStrictEqual([kept]);
     expect(skipped).toStrictEqual([{ kind: 'appearance', count: 1, firstOffset: offsetOf(bytes, '0 Ae\ru\r') }]);
-    expect(refusal(bytes)).toMatchObject({ reason: 'native-text' });
+    expect(refusal(bytes)).toMatchObject({ illustratorReason: 'native-text' });
   });
 
   const clipItem: ClipGroup = {
@@ -2704,7 +2704,7 @@ describe('skipped content', () => {
     expect(skipped).toStrictEqual([{ kind: 'appearance', count: 1, firstOffset: startOf(bytes, '0 Ae\rq') }]);
     const error = refusal(bytes);
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-appearance' });
+    expect(error).toMatchObject({ illustratorReason: 'native-appearance' });
   });
 
   it('keeps the inner skip counts when skips empty an opaque or translucent clipping group', () => {
@@ -2719,7 +2719,7 @@ describe('skipped content', () => {
       ]);
       const error = refusal(bytes);
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: 'native-unpainted-path' });
+      expect(error).toMatchObject({ illustratorReason: 'native-unpainted-path' });
     }
   });
 
@@ -2758,7 +2758,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, ...clipBody, xy, ...clipOpacityTrailer.slice(1)]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(ParseError);
-    expect(error).toMatchObject({ reason: undefined, offset: startOf(bytes, xy) });
+    expect(error).toMatchObject({ name: 'ParseError', reason: undefined, offset: startOf(bytes, xy) });
   });
 
   it('requires a complete opacity trailer immediately after a clipping group', () => {
@@ -2801,7 +2801,7 @@ describe('skipped content', () => {
     ] as const) {
       const error = thrown(() => readNative(bytes, date));
       expect(error).toBeInstanceOf(ResourceLimitError);
-      expect(error).toMatchObject({ reason: 'native-group-depth', offset });
+      expect(error).toMatchObject({ illustratorReason: 'native-group-depth', offset });
     }
   });
 
@@ -2816,7 +2816,7 @@ describe('skipped content', () => {
     const normal = native('0 1 0 2 0 Xy');
     const error = thrown(() => readNative(normal, date));
     expect(error).toBeInstanceOf(ResourceLimitError);
-    expect(error).toMatchObject({ reason: 'native-group-depth', offset: startOf(normal, '0 Ae\rq') });
+    expect(error).toMatchObject({ illustratorReason: 'native-group-depth', offset: startOf(normal, '0 Ae\rq') });
   });
 
   it('reads clipping group opacity at the artboard count limit and refuses one more artboard', () => {
@@ -2830,7 +2830,7 @@ describe('skipped content', () => {
 
     const error = thrown(() => readNative(withArtboards(native, entries, [0, 0, 100, 70]), date));
     expect(error).toBeInstanceOf(ResourceLimitError);
-    expect(error).toMatchObject({ reason: 'native-artboard-count' });
+    expect(error).toMatchObject({ illustratorReason: 'native-artboard-count' });
   });
 
   it('keeps an unsupported clipping group transparency before a sibling out of the model', () => {
@@ -2866,7 +2866,7 @@ describe('skipped content', () => {
     );
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.42 0 3 0 Xy'))));
   });
 
@@ -2913,7 +2913,7 @@ describe('skipped content', () => {
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(bytes, date, mode));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.3 0'))));
     }
   });
@@ -2968,7 +2968,7 @@ describe('skipped content', () => {
     const bytes = savedNative([[...blackFill, '0 0.5 0 0 0 Xy', '0 Ae', 'u', ...savedText, 'U', '0 1 0 0 0 Xy', ...savedPath(first, ['f'])]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.5 0 0 0 Xy'))));
   });
 
@@ -3030,7 +3030,7 @@ describe('skipped content', () => {
       const read = readNative(bytes, date);
       expect(read.document.layers[0]?.items).toStrictEqual([]);
       expect(read.skipped).toStrictEqual([{ kind: 'raster-transform', count: 1, firstOffset: lastLine(bytes, '%AI5_File:') }]);
-      expect(refusal(bytes)).toMatchObject({ reason: 'native-raster-transform' });
+      expect(refusal(bytes)).toMatchObject({ illustratorReason: 'native-raster-transform' });
     });
 
     it('refuses a native raster matrix whose entry the native copy cannot write', () => {
@@ -3059,7 +3059,7 @@ describe('skipped content', () => {
         { kind: 'emptied-group', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') },
         { kind, count: 1, firstOffset: lastLine(bytes, '%AI5_File:') },
       ]);
-      expect(refusal(bytes)).toMatchObject({ reason: `native-${kind}` });
+      expect(refusal(bytes)).toMatchObject({ illustratorReason: `native-${kind}` });
     });
 
     it('reads a CMYK raster after the alpha-is-shape line', () => {
@@ -3090,7 +3090,7 @@ describe('skipped content', () => {
         expect(read.skipped).toStrictEqual([{ kind: 'raster-overprint', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
         const error = refusal(bytes);
         expect(error).toBeInstanceOf(UnsupportedFeatureError);
-        expect(error).toMatchObject({ reason: 'native-raster-overprint' });
+        expect(error).toMatchObject({ illustratorReason: 'native-raster-overprint' });
         expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%AI5_File:'))));
       }
     });
@@ -3374,7 +3374,7 @@ describe('blend mode codes', () => {
     expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: startOf(native, start) }]);
     const error = refusal(native);
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-object-transparency' });
+    expect(error).toMatchObject({ illustratorReason: 'native-object-transparency' });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(native, start))));
   };
 
@@ -3431,7 +3431,7 @@ describe('blend mode codes', () => {
       for (const mode of ['skip', 'refuse'] as const) {
         const error = thrown(() => readNative(native, date, mode));
         expect(error).toBeInstanceOf(UnsupportedFeatureError);
-        expect(error).toMatchObject({ reason: undefined });
+        expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
         expect(error).toHaveProperty('message', expect.stringMatching(atOffset(lineStart(native, `${code} 1 `))));
       }
     },
@@ -3450,7 +3450,7 @@ describe('blend mode codes', () => {
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(native, date, mode));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(native, line))));
     }
   });
@@ -3470,7 +3470,7 @@ describe('blend mode codes', () => {
     // A refusal inside the layer comes first, as inside a group left out whole.
     const error = refusal(native);
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-text' });
+    expect(error).toMatchObject({ illustratorReason: 'native-text' });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(native, '/AI11Text :'))));
   });
 });
@@ -3591,7 +3591,7 @@ describe('several artboards', () => {
     const bytes = three(body, cropmarks);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%AI3_Cropmarks'))));
   });
 
@@ -3750,7 +3750,7 @@ describe('several artboards', () => {
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(bytes, date, mode));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toMatchObject({ name: 'UnsupportedFeatureError', reason: undefined });
     }
   });
 
@@ -3767,7 +3767,7 @@ describe('several artboards', () => {
       entries[1000] = [...last.slice(0, -1), '%_/Dictionary :', '%_0 /Int (Placeholder) ,', '%_; ,', ...last.slice(-1)];
       const error = thrown(() => readNative(withArtboards(savedNative([[]], date), entries, [0, 0, 100, 70]), date));
       expect(error).toBeInstanceOf(ResourceLimitError);
-      expect(error).toMatchObject({ reason: 'native-artboard-count' });
+      expect(error).toMatchObject({ illustratorReason: 'native-artboard-count' });
     });
 
     it('reads 1000 artboards', () => {
@@ -3779,7 +3779,7 @@ describe('several artboards', () => {
     it('refuses 1001 artboards with ResourceLimitError', () => {
       const error = thrown(() => readNative(many(1001), date));
       expect(error).toBeInstanceOf(ResourceLimitError);
-      expect(error).toMatchObject({ reason: 'native-artboard-count' });
+      expect(error).toMatchObject({ illustratorReason: 'native-artboard-count' });
     });
   });
 });
@@ -3990,7 +3990,7 @@ describe('registration', () => {
     const bytes = savedNative([[...blackFill, registrationFill(operand), ...savedPath(first, ['f'])]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(ParseError);
-    expect(error).toMatchObject({ reason: 'native-spot-range', offset: lineStart(bytes, registrationFill(operand)) });
+    expect(error).toMatchObject({ illustratorReason: 'native-spot-range', offset: lineStart(bytes, registrationFill(operand)) });
   });
 
   it('reads the native tint operand 1.0 as tint 0', () => {
@@ -4008,7 +4008,7 @@ describe('registration', () => {
     );
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(ParseError);
-    expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, second) });
+    expect(error).toMatchObject({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, second) });
   });
 
   it.each([
@@ -4018,7 +4018,7 @@ describe('registration', () => {
     const bytes = savedNative([body], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(ParseError);
-    expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, passer) });
+    expect(error).toMatchObject({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, passer) });
   });
 
   it('refuses the first of two kept spots with the registration name, at its line', () => {
@@ -4028,7 +4028,7 @@ describe('registration', () => {
     );
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(ParseError);
-    expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, passer) });
+    expect(error).toMatchObject({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, passer) });
   });
 
   // The spot's bell (U+0007) decodes to U+FFFD, so its name is the registration name though its bytes differ.
@@ -4040,7 +4040,7 @@ describe('registration', () => {
     );
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(ParseError);
-    expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, bell) });
+    expect(error).toMatchObject({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, bell) });
   });
 
   it('reads a spot with the registration name when only a hidden object paints registration', () => {
@@ -4082,7 +4082,7 @@ describe('registration', () => {
     }
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(ParseError);
-    expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, '(Passer) /Process] XC') });
+    expect(error).toMatchObject({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, '(Passer) /Process] XC') });
   });
 
   it('refuses a spot raster after a registration fill as unsupported', () => {
@@ -4377,7 +4377,7 @@ describe('gradient fills', () => {
     expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: lineStart(encoder.encode(text), '4 As') }]);
     const error = thrown(() => readNative(encoder.encode(text), date, 'refuse'));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-object-transparency' });
+    expect(error).toMatchObject({ illustratorReason: 'native-object-transparency' });
   });
 
   it('refuses a gradient in a compound path at its Bb line', () => {
@@ -4440,7 +4440,7 @@ describe('gradient fills', () => {
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(bytes, date, mode));
       expect(error).toBeInstanceOf(ParseError);
-      expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, fill) });
+      expect(error).toMatchObject({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, fill) });
     }
   });
 
@@ -4458,7 +4458,7 @@ describe('gradient fills', () => {
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(bytes, date, mode));
       expect(error).toBeInstanceOf(ParseError);
-      expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, fill) });
+      expect(error).toMatchObject({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, fill) });
     }
   });
 
@@ -4472,7 +4472,7 @@ describe('gradient fills', () => {
     for (const mode of ['skip', 'refuse'] as const) {
       const error = thrown(() => readNative(bytes, date, mode));
       expect(error).toBeInstanceOf(ParseError);
-      expect(error).toMatchObject({ reason: 'native-spot-identity', offset: lineStart(bytes, stop) });
+      expect(error).toMatchObject({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, stop) });
     }
   });
 });

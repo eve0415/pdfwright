@@ -4,14 +4,16 @@ import { expect, it } from 'vitest';
 
 import { reExports } from './packageEntries.ts';
 
-const core = new URL('../packages/core/', import.meta.url);
-const readme = await readFile(new URL('README.md', core), 'utf8');
+// The error table of Illustrator's README describes this reason's checks in the order the reader makes them, not as a list.
+const DESCRIBED_IN_PROSE = 'IllustratorContainerReason';
+
 const entries = await Promise.all(
-  ['src/index.ts', 'src/render.ts', 'src/testing.ts'].map(async path => {
-    const entry = new URL(path, core);
+  ['core/src/index.ts', 'core/src/render.ts', 'core/src/testing.ts', 'illustrator/src/index.ts'].map(async path => {
+    const entry = new URL(`../packages/${path}`, import.meta.url);
+    const readme = await readFile(new URL('../README.md', entry), 'utf8');
     return reExports(await readFile(entry, 'utf8'))
-      .filter(({ name, typeOnly }) => typeOnly && name.endsWith('Reason'))
-      .map(({ name, from }) => ({ name, source: new URL(from, entry) }));
+      .filter(({ name, typeOnly }) => typeOnly && name.endsWith('Reason') && name !== DESCRIBED_IN_PROSE)
+      .map(({ name, from }) => ({ name, source: new URL(from, entry), readme }));
   }),
 );
 
@@ -64,7 +66,7 @@ const members = async (name: string, source: URL, named: Array<string>): Promise
 
 const reasons = (list: string): Array<string> => Array.from(list.matchAll(/^- `([\w-]+)` — .+$/gmu), match => match[1] ?? '');
 
-it.each(entries.flat())('documents $name in declaration order', async ({ name, source }) => {
+it.each(entries.flat())('documents $name in declaration order', async ({ name, source, readme }) => {
   const text = await readFile(source, 'utf8');
   const before = text.slice(0, declaration(name, text)?.index).trimEnd();
   const doc = before.slice(before.lastIndexOf('/**')).replaceAll(/^ \* /gmu, '');

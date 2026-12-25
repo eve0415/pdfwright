@@ -1,7 +1,6 @@
 import type { GradientStop, GradientStopColor, IllustratorDocument, Item, Gradient } from './illustratorDocument.ts';
 
-import { ValidationError } from '@pdfwright/core';
-
+import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 
 import { swatchNameKey } from './processSwatch.ts';
@@ -77,7 +76,7 @@ export const gradientDefinitions = (document: IllustratorDocument): GradientDefi
     const key = shape.kind + stopListKey(stops);
     const earlier = byName.get(name);
     if (earlier !== undefined && earlier.key !== key) {
-      throw new ValidationError(`gradient name ${name} has conflicting definitions`, 'illustrator-model');
+      throw new IllustratorValidationError(`gradient name ${name} has conflicting definitions`, 'illustrator-model');
     }
     byName.set(name, { key, name, kind: shape.kind, stops });
   }

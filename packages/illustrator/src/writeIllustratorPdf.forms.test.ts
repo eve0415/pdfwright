@@ -102,7 +102,7 @@ describe('writing stroke styles and open subpaths', () => {
 
   it('refuses a dash whose lengths all round to 0 at the page precision before writing', () => {
     expect(writeTinyDash).toThrow(ValidationError);
-    expect(writeTinyDash).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(writeTinyDash).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
     expect(() => writeIllustratorPdf(styled({ dash: { array: [0.004, 0.005], phase: 0 } }), { fractionDigits: 3 })).not.toThrow();
   });
 
@@ -115,7 +115,7 @@ describe('writing stroke styles and open subpaths', () => {
       writeIllustratorPdf(styled({ miterLimit }), { fractionDigits });
     };
     expect(write).toThrow(ValidationError);
-    expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(write).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
   });
   it.each([
     { miterLimit: 3, fractionDigits: 0 },
@@ -339,7 +339,7 @@ describe('writing several artboards', () => {
       const write = (count: number) => () =>
         writeIllustratorPdf({ ...boards, artboards: boards.artboards.slice(0, count) }, { compatibility, nativeOrigin: 'artboard-top-left' });
       expect(write(2)).toThrow(UnsupportedFeatureError);
-      expect(write(2)).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
+      expect(write(2)).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-artboards' }));
       expect(write(1)).not.toThrow();
     },
   );

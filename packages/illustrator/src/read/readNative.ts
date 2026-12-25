@@ -34,8 +34,11 @@ import type { NativeRecord } from './nativeTokenizer.ts';
 import type { RefusedNativeKind, SkipLog, SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
 import type { Length, PdfDate } from '@pdfwright/core';
 
-import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
+import { InvalidArgumentError, ParseError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
 
+import { IllustratorParseError } from '../error/illustratorParseError.ts';
+import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
+import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { ARTBOARD_LIMIT } from '../model/artboardPages.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { swatchPlate } from '../model/processSwatch.ts';
@@ -248,7 +251,8 @@ const decimalOf = (token: string | undefined, offset: number, reason?: 'native-s
   const match = DECIMAL.exec(token ?? '');
   const [, sign = '', whole = '', fraction = '', exponent = '0'] = match ?? [];
   if (match === null || whole.length + fraction.length === 0 || !Number.isFinite(Number(token))) {
-    throw new ParseError(`expected a finite native decimal number, got ${token ?? 'nothing'}`, offset, reason);
+    const message = `expected a finite native decimal number, got ${token ?? 'nothing'}`;
+    throw reason === undefined ? new ParseError(message, offset) : new IllustratorParseError(message, offset, reason);
   }
   const all = `${whole}${fraction}`;
   let first = 0;
@@ -311,7 +315,7 @@ const readSpotName = (literal: string, offset: number): Pick<SpotColor, 'name' |
 const spotUnit = (token: string | undefined, offset: number): number => {
   const decimal = decimalOf(token, offset, 'native-spot-operands');
   if (decimal.negative || (decimal.digits !== '' && decimal.point > 0 && !equalsInteger(decimal, 1))) {
-    throw new ParseError('native RGB spot component or tint is outside 0 to 1', offset, 'native-spot-range');
+    throw new IllustratorParseError('native RGB spot component or tint is outside 0 to 1', offset, 'native-spot-range');
   }
   return Number(token) || 0;
 };
@@ -319,7 +323,7 @@ const spotUnit = (token: string | undefined, offset: number): number => {
 const readRgbSpot = ({ text, offset }: LineRecord): Paint => {
   const custom = matchLiteralLine(text, ...CUSTOM_PAINT);
   if (custom === undefined) {
-    throw new ParseError('expected seven components, a name, a tint and a flag in native RGB spot paint', offset, 'native-spot-operands');
+    throw new IllustratorParseError('expected seven components, a name, a tint and a flag in native RGB spot paint', offset, 'native-spot-operands');
   }
   const nativeCmyk = [spotUnit(custom[1], offset), spotUnit(custom[2], offset), spotUnit(custom[3], offset), spotUnit(custom[4], offset)] as const;
   const components = [spotUnit(custom[5], offset), spotUnit(custom[6], offset), spotUnit(custom[7], offset)] as const;
@@ -354,7 +358,7 @@ const readRegistration = ({ text, offset }: LineRecord, names: RegistrationNames
   const tint = 1 - spotUnit(registration[6], offset);
   const key = spotNameKey(bytes);
   if (names.first !== undefined && names.first.key !== key) {
-    throw new ParseError('native registration paints name two registration swatches', offset, 'native-spot-identity');
+    throw new IllustratorParseError('native registration paints name two registration swatches', offset, 'native-spot-identity');
   }
   if (names.first === undefined) {
     const { name, nameBytes } = decodeSpotName(bytes);
@@ -1243,9 +1247,9 @@ const drawingOf = ({ subpath, ending, operator: { offset }, gradient }: PathObje
 
 const pathItem = (geometry: PathGeometry, painting: Painting, locked: boolean): PathItem => ({ kind: 'path', locked, geometry, ...painting });
 
-const groupDepthError = (offset: number | undefined): ResourceLimitError => {
+const groupDepthError = (offset: number | undefined): IllustratorResourceLimitError => {
   const at = offset === undefined ? '' : ` at native byte ${String(offset)}`;
-  return new ResourceLimitError('native-group-depth', `native group nesting exceeds ${String(GROUP_NESTING_LIMIT)} levels${at}`, offset);
+  return new IllustratorResourceLimitError('native-group-depth', `native group nesting exceeds ${String(GROUP_NESTING_LIMIT)} levels${at}`, offset);
 };
 
 // Depth counts the groups and clipping groups around a run of items, as validateDocument counts them, so the reader accepts every nesting the writer can produce and stops hostile nesting before the call stack runs out.
@@ -1460,7 +1464,10 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   const sizeLine = cursor.takeRecord();
   const size = /^\[ [^\]]* \] 0 0 (\d+) (\d+) (\d+) (\d+) 8 (\d+) [01] /u.exec(sizeLine.text);
   if (size === null || size[1] !== matrix[7] || size[2] !== matrix[8] || size[3] !== matrix[7] || size[4] !== matrix[8] || size[5] !== String(components)) {
-    throw new UnsupportedFeatureError(`raster size line does not match its placement at native byte ${String(sizeLine.offset)}`, 'native-raster-format');
+    throw new IllustratorUnsupportedFeatureError(
+      `raster size line does not match its placement at native byte ${String(sizeLine.offset)}`,
+      'native-raster-format',
+    );
   }
   const count = cursor.takeRecord();
   if (!/^%%BeginData: \d+$/u.test(count.text)) {
@@ -2039,7 +2046,7 @@ const checkKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, offsets: Readonl
         continue;
       }
       if (earlier.bytes !== bytes) {
-        throw new ParseError('native spot names have conflicting colorant bytes', offset, 'native-spot-identity');
+        throw new IllustratorParseError('native spot names have conflicting colorant bytes', offset, 'native-spot-identity');
       }
       try {
         if (sameAlternate(earlier.alternate, spot.alternate)) {
@@ -2051,7 +2058,7 @@ const checkKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, offsets: Readonl
           throw error;
         }
       }
-      throw new ParseError('native spot colorant bytes have conflicting definitions', offset, 'native-spot-identity');
+      throw new IllustratorParseError('native spot colorant bytes have conflicting definitions', offset, 'native-spot-identity');
     }
   }
 };
@@ -2102,7 +2109,7 @@ const keptRegistrationName = ({ first, painted, keptSpots, keptSwatches }: Regis
     }
   }
   if (clash !== undefined) {
-    throw new ParseError('a native spot or process swatch has the registration name', clash, 'native-spot-identity');
+    throw new IllustratorParseError('a native spot or process swatch has the registration name', clash, 'native-spot-identity');
   }
   return first.name === DEFAULT_REGISTRATION_NAME ? undefined : first.name;
 };
@@ -2370,7 +2377,7 @@ const artboardEntries = (lines: ReadonlyArray<LineRecord>, { open, close }: { re
     if (STRUCTURE_OPEN.test(text)) {
       count += depth === 0 ? 1 : 0;
       if (count > ARTBOARD_LIMIT) {
-        throw new ResourceLimitError('native-artboard-count', `native data has more than ${String(ARTBOARD_LIMIT)} artboards`);
+        throw new IllustratorResourceLimitError('native-artboard-count', `native data has more than ${String(ARTBOARD_LIMIT)} artboards`);
       }
       depth++;
     } else if (STRUCTURE_CLOSE.test(text)) {
@@ -2572,7 +2579,7 @@ const refuseOutsideLayers = (records: ReadonlyArray<NativeRecord>, spans: Readon
 /**
  * Reads the supported native layer grammar into model coordinates, measured from the first artboard's lower-left corner wherever the native data puts it; the full PDF page date supplies the seconds and zone the native header drops.
  *
- * Content the model cannot hold is left out and counted in `skipped` by kind, or raises `UnsupportedFeatureError` with the reason that names its kind when `unsupportedContent` is `'refuse'`. Malformed bytes, numbers and strings raise `ParseError` with their offset in the native data, other grammar outside what the reader supports raises `UnsupportedFeatureError`, groups and clipping groups nested deeper than the writer allows and more than `ARTBOARD_LIMIT` artboards raise `ResourceLimitError`.
+ * Content the model cannot hold is left out and counted in `skipped` by kind, or raises `IllustratorUnsupportedFeatureError` with the reason that names its kind when `unsupportedContent` is `'refuse'`. Malformed bytes, numbers and strings raise `ParseError` with their offset in the native data, other grammar outside what the reader supports raises `UnsupportedFeatureError`, groups and clipping groups nested deeper than the writer allows and more than `ARTBOARD_LIMIT` artboards raise `ResourceLimitError`.
  */
 export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupportedContent: UnsupportedNativeContent = 'skip'): NativeReadResult => {
   const records = tokenizeNative(native);

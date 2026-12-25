@@ -14,6 +14,9 @@ import {
 } from '@pdfwright/core';
 
 import { allocateBytes } from '../allocateBytes.ts';
+import { IllustratorParseError } from '../error/illustratorParseError.ts';
+import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
+import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { isUint8Array } from '../isUint8Array.ts';
 import { pageTrimSize } from '../model/artboardPages.ts';
 import { spotNameKey } from '../model/spotName.ts';
@@ -117,7 +120,7 @@ const optionalInteger = (loaded: LoadedDocument, entries: PdfDictionaryEntries, 
 };
 
 const blockLimitError = (): ResourceLimitError =>
-  new ResourceLimitError('max-native-bytes', `Illustrator private-data blocks exceed maxNativeBytes plus ${String(BLOCK_ALLOWANCE_BYTES)} bytes`);
+  new IllustratorResourceLimitError('max-native-bytes', `Illustrator private-data blocks exceed maxNativeBytes plus ${String(BLOCK_ALLOWANCE_BYTES)} bytes`);
 
 interface PrivateStream {
   readonly data: StreamBytes;
@@ -203,7 +206,10 @@ const singleFrameContentSize = (frame: Uint8Array, descriptor: number, headerEnd
 
 const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, zstandard: ZstandardDecompressor | undefined, maxNativeBytes: number): Decoded => {
   if (zstandard === undefined) {
-    throw new UnsupportedFeatureError('Illustrator native data is compressed with Zstandard, which options.zstandard must decode', 'zstandard-decoder');
+    throw new IllustratorUnsupportedFeatureError(
+      'Illustrator native data is compressed with Zstandard, which options.zstandard must decode',
+      'zstandard-decoder',
+    );
   }
   const frameOffset = wrapperOffset + WRAPPER_LENGTH;
   // RFC 8878, 3.1.1: a four-byte magic number precedes the Frame_Header_Descriptor, which the Window_Descriptor follows.
@@ -223,17 +229,17 @@ const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, zstandard
   try {
     native = zstandard(frame);
   } catch (error: unknown) {
-    throw new ParseError('could not decode Illustrator native Zstandard data', frameOffset, 'native-zstandard', { cause: error });
+    throw new IllustratorParseError('could not decode Illustrator native Zstandard data', frameOffset, 'native-zstandard', { cause: error });
   }
   if (!isUint8Array(native)) {
     throw new InvalidArgumentError('zstandard must return a Uint8Array');
   }
   // The caller's decoder cannot be bounded from here, so its output is measured after it returns.
   if (native.length > maxNativeBytes) {
-    throw new ResourceLimitError('max-native-bytes', `Illustrator native data exceeds maxNativeBytes (${String(maxNativeBytes)} bytes)`);
+    throw new IllustratorResourceLimitError('max-native-bytes', `Illustrator native data exceeds maxNativeBytes (${String(maxNativeBytes)} bytes)`);
   }
   if (contentSize !== undefined && BigInt(native.length) !== contentSize) {
-    throw new ParseError('Zstandard decoder output length differs from the frame content size', frameOffset, 'native-zstandard');
+    throw new IllustratorParseError('Zstandard decoder output length differs from the frame content size', frameOffset, 'native-zstandard');
   }
   return { native, compression: { kind: 'zstandard', frameHeaderDescriptor, windowDescriptor: singleSegment ? undefined : windowDescriptor } };
 };
@@ -271,7 +277,7 @@ const decodeWrapped = (joined: Uint8Array, offset: number, zstandard: ZstandardD
     }
     // The inflater's own cap is maxNativeBytes here, so its refusal reports the reader's limit.
     if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
-      throw new ResourceLimitError('max-native-bytes', `Illustrator native data exceeds maxNativeBytes (${String(maxNativeBytes)} bytes)`);
+      throw new IllustratorResourceLimitError('max-native-bytes', `Illustrator native data exceeds maxNativeBytes (${String(maxNativeBytes)} bytes)`);
     }
     throw error;
   }

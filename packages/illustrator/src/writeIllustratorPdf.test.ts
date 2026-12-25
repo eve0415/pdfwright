@@ -499,7 +499,7 @@ describe('layers that do not print', () => {
   ])('refuses $case under each compatibility', ({ document }) => {
     for (const options of compatibilities) {
       expect(() => saveIllustratorPdf(document, options)).toThrow(UnsupportedFeatureError);
-      expect(() => saveIllustratorPdf(document, options)).toThrow(expect.objectContaining({ reason: 'illustrator-layer-print' }));
+      expect(() => saveIllustratorPdf(document, options)).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-layer-print' }));
     }
   });
 
@@ -550,7 +550,7 @@ describe('gradient fills', () => {
   ])('refuses a gradient fill $case under each compatibility', ({ document }) => {
     for (const options of compatibilities) {
       expect(() => writeIllustratorPdf(document, options)).toThrow(UnsupportedFeatureError);
-      expect(() => writeIllustratorPdf(document, options)).toThrow(expect.objectContaining({ reason: 'illustrator-gradient' }));
+      expect(() => writeIllustratorPdf(document, options)).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-gradient' }));
     }
   });
 });

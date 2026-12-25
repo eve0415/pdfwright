@@ -1,4 +1,4 @@
-import { ValidationError } from '@pdfwright/core';
+import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
 
 const HEX_DIGITS_PER_LINE = 60;
 const MAX_SIDE = 128;
@@ -31,7 +31,7 @@ export const thumbnailBlock = (metaData: Uint8Array): Uint8Array<ArrayBuffer> =>
   const boundingBox = header.find(line => line.startsWith('%%BoundingBox: '));
   const hiRes = header.find(line => line.startsWith('%%HiResBoundingBox: '));
   if (boundingBox === undefined || hiRes === undefined) {
-    throw new ValidationError('the native header has no bounding boxes', 'illustrator-model');
+    throw new IllustratorValidationError('the native header has no bounding boxes', 'illustrator-model');
   }
   const [width, height] = thumbnailSize(boundingBox);
   const hex = blankThumbnail(width * height);

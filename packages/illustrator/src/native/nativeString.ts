@@ -1,4 +1,4 @@
-import { ValidationError } from '@pdfwright/core';
+import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
 
 const encoder = new TextEncoder();
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
@@ -30,16 +30,16 @@ export const escapeNativeString = (value: string, encoding: 'utf8' | 'ascii' = '
   for (const character of value) {
     const code = character.codePointAt(0);
     if (code !== undefined && code >= 0xd8_00 && code <= 0xdf_ff) {
-      throw new ValidationError('native strings cannot contain lone surrogates', 'illustrator-model');
+      throw new IllustratorValidationError('native strings cannot contain lone surrogates', 'illustrator-model');
     }
   }
   const bytes = encoder.encode(value);
   for (const byte of bytes) {
     if (byte < 32 || byte === 127) {
-      throw new ValidationError('native strings cannot contain control characters', 'illustrator-model');
+      throw new IllustratorValidationError('native strings cannot contain control characters', 'illustrator-model');
     }
     if (encoding === 'ascii' && byte > 127) {
-      throw new ValidationError('native field requires ASCII', 'illustrator-model');
+      throw new IllustratorValidationError('native field requires ASCII', 'illustrator-model');
     }
   }
   return escapeLiteral(bytes);

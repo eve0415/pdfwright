@@ -25,10 +25,6 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `font-missing-loca` — A font lacks its required loca table.
  * - `font-missing-maxp` — A font lacks its required maxp table.
  * - `font-name-overlap` — The name tables of two fonts of a collection overlap without coinciding.
- * - `native-spot-identity` — Native spot definitions for one colorant have conflicting alternates.
- * - `native-spot-operands` — An Illustrator RGB spot paint has malformed operands.
- * - `native-spot-range` — An Illustrator RGB spot component or tint is out of range.
- * - `native-zstandard` — An Illustrator native Zstandard frame could not be decoded to the expected bytes.
  * - `page-rotate` — A page's Rotate is not a multiple of 90 (ISO 32000-1:2008, 7.7.3.3, Table 30).
  * - `stream-data` — A filter's or predictor's encoded data, or deflate data given to an inflate function, is damaged or cut short so that it cannot be decoded (ISO 32000-1:2008, 7.4; RFC 1950; RFC 1951).
  * - `stream-filter` — A stream's filter chain or its decoder parameters are malformed (ISO 32000-1:2008, 7.3.8.2, Table 5), including a Crypt filter after the first filter.
@@ -57,10 +53,6 @@ export type ParseReason =
   | 'font-missing-loca'
   | 'font-missing-maxp'
   | 'font-name-overlap'
-  | 'native-spot-identity'
-  | 'native-spot-operands'
-  | 'native-spot-range'
-  | 'native-zstandard'
   | 'page-rotate'
   | 'stream-data'
   | 'stream-filter'

@@ -647,7 +647,7 @@ describe('maxItemPoints', () => {
     expect(convert(page, { placements, maxItemPoints: figure }).placements.map(placed => placed.item?.items.length)).toStrictEqual([2, 2]);
     const below = (): PageItems => convert(page, { placements, maxItemPoints: figure - 1 });
     expect(below).toThrow(ResourceLimitError);
-    expect(below).toThrow(expect.objectContaining({ reason: 'max-item-points' }));
+    expect(below).toThrow(expect.objectContaining({ illustratorReason: 'max-item-points' }));
   });
 
   // A character spacing of 9,000 puts the second glyph past the canvas, so that the paint, or the clip, is refused as off the canvas once its points are within the figure. l holds 4 points and o 18; the label CFF font's あ holds 11, a square of 4 and a counter of 7.
@@ -662,7 +662,7 @@ describe('maxItemPoints', () => {
     ]);
     const below = (): PageItems => convert(page, { maxItemPoints: 21 });
     expect(below).toThrow(ResourceLimitError);
-    expect(below).toThrow(expect.objectContaining({ reason: 'max-item-points' }));
+    expect(below).toThrow(expect.objectContaining({ illustratorReason: 'max-item-points' }));
   });
 
   it("counts an emitted text clip's points once, at the figure and one below", () => {
@@ -673,7 +673,7 @@ describe('maxItemPoints', () => {
     ]);
     const below = (): PageItems => convert(page, { maxItemPoints: 29 });
     expect(below).toThrow(ResourceLimitError);
-    expect(below).toThrow(expect.objectContaining({ reason: 'max-item-points' }));
+    expect(below).toThrow(expect.objectContaining({ illustratorReason: 'max-item-points' }));
   });
 
   // Each text clip of l and o holds 22 points from when it is mapped until its placement ends, whether its paint is refused because the clip lies off the canvas or because a clip inside it does.
@@ -687,7 +687,7 @@ describe('maxItemPoints', () => {
     ]);
     const below = (): PageItems => convert(page, { maxItemPoints: 3 * 22 - 1 });
     expect(below).toThrow(ResourceLimitError);
-    expect(below).toThrow(expect.objectContaining({ reason: 'max-item-points' }));
+    expect(below).toThrow(expect.objectContaining({ illustratorReason: 'max-item-points' }));
     expect(convert({ content: clip }, { maxItemPoints: 3 * 22 - 1 }).placements).toStrictEqual([
       { item: undefined, refused: [{ construct: 'off-canvas', count: 1 }], approximated: [] },
     ]);

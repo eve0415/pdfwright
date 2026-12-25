@@ -1,6 +1,6 @@
-import type { UnsupportedFeatureReason } from '@pdfwright/core';
+import type { IllustratorUnsupportedFeatureReason } from '../error/illustratorUnsupportedFeatureError.ts';
 
-import { UnsupportedFeatureError } from '@pdfwright/core';
+import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 
 /**
  * A kind of native content that `IllustratorDocument` cannot hold:
@@ -62,7 +62,7 @@ const REFUSAL_REASONS = {
   'raster-transform': 'native-raster-transform',
   text: 'native-text',
   'unpainted-path': 'native-unpainted-path',
-} as const satisfies Record<RefusedNativeKind, UnsupportedFeatureReason>;
+} as const satisfies Record<RefusedNativeKind, IllustratorUnsupportedFeatureReason>;
 
 interface Tally {
   readonly count: number;
@@ -90,7 +90,7 @@ export const skipLog = (unsupportedContent: UnsupportedNativeContent): SkipLog =
   const journal: Array<{ readonly kind: SkippedNativeKind; readonly previous: Tally | undefined }> = [];
   const refuse = (kind: RefusedNativeKind, offset: number, description: string): void => {
     if (unsupportedContent === 'refuse') {
-      throw new UnsupportedFeatureError(`${description} at native byte ${String(offset)}`, REFUSAL_REASONS[kind]);
+      throw new IllustratorUnsupportedFeatureError(`${description} at native byte ${String(offset)}`, REFUSAL_REASONS[kind]);
     }
   };
   return {

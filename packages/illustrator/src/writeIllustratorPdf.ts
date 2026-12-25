@@ -26,10 +26,10 @@ export interface WriteIllustratorPdfOptions {
 
 /**
  * Saves one PDF page for each artboard with each visible layer as optional content, and the Illustrator-native layer copy in the page-piece data every page names.
- * A document of several artboards raises UnsupportedFeatureError with reason `illustrator-artboards` under `nativeOrigin` `'artboard-top-left'`.
+ * A document of several artboards raises IllustratorUnsupportedFeatureError with reason `illustrator-artboards` under `nativeOrigin` `'artboard-top-left'`.
  * Use attachIllustratorData for gradients, non-neutral object transparency, gray rasters and RGB-alternate spot rasters.
- * These raise UnsupportedFeatureError with reasons illustrator-gradient, illustrator-object-transparency, illustrator-raster-gray and illustrator-raster-spot-alternate respectively.
- * A shown layer with `printable` `false` raises UnsupportedFeatureError with reason `illustrator-layer-print`, because the page cannot mark a layer as not printing; `attachIllustratorData` writes such a layer.
+ * These raise IllustratorUnsupportedFeatureError with reasons illustrator-gradient, illustrator-object-transparency, illustrator-raster-gray and illustrator-raster-spot-alternate respectively.
+ * A shown layer with `printable` `false` raises IllustratorUnsupportedFeatureError with reason `illustrator-layer-print`, because the page cannot mark a layer as not printing; `attachIllustratorData` writes such a layer.
  * `toStream()` gives the file in chunks, so that it can be sent on without one array that holds it; leave the chunks unchanged, as `BufferedSavedPdf` describes.
  */
 export const saveIllustratorPdf = (model: IllustratorDocument, options: WriteIllustratorPdfOptions = {}): BufferedSavedPdf =>

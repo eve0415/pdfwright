@@ -11,9 +11,9 @@ import {
   joinFlateRuns,
   md5,
   prepareImagePlanes,
-  ValidationError,
 } from '@pdfwright/core';
 
+import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
 import { isUint8Array } from '../isUint8Array.ts';
 import { createImageRegistry } from '../page/imageRegistry.ts';
 
@@ -73,13 +73,13 @@ export const complementHasInk = (samples: RasterSamples): boolean => {
   return false;
 };
 
-/** Throws ValidationError with reason `illustrator-model` unless the samples fill the layout: an array of as many samples, or a plane `createImagePlaneEncoder`, `uniformImagePlane` or `imagePlaneFromFlate` made with its width, height and components. The plane or array is framed by the layout, so another size would make a declared byte count disagree with the bytes written. */
+/** Throws IllustratorValidationError with reason `illustrator-model` unless the samples fill the layout: an array of as many samples, or a plane `createImagePlaneEncoder`, `uniformImagePlane` or `imagePlaneFromFlate` made with its width, height and components. The plane or array is framed by the layout, so another size would make a declared byte count disagree with the bytes written. */
 export const checkPlaneLayout = (samples: RasterSamples, { width, height, components }: PlaneLayout): void => {
   const fits = isUint8Array(samples)
     ? samples.length === width * height * components
     : isImagePlane(samples) && samples.width === width && samples.height === height && samples.components === components;
   if (!fits) {
-    throw new ValidationError('raster samples do not match the raster dimensions', 'illustrator-model');
+    throw new IllustratorValidationError('raster samples do not match the raster dimensions', 'illustrator-model');
   }
 };
 
@@ -98,7 +98,7 @@ const invertedRun = (plane: ImagePlane, options: DeflateOptions): FlateRun => {
 export interface RasterPlaneStore {
   /** Full-tint samples of a one-component plane, one array for each size. */
   readonly fullTint: (width: number, height: number) => Uint8Array;
-  /** The samples as a compressed plane. Samples that do not fill the layout, as `checkPlaneLayout` judges them, throw ValidationError with reason `illustrator-model`. */
+  /** The samples as a compressed plane. Samples that do not fill the layout, as `checkPlaneLayout` judges them, throw IllustratorValidationError with reason `illustrator-model`. */
   readonly plane: (samples: RasterSamples, layout: PlaneLayout) => ImagePlane;
   /** A run of 255 less each sample of a plane. */
   readonly inverted: (plane: ImagePlane) => FlateRun;

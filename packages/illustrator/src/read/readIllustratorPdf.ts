@@ -5,8 +5,9 @@ import type { NativeReadResult } from './readNative.ts';
 import type { SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
 import type { PdfDate } from '@pdfwright/core';
 
-import { InvalidArgumentError, ParseError, ValidationError, parsePdfDate } from '@pdfwright/core';
+import { InvalidArgumentError, ParseError, parsePdfDate } from '@pdfwright/core';
 
+import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
 import { matchesArtboard } from '../model/artboardPages.ts';
 
 import { withPageColorantBytes } from './pageColorantNames.ts';
@@ -15,11 +16,11 @@ import { readNative } from './readNative.ts';
 
 /** Options for `readIllustratorPdf`. */
 export interface ReadIllustratorPdfOptions {
-  /** Decodes the `%AI24_ZStandard_Data` payload's Zstandard frame; the package supplies no Zstandard decoder, and refuses such a payload with `UnsupportedFeatureError` reason `zstandard-decoder` without one. A `%AI12_CompressedData` payload, such as the form of compatibility 17 holds, is zlib data and is inflated without it. */
+  /** Decodes the `%AI24_ZStandard_Data` payload's Zstandard frame; the package supplies no Zstandard decoder, and refuses such a payload with `IllustratorUnsupportedFeatureError` reason `zstandard-decoder` without one. A `%AI12_CompressedData` payload, such as the form of compatibility 17 holds, is zlib data and is inflated without it. */
   readonly zstandard?: ZstandardDecompressor;
-  /** The largest decompressed native payload accepted, in bytes. Defaults to 256 MiB. A zlib payload stops inflating at the limit, while a Zstandard payload is measured after `zstandard` returns. The private-data blocks share this limit plus 1 MiB for unfiltered bytes and the output of all filter and predictor stages. Exceeding either limit raises `ResourceLimitError` with reason `max-native-bytes`. */
+  /** The largest decompressed native payload accepted, in bytes. Defaults to 256 MiB. A zlib payload stops inflating at the limit, while a Zstandard payload is measured after `zstandard` returns. The private-data blocks share this limit plus 1 MiB for unfiltered bytes and the output of all filter and predictor stages. Exceeding either limit raises `IllustratorResourceLimitError` with reason `max-native-bytes`. */
   readonly maxNativeBytes?: number;
-  /** What the reader does with native content `IllustratorDocument` cannot hold, such as text: `'skip'`, the default, leaves it out of `document` and counts it in `skipped`; `'refuse'` raises `UnsupportedFeatureError` at the first such construct, with the reason `native-<kind>` that names its `SkippedNativeKind`. */
+  /** What the reader does with native content `IllustratorDocument` cannot hold, such as text: `'skip'`, the default, leaves it out of `document` and counts it in `skipped`; `'refuse'` raises `IllustratorUnsupportedFeatureError` at the first such construct, with the reason `native-<kind>` that names its `SkippedNativeKind`. */
   readonly unsupportedContent?: UnsupportedNativeContent;
   /**
    * The most bytes each call the read makes on the loaded document may process, as `LoadOptions.maxProcessedBytes` of `@pdfwright/core` counts them, not the read as a whole: the load, the reads of each private-data block (two for a filtered block, its encoded data and its decode) and the read of the page colorants are each capped on their own (CWE-400). Defaults to core's 1 GiB or 64 times the PDF's length, whichever is larger; the value is taken as given, so one above the default raises the cap. Past it, `ResourceLimitError` with reason `max-processed-bytes`. On Cloudflare Workers, where a clock does not advance during a call, this is the bound on the read's time that holds in every runtime.
@@ -77,12 +78,12 @@ const checkPages = (facts: ContainerFacts, artboards: IllustratorDocument['artbo
     return;
   }
   if (facts.pageCount !== artboards.length) {
-    throw new ValidationError(`the PDF has ${String(facts.pageCount)} pages for ${String(artboards.length)} artboards`, 'illustrator-page-count');
+    throw new IllustratorValidationError(`the PDF has ${String(facts.pageCount)} pages for ${String(artboards.length)} artboards`, 'illustrator-page-count');
   }
   for (const [index, artboard] of artboards.entries()) {
     const [width, height] = facts.pageTrimSize(index);
     if (!matchesArtboard(width, artboard.width) || !matchesArtboard(height, artboard.height)) {
-      throw new ValidationError(`page ${String(index + 1)} is not the size of artboard ${String(index + 1)}`, 'illustrator-page-size');
+      throw new IllustratorValidationError(`page ${String(index + 1)} is not the size of artboard ${String(index + 1)}`, 'illustrator-page-size');
     }
   }
 };
@@ -106,9 +107,9 @@ export const readIllustratorPdfParts = (
 /**
  * Reads the Illustrator-native layer copy of a PDF's first page back into an `IllustratorDocument`, with its native header and container facts. The PDF may be one array or an ordered array of input segments.
  *
- * Conflicting alternate colours for the same spot name bytes, and different native literal bytes that decode to the same spot name, in retained artwork raise ParseError with reason 'native-spot-identity' in either unsupported-content mode. A spot whose native name is not printable ASCII takes as `nameBytes` the one page colorant that spells it in Shift_JIS or in lossy UTF-8 when the page does not hold it in UTF-8 and every page that holds an artboard can be read completely, which reads the content of those pages with `listColorants` from `@pdfwright/core`. Empty groups and groups containing only a clipping path are retained; groups emptied by skipped content are omitted and counted as 'emptied-group'.
+ * Conflicting alternate colours for the same spot name bytes, and different native literal bytes that decode to the same spot name, in retained artwork raise IllustratorParseError with reason 'native-spot-identity' in either unsupported-content mode. A spot whose native name is not printable ASCII takes as `nameBytes` the one page colorant that spells it in Shift_JIS or in lossy UTF-8 when the page does not hold it in UTF-8 and every page that holds an artboard can be read completely, which reads the content of those pages with `listColorants` from `@pdfwright/core`. Empty groups and groups containing only a clipping path are retained; groups emptied by skipped content are omitted and counted as 'emptied-group'.
  *
- * Zstandard data without `options.zstandard` raises `UnsupportedFeatureError` with reason `zstandard-decoder` before its frame is read, so the refusals of a frame below need a decoder. When the Zstandard decoder throws, the reader raises `ParseError` with reason `native-zstandard` and the original thrown value as its cause. The same reason identifies a decoder result whose length differs from the declared content size of a payload containing exactly one ordinary frame. A truncated content-size field in an ordinary frame header raises `ParseError` at the end of the payload.
+ * Zstandard data without `options.zstandard` raises `IllustratorUnsupportedFeatureError` with reason `zstandard-decoder` before its frame is read, so the refusals of a frame below need a decoder. When the Zstandard decoder throws, the reader raises `IllustratorParseError` with reason `native-zstandard` and the original thrown value as its cause. The same reason identifies a decoder result whose length differs from the declared content size of a payload containing exactly one ordinary frame. A truncated content-size field in an ordinary frame header raises `ParseError` at the end of the payload.
  * A PDF without Illustrator page-piece data, and native data with several artboards whose PDF has another number of pages or a page whose TrimBox is not its artboard's size, raise `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, an external-file stream, an unsupported stream filter and native grammar the reader does not support raise `UnsupportedFeatureError`; native data larger than `options.maxNativeBytes` and groups and clipping groups nested deeper than 128 levels in the native data or recovered model and more than 1000 artboards in the native data raise `ResourceLimitError`, and joined private-data blocks the engine cannot allocate raise it with reason `allocation-failed`, an operation of the read past `options.maxProcessedBytes` or `options.maxHeldBytes` raises it with reason `max-processed-bytes` or `max-held-bytes`, and `options.shouldStop` returning true raises it with reason `stopped`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array`, an `options.maxNativeBytes` that is not a non-negative safe integer, an `options.unsupportedContent` other than `'skip'` and `'refuse'`, or an `options.maxProcessedBytes`, `options.maxHeldBytes` or `options.shouldStop` that `loadDocument` of `@pdfwright/core` refuses raises `InvalidArgumentError`. Native content the model cannot hold is left out of `document` and counted in `skipped`, or refused under `options.unsupportedContent: 'refuse'`.
  */
 export const readIllustratorPdf = (pdf: Uint8Array | ReadonlyArray<Uint8Array>, options: ReadIllustratorPdfOptions): IllustratorPdfContents => {

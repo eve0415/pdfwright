@@ -16,8 +16,10 @@ import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
 import type { NativeCompatibility } from '../native/nativeCompatibility.ts';
 import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfOptionalContentGroup, PdfPage, PdfRect, Separation } from '@pdfwright/core';
 
-import { UnsupportedFeatureError, ValidationError, add, cmyk, pt, rect, rgb, subtract } from '@pdfwright/core';
+import { UnsupportedFeatureError, add, cmyk, pt, rect, rgb, subtract } from '@pdfwright/core';
 
+import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
+import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
 import { artBounds, unionBounds } from '../geometry/bounds.ts';
 import { isUint8Array } from '../isUint8Array.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
@@ -102,7 +104,7 @@ const drawPath = (content: ContentBuilder, item: PathItem, separation: Separatio
   const fillPaint = item.fill?.paint;
   // The content builder has no shading operator to paint a gradient with.
   if (fillPaint?.kind === 'gradient') {
-    throw new UnsupportedFeatureError('a drawn page cannot paint a gradient fill', 'illustrator-gradient');
+    throw new IllustratorUnsupportedFeatureError('a drawn page cannot paint a gradient fill', 'illustrator-gradient');
   }
   const setPaint = (paint: Paint, channel: 'fill' | 'stroke'): void => {
     const color = paint.kind === 'process' ? cmyk(...paint.cmyk) : paint.kind === 'spot' ? separation.spot(paint.spot) : separation.registration();
@@ -150,7 +152,7 @@ const rasterColor = (
   const { color } = item;
   switch (color.space) {
     case 'gray': {
-      throw new UnsupportedFeatureError('a drawn page cannot paint a gray raster', 'illustrator-raster-gray');
+      throw new IllustratorUnsupportedFeatureError('a drawn page cannot paint a gray raster', 'illustrator-raster-gray');
     }
     case 'cmyk': {
       return { colorSpace: 'DeviceCMYK', samples: color.samples, complement: false };
@@ -165,7 +167,7 @@ const rasterColor = (
     case 'process': {
       const plate = swatchPlate(color.swatch.cmyk);
       if (plate === undefined) {
-        throw new UnsupportedFeatureError('a raster can tint a process swatch of one plate only', 'illustrator-raster-process-swatch');
+        throw new IllustratorUnsupportedFeatureError('a raster can tint a process swatch of one plate only', 'illustrator-raster-process-swatch');
       }
       return { colorSpace: resources.separation.spot(plateSpot(color.swatch, plate)), samples: color.samples, complement: color.samplesAre === 'complement' };
     }
@@ -386,7 +388,7 @@ export const drawPage = (
     document.optionalContentOrder([...groups.values()].toReversed());
   }
   if (pages.length === 0) {
-    throw new ValidationError('a document needs at least one artboard', 'illustrator-model');
+    throw new IllustratorValidationError('a document needs at least one artboard', 'illustrator-model');
   }
   return pages;
 };

@@ -21,6 +21,7 @@ import { describe, expect, it } from 'vitest';
 
 import { comparison } from '../../../core/src/testing/byteComparison.ts';
 import { attachPrivateData } from '../container/privateData.ts';
+import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import {
   SHAPED_DATE,
   illustratorShapedPdf,
@@ -514,7 +515,7 @@ describe('NumBlock', () => {
       name: 'blocks past maxNativeBytes plus their allowance',
       streams: [...blockStreams(['1', '2']), { key: 'AIPDFPrivateData3', stored: deflateZlib(new Uint8Array(1024 * 1024 + 1)), filter: 'FlateDecode' }],
       entries: '',
-      outcome: ['ResourceLimitError', 'max-native-bytes'],
+      outcome: ['IllustratorResourceLimitError', 'max-native-bytes'],
     },
     {
       name: 'blocks whose wrapper is not known',
@@ -530,7 +531,14 @@ describe('NumBlock', () => {
       objects: [{ number: 20, body: '17' }],
     });
     const error = thrown(() => readIllustratorContainer(pdf, decompress, 0));
-    const field = error instanceof IllustratorContainerError ? error.containerReason : error !== undefined && 'reason' in error ? error.reason : undefined;
+    const field =
+      error instanceof IllustratorContainerError
+        ? error.containerReason
+        : error instanceof IllustratorResourceLimitError
+          ? error.illustratorReason
+          : error !== undefined && 'reason' in error
+            ? error.reason
+            : undefined;
     expect(error === undefined ? 'read' : [error.name, field]).toStrictEqual(outcome);
   });
 
@@ -809,7 +817,7 @@ describe('maxNativeBytes', () => {
     const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPrivateData1', stored }] });
     expect(readIllustratorContainer(pdf, decompress, length).native).toStrictEqual(expected);
     expect(() => readIllustratorContainer(pdf, decompress, length - 1)).toThrow(ResourceLimitError);
-    expect(() => readIllustratorContainer(pdf, decompress, length - 1)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+    expect(() => readIllustratorContainer(pdf, decompress, length - 1)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 
   it.each([-1, 1.5, Number.NaN])('refuses a maxNativeBytes of %s', limit => {
@@ -850,13 +858,13 @@ describe('private-data block bytes', () => {
     expect([facts.native, facts.blockLengths]).toStrictEqual([native, atLimit.lengths]);
     const past = container(limit + 1, storages).pdf;
     expect(() => readIllustratorContainer(past, decompress, maxNativeBytes)).toThrow(ResourceLimitError);
-    expect(() => readIllustratorContainer(past, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+    expect(() => readIllustratorContainer(past, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 
   it('refuses blocks that are each under the limit and together over it', () => {
     const { pdf, lengths } = container(limit + 1, ['raw', 'raw', 'raw']);
     expect(lengths.every(length => length < limit)).toBe(true);
-    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 
   it('charges Identity Crypt block bytes against the allowance for the next block', () => {
@@ -877,7 +885,7 @@ describe('private-data block bytes', () => {
     const pastLimit = pdf(1);
     const read = (): ContainerFacts => readIllustratorContainer(pastLimit, decompress, maxNativeBytes);
     expect(read).toThrow(ResourceLimitError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+    expect(read).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 
   it('stops at the block that crosses the limit without reading the blocks after it', () => {
@@ -890,7 +898,7 @@ describe('private-data block bytes', () => {
     ];
     const pdf = illustratorShapedPdf({ streams });
     expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(ResourceLimitError);
-    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 
   it('caps RunLengthDecode at the remaining block budget before later runs are read', () => {
@@ -909,7 +917,7 @@ describe('private-data block bytes', () => {
     const past = pdf(Uint8Array.of(wrapped.length, ...wrapped, 0x41, 129));
     const read = (): ContainerFacts => readIllustratorContainer(past, decompress, maxNativeBytes);
     expect(read).toThrow(ResourceLimitError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+    expect(read).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 
   it.each([1, 10, 100])('charges intermediate output from %i blocks whose last filter produces no bytes', count => {
@@ -936,7 +944,7 @@ describe('private-data block bytes', () => {
     const pastLimit = pdf(new Uint8Array(header.length + 1).fill(0x25));
     const read = (): ContainerFacts => readIllustratorContainer(pastLimit, decompress, maxNativeBytes);
     expect(read).toThrow(ResourceLimitError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+    expect(read).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 
   it('distinguishes the private-data byte limit from the PDF operation byte limit', () => {
@@ -959,7 +967,7 @@ describe('private-data block bytes', () => {
     expect(operation).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     const privateData = () => read(atLimit, charged - 1);
     expect(privateData).toThrow(ResourceLimitError);
-    expect(privateData).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+    expect(privateData).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
     expect(read(atLimit, charged)).toStrictEqual({ data, charged });
   });
 
@@ -972,12 +980,12 @@ describe('private-data block bytes', () => {
     expect(readPrivateStream(document, reference, block.key, stored.length)).toStrictEqual({ data: Uint8Array.of(0x12, 0x34), charged: 2 });
     const over = () => readPrivateStream(document, reference, block.key, stored.length - 1);
     expect(over).toThrow(ResourceLimitError);
-    expect(over).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+    expect(over).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 
   it('refuses a Flate block that inflates past the limit on its own', () => {
     const pdf = illustratorShapedPdf({ streams: filtered([new Uint8Array(limit + 1).fill(0x41)], ['flate']) });
-    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 
   it('reads Flate metadata of exactly the limit', () => {
@@ -988,7 +996,7 @@ describe('private-data block bytes', () => {
   it('refuses Flate metadata one byte past the limit', () => {
     const pdf = withMetadata(limit + 1);
     expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(ResourceLimitError);
-    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 });
 
@@ -1045,7 +1053,7 @@ it('borrows segmented private-data blocks through the allowance check and reads 
   expect(readPrivateStream(loaded, reference, 'AIPDFPrivateData1', stored.length)).toStrictEqual({ data: encoded.data, charged: stored.length });
   const tooLarge = () => readPrivateStream(loaded, reference, 'AIPDFPrivateData1', stored.length - 1);
   expect(tooLarge).toThrow(ResourceLimitError);
-  expect(tooLarge).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+  expect(tooLarge).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   const loadedParts = readIllustratorContainer(cuts, decompress);
   const singleParts = readIllustratorContainer(pdf, decompress);
   expect({ ...loadedParts, pageTrimSize: loadedParts.pageTrimSize(0), pageSpotColorants: loadedParts.pageSpotColorants([0]) }).toStrictEqual({

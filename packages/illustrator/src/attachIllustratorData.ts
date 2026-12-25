@@ -1,19 +1,11 @@
 import type { IllustratorDocument } from './model/illustratorDocument.ts';
 import type { DeflateOptions, LoadedDocument, LoadedPage, PdfReference } from '@pdfwright/core';
 
-import {
-  InvalidArgumentError,
-  ParseError,
-  PdfDictionaryEntries,
-  UnsupportedFeatureError,
-  ValidationError,
-  pdfDateString,
-  pdfDictionary,
-  pdfName,
-  pdfString,
-} from '@pdfwright/core';
+import { InvalidArgumentError, ParseError, PdfDictionaryEntries, pdfDateString, pdfDictionary, pdfName, pdfString } from '@pdfwright/core';
 
 import { addContainerObjects, compatibility17Content } from './container/privateData.ts';
+import { IllustratorUnsupportedFeatureError } from './error/illustratorUnsupportedFeatureError.ts';
+import { IllustratorValidationError } from './error/illustratorValidationError.ts';
 import { matchesArtboard, pageTrimSize } from './model/artboardPages.ts';
 import { prepareDocument } from './model/prepareDocument.ts';
 import { createRasterPlaneStore } from './model/rasterPlanes.ts';
@@ -98,7 +90,7 @@ const readPieceInfo = (document: LoadedDocument, page: LoadedPage, pageEntries: 
  * The native copy accepts linear and centred radial gradients, path and raster transparency, gray rasters and RGB-alternate spot rasters. All rasters may omit alpha.
  * The function draws nothing and reads neither the page's content nor its resources; it reads only the boxes the size check needs, and changes none of them. The caller keeps the page and the artwork the same, since a PDF reader shows the page and Illustrator edits the native copy. A spot whose `nameBytes` are not its name in UTF-8 is recovered by `readIllustratorPdf` only from a page that paints it under those bytes.
  *
- * Every check runs before the document changes, in this order: the options, where a value other than an object or undefined, a `level` that is not an integer from 0 to 9 and a `creator` that is not printable ASCII raise `InvalidArgumentError`; the model, which `ValidationError` with reason `illustrator-model` refuses as `writeIllustratorPdf` does, with miter limits and dashes judged at ten fractional digits, since no page is drawn; a model of more than one artboard, `UnsupportedFeatureError` with reason `illustrator-artboards`; a document of other than one page, `ValidationError` with reason `illustrator-page-count`; a page whose TrimBox, reduced to its MediaBox and scaled by its UserUnit, differs from the artboard by more than 0.005 pt on a side, `ValidationError` with reason `illustrator-page-size`; and a page PieceInfo that is not a dictionary, or that names the page or its resource dictionary, its own or inherited, `ParseError`. Unknown option keys are ignored.
+ * Every check runs before the document changes, in this order: the options, where a value other than an object or undefined, a `level` that is not an integer from 0 to 9 and a `creator` that is not printable ASCII raise `InvalidArgumentError`; the model, which `IllustratorValidationError` with reason `illustrator-model` refuses as `writeIllustratorPdf` does, with miter limits and dashes judged at ten fractional digits, since no page is drawn; a model of more than one artboard, `IllustratorUnsupportedFeatureError` with reason `illustrator-artboards`; a document of other than one page, `IllustratorValidationError` with reason `illustrator-page-count`; a page whose TrimBox, reduced to its MediaBox and scaled by its UserUnit, differs from the artboard by more than 0.005 pt on a side, `IllustratorValidationError` with reason `illustrator-page-size`; and a page PieceInfo that is not a dictionary, or that names the page or its resource dictionary, its own or inherited, `ParseError`. Unknown option keys are ignored.
  *
  * The Illustrator entry of the page's PieceInfo is replaced and other applications' entries are kept as written, an indirect PieceInfo keeping its object number. The objects of an earlier entry that came from the source file are left as unreferenced objects, since the page or the document can use them too, so a document loaded, attached and saved in full again and again keeps the earlier copies' objects in each save. The streams an earlier call added to the same `LoadedDocument` are deleted, except any the caller has since deleted or set to an object that is not a stream.
  *
@@ -113,15 +105,15 @@ export const attachIllustratorData = (
   const prepared = prepareDocument(model, 10);
   const [artboard] = model.artboards;
   if (artboard === undefined || model.artboards.length > 1) {
-    throw new UnsupportedFeatureError('attaching more than one artboard is unsupported', 'illustrator-artboards');
+    throw new IllustratorUnsupportedFeatureError('attaching more than one artboard is unsupported', 'illustrator-artboards');
   }
   if (document.pageCount !== 1) {
-    throw new ValidationError(`the PDF has ${String(document.pageCount)} pages for one artboard`, 'illustrator-page-count');
+    throw new IllustratorValidationError(`the PDF has ${String(document.pageCount)} pages for one artboard`, 'illustrator-page-count');
   }
   const page = document.page(0);
   const [width, height] = pageTrimSize(page);
   if (!matchesArtboard(width, artboard.width) || !matchesArtboard(height, artboard.height)) {
-    throw new ValidationError('the page is not the size of the artboard', 'illustrator-page-size');
+    throw new IllustratorValidationError('the page is not the size of the artboard', 'illustrator-page-size');
   }
   const pageObject = document.get(page.reference);
   if (pageObject.kind !== 'dictionary') {

@@ -1049,7 +1049,7 @@ describe('convertPageToItems', () => {
       vi.mocked(scaledDash).mockClear();
       const page = loadDocument(sourcePdf(stroked(`[${'1 '.repeat(1000)}] 0 d`)));
       expect(() => convertPageToItems(page, 0, { placements: [AT_ORIGIN], maxItemPoints: 1003 })).toThrow(
-        expect.objectContaining({ reason: 'max-item-points' }),
+        expect.objectContaining({ illustratorReason: 'max-item-points' }),
       );
       expect(vi.mocked(scaledDash).mock.calls.map(([dash]) => dash.array.length)).toStrictEqual([2]);
     });

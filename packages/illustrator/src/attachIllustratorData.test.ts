@@ -379,16 +379,16 @@ describe('attachIllustratorData', () => {
     };
     const invalidLayers: IllustratorDocument = { ...artwork(), layers: [{ name: '', items: [] }] };
     const cases = [
-      { case: 'an invalid model', pdf: source, model: invalidLayers, error: ValidationError, field: { reason: 'illustrator-model' } },
-      { case: 'two pages', pdf: twoPages, model: artwork(), error: ValidationError, field: { reason: 'illustrator-page-count' } },
-      { case: 'no page', pdf: zeroPages, model: artwork(), error: ValidationError, field: { reason: 'illustrator-page-count' } },
+      { case: 'an invalid model', pdf: source, model: invalidLayers, error: ValidationError, field: { illustratorReason: 'illustrator-model' } },
+      { case: 'two pages', pdf: twoPages, model: artwork(), error: ValidationError, field: { illustratorReason: 'illustrator-page-count' } },
+      { case: 'no page', pdf: zeroPages, model: artwork(), error: ValidationError, field: { illustratorReason: 'illustrator-page-count' } },
       {
         case: 'a TrimBox past the limit',
         pdf: offTrim,
         model: artwork(),
         options: undefined,
         error: ValidationError,
-        field: { reason: 'illustrator-page-size' },
+        field: { illustratorReason: 'illustrator-page-size' },
       },
       {
         case: 'two artboards',
@@ -396,7 +396,7 @@ describe('attachIllustratorData', () => {
         model: twoArtboards,
         options: undefined,
         error: UnsupportedFeatureError,
-        field: { reason: 'illustrator-artboards' },
+        field: { illustratorReason: 'illustrator-artboards' },
       },
       { case: 'a PieceInfo that is an integer', pdf: integerPieceInfo, model: artwork(), error: ParseError, field: { offset: 0 } },
       { case: 'a PieceInfo that is the page itself', pdf: selfPieceInfo, model: asciiArtwork, error: ParseError, field: { offset: 0 } },
@@ -462,13 +462,13 @@ describe('attachIllustratorData', () => {
         attachIllustratorData(loadDocument(twoPages), twoArtboards);
       };
       expect(artboards).toThrow(UnsupportedFeatureError);
-      expect(artboards).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
+      expect(artboards).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-artboards' }));
       const invalidTwoArtboards = { ...twoArtboards, layers: invalidLayers.layers };
       const invalid = (): void => {
         attachIllustratorData(loadDocument(twoPages), invalidTwoArtboards);
       };
       expect(invalid).toThrow(ValidationError);
-      expect(invalid).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      expect(invalid).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
       for (const [options, argument] of [
         [{ creator: 'Illustrator ®' }, 'options.creator'],
         [{ level: 10 }, 'options.level'],
@@ -510,7 +510,7 @@ describe('attachIllustratorData', () => {
         attachIllustratorData(loadDocument(builtPage({ entries, mediaBox: '0 0 300 200' })), model);
       };
       expect(attach).toThrow(ValidationError);
-      expect(attach).toThrow(expect.objectContaining({ reason: 'illustrator-page-size' }));
+      expect(attach).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-page-size' }));
     });
   });
 
@@ -523,12 +523,12 @@ describe('attachIllustratorData', () => {
       writeIllustratorPdf(mitered(tenDigits));
     };
     expect(written).toThrow(ValidationError);
-    expect(written).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(written).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
     const refused = (): void => {
       attachIllustratorData(loadDocument(source), mitered(elevenDigits));
     };
     expect(refused).toThrow(ValidationError);
-    expect(refused).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(refused).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
   });
 
   describe('a later call', () => {

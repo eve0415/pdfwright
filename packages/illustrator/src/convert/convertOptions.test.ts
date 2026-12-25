@@ -8,6 +8,7 @@ import { buildPdf, latin1Bytes, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 
 import { DC_CATEGORIES, Q_EIGHT, dcBits, entropyBytes, sof, sos } from '../../../core/src/testing/jpegFixture.ts';
+import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { convertPageToItems } from './convertPageToItems.ts';
@@ -83,6 +84,12 @@ const throwsLimit = (call: () => PageItems, reason: string): void => {
   expect(call).toThrow(expect.objectContaining({ reason }));
 };
 
+// A limit of this package, whose reason core's own field does not hold.
+const throwsItemsLimit = (call: () => PageItems, illustratorReason: string): void => {
+  expect(call).toThrow(IllustratorResourceLimitError);
+  expect(call).toThrow(expect.objectContaining({ reason: 'dependent-package', illustratorReason }));
+};
+
 // The data of an image as ASCIIHexDecode text.
 const hex = (values: ReadonlyArray<number>): string => `${values.map(value => value.toString(16).padStart(2, '0')).join('')}>`;
 
@@ -120,7 +127,7 @@ describe('maxItemPoints', () => {
     const limit = 3 * DESIGN_POINTS + 3 * 4;
     expect(convert(DESIGN, { placements: stacked(3), maxPathPoints: DESIGN_POINTS, maxItemPoints: limit })).toStrictEqual(unbounded);
     expect(unbounded.placements.map(({ item }) => item?.items.length)).toStrictEqual([2, 2, 2]);
-    throwsLimit(() => convert(DESIGN, { placements: stacked(3), maxPathPoints: DESIGN_POINTS, maxItemPoints: limit - 1 }), 'max-item-points');
+    throwsItemsLimit(() => convert(DESIGN, { placements: stacked(3), maxPathPoints: DESIGN_POINTS, maxItemPoints: limit - 1 }), 'max-item-points');
     throwsLimit(() => convert(DESIGN, { placements: stacked(3), maxPathPoints: DESIGN_POINTS - 1 }), 'max-path-points');
   });
 
@@ -128,30 +135,30 @@ describe('maxItemPoints', () => {
     const wide: PagePlacement = { matrix: [1, 0, 0, 1, 0, 0], clip: rectangle(-10, -10, 210, 110) };
     const { placements } = convert(DESIGN, { placements: [wide], maxItemPoints: DESIGN_POINTS + 8 });
     expect(placements[0]?.item?.items[0]?.kind).toBe('clipGroup');
-    throwsLimit(() => convert(DESIGN, { placements: [wide], maxItemPoints: DESIGN_POINTS + 7 }), 'max-item-points');
+    throwsItemsLimit(() => convert(DESIGN, { placements: [wide], maxItemPoints: DESIGN_POINTS + 7 }), 'max-item-points');
   });
 
   it('counts a raster as its 4 corners and a clipping group of the page’s clip as its points each time it is in the result', () => {
     expect(convert(CMYK_PAGE, { maxItemPoints: 8 }).placements[0]?.item?.items.map(({ kind }) => kind)).toStrictEqual(['raster']);
-    throwsLimit(() => convert(CMYK_PAGE, { maxItemPoints: 7 }), 'max-item-points');
+    throwsItemsLimit(() => convert(CMYK_PAGE, { maxItemPoints: 7 }), 'max-item-points');
     // The clip holds the first and the third fill and the second is outside it, so that the clipping group is in the result twice.
     const reopened: SourcePage = {
       content: 'q 0 0 100 100 re W n 0 0 0 1 k 10 10 20 20 re f Q 0 0 1 0 k 150 10 20 20 re f q 0 0 100 100 re W n 50 10 20 20 re f Q',
     };
     const { placements } = convert(reopened, { maxItemPoints: 4 + 3 * 4 + 2 * 4 });
     expect(kinds(placements[0]?.item?.items)).toStrictEqual(['clipGroup', 'path', 'clipGroup']);
-    throwsLimit(() => convert(reopened, { maxItemPoints: 4 + 3 * 4 + 2 * 4 - 1 }), 'max-item-points');
+    throwsItemsLimit(() => convert(reopened, { maxItemPoints: 4 + 3 * 4 + 2 * 4 - 1 }), 'max-item-points');
   });
 
   it('counts the dash lengths each placement scales for each stroke that shares them', () => {
     const dashed: SourcePage = { content: '0 0 0 1 K [3 2 1] 0 d 10 10 20 20 re S 50 10 20 20 re S' };
     const limit = 2 * (4 + 2 * (4 + 3));
     expect(convert(dashed, { placements: stacked(2), maxItemPoints: limit }).placements.map(({ item }) => item?.items.length)).toStrictEqual([2, 2]);
-    throwsLimit(() => convert(dashed, { placements: stacked(2), maxItemPoints: limit - 1 }), 'max-item-points');
+    throwsItemsLimit(() => convert(dashed, { placements: stacked(2), maxItemPoints: limit - 1 }), 'max-item-points');
     // The same strokes painted with a fill, each one path that carries both.
     const filled: SourcePage = { content: `0 0 0 1 k ${dashed.content.replaceAll(' S', ' B')}` };
     expect(convert(filled, { placements: stacked(2), maxItemPoints: limit }).placements.map(({ item }) => item?.items.length)).toStrictEqual([2, 2]);
-    throwsLimit(() => convert(filled, { placements: stacked(2), maxItemPoints: limit - 1 }), 'max-item-points');
+    throwsItemsLimit(() => convert(filled, { placements: stacked(2), maxItemPoints: limit - 1 }), 'max-item-points');
     // A stroke the writer refuses, for its negative phase, is not in the result.
     const refused: SourcePage = { content: `${dashed.content} [3 2 1] -1 d 90 10 20 20 re S` };
     expect(convert(refused, { placements: stacked(2), maxItemPoints: limit }).placements.map(({ item }) => item?.items.length)).toStrictEqual([2, 2]);
@@ -178,7 +185,7 @@ describe('maxRasterBytes', () => {
     const [first = []] = planes;
     expect(first).toHaveLength(2);
     expect(planes.filter(([samples, alpha]) => samples === first[0] && alpha === first[1])).toHaveLength(200);
-    throwsLimit(() => convert(CMYK_PAGE, { placements, maxRasterBytes: 29 }), 'max-raster-bytes');
+    throwsItemsLimit(() => convert(CMYK_PAGE, { placements, maxRasterBytes: 29 }), 'max-raster-bytes');
   });
 
   it('counts a copy for each of four orientations placements draw an image in, 120 bytes', () => {
@@ -191,7 +198,7 @@ describe('maxRasterBytes', () => {
     const placements = matrices.map(placement);
     const { placements: placed } = convert(CMYK_PAGE, { placements, maxRasterBytes: 120 });
     expect(placed.map(({ item }) => item?.items[0]?.kind)).toStrictEqual(['raster', 'raster', 'raster', 'raster']);
-    throwsLimit(() => convert(CMYK_PAGE, { placements, maxRasterBytes: 119 }), 'max-raster-bytes');
+    throwsItemsLimit(() => convert(CMYK_PAGE, { placements, maxRasterBytes: 119 }), 'max-raster-bytes');
   });
 });
 

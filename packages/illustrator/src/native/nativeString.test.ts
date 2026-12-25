@@ -37,7 +37,7 @@ describe('native strings', () => {
     ['the first non-ASCII character in an ASCII field', '\u0080', 'ascii'],
   ] as const)('rejects %s', (_name, value, encoding) => {
     expect(() => escapeNativeString(value, encoding)).toThrow(ValidationError);
-    expect(() => escapeNativeString(value, encoding)).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(() => escapeNativeString(value, encoding)).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
   });
 
   it.each([
