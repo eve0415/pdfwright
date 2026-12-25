@@ -26,7 +26,7 @@ const isDirectory = async (repo: string, relative: string): Promise<boolean> => 
   }
 };
 
-// Package tsconfigs exclude oracle tests, so each directory that holds one needs a tsconfig of its own; untracked files count, so a new directory is checked before its first commit.
+// Package tsconfigs exclude oracle tests, which each package's src/tsconfig.json covers with the Node types; untracked files count, so a new directory is checked before its first commit.
 const oracleTestDirectories = async (repo: string): Promise<Array<string>> => {
   const { stdout } = await promisify(execFile)('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '*.oracle.test.ts'], {
     cwd: repo,
