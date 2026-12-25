@@ -6,9 +6,15 @@ import { describe, expect, it } from 'vitest';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { md5 } from '../hash/md5.ts';
+import {
+  deterministicAtanDegrees,
+  deterministicCosDegrees,
+  deterministicLog,
+  deterministicLog10,
+  deterministicSinDegrees,
+} from '../number/deterministicMath.ts';
 
 import { createCalculatorFunction } from './calculatorFunction.ts';
-import { deterministicAtanDegrees, deterministicCosDegrees, deterministicLog, deterministicLog10, deterministicSinDegrees } from './deterministicMath.ts';
 
 const calculator = (body: string, inputs = 0, outputs = 1): ((input: ReadonlyArray<number>) => Array<number>) =>
   createCalculatorFunction(new TextEncoder().encode(body), inputs, outputs);

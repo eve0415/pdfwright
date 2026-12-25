@@ -5,12 +5,12 @@ import type { FunctionResolver as PublicFunctionResolver, PdfFunctionReader as P
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { deterministicExp } from '../number/deterministicMath.ts';
 import { entryNamed } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { optionalCurrentMeter } from '../operation/operation.ts';
 
 import { createCalculatorFunction } from './calculatorFunction.ts';
-import { deterministicExp } from './deterministicMath.ts';
 
 /** Evaluates a parsed PDF function from components in its Domain to output components constrained by its Range; malformed functions raise ParseError under ISO 32000-1:2008, 7.10. */
 export interface PdfFunction {

@@ -7,7 +7,6 @@ import type { LexContext, LexLimits, LexWindow } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from './objectStream.ts';
 
-import { loadHolders } from '../document/loadHeld.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -25,6 +24,7 @@ import { HeldWarnings } from '../parse/loadWarning.ts';
 import { VALUE_WEIGHT, chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 import { refuseEncryption } from './encryption.ts';
+import { loadHolders } from './loadHeld.ts';
 import { ABSENT, COMPRESSED, IN_FILE, ObjectIndex, grown } from './objectIndex.ts';
 import { decodeObjectStream, parseMember } from './objectStream.ts';
 import { MAX_GENERATION, MAX_OBJECT_NUMBER } from './xrefSection.ts';
