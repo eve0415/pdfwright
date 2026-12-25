@@ -1,5 +1,5 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
-import type { BlendingSpace, ContentHooks, ContentSummary, GraphicsStateOptions } from './contentBuilder.ts';
+import type { BlendingSpace, ContentHooks, ContentSummary, GraphicsStateOptions, SoftMask } from './contentBuilder.ts';
 import type { FontFace, FontNumbers, FontRecord, PdfFont } from './fontRecord.ts';
 import type { FormRecord, PdfForm, PlacedGroupRecord } from './formRecord.ts';
 import type { GroupAttributes, PdfGroup } from './group.ts';
@@ -15,6 +15,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 
+import { softMaskKey } from './contentBuilder.ts';
 import { formRecord } from './formRecord.ts';
 import { colorantKey, separationObject } from './separation.ts';
 
@@ -31,7 +32,9 @@ export type ColorSpaceResource =
   | { readonly kind: 'ICCBased'; readonly record: IccSpaceRecord };
 
 export interface ResourceRecord {
-  graphicsStates: Map<string, { name: string; options: GraphicsStateOptions }>;
+  graphicsStates: Map<string, { name: string; options: GraphicsStateOptions; maskGroup: GroupRecord | undefined }>;
+  /** The groups the graphics states' soft masks use, by the ordinal that keys them. */
+  maskGroups: Map<GroupRecord, number>;
   /** Separations keyed by colorant and ICCBased spaces by stream, so that both take names from one sequence. */
   colorSpaces: Map<string, { name: string; space: ColorSpaceResource }>;
   shadings: Map<ShadingRecord, string>;
@@ -90,7 +93,20 @@ export interface ResourceNumbers {
   fontNumbers: Map<FontRecord, FontNumbers>;
 }
 
-export const graphicsStateDictionary = (options: GraphicsStateOptions): PdfDictionaryEntries => {
+// ISO 32000-1:2008, 11.6.5.3, Table 144: the subtype, the group as an indirect object, and for Luminosity the backdrop, black by default.
+const softMaskDictionary = (mask: SoftMask, group: PdfReference): PdfDirectObject => {
+  const entries = new PdfDictionaryEntries([
+    [pdfName('Type').bytes, pdfName('Mask')],
+    [pdfName('S').bytes, pdfName(mask.kind === 'alpha' ? 'Alpha' : 'Luminosity')],
+    [pdfName('G').bytes, group],
+  ]);
+  if (mask.kind === 'luminosity' && mask.backdrop !== undefined) {
+    entries.set(pdfName('BC').bytes, pdfArray(mask.backdrop.map(component => pdfReal(component))));
+  }
+  return pdfDictionary(entries);
+};
+
+export const graphicsStateDictionary = (options: GraphicsStateOptions, maskGroup?: PdfReference): PdfDictionaryEntries => {
   // ISO 32000-1:2008, 8.4.5, Table 58 defines the ExtGState keys and says OP also sets op when op is absent.
   const entries = new PdfDictionaryEntries();
   if (options.strokeAlpha !== undefined) {
@@ -112,13 +128,15 @@ export const graphicsStateDictionary = (options: GraphicsStateOptions): PdfDicti
     entries.set(pdfName('OPM').bytes, pdfInteger(options.overprintMode));
   }
   if (options.softMask !== undefined) {
-    entries.set(pdfName('SMask').bytes, pdfName('None'));
+    const { softMask } = options;
+    entries.set(pdfName('SMask').bytes, softMask === 'None' || maskGroup === undefined ? pdfName('None') : softMaskDictionary(softMask, maskGroup));
   }
   return entries;
 };
 
 export const createResourceRecord = (): ResourceRecord => ({
   graphicsStates: new Map(),
+  maskGroups: new Map(),
   colorSpaces: new Map(),
   shadings: new Map(),
   images: new Map(),
@@ -188,6 +206,30 @@ export const groupRecord = (records: DocumentRecords, group: PdfGroup): GroupRec
   return record;
 };
 
+const COMPONENTS = { DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 } as const satisfies Record<NonNullable<GroupAttributes['colorSpace']>, number>;
+
+const checkedSoftMask = (records: DocumentRecords, mask: SoftMask): SoftMask => {
+  const { group } = mask;
+  const { colorSpace } = groupRecord(records, group).attributes;
+  // A caller without type checking can pass any kind.
+  const kind: string = mask.kind;
+  if (kind === 'alpha') {
+    return { kind: 'alpha', group };
+  }
+  // ISO 32000-1:2008, 11.6.5.3, Table 144, G: for the subtype Luminosity, "the group attributes dictionary shall contain a CS entry defining the colour space in which the compositing computation is to be performed."
+  if (mask.kind !== 'luminosity' || colorSpace === undefined) {
+    throw new ValidationError('a soft mask is alpha, or luminosity with a group that has a colour space', 'soft-mask');
+  }
+  if (mask.backdrop === undefined) {
+    return { kind: 'luminosity', group };
+  }
+  const backdrop = [...mask.backdrop];
+  if (backdrop.length !== COMPONENTS[colorSpace] || !backdrop.every(component => typeof component === 'number' && component >= 0 && component <= 1)) {
+    throw new ValidationError(`the backdrop of a soft mask in ${colorSpace} needs ${String(COMPONENTS[colorSpace])} components in [0, 1]`, 'soft-mask');
+  }
+  return { kind: 'luminosity', group, backdrop };
+};
+
 export const fontRecord = (records: DocumentRecords, font: PdfFont): FontFace => {
   const record = records.fonts.get(font);
   if (record === undefined) {
@@ -224,6 +266,8 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
     blendingSpace: options.blendingSpace,
     imageMask: image => imageRecord(records, image).colorSpace === 'ImageMask',
     registerGraphicsState: stateOptions => {
+      const mask = stateOptions.softMask;
+      const softMask = mask === undefined || mask === 'None' ? mask : { ...mask, group: groupRecord(records, mask.group) };
       const key = JSON.stringify([
         stateOptions.fillAlpha,
         stateOptions.strokeAlpha,
@@ -231,14 +275,14 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
         stateOptions.overprintStroke,
         stateOptions.overprintFill,
         stateOptions.overprintMode,
-        stateOptions.softMask,
+        softMaskKey(softMask, resources.maskGroups),
       ]);
       const existing = resources.graphicsStates.get(key);
       if (existing !== undefined) {
         return existing.name;
       }
       const assigned = name('GS', resources.graphicsStates.size + (resources.pageInitialState === undefined ? 1 : 2));
-      resources.graphicsStates.set(key, { name: assigned, options: stateOptions });
+      resources.graphicsStates.set(key, { name: assigned, options: stateOptions, maskGroup: typeof softMask === 'object' ? softMask.group : undefined });
       return assigned;
     },
     registerSeparation: separation => {
@@ -287,6 +331,7 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
       return assigned;
     },
     groupSummary: group => groupRecord(records, group).summary,
+    softMask: mask => checkedSoftMask(records, mask),
     registerGroup: group => {
       const record = groupRecord(records, group);
       const existing = resources.groups.get(record);
@@ -434,8 +479,18 @@ export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumb
   }
   if (record.graphicsStates.size > 0 || reset !== undefined) {
     const states = new PdfDictionaryEntries();
+    const reference = (group: GroupRecord): PdfReference => {
+      const number = numbers.groupNumbers.get(group);
+      if (number === undefined) {
+        throw new ValidationError('group reference is missing');
+      }
+      return pdfReference(number, 0);
+    };
     for (const state of record.graphicsStates.values()) {
-      states.set(pdfName(state.name).bytes, pdfDictionary(graphicsStateDictionary(state.options)));
+      states.set(
+        pdfName(state.name).bytes,
+        pdfDictionary(graphicsStateDictionary(state.options, state.maskGroup === undefined ? undefined : reference(state.maskGroup))),
+      );
     }
     if (reset !== undefined) {
       states.set(pdfName(reset).bytes, pageInitialState());
