@@ -699,7 +699,7 @@ describe('attachIllustratorData', () => {
     it('is 16 bytes that a fixed model gives', () => {
       const { digest } = attachIllustratorData(loadDocument(source), artwork());
       expect(digest).toHaveLength(16);
-      expect(digest.toHex()).toBe('fb0449d1ff5a905d7d976cfafd04fdbd');
+      expect(digest.toHex()).toBe('2a6a278eca45c84510ae520dc2f532b5');
     });
 
     it('is the same at every level and for samples given as arrays or as image planes', () => {

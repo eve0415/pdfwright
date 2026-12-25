@@ -1,4 +1,5 @@
 import type { FillRule, LineCap, LineJoin, Gradient, Paint, PathGeometry, PathItem, Point, Stroke, Subpath } from '../model/illustratorDocument.ts';
+import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeToken, NativeWriter } from './nativeWriter.ts';
 
 import { InvalidArgumentError } from '@pdfwright/core';
@@ -20,6 +21,8 @@ export interface FillRuleState {
 }
 
 export interface NativePathOptions {
+  /** The form the path is written in, `'pdf'` when omitted. */
+  readonly compatibility?: NativeCompatibility | undefined;
   readonly yOffset?: number;
   /** Updated to the fill rule this path selects; a fresh state is used when omitted. */
   readonly fillRuleState?: FillRuleState;
@@ -30,8 +33,9 @@ export interface NativePathOptions {
 }
 
 interface NativeGeometryOptions {
+  readonly compatibility: NativeCompatibility;
   readonly yOffset: number;
-  /** Writes the state lines that follow the first path object's anchor count. */
+  /** Writes the state lines of the first path object, which follow its anchor count where the form has one. */
   readonly writeState: () => void;
   /** The lines that end a path object, given whether its subpath is closed, each a string or the tokens of one line. */
   readonly ending: (closed: boolean) => ReadonlyArray<string | ReadonlyArray<NativeToken>>;
@@ -110,7 +114,8 @@ export const fillRuleLine = (rule: FillRule): string => (rule === 'evenodd' ? '1
 
 /**
  * Writes geometry as one native path object, or, for several subpaths, as a compound path: `*u`, one path object per subpath, then `*U`.
- * Files saved by Illustrator 28 to 31 write `0 Ae` before `*u`, give every member its own anchor count and ending operator, and write the paint state once, on the first member.
+ * Files saved by Illustrator 28 to 31 write `0 Ae` before `*u`, give every member its own ending operator, and write the paint state once, on the first member.
+ * PDFs they save with editing capabilities also give every path object its anchor count, `N As`, an operator their saves at compatibility 17 never contain.
  */
 export const writeNativeGeometry = (writer: NativeWriter, geometry: PathGeometry, options: NativeGeometryOptions): void => {
   const compound = geometry.subpaths.length > 1;
@@ -120,7 +125,9 @@ export const writeNativeGeometry = (writer: NativeWriter, geometry: PathGeometry
   }
   for (const [index, subpath] of geometry.subpaths.entries()) {
     const ends = subpathEnds(subpath, options.yOffset);
-    writer.line(`${String(anchorCount(subpath, ends))} As`);
+    if (options.compatibility === 'pdf') {
+      writer.line(`${String(anchorCount(subpath, ends))} As`);
+    }
     if (index === 0) {
       options.writeState();
     }
@@ -208,6 +215,7 @@ export const writePath = (writer: NativeWriter, item: PathItem, options: NativeP
   };
   const yOffset = options.yOffset ?? 0;
   writeNativeGeometry(writer, item.geometry, {
+    compatibility: options.compatibility ?? 'pdf',
     yOffset,
     writeState,
     ending: closed => {
