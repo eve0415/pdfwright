@@ -7,6 +7,7 @@ import type { IccBased, IccSpaceRecord } from './iccBased.ts';
 import type { ImageRecord, PdfImage } from './image.ts';
 import type { PieceInfoRecord } from './pieceInfo.ts';
 import type { Separation, SeparationRecord } from './separation.ts';
+import type { PdfShading, ShadingRecord } from './shading.ts';
 import type { PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -33,6 +34,7 @@ export interface ResourceRecord {
   graphicsStates: Map<string, { name: string; options: GraphicsStateOptions }>;
   /** Separations keyed by colorant and ICCBased spaces by stream, so that both take names from one sequence. */
   colorSpaces: Map<string, { name: string; space: ColorSpaceResource }>;
+  shadings: Map<ShadingRecord, string>;
   images: Map<ImageRecord, string>;
   groups: Map<GroupRecord, string>;
   forms: Map<FormRecord, ResourceUse>;
@@ -58,6 +60,7 @@ export interface DocumentRecords {
   readonly undone: Set<object>;
   separations: WeakMap<Separation, SeparationRecord>;
   iccSpaces: WeakMap<IccBased, IccSpaceRecord>;
+  shadings: WeakMap<PdfShading, ShadingRecord>;
   images: WeakMap<PdfImage, ImageRecord>;
   groups: WeakMap<PdfGroup, GroupRecord>;
   forms: WeakMap<PdfForm, FormRecord>;
@@ -117,6 +120,7 @@ export const graphicsStateDictionary = (options: GraphicsStateOptions): PdfDicti
 export const createResourceRecord = (): ResourceRecord => ({
   graphicsStates: new Map(),
   colorSpaces: new Map(),
+  shadings: new Map(),
   images: new Map(),
   groups: new Map(),
   forms: new Map(),
@@ -128,6 +132,14 @@ export const separationRecord = (records: DocumentRecords, separation: Separatio
   const record = records.separations.get(separation);
   if (record === undefined) {
     throw new ValidationError('separation was not created by this document');
+  }
+  return record;
+};
+
+export const iccSpaceRecord = (records: DocumentRecords, space: IccBased): IccSpaceRecord => {
+  const record = records.iccSpaces.get(space);
+  if (record === undefined) {
+    throw new ValidationError('the ICCBased colour space was not created by this document', 'foreign-color-space');
   }
   return record;
 };
@@ -144,9 +156,10 @@ export const imageRecord = (records: DocumentRecords, image: PdfImage): ImageRec
 const namesUndone = ({ undone }: DocumentRecords, resources: ResourceRecord): boolean => {
   const pending = new Set([resources]);
   // A Set visits the groups added while it is walked, and each once.
-  for (const { colorSpaces, optionalContentGroups, forms, groups } of pending) {
+  for (const { colorSpaces, shadings, optionalContentGroups, forms, groups } of pending) {
     if (
       [...colorSpaces.values()].some(({ space }) => space.kind === 'ICCBased' && undone.has(space.record)) ||
+      [...shadings.keys()].some(shading => undone.has(shading)) ||
       [...optionalContentGroups.keys()].some(target => undone.has(target)) ||
       [...forms.keys()].some(form => form.createdGroups.some(reference => undone.has(reference)))
     ) {
@@ -159,10 +172,10 @@ const namesUndone = ({ undone }: DocumentRecords, resources: ResourceRecord): bo
   return false;
 };
 
-/** Refuses content that names a colour space or layer a failed append created, whose object was undone with it. */
+/** Refuses content that names a colour space, shading or layer a failed append created, whose object was undone with it. */
 export const refuseUndone = (records: DocumentRecords, resources: ResourceRecord): void => {
   if (records.undone.size > 0 && namesUndone(records, resources)) {
-    throw new ValidationError('the content names a colour space or layer that was undone with the content that created it');
+    throw new ValidationError('the content names a colour space, shading or layer that was undone with the content that created it');
   }
 };
 
@@ -183,11 +196,12 @@ export const fontRecord = (records: DocumentRecords, font: PdfFont): FontFace =>
   return record;
 };
 
-export type ResourcePrefix = 'GS' | 'CS' | 'Im' | 'Fm' | 'F' | 'MC';
+export type ResourcePrefix = 'GS' | 'CS' | 'Sh' | 'Im' | 'Fm' | 'F' | 'MC';
 
-/** A colour space, image, group or font being registered, for finding a name that already stands for it. */
+/** A colour space, shading, image, group or font being registered, for finding a name that already stands for it. */
 export type RegisteredResource =
   | ColorSpaceResource
+  | { readonly kind: 'shading'; readonly record: ShadingRecord }
   | { readonly kind: 'image'; readonly record: ImageRecord }
   | { readonly kind: 'group'; readonly record: GroupRecord }
   | { readonly kind: 'form'; readonly record: FormRecord }
@@ -239,10 +253,7 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
       return assigned;
     },
     registerIccSpace: space => {
-      const record = records.iccSpaces.get(space);
-      if (record === undefined) {
-        throw new ValidationError('the ICCBased colour space was not created by this document', 'foreign-color-space');
-      }
+      const record = iccSpaceRecord(records, space);
       const key = `ICCBased:${String(record.reference.objectNumber)}`;
       const existing = resources.colorSpaces.get(key);
       if (existing !== undefined) {
@@ -250,6 +261,19 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
       }
       const assigned = options.existing?.({ kind: 'ICCBased', record }) ?? name('CS', resources.colorSpaces.size + 1);
       resources.colorSpaces.set(key, { name: assigned, space: { kind: 'ICCBased', record } });
+      return assigned;
+    },
+    registerShading: shading => {
+      const record = records.shadings.get(shading);
+      if (record === undefined) {
+        throw new ValidationError('the shading was not created by this document', 'foreign-shading');
+      }
+      const existing = resources.shadings.get(record);
+      if (existing !== undefined) {
+        return existing;
+      }
+      const assigned = options.existing?.({ kind: 'shading', record }) ?? name('Sh', resources.shadings.size + 1);
+      resources.shadings.set(record, assigned);
       return assigned;
     },
     registerImage: image => {
@@ -380,6 +404,7 @@ export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumb
   if (
     record.graphicsStates.size === 0 &&
     record.colorSpaces.size === 0 &&
+    record.shadings.size === 0 &&
     record.images.size === 0 &&
     record.groups.size === 0 &&
     forms.length === 0 &&
@@ -399,6 +424,13 @@ export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumb
       colorSpaces.set(pdfName(name).bytes, colorSpaceValue(space));
     }
     resources.set(pdfName('ColorSpace').bytes, pdfDictionary(colorSpaces));
+  }
+  if (record.shadings.size > 0) {
+    // ISO 32000-1:2008, 8.7.4.2: sh names a shading dictionary in the Shading subdictionary.
+    resources.set(
+      pdfName('Shading').bytes,
+      pdfDictionary(new PdfDictionaryEntries([...record.shadings].map(([shading, name]) => [pdfName(name).bytes, shading.reference]))),
+    );
   }
   if (record.graphicsStates.size > 0 || reset !== undefined) {
     const states = new PdfDictionaryEntries();

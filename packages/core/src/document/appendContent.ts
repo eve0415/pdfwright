@@ -33,6 +33,8 @@ export interface ContentFeatures {
   transparency: boolean;
   /** Content draws in an ICCBased colour space. */
   iccBased: boolean;
+  /** Content paints a shading. */
+  shading: boolean;
   optionalContentVersion: OptionalContentVersion;
 }
 
@@ -61,11 +63,22 @@ const CS = pdfName('CS').bytes;
 const CATEGORY: Readonly<Record<ResourcePrefix, ResourceCategory>> = {
   GS: 'ExtGState',
   CS: 'ColorSpace',
+  Sh: 'Shading',
   Im: 'XObject',
   Fm: 'XObject',
   F: 'Font',
   MC: 'Properties',
 };
+// The category that names each kind of resource an append can find already named.
+const EXISTING = {
+  separation: 'ColorSpace',
+  ICCBased: 'ColorSpace',
+  shading: 'Shading',
+  image: 'XObject',
+  group: 'XObject',
+  form: 'XObject',
+  font: 'Font',
+} as const satisfies Record<RegisteredResource['kind'], ResourceCategory>;
 const PAINT = new Set(['f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'sh', 'BI', 'Tj', 'TJ', "'", '"']);
 
 // Raw content has no builder state. A resource graphics state or an inherited state can make a white paint invisible, so those paths need the builder instead.
@@ -164,6 +177,9 @@ const place = (context: ContentContext, record: ResourceRecord, forms: FormObjec
     const parent = objects.add(imageObject(image, mask)).objectNumber;
     placed.imageNumbers.set(image, mask === undefined ? { parent } : { parent, mask });
   }
+  if (record.shadings.size > 0) {
+    context.features.shading = true;
+  }
   for (const form of record.forms.keys()) {
     // ISO 32000-1:2008, Table 58: the reset state uses PDF 1.4 transparency parameters.
     context.features.transparency = true;
@@ -247,7 +263,7 @@ const additions = (resources: PdfDirectObject | undefined): Array<ResourceAdditi
       continue;
     }
     const name = latin1(category);
-    if (name !== 'ExtGState' && name !== 'ColorSpace' && name !== 'XObject' && name !== 'Font' && name !== 'Properties') {
+    if (name !== 'ExtGState' && name !== 'ColorSpace' && name !== 'Shading' && name !== 'XObject' && name !== 'Font' && name !== 'Properties') {
       throw new ValidationError(`unexpected resource category ${name}`);
     }
     for (const [key, value] of entries.entries.entries()) {
@@ -312,9 +328,11 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
   } else if (resource.kind === 'font') {
     number = context.placed.fontNumbers.get(resource.record.font)?.[resource.record.writingMode];
   }
-  const category: ResourceCategory =
-    resource.kind === 'separation' || resource.kind === 'ICCBased' ? 'ColorSpace' : resource.kind === 'font' ? 'Font' : 'XObject';
+  const category = EXISTING[resource.kind];
   let value: PdfDirectObject | undefined = number === undefined ? undefined : pdfReference(number, 0);
+  if (resource.kind === 'shading') {
+    value = resource.record.reference;
+  }
   if (resource.kind === 'separation' || resource.kind === 'ICCBased') {
     value = colorSpaceValue(resource);
   }

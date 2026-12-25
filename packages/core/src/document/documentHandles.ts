@@ -8,8 +8,10 @@ import type { ImageOptions, ImageRecord, ImageSourceOptions, PdfImage, PreparedI
 import type { PieceInfoInput } from './pieceInfo.ts';
 import type { DocumentRecords, GroupRecord } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
+import type { PdfShading, ShadingOptions } from './shading.ts';
 
 import { ValidationError } from '../error/validationError.ts';
+import { pdfName } from '../object/pdfObject.ts';
 
 import { createContentBuilder } from './contentBuilder.ts';
 import { createFontHost, undoUnitsOnFailure } from './fontRecord.ts';
@@ -17,8 +19,9 @@ import { groupAttributes } from './group.ts';
 import { createIccBased, iccSpaceStream } from './iccBased.ts';
 import { createImageRecord } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
-import { createContentHooks, createResourceRecord, groupRecord, refuseUndone, separationRecord } from './resourceRecord.ts';
+import { colorSpaceValue, createContentHooks, createResourceRecord, groupRecord, iccSpaceRecord, refuseUndone, separationRecord } from './resourceRecord.ts';
 import { colorantKey, createSeparationRecord } from './separation.ts';
+import { shadingObject } from './shading.ts';
 
 export interface HandleOptions {
   /** Adds an indirect object to the document. */
@@ -37,11 +40,21 @@ export interface DocumentHandles {
   readonly groups: ReadonlyArray<GroupRecord>;
   separation: (options: SeparationOptions) => Separation;
   iccBased: (options: IccBasedOptions) => IccBased;
+  shading: (options: ShadingOptions) => PdfShading;
   image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
-  /** Remembers the colour spaces whose objects exist now; the function returned forgets those created since, for a document that undoes the objects added since. */
+  /** Remembers the colour spaces and shadings whose objects exist now; the function returned forgets those created since, for a document that undoes the objects added since. */
   readonly checkpoint: () => () => void;
 }
+
+// Drops a handle whose object the document undid, and remembers its record for content that already names it.
+const forget = <Handle extends object, Record extends object>(undone: Set<object>, known: WeakMap<Handle, Record>, handle: Handle): void => {
+  const record = known.get(handle);
+  if (record !== undefined) {
+    undone.add(record);
+  }
+  known.delete(handle);
+};
 
 export const createDocumentHandles = (options: HandleOptions): DocumentHandles => {
   const documentSeparations = new Map<string, Separation>();
@@ -49,12 +62,14 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
   const iccSpaces: Array<{ readonly data: Uint8Array; readonly space: IccBased }> = [];
   const images: Array<ImageRecord> = [];
   const preparedAttachments = new WeakMap<PreparedImage, Map<ImageRecord['colorSpace'], PdfImage>>();
+  const shadings: Array<PdfShading> = [];
   const groups: Array<GroupRecord> = [];
   const fontHost = createFontHost();
   const records: DocumentRecords = {
     undone: new Set(),
     separations: new WeakMap(),
     iccSpaces: new WeakMap(),
+    shadings: new WeakMap(),
     images: new WeakMap(),
     groups: new WeakMap(),
     optionalContentGroups: new WeakMap(),
@@ -124,14 +139,13 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
       return handle;
     },
     checkpoint: () => {
-      const { length } = iccSpaces;
+      const [spaceCount, shadingCount] = [iccSpaces.length, shadings.length];
       return () => {
-        for (const { space } of iccSpaces.splice(length)) {
-          const record = records.iccSpaces.get(space);
-          if (record !== undefined) {
-            records.undone.add(record);
-          }
-          records.iccSpaces.delete(space);
+        for (const { space } of iccSpaces.splice(spaceCount)) {
+          forget(records.undone, records.iccSpaces, space);
+        }
+        for (const shading of shadings.splice(shadingCount)) {
+          forget(records.undone, records.shadings, shading);
         }
       };
     },
@@ -146,6 +160,22 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
       records.iccSpaces.set(space, { reference });
       iccSpaces.push({ data, space });
       return space;
+    },
+    shading: (shadingOptions): PdfShading => {
+      const value = shadingObject(shadingOptions, fractionDigits, space => {
+        if (typeof space === 'string') {
+          return pdfName(space);
+        }
+        return colorSpaceValue(
+          space.kind === 'Separation'
+            ? { kind: 'separation', record: separationRecord(records, space) }
+            : { kind: 'ICCBased', record: iccSpaceRecord(records, space) },
+        );
+      });
+      const handle: PdfShading = Object.freeze({ kind: 'PdfShading' });
+      records.shadings.set(handle, { reference: options.object(value) });
+      shadings.push(handle);
+      return handle;
     },
     separation: (separationOptions): Separation => {
       const record = createSeparationRecord(separationOptions, options.asciiOnlyColorants);

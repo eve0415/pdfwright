@@ -5,10 +5,11 @@ import type { GroupOptions, PdfGroup } from './group.ts';
 import type { IccBased, IccBasedOptions } from './iccBased.ts';
 import type { ImageOptions, ImageSourceOptions, PdfImage } from './image.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
+import type { PdfShading, ShadingOptions } from './shading.ts';
 import type { OptionalContentGroupOptions, OptionalContentOrder, PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
 /**
- * What `createDocument` and `loadDocument` both return can create for content drawn in it: colour spaces, images, transparency groups, layers and objects, so that code that draws takes either document.
+ * What `createDocument` and `loadDocument` both return can create for content drawn in it: colour spaces, gradients, images, transparency groups, layers and objects, so that code that draws takes either document.
  * A handle one of these methods returns is usable only in the document that returned it.
  */
 export interface DocumentHost {
@@ -26,6 +27,11 @@ export interface DocumentHost {
    * Attaching a prepared source shares its encoding and reuses the document's handle for that source and colour space. A loaded document writes the image objects when content first draws the image.
    */
   image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
+  /**
+   * Writes a gradient for `ContentBuilder.shading` to paint (ISO 32000-1:2008, 8.7.4.5.3 and 8.7.4.5.4), even if nothing paints it.
+   * A gradient whose ends coincide or whose radii cannot paint, fewer than two stops, offsets that fall or lie outside 0 to 1, stops in different colour spaces and a tint that is missing or misplaced throw ValidationError with reason `shading-definition`, and a colour space another document created the refusal `fillColor` gives it.
+   */
+  shading: (options: ShadingOptions) => PdfShading;
   /** Creates a transparency group from the content `render` draws (ISO 32000-1:2008, 11.6.6). */
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
   /**

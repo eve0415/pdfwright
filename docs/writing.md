@@ -46,9 +46,17 @@ Each package raises its revision whenever identical input and options produce di
 
 ## Drawing in either kind of document
 
-`DocumentHost` is the interface `createDocument` and `loadDocument` both return: `separation`, `iccBased`, `image`, `group`, `optionalContentGroup`, `optionalContentOrder` and `object`. A function that takes a `DocumentHost` and a `ContentBuilder` draws the same content on a new page and, through `page.appendContent`, on a page of an existing file.
+`DocumentHost` is the interface `createDocument` and `loadDocument` both return: `separation`, `iccBased`, `shading`, `image`, `group`, `optionalContentGroup`, `optionalContentOrder` and `object`. A function that takes a `DocumentHost` and a `ContentBuilder` draws the same content on a new page and, through `page.appendContent`, on a page of an existing file.
 
-A loaded document writes a colour space or a layer into the file when the call creates it, a separation with the content that uses it, and an image or a group when content first draws it. When content given to `appendContent` throws, the objects added since it started are undone. The colour spaces and layers it created are refused from then on, and so is a group or other content that names them, while its separations, images and other groups stay usable. A reference `object` returned to it must not be used afterwards, since its number can go to another object.
+A loaded document writes a colour space, a gradient or a layer into the file when the call creates it, a separation with the content that uses it, and an image or a group when content first draws it. When content given to `appendContent` throws, the objects added since it started are undone. The colour spaces, gradients and layers it created are refused from then on, and so is a group or other content that names them, while its separations, images and other groups stay usable. A reference `object` returned to it must not be used afterwards, since its number can go to another object.
+
+## Gradients
+
+`document.shading(options)` creates an axial gradient between two points or a radial one between two circles, and `content.shading(gradient)` paints it over everything the current clipping path admits (ISO 32000-1:2008, 8.7.4.2). To fill a shape, call `content.save()`, draw the shape with `content.path`, call `content.clip`, paint the gradient and call `content.restore()`. The coordinates are those of the content that paints it, so one gradient can be painted under several transforms.
+
+Each stop has an `offset` from 0 to 1 and a `color`: a device colour, a colour of an `iccBased` space, or a separation with a `tint`. All stops share one colour space, and the colour runs straight through that space from each stop to the next, so a gradient between two tints of a spot colour stays on its plate. Two stops at one offset make a hard edge; of several at 0 only the last shows, and of several at 1 only the first. Beyond the ends nothing is painted unless `extend` turns on the start, the end or both.
+
+A gradient that would paint nothing or that ISO 32000 does not define, such as one whose ends coincide at the written precision or whose offsets fall, throws `ValidationError` with reason `shading-definition`, and one painted in another document reason `foreign-shading`. The ends are written with the rest of the document's numbers, so saving a loaded document with a smaller `fractionDigits` rounds them, and a gradient shorter than that rounding is no longer painted. Overprint mode 1 does not apply to a gradient (8.6.7), so it knocks out where it is painted.
 
 ## PDF layers
 

@@ -27,7 +27,8 @@ export interface SeparationRecord {
   readonly alternate: DeviceColor;
 }
 
-const copyColor = (color: DeviceColor): DeviceColor => {
+/** A device colour checked as its constructor checks one, with components of its own. */
+export const copyColor = (color: DeviceColor): DeviceColor => {
   if (color.kind === 'DeviceCMYK') {
     return cmyk(...color.components);
   }
