@@ -27,10 +27,12 @@ import { createContentBuilder, isolateContent } from './contentBuilder.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { addPageResources, takenNames } from './pageResources.ts';
-import { colorSpaceValue, createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
+import { colorSpaceValue, createContentHooks, createResourceRecord, refuseUndone, resourceDictionary } from './resourceRecord.ts';
 
 export interface ContentFeatures {
   transparency: boolean;
+  /** Content draws in an ICCBased colour space. */
+  iccBased: boolean;
   optionalContentVersion: OptionalContentVersion;
 }
 
@@ -186,6 +188,9 @@ const place = (context: ContentContext, record: ResourceRecord, forms: FormObjec
     if (placed.groupNumbers.has(group)) {
       continue;
     }
+    if ([...group.colorSpaces.values()].some(({ space }) => space.kind === 'ICCBased')) {
+      context.features.iccBased = true;
+    }
     place(context, group, forms);
     const resources = resourceDictionary(group, placed) ?? pdfDictionary();
     placed.groupNumbers.set(group, objects.add(groupObject(group.attributes, group.content, resources, group.pieceInfo)).objectNumber);
@@ -325,7 +330,7 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
 };
 
 /** Where a loaded document writes the objects of the forms and optional content one edit registers. */
-export const formObjects = (objects: ContentContext['objects'], placed: ResourceNumbers, catalogEdits: Set<FormCatalogEdit>): FormObjects => ({
+const formObjects = (objects: ContentContext['objects'], placed: ResourceNumbers, catalogEdits: Set<FormCatalogEdit>): FormObjects => ({
   copies: placed.copiedNumbers,
   registered: placed.registeredOptionalContent,
   catalogEdits,
@@ -375,7 +380,11 @@ const built = (
   hooks.inheritsTextState = !isolate;
   const session = createContentBuilder(context.fractionDigits, hooks);
   render(session.content);
+  refuseUndone(context.handles.records, record);
   const data = isolateContent(session.finish().data);
+  if ([...record.colorSpaces.values()].some(({ space }) => space.kind === 'ICCBased')) {
+    context.features.iccBased = true;
+  }
   // ISO 32000-1:2008, 8.4.5, Table 58: CA, ca, BM and SMask are "(Optional; PDF 1.4)".
   for (const { options } of record.graphicsStates.values()) {
     if (options.fillAlpha !== undefined || options.strokeAlpha !== undefined || options.blendMode !== undefined || options.softMask !== undefined) {

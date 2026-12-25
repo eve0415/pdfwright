@@ -197,6 +197,30 @@ describe('iccBased', () => {
     expect(dictionaryOf(saved.page(0).resources().get(pdfName('ColorSpace').bytes))?.size).toBe(1);
   });
 
+  it.each(['the page', 'a group'])('raises the version of a loaded document older than ICCBased spaces when %s draws in one', place => {
+    const created = createDocument();
+    created.addPage(PAGE);
+    const bytes = created.save().toBytes();
+    // The header declares PDF 1.2; ISO 32000-1:2008, 8.6.5.5: ICCBased is PDF 1.3.
+    bytes[7] = 0x32;
+    const document = loadDocument(bytes);
+    const space = document.iccBased({ profile: rgbProfile() });
+    const paint = (content: ContentBuilder): void => {
+      content.fillColor(space.color(0, 0.25, 0.5));
+    };
+    const group = document.group({ bbox: PAGE.mediaBox }, paint);
+    document.page(0).appendContent(content => {
+      if (place === 'the page') {
+        paint(content);
+      } else {
+        content.group(group, [1, 0, 0, 1, 0, 0]);
+      }
+    });
+    const saved = document.save();
+    expect(reload(saved).catalog().get(pdfName('Version').bytes)).toStrictEqual(pdfName('1.4'));
+    expect(saved.warnings.map(warning => warning.code)).toStrictEqual(['version-raised']);
+  });
+
   describe('refuses a profile', () => {
     it.each([
       [

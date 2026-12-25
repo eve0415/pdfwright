@@ -54,6 +54,8 @@ export interface GroupRecord extends ResourceRecord {
 
 // Handles are opaque: each document maps the handles it issued to their records, so a handle from another document or built by hand has no record.
 export interface DocumentRecords {
+  /** The records and references of what a loaded document undid with the content that created it; an object number of theirs can stand for another object since. */
+  readonly undone: Set<object>;
   separations: WeakMap<Separation, SeparationRecord>;
   iccSpaces: WeakMap<IccBased, IccSpaceRecord>;
   images: WeakMap<PdfImage, ImageRecord>;
@@ -136,11 +138,37 @@ export const imageRecord = (records: DocumentRecords, image: PdfImage): ImageRec
   return record;
 };
 
+// Whether the resources name something undone, themselves or through a group they draw.
+const namesUndone = ({ undone }: DocumentRecords, resources: ResourceRecord): boolean => {
+  const pending = new Set([resources]);
+  // A Set visits the groups added while it is walked, and each once.
+  for (const { colorSpaces, optionalContentGroups, groups } of pending) {
+    if (
+      [...colorSpaces.values()].some(({ space }) => space.kind === 'ICCBased' && undone.has(space.record)) ||
+      [...optionalContentGroups.keys()].some(target => undone.has(target))
+    ) {
+      return true;
+    }
+    for (const group of groups.keys()) {
+      pending.add(group);
+    }
+  }
+  return false;
+};
+
+/** Refuses content that names a colour space or layer a failed append created, whose object was undone with it. */
+export const refuseUndone = (records: DocumentRecords, resources: ResourceRecord): void => {
+  if (records.undone.size > 0 && namesUndone(records, resources)) {
+    throw new ValidationError('the content names a colour space or layer that was undone with the content that created it');
+  }
+};
+
 export const groupRecord = (records: DocumentRecords, group: PdfGroup): GroupRecord => {
   const record = records.groups.get(group);
   if (record === undefined) {
     throw new ValidationError('group was not created by this document, or its render callback has not returned');
   }
+  refuseUndone(records, record);
   return record;
 };
 

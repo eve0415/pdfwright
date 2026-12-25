@@ -48,7 +48,7 @@ Each package raises its revision whenever identical input and options produce di
 
 `DocumentHost` is the interface `createDocument` and `loadDocument` both return: `separation`, `iccBased`, `image`, `group`, `optionalContentGroup`, `optionalContentOrder` and `object`. A function that takes a `DocumentHost` and a `ContentBuilder` draws the same content on a new page and, through `page.appendContent`, on a page of an existing file.
 
-A loaded document writes a colour space or a layer into the file when the call creates it, and an image or a group when content first draws it. What content that throws created is undone with that content: its handles are refused as another document's are.
+A loaded document writes a colour space or a layer into the file when the call creates it, a separation with the content that uses it, and an image or a group when content first draws it. When content given to `appendContent` throws, the objects added since it started are undone. The colour spaces and layers it created are refused from then on, and so is a group or other content that names them, while its separations, images and other groups stay usable. A reference `object` returned to it must not be used afterwards, since its number can go to another object.
 
 ## PDF layers
 

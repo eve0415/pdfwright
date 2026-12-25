@@ -17,7 +17,7 @@ import { groupAttributes } from './group.ts';
 import { createIccBased, iccSpaceStream } from './iccBased.ts';
 import { createImageRecord } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
-import { createContentHooks, createResourceRecord, groupRecord, separationRecord } from './resourceRecord.ts';
+import { createContentHooks, createResourceRecord, groupRecord, refuseUndone, separationRecord } from './resourceRecord.ts';
 import { colorantKey, createSeparationRecord } from './separation.ts';
 
 export interface HandleOptions {
@@ -39,11 +39,8 @@ export interface DocumentHandles {
   iccBased: (options: IccBasedOptions) => IccBased;
   image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
-  /**
-   * Remembers the handles that stand for objects the document holds now, for a document that undoes the objects added since: the function returned forgets the colour spaces created since.
-   * When it forgets one, or `undone` says the document undid another object content can name, it forgets the groups created since as well, since their content may name it.
-   */
-  readonly checkpoint: () => (undone: boolean) => void;
+  /** Remembers the colour spaces whose objects exist now; the function returned forgets those created since, for a document that undoes the objects added since. */
+  readonly checkpoint: () => () => void;
 }
 
 export const createDocumentHandles = (options: HandleOptions): DocumentHandles => {
@@ -53,10 +50,9 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
   const images: Array<ImageRecord> = [];
   const preparedAttachments = new WeakMap<PreparedImage, Map<ImageRecord['colorSpace'], PdfImage>>();
   const groups: Array<GroupRecord> = [];
-  // The handles of `groups`, in the same order.
-  const groupHandles: Array<PdfGroup> = [];
   const fontHost = createFontHost();
   const records: DocumentRecords = {
+    undone: new Set(),
     separations: new WeakMap(),
     iccSpaces: new WeakMap(),
     images: new WeakMap(),
@@ -100,12 +96,12 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
       const session = createContentBuilder(fractionDigits, hooks);
       const { data, summary } = undoUnitsOnFailure(fontHost, 'draw', () => {
         render(session.content);
+        refuseUndone(records, resources);
         return session.finish();
       });
       const record: GroupRecord = { attributes, content: data, summary, ...resources };
       records.groups.set(handle, record);
       groups.push(record);
-      groupHandles.push(handle);
       return handle;
     },
     image: (imageOptions): PdfImage => {
@@ -127,18 +123,14 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
       return handle;
     },
     checkpoint: () => {
-      const spaceCount = iccSpaces.length;
-      const groupCount = groups.length;
-      return undone => {
-        const spaces = iccSpaces.splice(spaceCount);
-        for (const { space } of spaces) {
-          records.iccSpaces.delete(space);
-        }
-        if (undone || spaces.length > 0) {
-          groups.length = groupCount;
-          for (const handle of groupHandles.splice(groupCount)) {
-            records.groups.delete(handle);
+      const { length } = iccSpaces;
+      return () => {
+        for (const { space } of iccSpaces.splice(length)) {
+          const record = records.iccSpaces.get(space);
+          if (record !== undefined) {
+            records.undone.add(record);
           }
+          records.iccSpaces.delete(space);
         }
       };
     },

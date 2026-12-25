@@ -19,11 +19,11 @@ import type { GroupOptions, PdfGroup } from './group.ts';
 import type { IccBased, IccBasedOptions } from './iccBased.ts';
 import type { ImageOptions, ImageSourceOptions, PdfImage } from './image.ts';
 import type { ImageRows, ImageRowsOptions } from './imageRows.ts';
+import type { LoadedLayers } from './loadedLayers.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { DecodedStream, DecodeStreamOptions, EncodedStream } from './loadedStreams.ts';
 import type { ObjectStore } from './objectStore.ts';
 import type { PageEntry } from './pageTree.ts';
-import type { LoadedLayers } from './place/loadedLayers.ts';
 import type { DocumentStructure, LoadPathProbe, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
 import type { ResourceNumbers } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
@@ -40,7 +40,7 @@ import { signatureProtection } from '../metadata/signatures.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { cloneDirect } from '../object/cloneObject.ts';
 import { cloneDictionaryShallow, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
 import { chargeSourceCopy } from '../object/streamBytes.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
@@ -73,19 +73,19 @@ import { locateHeader } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
 import { defaultMaxRecoveredObjects } from '../xref/recover.ts';
 
-import { formObjects, materializeFonts } from './appendContent.ts';
+import { materializeFonts } from './appendContent.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { internalsOf, registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
 import { imageRowsHeld, imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
+import { createdGroupVersion, listCreatedGroup, orderAwaits, orderLoadedGroups, separatedGroup } from './loadedLayers.ts';
 import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
 import { defaultMaxPinnedObjectStreamBytes } from './objectStore.ts';
 import { enumeratePages } from './pageTree.ts';
-import { createdGroupVersion, orderLoadedGroups, registerCreatedGroup } from './place/loadedLayers.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
 import { optionalContentGroupObject, optionalContentGroupState, optionalContentOrderRecord } from './writeOptionalContent.ts';
@@ -521,9 +521,9 @@ class LoadedPdf implements LoadedDocument {
     copiedNumbers: new Map(),
     registeredOptionalContent: new Set(),
   };
-  private readonly features: ContentFeatures = { transparency: false, optionalContentVersion: 0 };
+  private readonly features: ContentFeatures = { transparency: false, iccBased: false, optionalContentVersion: 0 };
   private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
-  private readonly layers: LoadedLayers = { groups: [], order: undefined, written: new Set() };
+  private readonly layers: LoadedLayers = { groups: [], written: undefined };
   /** The handles of `layers.groups`, in the same order. */
   private readonly layerHandles: Array<PdfOptionalContentGroup> = [];
   private readonly base: SaveBase | undefined;
@@ -635,13 +635,12 @@ class LoadedPdf implements LoadedDocument {
     const handle: PdfOptionalContentGroup = Object.freeze({ kind: 'PdfOptionalContentGroup' });
     this.operation(() => {
       this.undoneOnFailure(() => {
-        const catalogEdits = new Set<FormCatalogEdit>();
-        const forms = formObjects(this.objects, this.placed, catalogEdits);
         const group = { reference: this.objects.add(object), ...state };
-        registerCreatedGroup(name, group, forms);
-        for (const update of catalogEdits) {
-          this.updateCatalog(update);
-        }
+        this.updateCatalog(
+          listCreatedGroup(group, () => {
+            this.objects.set(group.reference, separatedGroup(object, this.objects.add(pdfDictionary())));
+          }),
+        );
         const version = createdGroupVersion(group);
         if (version > this.features.optionalContentVersion) {
           this.features.optionalContentVersion = version;
@@ -700,7 +699,7 @@ class LoadedPdf implements LoadedDocument {
     const copies = new Map(this.placed.copiedNumbers);
     const registered = new Set(this.placed.registeredOptionalContent);
     const fontBuilds = new Map(this.fontBuilds);
-    const { transparency, optionalContentVersion } = this.features;
+    const { transparency, iccBased, optionalContentVersion } = this.features;
     const forgetHandles = this.handles.checkpoint();
     const layers = { ...this.layers, groups: this.layers.groups.length };
     try {
@@ -724,14 +723,18 @@ class LoadedPdf implements LoadedDocument {
         this.fontBuilds.set(font, build);
       }
       this.features.transparency = transparency;
+      this.features.iccBased = iccBased;
       this.features.optionalContentVersion = optionalContentVersion;
       this.layers.groups.length = layers.groups;
-      const undoneLayers = this.layerHandles.splice(layers.groups);
-      for (const handle of undoneLayers) {
-        this.handles.records.optionalContentGroups.delete(handle);
+      const { optionalContentGroups, undone } = this.handles.records;
+      for (const handle of this.layerHandles.splice(layers.groups)) {
+        const reference = optionalContentGroups.get(handle);
+        if (reference !== undefined) {
+          undone.add(reference);
+        }
+        optionalContentGroups.delete(handle);
       }
-      forgetHandles(undoneLayers.length > 0);
-      this.layers.order = layers.order;
+      forgetHandles();
       this.layers.written = layers.written;
       throw error;
     }
@@ -786,12 +789,11 @@ class LoadedPdf implements LoadedDocument {
       appendContent: (content, options) => {
         this.operation(() => {
           this.undoneOnFailure(() => {
-            // A placed group the order names is written by the first content that draws it, and takes its place in the tree then.
-            const { order } = this.layers;
-            const unwritten = order === undefined ? [] : [...order.placed].filter(group => group.reference(this.placed.copiedNumbers) === undefined);
             page.appendContent(content, options);
-            if (this.layers.order === order && order !== undefined && unwritten.some(group => group.reference(this.placed.copiedNumbers) !== undefined)) {
-              this.updateCatalog(orderLoadedGroups(this.layers, order, this.placed.copiedNumbers));
+            // A placed group the order names is written by the first content that draws it, and takes its place in the tree then.
+            const { written } = this.layers;
+            if (written !== undefined && orderAwaits(this.layers, this.placed.copiedNumbers)) {
+              this.updateCatalog(orderLoadedGroups(this.layers, written.order, this.placed.copiedNumbers));
             }
           });
         }, 'defer');
@@ -944,7 +946,9 @@ class LoadedPdf implements LoadedDocument {
     const needsEmbeddedFonts = this.placed.fontNumbers.size > 0;
     // ISO 32000-1:2008, 7.4.8: DCTDecode supports progressive JPEG beginning with PDF 1.3.
     const needsProgressiveJpeg = [...this.placed.imageNumbers.keys()].some(image => image.progressive === true);
-    const needed = this.features.optionalContentVersion || (needsTransparency || needsActualText ? 14 : needsEmbeddedFonts || needsProgressiveJpeg ? 13 : 0);
+    const needed =
+      this.features.optionalContentVersion ||
+      (needsTransparency || needsActualText ? 14 : needsEmbeddedFonts || needsProgressiveJpeg || this.features.iccBased ? 13 : 0);
     const root = this.sourceStructure.trailer.get(ROOT);
     if (needed === 0 || root?.kind !== 'reference') {
       return;
@@ -971,6 +975,10 @@ class LoadedPdf implements LoadedDocument {
     }
     if (needsProgressiveJpeg) {
       version13Reasons.push('progressive JPEG images');
+    }
+    // ISO 32000-1:2008, 8.6.5.5: ICCBased colour spaces are PDF 1.3.
+    if (this.features.iccBased) {
+      version13Reasons.push('ICC-based colours');
     }
     warnings.push({
       code: 'version-raised',

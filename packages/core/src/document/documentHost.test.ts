@@ -217,7 +217,85 @@ describe('groups created by content that throws', () => {
   });
 });
 
+it('refuses to finish a group that names a layer an append inside its callback undid', () => {
+  const document = layered('');
+  const page = document.page(0);
+  const create = (): void => {
+    document.group({ bbox: mediaBox }, outer => {
+      expect(() => {
+        page.appendContent(() => {
+          outer.optionalContent(document.optionalContentGroup('Lost'), block(0));
+          throw new RangeError('stop');
+        });
+      }).toThrow(RangeError);
+    });
+  };
+  expect(create).toThrow(ValidationError);
+  // A callback that catches the failure and draws nothing undone finishes.
+  const group = document.group({ bbox: mediaBox }, outer => {
+    expect(() => {
+      page.appendContent(() => {
+        document.optionalContentGroup('Lost');
+        throw new RangeError('stop');
+      });
+    }).toThrow(RangeError);
+    block(10)(outer);
+  });
+  page.appendContent(content => {
+    content.group(group, [1, 0, 0, 1, 0, 0]);
+  });
+  expect(painted(reopened(document))).toStrictEqual([false, true, false]);
+});
+
+// The document, its own group, and the form and group of a page placed into it from a file with one layer.
+const placing = () => {
+  const source = createDocument();
+  const layer = source.optionalContentGroup('Placed');
+  source.addPage({ mediaBox }).draw(content => {
+    content.optionalContent(layer, block(0));
+  });
+  const document = layered('');
+  const own = document.optionalContentGroup('Own');
+  const form = placePage(document, loadDocument(source.save().toBytes()), 0);
+  return { document, own, form, placed: form.placement.optionalContent.groups.map(group => group.target) };
+};
+
 describe('layer order of a loaded document', () => {
+  it('writes the same order again for the same call, a placed group it stopped naming included', () => {
+    const { document, own, form, placed } = placing();
+    document.page(0).appendContent(content => {
+      content.form(form, [1, 0, 0, 1, 0, 0]);
+    });
+    const orders = [[...placed, own], [own], [own], [...placed, own]].map(order => {
+      document.optionalContentOrder(order);
+      return orderNames(document);
+    });
+    expect(orders).toStrictEqual([
+      ['Placed', 'Own'],
+      ['Own', 'Placed'],
+      ['Own', 'Placed'],
+      ['Placed', 'Own'],
+    ]);
+  });
+
+  it('applies an order set in the append that first draws a placed group it names', () => {
+    const { document, own, form, placed } = placing();
+    document.page(0).appendContent(content => {
+      content.form(form, [1, 0, 0, 1, 0, 0]);
+      document.optionalContentOrder([...placed, own]);
+    });
+    expect(orderNames(reopened(document))).toStrictEqual(['Placed', 'Own']);
+  });
+
+  it.each(['', '/Order null', '/Order 30 0 R'])('leaves a configuration with "%s" without an Order until one is set', order => {
+    const document = layered(CONFIGURED, [
+      { number: 20, body: `<<${order}>>` },
+      { number: 30, body: 'null' },
+    ]);
+    document.optionalContentGroup('X');
+    expect(listOptionalContent(reopened(document)).order).toBeUndefined();
+  });
+
   it("follows the file's own items with the tree and the created groups it does not name", () => {
     const document = layered(CONFIGURED, [{ number: 20, body: '<</Order[10 0 R[11 0 R][(Set) 12 0 R][(Bare)]]>>' }]);
     const [x, y, z] = [document.optionalContentGroup('X'), document.optionalContentGroup('Y'), document.optionalContentGroup('Z')];
