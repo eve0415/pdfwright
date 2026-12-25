@@ -200,7 +200,7 @@ const place = (context: ContentContext, record: ResourceRecord, forms: FormObjec
       target.register(forms);
     }
   }
-  for (const group of record.groups.keys()) {
+  for (const group of new Set([...record.groups.keys(), ...record.maskGroups.keys()])) {
     if (placed.groupNumbers.has(group)) {
       continue;
     }

@@ -30,6 +30,20 @@ export type ContentNumber = number | Length;
 
 const toRational = (value: ContentNumber): Rational => (typeof value === 'number' ? decimalRational(value) : value);
 
+/**
+ * A mask that a transparency group gives what is painted while it is set (ISO 32000-1:2008, 11.5 and 11.6.5.2): the group's alpha, or the luminosity of its colours over `backdrop`, which hides at 0 and shows at 1.
+ * The group is laid out in the user space current when the mask is set, whatever transforms follow, and outside its bounding box the mask is 0, or the luminosity of `backdrop`.
+ */
+export type SoftMask =
+  | { readonly kind: 'alpha'; readonly group: PdfGroup }
+  | {
+      readonly kind: 'luminosity';
+      /** A group of this document created with a `colorSpace`, which the luminosity is computed in. */
+      readonly group: PdfGroup;
+      /** The colour the group is composited over, its components from 0 to 1 in the group's colour space; black by default. */
+      readonly backdrop?: ReadonlyArray<number>;
+    };
+
 /** Optional graphics-state changes for opacity, blend mode, overprint, and soft mask; omitted entries keep their current values, alpha is bounded to 0–1, and ISO 32000-1:2008, 8.4.5 and 11.6 define their effects. */
 export interface GraphicsStateOptions {
   /** Fill opacity from 0 to 1. */
@@ -60,8 +74,8 @@ export interface GraphicsStateOptions {
   overprintStroke?: boolean;
   /** PDF overprint mode 0 or 1. */
   overprintMode?: 0 | 1;
-  /** None disables a previously selected soft mask. */
-  softMask?: 'None';
+  /** Masks subsequent painting, or stops with `'None'`. A luminosity mask whose group has no `colorSpace`, and a `backdrop` that is not a colour of it, throw ValidationError with reason `soft-mask`, and a group of another document throws ValidationError. */
+  softMask?: SoftMask | 'None';
 }
 
 // A form starts from the graphics state of the content that invokes it (ISO 32000-1:2008, 8.10.1), so until it sets a parameter itself the value is 'inherited'; the text state parameters are part of the graphics state (9.3.1).
@@ -111,6 +125,8 @@ export interface ContentHooks {
   registerImage?: (image: PdfImage) => string;
   imageMask?: (image: PdfImage) => boolean;
   groupSummary?: (group: PdfGroup) => ContentSummary;
+  // Refuses a mask this document cannot write; the mask returned keeps nothing of the caller's.
+  softMask?: (mask: SoftMask) => SoftMask;
   registerGroup?: (group: PdfGroup) => string;
   registerForm?: (form: PdfForm) => { readonly name: string; readonly reset: string };
   registerOptionalContentGroup?: (group: PdfOptionalContentGroup) => string;
@@ -242,6 +258,22 @@ const INITIAL_STATE: CurrentGraphicsState = {
   ...INITIAL_TEXT,
 };
 
+/** What tells a soft mask apart from others in one content stream: its group by an ordinal `groups` gives it, since handles have no text of their own. */
+export const softMaskKey = <Group extends object>(
+  mask: { readonly kind: SoftMask['kind']; readonly group: Group; readonly backdrop?: ReadonlyArray<number> | undefined } | 'None' | undefined,
+  groups: Map<Group, number>,
+): string | undefined => {
+  if (mask === undefined || mask === 'None') {
+    return mask;
+  }
+  let ordinal = groups.get(mask.group);
+  if (ordinal === undefined) {
+    ordinal = groups.size;
+    groups.set(mask.group, ordinal);
+  }
+  return JSON.stringify([mask.kind, ordinal, mask.backdrop]);
+};
+
 const validAlpha = (value: number | undefined): boolean => value === undefined || (Number.isFinite(value) && value >= 0 && value <= 1);
 
 // ISO 32000-1:2008, 8.4.5, Table 58: "Specifying an OP entry shall set both parameters unless there is also an op entry in the same graphics state parameter dictionary", and for op, "If this entry is absent, the OP entry, if any, shall also set this parameter."
@@ -288,7 +320,7 @@ const BLEND_MODES = {
   Luminosity: true,
 } as const satisfies Record<NonNullable<GraphicsStateOptions['blendMode']>, true>;
 
-const normalizeGraphicsState = (options: GraphicsStateOptions, state: CurrentGraphicsState): GraphicsStateOptions => {
+const normalizeGraphicsState = (options: GraphicsStateOptions, state: CurrentGraphicsState, checkMask: (mask: SoftMask) => SoftMask): GraphicsStateOptions => {
   // Checked before the state writes below, so a refused call leaves the graphics state as it was; the typeof check keeps a non-string that converts to a mode's name out, since Object.hasOwn converts its key.
   const mode: unknown = options.blendMode;
   if (mode !== undefined && !(typeof mode === 'string' && Object.hasOwn(BLEND_MODES, mode))) {
@@ -300,6 +332,7 @@ const normalizeGraphicsState = (options: GraphicsStateOptions, state: CurrentGra
   if (!validAlpha(options.strokeAlpha)) {
     throw new ValidationError('stroke alpha must be in [0, 1]');
   }
+  const softMask = options.softMask === undefined || options.softMask === 'None' ? options.softMask : checkMask(options.softMask);
   const normalized: GraphicsStateOptions = overprintFlags(options, state);
   if (options.fillAlpha !== undefined) {
     normalized.fillAlpha = options.fillAlpha;
@@ -313,8 +346,8 @@ const normalizeGraphicsState = (options: GraphicsStateOptions, state: CurrentGra
   if (options.overprintMode !== undefined) {
     normalized.overprintMode = options.overprintMode;
   }
-  if (options.softMask !== undefined) {
-    normalized.softMask = options.softMask;
+  if (softMask !== undefined) {
+    normalized.softMask = softMask;
   }
   if (normalized.overprintFill !== undefined) {
     state.overprintFill = normalized.overprintFill;
@@ -405,6 +438,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   const whiteRequirements = new Map<string, WhiteRequirement>();
   const stack: Array<CurrentGraphicsState> = [];
   const localStates = new Map<string, string>();
+  const maskGroups = new Map<object, number>();
   const localSeparations = new Map<Separation, string>();
   const localIccSpaces = new Map<IccBased, string>();
   const localImages = new Map<PdfImage, string>();
@@ -710,7 +744,15 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
     graphicsState: (options): void => {
       ensureOpen();
-      const normalized = normalizeGraphicsState(options, state);
+      const normalized = normalizeGraphicsState(options, state, mask => {
+        if (hooks.softMask === undefined) {
+          throw new ValidationError('a soft mask needs content of the document that created its group', 'soft-mask');
+        }
+        const checked = hooks.softMask(mask);
+        // The mask's group is a form of its own, painted with what follows (ISO 32000-1:2008, 11.6.5.2).
+        reach(depth + 1 + (hooks.groupSummary?.(checked.group) ?? EMPTY_SUMMARY).depth);
+        return checked;
+      });
       const key = JSON.stringify([
         normalized.fillAlpha,
         normalized.strokeAlpha,
@@ -718,7 +760,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
         normalized.overprintStroke,
         normalized.overprintFill,
         normalized.overprintMode,
-        normalized.softMask,
+        softMaskKey(normalized.softMask, maskGroups),
       ]);
       let name = localStates.get(key);
       if (name === undefined) {

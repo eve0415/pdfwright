@@ -34,6 +34,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `foreign-color-space` — A colour is drawn outside the document that created its colour space.
  * - `foreign-shading` — A gradient is drawn outside the document that created it.
  * - `shading-definition` — A gradient's ends, stops or colours do not define one.
+ * - `soft-mask` — A soft mask's kind, group or backdrop does not define one.
  * - `optional-content-scope` — A path or graphics state save crosses an optional content boundary, or a callback left the marked-content sequence open.
  * - `page-box-empty` — A page box selected for placement has no area inside the MediaBox.
  */
@@ -69,6 +70,7 @@ export type ValidationReason =
   | 'foreign-color-space'
   | 'foreign-shading'
   | 'shading-definition'
+  | 'soft-mask'
   | 'optional-content-scope'
   | 'page-box-empty';
 

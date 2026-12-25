@@ -256,7 +256,7 @@ export type { ShowTextOptions, TextBuilder } from './document/textObject.ts';
 export type { TextGlyphsOptions, TextOptions } from './font/fontFile/textOptions.ts';
 export { cmyk, gray, rgb } from './document/color.ts';
 export type { DeviceColor } from './document/color.ts';
-export type { GraphicsStateOptions, PaintOptions } from './document/contentBuilder.ts';
+export type { GraphicsStateOptions, PaintOptions, SoftMask } from './document/contentBuilder.ts';
 export type { Separation, SeparationOptions } from './document/separation.ts';
 export type { PdfShading, ShadingOptions, ShadingStop } from './document/shading.ts';
 export type { IccBased, IccBasedOptions, IccColor } from './document/iccBased.ts';
