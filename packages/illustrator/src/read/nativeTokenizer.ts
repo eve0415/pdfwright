@@ -1,5 +1,6 @@
-import { ParseError, UnsupportedFeatureError } from '@pdfwright/core';
+import { ParseError } from '@pdfwright/core';
 
+import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { isUtf8 } from '../native/nativeString.ts';
 
 /** One text line ended by CR or CR LF, which runs on past a line end that continues a literal string outside a comment and drops that continuation from its text, or the binary colour and alpha planes of a raster, with the byte offset where it starts in the native data; `alpha` is `undefined` for a raster without an alpha plane. */
@@ -119,7 +120,7 @@ const continuedLine = (bytes: Uint8Array, start: number): Line => {
 const alphaLength = (sizeLine: { readonly text: string; readonly offset: number } | undefined, dataLine: number): number | undefined => {
   const dimensions = sizeLine === undefined ? null : RASTER_SIZE.exec(sizeLine.text);
   if (sizeLine === undefined || dimensions === null || dimensions[3] !== '8') {
-    throw new UnsupportedFeatureError(
+    throw new IllustratorUnsupportedFeatureError(
       `binary data at native byte ${String(dataLine)} does not follow the size line of an 8-bit raster`,
       'native-raster-format',
     );

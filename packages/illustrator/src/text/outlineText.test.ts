@@ -86,7 +86,7 @@ const pathPoints = ({ items }: Group): number =>
 
 const throwsItemPoints = (call: () => Group | undefined): void => {
   expect(call).toThrow(ResourceLimitError);
-  expect(call).toThrow(expect.objectContaining({ reason: 'max-item-points' }));
+  expect(call).toThrow(expect.objectContaining({ illustratorReason: 'max-item-points' }));
   expect(call).toThrow(/^outlineText: /u);
 };
 
@@ -301,8 +301,8 @@ describe('outlineText', () => {
     const past = 0.04 + 2 ** -57;
     expect(past).toBeGreaterThan(0.04);
     expect(() => label(past)).toThrow(UnsupportedFeatureError);
-    expect(() => label(past)).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-transform' }));
-    expect(() => label(1)).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-transform' }));
+    expect(() => label(past)).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-stroke-transform' }));
+    expect(() => label(1)).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-stroke-transform' }));
     // A fill alone is not refused under the same matrix.
     expect(outlineText(TRUE_TYPE, 'o', { fontSize: 16, matrix: [2, 0, 0, 1, 10, 10], fill: BLACK })?.items).toHaveLength(1);
   });
@@ -321,7 +321,7 @@ describe('outlineText', () => {
 
   it('refuses a dashed stroke whose dashes the matrix scales unevenly, and not the same stroke solid', () => {
     expect(() => dashedHairline([3])).toThrow(UnsupportedFeatureError);
-    expect(() => dashedHairline([3])).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-transform' }));
+    expect(() => dashedHairline([3])).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-stroke-transform' }));
     expect(dashedHairline([])?.items).toHaveLength(1);
   });
 
@@ -329,7 +329,7 @@ describe('outlineText', () => {
   it('refuses a stroke whose corners the matrix turns from miters into bevels, and not one a mirror draws', () => {
     const skewed: AffineMatrix = [1, 0.001, 0.001, 1, 10, 10];
     expect(() => mitered(skewed)).toThrow(UnsupportedFeatureError);
-    expect(() => mitered(skewed)).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-transform' }));
+    expect(() => mitered(skewed)).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-stroke-transform' }));
     expect(mitered([-2, 0, 0, 2, 50, 10])?.items).toMatchObject([{ stroke: { width: 8 } }]);
   });
 
@@ -446,7 +446,7 @@ describe('outlineText', () => {
 
     it('refuses the label whole before it builds the path of any glyph', () => {
       throwsItemPoints(() => dashedLabel(35));
-      expect(() => dashedLabel(36)).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-transform' }));
+      expect(() => dashedLabel(36)).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-stroke-transform' }));
     });
 
     it('takes a positive safe integer, checked before the label is laid out', () => {
@@ -484,7 +484,7 @@ describe('outlineText', () => {
       throwsItemPoints(() => outlineText(font, `${'a'.repeat(32)}b`, filledLabel));
       // A label within the limit is built, glyph by glyph, which a dashed hairline under a matrix that scales x twice as much as y refuses at the first `a`, before the other 2,031,617 points are built.
       const dashed = { fontSize: 12, matrix: [2, 0, 0, 1, 100, 100], stroke: { paint: BLACK.paint, width: 0, dash: { array: [3], phase: 0 } } } as const;
-      expect(() => outlineText(font, `${'a'.repeat(32)}c`, dashed)).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-transform' }));
+      expect(() => outlineText(font, `${'a'.repeat(32)}c`, dashed)).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-stroke-transform' }));
       throwsItemPoints(() => outlineText(font, `${'a'.repeat(32)}b`, dashed));
     });
   });

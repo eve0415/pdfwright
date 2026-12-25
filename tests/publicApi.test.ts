@@ -258,6 +258,10 @@ describe('public API', () => {
       '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
       '@pdfwright/illustrator': [
         'IllustratorContainerError',
+        'IllustratorParseError',
+        'IllustratorResourceLimitError',
+        'IllustratorUnsupportedFeatureError',
+        'IllustratorValidationError',
         'OUTPUT_REVISION',
         'attachIllustratorData',
         'convertPageToItems',

@@ -223,7 +223,7 @@ describe('native header comments', () => {
       writeHeader(createNativeWriter(), { ...document, title });
     };
     expect(write).toThrow(ValidationError);
-    expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(write).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
   });
 
   it('pads the creation date’s day, hour and minute to two digits', () => {

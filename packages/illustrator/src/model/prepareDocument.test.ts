@@ -17,6 +17,6 @@ describe('prepared Illustrator documents', () => {
     });
     const prepare = () => prepareDocument({ ...document, layers: [{ name: 'Ink', opacity: 1 + Number.EPSILON, items: [] }] });
     expect(prepare).toThrow(ValidationError);
-    expect(prepare).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(prepare).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
   });
 });

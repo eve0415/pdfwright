@@ -1,8 +1,9 @@
 import type { Coordinate, LinearGradient, RadialGradient, Point, Subpath } from '../model/illustratorDocument.ts';
 import type { Outline, XY } from '../model/rampExtent.ts';
 
-import { deterministicAtanDegrees, UnsupportedFeatureError } from '@pdfwright/core';
+import { deterministicAtanDegrees } from '@pdfwright/core';
 
+import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { rampExtent } from '../model/rampExtent.ts';
@@ -110,7 +111,7 @@ export const radialRamp = (subpath: Subpath, shape: RadialGradient['shape'], off
     return value < stored(center - 0.0001, 0) || value > stored(center + 0.0001, 0);
   };
   if (moved(0, (left + right) / 2) || moved(1, (bottom + top) / 2)) {
-    throw new UnsupportedFeatureError('a radial gradient must be centred on the outline bounds', 'illustrator-gradient');
+    throw new IllustratorUnsupportedFeatureError('a radial gradient must be centred on the outline bounds', 'illustrator-gradient');
   }
   const matrix = [radius, 0, 0, -radius, cx, cy].map(value => formatNativeNumber(value));
   return { extent, bg: `0 0 0 ${formatNativeNumber(radius / extent)} 1 0 0 1 0 0 1 Bg`, xm: `${matrix.join(' ')} Bm` };

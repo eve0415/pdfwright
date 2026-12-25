@@ -104,14 +104,14 @@ describe('the planes of one write', () => {
     const plane = compressed();
     const refused = () => createRasterPlaneStore().plane(plane, other);
     expect(refused).toThrow(ValidationError);
-    expect(refused).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(refused).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
   });
 
   it('refuse a copy of a plane, whose fields could disagree with its run', () => {
     const copy = { ...compressed() };
     const refused = () => createRasterPlaneStore().plane(copy, layout);
     expect(refused).toThrow(ValidationError);
-    expect(refused).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(refused).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
   });
 
   it('invert a plane once into a run of 255 less each sample', () => {

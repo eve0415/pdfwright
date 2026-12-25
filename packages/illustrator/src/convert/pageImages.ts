@@ -18,6 +18,7 @@ import type {
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, createPdfFunctionReader, ownedCopy, pdfName } from '@pdfwright/core';
 
 import { allocateBytes } from '../allocateBytes.ts';
+import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
 
@@ -124,7 +125,10 @@ export class ImageReads {
   /** A plane of `length` bytes, or ResourceLimitError `max-raster-bytes` where it would take the call past `maxRasterBytes`. */
   allocate(length: number, what: string): Uint8Array {
     if (length > this.maxRasterBytes - this.spent) {
-      throw new ResourceLimitError('max-raster-bytes', `convertPageToItems: raster planes exceed maxRasterBytes (${String(this.maxRasterBytes)} bytes)`);
+      throw new IllustratorResourceLimitError(
+        'max-raster-bytes',
+        `convertPageToItems: raster planes exceed maxRasterBytes (${String(this.maxRasterBytes)} bytes)`,
+      );
     }
     this.spent += length;
     return allocateBytes(length, what);
@@ -145,7 +149,7 @@ export class ImageReads {
   }
 
   private pastTintEvaluationBytes(cause?: ResourceLimitError): ResourceLimitError {
-    return new ResourceLimitError(
+    return new IllustratorResourceLimitError(
       'max-tint-evaluation-bytes',
       `convertPageToItems: tint transform evaluations and the function streams they decode exceed maxTintEvaluationBytes (${String(this.maxTintEvaluationBytes)} bytes)`,
       undefined,

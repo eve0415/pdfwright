@@ -1,6 +1,6 @@
 import type { Group, ObjectTransparency } from '../model/illustratorDocument.ts';
 
-import { UnsupportedFeatureError } from '@pdfwright/core';
+import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
 
@@ -58,7 +58,7 @@ export const objectLine = (value: ObjectTransparency | undefined): string => {
   }
   const mode = value?.blendMode ?? 'Normal';
   if (!isCodedBlendMode(mode)) {
-    throw new UnsupportedFeatureError('blend mode has no confirmed native code', 'illustrator-blend-mode');
+    throw new IllustratorUnsupportedFeatureError('blend mode has no confirmed native code', 'illustrator-blend-mode');
   }
   return `${String(blendModeCode(mode))} ${formatNativeNumber(value?.opacity ?? 1)} 0 0 ${value?.alphaIsShape === true ? '1' : '0'} Xy`;
 };

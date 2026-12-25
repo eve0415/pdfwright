@@ -1,7 +1,7 @@
 import { PdfwrightError } from './pdfwrightError.ts';
 
 /**
- * `UnsupportedFeatureError.reason` describes an input feature the requested operation cannot process. JPEG reasons follow ITU-T T.81:1992, Annex B. Illustrator native content that would otherwise be skipped is refused when the caller requests it.
+ * `UnsupportedFeatureError.reason` describes an input feature the requested operation cannot process. JPEG reasons follow ITU-T T.81:1992, Annex B.
  *
  * - `compressed-rgb-image` — Colour conversion cannot process the image's compression or filter chain.
  * - `crypt-filter` — A Crypt filter other than Identity requires decryption (ISO 32000-1:2008, 7.4.10).
@@ -22,15 +22,6 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `font-woff2` — The font uses WOFF2 compression.
  * - `icc-mpet` — The ICC profile uses multi-process element tags.
  * - `icc-version-5` — The ICC profile uses version 5.
- * - `illustrator-artboards` — The Illustrator artwork has more than one artboard and is to be written with its native origin at the artboard's upper-left corner or attached to an existing page.
- * - `illustrator-blend-mode` — An Illustrator group, path or raster has a blend mode whose native code is not confirmed.
- * - `illustrator-raster-gray` — A gray raster requires a supplied page.
- * - `illustrator-object-transparency` — Object transparency requires a supplied page.
- * - `illustrator-gradient` — A gradient requires a supplied page, one subpath, no stroke or overprint and a centred circle for a radial fill.
- * - `illustrator-layer-print` — An Illustrator layer that is shown but does not print is to be written with a drawn page, which cannot mark a layer as not printing.
- * - `illustrator-raster-process-swatch` — An Illustrator raster tints a process swatch that is not one process colorant at full tint.
- * - `illustrator-raster-spot-alternate` — A spot raster with an RGB alternate requires a supplied page.
- * - `illustrator-stroke-transform` — A stroke drawn under a matrix would be an ellipse whose edge moves by more than 0.01 pt between its axes, or would move its miter joins or dashes by as much, which an Illustrator stroke of one width and dash cannot draw.
  * - `jpeg-12-bit` — The JPEG uses 12-bit samples.
  * - `jpeg-arithmetic` — The JPEG uses arithmetic coding.
  * - `jpeg-color-transform` — An Adobe APP14 transform flag is above 2, or is 2 on an image with fewer than four components.
@@ -39,19 +30,6 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `jpeg-process` — The JPEG uses another unsupported process.
  * - `jpx-color-space` — A JPEG 2000 image has no classifiable RGB colour space.
  * - `luminosity-compressed-rgb-image` — An RGB image in a luminosity mask uses unsupported compression.
- * - `native-appearance` — The Illustrator native art has an unsupported appearance.
- * - `native-filled-clip` — The Illustrator native clipping path also has a fill.
- * - `native-guide` — The Illustrator native object is a guide.
- * - `native-hidden-object` — The Illustrator native object is hidden.
- * - `native-object-transparency` — The Illustrator native object has unsupported transparency.
- * - `native-plugin-art` — The Illustrator native object is plugin art.
- * - `native-point-path` — The Illustrator native path has no segments.
- * - `native-raster-colour` — The Illustrator native raster has unsupported colour.
- * - `native-raster-format` — The Illustrator native raster format cannot be sized, for example because it does not use eight bits per component.
- * - `native-raster-overprint` — The Illustrator native raster overprints.
- * - `native-raster-transform` — The Illustrator native raster has a placement without area.
- * - `native-text` — The Illustrator native object is text.
- * - `native-unpainted-path` — The Illustrator native path has neither fill nor stroke.
  * - `nchannel-process` — An NChannel Process uses an RGB colour space.
  * - `optional-content` — Placement refuses to copy page artwork or resources with optional content.
  * - `optional-content-conflict` — An unreadable or conflicting source or target layer configuration prevents placement from preserving optional content.
@@ -61,7 +39,6 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `stream-filter` — The stream uses a filter pdfwright does not decode (ISO 32000-1:2008, 7.4.1, Table 6).
  * - `vertical-text-form` — Vertical text shows a Tu or Tr character with no vertical alternate in a font without a `vert` feature.
  * - `vertical-text-mark` — Vertical text shows a combining mark attached to a base and not composed with it, which mark placement positions only for horizontal text.
- * - `zstandard-decoder` — Illustrator native data is compressed with Zstandard and the caller supplied no decoder.
  */
 export type UnsupportedFeatureReason =
   | 'compressed-rgb-image'
@@ -83,15 +60,6 @@ export type UnsupportedFeatureReason =
   | 'font-woff2'
   | 'icc-mpet'
   | 'icc-version-5'
-  | 'illustrator-artboards'
-  | 'illustrator-blend-mode'
-  | 'illustrator-raster-gray'
-  | 'illustrator-object-transparency'
-  | 'illustrator-gradient'
-  | 'illustrator-layer-print'
-  | 'illustrator-raster-process-swatch'
-  | 'illustrator-raster-spot-alternate'
-  | 'illustrator-stroke-transform'
   | 'jpeg-12-bit'
   | 'jpeg-arithmetic'
   | 'jpeg-color-transform'
@@ -100,19 +68,6 @@ export type UnsupportedFeatureReason =
   | 'jpeg-process'
   | 'jpx-color-space'
   | 'luminosity-compressed-rgb-image'
-  | 'native-appearance'
-  | 'native-filled-clip'
-  | 'native-guide'
-  | 'native-hidden-object'
-  | 'native-object-transparency'
-  | 'native-plugin-art'
-  | 'native-point-path'
-  | 'native-raster-colour'
-  | 'native-raster-format'
-  | 'native-raster-overprint'
-  | 'native-raster-transform'
-  | 'native-text'
-  | 'native-unpainted-path'
   | 'nchannel-process'
   | 'optional-content'
   | 'optional-content-conflict'
@@ -121,8 +76,7 @@ export type UnsupportedFeatureReason =
   | 'shared-carrier'
   | 'stream-filter'
   | 'vertical-text-form'
-  | 'vertical-text-mark'
-  | 'zstandard-decoder';
+  | 'vertical-text-mark';
 
 /** An input uses a feature the requested operation cannot process. */
 export class UnsupportedFeatureError extends PdfwrightError {

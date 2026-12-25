@@ -174,7 +174,7 @@ describe('native groups', () => {
         writeGroup(writer, { kind: 'group', blendMode, items: [path] }, { writeItem: pathWriter(writer) });
       };
       expect(write).toThrow(UnsupportedFeatureError);
-      expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-blend-mode' }));
+      expect(write).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-blend-mode' }));
       expect(writer.finish()).toStrictEqual(new Uint8Array());
     },
   );

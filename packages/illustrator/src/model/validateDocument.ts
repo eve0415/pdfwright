@@ -19,6 +19,8 @@ import type { Length } from '@pdfwright/core';
 
 import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, add, formatLength, formatNumber, isImagePlane, pt, subtract } from '@pdfwright/core';
 
+import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
+import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
 import { isUint8Array } from '../isUint8Array.ts';
 import { isCodedBlendMode, isUnconfirmedBlendMode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
@@ -105,23 +107,23 @@ export const canvasRange = (artboardSize: number): readonly [number, number] => 
 const coordinate = (value: unknown, name = 'coordinate'): number => {
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) {
-      throw new ValidationError(`${name} must be finite`, 'illustrator-model');
+      throw new IllustratorValidationError(`${name} must be finite`, 'illustrator-model');
     }
     return value;
   }
   if (typeof value !== 'object' || value === null || !('numerator' in value) || !('denominator' in value)) {
-    throw new ValidationError(`${name} must be a number or rational length`, 'illustrator-model');
+    throw new IllustratorValidationError(`${name} must be a number or rational length`, 'illustrator-model');
   }
   const { numerator, denominator } = value;
   if (typeof numerator !== 'bigint' || typeof denominator !== 'bigint') {
-    throw new ValidationError(`${name} must be a number or rational length`, 'illustrator-model');
+    throw new IllustratorValidationError(`${name} must be a number or rational length`, 'illustrator-model');
   }
   if (denominator <= 0n) {
-    throw new ValidationError(`${name} must have a positive denominator`, 'illustrator-model');
+    throw new IllustratorValidationError(`${name} must have a positive denominator`, 'illustrator-model');
   }
   const number = coordinateNumber({ numerator, denominator });
   if (!Number.isFinite(number)) {
-    throw new ValidationError(`${name} must be finite`, 'illustrator-model');
+    throw new IllustratorValidationError(`${name} must be finite`, 'illustrator-model');
   }
   return number;
 };
@@ -130,19 +132,19 @@ const pair = (value: unknown): boolean => Array.isArray(value) && value.length =
 
 const optionalBoolean = (value: unknown, name: string): void => {
   if (value !== undefined && typeof value !== 'boolean') {
-    throw new ValidationError(`${name} must be a boolean`, 'illustrator-model');
+    throw new IllustratorValidationError(`${name} must be a boolean`, 'illustrator-model');
   }
 };
 
 const unitInterval = (value: unknown, name: string): void => {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
-    throw new ValidationError(`${name} must be between 0 and 1`, 'illustrator-model');
+    throw new IllustratorValidationError(`${name} must be between 0 and 1`, 'illustrator-model');
   }
 };
 
 const spotComponents = (value: unknown, length: number, name: string): void => {
   if (!Array.isArray(value) || value.length !== length) {
-    throw new ValidationError(`${name} must hold ${String(length)} components`, 'illustrator-model');
+    throw new IllustratorValidationError(`${name} must hold ${String(length)} components`, 'illustrator-model');
   }
   for (const component of value) {
     unitInterval(component, name);
@@ -151,7 +153,7 @@ const spotComponents = (value: unknown, length: number, name: string): void => {
 
 const checkAlternate = (alternate: unknown): void => {
   if (typeof alternate !== 'object' || alternate === null) {
-    throw new ValidationError('spot alternate must be an object', 'illustrator-model');
+    throw new IllustratorValidationError('spot alternate must be an object', 'illustrator-model');
   }
   const space = 'space' in alternate ? alternate.space : undefined;
   const components = 'components' in alternate ? alternate.components : undefined;
@@ -163,22 +165,22 @@ const checkAlternate = (alternate: unknown): void => {
     spotComponents(components, 3, 'spot RGB alternate');
     spotComponents('nativeCmyk' in alternate ? alternate.nativeCmyk : undefined, 4, 'spot native CMYK components');
   } else {
-    throw new ValidationError('spot alternate space must be cmyk or rgb', 'illustrator-model');
+    throw new IllustratorValidationError('spot alternate space must be cmyk or rgb', 'illustrator-model');
   }
 };
 
 // Native strings are written as UTF-8 in a literal string on one native line, which a C0 control or U+007F could end or break.
 const nativeText = (value: unknown, name: string): string => {
   if (typeof value !== 'string') {
-    throw new ValidationError(`${name} must be a string`, 'illustrator-model');
+    throw new IllustratorValidationError(`${name} must be a string`, 'illustrator-model');
   }
   for (const character of value) {
     const code = character.codePointAt(0);
     if (code !== undefined && (code < 32 || code === 127)) {
-      throw new ValidationError(`${name} cannot contain control characters`, 'illustrator-model');
+      throw new IllustratorValidationError(`${name} cannot contain control characters`, 'illustrator-model');
     }
     if (code !== undefined && code >= 0xd8_00 && code <= 0xdf_ff) {
-      throw new ValidationError(`${name} cannot contain lone surrogates`, 'illustrator-model');
+      throw new IllustratorValidationError(`${name} cannot contain lone surrogates`, 'illustrator-model');
     }
   }
   return value;
@@ -186,7 +188,7 @@ const nativeText = (value: unknown, name: string): string => {
 
 const nativeName = (value: unknown, name: string): void => {
   if (nativeText(value, name).length === 0) {
-    throw new ValidationError(`${name} cannot be empty`, 'illustrator-model');
+    throw new IllustratorValidationError(`${name} cannot be empty`, 'illustrator-model');
   }
 };
 
@@ -195,7 +197,7 @@ const SPECIAL_COLORANTS = new Set(['All', 'None'].map(name => spotNameKey(new Te
 
 const knownFields = (value: unknown, names: ReadonlyArray<string>, context: string): void => {
   if (typeof value !== 'object' || value === null) {
-    throw new ValidationError(`${context} must be an object`, 'illustrator-model');
+    throw new IllustratorValidationError(`${context} must be an object`, 'illustrator-model');
   }
   for (const name of Object.keys(value)) {
     if (!names.includes(name)) {
@@ -209,14 +211,14 @@ const checkBlendMode = (value: unknown): void => {
     return;
   }
   if (isUnconfirmedBlendMode(value)) {
-    throw new UnsupportedFeatureError(`blend mode ${value} has no confirmed native code`, 'illustrator-blend-mode');
+    throw new IllustratorUnsupportedFeatureError(`blend mode ${value} has no confirmed native code`, 'illustrator-blend-mode');
   }
-  throw new ValidationError('blendMode must be one of the 16 standard blend modes', 'illustrator-model');
+  throw new IllustratorValidationError('blendMode must be one of the 16 standard blend modes', 'illustrator-model');
 };
 // What a one-component raster's samples give, `'ink'` when absent.
 const sampleForm = (value: unknown): 'ink' | 'complement' => {
   if (value !== undefined && value !== 'ink' && value !== 'complement') {
-    throw new ValidationError('raster samplesAre must be ink or complement', 'illustrator-model');
+    throw new IllustratorValidationError('raster samplesAre must be ink or complement', 'illustrator-model');
   }
   return value ?? 'ink';
 };
@@ -228,7 +230,7 @@ const knownVariant = (kind: string, names: ReadonlyArray<string>, context: strin
 
 const bleedSideValues = (bleed: unknown): ReadonlyArray<unknown> => {
   if (typeof bleed !== 'object' || bleed === null) {
-    throw new ValidationError('bleed sides must be an object', 'illustrator-model');
+    throw new IllustratorValidationError('bleed sides must be an object', 'illustrator-model');
   }
   return [
     'top' in bleed ? bleed.top : undefined,
@@ -241,7 +243,7 @@ const bleedSideValues = (bleed: unknown): ReadonlyArray<unknown> => {
 const validateBleed = (bleed: unknown, width: number, height: number): void => {
   if (bleed !== undefined) {
     if (typeof bleed !== 'number' && (typeof bleed !== 'object' || bleed === null)) {
-      throw new ValidationError('bleed must be a coordinate or sides', 'illustrator-model');
+      throw new IllustratorValidationError('bleed must be a coordinate or sides', 'illustrator-model');
     }
     if (typeof bleed === 'object' && !('numerator' in bleed)) {
       knownFields(bleed, ['top', 'right', 'bottom', 'left'], 'bleed');
@@ -250,12 +252,12 @@ const validateBleed = (bleed: unknown, width: number, height: number): void => {
     const amounts = sides.map(side => coordinate(side));
     for (const amount of amounts) {
       if (amount < 0) {
-        throw new ValidationError('bleed cannot be negative', 'illustrator-model');
+        throw new IllustratorValidationError('bleed cannot be negative', 'illustrator-model');
       }
     }
     const [top = 0, right = top, bottom = top, left = top] = amounts;
     if (width + left + right > 14_400 || height + top + bottom > 14_400) {
-      throw new ValidationError('page dimensions including bleed cannot exceed 14400 points', 'illustrator-model');
+      throw new IllustratorValidationError('page dimensions including bleed cannot exceed 14400 points', 'illustrator-model');
     }
   }
 };
@@ -264,22 +266,22 @@ const validateBleed = (bleed: unknown, width: number, height: number): void => {
 const validateArtboards = (document: IllustratorDocument): void => {
   const artboards: unknown = document.artboards;
   if (!Array.isArray(artboards) || artboards.length === 0) {
-    throw new ValidationError('artboards must be a non-empty array', 'illustrator-model');
+    throw new IllustratorValidationError('artboards must be a non-empty array', 'illustrator-model');
   }
   if (artboards.length > ARTBOARD_LIMIT) {
-    throw new ValidationError(`a document cannot have more than ${String(ARTBOARD_LIMIT)} artboards`, 'illustrator-model');
+    throw new IllustratorValidationError(`a document cannot have more than ${String(ARTBOARD_LIMIT)} artboards`, 'illustrator-model');
   }
   for (const [index, artboard] of document.artboards.entries()) {
     knownFields(artboard, ['x', 'y', 'width', 'height', 'name'], 'artboard');
     const width = coordinate(artboard.width, 'artboard width');
     const height = coordinate(artboard.height, 'artboard height');
     if (width <= 0 || height <= 0 || width > ARTBOARD_SIZE_LIMIT || height > ARTBOARD_SIZE_LIMIT) {
-      throw new ValidationError('artboard dimensions must be in (0, 14400] points', 'illustrator-model');
+      throw new IllustratorValidationError('artboard dimensions must be in (0, 14400] points', 'illustrator-model');
     }
     const x = artboard.x === undefined ? 0 : coordinate(artboard.x, 'artboard x');
     const y = artboard.y === undefined ? 0 : coordinate(artboard.y, 'artboard y');
     if (index === 0 && (x !== 0 || y !== 0)) {
-      throw new ValidationError('the first artboard must have its lower-left corner at 0 0', 'illustrator-model');
+      throw new IllustratorValidationError('the first artboard must have its lower-left corner at 0 0', 'illustrator-model');
     }
     if (artboard.name !== undefined) {
       nativeName(artboard.name, 'artboard name');
@@ -324,7 +326,7 @@ const checkPageSizes = ({ artboards, bleed = 0 }: IllustratorDocument, fractionD
   const pageSide = (edge: Coordinate, side: Coordinate): Length => subtract(written(add(lengthOf(edge), lengthOf(side))), written(lengthOf(edge)));
   for (const [index, { x = 0, y = 0, width, height }] of artboards.entries()) {
     if (!matchesArtboard(pageSide(sides.left, width), nativeSide(x, width)) || !matchesArtboard(pageSide(sides.bottom, height), nativeSide(y, height))) {
-      throw new ValidationError(`fractionDigits rounds page ${String(index + 1)} away from the size of its artboard`, 'illustrator-page-size');
+      throw new IllustratorValidationError(`fractionDigits rounds page ${String(index + 1)} away from the size of its artboard`, 'illustrator-page-size');
     }
   }
 };
@@ -340,7 +342,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
   }
   const lastModified: unknown = document.lastModified;
   if (typeof lastModified !== 'object' || lastModified === null) {
-    throw new ValidationError('lastModified must be a PDF date', 'illustrator-model');
+    throw new IllustratorValidationError('lastModified must be a PDF date', 'illustrator-model');
   }
   validateHeader(document);
   const width = coordinate(firstArtboard(document).width);
@@ -352,7 +354,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     const x = coordinate(value[0]);
     const y = coordinate(value[1]);
     if (x < lowestX || x > highestX || y < lowestY || y > highestY) {
-      throw new ValidationError('native coordinate lies outside the Illustrator canvas', 'illustrator-model');
+      throw new IllustratorValidationError('native coordinate lies outside the Illustrator canvas', 'illustrator-model');
     }
   };
   // Every artboard's corners are native coordinates, measured from the first artboard as the items are, so each artboard lies on the canvas the first one places.
@@ -364,14 +366,14 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     point([coordinate(x) + coordinate(artboard.width), top]);
     // The canvas starts at 0 above the artboards, where a RulerOrigin would be negative. The first artboard's is rounded down to a whole point and the highest native coordinate up, so this lies less than 2 pt below that coordinate.
     if (height - top < lowestY) {
-      throw new ValidationError('an artboard reaches above the Illustrator canvas', 'illustrator-model');
+      throw new IllustratorValidationError('an artboard reaches above the Illustrator canvas', 'illustrator-model');
     }
   }
   checkPageSizes(document, fractionDigits);
   const positive = (value: Coordinate, name: string): number => {
     const number = coordinate(value);
     if (number < 0) {
-      throw new ValidationError(`${name} cannot be negative`, 'illustrator-model');
+      throw new IllustratorValidationError(`${name} cannot be negative`, 'illustrator-model');
     }
     return number;
   };
@@ -381,13 +383,13 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     knownFields(spot, ['name', 'nameBytes', 'alternate'], 'spot');
     nativeName(spot.name, 'spot.name');
     if (spot.nameBytes !== undefined && !isUint8Array(spot.nameBytes)) {
-      throw new ValidationError('spot.nameBytes must be a Uint8Array', 'illustrator-model');
+      throw new IllustratorValidationError('spot.nameBytes must be a Uint8Array', 'illustrator-model');
     }
     const field = spot.nameBytes === undefined ? 'spot.name' : 'spot.nameBytes';
     const nameBytes = pageColorantBytes(spot);
     // ISO 32000-1:2008, 7.3.5 excludes NUL from name bytes and Annex C, Table C.1 limits their number to 127.
     if (nameBytes.length === 0 || nameBytes.length > 127 || nameBytes.includes(0)) {
-      throw new ValidationError(`${field} must have 1 to 127 bytes and no NUL byte`, 'illustrator-model');
+      throw new IllustratorValidationError(`${field} must have 1 to 127 bytes and no NUL byte`, 'illustrator-model');
     }
     const key = spotNameKey(nameBytes);
     if (SPECIAL_COLORANTS.has(key)) {
@@ -397,11 +399,11 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     // The native copy holds one palette swatch per name and the page one Separation per colorant, so a name and its page colorant go together.
     const earlierKey = spotNames.get(spot.name);
     if (earlierKey !== undefined && earlierKey !== key) {
-      throw new ValidationError('spot name has conflicting colorant bytes', 'illustrator-spot-identity');
+      throw new IllustratorValidationError('spot name has conflicting colorant bytes', 'illustrator-spot-identity');
     }
     const earlier = spots.get(key);
     if (earlier !== undefined && (earlier.name !== spot.name || !sameAlternate(earlier.alternate, spot.alternate))) {
-      throw new ValidationError('spot colorant bytes have conflicting definitions', 'illustrator-spot-identity');
+      throw new IllustratorValidationError('spot colorant bytes have conflicting definitions', 'illustrator-spot-identity');
     }
     spotNames.set(spot.name, key);
     spots.set(key, spot);
@@ -413,12 +415,12 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     spotComponents(swatch.cmyk, 4, 'process swatch');
     const plate = swatchPlate(swatch.cmyk);
     if (plate === undefined) {
-      throw new UnsupportedFeatureError('a raster can tint a process swatch of one plate only', 'illustrator-raster-process-swatch');
+      throw new IllustratorUnsupportedFeatureError('a raster can tint a process swatch of one plate only', 'illustrator-raster-process-swatch');
     }
     const key = swatchNameKey(swatch.name);
     const earlier = swatches.get(key);
     if (earlier !== undefined && swatchPlate(earlier.cmyk) !== plate) {
-      throw new ValidationError('process swatches with one name must have one colour', 'illustrator-model');
+      throw new IllustratorValidationError('process swatches with one name must have one colour', 'illustrator-model');
     }
     swatches.set(key, swatch);
   };
@@ -426,17 +428,17 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
   const checkSwatchesAgainstSpots = (): void => {
     const registrationName = document.registrationName ?? DEFAULT_REGISTRATION_NAME;
     if (spotNames.has(registrationName) || [...swatches.values()].some(swatch => swatch.name === registrationName)) {
-      throw new ValidationError('a spot or process swatch cannot have the registration name', 'illustrator-model');
+      throw new IllustratorValidationError('a spot or process swatch cannot have the registration name', 'illustrator-model');
     }
     for (const swatch of swatches.values()) {
       if (spotNames.has(swatch.name)) {
-        throw new ValidationError('a process swatch and a spot cannot have one name', 'illustrator-model');
+        throw new IllustratorValidationError('a process swatch and a spot cannot have one name', 'illustrator-model');
       }
       const plate = swatchPlate(swatch.cmyk);
       const separation = plate === undefined ? undefined : plateSpot(swatch, plate);
       const spot = separation === undefined ? undefined : spots.get(spotNameKey(pageColorantBytes(separation)));
       if (separation !== undefined && spot !== undefined && !sameAlternate(spot.alternate, separation.alternate)) {
-        throw new ValidationError('a spot that names a process colorant has another colour than the process swatch', 'illustrator-spot-identity');
+        throw new IllustratorValidationError('a spot that names a process colorant has another colour than the process swatch', 'illustrator-spot-identity');
       }
     }
   };
@@ -462,20 +464,20 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
   };
   const checkGradientFill = (item: PathItem, paint: GradientPaint, overprint: boolean | undefined): void => {
     if (item.stroke !== undefined) {
-      throw new UnsupportedFeatureError('a gradient-filled path cannot have a stroke', 'illustrator-gradient');
+      throw new IllustratorUnsupportedFeatureError('a gradient-filled path cannot have a stroke', 'illustrator-gradient');
     }
     if (item.geometry.subpaths.length > 1) {
-      throw new UnsupportedFeatureError('a gradient fills a path of one subpath only', 'illustrator-gradient');
+      throw new IllustratorUnsupportedFeatureError('a gradient fills a path of one subpath only', 'illustrator-gradient');
     }
     if (overprint === true) {
-      throw new UnsupportedFeatureError('a gradient fill cannot overprint', 'illustrator-gradient');
+      throw new IllustratorUnsupportedFeatureError('a gradient fill cannot overprint', 'illustrator-gradient');
     }
     knownFields(paint, ['kind', 'gradient'], 'gradient paint');
     const { gradient } = paint;
     knownFields(gradient, ['shape', 'stops', 'name'], 'gradient');
     const shape: unknown = gradient.shape;
     if (typeof shape !== 'object' || shape === null) {
-      throw new ValidationError('a gradient requires a shape', 'illustrator-model');
+      throw new IllustratorValidationError('a gradient requires a shape', 'illustrator-model');
     }
     knownFields(gradient.shape, gradient.shape.kind === 'radial' ? ['kind', 'center', 'radius'] : ['kind', 'start', 'end'], 'gradient shape');
     knownVariant(gradient.shape.kind, ['linear', 'radial'], 'gradient shape');
@@ -484,26 +486,26 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
     const stops: unknown = gradient.stops;
     if (!Array.isArray(stops) || stops.length < 2) {
-      throw new ValidationError('a gradient requires at least two stops', 'illustrator-model');
+      throw new IllustratorValidationError('a gradient requires at least two stops', 'illustrator-model');
     }
     let previous = 0;
     for (const [index, stop] of gradient.stops.entries()) {
       knownFields(stop, ['offset', 'midpoint', 'color'], 'gradient stop');
       const offset: unknown = stop.offset;
       if (typeof offset !== 'number' || !(offset >= previous && offset <= 1)) {
-        throw new ValidationError('gradient stop offsets must rise from 0 to 1', 'illustrator-model');
+        throw new IllustratorValidationError('gradient stop offsets must rise from 0 to 1', 'illustrator-model');
       }
       previous = offset;
       const midpoint: unknown = stop.midpoint;
       if (midpoint !== undefined && index === gradient.stops.length - 1) {
-        throw new ValidationError('the last gradient stop has no midpoint', 'illustrator-model');
+        throw new IllustratorValidationError('the last gradient stop has no midpoint', 'illustrator-model');
       }
       if (midpoint !== undefined && (typeof midpoint !== 'number' || !(midpoint >= MIDPOINT_RANGE[0] && midpoint <= MIDPOINT_RANGE[1]))) {
-        throw new ValidationError('a gradient stop midpoint must be from 0.13 to 0.87', 'illustrator-model');
+        throw new IllustratorValidationError('a gradient stop midpoint must be from 0.13 to 0.87', 'illustrator-model');
       }
       const color: unknown = stop.color;
       if (typeof color !== 'object' || color === null) {
-        throw new ValidationError('a gradient stop colour must be an object', 'illustrator-model');
+        throw new IllustratorValidationError('a gradient stop colour must be an object', 'illustrator-model');
       }
       knownVariant(stop.color.kind, ['process', 'spot'], 'gradient stop colour');
       checkPaint(stop.color);
@@ -511,25 +513,25 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     if (gradient.shape.kind === 'radial') {
       const { center, radius } = gradient.shape;
       if (!pair(center)) {
-        throw new ValidationError('a radial gradient requires a centre', 'illustrator-model');
+        throw new IllustratorValidationError('a radial gradient requires a centre', 'illustrator-model');
       }
       point(center);
       const [outline] = item.geometry.subpaths;
       if (coordinate(radius) <= 0 || !fitsNative(radius) || outline === undefined || radialRamp(outline, gradient.shape, [0, 0]) === undefined) {
-        throw new ValidationError('a radial gradient requires a positive radius and outline extent at native precision', 'illustrator-model');
+        throw new IllustratorValidationError('a radial gradient requires a positive radius and outline extent at native precision', 'illustrator-model');
       }
       return;
     }
     const { start, end } = gradient.shape;
     if (!pair(start) || !pair(end)) {
-      throw new ValidationError('a linear gradient requires two points', 'illustrator-model');
+      throw new IllustratorValidationError('a linear gradient requires two points', 'illustrator-model');
     }
     const sx = coordinate(start[0]);
     const sy = coordinate(start[1]);
     coordinate(end[0]);
     coordinate(end[1]);
     if (![...start, ...end].every(value => Math.abs(coordinateNumber(value)) < 100_000)) {
-      throw new ValidationError('gradient coordinates exceed the canvas', 'illustrator-model');
+      throw new IllustratorValidationError('gradient coordinates exceed the canvas', 'illustrator-model');
     }
     // A perpendicular shift changes no colour (ISO 32000-1:2008, 8.7.4.5.3).
     // A pair fits if the start line intersects the canvas restricted to starts whose translated ends also fit.
@@ -546,12 +548,12 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       dot < Math.min(x0 * a, x1 * a) + Math.min(y0 * b, y1 * b) - tolerance ||
       dot > Math.max(x0 * a, x1 * a) + Math.max(y0 * b, y1 * b) + tolerance
     ) {
-      throw new ValidationError('gradient lies outside the Illustrator canvas', 'illustrator-model');
+      throw new IllustratorValidationError('gradient lies outside the Illustrator canvas', 'illustrator-model');
     }
     const [subpath] = item.geometry.subpaths;
     const ramp = subpath === undefined ? undefined : gradientRamp(subpath, start, end, [0, 0]);
     if (ramp === undefined) {
-      throw new ValidationError('a gradient must have a direction and positive outline extent at native precision', 'illustrator-model');
+      throw new IllustratorValidationError('a gradient must have a direction and positive outline extent at native precision', 'illustrator-model');
     }
   };
   const subpath = (value: Subpath): void => {
@@ -559,11 +561,11 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     optionalBoolean(value.closed, 'subpath closed');
     const anchors: unknown = value.anchors;
     if (anchors !== undefined && anchors !== 'corner' && anchors !== 'tangent') {
-      throw new ValidationError('subpath anchors must be corner or tangent', 'illustrator-model');
+      throw new IllustratorValidationError('subpath anchors must be corner or tangent', 'illustrator-model');
     }
     point(value.start);
     if (value.segments.length === 0) {
-      throw new ValidationError('subpath requires at least one segment', 'illustrator-model');
+      throw new IllustratorValidationError('subpath requires at least one segment', 'illustrator-model');
     }
     for (const segment of value.segments) {
       knownVariant(segment.kind, ['line', 'curve', 'quadratic'], 'path segment');
@@ -584,11 +586,11 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     knownFields(value, ['subpaths', 'fillRule'], 'path geometry');
     const rule: unknown = value.fillRule;
     if (rule !== undefined && rule !== 'nonzero' && rule !== 'evenodd') {
-      throw new ValidationError('fill rule must be nonzero or evenodd', 'illustrator-model');
+      throw new IllustratorValidationError('fill rule must be nonzero or evenodd', 'illustrator-model');
     }
     const subpaths: unknown = value.subpaths;
     if (!Array.isArray(subpaths) || subpaths.length === 0) {
-      throw new ValidationError('path requires at least one subpath', 'illustrator-model');
+      throw new IllustratorValidationError('path requires at least one subpath', 'illustrator-model');
     }
     for (const entry of value.subpaths) {
       subpath(entry);
@@ -599,7 +601,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     optionalBoolean(item.locked, 'path locked');
     geometry(item.geometry);
     if (item.fill === undefined && item.stroke === undefined) {
-      throw new ValidationError('path requires a fill or stroke', 'illustrator-model');
+      throw new IllustratorValidationError('path requires a fill or stroke', 'illustrator-model');
     }
     if (item.fill !== undefined) {
       knownFields(item.fill, ['paint', 'overprint'], 'fill');
@@ -615,11 +617,11 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       optionalBoolean(item.stroke.overprint, 'stroke overprint');
       const strokeKind: unknown = item.stroke.paint.kind;
       if (strokeKind === 'gradient') {
-        throw new UnsupportedFeatureError('a gradient cannot paint a stroke', 'illustrator-gradient');
+        throw new IllustratorUnsupportedFeatureError('a gradient cannot paint a stroke', 'illustrator-gradient');
       }
       checkPaint(item.stroke.paint);
       if (exceedsStrokeWidthLimit(positive(item.stroke.width, 'stroke width'))) {
-        throw new ValidationError('stroke width cannot exceed 14400 points', 'illustrator-model');
+        throw new IllustratorValidationError('stroke width cannot exceed 14400 points', 'illustrator-model');
       }
       checkStrokeStyle(item.stroke);
     }
@@ -628,21 +630,21 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
   const checkStrokeStyle = ({ cap, join, miterLimit, dash }: Stroke): void => {
     const capValue: unknown = cap;
     if (capValue !== undefined && capValue !== 'butt' && capValue !== 'round' && capValue !== 'projecting') {
-      throw new ValidationError('line cap must be butt, round or projecting', 'illustrator-model');
+      throw new IllustratorValidationError('line cap must be butt, round or projecting', 'illustrator-model');
     }
     const joinValue: unknown = join;
     if (joinValue !== undefined && joinValue !== 'miter' && joinValue !== 'round' && joinValue !== 'bevel') {
-      throw new ValidationError('line join must be miter, round or bevel', 'illustrator-model');
+      throw new IllustratorValidationError('line join must be miter, round or bevel', 'illustrator-model');
     }
     const limit: unknown = miterLimit;
     if (limit !== undefined && (typeof limit !== 'number' || !Number.isFinite(limit))) {
-      throw new ValidationError('miter limit must be a finite number of at least 1', 'illustrator-model');
+      throw new IllustratorValidationError('miter limit must be a finite number of at least 1', 'illustrator-model');
     }
     if (dash !== undefined) {
       knownFields(dash, ['array', 'phase'], 'dash pattern');
       const array: unknown = dash.array;
       if (!Array.isArray(array)) {
-        throw new ValidationError('dash array must be an array', 'illustrator-model');
+        throw new IllustratorValidationError('dash array must be an array', 'illustrator-model');
       }
       for (const entry of dash.array) {
         positive(entry, 'dash length');
@@ -651,7 +653,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
     const problem = strokeStyleProblem({ ...(miterLimit === undefined ? null : { miterLimit }), ...(dash === undefined ? null : { dash }) }, fractionDigits);
     if (problem !== undefined) {
-      throw new ValidationError(problem, 'illustrator-model');
+      throw new IllustratorValidationError(problem, 'illustrator-model');
     }
   };
   const checkBounds = (item: RasterItem, bounds: RasterBounds): void => {
@@ -661,10 +663,10 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     const rasterWidth = positive(bounds.width, 'raster width');
     const rasterHeight = positive(bounds.height, 'raster height');
     if (rasterWidth === 0 || rasterHeight === 0) {
-      throw new ValidationError('raster placement must have positive size', 'illustrator-model');
+      throw new IllustratorValidationError('raster placement must have positive size', 'illustrator-model');
     }
     if (formatNativeNumber(rasterWidth / item.width) === '0' || formatNativeNumber(rasterHeight / item.height) === '0') {
-      throw new ValidationError('raster scale rounds to zero in native data', 'illustrator-model');
+      throw new IllustratorValidationError('raster scale rounds to zero in native data', 'illustrator-model');
     }
     point([x, y]);
     point([x + rasterWidth, y + rasterHeight]);
@@ -674,7 +676,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     const { matrix } = item;
     const entries: unknown = matrix;
     if (!Array.isArray(entries) || entries.length !== 6) {
-      throw new ValidationError('raster matrix must have six entries', 'illustrator-model');
+      throw new IllustratorValidationError('raster matrix must have six entries', 'illustrator-model');
     }
     for (const entry of matrix) {
       coordinate(entry, 'raster matrix entry');
@@ -683,21 +685,21 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       point(corner);
     }
     if (rasterWithoutArea(matrix, item)) {
-      throw new ValidationError('raster matrix must have area as given and as the native copy writes it', 'illustrator-model');
+      throw new IllustratorValidationError('raster matrix must have area as given and as the native copy writes it', 'illustrator-model');
     }
   };
   const checkRaster = (item: RasterItem): void => {
     knownFields(item, ['kind', 'locked', 'width', 'height', 'bounds', 'matrix', 'color', 'alpha', 'transparency'], 'raster');
     optionalBoolean(item.locked, 'raster locked');
     if ((item.bounds === undefined) === (item.matrix === undefined)) {
-      throw new ValidationError('raster requires exactly one of bounds and matrix', 'illustrator-model');
+      throw new IllustratorValidationError('raster requires exactly one of bounds and matrix', 'illustrator-model');
     }
     if (!Number.isSafeInteger(item.width) || !Number.isSafeInteger(item.height) || item.width <= 0 || item.height <= 0) {
-      throw new ValidationError('raster dimensions must be positive integers', 'illustrator-model');
+      throw new IllustratorValidationError('raster dimensions must be positive integers', 'illustrator-model');
     }
     const pixels = item.width * item.height;
     if (!Number.isSafeInteger(pixels)) {
-      throw new ValidationError('raster pixel count is too large', 'illustrator-model');
+      throw new IllustratorValidationError('raster pixel count is too large', 'illustrator-model');
     }
     if (item.matrix === undefined) {
       checkBounds(item, item.bounds);
@@ -705,45 +707,45 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       checkMatrix(item);
     }
     if (item.alpha !== undefined && !fills(item.alpha, item, 1)) {
-      throw new ValidationError('raster alpha length does not match dimensions', 'illustrator-model');
+      throw new IllustratorValidationError('raster alpha length does not match dimensions', 'illustrator-model');
     }
     knownVariant(item.color.space, ['gray', 'cmyk', 'spot', 'process'], 'raster color space');
     if (item.color.space === 'cmyk' || item.color.space === 'gray') {
       knownFields(item.color, ['space', 'samples'], 'device raster');
       if (!fills(item.color.samples, item, item.color.space === 'gray' ? 1 : 4)) {
-        throw new ValidationError('device sample length does not match dimensions', 'illustrator-model');
+        throw new IllustratorValidationError('device sample length does not match dimensions', 'illustrator-model');
       }
     } else if (item.color.space === 'process') {
       knownFields(item.color, ['space', 'swatch', 'samples', 'samplesAre'], 'process raster');
       sampleForm(item.color.samplesAre);
       checkSwatch(item.color.swatch);
       if (!fills(item.color.samples, item, 1)) {
-        throw new ValidationError('process sample length does not match dimensions', 'illustrator-model');
+        throw new IllustratorValidationError('process sample length does not match dimensions', 'illustrator-model');
       }
     } else {
       knownFields(item.color, ['space', 'spot', 'samples', 'samplesAre'], 'spot raster');
       // Absent samples are the full tint whatever they would be the complement of, so the form would change nothing and hide a missing plane.
       if (sampleForm(item.color.samplesAre) === 'complement' && item.color.samples === undefined) {
-        throw new ValidationError('a spot raster without samples cannot give them as complements', 'illustrator-model');
+        throw new IllustratorValidationError('a spot raster without samples cannot give them as complements', 'illustrator-model');
       }
       checkSpot(item.color.spot);
       if (item.color.samples !== undefined && !fills(item.color.samples, item, 1)) {
-        throw new ValidationError('spot sample length does not match dimensions', 'illustrator-model');
+        throw new IllustratorValidationError('spot sample length does not match dimensions', 'illustrator-model');
       }
     }
   };
   const items = (values: ReadonlyArray<Item>, depth: number): void => {
     if (depth > GROUP_NESTING_LIMIT) {
-      throw new ValidationError(`group nesting cannot exceed ${String(GROUP_NESTING_LIMIT)} levels`, 'illustrator-model');
+      throw new IllustratorValidationError(`group nesting cannot exceed ${String(GROUP_NESTING_LIMIT)} levels`, 'illustrator-model');
     }
     const list: unknown = values;
     if (!Array.isArray(list)) {
-      throw new ValidationError('items must be an array', 'illustrator-model');
+      throw new IllustratorValidationError('items must be an array', 'illustrator-model');
     }
     for (const item of values) {
       const value: unknown = item;
       if (typeof value !== 'object' || value === null) {
-        throw new ValidationError('item must be an object', 'illustrator-model');
+        throw new IllustratorValidationError('item must be an object', 'illustrator-model');
       }
       if ((item.kind === 'path' || item.kind === 'raster') && item.transparency !== undefined) {
         const value = item.transparency;
@@ -775,7 +777,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
           optionalBoolean(item.locked, 'group locked');
           checkBlendMode(item.blendMode);
           if (item.items.length === 0) {
-            throw new ValidationError('group cannot be empty', 'illustrator-model');
+            throw new IllustratorValidationError('group cannot be empty', 'illustrator-model');
           }
           if (item.opacity !== undefined) {
             unitInterval(item.opacity, 'group opacity');
@@ -793,7 +795,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
 
   const layers: unknown = document.layers;
   if (!Array.isArray(layers)) {
-    throw new ValidationError('layers must be an array', 'illustrator-model');
+    throw new IllustratorValidationError('layers must be an array', 'illustrator-model');
   }
   for (const layer of document.layers) {
     knownFields(layer, ['name', 'visible', 'printable', 'locked', 'opacity', 'color', 'items'], 'layer');
@@ -807,7 +809,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     if (layer.color !== undefined) {
       for (const component of layer.color) {
         if (!Number.isInteger(component) || component < 0 || component > 255) {
-          throw new ValidationError('layer color channels must be bytes', 'illustrator-model');
+          throw new IllustratorValidationError('layer color channels must be bytes', 'illustrator-model');
         }
       }
     }

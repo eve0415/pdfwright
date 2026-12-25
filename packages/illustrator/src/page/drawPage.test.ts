@@ -681,7 +681,7 @@ describe('visible Illustrator page', () => {
       { name: '', items: [path] },
     ]);
     expect(() => drawPage(createDocument(), invalid)).toThrow(ValidationError);
-    expect(() => drawPage(createDocument(), invalid)).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(() => drawPage(createDocument(), invalid)).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
   });
 
   describe('a raster that answers differently after validation', () => {
@@ -725,7 +725,7 @@ describe('visible Illustrator page', () => {
       expect(draw).not.toThrow();
       validated = true;
       expect(draw).toThrow(ValidationError);
-      expect(draw).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      expect(draw).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
     });
   });
 });

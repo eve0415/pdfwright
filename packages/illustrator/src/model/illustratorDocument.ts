@@ -42,7 +42,7 @@ export interface Layer<Samples extends RasterSamples = RasterSamples> {
   /**
    * Whether Illustrator prints the layer, true by default.
    * A hidden layer's native copy always records it as printing, so `false` on a hidden layer is not kept, and the layer prints once it is shown.
-   * `writeIllustratorPdf` refuses `false` on a shown layer with `UnsupportedFeatureError` reason `illustrator-layer-print`, because its page cannot mark a layer as not printing; `attachIllustratorData` writes it.
+   * `writeIllustratorPdf` refuses `false` on a shown layer with `IllustratorUnsupportedFeatureError` reason `illustrator-layer-print`, because its page cannot mark a layer as not printing; `attachIllustratorData` writes it.
    */
   readonly printable?: boolean;
   readonly locked?: boolean;
@@ -163,7 +163,7 @@ export type Gradient = LinearGradient | RadialGradient;
 /**
  * A gradient fill, which only a path of one subpath takes, with no stroke and no overprint.
  *
- * `writeIllustratorPdf` refuses it with `UnsupportedFeatureError` reason `illustrator-gradient`, because the page it draws cannot paint a shading, and so does any other form the native copy cannot hold: a gradient stroke, a stroke beside a gradient fill, a gradient on a path of two or more subpaths, and an overprinting gradient fill. `attachIllustratorData` writes it into the native copy.
+ * `writeIllustratorPdf` refuses it with `IllustratorUnsupportedFeatureError` reason `illustrator-gradient`, because the page it draws cannot paint a shading, and so does any other form the native copy cannot hold: a gradient stroke, a stroke beside a gradient fill, a gradient on a path of two or more subpaths, and an overprinting gradient fill. `attachIllustratorData` writes it into the native copy.
  *
  * For a linear gradient the extent of the path along the ramp, measured on its outline and not on its control points, must stay positive at native precision. Between two stops of colours a and b with midpoint m, the colour at a fraction u of the way from one to the other mixes them as a + (b − a)·w, with w = u^(ln 0.5 / ln m) for m from 0.5 up and w = 1 − (1 − u)^(ln 0.5 / ln(1 − m)) below, so that w is 0.5 at u = m.
  */
@@ -271,7 +271,7 @@ export interface RasterBounds {
  */
 export type RasterMatrix = readonly [a: Coordinate, b: Coordinate, c: Coordinate, d: Coordinate, e: Coordinate, f: Coordinate];
 
-/** Where a raster is drawn: upright in `bounds`, or by `matrix`, which can also mirror, turn or skew it. A matrix without area, singular as given or as the native copy writes it, is refused with `ValidationError` reason `illustrator-model`. */
+/** Where a raster is drawn: upright in `bounds`, or by `matrix`, which can also mirror, turn or skew it. A matrix without area, singular as given or as the native copy writes it, is refused with `IllustratorValidationError` reason `illustrator-model`. */
 export type RasterPlacement = { readonly bounds: RasterBounds; readonly matrix?: never } | { readonly matrix: RasterMatrix; readonly bounds?: never };
 
 /** Items clipped by a path geometry. */
@@ -290,7 +290,7 @@ export interface Group<Samples extends RasterSamples = RasterSamples> {
   readonly isolated?: boolean;
   /**
    * The blend mode the group is composited with as a whole, one of the 16 standard blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137, `'Normal'` when omitted.
-   * Inside the group the blend mode starts again at Normal, its initial value (11.6.6). `'Darken'`, `'Lighten'`, `'HardLight'` and `'SoftLight'`, whose native codes are not confirmed, raise `UnsupportedFeatureError` with reason `illustrator-blend-mode`, and any other value `ValidationError` with reason `illustrator-model`, before anything is written.
+   * Inside the group the blend mode starts again at Normal, its initial value (11.6.6). `'Darken'`, `'Lighten'`, `'HardLight'` and `'SoftLight'`, whose native codes are not confirmed, raise `IllustratorUnsupportedFeatureError` with reason `illustrator-blend-mode`, and any other value `IllustratorValidationError` with reason `illustrator-model`, before anything is written.
    */
   readonly blendMode?: NonNullable<GraphicsStateOptions['blendMode']>;
   readonly items: ReadonlyArray<Item<Samples>>;

@@ -365,7 +365,7 @@ describe('clipping group transparency', () => {
     expect(roundTrip.skipped).toStrictEqual([]);
     const pastLimit = thrown(() => readIllustratorPdf(pdf, { ...options, maxNativeBytes: bytes.length - 1 }));
     expect(pastLimit).toBeInstanceOf(ResourceLimitError);
-    expect(pastLimit).toMatchObject({ reason: 'max-native-bytes' });
+    expect(pastLimit).toMatchObject({ illustratorReason: 'max-native-bytes' });
   });
 
   it('leaves out a final clipping group under a blend mode as object transparency through a PDF', () => {
@@ -378,7 +378,7 @@ describe('clipping group transparency', () => {
     expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: decoder.decode(bytes).indexOf('0 Ae\rq\r') }]);
     expect(() => readIllustratorPdf(pdf, { ...options, unsupportedContent: 'refuse' })).toThrow(UnsupportedFeatureError);
     expect(() => readIllustratorPdf(pdf, { ...options, unsupportedContent: 'refuse' })).toThrow(
-      expect.objectContaining({ reason: 'native-object-transparency' }),
+      expect.objectContaining({ illustratorReason: 'native-object-transparency' }),
     );
   });
 });
@@ -388,7 +388,9 @@ describe('refusals', () => {
     const native = writeNative(pathOnly).bytes;
     const pdf = writeIllustratorPdf(pathOnly);
     expect(() => readIllustratorPdf(pdf, { ...options, maxNativeBytes: native.length - 1 })).toThrow(ResourceLimitError);
-    expect(() => readIllustratorPdf(pdf, { ...options, maxNativeBytes: native.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+    expect(() => readIllustratorPdf(pdf, { ...options, maxNativeBytes: native.length - 1 })).toThrow(
+      expect.objectContaining({ illustratorReason: 'max-native-bytes' }),
+    );
   });
 
   it('refuses a maxNativeBytes that is not a non-negative integer', () => {
@@ -407,7 +409,7 @@ describe('refusals', () => {
     expect(readIllustratorPdf(zlib, {}).document).toStrictEqual(readIllustratorPdf(zlib, options).document);
     const read = () => readIllustratorPdf(writeIllustratorPdf(pathOnly), {});
     expect(read).toThrow(UnsupportedFeatureError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'zstandard-decoder' }));
+    expect(read).toThrow(expect.objectContaining({ illustratorReason: 'zstandard-decoder' }));
   });
 
   it.each([null, undefined])('refuses options of %s', value => {
@@ -444,7 +446,7 @@ describe('refusals', () => {
       failure = error;
     }
     expect(failure).toBeInstanceOf(ParseError);
-    expect(failure).toMatchObject({ reason: 'native-zstandard', offset: 20 });
+    expect(failure).toMatchObject({ illustratorReason: 'native-zstandard', offset: 20 });
     expect(failure instanceof ParseError && failure.cause).toBe(cause);
   });
 
@@ -455,7 +457,7 @@ describe('refusals', () => {
     expect(readIllustratorPdf(pdf, options).native).toStrictEqual(framed);
     const read = () => readIllustratorPdf(pdf, { zstandard: () => native });
     expect(read).toThrow(ParseError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'native-zstandard', offset: 20 }));
+    expect(read).toThrow(expect.objectContaining({ illustratorReason: 'native-zstandard', offset: 20 }));
   });
 
   it('reports a truncated Zstandard content size at the end of the frame', () => {
@@ -493,7 +495,7 @@ describe('refusals', () => {
       readIllustratorPdf(pdf, { zstandard, unsupportedContent: 'refuse' });
     });
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-text' });
+    expect(error).toMatchObject({ illustratorReason: 'native-text' });
     expect(error?.message).toMatch(new RegExp(String.raw`native byte ${String(offset)}\b`, 'u'));
   });
 
@@ -554,31 +556,31 @@ describe('pages of several artboards', () => {
   });
 
   it.each([
-    { case: 'one page for two artboards', pages: ['/MediaBox[0 0 100 70]'], reason: 'illustrator-page-count' },
+    { case: 'one page for two artboards', pages: ['/MediaBox[0 0 100 70]'], illustratorReason: 'illustrator-page-count' },
     {
       case: 'three pages for two artboards',
       pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60 40]', '/MediaBox[0 0 60 40]'],
-      reason: 'illustrator-page-count',
+      illustratorReason: 'illustrator-page-count',
     },
-    { case: 'pages in the other order', pages: ['/MediaBox[0 0 60 40]', '/MediaBox[0 0 100 70]'], reason: 'illustrator-page-size' },
+    { case: 'pages in the other order', pages: ['/MediaBox[0 0 60 40]', '/MediaBox[0 0 100 70]'], illustratorReason: 'illustrator-page-size' },
     {
       case: 'a page 0.0050000005 point wider than its artboard',
       pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60.0050000005 40]'],
-      reason: 'illustrator-page-size',
+      illustratorReason: 'illustrator-page-size',
     },
     {
       case: 'a page 0.006 point wider far from the origin',
       pages: ['/MediaBox[0 0 100 70]', '/MediaBox[1000000000000 0 1000000000060.006 40]'],
-      reason: 'illustrator-page-size',
+      illustratorReason: 'illustrator-page-size',
     },
     {
       case: 'a page whose media box is its artboard and whose trim box is smaller',
       pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60 40]/TrimBox[1 1 59 39]'],
-      reason: 'illustrator-page-size',
+      illustratorReason: 'illustrator-page-size',
     },
-  ])('refuses $case with ValidationError', ({ pages, reason }) => {
+  ])('refuses $case with ValidationError', ({ pages, illustratorReason }) => {
     expect(read(pages)).toThrow(ValidationError);
-    expect(read(pages)).toThrow(expect.objectContaining({ reason }));
+    expect(read(pages)).toThrow(expect.objectContaining({ illustratorReason }));
   });
 
   // Far from the origin the artboard's own width is exact too: 60.73981378 and 60.065291121 wide.
@@ -611,7 +613,9 @@ describe('pages of several artboards', () => {
 
   // ISO 32000-1:2008, 14.11.2: a TrimBox beyond the MediaBox is reduced to their intersection, here 50 × 30.
   it('refuses a page whose TrimBox is its artboard but reaches beyond its MediaBox', () => {
-    expect(read(['/MediaBox[0 0 100 70]', '/MediaBox[0 0 50 30]/TrimBox[0 0 60 40]'])).toThrow(expect.objectContaining({ reason: 'illustrator-page-size' }));
+    expect(read(['/MediaBox[0 0 100 70]', '/MediaBox[0 0 50 30]/TrimBox[0 0 60 40]'])).toThrow(
+      expect.objectContaining({ illustratorReason: 'illustrator-page-size' }),
+    );
   });
 });
 

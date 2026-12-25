@@ -21,6 +21,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `content-operands` — Pending operands for a content operation.
  * - `content-stream-depth` — The fixed ceiling on nested content streams during interpretation.
  * - `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
+ * - `dependent-package` — A limit of a package built on this one, which the subclass of ResourceLimitError it throws names in a field of its own, such as `illustratorReason` of `@pdfwright/illustrator`. This package never throws it.
  * - `flatten-depth` — Bisections along a branch of a cubic while flattening a path, at most 16.
  * - `font-character-codes` — Distinct glyph and source-text pairs an embedded font shows, at most 65,535 for TrueType outlines, the two-byte codes after CID 0, and 65,534 for CFF outlines, whose program holds a glyph for each code and .notdef in an INDEX of at most 65,535.
  * - `font-charstring-steps` — Steps walking the charstring of a name-keyed CFF glyph shown or embedded, or of a CFF glyph of either keying whose box `glyphBounds` reads or whose outline `glyphOutline` reads, and the subroutines it calls, at most 4,096 plus 64 for each byte of the glyph's charstring.
@@ -62,8 +63,6 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-held-bytes` — Bytes one call holds at once as its holders count them: for a render the page's pixels, its drawing buffers and the caches it keeps across paints, for a text extraction the glyph records it returns, the fills it tests them against and the fonts and programs it keeps, for a walk of paints the numbers of the objects it reads, the states of forms it keeps to skip draws and the tint transforms it keeps, for a listing of colorants the fonts it keeps for the call, for a decoded stream read the buffers its filters write into and the data it returns, and for each what the content interpreter holds and what the document holds during the call, and for a read of image rows the filters' stages, the predictor rows, the row being cut, a JPEG's decoded input, coefficients and MCU row and what the document holds, counted when the read opens, bounded by the call's maxHeldBytes, the document's LoadOptions.maxHeldBytes, or the bound of a call on the document it runs inside; for a load the cross-reference data, a reconstruction's table, the warnings, the strings of each parse in progress and the caches of source pages and endstream keywords, bounded by LoadOptions.maxLoadHeldBytes.
  * - `max-icc-profile-bytes` — ICC profile input bytes, bounded by maxIccProfileBytes.
  * - `max-image-bytes` — Decoded image bytes that colour conversion reads in one operation, bounded by maxImageBytes.
- * - `max-item-points` — Points of the paths, clips and raster corners that `convertPageToItems` of `@pdfwright/illustrator` puts in its result across placements, or of the glyph paths `outlineText` puts in its label, bounded by maxItemPoints.
- * - `max-native-bytes` — Decompressed Illustrator native data and the private-data blocks that wrap it, bounded by maxNativeBytes.
  * - `max-nesting` — Nesting depth bounded by maxNesting.
  * - `max-object-bytes` — Decoded bytes of the literal strings, hexadecimal strings and names that one parse of file syntax allocates, bounded by maxObjectBytes.
  * - `max-object-stream-members` — Members declared by an object stream, bounded by maxObjectStreamMembers.
@@ -73,7 +72,6 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
  * - `max-path-points` — Points of the paths and clipping paths `walkGeometry` reports over a page, a form's each time it is drawn, and under `glyphOutlines: 'read'` those of a glyph's outline each time a glyph is given it, bounded by maxPathPoints.
  * - `max-processed-bytes` — Stream bytes decoded, file syntax parsed and clip tests made by one operation, bounded by maxProcessedBytes, or by maxLoadProcessedBytes while loading.
- * - `max-raster-bytes` — Bytes of 8-bit raster planes that `convertPageToItems` of `@pdfwright/illustrator` allocates in one call, bounded by maxRasterBytes.
  * - `max-read-bytes` — Bytes one read of a loaded document's RandomAccessSource asks for, bounded by the source's maxReadBytes; `offset` and `length` say what was asked for.
  * - `max-recovered-objects` — Readable copies of objects that a reconstruction of a damaged file finds, bounded by maxRecoveredObjects.
  * - `max-render-bytes` — Live bytes in render scratch buffers and clip masks, 32 MiB by default.
@@ -83,15 +81,12 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-source-read-bytes` — Bytes one operation asks the `read` of a loaded document's RandomAccessSource for, bounded by maxSourceReadBytes.
  * - `max-structure-bytes` — Bytes one placement processes reading source objects it does not copy, bounded by maxStructureBytes.
  * - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
- * - `max-tint-evaluation-bytes` — Bytes the tint transform evaluations of the Separation images that `convertPageToItems` of `@pdfwright/illustrator` converts count in one call, with the decoded data of the function streams the call holds for them, bounded by maxTintEvaluationBytes.
  * - `max-token-bytes` — Source bytes of a name, number or keyword, bounded by maxTokenBytes.
  * - `max-vertical-lookups` — Distinct lookups a font's vert features name, bounded by maxVerticalLookups.
  * - `max-vertical-substitutions` — Glyphs the Coverage tables of the single substitutions of a font's vert lookups cover in all, bounded by maxVerticalSubstitutions.
  * - `max-xmp-bytes` — Bytes of an XMP packet `readXmp` reads, bounded by maxXmpBytes.
  * - `max-xmp-tokens` — XML tokens in an XMP packet `readXmp` reads, bounded by maxXmpTokens.
  * - `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.
- * - `native-artboard-count` — Artboards in Illustrator native data.
- * - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
  * - `object-values` — Values in one content operand, including its root value.
  * - `optional-content-entries` — Array entries read from optional content structures in one inspection, such as one `extractText` call: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, the categories of a Print usage application once more for each group it names, membership dictionary OCGs, visibility expression elements, the OCGs and visibility expression arrays `walkPaints` and `walkGeometry` read again to collect the groups of each value, and the groups of each distinct pair of lists of groups they merge for a paint or, in `walkGeometry`, a clip event, both except under `optionalContent: 'ignore'`, and, in `listOptionalContent`, the groups of each distinct list of groups it merges into the groups each page names and into those it paints, once for each page, the default configuration's Locked array, each group's Intent array and each array of the Order tree read.
  * - `optional-content-order-depth` — Nested arrays of an optional content Order tree, at most 32.
@@ -137,6 +132,7 @@ export type ResourceLimitReason =
   | 'content-operands'
   | 'content-stream-depth'
   | 'cover-comparisons'
+  | 'dependent-package'
   | 'flatten-depth'
   | 'font-character-codes'
   | 'font-charstring-steps'
@@ -178,8 +174,6 @@ export type ResourceLimitReason =
   | 'max-held-bytes'
   | 'max-icc-profile-bytes'
   | 'max-image-bytes'
-  | 'max-item-points'
-  | 'max-native-bytes'
   | 'max-nesting'
   | 'max-object-bytes'
   | 'max-object-stream-members'
@@ -189,7 +183,6 @@ export type ResourceLimitReason =
   | 'max-page-tree-depth'
   | 'max-path-points'
   | 'max-processed-bytes'
-  | 'max-raster-bytes'
   | 'max-read-bytes'
   | 'max-recovered-objects'
   | 'max-render-bytes'
@@ -199,15 +192,12 @@ export type ResourceLimitReason =
   | 'max-source-read-bytes'
   | 'max-structure-bytes'
   | 'max-table-gap-entries'
-  | 'max-tint-evaluation-bytes'
   | 'max-token-bytes'
   | 'max-vertical-lookups'
   | 'max-vertical-substitutions'
   | 'max-xmp-bytes'
   | 'max-xmp-tokens'
   | 'mesh-working-bytes'
-  | 'native-artboard-count'
-  | 'native-group-depth'
   | 'object-values'
   | 'optional-content-entries'
   | 'optional-content-order-depth'

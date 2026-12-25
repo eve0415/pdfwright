@@ -3,7 +3,7 @@ import type { NativeCompatibility } from './nativeCompatibility.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 import type { FillRuleState } from './writePath.ts';
 
-import { UnsupportedFeatureError } from '@pdfwright/core';
+import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 
 import { blendModeCode, isCodedBlendMode } from './blendModeCodes.ts';
 import { formatNativeNumber } from './formatNativeNumber.ts';
@@ -62,12 +62,12 @@ export const writeClipGroup = (writer: NativeWriter, group: ClipGroup, options: 
 
 /**
  * Writes an ordinary group and, when its opacity is not 1, it is isolated or its blend mode is not Normal, its transparency trailer `b a i 0 0 Xy`, `0 0 Xd` and `6 () XW`, whose first operand is the blend mode's native code.
- * A group whose blend mode has no confirmed code raises `UnsupportedFeatureError` with reason `illustrator-blend-mode`.
+ * A group whose blend mode has no confirmed code raises `IllustratorUnsupportedFeatureError` with reason `illustrator-blend-mode`.
  */
 export const writeGroup = (writer: NativeWriter, group: Group, options: WriteGroupOptions): void => {
   const blendMode = group.blendMode ?? 'Normal';
   if (!isCodedBlendMode(blendMode)) {
-    throw new UnsupportedFeatureError(`group blend mode ${blendMode} has no confirmed native code`, 'illustrator-blend-mode');
+    throw new IllustratorUnsupportedFeatureError(`group blend mode ${blendMode} has no confirmed native code`, 'illustrator-blend-mode');
   }
   writer.line('0 Ae');
   writer.line('u');

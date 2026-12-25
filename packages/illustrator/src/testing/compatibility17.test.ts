@@ -177,10 +177,10 @@ describe('the native form of compatibility 17', () => {
     const document = manualCheckModel();
     const compressed = () => writeIllustratorPdf(document, { compatibility, compression: 'zstandard' });
     expect(compressed).toThrow(ValidationError);
-    expect(compressed).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(compressed).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
     // @ts-expect-error -- The type names the two forms.
     const unknown = () => writeIllustratorPdf(document, { compatibility: 'illustrator-18' });
-    expect(unknown).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(unknown).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
   });
 
   // Bands of 7 rows end inside neither raster's height alike: one holds 64 rows and the other 1.

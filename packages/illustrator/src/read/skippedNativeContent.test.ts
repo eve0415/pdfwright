@@ -41,7 +41,7 @@ describe('skip log', () => {
       error = error_;
     }
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-plugin-art' });
+    expect(error).toMatchObject({ illustratorReason: 'native-plugin-art' });
     expect(error).toHaveProperty('message', expect.stringMatching(/native byte 7$/u));
     expect(() => {
       log.refuse('hidden-object', 8, 'hidden object');

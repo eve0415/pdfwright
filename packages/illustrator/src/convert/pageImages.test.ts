@@ -8,6 +8,7 @@ import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { dcJpeg } from '../../../core/src/testing/jpegFixture.ts';
+import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { readIllustratorPdf } from '../read/readIllustratorPdf.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
@@ -797,7 +798,7 @@ describe('convertPageToItems images', () => {
       );
       const past = (): PageItems => convert(DISTINCT_PAGE, { maxTintEvaluationBytes: DISTINCT_COUNTED - 1 });
       expect(past).toThrow(ResourceLimitError);
-      expect(past).toThrow(expect.objectContaining({ reason: 'max-tint-evaluation-bytes' }));
+      expect(past).toThrow(expect.objectContaining({ illustratorReason: 'max-tint-evaluation-bytes' }));
     });
 
     // `count` 1 by 1 images at levels 0 to count − 1 whose Separation space is object 8, a direct stitching function over a Type 4 transform of about 2,000 operators at object 7 that gives Gold's alternate after adding and taking away 1 a thousand times.
@@ -830,7 +831,7 @@ describe('convertPageToItems images', () => {
     it('builds a direct transform once for every image whose space is one object, so that 200 images evaluate it 201 times and charge the reads of their own data alone', () => {
       expect([processedShared(1), processedShared(200)]).toStrictEqual([44_652, 539_014]);
       expect(pastShared).toThrow(ResourceLimitError);
-      expect(pastShared).toThrow(expect.objectContaining({ reason: 'max-tint-evaluation-bytes' }));
+      expect(pastShared).toThrow(expect.objectContaining({ illustratorReason: 'max-tint-evaluation-bytes' }));
     });
 
     // A 1 by 1 image at tint 1.0 whose transform stitches Type 0 functions at objects 7, 8 and 9, 2 samples of Gold's alternate each with data that decodes to 100, 200 and 300 bytes from ASCIIHexDecode text twice as long, and Gold's Type 2 function last, the only one its one evaluation, at tint 1.0, runs.
@@ -867,7 +868,8 @@ describe('convertPageToItems images', () => {
         convertDocument(loadDocument(sourcePdf(page), load), { maxTintEvaluationBytes });
       } catch (error: unknown) {
         if (error instanceof ResourceLimitError) {
-          return { reason: error.reason, cause: error.cause instanceof ResourceLimitError ? error.cause.reason : error.cause };
+          const reason = error instanceof IllustratorResourceLimitError ? error.illustratorReason : error.reason;
+          return { reason, cause: error.cause instanceof ResourceLimitError ? error.cause.reason : error.cause };
         }
         throw error;
       }
@@ -935,7 +937,7 @@ describe('convertPageToItems images', () => {
       expect(convert(BLACK_PAGE, { maxRasterBytes: 5 }).placements).toStrictEqual(placed([BLACK_RASTER]));
       const past = (): PageItems => convert(BLACK_PAGE, { maxRasterBytes: 4 });
       expect(past).toThrow(ResourceLimitError);
-      expect(past).toThrow(expect.objectContaining({ reason: 'max-raster-bytes' }));
+      expect(past).toThrow(expect.objectContaining({ illustratorReason: 'max-raster-bytes' }));
     });
 
     it('counts a plane for each colour an image mask is painted in, 2 + 8 + 8 bytes for a 2 by 1 mask in two colours', () => {
@@ -949,7 +951,7 @@ describe('convertPageToItems images', () => {
       );
       const past = (): PageItems => convert(page, { maxRasterBytes: 17 });
       expect(past).toThrow(ResourceLimitError);
-      expect(past).toThrow(expect.objectContaining({ reason: 'max-raster-bytes' }));
+      expect(past).toThrow(expect.objectContaining({ illustratorReason: 'max-raster-bytes' }));
     });
 
     it('counts the planes of each orientation an image is permuted into, 30 bytes for a 2 by 3 image and its soft mask drawn upright and 60 drawn mirrored too', () => {
@@ -962,7 +964,7 @@ describe('convertPageToItems images', () => {
       );
       const past = (): PageItems => convert(page, { maxRasterBytes: 59 });
       expect(past).toThrow(ResourceLimitError);
-      expect(past).toThrow(expect.objectContaining({ reason: 'max-raster-bytes' }));
+      expect(past).toThrow(expect.objectContaining({ illustratorReason: 'max-raster-bytes' }));
       expect(convert(CMYK_PAGE, { maxRasterBytes: 30 }).placements).toStrictEqual(placed([cmykRaster(cmykOf(PIXELS), alphaOf(PIXELS))]));
     });
 
@@ -978,7 +980,7 @@ describe('convertPageToItems images', () => {
         () =>
           convert(page, { maxRasterBytes, maxProcessedBytes: rows - 1 });
       expect(reserved(through - 1)).toThrow(ResourceLimitError);
-      expect(reserved(through - 1)).toThrow(expect.objectContaining({ reason: 'max-raster-bytes' }));
+      expect(reserved(through - 1)).toThrow(expect.objectContaining({ illustratorReason: 'max-raster-bytes' }));
       expect(reserved(through)).toThrow(ResourceLimitError);
       expect(reserved(through)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     });
@@ -1015,7 +1017,7 @@ describe('convertPageToItems images', () => {
       expect(convert(page, { maxRasterBytes: limit }).placements).toStrictEqual(placed([kept], [{ construct: 'image-data', count: 1 }]));
       const past = (): PageItems => convert(page, { maxRasterBytes: limit - 1 });
       expect(past).toThrow(ResourceLimitError);
-      expect(past).toThrow(expect.objectContaining({ reason: 'max-raster-bytes' }));
+      expect(past).toThrow(expect.objectContaining({ illustratorReason: 'max-raster-bytes' }));
     });
 
     it.each([-1, 1.5, Number.POSITIVE_INFINITY])('refuses a maxRasterBytes of %s', maxRasterBytes => {

@@ -53,6 +53,6 @@ describe('block 1 of the compatibility 17 container', () => {
 
   it.each(['%%BoundingBox: 0 0 1 1', '%%HiResBoundingBox: 0 0 1 1'])('refuses a header that holds only %s', line => {
     expect(() => block([line])).toThrow(ValidationError);
-    expect(() => block([line])).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(() => block([line])).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
   });
 });

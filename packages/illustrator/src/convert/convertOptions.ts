@@ -2,8 +2,9 @@ import type { Anchor, Coordinate, PathGeometry, Point, Segment, Subpath } from '
 import type { AffineMatrix, ConvertPageToItemsOptions, PagePlacement } from './convertPageToItems.ts';
 import type { BoxName, ImageRowsOptions, WalkGeometryOptions } from '@pdfwright/core';
 
-import { InvalidArgumentError, ResourceLimitError } from '@pdfwright/core';
+import { InvalidArgumentError } from '@pdfwright/core';
 
+import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 
 /** The options of a conversion, checked and copied before the document is read. */
@@ -279,7 +280,7 @@ export class ItemPoints {
   /** Throws ResourceLimitError `max-item-points` where `points` more would take the call past `maxItemPoints` with the points held, counting none of them, so that items can be checked before they are built. */
   ensure(points: number): void {
     if (points > this.maxItemPoints - this.counted - this.held) {
-      throw new ResourceLimitError('max-item-points', `${this.caller}: the items' points exceed maxItemPoints (${String(this.maxItemPoints)})`);
+      throw new IllustratorResourceLimitError('max-item-points', `${this.caller}: the items' points exceed maxItemPoints (${String(this.maxItemPoints)})`);
     }
   }
 

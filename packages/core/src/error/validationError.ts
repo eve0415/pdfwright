@@ -34,10 +34,6 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `foreign-color-space` — A colour is drawn outside the document that created its colour space.
  * - `optional-content-scope` — A path or graphics state save crosses an optional content boundary, or a callback left the marked-content sequence open.
  * - `page-box-empty` — A page box selected for placement has no area inside the MediaBox.
- * - `illustrator-spot-identity` — Illustrator spot colorants with the same name bytes have conflicting definitions.
- * - `illustrator-model` — The Illustrator artwork model or an Illustrator write option is invalid.
- * - `illustrator-page-count` — The number of PDF pages differs from the number of Illustrator artboards.
- * - `illustrator-page-size` — A PDF page's size differs from the size of its Illustrator artboard.
  */
 export type ValidationReason =
   | 'document-id-required'
@@ -70,11 +66,7 @@ export type ValidationReason =
   | 'color-components'
   | 'foreign-color-space'
   | 'optional-content-scope'
-  | 'page-box-empty'
-  | 'illustrator-spot-identity'
-  | 'illustrator-model'
-  | 'illustrator-page-count'
-  | 'illustrator-page-size';
+  | 'page-box-empty';
 
 /** An input or document state violates a requirement of the requested operation. */
 export class ValidationError extends PdfwrightError {

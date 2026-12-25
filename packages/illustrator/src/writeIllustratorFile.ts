@@ -3,9 +3,11 @@ import type { WriteNativeOptions } from './native/writeNative.ts';
 import type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
 import type { BufferedSavedPdf, DocumentOptions } from '@pdfwright/core';
 
-import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, createDocument } from '@pdfwright/core';
+import { InvalidArgumentError, createDocument } from '@pdfwright/core';
 
 import { attachCompatibility17Data, attachPrivateData } from './container/privateData.ts';
+import { IllustratorUnsupportedFeatureError } from './error/illustratorUnsupportedFeatureError.ts';
+import { IllustratorValidationError } from './error/illustratorValidationError.ts';
 import { prepareDocument } from './model/prepareDocument.ts';
 import { createRasterPlaneStore } from './model/rasterPlanes.ts';
 import { compositesNeutrally } from './native/blendModeCodes.ts';
@@ -33,7 +35,7 @@ const documentOptions = (model: IllustratorDocument, options: WriteIllustratorPd
 const nativeOptions = (options: WriteIllustratorPdfOptions): WriteNativeOptions => {
   const origin: unknown = options.nativeOrigin;
   if (origin !== undefined && origin !== 'artboard-bottom-left' && origin !== 'artboard-top-left') {
-    throw new ValidationError('nativeOrigin must be artboard-bottom-left or artboard-top-left', 'illustrator-model');
+    throw new IllustratorValidationError('nativeOrigin must be artboard-bottom-left or artboard-top-left', 'illustrator-model');
   }
   const { compatibility, creator, nativeOrigin } = options;
   return {
@@ -46,24 +48,24 @@ const nativeOptions = (options: WriteIllustratorPdfOptions): WriteNativeOptions 
 const checkCompatibility = ({ compatibility, compression }: WriteIllustratorPdfOptions): void => {
   const value: unknown = compatibility;
   if (value !== undefined && value !== 'pdf' && value !== 'illustrator-17') {
-    throw new ValidationError('compatibility must be pdf or illustrator-17', 'illustrator-model');
+    throw new IllustratorValidationError('compatibility must be pdf or illustrator-17', 'illustrator-model');
   }
   if (compatibility === 'illustrator-17' && compression !== undefined) {
-    throw new ValidationError('compression applies to the pdf compatibility only', 'illustrator-model');
+    throw new IllustratorValidationError('compression applies to the pdf compatibility only', 'illustrator-model');
   }
 };
 
 // Under a top-left origin the writer's RulerOrigin, from which each artboard's corners are measured, differs from the one Illustrator writes.
 const refuseArtboards = (model: IllustratorDocument, { nativeOrigin }: WriteIllustratorPdfOptions): void => {
   if (model.artboards.length > 1 && nativeOrigin === 'artboard-top-left') {
-    throw new UnsupportedFeatureError('writing more than one artboard is unsupported with nativeOrigin artboard-top-left', 'illustrator-artboards');
+    throw new IllustratorUnsupportedFeatureError('writing more than one artboard is unsupported with nativeOrigin artboard-top-left', 'illustrator-artboards');
   }
 };
 
 // The page could mark such a layer only through its optional content group's usage dictionary, a Print entry with PrintState OFF (ISO 32000-1:2008, 8.11.4.4, Table 102), which has an effect only where a usage application dictionary in the configuration's AS entry names it for the Print event (Table 103 and 8.11.4.5); PDF/A-2 forbids the AS entry (ISO 19005-2:2011, 6.9), so the page does not write one.
 const refuseNonPrintingLayers = (model: IllustratorDocument): void => {
   if (model.layers.some(layer => layer.visible !== false && layer.printable === false)) {
-    throw new UnsupportedFeatureError('writing a shown layer that does not print is unsupported', 'illustrator-layer-print');
+    throw new IllustratorUnsupportedFeatureError('writing a shown layer that does not print is unsupported', 'illustrator-layer-print');
   }
 };
 
@@ -75,16 +77,16 @@ const checkPageItems = (items: ReadonlyArray<Item>): void => {
       continue;
     }
     if (!compositesNeutrally(item.transparency)) {
-      throw new UnsupportedFeatureError('a drawn page cannot paint object transparency', 'illustrator-object-transparency');
+      throw new IllustratorUnsupportedFeatureError('a drawn page cannot paint object transparency', 'illustrator-object-transparency');
     }
     if (item.kind === 'path') {
       if (item.fill?.paint.kind === 'gradient') {
-        throw new UnsupportedFeatureError('writing a gradient fill with a drawn page is unsupported', 'illustrator-gradient');
+        throw new IllustratorUnsupportedFeatureError('writing a gradient fill with a drawn page is unsupported', 'illustrator-gradient');
       }
     } else if (item.color.space === 'gray') {
-      throw new UnsupportedFeatureError('a drawn page cannot paint a gray raster', 'illustrator-raster-gray');
+      throw new IllustratorUnsupportedFeatureError('a drawn page cannot paint a gray raster', 'illustrator-raster-gray');
     } else if (item.color.space === 'spot' && item.color.spot.alternate.space === 'rgb') {
-      throw new UnsupportedFeatureError('spot rasters on a drawn page require a CMYK alternate', 'illustrator-raster-spot-alternate');
+      throw new IllustratorUnsupportedFeatureError('spot rasters on a drawn page require a CMYK alternate', 'illustrator-raster-spot-alternate');
     }
   }
 };
@@ -99,7 +101,7 @@ export const saveIllustratorFile = (model: IllustratorDocument, options: WriteIl
     supplied !== 'zstandard-raw-blocks' &&
     (typeof supplied !== 'object' || supplied === null || !('zstandard' in supplied) || typeof supplied.zstandard !== 'function')
   ) {
-    throw new ValidationError('compression must be a supported mode or a Zstandard encoder', 'illustrator-model');
+    throw new IllustratorValidationError('compression must be a supported mode or a Zstandard encoder', 'illustrator-model');
   }
   checkCompatibility(options);
   checkFractionDigits(fractionDigits);

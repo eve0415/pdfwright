@@ -248,7 +248,7 @@ describe('native data the tokenizer cannot size', () => {
       tokenizeNative(encoder.encode(text));
     });
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-raster-format' });
+    expect(error).toMatchObject({ illustratorReason: 'native-raster-format' });
   });
 });
 

@@ -21,6 +21,7 @@ import type { ImagePlane } from '@pdfwright/core';
 import { UnsupportedFeatureError, ValidationError, createDocument, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
+import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
 import { writeNative } from '../native/writeNative.ts';
 import { drawPage } from '../page/drawPage.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
@@ -116,10 +117,10 @@ const outcomeOf = (candidate: IllustratorDocument): string => {
     if (error instanceof UnsupportedFeatureError) {
       return 'unsupported';
     }
-    if (error instanceof ValidationError && error.reason === 'illustrator-model') {
+    if (error instanceof IllustratorValidationError && error.illustratorReason === 'illustrator-model') {
       return 'model';
     }
-    if (error instanceof ValidationError && error.reason === 'illustrator-spot-identity') {
+    if (error instanceof IllustratorValidationError && error.illustratorReason === 'illustrator-spot-identity') {
       return 'spot-identity';
     }
     return `other: ${String(error)}`;
@@ -144,7 +145,7 @@ describe('illustrator document validation', () => {
     expect(validates(withItems([item]))).not.toThrow();
     const validate = validates(withItems([{ kind: 'clipGroup', clip: path.geometry, items: [item] }]));
     expect(validate).toThrow(ValidationError);
-    expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(validate).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
   });
 
   it.each([path, raster])('checks object transparency on a $kind before drawing', item => {
@@ -157,7 +158,7 @@ describe('illustrator document validation', () => {
     for (const blendMode of ['Darken', 'Lighten', 'SoftLight', 'HardLight'] as const) {
       const validate = validates(withItems([{ ...item, transparency: { blendMode } }]));
       expect(validate).toThrow(UnsupportedFeatureError);
-      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-blend-mode' }));
+      expect(validate).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-blend-mode' }));
     }
     // Alpha as shape alone, and an opacity the native copy writes as 1, draw as an opaque object does.
     for (const transparency of [{ alphaIsShape: true }, { opacity: 1 - 2 ** -40 }] as const) {
@@ -166,7 +167,7 @@ describe('illustrator document validation', () => {
     for (const transparency of [{ opacity: 0.999 }, { blendMode: 'Multiply', alphaIsShape: true }] as const) {
       const write = () => writeIllustratorPdf(withItems([{ ...item, transparency }]));
       expect(write).toThrow(UnsupportedFeatureError);
-      expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-object-transparency' }));
+      expect(write).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-object-transparency' }));
     }
   });
 
@@ -242,7 +243,7 @@ describe('illustrator document validation', () => {
     for (const candidate of invalid) {
       expect(() => {
         validateDocument(candidate);
-      }).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      }).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
     }
   });
 
@@ -289,7 +290,7 @@ describe('illustrator document validation', () => {
     expect(validates(badRule)).toThrow(ValidationError);
     const badAnchors = corrupt(document, 'layers', [{ name: 'A', items: [{ ...path, geometry: { subpaths: [{ ...square, anchors: 'smooth' }] } }] }]);
     expect(validates(badAnchors)).toThrow(ValidationError);
-    expect(validates(badAnchors)).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(validates(badAnchors)).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
     const openSubpath = { ...path, geometry: { subpaths: [{ ...square, open: true }] } };
     expect(validates({ ...document, layers: [{ name: 'A', items: [openSubpath] }] })).toThrow(UnsupportedFeatureError);
     const arc = corrupt(document, 'layers', [
@@ -445,7 +446,7 @@ describe('illustrator document validation', () => {
       { case: 'a low surrogate before a high one', title: 'A\uDC00\uD800B' },
     ])('refuses a title with $case as a model error', ({ title }) => {
       expect(validates({ ...document, title })).toThrow(ValidationError);
-      expect(validates({ ...document, title })).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      expect(validates({ ...document, title })).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
     });
   });
 
@@ -527,7 +528,7 @@ describe('illustrator document validation', () => {
       expect(write(0.000000000049)).toStrictEqual(write(0));
       const conflicting = () => write(0.000000000051);
       expect(conflicting).toThrow(ValidationError);
-      expect(conflicting).toThrow(expect.objectContaining({ reason: 'illustrator-spot-identity' }));
+      expect(conflicting).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-spot-identity' }));
     });
 
     it.each([
@@ -568,7 +569,7 @@ describe('illustrator document validation', () => {
       const candidate = withUntypedItems([{ ...path, fill: { paint: { kind: 'spot', spot: { ...glaze, alternate } } } }]);
       const validate = validates(candidate);
       expect(validate).toThrow(ValidationError);
-      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      expect(validate).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
     });
 
     it.each([
@@ -578,7 +579,7 @@ describe('illustrator document validation', () => {
     ] as const)('refuses one colorant with conflicting $definition', ({ alternate }) => {
       const write = () => writeIllustratorPdf(withItems([spotPath(glaze), spotPath({ ...glaze, alternate })]));
       expect(write).toThrow(ValidationError);
-      expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-spot-identity' }));
+      expect(write).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-spot-identity' }));
     });
 
     it('accepts exactly one gray byte per pixel only in the native copy', () => {
@@ -586,14 +587,14 @@ describe('illustrator document validation', () => {
       expect(outcomeOf(gray(3))).toBe('model');
       const write = () => writeIllustratorPdf(gray(2));
       expect(write).toThrow(UnsupportedFeatureError);
-      expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-raster-gray' }));
+      expect(write).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-raster-gray' }));
     });
 
     it('refuses a spot raster with an RGB alternate', () => {
       const candidate = withItems([{ ...raster, color: { space: 'spot', spot: glaze } }]);
       const write = () => writeIllustratorPdf(candidate);
       expect(write).toThrow(UnsupportedFeatureError);
-      expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-raster-spot-alternate' }));
+      expect(write).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-raster-spot-alternate' }));
     });
 
     it('accepts page colorant bytes that are no encoding of spot.name', () => {
@@ -626,7 +627,7 @@ describe('illustrator document validation', () => {
       for (const { pair, message } of cases) {
         const validate = validates(withItems(pair.map(color => spotPath(color))));
         expect(validate).toThrow(ValidationError);
-        expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-spot-identity' }));
+        expect(validate).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-spot-identity' }));
         expect(validate).toThrow(message);
       }
     });
@@ -660,7 +661,7 @@ describe('illustrator document validation', () => {
     ])('names the field when refusing $value', ({ field, color }) => {
       const validate = validates(withItems([spotPath(color)]));
       expect(validate).toThrow(ValidationError);
-      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      expect(validate).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
       expect(validate).toThrow(new RegExp(String.raw`^spot\.${field} `, 'u'));
     });
 
@@ -669,7 +670,7 @@ describe('illustrator document validation', () => {
       Object.defineProperty(color, 'nameBytes', { value: [65], enumerable: true });
       const validate = validates(withItems([spotPath(color)]));
       expect(validate).toThrow(ValidationError);
-      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      expect(validate).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
       expect(validate).toThrow(/^spot\.nameBytes /u);
     });
 
@@ -718,7 +719,7 @@ describe('illustrator document validation', () => {
       Object.defineProperty(stroke, 'cap', { value: 'square', enumerable: true });
       const validate = validates(withItems([{ ...path, stroke }]));
       expect(validate).toThrow(ValidationError);
-      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      expect(validate).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
     });
 
     it('accepts a miter limit of one and rejects smaller or non-finite limits', () => {
@@ -727,7 +728,7 @@ describe('illustrator document validation', () => {
       for (const miterLimit of [1 - Number.EPSILON, Number.NaN, Infinity]) {
         const validate = validates(withMiterLimit(miterLimit));
         expect(validate).toThrow(ValidationError);
-        expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+        expect(validate).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
       }
     });
 
@@ -745,7 +746,7 @@ describe('illustrator document validation', () => {
           validateDocument(withMiterLimit(miterLimit), fractionDigits);
           return 'accepted';
         } catch (error) {
-          return error instanceof ValidationError && error.reason === 'illustrator-model' ? 'model' : 'other';
+          return error instanceof IllustratorValidationError && error.illustratorReason === 'illustrator-model' ? 'model' : 'other';
         }
       };
       expect(validate()).toBe(outcome);
@@ -779,7 +780,7 @@ describe('illustrator document validation', () => {
         validateDocument(dashed(array), fractionDigits);
       };
       expect(validate).toThrow(ValidationError);
-      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      expect(validate).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
     });
     it.each([
       { case: 'one length of one unit at 5 digits', array: [0.00001], fractionDigits: undefined },
@@ -1016,7 +1017,7 @@ describe('illustrator document validation', () => {
           () => drawPage(createDocument(), blended(mode)),
         ]) {
           expect(write).toThrow(UnsupportedFeatureError);
-          expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-blend-mode' }));
+          expect(write).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-blend-mode' }));
         }
       },
     );
@@ -1029,7 +1030,7 @@ describe('illustrator document validation', () => {
       { case: 'null', blendMode: null },
     ])('refuses a group blend mode of $case as a model error', ({ blendMode }) => {
       expect(validates(blended(blendMode))).toThrow(ValidationError);
-      expect(validates(blended(blendMode))).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      expect(validates(blended(blendMode))).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
     });
   });
 
@@ -1065,7 +1066,7 @@ const judged = (candidate: IllustratorDocument, fractionDigits?: number): string
     validateDocument(candidate, fractionDigits);
     return 'accepted';
   } catch (error) {
-    return error instanceof ValidationError ? String(error.reason) : 'other';
+    return error instanceof IllustratorValidationError ? error.illustratorReason : 'other';
   }
 };
 
@@ -1139,7 +1140,7 @@ describe('registration', () => {
   ] as const)('refuses a registration $channel at tint $tint as a model error', ({ channel, tint }) => {
     const validate = validates(withItems([registrationPath(channel, tint)]));
     expect(validate).toThrow(ValidationError);
-    expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(validate).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
   });
 
   it('refuses an unknown field on a registration paint as unsupported', () => {
@@ -1210,7 +1211,7 @@ const withStops = (...stops: ReadonlyArray<GradientStop>): IllustratorDocument =
 const refusesAsGradient = (candidate: IllustratorDocument): void => {
   const validate = validates(candidate);
   expect(validate).toThrow(UnsupportedFeatureError);
-  expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-gradient' }));
+  expect(validate).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-gradient' }));
 };
 
 // A horizontal ramp across a box whose width is its extent along the ramp.

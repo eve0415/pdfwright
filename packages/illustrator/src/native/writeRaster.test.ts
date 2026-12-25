@@ -253,7 +253,7 @@ describe('native rasters at compatibility 17', () => {
     const raster = planeRaster(1);
     const refused = () => render(raster, { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() });
     expect(refused).toThrow(ValidationError);
-    expect(refused).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    expect(refused).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
   });
 
   // The full-tint samples are made for the first width read, so the size lines, scales and byte counts have to come from that read too.
@@ -301,7 +301,7 @@ describe('native rasters framed by one read of their size', () => {
       };
       const refused = () => render(raster, { itemPath: 'layer/0', compatibility, planes: createRasterPlaneStore() });
       expect(refused).toThrow(ValidationError);
-      expect(refused).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      expect(refused).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
     },
   );
 
