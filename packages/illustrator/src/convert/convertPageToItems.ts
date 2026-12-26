@@ -1,8 +1,9 @@
 import type { AffineMatrix } from '../geometry/transform.ts';
-import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, RasterBounds, RasterItem, SpotColor, Stroke } from '../model/illustratorDocument.ts';
+import type { ClipGroup, Item, PathGeometry, PathItem, Point, RasterBounds, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
 import type { Chain, Container, Surroundings } from './clipChains.ts';
 import type { ConvertedPaint } from './colours.ts';
 import type { ConvertSettings } from './convertOptions.ts';
+import type { MaskColour, PageDraw, PageFill, PageRaster, PageRefusal, PageStroke } from './pageDraws.ts';
 import type { ImageRefusal, PageImage } from './pageImages.ts';
 import type { BoxName, InspectWarning, LoadedDocument } from '@pdfwright/core';
 import type {
@@ -11,10 +12,7 @@ import type {
   FontProvider,
   GeometryPaint,
   PaintClip,
-  PaintGlyph,
   PaintGlyphOutline,
-  PaintLine,
-  PaintPath,
   PaintTransparencyGroup,
   UnknownReason,
   WalkGeometryOptions,
@@ -26,12 +24,12 @@ import { walkGeometry } from '@pdfwright/core/inspect';
 import { requireLoaded, requirePageIndex } from '../error/optionChecks.ts';
 import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 import { ItemPoints } from '../geometry/itemPoints.ts';
-import { areaOf, hasSegment, strokeGeometryOf } from '../geometry/pathGeometry.ts';
-import { ACCURACY, compose, dashRange, dependsOnPath, keepsStroke, penWidth, scaledDash, singularValues } from '../geometry/transform.ts';
+import { areaOf, strokeGeometryOf } from '../geometry/pathGeometry.ts';
+import { ACCURACY, compose, singularValues } from '../geometry/transform.ts';
 import { ARTBOARD_SIZE_LIMIT } from '../model/documentLimits.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { canvasRange, exceedsStrokeWidthLimit, strokeStyleProblem, vanishesOnPage } from '../model/validateDocument.ts';
+import { canvasRange, vanishesOnPage } from '../model/validateDocument.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
 import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
 
@@ -39,8 +37,10 @@ import { BlendingSpaces } from './blendingSpaces.ts';
 import { ClipChains, containersOf } from './clipChains.ts';
 import { TINT_TOLERANCE, convertColour } from './colours.ts';
 import { convertSettings } from './convertOptions.ts';
-import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsHaveSegment } from './convertText.ts';
+import { glyphClip, glyphPoints, glyphRefusal } from './convertText.ts';
+import { geometriesOf, sameShape, shapeHasSegment, shapeOf } from './pageDraws.ts';
 import { ImageReads, orientation, readPageImage, referenceKey } from './pageImages.ts';
+import { penUnder, strokeOf } from './strokePen.ts';
 
 /** One placement of the page: where its artwork goes in model coordinates and the outline that clips it there. */
 export interface PagePlacement {
@@ -193,57 +193,6 @@ export interface PageItems {
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-// What a fill or stroke paints: a path in page space, or the glyphs of text, each its own object (ISO 32000-1:2008, 9.3.6).
-type Shape = PaintPath | ReadonlyArray<PaintGlyph>;
-
-interface PageFill {
-  readonly kind: 'fill';
-  readonly chain: Surroundings;
-  readonly shape: Shape;
-  readonly paint: Paint;
-  readonly approximations: ReadonlyArray<Approximation>;
-  readonly overprint: boolean;
-  readonly alpha: number;
-}
-
-interface PageStroke {
-  readonly kind: 'stroke';
-  readonly chain: Surroundings;
-  readonly shape: Shape;
-  readonly paint: Paint;
-  readonly approximations: ReadonlyArray<Approximation>;
-  readonly overprint: boolean;
-  readonly alpha: number;
-  readonly line: PaintLine;
-  readonly transform: AffineMatrix;
-  // Whether it is the stroke of the fill before it, as `B`, `B*`, `b` and `b*` paint, and text in render modes 2 and 6, both at one alpha constant.
-  readonly paired: boolean;
-}
-
-// The colour of an image mask's paint as the constant samples of a raster: CMYK, or a spot's ink amounts, none at full tint.
-type MaskColour =
-  | { readonly space: 'cmyk'; readonly samples: Uint8Array }
-  | { readonly space: 'spot'; readonly spot: SpotColor; readonly samples: Uint8Array | undefined };
-
-// An image or image mask, drawn by `transform` from the unit square.
-interface PageRaster {
-  readonly kind: 'image';
-  readonly chain: Surroundings;
-  readonly image: PageImage;
-  readonly mask: MaskColour | undefined;
-  readonly approximations: ReadonlyArray<Approximation>;
-  readonly alpha: number;
-  readonly transform: AffineMatrix;
-}
-
-// The first paint the page refuses under a construct, standing in the paint order for every paint it refuses under that construct.
-interface PageRefusal {
-  readonly kind: 'refused';
-  readonly construct: RefusedConstruct;
-}
-
-type PageDraw = PageFill | PageStroke | PageRaster | PageRefusal;
-
 // A paint under DEEP clip nodes or more, which every placement refuses, so that the page holds it once with its other refusals.
 const DEEP_REFUSAL: PageRefusal = { kind: 'refused', construct: 'nesting-depth' };
 const KNOCKOUT: PageRefusal = { kind: 'refused', construct: 'knockout' };
@@ -263,94 +212,17 @@ const UNKNOWN_CONSTRUCT = {
   'type3-stroke-color': 'type3-stroke-color',
 } as const satisfies Record<Exclude<UnknownReason, 'image-samples'>, RefusedConstruct>;
 
-// The cap, join, miter limit and dash of a stroke drawn under `matrix` as the model holds them, each only where it differs from the model's default; an empty dash array is a solid line whatever its phase (ISO 32000-1:2008, 8.4.3.6).
-const strokeStyle = (line: PaintLine, matrix: AffineMatrix): Pick<Stroke, 'cap' | 'join' | 'miterLimit' | 'dash'> => ({
-  ...(line.cap === 'butt' ? null : { cap: line.cap === 'projecting-square' ? 'projecting' : line.cap }),
-  ...(line.join === 'miter' ? null : { join: line.join }),
-  ...(line.miterLimit === 10 ? null : { miterLimit: line.miterLimit }),
-  ...(line.dash.length === 0 ? null : { dash: scaledDash({ array: line.dash, phase: line.dashPhase }, matrix) }),
-});
-
 // The 8-bit sample of a component from 0 to 1, or undefined where it lies further than the tolerance from one of the 256 levels a raster holds.
 const sampleOf = (component: number): number | undefined => {
   const level = Math.round(component * 255);
   return Math.abs(component - level / 255) <= TINT_TOLERANCE ? level : undefined;
 };
 
-// The fill and stroke of text in render modes 2 and 6 share their glyphs.
-const sameShape = (first: Shape, second: Shape): boolean =>
-  first === second ||
-  ('segments' in first &&
-    'segments' in second &&
-    first.segments === second.segments &&
-    first.points.length === second.points.length &&
-    first.points.every((value, at) => value === second.points[at]));
-
-// The shape a path or text paint paints, where the walk gives one.
-const shapeOf = (paint: GeometryPaint): Shape | undefined => (paint.operation === 'text-fill' || paint.operation === 'text-stroke' ? paint.glyphs : paint.path);
-
 // Whether a stroke that leaves no mark still knocks out the fill its operator paints under it, as one at an alpha constant of 0 does (ISO 32000-1:2008, 11.7.4.4).
 const knocksOutUnseen = (paint: GeometryPaint): boolean => paint.mark === 'none' && paint.noMarkBecause === 'alpha';
 
 // Whether the fill `fill` of the operator that paints a stroke shows under the stroke other than as the fill alone and an opaque stroke over it would: the stroke knocks it out (ISO 32000-1:2008, 11.7.4.4), which an opaque stroke that replaces every plate it paints over hides. At alpha constants of 1 an overprinting stroke leaves the fill's plates as it leaves any below it.
 const altersFill = (stroke: GeometryPaint, fill: PageFill): boolean => stroke.alphaConstant < 1 || (stroke.overprint && fill.alpha < 1);
-
-// Whether the shape has a line or curve, without which neither a fill nor a stroke of it paints anything here: a stroke's dot of a closed single point under round caps is refused before this is asked (ISO 32000-1:2008, 8.5.3.1 and 8.5.3.2).
-const shapeHasSegment = (shape: Shape): boolean => ('segments' in shape ? hasSegment(shape) : glyphsHaveSegment(shape));
-
-// The geometries a fill or stroke of the shape gives under `matrix`, one for a path and one for each glyph with a contour, empty where it paints nothing.
-const geometriesOf = (draw: PageFill | PageStroke, matrix: AffineMatrix): ReadonlyArray<PathGeometry> => {
-  const { shape } = draw;
-  if (!('segments' in shape)) {
-    return glyphGeometries(shape, matrix);
-  }
-  const geometry = draw.kind === 'stroke' ? strokeGeometryOf(shape, matrix) : areaOf(shape, matrix);
-  return geometry === undefined ? [] : [geometry];
-};
-
-// Whether every geometry the stroke draws under `matrix` keeps its miter joins and dashes when stroked by `pen` as by one scale; nothing is mapped where that does not depend on it, and the glyphs of text one at a time, so that a refused paint holds none.
-const keepsShape = ({ shape, line }: PageStroke, matrix: AffineMatrix, pen: AffineMatrix): boolean => {
-  if (!dependsOnPath(line, pen)) {
-    return true;
-  }
-  if ('segments' in shape) {
-    const geometry = strokeGeometryOf(shape, matrix);
-    return geometry === undefined || keepsStroke(geometry, line, pen);
-  }
-  return shape.every(glyph => glyphGeometries([glyph], matrix).every(geometry => keepsStroke(geometry, line, pen)));
-};
-
-// The pen a stroke is written with: its matrix, from user space to model coordinates, and the one width it draws.
-interface Pen {
-  readonly matrix: AffineMatrix;
-  readonly width: number;
-}
-
-// The pen of the stroke under `matrix`, the page's space to model coordinates, or why it is not written: the pen is an ellipse whose edge moves by more than 0.01 pt between its axes (ISO 32000-1:2008, 8.4.3.2), the writer refuses its width, miter limit or dash, it moves a dash end by as much, or one of its miter joins (8.4.3.5) passes none of the three tests of `keepsStroke`. What takes constant time is judged first, and a dash by its range, so that a long dash costs a refused stroke nothing.
-const penUnder = (stroke: PageStroke, matrix: AffineMatrix): Pen | 'stroke-transform' | 'stroke-width' | 'stroke-style' => {
-  const { line, transform } = stroke;
-  // ISO 32000-1:2008, 8.4.3.2: the pen of text too is in user space, which the paint's matrix maps to the page, not in text space.
-  const pen = compose(transform, matrix);
-  const width = penWidth(line.width, pen);
-  if (width === undefined) {
-    return 'stroke-transform';
-  }
-  if (exceedsStrokeWidthLimit(width) || vanishesOnPage(width)) {
-    return 'stroke-width';
-  }
-  const { miterLimit, dash, dashPhase: phase } = line;
-  if (strokeStyleProblem(dash.length === 0 ? { miterLimit } : { miterLimit, dash: scaledDash({ array: dashRange(dash), phase }, pen) }) !== undefined) {
-    return 'stroke-style';
-  }
-  return keepsShape(stroke, matrix, pen) ? { matrix: pen, width } : 'stroke-transform';
-};
-
-const strokeOf = ({ line, paint, overprint }: PageStroke, { matrix, width }: Pen): Stroke => ({
-  paint,
-  width,
-  ...(overprint ? { overprint } : null),
-  ...strokeStyle(line, matrix),
-});
 
 // A spot a paint was the first to give, by the keys of its colorant and its name.
 interface AddedSpot {
