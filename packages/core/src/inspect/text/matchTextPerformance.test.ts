@@ -9,8 +9,8 @@ import { textPdfBytes } from '../../testing/textPdf.ts';
 import { extractText } from './extractText.ts';
 import { matchText } from './matchText.ts';
 
-// Generous bounds: they catch work that grows out of proportion, not a slow machine.
-const TIME_LIMIT_MS = 30_000;
+// A longer timeout than the default, for 200,000 glyphs in every runtime.
+const TIMEOUT_MS = 30_000;
 
 // An Identity-H font whose code 1 is 山, every glyph 1000 thousandths wide.
 const OBJECTS = [
@@ -29,31 +29,58 @@ const OBJECTS = [
 const pageOf = (content: string): PageText =>
   extractText(loadDocument(textPdfBytes({ pages: [{ content, resources: '/Font<</T 105 0 R>>' }], objects: OBJECTS })), 0);
 
-const elapsed = (work: () => void): number => {
-  const start = performance.now();
-  work();
-  return performance.now() - start;
+// `page` with a count of the reads that grouping its glyphs by ActualText span takes: each element of its glyphs, of its spans and of their glyph lists, and each glyph's index and span.
+const counted = (page: PageText): { readonly page: PageText; readonly reads: () => number } => {
+  let reads = 0;
+  const watch = <Value extends object>(value: Value, keys: Iterable<keyof Value>): Value => {
+    for (const key of keys) {
+      const held = value[key];
+      Object.defineProperty(value, key, {
+        get: (): Value[keyof Value] => {
+          reads++;
+          return held;
+        },
+      });
+    }
+    return value;
+  };
+  const list = <Item>(items: ReadonlyArray<Item>): ReadonlyArray<Item> => watch([...items], items.keys());
+  return {
+    page: {
+      ...page,
+      glyphs: list(page.glyphs.map(glyph => watch({ ...glyph }, ['index', 'actualText']))),
+      actualText: list(page.actualText.map(span => ({ ...span, glyphs: list(span.glyphs) }))),
+    },
+    reads: () => reads,
+  };
 };
 
 describe('text matching cost', () => {
+  it.each([
+    ['one ActualText span over every glyph', (count: number) => `/Span <</ActualText <FEFF0078>>> BDC <${'0001'.repeat(count)}> Tj EMC`],
+    ['an ActualText span around each glyph', (count: number) => '/Span <</ActualText <FEFF5C71>>> BDC <0001> Tj EMC '.repeat(count)],
+  ])('reads as much more of the page for each further thousand glyphs, with %s', (_, content) => {
+    const readsOf = (count: number): number => {
+      const { page, reads } = counted(pageOf(`BT /T 0.001 Tf 100 700 Td ${content(count)} ET`));
+      // Collapsing duplicates tries every divisor of the glyph count, so it is left out.
+      matchText(page, '山'.repeat(count), { select: () => true, duplicates: 'keep' });
+      return reads();
+    };
+    const [one, two, three] = [readsOf(1000), readsOf(2000), readsOf(3000)];
+    expect(three - two).toBe(two - one);
+  });
+
   it(
-    'compares 200,000 glyphs in one ActualText span in time close to that of the glyphs alone',
-    async ({ annotate }) => {
+    'compares 200,000 glyphs, alone and in one ActualText span',
+    () => {
       const count = 200_000;
       const shown = `<${'0001'.repeat(count)}> Tj`;
       const plain = pageOf(`BT /T 0.001 Tf 100 700 Td ${shown} ET`);
       const spanned = pageOf(`BT /T 0.001 Tf 100 700 Td /Span <</ActualText <FEFF0078>>> BDC ${shown} EMC ET`);
       const intended = '山'.repeat(count);
-      const results: Array<string> = [];
-      const base = elapsed(() => {
-        results.push(matchText(plain, intended, { select: () => true }).status);
-      });
-      const time = elapsed(() => {
-        results.push(matchText(spanned, intended, { select: () => true }).status);
-      });
-      await annotate(`200,000 glyphs in ${base.toFixed(0)} ms, in one span in ${time.toFixed(0)} ms`);
-      expect([results, time < 10 * base + 1000, time < TIME_LIMIT_MS]).toStrictEqual([['match', 'unverified'], true, true]);
+      const results = [plain, spanned].map(page => matchText(page, intended, { select: () => true }).status);
+      expect(results).toStrictEqual(['match', 'unverified']);
     },
-    TIME_LIMIT_MS,
+    TIMEOUT_MS,
   );
 });

@@ -443,8 +443,6 @@ const hiddenPart = (glyph: PageGlyph, boxes: GlyphBoxes, { covers, clip, spot, b
   return !boxHolds(box, whole) || somePoint(partInBox(inner, box), COVER_SAMPLES, hides) ? 'partly' : 'none';
 };
 
-// The first contributing show's font supplies the evidence for its key.
-// Keep its read set, which gains objects on lazy reads, and for a direct font with program evidence a mark of its font dictionary in a weak map and the dictionary's canonical form, so later loads can be compared to it without the dictionary being kept.
 interface ComparedReads {
   readonly first: ReadonlyArray<number>;
   readonly other: ReadonlyArray<number>;
@@ -470,6 +468,8 @@ const keptDictionary = (marks: ShownMarks, { dictionary, written }: FontModel): 
   return { mark, form: fontDictionaryForm(dictionary) };
 };
 
+// The first contributing show's font supplies the evidence for its key.
+// Keep its read set, which gains objects on lazy reads, and for a direct font with program evidence a mark of its font dictionary in a weak map and the dictionary's canonical form, so later loads can be compared to it without the dictionary being kept.
 interface ShownFont {
   readonly key: string;
   readonly identitySerial: number;

@@ -114,6 +114,7 @@ A clip of more than 10,000 vertices is not tested: the glyphs under it are class
 
 `listFonts(document)` returns one entry per font dictionary the pages reach through their resources, with its subtype, name, descendant CIDFont, embedding, subset tag, encoding, ToUnicode state and problems, the pages whose resources reach it (`pages`) and the pages whose content shows text with it (`shownOn`).
 The inventory follows a shading pattern's own `ExtGState` to its `Font` and to fonts reachable through its soft-mask group.
+It also lists the fonts the AcroForm's default resources name, with empty `pages` for one no page reaches.
 Filling `shownOn` interprets every page; `shownOn: false` gives an inventory of resources alone.
 
 A Type 3 font's embedding is `not-applicable`, since its glyphs are content streams in the font dictionary, and its `type3.glyphs` says whether they paint `vector` shapes, `image`s, both (`mixed`), or cannot be read.
@@ -411,7 +412,7 @@ The status is `mismatch` when:
 
 The two font-evidence reasons mean:
 
-- `glyph-disagrees`: the embedded cmap or glyph width contradicts the text. The cmap maps it to another glyph, maps only its unfolded text to the drawn glyph, or cannot confirm a full-width character drawn half an em wide in a font without proportional widths for such characters.
+- `glyph-disagrees`: the embedded cmap or glyph width contradicts the text. The cmap maps it to another glyph; does not list it but maps other characters, such as the text before folds, to the drawn glyph; or cannot confirm a full-width character drawn half an em wide in a font without proportional widths for such characters.
 - `encoding-disagrees`: a simple TrueType font's ToUnicode text contradicts its encoding text. A ligature written as its letters, or the other character of a glyph name that stands for two, such as a no-break space for `space`, does not contradict it.
 
 It is `unverified`, which a person must check, when the texts agree only on weaker evidence:
