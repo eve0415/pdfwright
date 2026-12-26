@@ -10,12 +10,13 @@ import type { ContentBuilder } from './contentBuilder.ts';
 import type { DocumentHost } from './documentHost.ts';
 import type { FontNumbers, FontRecord, WritingMode } from './fontRecord.ts';
 import type { FormCatalogEdit, FormObjects } from './formRecord.ts';
-import type { ImageRecord } from './image.ts';
+import type { ImageRecord, SoftMaskRecord } from './image.ts';
 import type { DocumentPieceInfoInput, PieceInfoInput, PieceInfoRecord } from './pieceInfo.ts';
 import type { PdfRect } from './rect.ts';
 import type { GroupRecord, ImageObjectNumbers, ResourceNumbers, ResourceRecord } from './resourceRecord.ts';
 import type { OptionalContentGroupRecord, OptionalContentOrderRecord, PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
+import { hexText } from '../bytes/hexText.ts';
 import { pdfDateObject } from '../date/pdfDate.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -149,22 +150,31 @@ const validateBox = (box: PdfRect, mediaBox: PdfRect, fractionDigits: number): v
   }
 };
 
+// What a soft mask's samples are read by: masks alike in it, with the same encoded data, are one mask. DecodeParms of predictor 1 say what their absence does (ISO 32000-1:2008, 7.4.4.3, Table 8).
+const softMaskLayout = ({ width, height, filter, decodeParms }: SoftMaskRecord): string =>
+  JSON.stringify([
+    width,
+    height,
+    filter,
+    ...(decodeParms === undefined || decodeParms.predictor === 1
+      ? []
+      : [decodeParms.predictor, decodeParms.colors, decodeParms.bitsPerComponent, decodeParms.columns]),
+  ]);
+
 const allocateImageNumbers = (images: ReadonlyArray<ImageRecord>, firstNumber: number) => {
   let nextNumber = firstNumber;
   const numbersByImage = new Map<ImageRecord, ImageObjectNumbers>();
-  const masks = new Map<string, Array<{ readonly width: number; readonly height: number; readonly data: StreamBytes; readonly number: number }>>();
+  const masks = new Map<string, Array<{ readonly data: StreamBytes; readonly number: number }>>();
   for (const image of images) {
     const numbers: ImageObjectNumbers = { parent: nextNumber };
     if (image.softMask !== undefined) {
       const mask = image.softMask;
-      const key = [...streamMd5(mask.data)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+      const key = `${hexText(streamMd5(mask.data))} ${softMaskLayout(mask)}`;
       const candidates = masks.get(key) ?? [];
-      const shared = candidates.find(
-        candidate => candidate.width === mask.width && candidate.height === mask.height && sameStreamBytes(candidate.data, mask.data),
-      );
+      const shared = candidates.find(candidate => sameStreamBytes(candidate.data, mask.data));
       if (shared === undefined) {
         numbers.mask = nextNumber++;
-        candidates.push({ ...mask, number: numbers.mask });
+        candidates.push({ data: mask.data, number: numbers.mask });
         masks.set(key, candidates);
       } else {
         numbers.mask = shared.number;
