@@ -20,8 +20,7 @@ import { knownFilterName } from '../filter/decodeStream.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { createDeflateStream, deflateZlib } from '../flate/deflate.ts';
 import { decodeJpegRows } from '../jpeg/decodeJpeg.ts';
-import { nameIs } from '../object/nameBytes.ts';
-import { latin1 } from '../object/objectValues.ts';
+import { latin1, nameEquals } from '../object/objectValues.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { chargeImage } from '../operation/operation.ts';
@@ -34,7 +33,7 @@ import { convertedIndexedSpace } from './indexedSpace.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
 import { inlineEntries, interpolateText } from './inlineImageEntries.ts';
 import { namedIntent } from './namedIntent.ts';
-import { spaceKey } from './sourceSpace.ts';
+import { bareSpace, spaceKey } from './sourceSpace.ts';
 import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
 /** An entry of an inline image that has the same meaning in an image dictionary (ISO 32000-1:2008, 8.9.7, Table 93). */
@@ -289,7 +288,8 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
   if (space.kind === 'indexed') {
     return color.kind === 'array' ? indexedImage(config, entries, space) : undefined;
   }
-  const device = color.kind === 'name' && (nameIs(color.bytes, 'RGB') || nameIs(color.bytes, 'DeviceRGB'));
+  const name = bareSpace(color, item => item);
+  const device = nameEquals(name, 'RGB') || nameEquals(name, 'DeviceRGB');
   if (device && space.kind !== 'rgb') {
     return invalid('DefaultRGB is not RGB');
   }

@@ -3,7 +3,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { Xyz } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfName, PdfObject } from '../object/pdfObject.ts';
 
 import { NAMED_FAMILIES } from '../content/nameUses.ts';
 import { requireInternals } from '../document/documentInternals.ts';
@@ -69,6 +69,12 @@ const ABBREVIATIONS: ReadonlyMap<string, string> = new Map([
   ['RGB', 'DeviceRGB'],
   ['CMYK', 'DeviceCMYK'],
 ]);
+const DEVICE_SPACES: ReadonlySet<string> = new Set(ABBREVIATIONS.values());
+
+const isDeviceName = (name: Uint8Array): boolean => {
+  const text = latin1(name);
+  return DEVICE_SPACES.has(ABBREVIATIONS.get(text) ?? text);
+};
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
@@ -183,6 +189,15 @@ const iccSpace = (context: ResolveContext, reference: PdfDirectObject | undefine
     return context.options.iccGray === 'keep' ? { kind: 'untouched' } : { kind: 'gray', source: { kind: 'icc', profile } };
   }
   return { kind: 'untouched' };
+};
+
+/** `space`, or the name that it is an array of alone, since a colour space without parameters is written in either way (ISO 32000-1:2008, 8.6.3). */
+export const bareSpace = <Space extends PdfObject | undefined>(
+  space: Space,
+  lookUp: (value: PdfDirectObject | undefined) => PdfObject | undefined,
+): Space | PdfName => {
+  const only = space?.kind === 'array' && space.items.length === 1 ? lookUp(space.items[0]) : undefined;
+  return only?.kind === 'name' ? only : space;
 };
 
 type Resolver = (context: ResolveContext, value: PdfDirectObject | undefined) => SourceSpace;
@@ -301,6 +316,11 @@ const resolve: Resolver = (context, value) => {
   const found = deref(context, value);
   if (found?.kind === 'name') {
     return named(context, found.bytes, resolve);
+  }
+  const bare = bareSpace(found, item => deref(context, item));
+  // Only an operand or the value of an entry names a resource, so the name in an array is that of a family.
+  if (bare?.kind === 'name' && isDeviceName(bare.bytes)) {
+    return named({ ...context, operand: false }, bare.bytes, resolve);
   }
   if (found?.kind !== 'array') {
     return invalid('colour space is not a name or array');

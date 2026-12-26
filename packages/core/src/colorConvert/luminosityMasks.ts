@@ -50,7 +50,7 @@ import { addOverprintStates, chooseOverprintNames } from './overprintResources.t
 import { addPatternSpace, patternSpaceIn } from './patternSpaces.ts';
 import { dictionaryAt, placeKey, placeOf, PlaceEdits } from './resourcePlace.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
-import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+import { bareSpace, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
 type ToGray = (values: ReadonlyArray<number>) => number;
 
@@ -211,7 +211,10 @@ const DEVICE_GRAY: Gray = { key: 'device', convert: deviceRgbLuminosity };
 
 const groupKey = (number: number, outputSpace: MaskGroup['outputSpace']): string => `${String(number)} ${outputSpace}`;
 
-const isDeviceRgb = (value: PdfObject | undefined): boolean => nameEquals(value, 'DeviceRGB') || nameEquals(value, 'RGB');
+const isDeviceRgb = ({ internals: { objects } }: MaskScan, value: PdfDirectObject): boolean => {
+  const space = bareSpace(objects.deref(value), item => objects.deref(item));
+  return nameEquals(space, 'DeviceRGB') || nameEquals(space, 'RGB');
+};
 
 const spaceOf = (scan: MaskScan, color: PdfDirectObject, resources: PdfDictionaryEntries): SourceSpace =>
   resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile, cache: scan.spaces });
@@ -221,12 +224,11 @@ const operandDeviceSpace = (scan: MaskScan, resources: PdfDictionaryEntries, nam
   const { objects } = scan.internals;
   // ISO 32000-1:2008, 8.6.8, Table 74: any name but those of these families is one of a ColorSpace resource, and one that no resource defines is read as the device space it abbreviates.
   const spaces = NAMED_FAMILIES.has(latin1(name)) ? undefined : dictionaryOf(objects.deref(resources.get(COLOR_SPACE_ENTRY)));
-  const resource = objects.deref(spaces?.get(name)) ?? { kind: 'name', bytes: name };
-  // 8.6.3: a space without parameters is its name alone or an array that holds it.
-  const space = resource.kind === 'array' && resource.items.length === 1 ? objects.deref(resource.items[0]) : resource;
-  if (isDeviceRgb(space)) {
+  const resource = spaces?.get(name) ?? { kind: 'name', bytes: name };
+  if (isDeviceRgb(scan, resource)) {
     return 'DeviceRGB';
   }
+  const space = bareSpace(objects.deref(resource), item => objects.deref(item));
   return nameEquals(space, 'DeviceGray') || nameEquals(space, 'G') ? 'DeviceGray' : undefined;
 };
 
@@ -473,7 +475,7 @@ const colorimetricGray = (scan: MaskScan, space: Extract<SourceSpace, { kind: 'r
 
 /** How the RGB colours of an image or shading in `space`, which `color` names, become gray where the paint of its group becomes `paint`. */
 const grayOf = (scan: MaskScan, color: PdfDirectObject, space: Extract<SourceSpace, { kind: 'rgb' }>, paint: Gray): Gray =>
-  isDeviceRgb(scan.internals.objects.deref(color)) ? paint : colorimetricGray(scan, space);
+  isDeviceRgb(scan, color) ? paint : colorimetricGray(scan, space);
 
 const scopeFor = (scan: MaskScan, resources: PlacedResources, gray: Gray): GrayScope => {
   const key = `${placeKey(resources.place)}|${gray.key}`;
@@ -782,7 +784,7 @@ const planLuminosityGroup = (scan: MaskScan, groupForm: GroupForm): GrayGroup | 
   if (blending === undefined) {
     return undefined;
   }
-  const colorimetric = !isDeviceRgb(scan.internals.objects.deref(blending.color));
+  const colorimetric = !isDeviceRgb(scan, blending.color);
   const bytes = decodedBytes(scan.internals, form);
   if (typeof bytes === 'string') {
     throw new ValidationError(`luminosity mask content cannot be read: ${bytes}`, 'color-operator');

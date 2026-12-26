@@ -15,9 +15,10 @@ import { chargeImage, currentMeter } from '../operation/operation.ts';
 import { grayImageRow, imageByteRows } from './imageRows.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
 import { inlineEntries, interpolateText } from './inlineImageEntries.ts';
+import { bareSpace } from './sourceSpace.ts';
 
 const isRgb = (entries: InlineEntries): boolean => {
-  const color = entries.value('ColorSpace');
+  const color = bareSpace(entries.value('ColorSpace'), item => item);
   if (color?.kind !== 'name') {
     throw new ValidationError('luminosity inline image ColorSpace is missing', 'color-space');
   }

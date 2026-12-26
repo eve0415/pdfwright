@@ -39,7 +39,7 @@ import { convertImageRow, readImageSample } from './imageRows.ts';
 import { jpxColorFamily } from './jpxColor.ts';
 import { pageResources, pagesWalk } from './pageResources.ts';
 import { iccBasedRgb } from './profileObjects.ts';
-import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+import { bareSpace, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
 export interface ImageConversionReport {
@@ -145,6 +145,10 @@ const invalid = (detail: string): never => {
 };
 
 const deref = (scan: ImageScan, value: PdfDirectObject | undefined): PdfDirectObject | PdfStream | undefined => scan.internals.objects.deref(value);
+
+/** Whether an image's ColorSpace entry is a name, alone or in an array, which is that of a device space. */
+const isNamedSpace = (scan: ImageScan, value: PdfDirectObject | undefined): boolean =>
+  bareSpace(deref(scan, value), item => deref(scan, item))?.kind === 'name';
 
 const imageNumber = (scan: ImageScan, image: PdfStream, key: Uint8Array): number => {
   const value = deref(scan, image.dictionary.get(key));
@@ -619,7 +623,7 @@ const planCompressedRgb = (
     throw new ResourceLimitError('image-working-bytes', `RGB image profile exceeds the in-memory ceiling (${String(CONVERSION_WORKING_BYTES)} bytes)`);
   }
   const explicitColorSpace =
-    deref(scan, input.color)?.kind === 'name' && input.space.kind === 'rgb' && input.space.source.kind === 'calRGB'
+    isNamedSpace(scan, input.color) && input.space.kind === 'rgb' && input.space.source.kind === 'calRGB'
       ? explicitDefaultRgb(scan, input.resources)
       : undefined;
   scan.plans.push({ kind: 'kept', reference: input.reference, image: input.image, source: input.space, filter: input.filter, explicitColorSpace });
@@ -726,7 +730,7 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
     const dictionary = new PdfDictionaryEntries(plan.image.dictionary.entries());
     if (plan.kind === 'kept') {
       let tagged: 'added' | 'existing' | 'jpx-colr' = 'existing';
-      if (plan.source.kind === 'rgb' && plan.source.source.kind === 'icc' && deref(scan, dictionary.get(COLOR_SPACE))?.kind === 'name') {
+      if (plan.source.kind === 'rgb' && plan.source.source.kind === 'icc' && isNamedSpace(scan, dictionary.get(COLOR_SPACE))) {
         dictionary.set(COLOR_SPACE, iccBasedRgb(scan.document, scan.internals, plan.source.source.profile));
         scan.document.set(plan.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(plan.image.data) });
         changed = true;

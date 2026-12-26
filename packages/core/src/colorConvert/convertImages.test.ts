@@ -420,11 +420,11 @@ const keptJpeg = (space: string, resources: string): readonly [string | undefine
 };
 
 describe('the colour space of a kept RGB JPEG', () => {
-  it.each(['/DeviceRGB', '6 0 R'])('is made the source profile when the image gives it as %s', space => {
+  it.each(['/DeviceRGB', '6 0 R', '[/DeviceRGB]', '[6 0 R]'])('is made the source profile when the image gives it as %s', space => {
     expect(keptJpeg(space, '')).toStrictEqual(['added', [pdfName('ICCBased'), srgbBytes.length]]);
   });
 
-  it.each(['/DeviceRGB', '6 0 R'])('is made the CalRGB DefaultRGB of the resources when the image gives it as %s', space => {
+  it.each(['/DeviceRGB', '6 0 R', '[/DeviceRGB]', '[6 0 R]'])('is made the CalRGB DefaultRGB of the resources when the image gives it as %s', space => {
     expect(keptJpeg(space, '/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]>>')).toStrictEqual(['added', [pdfName('CalRGB'), undefined]]);
   });
 });

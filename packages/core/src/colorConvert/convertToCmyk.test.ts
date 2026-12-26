@@ -2250,6 +2250,61 @@ const streamsBy = (document: LoadedDocument, key: string): { having: Array<numbe
   return { having, without };
 };
 
+interface Everywhere {
+  readonly groups: ConversionReport['groups'];
+  readonly content: string | undefined;
+  readonly resources: Expanded;
+}
+
+// The converted content of a page that takes DeviceRGB, written as `space`, in each place that names a colour space, and what its resources hold besides ColorSpace, which keeps the spaces.
+const deviceEverywhere = (space: string, defaults: string): Everywhere => {
+  const uncoloured = streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', '0 0 5 5 re f');
+  const image = streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace ${space}`, 'Az0');
+  const shading = `<</ShadingType 2/ColorSpace ${space}/Coords[0 0 10 0]/Function${exponential('1 0 0', '0 1 0.5')}>>`;
+  const group = `/Group<</S/Transparency/CS ${space}>>`;
+  const document = loadDocument(
+    documentBytes(
+      [
+        {
+          resources: `/ColorSpace<</S ${space}/U[/Pattern ${space}]${defaults}>>/Pattern<</P 5 0 R>>/XObject<</Im 6 0 R/Fm 7 0 R>>/Shading<</Sh ${shading}>>/ExtGState<</M<</SMask<</S/Luminosity/G 8 0 R/BC[1 0 0]>>>>>>`,
+          content: `/S cs .2 .4 .7 sc 0 0 9 9 re f /U cs .7 .4 .2 /P scn 0 0 9 9 re f BI/W 1/H 1/BPC 8/CS/S ID abc EI /Im Do /Fm Do /Sh sh /M gs 0 0 9 9 re f`,
+        },
+      ],
+      [
+        { number: 5, body: uncoloured },
+        { number: 6, body: image },
+        { number: 7, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 9 9]${group}/Resources<<>>`, '1 0 0 rg 0 0 5 5 re f') },
+        {
+          number: 8,
+          body: streamBody(
+            `/Type/XObject/Subtype/Form/BBox[0 0 9 9]${group}/Resources<</XObject<</Im 6 0 R>>/Shading<</Sh ${shading}>>>>`,
+            `0 1 0 rg 0 0 5 5 re f /Im Do /Sh sh BI/W 1/H 1/BPC 8/CS ${space.replace('Device', '')} ID abc EI`,
+          ),
+        },
+      ],
+    ),
+  );
+  const { groups } = convertToCmyk(document, cmykOptions);
+  const page = document.page(0);
+  const contents = entryAt(document, page.reference, ['Contents']);
+  const resources = expanded(
+    document,
+    pdfDictionary(new PdfDictionaryEntries([...page.resources().entries()].filter(([key]) => latin1Text(key) !== 'ColorSpace'))),
+  );
+  return { groups, content: contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : undefined, resources };
+};
+
+// ISO 32000-1:2008, 8.6.3: a colour space without parameters "may be specified simply by its name" or by the array that holds it.
+describe('a device space written as an array of its name alone', () => {
+  it.each([
+    { name: 'the source profile', defaults: '' },
+    { name: 'a DefaultRGB', defaults: '/DefaultRGB[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[2.2 1 1.8]>>]' },
+  ])('converts as the name alone does through $name', ({ defaults }) => {
+    // The spaces keep the lengths of the source streams alike.
+    expect(deviceEverywhere('[/DeviceRGB]', defaults)).toStrictEqual(deviceEverywhere('/DeviceRGB  ', defaults));
+  });
+});
+
 // ISO 32000-1:2008, 7.3.8.2, Table 5: DL counts the decoded bytes of the data its dictionary describes.
 describe('streams that give the length of their decoded data', () => {
   it('keeps no DL on a form, an image, a mesh, a pattern or a part of a soft mask that it converts', () => {
