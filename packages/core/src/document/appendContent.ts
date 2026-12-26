@@ -21,7 +21,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { formatLength } from '../length/length.ts';
 import { formatNumber } from '../number/formatNumber.ts';
-import { latin1, numberOf, referenceKey } from '../object/objectValues.ts';
+import { latin1, numberOf, referenceKey, referenceLabel } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { isRegular } from '../parse/characterClass.ts';
@@ -32,7 +32,7 @@ import { numberFonts } from './fontRecord.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { addPageResources, takenNames } from './pageResources.ts';
-import { pageDictionary, referenceLabel } from './pageTree.ts';
+import { pageDictionary } from './pageTree.ts';
 import {
   colorSpaceValue,
   createContentHooks,

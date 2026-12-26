@@ -56,6 +56,9 @@ export const dottedReferenceKey = ({ objectNumber, generation }: PdfReference): 
 /** The key of an indirect object in a Map or Set, its object number and generation as `12 0`. */
 export const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 
+/** `12 0 R`, as messages name an indirect object and as the subject of a warning about one. */
+export const referenceLabel = (reference: PdfReference): string => `${referenceKey(reference)} R`;
+
 /** The number a real holds: itself, or an exact length divided out to the nearest double, which is the value a parsed real holds. */
 export const realNumber = (value: number | Length): number => (typeof value === 'number' ? value : Number(value.numerator) / Number(value.denominator));
 

@@ -20,7 +20,7 @@ import { unreadable } from '../../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { readDecodeInputs } from '../../filter/decodeStream.ts';
 import { decodedDataOrError } from '../../filter/readStream.ts';
-import { latin1, nameOf } from '../../object/objectValues.ts';
+import { latin1, nameOf, referenceKey } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { CharstringRefusalError } from '../cff/charstring.ts';
@@ -382,7 +382,7 @@ const locateProgram = (source: FontSource, descriptor: DescriptorEntries): Progr
   const entry = fontFile3 === undefined ? 'FontFile2' : 'FontFile3';
   return {
     kind: 'stream',
-    key: `${String(source.objects.objectRevision)} ${entry} ${String(chosen.entry.objectNumber)} ${String(chosen.entry.generation)}`,
+    key: `${String(source.objects.objectRevision)} ${entry} ${referenceKey(chosen.entry)}`,
     stream: chosen.stream,
     entry,
   };

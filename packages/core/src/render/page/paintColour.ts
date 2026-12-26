@@ -19,7 +19,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { decodeStream } from '../../filter/decodeStream.ts';
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../function/functionCost.ts';
-import { dictionaryOf, finiteNumbersOf, leadingNumbersOf, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, finiteNumbersOf, leadingNumbersOf, numberOf, referenceLabel } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { BuildBytes, builtFunctions, isFunctionFailure, meteredFunctionStream, pastBuildBytes, rethrowUndecodable } from '../functionBuild.ts';
@@ -28,7 +28,7 @@ import { GRID_SAMPLES, LINE_SAMPLES } from '../shading/shadeBand.ts';
 
 import { CONVERSION_BYTES } from './renderCharges.ts';
 import { quotedName } from './renderWarnings.ts';
-import { holdingStream, referenceSubject } from './warningSubject.ts';
+import { holdingStream } from './warningSubject.ts';
 
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const PAINT_TYPE = pdfName('PaintType').bytes;
@@ -281,7 +281,7 @@ export class PaintColours {
       const { resourceName, reference } = use;
       const name = (): string => `/${quotedName(resourceName)}`;
       if (reference !== undefined) {
-        return () => `${name()} (${referenceSubject(reference)})`;
+        return () => `${name()} (${referenceLabel(reference)})`;
       }
       return event === undefined ? name : () => `${name()}, which has no object number, in ${paintStream(this.document, event).description}`;
     }
@@ -353,7 +353,7 @@ export class PaintColours {
     // A pattern is named as the stream whose scn chose it names it; one that is not an indirect object is keyed by the stream that holds the paint, so that its warning is one for that stream.
     const named = (kind: string) => (): NamedPattern => {
       if (pattern.reference !== undefined) {
-        return { subject: referenceSubject(pattern.reference), object: `the ${kind} /${quotedName(pattern.name)} (${referenceSubject(pattern.reference)})` };
+        return { subject: referenceLabel(pattern.reference), object: `the ${kind} /${quotedName(pattern.name)} (${referenceLabel(pattern.reference)})` };
       }
       const stream = paintStream(this.document, event);
       return { subject: `pattern:${stream.key}`, object: `the ${kind} /${quotedName(pattern.name)}, which has no object number, in ${stream.description}` };
@@ -431,7 +431,7 @@ export class PaintColours {
     const key =
       reference === undefined
         ? { shading: dictionary, bytes: object === undefined ? 0 : this.countOf(object).bytes }
-        : { shading: referenceSubject(reference), bytes: 0 };
+        : { shading: referenceLabel(reference), bytes: 0 };
     const entry = dictionary.get(FUNCTION);
     if (type === 4 || type === 5 || type === 6 || type === 7) {
       if (object?.kind !== 'stream') {
@@ -444,7 +444,7 @@ export class PaintColours {
       const plan: ShadingPlan = {
         kind: 'mesh',
         type,
-        identity: `${String(this.document.objects.objectRevision)} ${reference === undefined ? `direct ${String(this.ordinalOf(dictionary))}` : referenceSubject(reference)} ${String(this.ordinalOf(space))}`,
+        identity: `${String(this.document.objects.objectRevision)} ${reference === undefined ? `direct ${String(this.ordinalOf(dictionary))}` : referenceLabel(reference)} ${String(this.ordinalOf(space))}`,
         data: () => shadingStream(this.document, object),
         coordinateBits: bits(BITS_PER_COORDINATE),
         componentBits: bits(BITS_PER_COMPONENT),

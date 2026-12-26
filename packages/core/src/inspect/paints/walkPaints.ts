@@ -45,7 +45,7 @@ import { shownValue } from '../../error/shownValue.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
-import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, latin1, numberOf, referenceKey } from '../../object/objectValues.ts';
 import { repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
@@ -1030,10 +1030,7 @@ class PaintWalker<G extends object, E extends object> {
     }
     // A family name is the same space however often the content spells it. The reference a space was read from is one `colourIn` hands the tint transforms while no edit has changed it.
     const space = use.space?.kind === 'name' ? (colorSpaceFamily(this.read, use.space) ?? use.space) : use.space;
-    const live =
-      use.reference !== undefined && use.revision === this.objects.objectRevision
-        ? `${String(use.reference.objectNumber)} ${String(use.reference.generation)}`
-        : '';
+    const live = use.reference !== undefined && use.revision === this.objects.objectRevision ? referenceKey(use.reference) : '';
     const key = `${live}/${use.components.join(' ')}`;
     if (this.keptRevision !== this.objects.objectRevision) {
       this.keptRevision = this.objects.objectRevision;

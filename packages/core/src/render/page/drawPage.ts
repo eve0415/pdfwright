@@ -31,7 +31,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { chargeOutlinePoints } from '../../font/glyph/fontOutlines.ts';
 import { nameIs } from '../../object/nameBytes.ts';
-import { dictionaryOf, finiteNumbersOf, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, finiteNumbersOf, numberOf, referenceLabel } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { blendModeOf } from '../blend.ts';
@@ -51,7 +51,6 @@ import { GlyphUnion } from './glyphUnion.ts';
 import { fillDevicePath } from './pageRender.ts';
 import { appendedSpace, paintStream } from './paintColour.ts';
 import { bufferLimitName } from './renderWarnings.ts';
-import { referenceSubject } from './warningSubject.ts';
 
 /** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. A `max-held-bytes` refusal skips the object only when the reservation refused is one the paint owns, its drawing buffers (isPaintRefusal); one the call owns ends the page. */
 const OBJECT_LIMITS: ReadonlySet<string> = new Set([
@@ -156,7 +155,7 @@ const quad = ([a, b, c, d, e, f]: Matrix, [left, bottom, right, top]: readonly [
 const groupNames = (event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): readonly [subject: string, group: string] =>
   event.reference === undefined
     ? ['group', 'transparency groups with no object number are']
-    : [referenceSubject(event.reference), `the transparency group ${referenceSubject(event.reference)} is`];
+    : [referenceLabel(event.reference), `the transparency group ${referenceLabel(event.reference)} is`];
 
 // A colour and its alpha from 0 to 255, and the shading of a shading pattern or the tiling pattern the part is painted in, whose colour where it is drawn flat `colour` is.
 interface Part {
@@ -195,10 +194,10 @@ const tiledPart = (fill: Part | undefined, stroke: Part | undefined, { strokeInd
 };
 
 // The subject a soft mask is warned of under, its group's reference.
-const maskSubject = (mask: SoftMask): string => (mask.group === undefined ? 'soft-mask' : referenceSubject(mask.group));
+const maskSubject = (mask: SoftMask): string => (mask.group === undefined ? 'soft-mask' : referenceLabel(mask.group));
 
 // The words that name a soft mask in a warning.
-const maskWords = (mask: SoftMask): string => (mask.group === undefined ? 'a soft mask' : `the soft mask whose group is ${referenceSubject(mask.group)}`);
+const maskWords = (mask: SoftMask): string => (mask.group === undefined ? 'a soft mask' : `the soft mask whose group is ${referenceLabel(mask.group)}`);
 
 const part = (colour: PaintColour, alpha: number): Part | undefined =>
   colour === undefined || colour === 'omitted'
@@ -800,8 +799,8 @@ export class PageDrawer {
     } else {
       warn(
         'transparency-approximated',
-        referenceSubject(group),
-        `a soft mask is not applied, and the paints under the mask whose group is ${referenceSubject(group)} are drawn unmasked`,
+        referenceLabel(group),
+        `a soft mask is not applied, and the paints under the mask whose group is ${referenceLabel(group)} are drawn unmasked`,
       );
     }
     return undefined;

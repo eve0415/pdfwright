@@ -797,7 +797,7 @@ const walkPastLimit = (): ReadonlyArray<ResourceCarrier> => walkPage(carrierPdf(
 describe('the step limit of the carrier walk', () => {
   // A page naming three tiling patterns, each with an empty Resources of its own, takes one step per pattern.
   it('lists every carrier when the walk takes as many steps as the limit', () => {
-    expect(walkPage(carrierPdf(PATTERNS, EMPTY_PATTERNS), 0, carrierSeen(3)).map(carrier => carrier.key)).toStrictEqual(['5 0 R', '6 0 R', '7 0 R']);
+    expect(walkPage(carrierPdf(PATTERNS, EMPTY_PATTERNS), 0, carrierSeen(3)).map(carrier => carrier.key)).toStrictEqual(['5 0', '6 0', '7 0']);
   });
 
   it('refuses a walk that takes one step more than the limit', () => {
@@ -833,7 +833,7 @@ describe('shading pattern graphics states in the carrier walk', () => {
       { number: 8, body: `<<${TYPE3}/Resources<<>>>>` },
     ]);
     const walk = (limit: number) => walkPage(document, 0, carrierSeen(limit)).map(carrier => carrier.key);
-    expect(walk(33)).toStrictEqual(['8 0 R']);
+    expect(walk(33)).toStrictEqual(['8 0']);
     const pastLimit = () => walk(32);
     expect(pastLimit).toThrow(ResourceLimitError);
     expect(pastLimit).toThrow(expect.objectContaining({ reason: 'carrier-walk-steps' }));
@@ -867,7 +867,7 @@ describe('carriers that share an indirect resource dictionary', () => {
       { number: 200, body: dictionary },
     ]);
     const listed = walkPage(document, 0, carrierSeen(3 * SHARERS));
-    expect(listed.map(carrier => carrier.key)).toStrictEqual(Array.from({ length: SHARERS }, (_, index) => `${String(5 + index)} 0 R`));
+    expect(listed.map(carrier => carrier.key)).toStrictEqual(Array.from({ length: SHARERS }, (_, index) => `${String(5 + index)} 0`));
   });
 });
 

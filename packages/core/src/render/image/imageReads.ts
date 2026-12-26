@@ -6,9 +6,9 @@ import type { ImageEntries } from './imageDescription.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { referenceLabel } from '../../object/objectValues.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledCount } from '../keptStateScale.ts';
 import { cutWarningText } from '../page/renderWarnings.ts';
-import { referenceSubject } from '../page/warningSubject.ts';
 
 import { readImageEntries } from './imageDescription.ts';
 
@@ -59,7 +59,7 @@ export class ImageReads {
       this.revision = this.document.objects.objectRevision;
       this.kept = new Map();
     }
-    const key = referenceSubject(reference);
+    const key = referenceLabel(reference);
     const known = this.kept.get(key);
     if (known !== undefined) {
       this.kept.delete(key);

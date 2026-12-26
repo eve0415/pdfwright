@@ -18,7 +18,7 @@ import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { decodeTextString, utf8Marked } from '../../metadata/documentInfo.ts';
-import { nameOf } from '../../object/objectValues.ts';
+import { nameOf, referenceKey } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
 import { currentMeter } from '../../operation/operation.ts';
@@ -118,8 +118,6 @@ interface Failure {
   readonly message: string;
   readonly reason: InspectWarningReason | undefined;
 }
-
-const keyOf = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 
 const recovery = (detail: string): InspectWarning => ({ code: 'optional-content', detail });
 
@@ -233,8 +231,8 @@ const readInventory = (parts: DocumentInternals, reads: Reads): Catalog => {
   const locked = new Map<string, true>();
   for (const item of reads.items(defaults?.get(LOCKED), failed)) {
     if (item.kind === 'reference') {
-      reads.takeEntry(locked, keyOf(item));
-      locked.set(keyOf(item), true);
+      reads.takeEntry(locked, referenceKey(item));
+      locked.set(referenceKey(item), true);
     }
   }
   let version: number | undefined;
@@ -243,7 +241,7 @@ const readInventory = (parts: DocumentInternals, reads: Reads): Catalog => {
   const decode = (bytes: Uint8Array, item: PdfDirectObject | undefined): TextString => {
     // Each read counts the string's bytes, as mergeOptionalContent counts each label it reads, so that a string shared by many labels and names counts once for each (CWE-400).
     currentMeter().charge(bytes.length);
-    const key = item?.kind === 'reference' ? keyOf(item) : undefined;
+    const key = item?.kind === 'reference' ? referenceKey(item) : undefined;
     const known = key === undefined ? undefined : byReference.get(key);
     if (known !== undefined) {
       return known;
@@ -267,7 +265,7 @@ const readInventory = (parts: DocumentInternals, reads: Reads): Catalog => {
       notGroups += 1;
       continue;
     }
-    const key = keyOf(item);
+    const key = referenceKey(item);
     if (met.has(key)) {
       continue;
     }
@@ -292,7 +290,7 @@ const readInventory = (parts: DocumentInternals, reads: Reads): Catalog => {
     count: entries => {
       reads.charge(entries);
     },
-    listed: reference => met.get(keyOf(reference)) === true,
+    listed: reference => met.get(referenceKey(reference)) === true,
     decode,
     leftOut: why => {
       if (why === 'cycle') {
@@ -434,7 +432,7 @@ export const listOptionalContent = (document: LoadedDocument, options: ListOptio
         const { groups, order } = catalog;
         return {
           groups: groups.map(group => {
-            const key = keyOf(group.reference);
+            const key = referenceKey(group.reference);
             return { ...group, namedOn: use.named.get(key) ?? NO_PAGES, paintedOn: use.painted.get(key) ?? NO_PAGES };
           }),
           order,

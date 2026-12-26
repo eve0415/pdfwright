@@ -9,7 +9,7 @@ import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ParseError } from '../error/parseError.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner } from '../font/loadFont.ts';
-import { dictionaryOf, latin1 } from '../object/objectValues.ts';
+import { dictionaryOf, dottedReferenceKey, latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
@@ -38,8 +38,7 @@ const APPEARANCES = [
   ['D', pdfName('D').bytes],
 ] as const;
 
-const referenceKey = (value: PdfDirectObject | undefined): string | undefined =>
-  value?.kind === 'reference' ? `${String(value.objectNumber)}.${String(value.generation)}` : undefined;
+const keyOf = (value: PdfDirectObject | undefined): string | undefined => (value?.kind === 'reference' ? dottedReferenceKey(value) : undefined);
 
 const referenceOf = (value: PdfDirectObject | undefined): PdfReference | undefined => (value?.kind === 'reference' ? value : undefined);
 
@@ -122,7 +121,7 @@ interface VisitRecord {
   readonly originKeys: Set<string>;
 }
 
-const ownerKey = (value: PdfReference | undefined): string => referenceKey(value) ?? 'direct';
+const ownerKey = (value: PdfReference | undefined): string => keyOf(value) ?? 'direct';
 
 const originKey = (origin: ResourceOrigin): string => {
   if (origin.kind === 'page') {
@@ -181,7 +180,7 @@ class Walk {
 
   /** Whether the walk reaches the indirect object `value` as `role` for the first time; always true for a direct value, which only its holder reaches. */
   private first(role: string, value: PdfDirectObject | undefined): boolean {
-    const key = referenceKey(value);
+    const key = keyOf(value);
     if (key === undefined) {
       return true;
     }
@@ -206,7 +205,7 @@ class Walk {
 
   // Every indirect object is resolved at most once per walk, including those an annotation's appearance dictionary names several times.
   private read(value: PdfDirectObject | undefined): PdfObject | undefined {
-    const key = referenceKey(value);
+    const key = keyOf(value);
     if (key !== undefined && this.resolved.has(key)) {
       return this.resolved.get(key);
     }
@@ -228,7 +227,7 @@ class Walk {
 
   /** Starts from a page's resources; `key` tells a direct dictionary from those of other pages of the same walk. */
   page(resources: PdfDirectObject | undefined, key = 'page'): void {
-    this.pageKey = referenceKey(resources) ?? key;
+    this.pageKey = keyOf(resources) ?? key;
     if (resources === undefined) {
       return;
     }
@@ -251,7 +250,7 @@ class Walk {
     if (resources === undefined) {
       return;
     }
-    const key = referenceKey(resources) ?? 'AcroForm/DR';
+    const key = keyOf(resources) ?? 'AcroForm/DR';
     this.visits.push({ kind: 'resources', key, value: resources, origin: { kind: 'acroform' }, from: 'AcroForm', owner: key });
   }
 
@@ -385,13 +384,13 @@ class Walk {
 
   // The key under which the resources an owner holds are recorded: the resource dictionary's reference, or the owner itself for a direct dictionary.
   private resourcesKey(owner: string | undefined, resources: PdfDirectObject): string {
-    return referenceKey(resources) ?? `in ${owner ?? `direct ${String(this.directOwners++)}`}`;
+    return keyOf(resources) ?? `in ${owner ?? `direct ${String(this.directOwners++)}`}`;
   }
 
   // A form XObject, a pattern, a soft-mask group or an appearance stream has its own resources.
   // The content interpreter names direct fonts in a stream's resources by the resource dictionary's reference, else the stream's, else the parent's owner.
   private ownerVisit({ value, role, owner: parent }: Extract<Visit, { kind: 'owner' }>): void {
-    const owner = referenceKey(value);
+    const owner = keyOf(value);
     const origin = ownerOrigin(role, referenceOf(value));
     if (owner !== undefined && this.owners.has(owner)) {
       const key = this.owners.get(owner);
@@ -407,12 +406,12 @@ class Walk {
       this.owners.set(owner, key);
     }
     if (key !== undefined && resources !== undefined) {
-      this.visits.push({ kind: 'resources', key, value: resources, origin, from: this.from, owner: referenceKey(resources) ?? owner ?? parent });
+      this.visits.push({ kind: 'resources', key, value: resources, origin, from: this.from, owner: keyOf(resources) ?? owner ?? parent });
     }
     if (role.kind === 'tiling-pattern') {
       const state = shadingPatternState(object, item => this.read(item));
       if (state !== undefined) {
-        const stateKey = referenceKey(state);
+        const stateKey = keyOf(state);
         if (stateKey === undefined || !this.patternStates.has(stateKey)) {
           if (stateKey !== undefined) {
             this.patternStates.add(stateKey);
@@ -449,7 +448,7 @@ class Walk {
       this.visits.push({ kind: 'origin', key: this.pageKey, origin: { kind: 'type3', font, inheritsPageResources: true } });
       return;
     }
-    const key = this.resourcesKey(referenceKey(value), resources);
+    const key = this.resourcesKey(keyOf(value), resources);
     // The interpreter names direct fonts in a Type 3 font's direct resources after the Type 3 font itself.
     this.visits.push({
       kind: 'resources',
@@ -457,7 +456,7 @@ class Walk {
       value: resources,
       origin: { kind: 'type3', font, inheritsPageResources: false },
       from: this.from,
-      owner: referenceKey(resources) ?? fontKey(value, owner, name),
+      owner: keyOf(resources) ?? fontKey(value, owner, name),
     });
   }
 

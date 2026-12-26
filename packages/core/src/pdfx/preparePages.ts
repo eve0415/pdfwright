@@ -60,7 +60,7 @@ const directText = (value: PdfDirectObject, parts: Array<string>): void => {
       token(parts, 'r', typeof value.value === 'number' ? String(value.value) : `${String(value.value.numerator)}/${String(value.value.denominator)}`);
       return;
     case 'reference':
-      token(parts, 'R', `${String(value.objectNumber)} ${String(value.generation)}`);
+      token(parts, 'R', referenceKey(value));
       return;
     case 'name':
       token(parts, 'n', latin1(value.bytes));

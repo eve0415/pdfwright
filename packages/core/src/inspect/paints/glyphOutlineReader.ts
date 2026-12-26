@@ -19,7 +19,7 @@ import { MAX_KEPT_FONTS } from '../../font/glyph/fontOutlineReader.ts';
 import { FontProviderError } from '../../font/glyph/fontProvider.ts';
 import { GLYPH_OUTLINE_HELD } from '../../font/glyph/glyphOutlineCache.ts';
 import { writtenForm } from '../../font/writtenForm.ts';
-import { latin1 } from '../../object/objectValues.ts';
+import { dottedReferenceKey, latin1 } from '../../object/objectValues.ts';
 import { ownedCopy } from '../../object/publicObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
 import { currentMeter, pollStop } from '../../operation/operation.ts';
@@ -276,7 +276,7 @@ export const createGlyphOutlineReader = (document: LoadedDocument, options?: Gly
   const directKeys = new DirectKeys();
 
   const read = (value: PdfDirectObject, codes: ReadonlyArray<number>, holding: HeldBytes | undefined): ReadonlyMap<number, FontGlyphOutline> => {
-    const key = value.kind === 'reference' ? `${String(value.objectNumber)}.${String(value.generation)}` : directKeys.keyOf(value);
+    const key = value.kind === 'reference' ? dottedReferenceKey(value) : directKeys.keyOf(value);
     const fonts = new FontCache(parts, settings.cmapProvider, 'whole-call', 'glyph-outlines');
     const releaseFonts =
       holding === undefined

@@ -5,6 +5,7 @@ import type { NamedInlineImage } from './inlineResources.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 
 import { hexText } from '../bytes/hexText.ts';
+import { dottedReferenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
@@ -59,7 +60,7 @@ export class ResourceCopies {
   }
 
   private keyOf(copy: ResourceCopy): string {
-    const forms = copy.forms.map(([name, { objectNumber, generation }]) => `${hexText(name)}=${String(objectNumber)}.${String(generation)}`).toSorted();
+    const forms = copy.forms.map(([name, reference]) => `${hexText(name)}=${dottedReferenceKey(reference)}`).toSorted();
     return `${String(this.sourceOf(copy))}|${copy.overprint?.off ?? ''}|${forms.join(',')}`;
   }
 

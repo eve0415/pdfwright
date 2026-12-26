@@ -17,7 +17,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { formatLength } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { cloneDirect, copyObject } from '../object/cloneObject.ts';
-import { latin1 } from '../object/objectValues.ts';
+import { latin1, referenceKey, referenceLabel } from '../object/objectValues.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -25,7 +25,7 @@ import { currentMeter } from '../operation/operation.ts';
 import { appendPageContent } from './appendContent.ts';
 import { pageGeometry } from './pageGeometry.ts';
 import { addPageResource } from './pageResources.ts';
-import { nodeEntries, pageDictionary, referenceLabel } from './pageTree.ts';
+import { nodeEntries, pageDictionary } from './pageTree.ts';
 import { rect } from './rect.ts';
 
 /** One of the five page boundaries defined by ISO 32000-1:2008, 7.7.3.3, Table 30. */
@@ -193,7 +193,7 @@ const presentOnce = (resolver: ObjectResolver, value: PdfDirectObject | undefine
   if (cache === undefined || value?.kind !== 'reference') {
     return present(resolver, value);
   }
-  const key = `${String(value.objectNumber)} ${String(value.generation)}`;
+  const key = referenceKey(value);
   const known = cache.failed.get(key);
   if (known !== undefined) {
     throw known.error;

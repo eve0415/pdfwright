@@ -16,7 +16,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
-import { latin1 } from '../object/objectValues.ts';
+import { latin1, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries, readName } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
@@ -26,7 +26,6 @@ import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { scanPaint } from './paintScan.ts';
 import { replacePageContents } from './replacePageContents.ts';
-import { referenceKey } from './resourceCarriers.ts';
 import { ResourceCopies } from './resourceCopies.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 

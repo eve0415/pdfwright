@@ -6,7 +6,7 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { dictionaryOf, nameEquals } from '../object/objectValues.ts';
+import { dictionaryOf, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
@@ -83,9 +83,6 @@ export const carrierSeen = (maxSteps: number = MAX_CARRIER_STEPS): CarrierSeen =
   maxSteps,
   steps: 0,
 });
-
-/** The key of an indirect object, shared by carrier keys and by callers that key pages and forms. */
-export const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
 
 const RESOURCES = pdfName('Resources').bytes;
 const XOBJECT = pdfName('XObject').bytes;

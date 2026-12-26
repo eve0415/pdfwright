@@ -10,6 +10,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../function/functionCost.ts';
 import { nameIs } from '../../object/nameBytes.ts';
+import { referenceKey } from '../../object/objectValues.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { chargedFunction, isFunctionFailure } from '../functionBuild.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
@@ -130,7 +131,7 @@ export class TransferTables {
       this.held.to(0);
     }
     // A function read through a reference is looked up by its reference before it is dereferenced, so that a kept table or refusal is found without parsing the function again once the document's cache has dropped it.
-    const reference = value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)}` : undefined;
+    const reference = value?.kind === 'reference' ? referenceKey(value) : undefined;
     const kept = reference === undefined ? undefined : this.recent(reference);
     if (kept !== undefined) {
       return kept;

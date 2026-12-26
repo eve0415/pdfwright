@@ -24,7 +24,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodedBytesOrError } from '../filter/readStream.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { latin1, numberOf } from '../object/objectValues.ts';
+import { latin1, numberOf, referenceKey } from '../object/objectValues.ts';
 import { entryNamed, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView, writeByteRange } from '../object/spanView.ts';
@@ -274,8 +274,6 @@ const tooDeep = (maxNesting: number): ResourceLimitError => {
 
 const tooManySequences = (): ResourceLimitError =>
   new ResourceLimitError('marked-content-depth', `marked content nests deeper than ${String(MAX_STATE_DEPTH)}`);
-
-const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)} R`;
 
 // A resource name operations of a stream look up, and whether it is absent from the resources the stream reads, which is the same at every use.
 interface NameUse {

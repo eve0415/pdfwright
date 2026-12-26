@@ -24,7 +24,7 @@ import { nextTag, subsetTagOf } from '../font/embed/fontNames.ts';
 import { listSubsetTags } from '../inspect/fonts/listSubsetTags.ts';
 import { formatLength } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
-import { latin1 } from '../object/objectValues.ts';
+import { latin1, referenceLabel } from '../object/objectValues.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { copySourceSpans, heldContiguousBytes, isSourceStreamBytes } from '../object/streamBytes.ts';
@@ -958,7 +958,7 @@ export const preparePageCopy = <Boxes, T>(request: PageCopyRequest<Boxes, T>): T
       const boxes = readBoxes(edited, entry);
       const page = edited.resolve(entry.reference.objectNumber, entry.reference.generation);
       if (page.kind !== 'dictionary') {
-        throw new ParseError(`page ${String(entry.reference.objectNumber)} ${String(entry.reference.generation)} R is not a dictionary`, 0);
+        throw new ParseError(`page ${referenceLabel(entry.reference)} is not a dictionary`, 0);
       }
       const foundResources = inherited(edited, entry, { key: RESOURCES });
       const trailer = edited.trailer(internals.structure.trailer);

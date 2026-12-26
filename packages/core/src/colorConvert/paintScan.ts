@@ -29,7 +29,7 @@ import { WorkBudget } from '../error/workBudget.ts';
 import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
-import { dictionaryOf, latin1, nameEquals } from '../object/objectValues.ts';
+import { dictionaryOf, dottedReferenceKey, latin1, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteRange, byteView, SpanView } from '../object/spanView.ts';
@@ -42,7 +42,7 @@ import { combineContentStreams } from './combinedContent.ts';
 import { inlineNameIndex } from './inlineResources.ts';
 import { searchOverprintNames } from './overprintResources.ts';
 import { pageResources } from './pageResources.ts';
-import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
+import { carrierSeen, directFontKey, pageHolderKey, resourceCarriers } from './resourceCarriers.ts';
 import { contentUses, DEFAULT_STATE, drawsImageMask, glyphStartState, intentOf, REWRITE_MAX_NESTING, rewriteContentColors } from './rewriteContent.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
@@ -702,7 +702,7 @@ const integerIs = (value: PdfObject | undefined, expected: number): boolean => v
 
 const nameBytes = (value: PdfObject | undefined): Uint8Array => (value?.kind === 'name' ? value.bytes : new Uint8Array());
 
-const identityText = (value: PdfReference): string => `R${String(value.objectNumber)}.${String(value.generation)}`;
+const identityText = (value: PdfReference): string => `R${dottedReferenceKey(value)}`;
 
 // The subtypes of external objects that the passes convert by identity: forms and PostScript XObjects.
 const IDENTITY_XOBJECTS = new Set(['Form', 'PS']);

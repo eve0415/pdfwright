@@ -5,15 +5,13 @@ import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts'
 import { appearanceOfState } from '../../content/interpreter.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { nameIs } from '../../object/nameBytes.ts';
-import { dictionaryOf, nameEquals, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, nameEquals, numberOf, referenceLabel } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { annotationFlags } from '../../resourceGraph/annotationFlags.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledCount } from '../keptStateScale.ts';
 
 import { quotedName } from './renderWarnings.ts';
-import { referenceSubject } from './warningSubject.ts';
-
 const ANNOTS = pdfName('Annots').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const BORDER = pdfName('Border').bytes;
@@ -225,7 +223,7 @@ export class MissingAppearances {
       }
       const parent = field.get(PARENT);
       if (parent?.kind === 'reference') {
-        const key = referenceSubject(parent);
+        const key = referenceLabel(parent);
         if (this.fieldTypes.has(key)) {
           signature = this.fieldTypes.get(key) === true;
           break;

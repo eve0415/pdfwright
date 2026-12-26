@@ -12,7 +12,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
-import { dictionaryOf, latin1, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, numbersOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
@@ -21,7 +21,6 @@ import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chooseOverprintNames } from './overprintResources.ts';
 import { scanPaint } from './paintScan.ts';
-import { referenceKey } from './resourceCarriers.ts';
 import { ResourceCopies } from './resourceCopies.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 

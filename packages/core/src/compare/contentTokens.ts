@@ -11,7 +11,7 @@ import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.t
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { latin1, realNumber } from '../object/objectValues.ts';
+import { dottedReferenceKey, latin1, realNumber } from '../object/objectValues.ts';
 import { byteRange } from '../object/spanView.ts';
 import { sameStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_WALK_LIMITS, singleItemArrayRun } from '../object/valueWalk.ts';
@@ -79,7 +79,7 @@ export const canonical = (value: PdfDirectObject, long: Array<MemoryStreamBytes>
       return value.value ? 'true' : 'false';
     }
     case 'reference': {
-      return `r${String(value.objectNumber)}.${String(value.generation)}`;
+      return `r${dottedReferenceKey(value)}`;
     }
     case 'null': {
       return 'null';

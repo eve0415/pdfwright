@@ -13,7 +13,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
-import { latin1, numberOf } from '../object/objectValues.ts';
+import { latin1, numberOf, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 /** How deep colour spaces may nest within one another, in conversion to CMYK and in rendering. */
@@ -145,7 +145,7 @@ const calibrated = (context: ResolveContext, family: 'CalRGB' | 'CalGray', param
 };
 
 const cacheKey = (value: PdfDirectObject | undefined, detail: string): string | undefined =>
-  value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)} ${detail}` : undefined;
+  value?.kind === 'reference' ? `${referenceKey(value)} ${detail}` : undefined;
 
 const icc = (context: ResolveContext, reference: PdfDirectObject | undefined): SourceSpace => {
   const key = cacheKey(reference, context.options.iccGray ?? 'convert');

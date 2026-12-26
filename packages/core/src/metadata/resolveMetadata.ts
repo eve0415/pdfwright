@@ -8,7 +8,7 @@ import type { ReadProperty, XmpValue } from './xmp/readXmp.ts';
 import type { ManagedValues } from './xmp/writeXmp.ts';
 
 import { parsePdfDate, pdfDateObject, pdfDateText } from '../date/pdfDate.ts';
-import { latin1 } from '../object/objectValues.ts';
+import { latin1, referenceLabel } from '../object/objectValues.ts';
 import { PdfDictionaryEntries, pdfName, pdfString } from '../object/pdfObject.ts';
 
 import { pdfTextString } from './documentInfo.ts';
@@ -124,7 +124,7 @@ const storedUnread = (stored: StoredInfo, key: MappedKey): string | undefined =>
     return String(entry.value);
   }
   if (entry?.kind === 'reference') {
-    return `${String(entry.objectNumber)} ${String(entry.generation)} R`;
+    return referenceLabel(entry);
   }
   return `a value of type ${value.kind === 'other' ? value.type : value.kind}`;
 };

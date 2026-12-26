@@ -18,13 +18,14 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { isSourceRefusal } from '../../error/workBudget.ts';
+import { referenceLabel } from '../../object/objectValues.ts';
 import { BoxReducer, exactWeights } from '../../resample/boxReducer.ts';
 import { rowBytes, unpackRow } from '../../resample/samples.ts';
 import { rowCacheSlots } from '../colour/renderColour.ts';
 import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
 import { CONVERSION_BYTES } from '../page/renderCharges.ts';
 import { errorReason } from '../page/renderWarnings.ts';
-import { namedReference, referenceSubject } from '../page/warningSubject.ts';
+import { namedReference } from '../page/warningSubject.ts';
 import { bandPixels, GeometryError } from '../path.ts';
 import { pastRenderBytes } from '../renderMemory.ts';
 
@@ -171,7 +172,7 @@ interface ImageNaming {
 const naming = (page: PageRender, image: ImagePaint): ImageNaming => {
   const { paint, shape } = image;
   if (shape.kind === 'image' && shape.reference !== undefined) {
-    return { subject: referenceSubject(shape.reference), name: `image ${namedReference(page.document, paint.resources, 'XObject', shape.reference)}` };
+    return { subject: referenceLabel(shape.reference), name: `image ${namedReference(page.document, paint.resources, 'XObject', shape.reference)}` };
   }
   const stream = paintStream(page.document, paint);
   return {

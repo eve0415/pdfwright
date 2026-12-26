@@ -5,7 +5,7 @@ import type { ObjectStore } from './objectStore.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { nameOf } from '../object/objectValues.ts';
+import { nameOf, referenceLabel } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 /** A page tree node and the node above it; nodes are shared, so a deep tree costs one link per node. */
@@ -43,9 +43,6 @@ const COUNT = pdfName('Count').bytes;
 
 // A node without Type is read as a page tree node when it has Kids, and as a page otherwise.
 const typeOf = (entries: PdfDictionaryEntries): string => nameOf(entries.get(TYPE)) ?? (entries.has(KIDS) ? 'Pages' : 'Page');
-
-/** `12 0 R`, as messages name an object. */
-export const referenceLabel = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
 
 /** The entries of the page or page tree node `reference` names, borrowed from the document, so that a caller only reads them; an object that is not a dictionary throws ParseError. */
 export const nodeEntries = (

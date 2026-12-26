@@ -8,7 +8,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deterministicPow } from '../number/deterministicMath.ts';
-import { numberOf } from '../object/objectValues.ts';
+import { numberOf, referenceKey } from '../object/objectValues.ts';
 import { entryNamed } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { optionalCurrentMeter } from '../operation/operation.ts';
@@ -292,8 +292,6 @@ const buildFunction = (object: PdfObject, resolve: FunctionResolver, recurse: (i
   };
   return Object.assign(evaluateClipped, { domain });
 };
-
-const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)}`;
 
 /**
  * Lists each indirect object a function graph is made of once: its function objects, indirect Functions arrays and indirect entry values.

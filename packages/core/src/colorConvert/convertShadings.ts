@@ -14,7 +14,7 @@ import type { ConvertedCmykFunction, StitchedChildren } from './stitchCmykFuncti
 
 import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { latin1 } from '../object/objectValues.ts';
+import { latin1, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
@@ -27,7 +27,7 @@ import { functionText } from './functionText.ts';
 import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { shadingIntents, useKey } from './paintScan.ts';
-import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
+import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { DEFAULT_TOLERANCE } from './sampleCmykFunction.ts';
 import { convertedBackground, convertedShadingFunction } from './shadingFunction.ts';
 import { planShadingSpace } from './shadingSpace.ts';

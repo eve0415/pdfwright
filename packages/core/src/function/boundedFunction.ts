@@ -1,10 +1,10 @@
-import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject } from '../object/pdfObject.ts';
 import type { CalculatorWord } from './calculatorFunction.ts';
 import type { EntryReader, FunctionResolver } from './pdfFunction.ts';
 
 import { largestValue, readBits } from '../bytes/readBits.ts';
 import { deterministicPow } from '../number/deterministicMath.ts';
-import { dictionaryOf } from '../object/objectValues.ts';
+import { dictionaryOf, referenceKey } from '../object/objectValues.ts';
 import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -458,8 +458,6 @@ const sampled = (
     return result;
   };
 };
-
-const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)}`;
 
 /**
  * Builds functions on bounds from function objects that a PDF function reader has built already, sharing one resolver as it does; a function outside the regular class gives undefined for every input.

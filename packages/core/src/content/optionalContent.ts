@@ -8,7 +8,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { unreadable } from '../error/unreadable.ts';
-import { nameOf } from '../object/objectValues.ts';
+import { nameOf, referenceKey, referenceLabel } from '../object/objectValues.ts';
 import { repeatsKey, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
@@ -245,8 +245,6 @@ const STATE_ENTRIES: ReadonlyMap<string, string> = new Map([
   ['Export', 'ExportState'],
 ]);
 
-const keyOf = (objectNumber: number, generation: number): string => `${String(objectNumber)} ${String(generation)}`;
-
 const recovery = (detail: string): InspectWarning => ({ code: 'optional-content', detail });
 
 const unreadableConfiguration = (warnings: ReadonlyArray<InspectWarning>): OptionalContentConfiguration => ({
@@ -322,7 +320,7 @@ export class Reads {
     if (this.objects.generationOf(value.objectNumber) !== value.generation) {
       return undefined;
     }
-    const key = keyOf(value.objectNumber, value.generation);
+    const key = referenceKey(value);
     const known = this.failures.get(key);
     if (known !== undefined) {
       failed(known);
@@ -407,7 +405,7 @@ const printCategories = (reads: Reads, entries: PdfDictionaryEntries, states: Re
     }
     const categories = new Set(reads.names(application.get(CATEGORY), failed));
     for (const group of reads.items(application.get(OCGS), failed)) {
-      const key = group.kind === 'reference' ? keyOf(group.objectNumber, group.generation) : undefined;
+      const key = group.kind === 'reference' ? referenceKey(group) : undefined;
       if (key === undefined || !states.has(key)) {
         continue;
       }
@@ -510,7 +508,7 @@ export const readConfiguration = (reads: Reads, value: PdfDirectObject | undefin
   // A group is listed by reference; a free or stale one lists nothing, since a membership naming it reads null. A selection turns on the listed groups it holds and turns off the others, as Table 101 has ON and OFF name groups by object number and generation.
   for (const group of groups) {
     if (group.kind === 'reference') {
-      const key = keyOf(group.objectNumber, group.generation);
+      const key = referenceKey(group);
       reads.takeEntry(states, key);
       states.set(key, selection === undefined ? (base === 'OFF' ? 'off' : 'on') : selection.on.has(key) ? 'on' : 'off');
     }
@@ -522,7 +520,7 @@ export const readConfiguration = (reads: Reads, value: PdfDirectObject | undefin
       [OFF, 'off'],
     ] as const) {
       for (const group of arrayItems(entries?.get(array))) {
-        const key = group.kind === 'reference' ? keyOf(group.objectNumber, group.generation) : undefined;
+        const key = group.kind === 'reference' ? referenceKey(group) : undefined;
         if (key !== undefined && states.has(key)) {
           states.set(key, state);
         }
@@ -606,7 +604,7 @@ export const selectedGroups = (value: unknown, refuse: SelectionRefusal): Select
     if (typeof generation !== 'number' || !Number.isInteger(generation) || generation < 0 || generation > 65_535) {
       throw refuse(`${path}.generation`, generation, 'an integer from 0 to 65535');
     }
-    keys.add(keyOf(objectNumber, generation));
+    keys.add(referenceKey({ kind, objectNumber, generation }));
   }
   return { kind: 'selection', on: keys };
 };
@@ -675,7 +673,7 @@ export class OptionalContent {
     if (configuration === undefined || value === undefined) {
       return NONE;
     }
-    const key = value.kind === 'reference' ? keyOf(value.objectNumber, value.generation) : undefined;
+    const key = value.kind === 'reference' ? referenceKey(value) : undefined;
     const known = key === undefined ? (value.kind === 'dictionary' ? this.byIdentity.get(value.entries) : undefined) : this.byReference.get(key);
     if (known !== undefined) {
       return known;
@@ -702,7 +700,7 @@ export class OptionalContent {
     if (configuration?.readable !== true || value === undefined) {
       return NO_GROUPS;
     }
-    const key = value.kind === 'reference' ? keyOf(value.objectNumber, value.generation) : undefined;
+    const key = value.kind === 'reference' ? referenceKey(value) : undefined;
     const known = key === undefined ? (value.kind === 'dictionary' ? this.groupsByIdentity.get(value.entries) : undefined) : this.groupsByReference.get(key);
     if (known !== undefined) {
       if (key === undefined ? value.kind === 'dictionary' && this.unreadableByIdentity.has(value.entries) : this.unreadableByReference.has(key)) {
@@ -790,7 +788,7 @@ export class OptionalContent {
   private addOperand(configuration: OptionalContentConfiguration, operand: PdfDirectObject, found: Set<string>, trace: Trace): void {
     const state = this.operand(configuration, operand, trace);
     if ((state === 'on' || state === 'off') && operand.kind === 'reference') {
-      found.add(keyOf(operand.objectNumber, operand.generation));
+      found.add(referenceKey(operand));
     }
   }
 
@@ -799,7 +797,7 @@ export class OptionalContent {
     if (value.kind !== 'reference') {
       return this.expressionArrayGroups(configuration, value);
     }
-    const key = keyOf(value.objectNumber, value.generation);
+    const key = referenceKey(value);
     const known = this.expressionGroups.get(key);
     if (known !== undefined) {
       return known;
@@ -862,7 +860,7 @@ export class OptionalContent {
     };
     // 7.3.10 reads a reference to an object that does not exist as null, which has no effect; the group or membership dictionary it named is lost, so what it hid is not known.
     if (value.kind === 'reference' && this.document.objects.generationOf(value.objectNumber) !== value.generation) {
-      return this.verdict(configuration, 'none', NOTE_BITS.missing, `object ${keyOf(value.objectNumber, value.generation)} R`);
+      return this.verdict(configuration, 'none', NOTE_BITS.missing, `object ${referenceLabel(value)}`);
     }
     const object = this.reads.read(value, failed);
     if (object?.kind === 'dictionary' && repeatsKeys(object.entries)) {
@@ -986,7 +984,7 @@ export class OptionalContent {
 
   // An operand of OCGs or of a visibility expression: a group's state, `absent` for null or a free, stale or unreadable reference, or `other`.
   private operand(configuration: OptionalContentConfiguration, value: PdfDirectObject, trace: Trace): State | 'absent' | 'other' {
-    const key = value.kind === 'reference' ? keyOf(value.objectNumber, value.generation) : undefined;
+    const key = value.kind === 'reference' ? referenceKey(value) : undefined;
     const known = this.knownGroup(key, trace);
     if (known !== undefined) {
       return known;
@@ -1073,7 +1071,7 @@ export class OptionalContent {
     if (value.kind !== 'reference') {
       return this.expressionArray(configuration, value, depth);
     }
-    const key = keyOf(value.objectNumber, value.generation);
+    const key = referenceKey(value);
     const entered = this.active.get(key);
     if (entered !== undefined) {
       return { ...MALFORMED, reached: entered };
