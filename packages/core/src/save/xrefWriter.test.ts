@@ -1,3 +1,4 @@
+import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { XrefEntry } from '../testing/xrefEntries.ts';
 import type { Entry } from './xrefWriter.ts';
@@ -264,6 +265,37 @@ describe('predicted cross-reference streams', () => {
   ])('writes an offset of %i in a second field as wide as it needs', (offset, head, rows) => {
     const entries = new Map([[1, entryOf(1, 1, offset, 0)]]);
     expect([predictedParts(entries, 2), readPredicted(entries, 2)]).toStrictEqual([[head, rows], filled(entries, 2).map(entry => asRead(entry))]);
+  });
+
+  it.each([
+    // A tag byte, a type, an offset of two bytes and a generation of two: 10,922 rows a piece.
+    ['stream', 21_843, 1, predictedCoveringStream],
+    ['stream', 21_844, 2, predictedCoveringStream],
+    // 3,277 lines of 20 bytes a piece.
+    [
+      'table',
+      6553,
+      1,
+      (entries: ReadonlyMap<number, Entry>, size: number, meter: Pick<WorkMeter, 'poll'>): void => {
+        writeCoveringTable(new ByteWriter(), entries, size, meter);
+      },
+    ],
+    [
+      'table',
+      6554,
+      2,
+      (entries: ReadonlyMap<number, Entry>, size: number, meter: Pick<WorkMeter, 'poll'>): void => {
+        writeCoveringTable(new ByteWriter(), entries, size, meter);
+      },
+    ],
+  ] as const)('asks whether to stop after each 64 KiB of rows: a %s of %i, %i times', (_, size, times, write) => {
+    let asked = 0;
+    write(new Map([[5, entryOf(5, 1, 300, 0)]]), size, {
+      poll: () => {
+        asked++;
+      },
+    });
+    expect(asked).toBe(times);
   });
 
   it('gives an entry at size no row and no width', () => {

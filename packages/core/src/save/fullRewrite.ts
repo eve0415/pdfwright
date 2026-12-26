@@ -33,7 +33,7 @@ import { canPackValue, indirectLengthNumber, MAX_MEMBER_BYTES, packObjectCandida
 import { originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
 import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './trailerCopy.ts';
-import { idArray, MAX_TABLE_GENERATION, MAX_TABLE_OFFSET, predictedCoveringStream, writeCoveringTable } from './xrefWriter.ts';
+import { idArray, MAX_TABLE_GENERATION, MAX_TABLE_OFFSET, predictedCoveringStream, UNUSED_ROW_CHARGE, writeCoveringTable } from './xrefWriter.ts';
 
 const TYPE = pdfName('Type').bytes;
 const LINEARIZED = pdfName('Linearized').bytes;
@@ -566,7 +566,7 @@ export class FullRewriter {
   }
 
   private writeCrossReferenceStream(xrefNumber: number, offset: number, dictionary: PdfDictionaryEntries, generate: boolean): number | SaveWarning {
-    const { data, dictionary: fields } = predictedCoveringStream(this.entries, xrefNumber + 1);
+    const { data, dictionary: fields } = predictedCoveringStream(this.entries, xrefNumber + 1, currentMeter());
     for (const [key, value] of fields) {
       dictionary.set(key, value);
     }
@@ -642,9 +642,22 @@ export class FullRewriter {
     if (xrefNumber !== undefined) {
       this.entries.set(xrefNumber, { objectNumber: xrefNumber, type: 1, field: offset, generation: 0 });
     }
+    // The objects the rewrite read and left out were charged when they were read, so only the numbers the source has no object for are charged here, once for the layout kept, and refused before their rows are generated when the allowance has no room for them.
+    let left = 0;
+    for (const number of this.input.store.index.inUse()) {
+      if (number < size && !this.entries.has(number)) {
+        left++;
+      }
+    }
+    const meter = currentMeter();
+    const charge = (unused - left) * UNUSED_ROW_CHARGE;
+    if (charge > meter.remaining) {
+      meter.refuse();
+    }
     const trailer = this.trailer(size);
     if (xrefNumber === undefined) {
-      writeCoveringTable(emitter.writer, this.entries, size);
+      writeCoveringTable(emitter.writer, this.entries, size, meter);
+      meter.charge(charge);
       const pair = this.identifier(this.serializeDictionary(trailer));
       if (pair !== undefined) {
         trailer.set(TRAILER_KEYS.id, idArray(pair));
@@ -655,7 +668,11 @@ export class FullRewriter {
     }
     // Table 17, Index: "Default value: [0 Size]", the range the stream covers, so it is left out.
     const dictionary = parsedDictionaryEntries([[TYPE, pdfName('XRef')], ...trailer.entries()]);
-    return this.writeCrossReferenceStream(xrefNumber, offset, dictionary, generate);
+    const written = this.writeCrossReferenceStream(xrefNumber, offset, dictionary, generate);
+    if (typeof written === 'number') {
+      meter.charge(charge);
+    }
+    return written;
   }
 
   private writeLayout(packed: PackedObjects<RewriteCandidate> | undefined, reread?: OperationBudgets): SaveWarning | undefined {

@@ -16,6 +16,7 @@ import { pt } from '../length/length.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { FullRewriter } from './fullRewrite.ts';
@@ -108,6 +109,20 @@ const sparse = (high: number): Uint8Array =>
     ],
     { header: '%PDF-1.4' },
   ).bytes;
+
+// How often a full save of a file whose last object is numbered `high` asks shouldStop.
+const stopsAsked = (high: number): number => {
+  let asked = 0;
+  const document = loadDocument(highStream(high), {
+    shouldStop: () => {
+      asked++;
+      return false;
+    },
+  });
+  asked = 0;
+  document.save({ mode: 'full' });
+  return asked;
+};
 
 describe('full rewrite', () => {
   it('covers every object number up to a high one with a compressed cross-reference stream', () => {
@@ -205,6 +220,30 @@ describe('full rewrite', () => {
   });
 
   // The rewrite numbers its cross-reference stream one above the highest number it writes, so a file that uses object 2147483647 would need object 2147483648; the source's own cross-reference streams are left out and take no number.
+  it('asks to stop while it writes entries for unused numbers', () => {
+    // At the start, after three pieces of 10,922 rows of 6 bytes, and as the charge for the 39,995 unused numbers passes a multiple of 65,536.
+    expect([stopsAsked(5), stopsAsked(40_000)]).toStrictEqual([1, 5]);
+  });
+
+  it.each([
+    ['cross-reference stream', highStream],
+    ['classic table', sparse],
+  ])('charges 32 for each unused number in a %s and refuses the save one byte under its charge', (_, source) => {
+    const charged = (high: number): number => {
+      const document = loadDocument(source(high));
+      return withDocumentOperation(document, () => {
+        document.save({ mode: 'full' });
+        return currentMeter().used;
+      });
+    };
+    const charge = charged(2005);
+    expect(charge - charged(1005)).toBe(1000 * 32);
+    const under = (maxProcessedBytes: number): LoadedDocument =>
+      loadDocument(source(2005), { maxProcessedBytes, maxLoadProcessedBytes: Number.MAX_SAFE_INTEGER });
+    expect(under(charge).save({ mode: 'full' }).mode).toBe('full');
+    expect(() => under(charge - 1).save({ mode: 'full' })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
   it('refuses a cross-reference stream numbered above 2147483647 and rewrites a file whose own cross-reference stream has that number', () => {
     expect(() => loadDocument(highStream(2_147_483_647)).save({ mode: 'full' })).toThrow(InvalidArgumentError);
     expect(() => loadDocument(highStream(2_147_483_647)).save({ mode: 'full' })).toThrow(expect.objectContaining({ reason: 'object-number-limit' }));
