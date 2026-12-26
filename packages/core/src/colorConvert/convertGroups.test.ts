@@ -858,7 +858,8 @@ describe('transparency group conversion', () => {
   });
 
   it.each([
-    { name: 'a blend-mode array that names a separable mode', state: '<</BM[/Normal/Multiply]>>', changes: { blendMode: 1, alpha: 0, softMask: 0 } },
+    { name: 'no blend mode for an array whose first one is Normal', state: '<</BM[/Normal/Multiply]>>', changes: { blendMode: 0, alpha: 0, softMask: 0 } },
+    { name: 'a blend-mode array whose first one is separable', state: '<</BM[/Multiply/Normal]>>', changes: { blendMode: 1, alpha: 0, softMask: 0 } },
     { name: 'the Compatible blend mode', state: '<</BM/Compatible>>', changes: { blendMode: 0, alpha: 0, softMask: 0 } },
     { name: 'an opaque fill alpha', state: '<</ca 1>>', changes: { blendMode: 0, alpha: 0, softMask: 0 } },
     { name: 'a fill alpha just below 1', state: '<</ca 0.999>>', changes: { blendMode: 0, alpha: 1, softMask: 0 } },
