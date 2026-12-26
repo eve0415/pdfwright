@@ -43,7 +43,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
 
-import { MAX_COLORANT_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
+import { MAX_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
 import { KEPT_SPACES_HELD, RenderColours } from './colour/renderColour.ts';
 import { compositeOntoPaper } from './composite.ts';
 import { ImageReads } from './image/imageReads.ts';
@@ -196,7 +196,7 @@ const sizeOf = (value: unknown): RenderSize => {
 
 // An option refused whose value is a string, quoted where it has at most 127 code units and otherwise shown by its length alone, so that the message does not grow with the string.
 const refusedString = (name: string, value: string, expected: string): InvalidArgumentError =>
-  value.length > MAX_COLORANT_NAME_BYTES
+  value.length > MAX_NAME_BYTES
     ? new InvalidArgumentError(
         `renderPage: ${name}, a string of ${String(value.length)} UTF-16 code units, is not ${expected}`,
         'render-options',
@@ -237,8 +237,8 @@ const omittedNames = (value: unknown): Array<Uint8Array> | undefined => {
     let bytes: Uint8Array;
     if (typeof item === 'string') {
       // UTF-8 has at least one byte for each UTF-16 code unit, so a longer string is refused before it is encoded.
-      if (item.length > MAX_COLORANT_NAME_BYTES) {
-        throw refusedString(name, item, `a colorant name of at most ${String(MAX_COLORANT_NAME_BYTES)} bytes`);
+      if (item.length > MAX_NAME_BYTES) {
+        throw refusedString(name, item, `a colorant name of at most ${String(MAX_NAME_BYTES)} bytes`);
       }
       if (!item.isWellFormed()) {
         throw refused(name, item, 'a well-formed string');
@@ -247,15 +247,15 @@ const omittedNames = (value: unknown): Array<Uint8Array> | undefined => {
     } else if (isUint8Array(item)) {
       // The bytes are read through the intrinsic typed array getters, so that a subclass or an overridden property cannot change the length checked or what is copied.
       const view = borrowedName(name, item);
-      if (view.length > MAX_COLORANT_NAME_BYTES) {
-        throw refused(name, item, `a colorant name of at most ${String(MAX_COLORANT_NAME_BYTES)} bytes`);
+      if (view.length > MAX_NAME_BYTES) {
+        throw refused(name, item, `a colorant name of at most ${String(MAX_NAME_BYTES)} bytes`);
       }
       bytes = view.slice();
     } else {
       throw refused(name, item, 'a string or a Uint8Array');
     }
-    if (bytes.length > MAX_COLORANT_NAME_BYTES) {
-      throw refused(name, item, `a colorant name of at most ${String(MAX_COLORANT_NAME_BYTES)} bytes`);
+    if (bytes.length > MAX_NAME_BYTES) {
+      throw refused(name, item, `a colorant name of at most ${String(MAX_NAME_BYTES)} bytes`);
     }
     names.push(bytes);
   }

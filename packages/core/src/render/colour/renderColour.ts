@@ -16,6 +16,7 @@ import { createColorTransform } from '../../color/createColorTransform.ts';
 import { D50, labToXyz } from '../../color/pcs.ts';
 import { destinationEvaluator } from '../../color/profilePipeline.ts';
 import { srgbColorSource } from '../../color/srgbSource.ts';
+import { MAX_SPACE_DEPTH } from '../../colorConvert/sourceSpace.ts';
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { HeldMirror, TakenCount } from '../../error/heldCount.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -28,7 +29,7 @@ import { decodedDataOrError } from '../../filter/readStream.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../../icc/iccStructure.ts';
 import { nameIs } from '../../object/nameBytes.ts';
-import { dictionaryOf, latin1, nameEquals, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, latin1, nameEquals, numberOf, referenceKey } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { BuildBytes, builtFunctions, rethrowUndecodable } from '../functionBuild.ts';
@@ -36,6 +37,7 @@ import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../kep
 import { errorReason, quotedName } from '../page/renderWarnings.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
+import { MAX_NAME_BYTES } from './omittedColorants.ts';
 
 /** Something the resolver could not use as written, and what it did instead; it never throws for a damaged colour space or profile, except one whose reading passes a resource limit. */
 export interface RenderColourWarning {
@@ -136,12 +138,8 @@ export const rowCacheSlots = (pixels: number | undefined): number => {
 };
 // The warnings one resolver records, each kind and detail once.
 const MAX_WARNINGS = 1024;
-// ISO 32000-1:2008, C.2, Table C.1: the longest name a conforming reader need accept, which every colour space family is within, so a longer name is no family and is not kept under its name.
-const MAX_NAME_BYTES = 127;
 // The characters a warning's detail keeps; a family name may run to the lexer's token limit.
 const DETAIL_CHARACTERS = 256;
-// How deep colour spaces may nest within one another, as conversion to CMYK allows.
-const MAX_SPACE_DEPTH = 32;
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const ROOT = pdfName('Root').bytes;
@@ -476,16 +474,9 @@ const foundIn = (kept: KeptSpaces | undefined, key: PdfObject | string, at: stri
   }
   return { resolved: UNREADABLE, height: refused.height, alone: refused.alone };
 };
-// A space that paints nothing, of `components` components, whose samples are indices into a lookup when `readsIndices`.
-const none = (components: number, readsIndices: boolean): Resolved => ({
-  space: { kind: 'none', components, readsIndices },
-  converter: undefined,
-  bytes: 0,
-  profiles: [],
-});
-// A space whose colorants are left out, of `components` components, whose samples are indices into a lookup when `readsIndices`.
-const omitted = (components: number, readsIndices: boolean): Resolved => ({
-  space: { kind: 'omitted', components, readsIndices },
+// A space that paints nothing (`none`) or whose colorants are left out (`omitted`), of `components` components, whose samples are indices into a lookup when `readsIndices`.
+const unpainted = (kind: 'none' | 'omitted', components: number, readsIndices: boolean): Resolved => ({
+  space: { kind, components, readsIndices },
   converter: undefined,
   bytes: 0,
   profiles: [],
@@ -1063,7 +1054,7 @@ export class RenderColours {
       return object;
     }
     if (reference !== undefined) {
-      const key = `${String(this.document.objects.objectRevision)} ${String(reference.objectNumber)} ${String(reference.generation)}`;
+      const key = `${String(this.document.objects.objectRevision)} ${referenceKey(reference)}`;
       const first = reading.first.get(key);
       if (first !== undefined) {
         return first;
@@ -1265,7 +1256,7 @@ export class RenderColours {
       // A named space's Default space is named by its key in the ColorSpace dictionary and its reference, or one that is not an indirect object by its key and the content stream whose resources list it, since streams may each list a different Default space.
       const key = `/${latin1(DEFAULT_KEYS[family])}`;
       const { stream } = this;
-      const referenced = value?.kind === 'reference' ? `${key} (${String(value.objectNumber)} ${String(value.generation)} R)` : undefined;
+      const referenced = value?.kind === 'reference' ? `${key} (${referenceKey(value)} R)` : undefined;
       const naming =
         this.naming === undefined
           ? undefined
@@ -1543,8 +1534,8 @@ export class RenderColours {
       return UNREADABLE;
     }
     const given = this.numbers(dictionary.get(RANGE), components * 2);
-    const referenceKey = value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)} ${given?.join(' ') ?? 'default'}` : undefined;
-    const known = referenceKey === undefined ? undefined : this.ledger.profile(referenceKey);
+    const profileKey = value?.kind === 'reference' ? `${referenceKey(value)} ${given?.join(' ') ?? 'default'}` : undefined;
+    const known = profileKey === undefined ? undefined : this.ledger.profile(profileKey);
     if (known !== undefined) {
       // A profile found kept counts the decoded bytes decoding it would count, so that a space sharing it with a kept space counts what it counts alone; they are bytes the kept spaces hold, so they drop none of them. Its parsed size needs no check: a space that kept it counted it within KEPT_SPACE_BYTES, and no other kept space is counted in the build of a space that reads a profile.
       this.count(known.decoded, known.decoded);
@@ -1565,9 +1556,9 @@ export class RenderColours {
       // Table 66 requires Range to match the profile, so a profile whose data is Lab takes the range of Lab values, L* from 0 to 100 and a* and b* from -128 to 127, when Range is absent.
       const ranges = given ?? (profile.header.colorSpace === 'Lab' ? LAB_DATA_RANGES : unitRanges(components));
       const converter = this.transform({ kind: 'icc', profile }, components, ranges);
-      return referenceKey === undefined
+      return profileKey === undefined
         ? { space: colourSpace(converter, this.converted), converter, bytes, profiles: [] }
-        : { space: colourSpace(converter, this.converted), converter, bytes: 0, profiles: [{ key: referenceKey, converter, bytes, decoded: data.byteLength }] };
+        : { space: colourSpace(converter, this.converted), converter, bytes: 0, profiles: [{ key: profileKey, converter, bytes, decoded: data.byteLength }] };
     } catch (error: unknown) {
       if (!unusable(error)) {
         throw error;
@@ -1671,10 +1662,10 @@ export class RenderColours {
     // ISO 32000-1:2008, 8.6.6.3: [/Indexed base hival lookup]; the base's Default space applies (8.6.5.6).
     const base = this.resolved(items[1], resources, { depth: scope.depth + 1, defaults: scope.defaults });
     if (base.space.kind === 'none') {
-      return none(1, true);
+      return unpainted('none', 1, true);
     }
     if (base.space.kind === 'omitted') {
-      return omitted(1, true);
+      return unpainted('omitted', 1, true);
     }
     const hivalRead = this.readOrError(items[2]);
     const hival = objectOf(hivalRead);
@@ -1730,7 +1721,7 @@ export class RenderColours {
         }
         // 8.6.6.3: an index "shall be rounded to the nearest integer" and one outside 0 to hival "adjusted to the nearest value within that range".
         const index = Math.floor(clamped(values[0] ?? 0, 0, hival.value) + 0.5);
-        return palette[Math.min(index, hival.value)] ?? 0;
+        return palette[index] ?? 0;
       },
     };
     return { space: colourSpace(converter, this.converted), converter, bytes, kept, profiles: base.profiles };
@@ -1763,10 +1754,10 @@ export class RenderColours {
     if (family === 'Separation') {
       // ISO 32000-1:2008, 8.6.6.4: None "shall never produce any visible output", and All applies the tint "to all available colorants at once", the alternate space and tint transform ignored for both; on sRGB, every colorant at the tint is the grey 1 − tint, as Ghostscript 10.05.1 draws it.
       if (colorants[0] === 'None') {
-        return none(1, false);
+        return unpainted('none', 1, false);
       }
       if (omission?.kind === 'whole') {
-        return omitted(1, false);
+        return unpainted('omitted', 1, false);
       }
       if (colorants[0] === 'All') {
         const converter: Converter = {
@@ -1779,10 +1770,10 @@ export class RenderColours {
     }
     // 8.6.6.5: a None component "shall never be painted", so a DeviceN space of None components alone paints nothing, as a Separation None does.
     if (colorants.every(name => name === 'None')) {
-      return none(colorants.length, false);
+      return unpainted('none', colorants.length, false);
     }
     if (omission?.kind === 'whole') {
-      return omitted(colorants.length, false);
+      return unpainted('omitted', colorants.length, false);
     }
     // 8.6.6.4 and 8.6.6.5: a device without the colorants paints the alternate space's colour the tint transform gives, which compositing in sRGB always does; the alternate's Default space then applies, the alternate being "actually selected" (8.6.5.6).
     // The alternate is a conversion, not a paint, so it is resolved with the named colorants drawn (NamedColorants `drawn`), and an alternate that is itself a space of colorants, which 8.6.6.4 and 8.6.6.5 forbid, is never left out.
@@ -1980,26 +1971,15 @@ export class RenderColours {
 
   // The object `value` names, not counted, since nothing kept holds what these reads find: undefined for an absent or null one, and `unreadable` for one that cannot be read.
   private attempt(value: PdfObject | undefined): PdfObject | undefined | 'unreadable' {
-    if (value?.kind !== 'reference') {
-      return value?.kind === 'null' ? undefined : value;
-    }
-    let object: PdfObject | undefined;
-    try {
-      object = this.document.objects.deref(value);
-    } catch (error: unknown) {
-      if (!unreadable(error)) {
-        throw error;
-      }
+    const object = this.uncountedOrError(value);
+    if (unreadable(object)) {
       return 'unreadable';
     }
-    if (object === undefined || object.kind === 'null') {
-      return undefined;
-    }
-    return object;
+    return object?.kind === 'null' ? undefined : object;
   }
 }
 
-const keyOf = (value: PdfObject): string | undefined => (value.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)}` : undefined);
+const keyOf = (value: PdfObject): string | undefined => (value.kind === 'reference' ? referenceKey(value) : undefined);
 
 interface Scope {
   readonly depth: number;

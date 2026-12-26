@@ -14,6 +14,9 @@ import { parseIccProfile } from '../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
+/** How deep colour spaces may nest within one another, in conversion to CMYK and in rendering. */
+export const MAX_SPACE_DEPTH = 32;
+
 export type SourceSpace =
   | { readonly kind: 'rgb'; readonly source: ColorSource }
   | { readonly kind: 'gray'; readonly source: ColorSource }
@@ -288,8 +291,8 @@ const special = (
 };
 
 const resolve: Resolver = (context, value) => {
-  if (context.depth > 32) {
-    throw new ResourceLimitError('color-space-depth', 'colour-space resource nesting exceeds 32 levels');
+  if (context.depth > MAX_SPACE_DEPTH) {
+    throw new ResourceLimitError('color-space-depth', `colour-space resource nesting exceeds ${String(MAX_SPACE_DEPTH)} levels`);
   }
   const found = deref(context, value);
   if (found?.kind === 'name') {
