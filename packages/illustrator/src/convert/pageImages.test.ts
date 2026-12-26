@@ -463,6 +463,13 @@ describe('convertPageToItems images', () => {
       ).toStrictEqual(placed([raster({ space: 'spot', spot: GOLD, samples: new Uint8Array(samples) }, opaque(width), AT_10_40, [width, 1])]));
     });
 
+    it('decodes each component of a pixel by its own pair of Decode', () => {
+      const entries = '/Width 2/Height 1/BitsPerComponent 4/Decode[1 0 0 1 0 1 1 0]/ColorSpace/DeviceCMYK';
+      expect(convert(drawn(entries, [0x12, 0x34, 0x56, 0x78])).placements).toStrictEqual(
+        placed([cmykRaster([238, 34, 51, 187, 170, 102, 119, 119], undefined, AT_10_40, [2, 1])]),
+      );
+    });
+
     it('looks the codes of a 2-bit Indexed image up in its table, under a Decode that reverses the indices', () => {
       // Decode [3 0] reads code c as index 3 − c.
       const table = '<000000ff 00ff0000 ff000000 0000ff00>';

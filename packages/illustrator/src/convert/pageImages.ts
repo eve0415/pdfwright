@@ -419,15 +419,50 @@ const codeAt = (row: Uint8Array, index: number, bits: number): number => {
   return ((row[bit >> 3] ?? 0) >> (8 - bits - (bit & 7))) & ((1 << bits) - 1);
 };
 
-// A plane of `outputs` bytes a sample of the image `rows`, reserved within the call's raster allowance before any row is read and filled from each row as it is read: each sample's codes, one for each component, go through `expand`, which writes the sample's bytes at `at`. `image-data` where the rows end before the last one, with the plane's bytes given back, as they are when a read throws; `image-samples` where a code has no byte, only once every row has been read, so that damaged or truncated data is refused as such first.
-const plane = (
-  reads: ImageReads,
-  rows: ImageRows,
-  outputs: number,
-  what: string,
-  expand: (codes: (component: number) => number, output: Uint8Array, at: number) => boolean,
-): Uint8Array | 'image-data' | 'image-samples' => {
-  const { width, height, components, bitsPerComponent } = rows;
+// Writes the bytes of one row's pixels to `output` from `at` on, or gives false at a code that has no byte.
+type RowExpander = (row: Uint8Array, output: Uint8Array, at: number) => boolean;
+
+// What `levels` gives for the codes of each component, one component after the other, -1 where a code has no level, so that a row is expanded by lookups alone.
+const levelTable = (tables: ReadonlyArray<ReadonlyArray<number | undefined>>): Int16Array => Int16Array.from(tables.flat(), level => level ?? -1);
+
+// Expands rows of `samples` samples, `components` a pixel, to the level each code has in `table`.
+const levelExpander = (table: Int16Array, samples: number, components: number, bits: number): RowExpander => {
+  const mask = components - 1;
+  return (row, output, at) => {
+    for (let index = 0; index < samples; index++) {
+      // An image has one component or four here, so the mask gives the component a sample is of.
+      const level = table[((index & mask) << bits) + codeAt(row, index, bits)] ?? -1;
+      if (level < 0) {
+        return false;
+      }
+      output[at + index] = level;
+    }
+    return true;
+  };
+};
+
+// Expands rows of `width` codes through `table` to indices, and those to the four bytes each has in `lookup`.
+const indexExpander =
+  (table: Int16Array, lookup: Uint8Array, width: number, bits: number): RowExpander =>
+  (row, output, at) => {
+    for (let x = 0; x < width; x++) {
+      const index = table[codeAt(row, x, bits)] ?? -1;
+      if (index < 0) {
+        return false;
+      }
+      const from = index * 4;
+      const to = at + x * 4;
+      output[to] = lookup[from] ?? 0;
+      output[to + 1] = lookup[from + 1] ?? 0;
+      output[to + 2] = lookup[from + 2] ?? 0;
+      output[to + 3] = lookup[from + 3] ?? 0;
+    }
+    return true;
+  };
+
+// A plane of `outputs` bytes a pixel of the image `rows`, reserved within the call's raster allowance before any row is read and filled by `expand` from each row as it is read. `image-data` where the rows end before the last one, with the plane's bytes given back, as they are when a read throws; `image-samples` where a code has no byte, only once every row has been read, so that damaged or truncated data is refused as such first.
+const plane = (reads: ImageReads, rows: ImageRows, outputs: number, what: string, expand: RowExpander): Uint8Array | 'image-data' | 'image-samples' => {
+  const { width, height } = rows;
   const length = width * height * outputs;
   const output = reads.allocate(length, what);
   let y = 0;
@@ -435,8 +470,8 @@ const plane = (
   let kept = false;
   try {
     for (const row of rows) {
-      for (let x = 0; coded && y < height && x < width; x++) {
-        coded = expand(component => codeAt(row, x * components + component, bitsPerComponent), output, (y * width + x) * outputs);
+      if (coded && y < height) {
+        coded = expand(row, output, y * width * outputs);
       }
       y++;
     }
@@ -546,12 +581,8 @@ const softMaskAlpha = (
   if (pair === undefined) {
     return 'image-samples';
   }
-  const table = levels(rows.bitsPerComponent, pair, 255, 255);
-  const alpha = plane(reads, rows, 1, 'raster alpha', (codes, output, at) => {
-    const level = table[codes(0)];
-    output[at] = level ?? 0;
-    return level !== undefined;
-  });
+  const table = levelTable([levels(rows.bitsPerComponent, pair, 255, 255)]);
+  const alpha = plane(reads, rows, 1, 'raster alpha', levelExpander(table, width, 1, rows.bitsPerComponent));
   return typeof alpha === 'string' ? alpha : { alpha, opaque: false };
 };
 
@@ -568,15 +599,12 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   if (imageMask?.kind === 'boolean' && imageMask.value) {
     // ISO 32000-1:2008, 8.9.6.2: a sample of 0 paints, or of 1 under Decode [1 0].
     const [pair] = decodePairs(document, dictionary, [[0, 1]]) ?? [];
-    const painting = pair?.[0] === 0 && pair[1] === 1 ? 0 : pair?.[0] === 1 && pair[1] === 0 ? 1 : undefined;
-    if (painting === undefined) {
+    const table = pair?.[0] === 0 && pair[1] === 1 ? Int16Array.of(255, 0) : pair?.[0] === 1 && pair[1] === 0 ? Int16Array.of(0, 255) : undefined;
+    if (table === undefined) {
       return 'image-samples';
     }
     const rows = reads.rows(reference);
-    const alpha = plane(reads, rows, 1, 'raster alpha', (codes, output, at) => {
-      output[at] = codes(0) === painting ? 255 : 0;
-      return true;
-    });
+    const alpha = plane(reads, rows, 1, 'raster alpha', levelExpander(table, rows.width, 1, rows.bitsPerComponent));
     return typeof alpha === 'string' ? alpha : pageImage(reads, rows.width, rows.height, { kind: 'mask' }, undefined, NO_SAMPLES, alpha, false);
   }
   const model = modelOf(document, reads, dictionary.get(COLOR_SPACE));
@@ -595,7 +623,9 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   if (pairs === undefined) {
     return 'image-samples';
   }
-  const tables = pairs.map(pair => (model.kind === 'indexed' ? levels(bitsPerComponent, pair, 1, model.hival) : levels(bitsPerComponent, pair, 255, 255)));
+  const table = levelTable(
+    pairs.map(pair => (model.kind === 'indexed' ? levels(bitsPerComponent, pair, 1, model.hival) : levels(bitsPerComponent, pair, 255, 255))),
+  );
   const alpha = softMaskAlpha(document, reads, dictionary, width, height);
   if (typeof alpha === 'string') {
     return alpha;
@@ -606,24 +636,8 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   try {
     samples =
       model.kind === 'indexed'
-        ? plane(reads, rows, 4, 'raster samples', (codes, output, at) => {
-            const index = tables[0]?.[codes(0)];
-            if (index === undefined) {
-              return false;
-            }
-            output.set(model.lookup.subarray(index * 4, index * 4 + 4), at);
-            return true;
-          })
-        : plane(reads, rows, components, 'raster samples', (codes, output, at) => {
-            for (let component = 0; component < components; component++) {
-              const level = tables[component]?.[codes(component)];
-              if (level === undefined) {
-                return false;
-              }
-              output[at + component] = level;
-            }
-            return true;
-          });
+        ? plane(reads, rows, 4, 'raster samples', indexExpander(table, model.lookup, width, bitsPerComponent))
+        : plane(reads, rows, components, 'raster samples', levelExpander(table, width * components, components, bitsPerComponent));
     kept = samples !== 'image-data';
   } finally {
     if (!kept) {
@@ -636,8 +650,11 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   // A spot image is linearized where the tint transform is not linear at a level its samples hold, each level judged once.
   let approximation: PageImage['approximation'] = model.kind !== 'spot' && model.icc ? 'icc-profile-dropped' : undefined;
   if (model.kind === 'spot') {
-    const held = new Set(samples);
-    if ([...held].some(level => !model.transform.linearAt(reads, level))) {
+    const held = new Uint8Array(256);
+    for (const level of samples) {
+      held[level] = 1;
+    }
+    if (held.some((seen, level) => seen === 1 && !model.transform.linearAt(reads, level))) {
       approximation = 'tint-transform-linearized';
     }
   }
