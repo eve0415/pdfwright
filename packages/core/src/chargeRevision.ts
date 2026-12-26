@@ -105,5 +105,7 @@
  * They include `renderPage` of a curve 9 points wide with miter joins that turns gently, whose outline is offset along each side and whose vertices inside the curve connect there as a round join connects them.
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
+ * They include `placePage` of a page whose graphics states, fonts, groups, radio groups, usage applications and output intents share arrays and strings, each read and charged once.
+ * They include `placePage` under a selection of a page painting a tiling pattern whose Resources give one graphics state several names, the state holding a Type 3 font whose Resources change, which is copied once.
  */
-export const CHARGE_REVISION: number = 95;
+export const CHARGE_REVISION: number = 96;

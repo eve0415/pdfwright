@@ -528,7 +528,7 @@ const placeChain = (bytes: Uint8Array, options: LoadOptions = {}) => {
 };
 
 // What placing page 0 of `fontChain(84, '', CHAIN_TEXT, 'deepest')`, the chain of 84 fonts of which only the deepest Resources are pruned, under a selection that turns every group off charges a budget on its source.
-const FONT_CHAIN_CHARGE = 1_260_199;
+const FONT_CHAIN_CHARGE = 1_399_975;
 // Places page 0 of that chain in a new document under a selection that turns every group off, under a budget of `maxProcessedBytes` on the source.
 const placeDeepChain = (maxProcessedBytes: number): void => {
   const source = loadDocument(fontChain(84, '', CHAIN_TEXT, 'deepest'));

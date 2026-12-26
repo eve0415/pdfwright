@@ -327,6 +327,8 @@ const expectedInputs = {
   selectionMembershipSource: '686b1897c7e325abdbf87a25a57777b9747aca984c171d40c7430c95982fbd1c',
   selectionFontChainSource: 'd15b80ca4425d2d1a58e01643a89b072236db57a60a69123d8a0b81726d88983',
   selectionDeepFontChainSource: 'fc87ad46b0b2b79da723b7ed656e7971b051b2d7b383427a401a737a07ae6ea0',
+  selectionSharedStateSource: '54b8e3740ae0990e6ccb7c4dc56d585fdd73280874544371076a15f0f2c2ebba',
+  sharedPlacementSource: '91f9924a636eaaf341129cd46e47cd0583d477e0f412b048c9ace5eefb38baf9',
   clipGroupsSource: '651d692c6786d3af6176994f5b6ed005e3243a7031bdebc624e33a80cc64ee88',
   lostTextClipSource: 'd6da984ec9ac9a73ba727cdf7e6b6d67b1fccbaedc4d8fe4fc919774c9469b3d',
   paintGroupsSource: '2faed7479db7eb822dd93e3601a3be0a0281310b5dc97599a2f6ee4d8a9c9b1a',
@@ -1321,6 +1323,61 @@ const fontChainSource = (links: number, pruned: 'every' | 'deepest' = 'every'): 
               ? `<</Font<</F0 ${chainFont(index + 1)}>>${pruned === 'every' ? '/Properties<</X<<>>>>' : ''}>>`
               : '<</ColorSpace<</CS[/Indexed/DeviceRGB 0<000000>]>>/Properties<</X<<>>>>>>',
         })),
+      ],
+    },
+  ]).bytes;
+
+// A page whose two graphics states name one BM array, whose two Type 0 fonts name one array of descendant fonts and whose two groups, one of them with two intents, name one string, in a document whose radio groups and usage applications name one array of those groups twice and that lists one output intent twice.
+const sharedPlacementSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        {
+          number: 1,
+          body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[20 0 R 21 0 R]/D<</RBGroups[25 0 R 25 0 R]/AS[<</Event/Print/Category[/Print]/OCGs 25 0 R>><</Event/Print/Category[/Print]/OCGs 25 0 R>>]>>>>/OutputIntents[24 0 R 24 0 R]>>',
+        },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</ExtGState<</G<</BM 7 0 R>>/H<</BM 7 0 R>>>>/Font<</F 8 0 R/K 9 0 R>>/Properties<</A 20 0 R/B 21 0 R>>>>>>',
+        },
+        { number: 7, body: '[/Normal/Compatible/Normal]' },
+        { number: 8, body: '<</Type/Font/Subtype/Type0/BaseFont/F/DescendantFonts 10 0 R>>' },
+        { number: 9, body: '<</Type/Font/Subtype/Type0/BaseFont/F/DescendantFonts 10 0 R>>' },
+        { number: 10, body: '[11 0 R]' },
+        { number: 11, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/F>>' },
+        { number: 20, body: '<</Type/OCG/Name 23 0 R/Intent[/View/Design]>>' },
+        { number: 21, body: '<</Type/OCG/Name 23 0 R>>' },
+        { number: 23, body: '(Shared)' },
+        { number: 24, body: '<</S/GTS_PDFX/OutputConditionIdentifier(FOGRA39)>>' },
+        { number: 25, body: '[20 0 R 21 0 R]' },
+      ],
+    },
+  ]).bytes;
+
+// A page painting tiling pattern 6, copied unfiltered, whose content selects G and H of the four names its Resources give graphics state 7, which holds a Type 3 font whose Resources lose a property list, for a placement under a selection.
+const selectionSharedStateSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Pattern<</P 6 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', '/Pattern cs /P scn 0 0 100 100 re f') },
+        {
+          number: 6,
+          body: streamBody(
+            '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources<</ExtGState<</G 7 0 R/H 7 0 R/I 7 0 R/J 7 0 R>>>>',
+            '/G gs /H gs 0 0 5 5 re f',
+          ),
+        },
+        { number: 7, body: `<</LW 1/Font[${chainFont(0)} 1]>>` },
+        { number: 9, body: streamBody('', '1000 0 d0') },
+        { number: 100, body: '<</Properties<</X<<>>>>>>' },
       ],
     },
   ]).bytes;
@@ -4041,6 +4098,8 @@ const inputs = {
   selectionMembershipSource: selectionMembershipSource(),
   selectionFontChainSource: fontChainSource(84),
   selectionDeepFontChainSource: fontChainSource(84, 'deepest'),
+  selectionSharedStateSource: selectionSharedStateSource(),
+  sharedPlacementSource: sharedPlacementSource(),
   clipGroupsSource: clipGroupsSource(),
   lostTextClipSource: lostTextClipSource(),
   paintGroupsSource: paintGroupsSource(),
@@ -5317,6 +5376,10 @@ const chargeMeasurements = () => {
     // The same chain with only its deepest Resources pruned, discovered from the page down, so that each holder above them is found to differ only once the one below it is.
     'placePage.selectionDeepFontChain': () =>
       charged(inputs.selectionDeepFontChainSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [] } })),
+    // What several names or objects share is read, and copied when the selection changes it, once.
+    'placePage.selectionSharedState': () =>
+      charged(inputs.selectionSharedStateSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [] } })),
+    'placePage.sharedObjects': () => charged(inputs.sharedPlacementSource, document => placePage(createDocument(), document, 0)),
     // The JPEG's data stays in the source and is read again for the read of the save; with 'copy' the placement reads it into the target a page at a time.
     'placePage.pagedView': () => placedPagedCharge('view'),
     'placePage.pagedCopy': () => placedPagedCharge('copy'),

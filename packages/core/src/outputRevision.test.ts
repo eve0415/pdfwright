@@ -46,6 +46,7 @@ const expectedInputs = {
   sourceRgbProfile: '384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a',
   outputProfile: '1db7efd75e78a909fa8db44b5d61787c6d29ea75b9790e8bc9b555b99e563c11',
   placedSource: '692fe6f6df793b3b8759139143ad8e9273b71046d38e2360440aceac4d758ecd',
+  sharedResourcesSource: '41f45682b3cdcab030d8fcbddafa63f61a2c5d45c67c10f36b30d11e8a858ba1',
   classicSource: 'c668789e7622339851a58bad15d1e0ea6575182ce2e4a7118247c330a35be488',
   streamSource: 'ffcc3876ab8f62210c92463f852e3f7a04ead66c35f79932d33f0689bcbbb4b6',
   progressiveJpeg: 'e806106aafd5b4ec9ae4d83fb6b56b09184f6461c67115701a95c02d439708a0',
@@ -473,6 +474,23 @@ const placedSource = () => {
   );
 };
 
+// A page drawing two forms without Resources, which read the page's, and an image whose alternate names a group.
+const sharedResourcesSource = () => {
+  const image = '/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8';
+  return sourcePage(
+    '/XObject<</F 5 0 R/G 6 0 R/I 7 0 R>>',
+    '/F Do /G Do q 9 0 0 8 30 31 cm /I Do Q',
+    [
+      { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 9 9]', '0.2 g 0 0 5 7 re f') },
+      { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 29 29]', '0.4 g 11 12 5 7 re f') },
+      { number: 7, body: streamBody(`${image}/Alternates[<</Image 8 0 R/DefaultForPrinting true/OC 9 0 R>>]`, 'A') },
+      { number: 8, body: streamBody(image, 'B') },
+      { number: 9, body: '<</Type/OCG/Name(A)>>' },
+    ],
+    { catalog: '/OCProperties<</OCGs[9 0 R]/D<<>>>>', trailer: fileId },
+  );
+};
+
 const placedPage = (bytes: Uint8Array, options: PlacePageOptions = {}) => {
   const source = loadDocument(bytes, { maxNesting: 257 });
   const target = createDocument();
@@ -788,6 +806,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     sourceRgbProfile: Uint8Array.from(srgbProfileBytes()),
     outputProfile: Uint8Array.from(outputProfile()),
     placedSource: placedSource(),
+    sharedResourcesSource: sharedResourcesSource(),
     classicSource: editedSource('classic'),
     streamSource: editedSource('stream'),
     progressiveJpeg: Uint8Array.from(imageJpeg(1, true)),
@@ -820,6 +839,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     cffCombiningMarks: cffCombiningMarks(),
     placed: placedPage(inputs.placedSource),
     placedSelection: placedPage(inputs.placedSource, { optionalContent: { on: [pdfReference(8, 0)] } }),
+    placedSharedResources: placedPage(inputs.sharedResourcesSource, { optionalContent: { on: [] } }),
     edited: edited.save({ mode: 'full' }).toBytes(),
     editedPacked: edited.save({ mode: 'full', objectStreams: 'generate' }).toBytes(),
     preservedObjectStreams: loadDocument(inputs.streamSource).save({ mode: 'full', objectStreams: 'preserve' }).toBytes(),
