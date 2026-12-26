@@ -173,27 +173,58 @@ const referenceClipCoverage = (clip: Clip, targetBand: Bounds, input: Uint8Array
   return [...out];
 };
 
+// Under a mask of 128 over a 3 by 2 band, the rectangle from x 0.5 to 1 covers half of column 0 alone and the one from x 0.5 to 1.75 half of column 0 and three quarters of column 1: each pixel takes the mask once, 128, and then its own side's share, 64 and 96.
+it.each([
+  { columns: 'one column', right: 1, expected: [64, 0, 0, 64, 0, 0] },
+  { columns: 'two columns', right: 1.75, expected: [64, 96, 0, 64, 96, 0] },
+])('multiplies an unclipped fill by a mask once and by the share of its own side, in a rectangle of $columns', ({ right, expected }) => {
+  const mask = { bounds: band, coverage: new Uint8Array(6).fill(128) };
+  expect(applied({ rect: { left: 0.5, top: 0, right, bottom: 2 }, mask }, 'unclipped', new Uint8Array(6).fill(255))).toStrictEqual(expected);
+});
+
+// Sides on a grid of sixteenths of a pixel: fast-check draws doubles spread over their representations, almost all of them a hair from 0.
+const sixteenths = (min: number, max: number): fc.Arbitrary<number> => fc.integer({ min, max }).map(value => value / 16);
+
 describe('properties', () => {
   it('matches per-pixel clip multiplication across fractional rectangles, masks and page bounds', async () => {
     const testBand = { left: -1, top: -1, right: 5, bottom: 4 };
-    const pixels = (testBand.right - testBand.left) * (testBand.bottom - testBand.top);
-    const coord = fc.double({ min: -2, max: 6, noNaN: true });
+    const rectangles = fc
+      .tuple(sixteenths(-32, 80), sixteenths(-32, 64), sixteenths(1, 96), sixteenths(1, 96))
+      .map(([left, top, width, height]) => ({ left, top, right: left + width, bottom: top + height }));
+    // How far the page box reaches past each side of the rectangle it holds, often not at all.
+    const beyond = fc.oneof(fc.constant(0), sixteenths(0, 32));
+    const margins = fc.option(fc.tuple(beyond, beyond, beyond, beyond), { nil: undefined });
+    // Mask boxes within the band, the whole of it more often than not.
+    const maskBounds = fc.oneof(
+      { weight: 3, arbitrary: fc.constant(testBand) },
+      {
+        weight: 1,
+        arbitrary: fc
+          .tuple(fc.integer({ min: -1, max: 4 }), fc.integer({ min: -1, max: 3 }), fc.integer({ min: 1, max: 6 }), fc.integer({ min: 1, max: 5 }))
+          .map(([left, top, width, height]) => ({ left, top, right: Math.min(5, left + width), bottom: Math.min(4, top + height) })),
+      },
+    );
+    const bytes = fc.uint8Array({ minLength: 30, maxLength: 30 });
     await fc.assert(
       fc.property(
-        coord,
-        coord,
-        coord,
-        coord,
-        fc.boolean(),
+        rectangles,
+        margins,
+        fc.option(maskBounds, { nil: undefined, freq: 2 }),
         fc.constantFrom<RectangleCoverage>('clipped', 'unclipped'),
-        fc.uint8Array({ minLength: pixels, maxLength: pixels }),
-        fc.uint8Array({ minLength: pixels, maxLength: pixels }),
-        (x0, y0, x1, y1, masked, mode, covBytes, maskBytes) => {
-          const clipRect = { left: Math.min(x0, x1), top: Math.min(y0, y1), right: Math.max(x0, x1), bottom: Math.max(y0, y1) };
-          const clip: Clip = masked ? { rect: clipRect, mask: { bounds: testBand, coverage: maskBytes } } : { rect: clipRect };
+        bytes,
+        bytes,
+        (rect, margin, masked, mode, covBytes, maskBytes) => {
+          const page =
+            margin === undefined
+              ? undefined
+              : { left: rect.left - margin[0], top: rect.top - margin[1], right: rect.right + margin[2], bottom: rect.bottom + margin[3] };
+          const clip: Clip =
+            masked === undefined
+              ? { rect }
+              : { rect, mask: { bounds: masked, coverage: maskBytes.slice(0, (masked.right - masked.left) * (masked.bottom - masked.top)) } };
           const actual = covBytes.slice();
-          clipCoverage(clip, testBand, actual, mode);
-          expect([...actual]).toStrictEqual(referenceClipCoverage(clip, testBand, covBytes, mode));
+          clipCoverage(clip, testBand, actual, mode, page);
+          expect([...actual]).toStrictEqual(referenceClipCoverage(clip, testBand, covBytes, mode, page));
         },
       ),
     );

@@ -146,11 +146,15 @@ const areaInPixel = (points: ReadonlyArray<Point>, x: number, y: number): number
   return Math.abs(twiceArea) / 2;
 };
 
+// The coordinates from `min` to `max` sixteenths of a pixel.
+const sixteenths = (min: number, max: number): fc.Arbitrary<number> => fc.integer({ min, max }).map(value => value / 16);
+
 describe('properties', () => {
+  // Sides drawn from a grid of sixteenths, so that they are spread over the pixels: fast-check draws doubles spread over their representations, almost all of them a hair from 0.
   // rectangleCoverage gives the byte the scan gives a pixel of a fill of the rectangle from the origin in each mode, without scanning it; 10 + 0.5 / 255 puts the right side where rounding the part of the height right of it decides the byte, 1 rather than 0; a bottom of 3.52 puts 33 of a row's 64 sample midpoints above it, which overlapping mode counts as 131 where the row's height gives 133; 1.0078125 puts the bottom on the row's first midpoint, which lies outside it.
   it.each(['accumulate', 'overlapping'] as const)('gives each pixel a rectangle from the origin reaches the coverage the %s scan gives it', async mode => {
     await fc.assert(
-      fc.property(fc.double({ min: 0.001, max: 40, noNaN: true }), fc.double({ min: 0.001, max: 40, noNaN: true }), (right, bottom) => {
+      fc.property(sixteenths(1, 640), sixteenths(1, 640), (right, bottom) => {
         const columns = Math.ceil(right);
         const rows = Math.ceil(bottom);
         const each = Array.from({ length: columns * rows }, (_, index) => rectangleCoverage(right, bottom, index % columns, Math.floor(index / columns), mode));
@@ -225,7 +229,7 @@ describe('properties', () => {
   });
 
   it.each<CoverageMode>(['accumulate', 'overlapping'])('fills any axis-aligned rectangle identically to the general %s edge scan', async mode => {
-    const coord = fc.double({ min: -4, max: 8, noNaN: true });
+    const coord = sixteenths(-64, 128);
     await fc.assert(
       fc.property(coord, coord, coord, coord, fc.constantFrom<FillRule>('nonzero', 'even-odd'), (x0, y0, x1, y1, fillRule) => {
         const left = Math.min(x0, x1);
