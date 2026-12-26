@@ -10,6 +10,7 @@ import { assert, expect, it } from 'vitest';
 import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
 import { largeCidPage } from '../font/testing/largeCidPage.ts';
 import { nonFiniteOutlinePage } from '../font/testing/nonFiniteOutlinePage.ts';
+import { postNamedGlyphPage } from '../font/testing/postNamedGlyphPage.ts';
 import { dcJpeg } from '../testing/jpegFixture.ts';
 import { syntheticCffTable } from '../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
@@ -66,6 +67,7 @@ const expectedInputs = {
   tilingPatterns: 'dcb6d11c2b7a89a69e7f8c91bf70bebc00eab6dbce56e7a0cea887bd03b7811c',
   providedSymbol: '7715d9c177eeeb2f043469c13f937c76e2abb92e1d4f3a13d5b2a93d216d6683',
   nonFiniteOutlines: '8ec8b8a794fe055242189938f062795b921773db1b970293671144f14eed80c2',
+  postNamedGlyph: '5941f8237fc1494a2233deefd500fac5704a97abed7b5798919c8d2d0f87a679',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -952,6 +954,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     tilingPatterns: tilingPatterns(),
     providedSymbol: providedSymbol(),
     nonFiniteOutlines: nonFiniteOutlinePage(),
+    postNamedGlyph: postNamedGlyphPage(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');

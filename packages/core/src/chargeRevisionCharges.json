@@ -1,5 +1,5 @@
 {
-  "revision": 95,
+  "revision": 96,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -220,6 +220,7 @@
     "renderPage.rectangleClips": 2068,
     "renderPage.maskClips": 3527,
     "renderPage.trueTypeText": 7234,
+    "renderPage.postNamedGlyph": 7577,
     "renderPage.compositeGlyph": 8482,
     "renderPage.textClip": 9924,
     "renderPage.cffText": 6468,
