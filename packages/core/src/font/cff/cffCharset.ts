@@ -102,6 +102,10 @@ export const readCffCharset = (table: Uint8Array, layout: CffLayout): CffCharset
     const built = new Map<string, number>();
     for (let glyph = 0; glyph < glyphCount; glyph++) {
       const sid = identifiers[glyph] ?? 0;
+      // A charset can give any number of glyphs one SID, whose string is read for the first of them only, so that together the strings read are no longer than the String INDEX.
+      if (glyphs.get(sid) !== glyph) {
+        continue;
+      }
       let name = CFF_STANDARD_STRINGS[sid];
       if (name === undefined && sid - CFF_STANDARD_STRINGS.length < layout.strings.count) {
         const [start, end] = objectAt(table, layout.strings, sid - CFF_STANDARD_STRINGS.length);
