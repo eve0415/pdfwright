@@ -210,7 +210,7 @@ export const resolveStream = (objects: EditedObjects, reference: PdfReference, f
 
 export const readEncodedStream = (objects: EditedObjects, reference: PdfReference): EncodedStream => {
   const stream = objects.materializeStream(reference.objectNumber, resolveStream(objects, reference));
-  const filters = readStreamFilters(stream, value => objects.deref(value));
+  const filters = readStreamFilters(stream, value => objects.deref(value), currentMeter());
   // CWE-770: the copy of data across a paged source's pages is charged before it is allocated.
   chargeSourceCopy(stream.data, currentMeter());
   const data = memoryStreamBytes(stream.data);

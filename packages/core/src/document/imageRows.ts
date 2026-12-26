@@ -496,7 +496,7 @@ export const openImageRows = (
   const deref: Follow = value => (value?.kind === 'reference' ? resolve(value) : value);
   const follow = observer === undefined ? deref : observedFollow(resolve, observer, show);
   const stream = resolveStream(objects, reference, follow);
-  const filters = readStreamFilters(stream, follow);
+  const filters = readStreamFilters(stream, follow, currentMeter());
   const dct = filters.at(-1)?.name === 'DCTDecode';
   const refused = filters.find(({ name }, index) => !STREAM_FILTERS.has(name) && !(dct && index === filters.length - 1));
   if (refused !== undefined) {

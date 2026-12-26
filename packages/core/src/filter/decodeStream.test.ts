@@ -15,7 +15,7 @@ import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdf
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { atCuts, atEveryCut, cutPositions, outcome } from '../testing/streamCuts.ts';
 
-import { decodeOwnedStream, decodeStream, decodeWithEnds } from './decodeStream.ts';
+import { decodeOwnedStream, decodeStream, decodeWithEnds, readDecodeInputs, readStreamFilters } from './decodeStream.ts';
 
 const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER);
 
@@ -565,6 +565,76 @@ const decodeWithin = (input: PdfStream, meter: WorkBudget, maxDecodedBytes = 1_0
 
 const exhausted: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
 
+const contextOf = (meter: WorkBudget, follow: typeof deref) => ({ maxDecodedBytes: 1024, meter, warn: ignore, deref: follow });
+
+// RunLengthDecode filters over their end-of-data byte alone (ISO 32000-1:2008, 7.4.5), which any number of them decodes to nothing, each filter's name behind a reference.
+const runs = (filters: number, parameters: number): PdfStream =>
+  stream(Uint8Array.of(128), [
+    ['Filter', pdfArray(Array.from({ length: filters }, () => pdfReference(20, 0)))],
+    ['DecodeParms', pdfArray(Array.from({ length: parameters }, () => NULL))],
+  ]);
+
+describe('the items of Filter and DecodeParms', () => {
+  type Read = (input: PdfStream, meter: WorkBudget, follow: typeof deref) => void;
+  // Each function that reads a stream's filters, and the bytes of the data it charges beside their items.
+  const readers: ReadonlyArray<readonly [string, number, Read]> = [
+    ['decodeStream', 1, (input, meter, follow) => decodeStream(input, contextOf(meter, follow))],
+    ['decodeOwnedStream stopping at an image filter', 1, (input, meter, follow) => decodeOwnedStream(input, contextOf(meter, follow), true, undefined)],
+    ['decodeWithEnds', 1, (input, meter, follow) => decodeWithEnds(input, contextOf(meter, follow))],
+    ['readStreamFilters', 0, (input, meter, follow) => readStreamFilters(input, follow, meter)],
+    [
+      'readDecodeInputs',
+      0,
+      (input, meter, follow) => {
+        readDecodeInputs(input, follow, meter);
+      },
+    ],
+  ];
+  const reading = (read: Read, input: PdfStream) => {
+    const meter = unlimited();
+    let follows = 0;
+    const result = outcome(() => {
+      read(input, meter, value => {
+        follows += value?.kind === 'reference' ? 1 : 0;
+        return value?.kind === 'reference' ? pdfName('RL') : value;
+      });
+    });
+    return { result, follows, used: meter.used };
+  };
+  const refused = outcome(() => {
+    throw new ResourceLimitError('render-filter-stages', '');
+  });
+
+  it.each(readers)('are read up to 33 in each array by %s, each charged 128, and refused past them before any is read', (_name, data, read) => {
+    const read33 = reading(read, runs(33, 33));
+    expect(read33).toStrictEqual({ result: outcome(() => undefined), follows: 33, used: data + 66 * 128 });
+    expect(reading(read, runs(34, 0))).toStrictEqual({ result: refused, follows: 0, used: data });
+    // Filter is read first, so its 2 items are followed and charged before DecodeParms is refused.
+    expect(reading(read, runs(2, 34))).toStrictEqual({ result: refused, follows: 2, used: data + 2 * 128 });
+  });
+
+  it('are not charged when Filter is a name and DecodeParms a dictionary', () => {
+    const meter = unlimited();
+    const input = stream(deflateZlib(upRows), [
+      ['Filter', pdfName('Fl')],
+      ['DecodeParms', pngColumns4],
+    ]);
+    expect(decodeStream(input, contextOf(meter, deref))).toStrictEqual(upDecoded);
+    expect(meter.used).toBe(input.data.length + upRows.length + upDecoded.length);
+  });
+
+  it('quote 256 bytes of a longer name in the error of a decode, and are given whole, their bytes charged, when only read', () => {
+    const name = `${'N'.repeat(255)}MO`;
+    const input = stream(new Uint8Array(0), [['Filter', { kind: 'name', bytes: latin1Bytes(name) }]]);
+    const decoding = () => decodeStream(input, contextOf(unlimited(), deref));
+    expect(decoding).toThrow(UnsupportedFeatureError);
+    expect(decoding).toThrow(`${'N'.repeat(255)}M filter`);
+    const meter = unlimited();
+    expect(readStreamFilters(input, deref, meter)).toStrictEqual([{ name, parameters: undefined }]);
+    expect(meter.used).toBe(257);
+  });
+});
+
 describe('stopping at an image filter', () => {
   it.each([
     { name: 'an unknown filter', tail: pdfName('Other'), parameters: NULL, error: UnsupportedFeatureError, reason: 'stream-filter' },
@@ -603,10 +673,11 @@ describe('stopping at an image filter', () => {
     const meter = unlimited();
     const context = { maxDecodedBytes: 1024, meter, warn: ignore, deref };
     expect(() => decodeOwnedStream(input, context, true, undefined)).toThrow(error);
-    expect(meter.used).toBe(data.length);
+    // The data and the six items of Filter and DecodeParms, 128 each.
+    expect(meter.used).toBe(data.length + 768);
     const nextMeter = unlimited();
     expect(() => decodeOwnedStream(input, { ...context, meter: nextMeter }, true, undefined)).toThrow(expect.objectContaining({ reason }));
-    expect(nextMeter.used).toBe(data.length);
+    expect(nextMeter.used).toBe(data.length + 768);
   });
 
   it('refuses malformed parameters before the first image filter without decoding the prefix', () => {
@@ -617,7 +688,7 @@ describe('stopping at an image filter', () => {
     ]);
     const meter = unlimited();
     expect(() => decodeOwnedStream(input, { maxDecodedBytes: 1024, meter, warn: ignore }, true, undefined)).toThrow(ParseError);
-    expect(meter.used).toBe(data.length);
+    expect(meter.used).toBe(data.length + 5 * 128);
     expect(() => decodeOwnedStream(input, { maxDecodedBytes: 1024, meter: unlimited(), warn: ignore }, true, undefined)).toThrow(filterRefused);
   });
 });
@@ -653,10 +724,11 @@ describe('decoded byte limits', () => {
   it('checks the size of a segmented Identity Crypt input before the next filter', () => {
     const spans = ['12', '3', '4>'].map(latin1Bytes);
     const input = stream({ byteLength: 5, spans }, [['Filter', pdfArray([pdfName('Crypt'), pdfName('ASCIIHexDecode')])]]);
-    const meter = processedBytesBudget(7);
+    // Five bytes read, two written and two items of Filter.
+    const meter = processedBytesBudget(263);
     expect(decodeStream(input, { maxDecodedBytes: 5, meter, warn: ignore })).toStrictEqual(Uint8Array.of(0x12, 0x34));
-    expect(meter.used).toBe(7);
-    const over = (): Uint8Array => decodeStream(input, { maxDecodedBytes: 4, meter: processedBytesBudget(5), warn: ignore });
+    expect(meter.used).toBe(263);
+    const over = (): Uint8Array => decodeStream(input, { maxDecodedBytes: 4, meter: processedBytesBudget(261), warn: ignore });
     expect(over).toThrow(ResourceLimitError);
     expect(over).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });

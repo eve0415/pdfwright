@@ -99,6 +99,9 @@ const decodeWhole = (stream: PdfStream, maxDecodedBytes = Number.MAX_SAFE_INTEGE
   }
 };
 
+// What decodeStream charges for the items of the arrays streamOf writes, 128 each.
+const itemsCharge = (links: ReadonlyArray<Link>): number => 2 * links.length * 128;
+
 // Every chunk streamedChunks yields, copied as it arrives, the error it ends with, what it charged and the warnings it reported; with `readOn`, a stage that ends reads its input on to its end.
 const decodeStreamed = (
   stream: PdfStream,
@@ -111,7 +114,7 @@ const decodeStreamed = (
     warnings.push(warning);
   };
   try {
-    for (const chunk of streamedChunks(stream.data, readStreamFilters(stream, deref), {
+    for (const chunk of streamedChunks(stream.data, readStreamFilters(stream, deref, processedBytesBudget(Number.MAX_SAFE_INTEGER)), {
       meter,
       memory: options.memory ?? new RenderMemory(),
       deref,
@@ -510,7 +513,7 @@ const twoStageArbitrary = fc.record({
 
 describe('streamedChunks', () => {
   describe('properties', () => {
-    it('yields what decodeStream gives, charged what it charges less the encoded length, for chains of up to four filters', async () => {
+    it('yields what decodeStream gives, charged what it charges less the encoded length and the items of the filter arrays, for chains of up to four filters', async () => {
       await fc.assert(
         fc.property(chainArbitrary, cutPositions, ({ data, specs, crypt }, cuts) => {
           const encoded = encodeChain(data, specs);
@@ -521,7 +524,7 @@ describe('streamedChunks', () => {
           expect(whole.bytes).toStrictEqual(data);
           expect(streamed.error).toBeUndefined();
           expect(streamed.bytes).toStrictEqual(data);
-          expect(streamed.charged).toBe(whole.charged - encoded.length);
+          expect(streamed.charged).toBe(whole.charged - encoded.length - itemsCharge(linksOf(specs, crypt)));
         }),
       );
     });
@@ -707,7 +710,7 @@ describe('streamedChunks', () => {
       expect(streamed.error).toBeUndefined();
       expect(streamed.bytes).toStrictEqual(data);
       expect(whole.bytes).toStrictEqual(data);
-      expect(streamed.charged).toBe(whole.charged - encoded.length);
+      expect(streamed.charged).toBe(whole.charged - encoded.length - itemsCharge(links));
     });
 
     it.each(chains)(
@@ -866,7 +869,7 @@ describe('streamedChunks', () => {
       expect(refused.error).toStrictEqual(expect.objectContaining({ reason: 'stream-filter' }));
       // The predictor is refused before it reads the inflated data, where decodeStream inflates and charges the two bytes first.
       expect(refused.charged).toBe(0);
-      expect(decodeWhole(three).charged - data.length).toBe(2);
+      expect(decodeWhole(three).charged - data.length - itemsCharge([{ name: 'Fl' }])).toBe(2);
       const colors = decodeStreamed(
         streamOf(data, [
           {
@@ -1125,13 +1128,14 @@ describe('streamedChunks', () => {
     const data = sampleData(5000, 23);
     const predictor = { predictor: 11, colors: 2, bits: 8, columns: 9 };
     const encoded = encodeAscii85(Uint8Array.of(...runLengthEncode(deflateZlib(pngEncode(data, predictor))), 0, 0, 0));
-    const stream = streamOf(encoded, [{ name: 'A85' }, { name: 'RL' }, { name: 'Fl', parameters: predictorParameters(predictor) }]);
+    const links = [{ name: 'A85' }, { name: 'RL' }, { name: 'Fl', parameters: predictorParameters(predictor) }];
+    const stream = streamOf(encoded, links);
 
-    it('charges each stage output and predictor output, decodeStream charges less the encoded length', () => {
+    it('charges each stage output and predictor output, decodeStream charges less the encoded length and the items of the filter arrays', () => {
       const whole = decodeWhole(stream);
       const streamed = decodeStreamed(stream);
       expect(streamed.bytes).toStrictEqual(data);
-      expect(streamed.charged).toBe(whole.charged - encoded.length);
+      expect(streamed.charged).toBe(whole.charged - encoded.length - itemsCharge(links));
     });
 
     it('charges each chunk of a single stage before it is yielded', () => {
@@ -1140,7 +1144,7 @@ describe('streamedChunks', () => {
       const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
       const charged: Array<readonly [number, number]> = [];
       let yielded = 0;
-      for (const chunk of streamedChunks(hexStream.data, readStreamFilters(hexStream, deref), {
+      for (const chunk of streamedChunks(hexStream.data, readStreamFilters(hexStream, deref, processedBytesBudget(Number.MAX_SAFE_INTEGER)), {
         meter,
         memory: new RenderMemory(),
         deref,
@@ -1162,7 +1166,7 @@ describe('streamedChunks', () => {
     });
 
     it('decodes within a meter of exactly that charge and throws ResourceLimitError max-processed-bytes one byte below it', () => {
-      const charge = decodeWhole(stream).charged - encoded.length;
+      const charge = decodeWhole(stream).charged - encoded.length - itemsCharge(links);
       expect(decodeStreamed(stream, { limit: charge }).bytes).toStrictEqual(data);
       const below = decodeStreamed(stream, { limit: charge - 1 });
       expect(below.error).toBeInstanceOf(ResourceLimitError);
@@ -1256,7 +1260,7 @@ describe('streamedChunks', () => {
       const data = sampleData(200_000, 29);
       const stream = streamOf(deflateZlib(pngEncode(asciiHexEncode(data), rows, 2)), [{ name: 'Fl', parameters: predictorParameters(rows) }, { name: 'AHx' }]);
       const memory = new RenderMemory();
-      const chunks = streamedChunks(stream.data, readStreamFilters(stream, deref), {
+      const chunks = streamedChunks(stream.data, readStreamFilters(stream, deref, processedBytesBudget(Number.MAX_SAFE_INTEGER)), {
         meter: processedBytesBudget(Number.MAX_SAFE_INTEGER),
         memory,
         deref,
@@ -1426,7 +1430,7 @@ describe('streamedChunks', () => {
         const streamed = decodeStreamed(streamOf(data, links));
         expect(streamed.bytes).toStrictEqual(Uint8Array.of(5, 6, 7, 8));
         expect(streamed.charged).toBe(0);
-        expect(decodeWhole(streamOf(data, links)).charged).toBe(8);
+        expect(decodeWhole(streamOf(data, links)).charged).toBe(8 + itemsCharge(links));
       }
     });
   });
