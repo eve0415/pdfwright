@@ -104,7 +104,7 @@ export interface WhiteRequirement {
 
 /**
  * Acknowledgment for paint that may disappear under white overprint; omission is false, and unacknowledged cases raise ValidationError with reason `invisible-overprint` under ISO 32000-1:2008, 8.6.7.
- * All-zero DeviceCMYK counts as white, and so does an all-zero colour in a four-component ICCBased space, on the assumption of a reader that converts that space to its CMYK device, where 8.6.5.7 and 8.6.7 apply overprint mode 1 to it; a reader that does not lets the zero paint knock out (11.7.4.3, Table 148).
+ * All-zero DeviceCMYK, its components taken as written with the content's fraction digits, counts as white, and so does an all-zero colour in a four-component ICCBased space, on the assumption of a reader that converts that space to its CMYK device, where 8.6.5.7 and 8.6.7 apply overprint mode 1 to it; a reader that does not lets the zero paint knock out (11.7.4.3, Table 148).
  */
 export interface PaintOptions {
   /** Allows painting that overprint settings may make invisible. */
@@ -553,7 +553,8 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
         color === 'inherited'
           ? 'inherited'
           : (color.kind === 'DeviceCMYK' || (color.kind === 'ICCBased' && color.space.components === 4)) &&
-            color.components.every(component => component === 0),
+            // The operand written, since a tint too small for the fraction digits is written as 0.
+            color.components.every(component => Number(number(component)) === 0),
       overprint: stroking ? state.overprintStroke : state.overprintFill,
       mode: state.overprintMode === 'inherited' ? 'inherited' : state.overprintMode === 1,
       space: blendingSpace === 'inherited' ? 'inherited' : blendingSpace === 'DeviceCMYK',

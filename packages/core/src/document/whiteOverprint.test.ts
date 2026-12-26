@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../error/validationError.ts';
 import { pt } from '../length/length.ts';
+import { latin1Text } from '../testing/pdfBuilder.ts';
 
 import { cmyk, gray } from './color.ts';
 import { createContentBuilder } from './contentBuilder.ts';
@@ -61,6 +62,25 @@ describe('white overprint guard', () => {
     expect(() => {
       content.fill('nonzero');
     }).not.toThrow();
+  });
+
+  // The operand written decides, so a tint that rounds to 0 at the fraction digits is white, and one that rounds to the last digit is ink.
+  it.each([
+    { fractionDigits: 5, tint: 0.000004, operand: '0', white: true },
+    { fractionDigits: 5, tint: 0.000006, operand: '0.00001', white: false },
+    { fractionDigits: 1, tint: 0.04, operand: '0', white: true },
+    { fractionDigits: 1, tint: 0.06, operand: '0.1', white: false },
+  ])('judges a tint of $tint written with $fractionDigits fraction digits as $operand', ({ fractionDigits, tint, operand, white }) => {
+    const { content, finish } = createContentBuilder(fractionDigits);
+    content.fillColor(cmyk(0, 0, 0, tint));
+    content.graphicsState({ overprintFill: true, overprintMode: 1 });
+    let refused = false;
+    try {
+      content.fill('nonzero');
+    } catch (error: unknown) {
+      refused = error instanceof ValidationError && error.reason === 'invisible-overprint';
+    }
+    expect([refused, latin1Text(finish().data)]).toStrictEqual([white, `0 0 0 ${operand} k\n/GS1 gs\n${white ? '' : 'f\n'}`]);
   });
 
   it('checks the painting operation flag and restores state across q/Q', () => {
