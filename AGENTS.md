@@ -12,7 +12,7 @@ pdfwright is a TypeScript PDF library for print production, licensed MIT OR Apac
 - `packages/illustrator` is `@pdfwright/illustrator`, which writes Illustrator-layered PDFs from a print-production artwork model, reads them back into it, and converts the artwork of other PDF pages into its items.
 - `tests/` holds tests that span packages. `runtime.test.ts` asserts that every Vitest project runs its test bodies in the runtime it names, with the property-test setup loaded and `WeakRef` defined and, in the workers project, workerd at a compatibility date no earlier than 2025-05-05, and that every entry the packages' exports maps name loads there. `publicApi.test.ts` imports each entry by its specifier, pins the names of its value exports and runs one round trip through each. Both compare their lists with the exports maps, so a new subpath fails them until it is added. `setupFastCheck.ts` is the setup file every project loads.
 - `scripts/` holds repository scripts, which run on Node.
-- `docs/` holds the usage guides the root README links to. The README keeps one short example per topic, and `packages/core/src/document/testing/readmeExample.oracle.test.ts` pins each to its source file, so a guide holds prose only.
+- `docs/` holds the usage guides the root README links to. The README keeps one short example per topic, and `packages/core/src/document/testing/readmeExample.oracle.test.ts` pins each to a source file that a test runs. A guide holds prose, and an example a guide does need, such as the positioned run in `docs/writing.md`, is pinned to its source file there too. `docs/charge-revisions.md` lists the figures `CHARGE_REVISION` covers.
 
 ## Setup
 
