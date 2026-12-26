@@ -5,6 +5,7 @@ import type { IccProfile } from '../icc/iccProfile.ts';
 import { deltaE2000 } from '../color/deltaE2000.ts';
 import { labEvaluator } from '../color/profilePipeline.ts';
 import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { vectorLength } from '../number/vectorLength.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
@@ -384,10 +385,53 @@ const shapeTolerance = (meshPatches: ReadonlyArray<Patch>): number => {
   return extent === 0 ? Infinity : Math.max(Math.min(0.1, extent / 1000), extent / 10_000);
 };
 
+type LabOf = (cmyk: ReadonlyArray<number>) => ReadonlyArray<number>;
+
+interface SkewOptions {
+  readonly lab: LabOf;
+  /** Whether a part of a patch is split for colours that its shape alone takes too far, or only counted as still off. */
+  readonly splitsSkewed: boolean;
+}
+
+/** The components at `place` of the plane that the colours of a triangle at its corners lie in, or undefined for a triangle without an area. */
+const planeColor = ([a, b, c]: Triangle, place: Point): ReadonlyArray<number> | undefined => {
+  const [abX, abY, acX, acY] = [b.x - a.x, b.y - a.y, c.x - a.x, c.y - a.y];
+  const area = abX * acY - abY * acX;
+  // What rounding makes of three points in a line is no area.
+  if (Math.abs(area) <= 1e-9 * (abX * abX + abY * abY + acX * acX + acY * acY)) {
+    return undefined;
+  }
+  const [x, y] = [place.x - a.x, place.y - a.y];
+  const alongB = (x * acY - y * acX) / area;
+  const alongC = (abX * y - abY * x) / area;
+  return a.cmyk.map((value, index) => value + alongB * ((b.cmyk[index] ?? 0) - value) + alongC * ((c.cmyk[index] ?? 0) - value));
+};
+
+/** The most, in ΔE2000, that the colours of the two triangles of a part of a patch may be off for its sides not being parallel, half of what the colours of a triangle may be off in all. */
+const SKEW_TOLERANCE = 0.25;
+
+/**
+ * Whether the colours of the triangles `a`, `b`, `c` and `b`, `c`, `d` lie too far from where the patch has them.
+ * ISO 32000-1:2008, 8.7.4.5.7: the colour of a patch is bilinear in its parameters, and between straight sides that are not parallel its place is not linear in them as that of a triangle is. The two part most at the middle of the patch, which the triangles take for the middle of the side they share. Places no further apart than `tolerance`, which the shape may be off too, count as one.
+ */
+const isSkewed = (corners: readonly [Vertex, Vertex, Vertex, Vertex], { tolerance, lab }: { readonly tolerance: number; readonly lab: LabOf }): boolean => {
+  const [a, b, c, d] = corners;
+  const middle = { x: (a.x + b.x + c.x + d.x) / 4, y: (a.y + b.y + c.y + d.y) / 4 };
+  if (distance(between(b, c), middle.x, middle.y) <= tolerance) {
+    return false;
+  }
+  const expected = b.cmyk.map((value, index) => (value + (c.cmyk[index] ?? 0)) / 2);
+  return [[a, b, c] as const, [b, c, d] as const].some(triangle => {
+    const found = planeColor(triangle, middle);
+    // A thousandth of an ink is far less than the tolerance, and rounding alone moves the colours of parallel sides by less.
+    return found?.some((value, index) => Math.abs(value - (expected[index] ?? 0)) > 0.001) === true && deltaE2000(lab(expected), lab(found)) > SKEW_TOLERANCE;
+  });
+};
+
 const patchTriangles = (
   patch: Patch,
   { type, transform }: Pick<MeshSubdivisionOptions, 'type' | 'transform'>,
-  tolerance: number,
+  { tolerance, lab, splitsSkewed }: SkewOptions & { readonly tolerance: number },
 ): ReadonlyArray<SourceTriangle> => {
   const whole = tensorSurface(patch, type === 6 ? 6 : 7);
   const position = (u: number, v: number): Point => {
@@ -416,14 +460,17 @@ const patchTriangles = (
     );
     return { ...position(u, v), rgb, cmyk: converted(transform, rgb), parameter: { u, v, surface: sample } };
   };
-  const quads: Array<Quad & { readonly misshapen: boolean }> = [];
+  const quads: Array<Quad & { readonly corners: readonly [Vertex, Vertex, Vertex, Vertex]; readonly misshapen: boolean }> = [];
   const refine = (quad: Quad, surface: Surface, depth: number): void => {
     const { u0, v0, u1, v1 } = quad;
     // Halving a quad and measuring its shape take about as long as converting a colour.
     chargeItems(1);
     const quarters = surfaceQuarters(surface);
-    const misshapen = shapeError(surface, quarters) > tolerance;
-    if (misshapen && depth < MAX_MESH_SUBDIVISION_DEPTH) {
+    const curved = shapeError(surface, quarters) > tolerance;
+    const splits = depth < MAX_MESH_SUBDIVISION_DEPTH;
+    const corners = curved && splits ? undefined : ([sample(u0, v0), sample(u1, v0), sample(u0, v1), sample(u1, v1)] as const);
+    const skewed = corners !== undefined && isSkewed(corners, { tolerance, lab });
+    if (corners === undefined || (skewed && splits && splitsSkewed)) {
       const um = (u0 + u1) / 2;
       const vm = (v0 + v1) / 2;
       const [lowLow, lowHigh, highLow, highHigh] = quarters;
@@ -433,19 +480,16 @@ const patchTriangles = (
       refine({ u0: um, v0: vm, u1, v1 }, highHigh, depth + 1);
       return;
     }
-    quads.push({ ...quad, misshapen });
+    quads.push({ ...quad, corners, misshapen: curved || skewed });
   };
   refine({ u0: 0, v0: 0, u1: 1, v1: 1 }, whole, 0);
   // ISO 32000-1:2008, 8.7.4.5.7: of the points of a folded patch that share a place, the one with the largest v is painted, and of those with that v the one with the largest u.
   return quads
     .toSorted((left, right) => left.v0 - right.v0 || left.u0 - right.u0)
-    .flatMap(({ u0, v0, u1, v1, misshapen }): ReadonlyArray<SourceTriangle> => {
-      const corners = [sample(u1, v0), sample(u0, v1)] as const;
-      return [
-        { triangle: [sample(u0, v0), ...corners], misshapen },
-        { triangle: [...corners, sample(u1, v1)], misshapen },
-      ];
-    });
+    .flatMap(({ corners: [a, b, c, d], misshapen }): ReadonlyArray<SourceTriangle> => [
+      { triangle: [a, b, c], misshapen },
+      { triangle: [b, c, d], misshapen },
+    ]);
 };
 
 const readPatches = (reader: MeshBitReader, options: MeshSubdivisionOptions, ceiling: Ceiling): ReadonlyArray<Patch> => {
@@ -479,7 +523,11 @@ const readPatches = (reader: MeshBitReader, options: MeshSubdivisionOptions, cei
   return read;
 };
 
-const trianglesOf = (data: Uint8Array, options: MeshSubdivisionOptions, ceiling: Ceiling): ReadonlyArray<SourceTriangle> => {
+const trianglesOf = (
+  data: Uint8Array,
+  options: MeshSubdivisionOptions,
+  { ceiling, skew }: { readonly ceiling: Ceiling; readonly skew: SkewOptions },
+): ReadonlyArray<SourceTriangle> => {
   const reader = new MeshBitReader(data);
   if (options.type === 4 || options.type === 5) {
     const read = options.type === 4 ? freeTriangles : latticeTriangles;
@@ -489,7 +537,7 @@ const trianglesOf = (data: Uint8Array, options: MeshSubdivisionOptions, ceiling:
   const tolerance = shapeTolerance(patches);
   const triangles: Array<SourceTriangle> = [];
   for (const patch of patches) {
-    const refined = patchTriangles(patch, options, tolerance);
+    const refined = patchTriangles(patch, options, { tolerance, ...skew });
     if (triangles.length + refined.length > ceiling.triangles) {
       throw meshCeilingExceeded(ceiling.bytes);
     }
@@ -520,7 +568,7 @@ const centroid = (triangle: Triangle, transform: Pick<ColorTransform, 'convert'>
   return { x: (a.x + b.x + c.x) / 3, y: (a.y + b.y + c.y) / 3, rgb, cmyk: converted(transform, rgb) };
 };
 
-const edgeError = (a: Vertex, b: Vertex, config: { exact: Vertex; lab: (cmyk: ReadonlyArray<number>) => ReadonlyArray<number> }): number => {
+const edgeError = (a: Vertex, b: Vertex, config: { exact: Vertex; lab: LabOf }): number => {
   const interpolated = a.cmyk.map((value, index) => (value + (b.cmyk[index] ?? 0)) / 2);
   return deltaE2000(config.lab(config.exact.cmyk), config.lab(interpolated));
 };
@@ -533,8 +581,7 @@ const encodeCoordinate = (value: number, bits: number, range: { low: number; hig
   return Math.round(Math.min(1, Math.max(0, fraction)) * (2 ** bits - 1));
 };
 
-/** Refines each source triangle, in the order they are painted in, until converting its RGB edge midpoints agrees with interpolation of the CMYK vertices. */
-export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions): SubdividedMesh => {
+const refinedMesh = (data: Uint8Array, options: MeshSubdivisionOptions, splitsSkewed: boolean): SubdividedMesh => {
   const coordinateBits = Math.max(options.coordinateBits, 16);
   const componentBits = Math.max(options.componentBits, 8);
   const writer = new MeshBitWriter(options.maxBytes);
@@ -562,7 +609,7 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
     triangleCount++;
   };
   // ISO 32000-1:2008, 8.7.4.5.5: a later triangle is painted over an earlier one, so the next one to write is kept last.
-  const pending = trianglesOf(data, options, ceiling)
+  const pending = trianglesOf(data, options, { ceiling, skew: { lab, splitsSkewed } })
     .map(source => ({ ...source, depth: 0 }))
     .toReversed();
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
@@ -597,4 +644,19 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
     }
   }
   return { data: writer.finish(), coordinateBits, componentBits, triangles: triangleCount, cappedTriangles };
+};
+
+/**
+ * Refines each source triangle, in the order they are painted in, until converting its RGB edge midpoints agrees with interpolation of the CMYK vertices.
+ * The patches of a mesh are split for the skew of their sides too, unless that takes more than `maxBytes`, where the triangles still off for it are counted among those capped.
+ */
+export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions): SubdividedMesh => {
+  try {
+    return refinedMesh(data, options, true);
+  } catch (error: unknown) {
+    if (!(error instanceof ResourceLimitError) || error.reason !== 'mesh-working-bytes' || options.type < 6) {
+      throw error;
+    }
+    return refinedMesh(data, options, false);
+  }
 };

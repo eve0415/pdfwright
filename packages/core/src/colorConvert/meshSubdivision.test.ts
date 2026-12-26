@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from 'vitest';
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { createColorTransform } from '../color/createColorTransform.ts';
+import { deltaE2000 } from '../color/deltaE2000.ts';
+import { labEvaluator } from '../color/profilePipeline.ts';
 import { iccProfile, lut8 } from '../color/testing/iccProfiles.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
@@ -290,5 +292,64 @@ describe('the shape of a curved patch', () => {
     expect(near.cappedTriangles).toBe(0);
     expect(far.cappedTriangles).toBeGreaterThan(0);
     expect(far.cappedTriangles).toBeLessThan(far.triangles);
+  });
+});
+
+/** The colour that the last triangle over `place` paints there, from 0 to 1. */
+const colorAt = (mesh: SubdividedMesh, place: { readonly x: number; readonly y: number }): ReadonlyArray<number> | undefined => {
+  let color: ReadonlyArray<number> | undefined;
+  for (const [a, b, c] of triangles(mesh)) {
+    if (a === undefined || b === undefined || c === undefined) {
+      continue;
+    }
+    const cross = (p: { x: number; y: number }, q: { x: number; y: number }): number =>
+      (p.x - 257 * place.x) * (q.y - 257 * place.y) - (p.y - 257 * place.y) * (q.x - 257 * place.x);
+    const weights = [cross(b, c), cross(c, a), cross(a, b)];
+    const area = weights.reduce((sum, weight) => sum + weight, 0);
+    if (area !== 0 && weights.every(weight => weight / area >= 0)) {
+      color = a.color.map((_, index) => [a, b, c].reduce((sum, vertex, corner) => sum + ((vertex.color[index] ?? 0) * (weights[corner] ?? 0)) / area / 255, 0));
+    }
+  }
+  return color;
+};
+
+// ISO 32000-1:2008, 8.7.4.5.7: the colour of a patch is bilinear in its parameters u and v, and between sides that are not parallel its place is too, unlike that of a triangle.
+describe('the colours of a patch whose straight sides are not parallel', () => {
+  // The corners (0, 0), (0, 240), (36, 240) and (240, 0), each side's control points at its thirds.
+  const POINTS = [0, 0, 0, 80, 0, 160, 0, 240, 12, 240, 24, 240, 36, 240, 104, 160, 172, 80, 240, 0, 160, 0, 80, 0];
+  const LEFT = [255, 255, 96];
+  const RIGHT = [255, 255, 192];
+  const trapezoid = (colors: ReadonlyArray<number>, maxBytes = 4 * 1024 * 1024): SubdividedMesh =>
+    subdivided(Uint8Array.from([0, ...POINTS, ...colors]), { type: 6, transform, maxBytes });
+  const COLORS = [...LEFT, ...LEFT, ...RIGHT, ...RIGHT];
+
+  it('are those of the patch at each place', () => {
+    const mesh = trapezoid(COLORS);
+    const lab = labEvaluator(destination, 'relativeColorimetric', 'icc');
+    const errors = [0.13, 0.37, 0.57, 0.83].flatMap(u =>
+      [0.11, 0.43, 0.71, 0.9].map(v => {
+        const color = new Float64Array(4);
+        transform.convert(
+          Float64Array.from(LEFT, (value, channel) => (value + u * ((RIGHT[channel] ?? 0) - value)) / 255),
+          color,
+        );
+        const found = colorAt(mesh, { x: u * (240 - 204 * v), y: 240 * v });
+        return found === undefined ? Number.POSITIVE_INFINITY : deltaE2000(lab([...color]), lab(found));
+      }),
+    );
+    expect(errors.filter(error => error > 0.5)).toStrictEqual([]);
+    expect(mesh.cappedTriangles).toBe(0);
+  });
+
+  it('take no more triangles than two where they are one', () => {
+    expect(trapezoid([...LEFT, ...LEFT, ...LEFT, ...LEFT])).toMatchObject({ triangles: 2, cappedTriangles: 0 });
+  });
+
+  it('are counted as still off, not refused, where the triangles that they take would pass the most bytes', () => {
+    // A triangle is three vertices of a flag byte, two coordinates of 16 bits and four components of 8.
+    const { triangles: needed } = trapezoid(COLORS);
+    const bytes = needed * 3 * 9;
+    expect(trapezoid(COLORS, bytes)).toStrictEqual(trapezoid(COLORS));
+    expect(trapezoid(COLORS, bytes - 1)).toMatchObject({ triangles: 2, cappedTriangles: 2 });
   });
 });
