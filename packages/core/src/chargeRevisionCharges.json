@@ -461,6 +461,7 @@
     "renderPage.directTransferPastBuild": 4200484,
     "walkGeometry.imageDefaults": 19375,
     "walkPaints.tintsInObjectStreams": 52949,
-    "compareDocuments.contentAgain": 81719
+    "compareDocuments.contentAgain": 81719,
+    "compareDocuments.editedWhileRead": 65534
   }
 }
