@@ -508,6 +508,17 @@ describe('value graph comparison', () => {
     ]);
   });
 
+  it('tells an operand of a form without an operator from an operator spelled like its text, whichever comes first', () => {
+    const last = xObject('Form', `5 ${'+'.repeat(71)}`);
+    const painted = xObject('Form', '5 ?#71');
+    const place = { kind: 'page-resources', page: 0, path: ['Resources', 'XObject', 'X1'] };
+    const [longer, shorter] = [73, 6].map(length => ({ kind: 'stream', text: `${String(length)} decoded bytes` }));
+    expect([compareDocuments(last, painted).differences, compareDocuments(painted, last).differences]).toStrictEqual([
+      [{ ...place, a: longer, b: shorter }],
+      [{ ...place, a: shorter, b: longer }],
+    ]);
+  });
+
   // Each content starts with an operation that differs from the other's.
   it('reports the content of a form it cannot read in each document, also past an operation that differs', () => {
     expect([unreadableForms('1 g q (open', '2 g Q Q'), unreadableForms('1 g q', '2 g Q Q (open'), unreadableForms('1 g (open', '2 g Q (open')]).toStrictEqual([

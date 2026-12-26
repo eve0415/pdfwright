@@ -181,10 +181,12 @@ export interface ContentTokenReader {
   readonly readInlineImage?: (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>) => { readonly start: number; readonly end: number };
 }
 
-/** An operation: its canonical text, and the bytes that text gives only the lengths of. */
+/** An operation: the canonical text of its operands and image data, the bytes that text gives only the lengths of, and its operator. */
 interface PositionedOperation {
-  readonly text: string;
+  readonly operands: string;
   readonly long: ReadonlyArray<MemoryStreamBytes>;
+  /** Absent for operands at the end of the content that no operator follows; kept apart from their text, since an operator may be spelled like an operand's. */
+  readonly operator: string | undefined;
   /** Where the content after it starts. */
   readonly end: number;
 }
@@ -227,7 +229,7 @@ const operationsFrom = function* (
           readInlineImage?.(lexer, imageParameters) ?? inlineImageExtent(lexer, imageParameters, (imageEnds ??= new InlineImageEnds(bytes)));
         operands.push(`ID${spelled(byteRange(bytes, start, end), long)}`);
       }
-      yield { text: `${operands.join(' ')} ${operator}`, long, end: lexer.position };
+      yield { operands: operands.join(' '), long, operator, end: lexer.position };
       operands = [];
       long = [];
       imageParameters = [];
@@ -246,13 +248,15 @@ const operationsFrom = function* (
     }
   }
   if (operands.length > 0) {
-    yield { text: operands.join(' '), long, end: lexer.position };
+    yield { operands: operands.join(' '), long, operator: undefined, end: lexer.position };
   }
 };
 
 /** Whether two operations have the same operator and operands of the same values; also when there is neither. */
 export const sameOperation = (left: PositionedOperation | undefined, right: PositionedOperation | undefined): boolean =>
-  left?.text === right?.text &&
+  left?.operator === right?.operator &&
+  left?.operands === right?.operands &&
+  // Equal texts name equally many runs of bytes.
   (left?.long ?? []).every((bytes, index) => {
     const other = right?.long[index];
     return other !== undefined && sameStreamBytes(bytes, other);

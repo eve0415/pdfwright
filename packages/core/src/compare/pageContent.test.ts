@@ -23,7 +23,7 @@ const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER
 
 // The text of each operation of a content stream.
 const contentOperations = (data: Uint8Array, meter = unlimited()): Array<string> =>
-  Array.from(contentOperationIterator({ bytes: data }, 32, meter), ({ text }) => text);
+  Array.from(contentOperationIterator({ bytes: data }, 32, meter), ({ operands, operator }) => (operator === undefined ? operands : `${operands} ${operator}`));
 
 const page = (entries: string, objects: ReadonlyArray<TestObject>, options: LoadOptions = {}): LoadedDocument =>
   loadDocument(
@@ -395,6 +395,17 @@ describe('page content comparison', () => {
     { a: '] Q', b: 'Q', difference: { operationsA: 1, operationsB: 1, commonPrefix: 0, commonSuffix: 0 } },
   ])('reports $a against $b with a common prefix and suffix that do not overlap', ({ a, b, difference }) => {
     expect(content(compareDocuments(stream(a), stream(b)))).toStrictEqual([{ kind: 'page-content', page: 0, ...difference }]);
+  });
+
+  // Content may end with operands that no operator follows, and an operator may be spelled like the text of an operand.
+  it.each([
+    { name: 'an integer', operand: '1', operator: 'n1' },
+    { name: 'an invalid token', operand: '+', operator: '?2b' },
+    { name: 'an invalid token too long to spell', operand: '+'.repeat(71), operator: '?#71' },
+  ])('tells $name without an operator from the operator $operator, whichever comes first', ({ operand, operator }) => {
+    const [last, painted] = [`5 ${operand}`, `5 ${operator}`];
+    const difference = { kind: 'page-content', page: 0, operationsA: 1, operationsB: 1, commonPrefix: 0, commonSuffix: 0 };
+    expect([compareStreams(last, painted), compareStreams(painted, last)]).toStrictEqual([[difference], [difference]]);
   });
 
   it.each([
