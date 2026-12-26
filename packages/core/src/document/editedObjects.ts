@@ -124,6 +124,23 @@ export const readChange = (store: ObjectStore, objectNumber: number, generation:
 
 const label = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
 
+// What undoes the edits of a run that has not ended: for each object it changed, the change and producer the object had when the run began, so that undoing the run costs what the run changed and not what the document holds.
+interface UndoJournal {
+  readonly objects: Map<number, { readonly change: ObjectChange | undefined; readonly producer: StreamProducer | undefined }>;
+  // Every producer, from just before the run first took one from an object, since their order decides the numbers a save gives their Length objects.
+  producers: ReadonlyMap<number, StreamProducer> | undefined;
+  // The trailer edits before the run's first.
+  trailerEdits: ReadonlyMap<string, TrailerChange> | undefined;
+  // The edits just before the run first adopted others, which replaces every edit; the journal records nothing after it.
+  adopted: EditedObjects | undefined;
+  readonly next: number;
+  readonly rewriteReason: FullRewriteReason | undefined;
+  readonly incrementalRequired: boolean;
+  readonly hook: SaveHook | undefined;
+}
+
+const storedValue = (change: ObjectChange | undefined): PdfObject | undefined => (change !== undefined && 'value' in change ? change.value : undefined);
+
 interface ObjectWatch {
   readonly revision: number;
 }
@@ -200,6 +217,8 @@ export class EditedObjects implements ObjectResolver {
   private rewriteReason: FullRewriteReason | undefined = undefined;
   private incrementalRequired = false;
   private hook: SaveHook | undefined = undefined;
+  // The journal of the innermost run whose failure undoes its edits.
+  private journal: UndoJournal | undefined = undefined;
 
   constructor(store: ObjectStore) {
     this.store = store;
@@ -538,11 +557,15 @@ export class EditedObjects implements ObjectResolver {
 
   private change(objectNumber: number, change: ObjectChange): void {
     const previous = this.changes.get(objectNumber);
-    this.store.discardStreamJoin(
-      objectNumber,
-      previous !== undefined && 'value' in previous ? previous.value : undefined,
-      'value' in change ? change.value : undefined,
-    );
+    const { journal } = this;
+    if (journal !== undefined && journal.adopted === undefined && !journal.objects.has(objectNumber)) {
+      const producer = this.producedStreams.get(objectNumber);
+      if (producer !== undefined) {
+        journal.producers ??= new Map(this.producedStreams);
+      }
+      journal.objects.set(objectNumber, { change: previous, producer });
+    }
+    this.store.discardStreamJoin(objectNumber, storedValue(previous), storedValue(change));
     this.producedStreams.delete(objectNumber);
     // An edit only notes the number of the object it changed; the next `sharesName` question walks the value it stored.
     if (this.names !== undefined) {
@@ -560,6 +583,9 @@ export class EditedObjects implements ObjectResolver {
     const name = new TextDecoder('latin1').decode(key);
     if (WRITER_KEYS.has(name)) {
       throw new InvalidArgumentError(`the trailer ${name} entry is written by the save`);
+    }
+    if (this.journal !== undefined && this.journal.adopted === undefined) {
+      this.journal.trailerEdits ??= new Map(this.trailerEdits);
     }
     this.trailerEdits.delete(name);
     this.trailerEdits.set(name, { key: Uint8Array.from(key), value: value === undefined ? undefined : cloneDirect(value) });
@@ -603,6 +629,91 @@ export class EditedObjects implements ObjectResolver {
     return withTrailerChanges(base, this.trailerChanges);
   }
 
+  /** Runs `run` and, when it throws, undoes every edit it made, adoptions included. A run can run another, whose edits it undoes too when it fails later. */
+  undoneOnFailure<T>(run: () => T): T {
+    const outer = this.journal;
+    const journal: UndoJournal = {
+      objects: new Map(),
+      producers: undefined,
+      trailerEdits: undefined,
+      adopted: undefined,
+      next: this.next,
+      rewriteReason: this.rewriteReason,
+      incrementalRequired: this.incrementalRequired,
+      hook: this.hook,
+    };
+    this.journal = journal;
+    let result: T;
+    try {
+      result = run();
+    } catch (error: unknown) {
+      this.journal = undefined;
+      this.undo(journal);
+      this.journal = outer;
+      throw error;
+    }
+    this.journal = outer;
+    if (outer !== undefined && outer.adopted === undefined) {
+      for (const [objectNumber, previous] of journal.objects) {
+        if (!outer.objects.has(objectNumber)) {
+          outer.objects.set(objectNumber, previous);
+        }
+      }
+      outer.producers ??= journal.producers;
+      outer.trailerEdits ??= journal.trailerEdits;
+      outer.adopted = journal.adopted;
+    }
+    return result;
+  }
+
+  private undo(journal: UndoJournal): void {
+    const { objects, producers, trailerEdits, adopted } = journal;
+    if (adopted !== undefined) {
+      this.adopt(adopted);
+    }
+    for (const [objectNumber, { change }] of objects) {
+      const current = storedValue(this.changes.get(objectNumber));
+      if (current !== undefined) {
+        this.store.discardStreamJoin(objectNumber, current, storedValue(change));
+      }
+      if (this.names !== undefined) {
+        this.unindexed.add(objectNumber);
+      }
+      if (change === undefined) {
+        this.changes.delete(objectNumber);
+      } else {
+        this.changes.set(objectNumber, change);
+      }
+    }
+    if (producers !== undefined) {
+      this.producedStreams.clear();
+      for (const [objectNumber, producer] of producers) {
+        this.producedStreams.set(objectNumber, producer);
+      }
+    }
+    for (const [objectNumber, { producer }] of objects) {
+      if (producer === undefined) {
+        this.producedStreams.delete(objectNumber);
+      }
+    }
+    if (trailerEdits !== undefined) {
+      this.trailerEdits.clear();
+      for (const [name, change] of trailerEdits) {
+        this.trailerEdits.set(name, change);
+      }
+    }
+    this.next = journal.next;
+    this.rewriteReason = journal.rewriteReason;
+    this.incrementalRequired = journal.incrementalRequired;
+    this.hook = journal.hook;
+    for (const objectNumber of objects.keys()) {
+      this.objectChanged(objectNumber);
+    }
+    if (trailerEdits !== undefined) {
+      this.wholeStoreChanged();
+    }
+  }
+
   /** A copy of these edits that shares the source: edits made to it change nothing here until they are adopted. */
   fork(): EditedObjects {
     const fork = new EditedObjects(this.store);
@@ -612,6 +723,9 @@ export class EditedObjects implements ObjectResolver {
 
   /** Takes every edit of `other`, a fork of these edits, in place of these; nothing in it can fail, so a caller can make every edit that may fail on a fork first. */
   adopt(other: EditedObjects): void {
+    if (this.journal !== undefined) {
+      this.journal.adopted ??= this.fork();
+    }
     for (const [number, previous] of this.changes) {
       const replacement = other.changes.get(number);
       if (previous !== replacement) {

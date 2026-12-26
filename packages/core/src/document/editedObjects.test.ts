@@ -654,6 +654,8 @@ describe('save requirements', () => {
   });
 });
 
+const isThree = (number: number): boolean => number === 3;
+
 const hook: SaveHook = () => undefined;
 
 // Every kind of edit, made to the edits given.
@@ -689,6 +691,112 @@ describe('forks', () => {
     expect(snapshot(original)).toStrictEqual(untouched);
     original.adopt(fork);
     expect([snapshot(original), original.saveHook === hook]).toStrictEqual([snapshot(fork), true]);
+  });
+});
+
+const produceNothing = function* produceNothing(): Generator<Uint8Array<ArrayBuffer>> {
+  yield* [];
+};
+
+describe('runs undone when they fail', () => {
+  it.each<{ name: string; run: (objects: EditedObjects) => void }>([
+    { name: 'every kind of edit', run: editAll },
+    {
+      name: 'an adoption between edits',
+      run: objects => {
+        objects.set(ref(3), pdfInteger(1));
+        const fork = objects.fork();
+        editAll(fork);
+        objects.adopt(fork);
+        objects.set(ref(1), pdfInteger(2));
+        objects.setTrailerEntry(name('Custom'), pdfInteger(3));
+      },
+    },
+    {
+      name: 'a run inside it that returned',
+      run: objects => {
+        objects.set(ref(3), pdfInteger(1));
+        objects.undoneOnFailure(() => {
+          editAll(objects);
+        });
+      },
+    },
+    {
+      name: 'a run inside it that failed after an adoption',
+      run: objects => {
+        objects.set(ref(3), pdfInteger(1));
+        expect(() => {
+          objects.undoneOnFailure(() => {
+            const fork = objects.fork();
+            editAll(fork);
+            objects.adopt(fork);
+            throw new RangeError('inner');
+          });
+        }).toThrow(new RangeError('inner'));
+        objects.add(pdfInteger(2));
+      },
+    },
+  ])('leaves the edits, the order of the producers and the names held as they were before $name', ({ run }) => {
+    const objects = editsOf(load());
+    for (const reference of [ref(2), ref(5, 2)]) {
+      objects.setProduced(reference, new PdfDictionaryEntries(), produceNothing);
+    }
+    const held = objects.add(pdfName('Held'));
+    objects.setTrailerEntry(name('Info'), pdfInteger(7));
+    const value = objects.resolve(held.objectNumber, 0);
+    const before = snapshot(objects);
+    const revision = objects.objectRevision;
+    const fail = (): void => {
+      objects.undoneOnFailure(() => {
+        objects.delete(held);
+        objects.sharesName(name('Held'));
+        run(objects);
+        throw new RangeError('stop');
+      });
+    };
+    expect(fail).toThrow(new RangeError('stop'));
+    expect([snapshot(objects), value.kind === 'name' && objects.sharesName(value.bytes)]).toStrictEqual([before, true]);
+    expect(objects.changedSince(revision, isThree)).toBe(true);
+  });
+
+  it('keeps the edits of a run that returns, and those made before one that failed and was caught', () => {
+    const objects = editsOf(load());
+    const returned = objects.undoneOnFailure(() => {
+      const kept = objects.add(pdfInteger(1));
+      expect(() => {
+        objects.undoneOnFailure(() => {
+          objects.delete(kept);
+          objects.add(pdfInteger(2));
+          throw new RangeError('stop');
+        });
+      }).toThrow(RangeError);
+      return kept;
+    });
+    expect([returned, [...objects.changes], objects.size]).toStrictEqual([ref(6), [[6, { generation: 0, value: pdfInteger(1) }]], 7]);
+  });
+
+  it('does not walk the edits made before it', () => {
+    const document = load();
+    const { changes } = editsOf(document);
+    for (const value of [1, 2, 3]) {
+      document.object(pdfInteger(value));
+    }
+    let walks = 0;
+    const walk = changes[Symbol.iterator].bind(changes);
+    changes[Symbol.iterator] = () => {
+      walks++;
+      return walk();
+    };
+    changes.entries = changes[Symbol.iterator];
+    document.optionalContentGroup('Layer');
+    document.page(0).appendContent(content => {
+      content.path(path => path.rect(0, 0, 1, 1));
+      content.fill('nonzero');
+    });
+    const after = walks;
+    editsOf(document).fork();
+    // A fork copies the edits, so the counter sees it.
+    expect([after, walks > 0]).toStrictEqual([0, true]);
   });
 });
 
@@ -826,6 +934,45 @@ describe('properties', () => {
     );
   });
 
+  it('undoes any edits of a failed run, runs inside it included', async () => {
+    const steps = fc.array(operation, { maxLength: 8 });
+    await fc.assert(
+      fc.property(steps, steps, steps, steps, fc.boolean(), (before, outer, inner, last, innerFails) => {
+        const generations = new Map([[5, 2]]);
+        const objects = editsOf(load());
+        const all = (operations: ReadonlyArray<Operation>): void => {
+          for (const step of operations) {
+            apply(objects, generations, step);
+          }
+        };
+        all(before);
+        const start = snapshot(objects);
+        const middle: Array<Array<unknown>> = [];
+        const fail = (): void => {
+          objects.undoneOnFailure(() => {
+            all(outer);
+            middle.push(snapshot(objects));
+            try {
+              objects.undoneOnFailure(() => {
+                all(inner);
+                if (innerFails) {
+                  throw new SyntaxError('inner');
+                }
+              });
+            } catch {
+              middle.push(snapshot(objects));
+            }
+            all(last);
+            throw new RangeError('stop');
+          });
+        };
+        expect(fail).toThrow(new RangeError('stop'));
+        const [entered, left] = middle;
+        expect([snapshot(objects), left]).toStrictEqual([start, innerFails ? entered : undefined]);
+      }),
+    );
+  });
+
   it('gives a document that adopts a fork the same edits as one edited directly', async () => {
     await fc.assert(
       fc.property(fc.array(operation, { maxLength: 30 }), operations => {
@@ -859,8 +1006,6 @@ const asked = (objects: EditedObjects, revision: number, numbers: ReadonlyArray<
   });
   return [changed, questions];
 };
-
-const isThree = (number: number): boolean => number === 3;
 
 // Edits object 3 inside a call that keeps the history and ends it with `end`, then asks that call and a later one whether object 3 changed over the same revisions.
 const seenByLaterCall = (end: () => void) => {

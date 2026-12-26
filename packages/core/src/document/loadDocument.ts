@@ -506,6 +506,18 @@ interface LoadedParts {
 
 const VERSION = pdfName('Version').bytes;
 
+// Notes the size of a map or set, which both keep insertion order; the function returned removes the entries added since.
+const dropAdded = <Key>(entries: { readonly size: number; keys: () => Iterable<Key>; delete: (key: Key) => boolean }): (() => void) => {
+  const { size } = entries;
+  return () => {
+    if (entries.size > size) {
+      for (const key of [...entries.keys()].slice(size)) {
+        entries.delete(key);
+      }
+    }
+  };
+};
+
 class LoadedPdf implements LoadedDocument {
   private readonly sourceStructure: DocumentStructure;
   private readonly log: LoadLog;
@@ -697,32 +709,33 @@ class LoadedPdf implements LoadedDocument {
   }
 
   // Appending writes objects before it reads the page and its Contents for the last time, so a failure there, such as the budget running out, undoes every edit and every placement it made.
+  // The placements but those of fonts, whose numbers can change, are only ever added to, so a failure drops those added since, and an append copies none of them.
   private undoneOnFailure(run: () => void): void {
-    const previous = this.objects.fork();
-    const images = new Map(this.placed.imageNumbers);
-    const groups = new Map(this.placed.groupNumbers);
+    const { imageNumbers, groupNumbers, formNumbers, copiedNumbers, registeredOptionalContent } = this.placed;
+    const groupCount = groupNumbers.size;
+    const placementDrops = [
+      dropAdded(imageNumbers),
+      dropAdded(groupNumbers),
+      dropAdded(formNumbers),
+      dropAdded(copiedNumbers),
+      dropAdded(registeredOptionalContent),
+    ];
     const fonts = new Map(this.placed.fontNumbers);
-    const forms = new Map(this.placed.formNumbers);
-    const copies = new Map(this.placed.copiedNumbers);
-    const registered = new Set(this.placed.registeredOptionalContent);
     const fontBuilds = new Map(this.fontBuilds);
     const { transparency, optionalContentVersion } = this.features;
     const forgetHandles = this.handles.checkpoint();
     const layers = { ...this.layers, groups: this.layers.groups.length };
     try {
-      undoUnitsOnFailure(this.handles.fontHost, 'append', run);
+      this.objects.undoneOnFailure(() => {
+        undoUnitsOnFailure(this.handles.fontHost, 'append', run);
+      });
     } catch (error: unknown) {
-      this.objects.adopt(previous);
-      for (const group of this.placed.groupNumbers.keys()) {
-        if (!groups.has(group)) {
-          group.written = false;
-        }
+      for (const group of [...groupNumbers.keys()].slice(groupCount)) {
+        group.written = false;
       }
-      this.placed.imageNumbers = images;
-      this.placed.groupNumbers = groups;
-      this.placed.formNumbers = forms;
-      this.placed.copiedNumbers = copies;
-      this.placed.registeredOptionalContent = registered;
+      for (const drop of placementDrops) {
+        drop();
+      }
       // The fonts' objects go with the objects undone, as the units the failed content recorded went.
       this.placed.fontNumbers = fonts;
       this.fontBuilds.clear();
