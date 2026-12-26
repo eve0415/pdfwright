@@ -7,6 +7,7 @@ import { joinFlateRuns, allocateBytes, isUint8Array } from '@pdfwright/core/code
 
 import { encodeRawFrame, encodeZstandardFrame, normalizeZstandardFrame } from '../zstd/frame.ts';
 
+import { ZLIB_WRAPPER, ZSTANDARD_WRAPPER } from './compressionWrapper.ts';
 import { thumbnailBlock } from './thumbnailBlock.ts';
 
 export interface NativeData {
@@ -39,8 +40,8 @@ export interface PrivateDataLayout {
   readonly frame: { readonly headerDescriptor: number; readonly windowDescriptor: number };
 }
 
-const ZSTANDARD_WRAPPER = new TextEncoder().encode('%AI24_ZStandard_Data');
-const ZLIB_WRAPPER = new TextEncoder().encode('%AI12_CompressedData');
+const ZSTANDARD_WRAPPER_BYTES = new TextEncoder().encode(ZSTANDARD_WRAPPER);
+const ZLIB_WRAPPER_BYTES = new TextEncoder().encode(ZLIB_WRAPPER);
 const CHUNK_SIZE = 65_536;
 const compress = (bytes: Uint8Array, compression: NativeCompression): Uint8Array => {
   if (compression === 'zstandard') {
@@ -180,9 +181,9 @@ export const attachPrivateData = (document: PdfDocument, pages: ReadonlyArray<Pd
     throw new InvalidArgumentError('metadata length must be within native data');
   }
   const frame = options.frameOverride ?? compress(native.bytes, options.compression);
-  const wrapped = allocateBytes(ZSTANDARD_WRAPPER.length + frame.length, 'the wrapped Zstandard frame');
-  wrapped.set(ZSTANDARD_WRAPPER);
-  wrapped.set(frame, ZSTANDARD_WRAPPER.length);
+  const wrapped = allocateBytes(ZSTANDARD_WRAPPER_BYTES.length + frame.length, 'the wrapped Zstandard frame');
+  wrapped.set(ZSTANDARD_WRAPPER_BYTES);
+  wrapped.set(frame, ZSTANDARD_WRAPPER_BYTES.length);
   const metaData = native.bytes.slice(0, native.metaDataLength);
   const blockLengths = attachContainer(document, pages, { metaData, form: PDF_FORM, blocks: chunked([wrapped]) }, lastModified);
   return { blockLengths, frame: { headerDescriptor: frame[4] ?? 0, windowDescriptor: frame[5] ?? 0 } };
@@ -191,7 +192,7 @@ export const attachPrivateData = (document: PdfDocument, pages: ReadonlyArray<Pd
 /** The container of a file saved by Illustrator at compatibility 17: a block of header text with a thumbnail, then zlib data behind `%AI12_CompressedData` in 65536-byte chunks, all unfiltered. The chunks are views of the runs. */
 export const compatibility17Content = ({ metaData, runs }: NativeRuns): ContainerContent => {
   const zlib = joinFlateRuns(runs);
-  const data = chunked([ZLIB_WRAPPER, ...('spans' in zlib ? zlib.spans : [zlib])]);
+  const data = chunked([ZLIB_WRAPPER_BYTES, ...('spans' in zlib ? zlib.spans : [zlib])]);
   return { metaData, form: COMPATIBILITY_17_FORM, blocks: [thumbnailBlock(metaData), ...data] };
 };
 

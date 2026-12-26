@@ -1,6 +1,12 @@
 /** Maximum block size in bytes (RFC 8878, 3.1.1.2.4). */
 export const MAX_BLOCK_SIZE: number = 128 * 1024;
 
+/** The magic number of an ordinary frame, in file order (RFC 8878, 3.1.1). */
+export const FRAME_MAGIC: ReadonlyArray<number> = [0x28, 0xb5, 0x2f, 0xfd];
+
+/** The Window_Descriptor of a 2 MiB window (RFC 8878, 3.1.1.1.2), the smallest window this package's frames declare. */
+export const WINDOW_DESCRIPTOR: number = 0x58;
+
 /** Width of the optional Frame_Content_Size field (RFC 8878, 3.1.1.1.1). */
 export const contentSizeFieldSize = (descriptor: number): number => {
   const flag = descriptor >> 6;

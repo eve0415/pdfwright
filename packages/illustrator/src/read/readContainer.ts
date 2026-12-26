@@ -15,12 +15,13 @@ import {
 import { inflateZlib, allocateBytes, isUint8Array } from '@pdfwright/core/codec';
 import { listColorants } from '@pdfwright/core/inspect';
 
+import { WRAPPER_LENGTH, ZLIB_WRAPPER, ZSTANDARD_WRAPPER } from '../container/compressionWrapper.ts';
 import { IllustratorParseError } from '../error/illustratorParseError.ts';
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { pageTrimSize } from '../model/artboardPages.ts';
 import { spotNameKey } from '../model/spotName.ts';
-import { contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from '../zstd/frameLayout.ts';
+import { FRAME_MAGIC, contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from '../zstd/frameLayout.ts';
 
 import { IllustratorContainerError } from './illustratorContainerError.ts';
 import { NativeWork } from './nativeWork.ts';
@@ -78,9 +79,6 @@ export type ContainerLoadOptions = Pick<LoadOptions, 'maxHeldBytes' | 'maxProces
 const decoder = new TextDecoder();
 const key = (name: string): Uint8Array => pdfName(name).bytes;
 
-const ZSTANDARD_WRAPPER = '%AI24_ZStandard_Data';
-const ZLIB_WRAPPER = '%AI12_CompressedData';
-const WRAPPER_LENGTH = 20;
 // The largest native payload decompressed by default, 256 MiB, the default output limit of inflateZlib.
 const DEFAULT_MAX_NATIVE_BYTES = 256 * 1024 * 1024;
 // What the private-data blocks may total beyond maxNativeBytes: the 20-byte wrapper, the framing of incompressible native data (zlib stored blocks add 5 bytes per 65,535, about 20 KiB at the default limit, and raw Zstandard blocks 3 bytes per 128 KiB) and the text header of block 1.
@@ -210,7 +208,7 @@ const isSingleSegment = (descriptor: number): boolean => (descriptor & 32) !== 0
 const frameHeaderAt = (payload: Uint8Array, start: number): FrameHeader | undefined => {
   const descriptor = payload[start + 4];
   // RFC 8878, 3.1.1 and 3.1.2: only the ordinary frame magic is followed by this header layout.
-  if (descriptor === undefined || payload[start] !== 0x28 || payload[start + 1] !== 0xb5 || payload[start + 2] !== 0x2f || payload[start + 3] !== 0xfd) {
+  if (descriptor === undefined || FRAME_MAGIC.some((byte, index) => payload[start + index] !== byte)) {
     return undefined;
   }
   // RFC 8878, 3.1.1.1.3: the dictionary ID occupies 0, 1, 2 or 4 bytes before the content size.

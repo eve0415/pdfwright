@@ -1,6 +1,8 @@
 import { InvalidArgumentError } from '@pdfwright/core';
 import { allocateBytes } from '@pdfwright/core/codec';
 
+import { MAX_BLOCK_SIZE } from './frameLayout.ts';
+
 export interface MatchSequence {
   readonly literalLength: number;
   readonly matchLength: number;
@@ -21,7 +23,6 @@ export interface MatchFinder {
 const WINDOW = 2_097_151;
 // A search follows a link only from a position at most WINDOW back, and inserts happen after the search, so a ring of WINDOW + 1 links is never overwritten before it is read.
 const RING_MASK = WINDOW;
-const BLOCK_SIZE = 128 * 1024;
 const MAX_CHAIN = 16;
 const MIN_MATCH = 4;
 const MAX_MATCH = 131_074;
@@ -84,7 +85,7 @@ export const createMatchFinder = (input: Uint8Array): MatchFinder => {
   };
   return {
     parseBlock: (start, end) => {
-      if (start !== nextStart || end < start || end > input.length || end - start > BLOCK_SIZE) {
+      if (start !== nextStart || end < start || end > input.length || end - start > MAX_BLOCK_SIZE) {
         throw new InvalidArgumentError('match blocks must be sequential and at most 128 KiB');
       }
       const parts: Array<Uint8Array> = [];

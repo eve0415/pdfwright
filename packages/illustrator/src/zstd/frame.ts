@@ -2,7 +2,7 @@ import { InvalidArgumentError, UnsupportedFeatureError } from '@pdfwright/core';
 import { allocateBytes } from '@pdfwright/core/codec';
 
 import { encodeCompressedBlock } from './compressBlock.ts';
-import { MAX_BLOCK_SIZE, contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from './frameLayout.ts';
+import { FRAME_MAGIC, MAX_BLOCK_SIZE, WINDOW_DESCRIPTOR, contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from './frameLayout.ts';
 import { createMatchFinder } from './matchFinder.ts';
 
 /** Encodes the native data as one complete Zstandard frame (RFC 8878, 3.1.1) and returns it as a `Uint8Array`, which the writer checks before it normalizes the frame's header. */
@@ -25,7 +25,7 @@ const windowSize = (descriptor: number): bigint => {
 };
 
 const descriptorFor = (size: bigint): number => {
-  for (let descriptor = 0x58; descriptor <= 255; descriptor++) {
+  for (let descriptor = WINDOW_DESCRIPTOR; descriptor <= 255; descriptor++) {
     if (windowSize(descriptor) >= size) {
       return descriptor;
     }
@@ -35,7 +35,7 @@ const descriptorFor = (size: bigint): number => {
 
 /** Rewrites a caller frame to the observed no-size, no-checksum, explicit-window header. */
 export const normalizeZstandardFrame = (frame: Uint8Array): Uint8Array => {
-  if (readByte(frame, 0) !== 0x28 || readByte(frame, 1) !== 0xb5 || readByte(frame, 2) !== 0x2f || readByte(frame, 3) !== 0xfd) {
+  if (FRAME_MAGIC.some((byte, index) => readByte(frame, index) !== byte)) {
     throw new UnsupportedFeatureError('caller must supply one ordinary Zstandard frame');
   }
   const flags = readByte(frame, 4);
@@ -49,7 +49,7 @@ export const normalizeZstandardFrame = (frame: Uint8Array): Uint8Array => {
   const singleSegment = (flags & 0x20) !== 0;
   const contentSizeBytes = contentSizeFieldSize(flags);
   let position = 5;
-  let descriptor = 0x58;
+  let descriptor = WINDOW_DESCRIPTOR;
   if (!singleSegment) {
     descriptor = Math.max(descriptor, readByte(frame, position));
     position++;
@@ -77,7 +77,7 @@ export const normalizeZstandardFrame = (frame: Uint8Array): Uint8Array => {
     throw new InvalidArgumentError('Zstandard frame has trailing or missing bytes');
   }
   const output = allocateBytes(6 + blockEnd - blockStart, 'a normalized Zstandard frame');
-  output.set([0x28, 0xb5, 0x2f, 0xfd, 0, descriptor]);
+  output.set([...FRAME_MAGIC, 0, descriptor]);
   output.set(frame.subarray(blockStart, blockEnd), 6);
   return output;
 };
@@ -87,7 +87,7 @@ export const encodeRawFrame = (input: Uint8Array): Uint8Array => {
   const blocks = Math.max(1, Math.ceil(input.length / MAX_BLOCK_SIZE));
   const output = allocateBytes(6 + input.length + 3 * blocks, 'a raw-block Zstandard frame');
   // RFC 8878, 3.1.1 and 3.1.1.1.1.1: magic number, no content size, and an explicit window descriptor.
-  output.set([0x28, 0xb5, 0x2f, 0xfd, 0, 0x58]);
+  output.set([...FRAME_MAGIC, 0, WINDOW_DESCRIPTOR]);
   let position = 6;
   for (let index = 0; index < blocks; index++) {
     const start = index * MAX_BLOCK_SIZE;
@@ -107,7 +107,7 @@ export const encodeRawFrame = (input: Uint8Array): Uint8Array => {
 /** Encodes one frame using predefined-table compressed blocks when smaller, raw blocks otherwise. */
 export const encodeZstandardFrame = (input: Uint8Array): Uint8Array => {
   const finder = createMatchFinder(input);
-  const parts: Array<Uint8Array> = [Uint8Array.of(0x28, 0xb5, 0x2f, 0xfd, 0, 0x58)];
+  const parts: Array<Uint8Array> = [Uint8Array.of(...FRAME_MAGIC, 0, WINDOW_DESCRIPTOR)];
   const blocks = Math.max(1, Math.ceil(input.length / MAX_BLOCK_SIZE));
   for (let index = 0; index < blocks; index++) {
     const start = index * MAX_BLOCK_SIZE;
