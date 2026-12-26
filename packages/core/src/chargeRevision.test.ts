@@ -284,6 +284,7 @@ const expectedInputs = {
   keptFailedTransferSource: '752571acc94317bb9b8a33888759db0ea4431dd5758f42a63f0b8f90ab4c3d48',
   directTransferPastBytesSource: '06c2f49432f47b434a85e9971c722ab0d30a50c16a01024dfb32dcf8d39dfd47',
   transferPastBytesSource: '7afcbcc7f886ba1d8efceb4b30b9b9234bf578992b7ed6c0105615fd7f3fabe7',
+  directTransferPastBuildSource: '9bd6c1a3249a97b8b6486befbe7fcc921ad5db326dd64de4e07c317b90e503e8',
   lostMaskSource: '8ca761275d5b73cb0cf4b8278618591b47ea85b367f8de57d903289d37732052',
   emptyGroupSource: 'c9275a81217b89bf839f6068f375a8df3c48d4e18889437fe2b8ab9aaa71a7e5',
   stitchedTransferSource: '1e56fe5fa834385e2144bc597fee4333d6c128990cd2e1ca5cf5eee399d68dbf',
@@ -2914,6 +2915,14 @@ const transferPastBytesSource = (): Uint8Array<ArrayBuffer> =>
     { number: 13, body: PAST_BYTES_TRANSFER },
   ]);
 
+// An alpha soft mask whose direct transfer function, a stitching function whose ignored array of 26,190 zeros counts just under 4 MiB, names its one subfunction, a calculator stream: the function is counted before its build, so that the subfunction's object takes the count past 4 MiB and the build is refused without reading the stream's data, the fill drawn unmasked.
+const directTransferPastBuildSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    `/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR<</FunctionType 3/Domain[0 1]/Functions[15 0 R]/Bounds[]/Encode[0 1]/Pad[${'0 '.repeat(26_190)}]>>>>>>>>`,
+    '/Sm gs 0 0 1 rg 4 5 17 9 re f',
+    [ALPHA_MASK_FORM, { number: 15, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', `{${' '.repeat(1000)}}`) }],
+  );
+
 // A luminosity soft mask set under a triangular clip whose mask maxRenderBytes 2000 refuses: the mask's frame charged 256 bytes before that clip is looked up, nothing more of the mask read and nothing under the clip drawn, then a fill of 3 by 3 outside the clip.
 const lostMaskSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ExtGState<</M<</SMask<</S/Luminosity/G 12 0 R>>>>>>', 'q 0 0 m 40 0 l 0 30 l h W n /M gs 1 0 0 rg 0 0 40 30 re f Q 0 1 0 rg 36 26 3 3 re f', [
@@ -3990,6 +3999,7 @@ const inputs = {
   keptFailedTransferSource: keptFailedTransferSource(),
   directTransferPastBytesSource: directTransferPastBytesSource(),
   transferPastBytesSource: transferPastBytesSource(),
+  directTransferPastBuildSource: directTransferPastBuildSource(),
   lostMaskSource: lostMaskSource(),
   emptyGroupSource: emptyGroupSource(),
   stitchedTransferSource: stitchedTransferSource(),
@@ -5820,6 +5830,7 @@ const chargeMeasurements = () => {
     'renderPage.keptFailedTransfer': () => rendered(inputs.keptFailedTransferSource),
     'renderPage.directTransferPastBytes': () => rendered(inputs.directTransferPastBytesSource),
     'renderPage.transferPastBytes': () => rendered(inputs.transferPastBytesSource),
+    'renderPage.directTransferPastBuild': () => rendered(inputs.directTransferPastBuildSource),
     'renderPage.lostMask': () => rendered(inputs.lostMaskSource, { maxRenderBytes: 2000 }),
     'renderPage.emptyGroup': () => drawn(inputs.emptyGroupSource),
     'renderPage.stitchedTransfer': () => drawn(inputs.stitchedTransferSource),
