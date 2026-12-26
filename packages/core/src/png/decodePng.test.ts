@@ -1,12 +1,14 @@
-import type { DecodedPng, ParseReason, PngBitDepth, PngColorType, UnsupportedFeatureReason } from '../index.ts';
+import type { DecodedPng, PngBitDepth, PngColorType } from '../codec.ts';
+import type { ParseReason, UnsupportedFeatureReason } from '../index.ts';
 import type { TestPng } from './pngTestEncoder.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import srgbV4Bytes from '../../../../tests/fixtures/icc/sRGB-v4.icc?icc-bytes';
+import { decodePng, pngToRgba8 } from '../codec.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatureError, decodePng, pngToRgba8 } from '../index.ts';
+import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatureError } from '../index.ts';
 
 import { crc32 } from './crc32.ts';
 import { asciiBytes, encodeTestPng, filteredImageData, pngChunk, uint32Bytes } from './pngTestEncoder.ts';

@@ -5,7 +5,7 @@ import { parseAst } from 'rolldown/parseAst';
 import { expect, it } from 'vitest';
 
 const SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'core', 'src');
-const ENTRIES = ['index.ts', 'render.ts'] as const;
+const ENTRIES = ['index.ts', 'codec.ts', 'render.ts'] as const;
 
 // The directories of core whose shipped modules import each other at run time, both ways.
 // oxlint's `import/no-cycle` keeps the modules themselves free of runtime cycles; this list keeps whole directories from growing into each other, since a module added to one side of a pair can then pull in the other side's code.

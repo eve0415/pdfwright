@@ -1,8 +1,10 @@
 import type { IllustratorDocument, Item, ProcessSwatch, RasterItem, RasterSamples, SpotColor } from './model/illustratorDocument.ts';
 import type { NativeCompatibility } from './native/nativeCompatibility.ts';
-import type { FlateRunOptions, ImagePlane } from '@pdfwright/core';
+import type { ImagePlane } from '@pdfwright/core';
+import type { FlateRunOptions } from '@pdfwright/core/codec';
 
-import { contiguousStreamBytes, createImagePlaneEncoder, joinFlateRuns, loadDocument, pdfDate } from '@pdfwright/core';
+import { contiguousStreamBytes, createImagePlaneEncoder, loadDocument, pdfDate } from '@pdfwright/core';
+import { joinFlateRuns } from '@pdfwright/core/codec';
 import { renderPage } from '@pdfwright/core/render';
 import { describe, expect, it } from 'vitest';
 

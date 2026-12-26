@@ -1,5 +1,6 @@
 import type { IllustratorDocument } from './model/illustratorDocument.ts';
-import type { DeflateOptions, LoadedDocument, LoadedPage, PdfReference } from '@pdfwright/core';
+import type { LoadedDocument, LoadedPage, PdfReference } from '@pdfwright/core';
+import type { DeflateOptions } from '@pdfwright/core/codec';
 
 import { InvalidArgumentError, ParseError, PdfDictionaryEntries, pdfDateString, pdfDictionary, pdfName, pdfString } from '@pdfwright/core';
 

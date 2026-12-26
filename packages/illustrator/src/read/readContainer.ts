@@ -7,17 +7,15 @@ import {
   UnsupportedFeatureError,
   ValidationError,
   contiguousStreamBytes,
-  inflateZlib,
   listColorants,
   loadDocument,
   pdfName,
 } from '@pdfwright/core';
+import { inflateZlib, allocateBytes, isUint8Array } from '@pdfwright/core/codec';
 
-import { allocateBytes } from '../allocateBytes.ts';
 import { IllustratorParseError } from '../error/illustratorParseError.ts';
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
-import { isUint8Array } from '../isUint8Array.ts';
 import { pageTrimSize } from '../model/artboardPages.ts';
 import { spotNameKey } from '../model/spotName.ts';
 import { contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from '../zstd/frameLayout.ts';

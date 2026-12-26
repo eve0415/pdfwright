@@ -1,6 +1,5 @@
 import { InvalidArgumentError } from '@pdfwright/core';
-
-import { allocateBytes } from '../allocateBytes.ts';
+import { allocateBytes } from '@pdfwright/core/codec';
 
 export interface MatchSequence {
   readonly literalLength: number;

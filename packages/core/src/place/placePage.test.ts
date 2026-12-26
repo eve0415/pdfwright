@@ -7,6 +7,7 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { inflateZlib } from '../codec.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import {
   InvalidArgumentError,
@@ -16,7 +17,6 @@ import {
   UnsupportedFeatureError,
   ValidationError,
   createDocument,
-  inflateZlib,
   loadDocument,
   pdfArray,
   pdfDictionary,

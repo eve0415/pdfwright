@@ -19,6 +19,7 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./codec": "./src/codec.ts",
     "./render": "./src/render.ts",
     "./testing": "./src/testing.ts"
   },
@@ -27,6 +28,10 @@
       ".": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
+      },
+      "./codec": {
+        "types": "./dist/codec.d.ts",
+        "default": "./dist/codec.js"
       },
       "./render": {
         "types": "./dist/render.d.ts",

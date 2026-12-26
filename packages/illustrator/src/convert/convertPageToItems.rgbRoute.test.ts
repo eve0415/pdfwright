@@ -3,7 +3,8 @@ import type { PageItems, PagePlacement } from './convertPageToItems.ts';
 import type { ConvertToCmykOptions, LoadedDocument } from '@pdfwright/core';
 import type { TestObject } from '@pdfwright/core/testing';
 
-import { ValidationError, convertToCmyk, deflateZlib, loadDocument, parseIccProfile, pdfDate, pdfName, srgbProfileBytes } from '@pdfwright/core';
+import { ValidationError, convertToCmyk, loadDocument, parseIccProfile, pdfDate, pdfName, srgbProfileBytes } from '@pdfwright/core';
+import { deflateZlib } from '@pdfwright/core/codec';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 

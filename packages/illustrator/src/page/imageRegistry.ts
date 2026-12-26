@@ -1,4 +1,4 @@
-import { allocateBytes } from '../allocateBytes.ts';
+import { allocateBytes } from '@pdfwright/core/codec';
 
 export interface ImageRegistry {
   fullTint: (width: number, height: number) => Uint8Array;

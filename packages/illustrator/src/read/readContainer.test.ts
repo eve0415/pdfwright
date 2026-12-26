@@ -8,13 +8,13 @@ import {
   UnsupportedFeatureError,
   ValidationError,
   createDocument,
-  deflateZlib,
   loadDocument,
   pdfDate,
   pdfReference,
   pt,
   rect,
 } from '@pdfwright/core';
+import { deflateZlib } from '@pdfwright/core/codec';
 import * as fc from 'fast-check';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';

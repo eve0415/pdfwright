@@ -1,6 +1,6 @@
 import type { TestObject, TestSection } from '@pdfwright/core/testing';
 
-import { deflateZlib } from '@pdfwright/core';
+import { deflateZlib } from '@pdfwright/core/codec';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 
 /** One stream in the Illustrator `/Private` dictionary, stored as given under its filter. The key is written as given, so a test can name blocks in either spelling. */

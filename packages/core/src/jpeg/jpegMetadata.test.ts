@@ -1,10 +1,12 @@
-import type { ExifOrientation, ParseReason } from '../index.ts';
+import type { ExifOrientation } from '../codec.ts';
+import type { ParseReason } from '../index.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
-import { InvalidArgumentError, ParseError, ResourceLimitError, decodeJpeg, parseIccProfile } from '../index.ts';
+import { decodeJpeg } from '../codec.ts';
+import { InvalidArgumentError, ParseError, ResourceLimitError, parseIccProfile } from '../index.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';
 

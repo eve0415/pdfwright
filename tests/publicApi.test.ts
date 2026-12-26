@@ -1,6 +1,5 @@
 import type {
   CreatedSaveOptions,
-  DecodedPng,
   DocumentLimits,
   EncodedStream,
   FontInventory,
@@ -17,7 +16,6 @@ import type {
   PdfObject,
   PdfOptionalContentGroup,
   PdfString,
-  PngIccProfile,
   RandomAccessSource,
   ReadonlyPdfDictionary,
   ReadonlyPdfDirectObject,
@@ -26,6 +24,7 @@ import type {
   SegmentedStreamBytes,
   StreamBytes,
 } from '@pdfwright/core';
+import type { DecodedPng, PngIccProfile } from '@pdfwright/core/codec';
 import type { ColorantName, FontProvider, MissingFont, MissingFontReason, RenderPageOptions } from '@pdfwright/core/render';
 import type { PathGeometry, SpotColor } from '@pdfwright/illustrator';
 
@@ -41,24 +40,18 @@ import {
   createBudget,
   createDocument,
   createGlyphOutlineReader,
-  createMd5,
-  decodePng,
-  deflateZlib,
   deterministicAtanDegrees,
   embedFont,
   extractText,
   glyphClustersFromShaping,
   imagePlaneFromFlate,
-  inflateZlib,
   isImagePlane,
-  joinFlateRuns,
   lineBreaks,
   listColorants,
   listFontFaces,
   listFonts,
   listOptionalContent,
   loadDocument,
-  md5,
   mustPropagate,
   ownedCopy,
   parseOpenTypeFont,
@@ -67,7 +60,6 @@ import {
   pdfName,
   pdfLiteralString,
   pdfReference,
-  pngToRgba8,
   pt,
   readColorantName,
   readContentOperations,
@@ -82,6 +74,7 @@ import {
   wrapText,
   writeContentOperations,
 } from '@pdfwright/core';
+import { allocateBytes, isUint8Array, createMd5, decodePng, deflateZlib, inflateZlib, joinFlateRuns, md5, pngToRgba8 } from '@pdfwright/core/codec';
 import { encodePng, renderPage, resampleRows, subsampleRows } from '@pdfwright/core/render';
 import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { attachIllustratorData, convertPageToItems, outlineText, readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
@@ -94,6 +87,7 @@ import { readManifest } from '../scripts/packageManifest.ts';
 // Each entry is imported by its specifier, so its exports map is resolved as a dependent workspace package resolves it.
 const entries = {
   '@pdfwright/core': await import('@pdfwright/core'),
+  '@pdfwright/core/codec': await import('@pdfwright/core/codec'),
   '@pdfwright/core/render': await import('@pdfwright/core/render'),
   '@pdfwright/core/testing': await import('@pdfwright/core/testing'),
   '@pdfwright/illustrator': await import('@pdfwright/illustrator'),
@@ -156,7 +150,6 @@ describe('public API', () => {
         'ValidationError',
         'VerticalTextError',
         'add',
-        'adler32',
         'checkPdfX4',
         'cmyk',
         'compare',
@@ -165,18 +158,11 @@ describe('public API', () => {
         'convertToCmyk',
         'createBudget',
         'createColorTransform',
-        'createDeflateStream',
         'createDocument',
-        'createFlateRunEncoder',
         'createGlyphOutlineReader',
         'createImagePlaneEncoder',
-        'createMd5',
         'createPdfFunction',
         'createPdfFunctionReader',
-        'decodeJpeg',
-        'decodePng',
-        'deflateRaw',
-        'deflateZlib',
         'deterministicAtanDegrees',
         'embedFont',
         'equals',
@@ -189,11 +175,7 @@ describe('public API', () => {
         'groupGlyphs',
         'imagePlaneFromFlate',
         'inch',
-        'inflateChunks',
-        'inflateRaw',
-        'inflateZlib',
         'isImagePlane',
-        'joinFlateRuns',
         'lineBreaks',
         'listColorants',
         'listFontFaces',
@@ -201,7 +183,6 @@ describe('public API', () => {
         'listOptionalContent',
         'loadDocument',
         'matchText',
-        'md5',
         'mm',
         'multiply',
         'mustPropagate',
@@ -225,7 +206,6 @@ describe('public API', () => {
         'pdfString',
         'pdfX4Rules',
         'placePage',
-        'pngToRgba8',
         'prepareFlateImage',
         'prepareImage',
         'prepareImagePlanes',
@@ -253,6 +233,25 @@ describe('public API', () => {
         'writeContentOperations',
         'writeGtsPdfxOutputIntent',
         'writePdfX4Metadata',
+      ],
+      '@pdfwright/core/codec': [
+        'AllocationLengthError',
+        'adler32',
+        'allocateBytes',
+        'createDeflateStream',
+        'createFlateRunEncoder',
+        'createMd5',
+        'decodeJpeg',
+        'decodePng',
+        'deflateRaw',
+        'deflateZlib',
+        'inflateChunks',
+        'inflateRaw',
+        'inflateZlib',
+        'isUint8Array',
+        'joinFlateRuns',
+        'md5',
+        'pngToRgba8',
       ],
       '@pdfwright/core/render': ['RENDER_REVISION', 'encodePng', 'renderPage', 'resampleRows', 'subsampleRows'],
       '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
@@ -1027,6 +1026,20 @@ describe('@pdfwright/core', () => {
   });
 });
 
+// No runtime makes an array of 2^53 − 1 bytes.
+const largestAllocation = () => allocateBytes(Number.MAX_SAFE_INTEGER, 'the bytes');
+
+describe('@pdfwright/core/codec', () => {
+  it('inflates what it deflates, and refuses a length no array can have as core refuses it', () => {
+    const bytes = Uint8Array.of(3, 1, 4, 1, 5, 9, 2, 6);
+    expect(inflateZlib(deflateZlib(bytes)).data).toStrictEqual(bytes);
+    expect([isUint8Array(bytes), isUint8Array([...bytes])]).toStrictEqual([true, false]);
+    // The error class is the main entry's, so that a caller tests for one class whichever entry threw.
+    expect(largestAllocation).toThrow(ResourceLimitError);
+    expect(largestAllocation).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: Number.MAX_SAFE_INTEGER }));
+  });
+});
+
 describe('@pdfwright/core/render', () => {
   it('renders a page at 72 pixels per inch and encodes it as a PNG that decodes to the same samples', () => {
     // A 3 by 2 point page: an orange rectangle over the left two points of the top half, a blue one over the right point of the bottom half.
@@ -1369,13 +1382,14 @@ const joinSpans = (data: SegmentedStreamBytes) => contiguousStreamBytes(data);
 
 it('declares newly allocated bytes with ArrayBuffer backing', () => {
   type Core = (typeof entries)['@pdfwright/core'];
+  type Codec = (typeof entries)['@pdfwright/core/codec'];
   type Render = (typeof entries)['@pdfwright/core/render'];
   type Testing = (typeof entries)['@pdfwright/core/testing'];
   type Illustrator = (typeof entries)['@pdfwright/illustrator'];
   type Bytes = Uint8Array<ArrayBuffer>;
-  type Deflater = ReturnType<Core['createDeflateStream']>;
-  type Jpeg = ReturnType<Core['decodeJpeg']>;
-  type Png = ReturnType<Core['decodePng']>;
+  type Deflater = ReturnType<Codec['createDeflateStream']>;
+  type Jpeg = ReturnType<Codec['decodeJpeg']>;
+  type Png = ReturnType<Codec['decodePng']>;
   type Profile = ReturnType<Core['parseIccProfile']>;
   type Loaded = ReturnType<Core['loadDocument']>;
   type Page = ReturnType<Loaded['page']>;
@@ -1383,22 +1397,22 @@ it('declares newly allocated bytes with ArrayBuffer backing', () => {
   type Colorant = ReturnType<Core['listColorants']>[number]['colorants'][number];
   type IllustratorContents = ReturnType<Illustrator['readIllustratorPdf']>;
 
-  expectTypeOf<ReturnType<Core['md5']>>().toEqualTypeOf<Bytes>();
-  expectTypeOf<ReturnType<ReturnType<Core['createMd5']>['digest']>>().toEqualTypeOf<Bytes>();
-  expectTypeOf<ReturnType<Core['deflateRaw']>>().toEqualTypeOf<Bytes>();
-  expectTypeOf<ReturnType<Core['deflateZlib']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Codec['md5']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<ReturnType<Codec['createMd5']>['digest']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Codec['deflateRaw']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Codec['deflateZlib']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Deflater['push']>>().toEqualTypeOf<Array<Bytes>>();
   expectTypeOf<ReturnType<Deflater['finish']>>().toEqualTypeOf<Bytes>();
-  expectTypeOf<ReturnType<Core['inflateRaw']>>().toEqualTypeOf<Bytes>();
-  expectTypeOf<ReturnType<Core['inflateZlib']>['data']>().toEqualTypeOf<Bytes>();
-  expectTypeOf<ReturnType<Core['inflateChunks']>>().toEqualTypeOf<Generator<Bytes>>();
+  expectTypeOf<ReturnType<Codec['inflateRaw']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Codec['inflateZlib']>['data']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Codec['inflateChunks']>>().toEqualTypeOf<Generator<Bytes>>();
   expectTypeOf<Jpeg['iccProfile']>().toEqualTypeOf<Bytes | undefined>();
   expectTypeOf<ReturnType<Jpeg['rows']>>().toEqualTypeOf<Generator<Bytes>>();
   expectTypeOf<Png['samples']>().toEqualTypeOf<Bytes | Uint16Array<ArrayBuffer>>();
   expectTypeOf<Png['palette']>().toEqualTypeOf<Bytes | undefined>();
   expectTypeOf<Png['paletteAlpha']>().toEqualTypeOf<Bytes | undefined>();
   expectTypeOf<NonNullable<Png['iccProfile']>['profile']>().toEqualTypeOf<Bytes>();
-  expectTypeOf<ReturnType<Core['pngToRgba8']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Codec['pngToRgba8']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<ReturnType<Core['parseOpenTypeFont']>['table']>>().toEqualTypeOf<Bytes | undefined>();
   expectTypeOf<Profile['bytes']>().toEqualTypeOf<Bytes>();
   expectTypeOf<Profile['identity']>().toEqualTypeOf<Bytes>();

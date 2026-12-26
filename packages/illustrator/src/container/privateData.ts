@@ -1,10 +1,10 @@
 import type { NativeCompression } from '../zstd/frame.ts';
-import type { FlateRun, PdfDate, PdfDocument, PdfObject, PdfPage, PdfReference, StreamBytes } from '@pdfwright/core';
+import type { PdfDate, PdfDocument, PdfObject, PdfPage, PdfReference, StreamBytes } from '@pdfwright/core';
+import type { FlateRun } from '@pdfwright/core/codec';
 
-import { InvalidArgumentError, PdfDictionaryEntries, joinFlateRuns, pdfDateString, pdfDictionary, pdfInteger, pdfName, pdfString } from '@pdfwright/core';
+import { InvalidArgumentError, PdfDictionaryEntries, pdfDateString, pdfDictionary, pdfInteger, pdfName, pdfString } from '@pdfwright/core';
+import { joinFlateRuns, allocateBytes, isUint8Array } from '@pdfwright/core/codec';
 
-import { allocateBytes } from '../allocateBytes.ts';
-import { isUint8Array } from '../isUint8Array.ts';
 import { encodeRawFrame, encodeZstandardFrame, normalizeZstandardFrame } from '../zstd/frame.ts';
 
 import { thumbnailBlock } from './thumbnailBlock.ts';

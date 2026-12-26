@@ -1,7 +1,8 @@
 import type { FontProvider, ResampleRowsOptions, SubsampleRowsOptions } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
-import { deflateZlib, loadDocument } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { deflateZlib } from '@pdfwright/core/codec';
 import { RENDER_REVISION, encodePng, renderPage, resampleRows, subsampleRows } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';

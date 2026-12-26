@@ -10,7 +10,6 @@ import {
   UnsupportedFeatureError,
   ValidationError,
   createDocument,
-  deflateZlib,
   loadDocument,
   mm,
   pdfDate,
@@ -22,6 +21,7 @@ import {
   pt,
   rect,
 } from '@pdfwright/core';
+import { deflateZlib } from '@pdfwright/core/codec';
 import { decompress } from 'fzstd';
 import { assert, describe, expect, it } from 'vitest';
 

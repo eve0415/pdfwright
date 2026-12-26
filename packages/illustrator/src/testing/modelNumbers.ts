@@ -1,6 +1,6 @@
 import type { IllustratorDocument } from '../model/illustratorDocument.ts';
 
-import { isUint8Array } from '../isUint8Array.ts';
+import { isUint8Array } from '@pdfwright/core/codec';
 
 const numbersOf = (value: unknown): Array<number> => {
   if (typeof value === 'number') {

@@ -105,7 +105,8 @@ try {
 } catch (error) {
   sharedErrorClass = error instanceof InvalidArgumentError && error.buildReason === 'classic-object-streams';
 }
-const { decodePng, ResourceLimitError } = await import('@pdfwright/core');
+const { ResourceLimitError } = await import('@pdfwright/core');
+const { decodePng } = await import('@pdfwright/core/codec');
 const { encodePng, renderPage } = await import('@pdfwright/core/render');
 // A 10 by 10 point page with a blue rectangle over its top left 4 by 5 points, drawn at one pixel a point.
 const painted = loadDocument(buildPdf([{

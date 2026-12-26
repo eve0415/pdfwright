@@ -1,7 +1,8 @@
 import type { IllustratorDocument, Item, RasterItem } from '../model/illustratorDocument.ts';
 import type { ImagePlane, LoadedDocument, PdfObject } from '@pdfwright/core';
 
-import { InvalidArgumentError, ValidationError, createImagePlaneEncoder, loadDocument, md5, pdfName, pdfReference } from '@pdfwright/core';
+import { InvalidArgumentError, ValidationError, createImagePlaneEncoder, loadDocument, pdfName, pdfReference } from '@pdfwright/core';
+import { md5 } from '@pdfwright/core/codec';
 import { describe, expect, it } from 'vitest';
 
 import { nameBasedUuidOfDigest } from '../native/nameBasedUuid.ts';

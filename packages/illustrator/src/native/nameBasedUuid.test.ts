@@ -1,4 +1,5 @@
-import { InvalidArgumentError, md5 } from '@pdfwright/core';
+import { InvalidArgumentError } from '@pdfwright/core';
+import { md5 } from '@pdfwright/core/codec';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 

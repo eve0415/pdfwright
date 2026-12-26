@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { deflateZlib, loadDocument } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { deflateZlib } from '@pdfwright/core/codec';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';

@@ -1,15 +1,7 @@
-import type { FlateRun, FlateRunOptions } from '@pdfwright/core';
+import type { FlateRun, FlateRunOptions } from '@pdfwright/core/codec';
 
-import {
-  ValidationError,
-  contiguousStreamBytes,
-  createImagePlaneEncoder,
-  deflateZlib,
-  imagePlaneFromFlate,
-  inflateZlib,
-  joinFlateRuns,
-  md5,
-} from '@pdfwright/core';
+import { ValidationError, contiguousStreamBytes, createImagePlaneEncoder, imagePlaneFromFlate } from '@pdfwright/core';
+import { deflateZlib, inflateZlib, joinFlateRuns, md5 } from '@pdfwright/core/codec';
 import { describe, expect, it } from 'vitest';
 
 import { storedBlockData } from '../testing/storedDeflate.ts';

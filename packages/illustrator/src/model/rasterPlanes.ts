@@ -1,20 +1,11 @@
 import type { RasterSamples } from './illustratorDocument.ts';
-import type { DeflateOptions, FlateRun, ImagePlane, PreparedImage } from '@pdfwright/core';
+import type { ImagePlane, PreparedImage } from '@pdfwright/core';
+import type { DeflateOptions, FlateRun } from '@pdfwright/core/codec';
 
-import {
-  contiguousStreamBytes,
-  createFlateRunEncoder,
-  createImagePlaneEncoder,
-  inflateChunks,
-  inflateZlib,
-  isImagePlane,
-  joinFlateRuns,
-  md5,
-  prepareImagePlanes,
-} from '@pdfwright/core';
+import { contiguousStreamBytes, createImagePlaneEncoder, isImagePlane, prepareImagePlanes } from '@pdfwright/core';
+import { createFlateRunEncoder, inflateChunks, inflateZlib, joinFlateRuns, md5, isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
-import { isUint8Array } from '../isUint8Array.ts';
 import { createImageRegistry } from '../page/imageRegistry.ts';
 
 import { invertedSamples } from './invertedSamples.ts';
