@@ -5,6 +5,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
+import { isTruncatedInput } from '../error/truncatedInput.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { undoPredictor } from '../filter/predictor.ts';
 import { inflateZlib } from '../flate/inflate.ts';
@@ -236,7 +237,7 @@ const inflateChecked = (input: {
       return inflateZlib(stream, { maxOutputBytes: limit });
     } catch (error: unknown) {
       if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
-        return fail(offset, `${what} is invalid: ${error.message}`, error.message.includes('truncated') ? 'image-truncated' : 'image-invalid');
+        return fail(offset, `${what} is invalid: ${error.message}`, isTruncatedInput(error) ? 'image-truncated' : 'image-invalid');
       }
       // Every limit passed here is maxDecodedBytes or a size already checked against it, so a refusal names maxDecodedBytes.
       if (error instanceof ResourceLimitError) {
