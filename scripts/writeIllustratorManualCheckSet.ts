@@ -10,6 +10,7 @@ import { cmyk, createDocument, loadDocument, mm, pdfDate, pdfName, pt, rect } fr
 import { attachIllustratorData } from '../packages/illustrator/src/attachIllustratorData.ts';
 import { attachPrivateData } from '../packages/illustrator/src/container/privateData.ts';
 import { firstArtboard } from '../packages/illustrator/src/model/firstArtboard.ts';
+import { prepareDocument } from '../packages/illustrator/src/model/prepareDocument.ts';
 import { formatNativeNumber } from '../packages/illustrator/src/native/formatNativeNumber.ts';
 import { writeNative } from '../packages/illustrator/src/native/writeNative.ts';
 import { drawPage } from '../packages/illustrator/src/page/drawPage.ts';
@@ -107,7 +108,7 @@ const coordinate = (value: Coordinate): number => (typeof value === 'number' ? v
 
 const makePdf = (model: IllustratorDocument, native: NativeData, options: PrivateDataOptions): Uint8Array => {
   const document = createDocument();
-  const pages = drawPage(document, model);
+  const pages = drawPage(document, model, prepareDocument(model));
   attachPrivateData(document, pages, { native, lastModified: model.lastModified, options });
   return document.save().toBytes();
 };

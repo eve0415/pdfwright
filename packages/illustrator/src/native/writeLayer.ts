@@ -5,6 +5,8 @@ import type { NativeWriter } from './nativeWriter.ts';
 import type { TransparencyState } from './writeGroup.ts';
 import type { FillRuleState } from './writePath.ts';
 
+import { UnsupportedFeatureError } from '@pdfwright/core';
+
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 
 import { neutralObject } from './blendModeCodes.ts';
@@ -95,7 +97,7 @@ const writeItem = (writer: NativeWriter, item: Item, position: ItemPosition): vo
       break;
     }
     default: {
-      break;
+      throw new UnsupportedFeatureError('unknown Illustrator item kind');
     }
   }
 };

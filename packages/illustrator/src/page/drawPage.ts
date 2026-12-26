@@ -20,15 +20,13 @@ import { UnsupportedFeatureError, add, cmyk, pt, rect, rgb, subtract } from '@pd
 import { isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
-import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
-import { artBounds, unionBounds } from '../geometry/bounds.ts';
+import { unionBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { plateSpot, swatchPlate } from '../model/processSwatch.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 import { roundSpotComponent } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { validateDocument } from '../model/validateDocument.ts';
 
 import { itemsOnPage, measureItems, writtenNumber } from './pageItems.ts';
 
@@ -251,19 +249,16 @@ const drawItem = (content: ContentBuilder, item: Item, resources: PageResources)
 };
 
 /**
- * Draws one CMYK page for each artboard, in the order of the artboards, with the visible layers as optional content, and returns the pages, each of which carries the private data.
+ * Draws one CMYK page for each artboard of a document `prepareDocument` has validated, in the order of the artboards, with the visible layers as optional content, and returns the pages, each of which carries the private data.
  *
  * Each page's MediaBox is its artboard with the bleed around it and its TrimBox the artboard (ISO 32000-1:2008, 14.11.2), and its content is the layers moved by minus the artboard's corner. Each layer is one optional content group for the whole document, which every page's content names. With several artboards, each page draws only the items, and of a group or clipping group only those of its items, that paint inside its MediaBox, leaving out a clipping group that has items, none of which paint there, and its ArtBox encloses those items, or is its TrimBox where they enclose no area as written; a single artboard's page draws every item, and has no ArtBox where they enclose none inside the MediaBox.
  */
 export const drawPage = (
   document: PdfDocument,
   model: IllustratorDocument,
-  prepared?: PreparedDocument,
+  prepared: PreparedDocument,
   { planes = createRasterPlaneStore(), compatibility = 'pdf', fractionDigits = 5 }: DrawPageOptions = {},
 ): ReadonlyArray<PdfPage> => {
-  if (prepared === undefined) {
-    validateDocument(model);
-  }
   const { left, right, top, bottom } = bleedSides(model);
   const spots = new Map<string, Separation>();
   const spotSeparation = (spot: SpotColor): Separation => {
@@ -327,7 +322,7 @@ export const drawPage = (
     // The layers with only the items the page draws.
     const drawn = measured.map(items => itemsOnPage(items, frame));
     const pageLayers = several ? model.layers.map((layer, index) => ({ ...layer, items: (drawn[index] ?? []).map(({ item }) => item) })) : model.layers;
-    const art = several ? unionBounds(drawn.flat().map(({ bounds }) => bounds)) : (prepared?.bounds ?? artBounds(model));
+    const art = several ? unionBounds(drawn.flat().map(({ bounds }) => bounds)) : prepared.bounds;
     const { minX, minY, maxX, maxY } = art ?? { minX: number(x), minY: number(y), maxX: number(x) + number(width), maxY: number(y) + number(height) };
     const x0 = Math.max(0, number(left) + minX - number(x));
     const y0 = Math.max(0, number(bottom) + minY - number(y));
@@ -378,9 +373,6 @@ export const drawPage = (
   // ISO 32000-1:2008, 8.11.4.3, Table 101, Order: a viewer presents the groups in the order of this array. Illustrator's Layers panel lists the topmost layer first, and files saved by Illustrator at compatibility 17 write Order the same way, so the groups, which the first page creates bottom first, are named in reverse.
   if (groups.size > 0) {
     document.optionalContentOrder([...groups.values()].toReversed());
-  }
-  if (pages.length === 0) {
-    throw new IllustratorValidationError('a document needs at least one artboard', 'illustrator-model');
   }
   return pages;
 };

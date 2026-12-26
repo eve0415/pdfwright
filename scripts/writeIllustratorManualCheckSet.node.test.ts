@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createDocument, loadDocument, pdfName } from '../packages/core/src/index.ts';
 import { comparison } from '../packages/core/src/testing/byteComparison.ts';
 import { attachPrivateData } from '../packages/illustrator/src/container/privateData.ts';
+import { prepareDocument } from '../packages/illustrator/src/model/prepareDocument.ts';
 import { writeNative } from '../packages/illustrator/src/native/writeNative.ts';
 import { drawPage } from '../packages/illustrator/src/page/drawPage.ts';
 import {
@@ -631,7 +632,7 @@ const syntheticExportNative = (): string => {
 const exportPdf = (native: string): Uint8Array => {
   const model = manualCheckModel();
   const document = createDocument();
-  const pages = drawPage(document, model);
+  const pages = drawPage(document, model, prepareDocument(model));
   const bytes = Buffer.from(native, 'latin1');
   const endComments = '%%EndComments\r';
   attachPrivateData(document, pages, {

@@ -18,12 +18,11 @@ import type {
 } from './illustratorDocument.ts';
 import type { ImagePlane } from '@pdfwright/core';
 
-import { UnsupportedFeatureError, ValidationError, createDocument, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
 import { writeNative } from '../native/writeNative.ts';
-import { drawPage } from '../page/drawPage.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { validateDocument } from './validateDocument.ts';
@@ -1056,12 +1055,7 @@ describe('illustrator document validation', () => {
     it.each(['Darken', 'Lighten', 'HardLight', 'SoftLight'])(
       'refuses a group under the blend mode %s, whose native code is not confirmed, before writing',
       mode => {
-        for (const write of [
-          validates(blended(mode)),
-          () => writeIllustratorPdf(blended(mode)),
-          () => writeNative(blended(mode)),
-          () => drawPage(createDocument(), blended(mode)),
-        ]) {
+        for (const write of [validates(blended(mode)), () => writeIllustratorPdf(blended(mode)), () => writeNative(blended(mode))]) {
           expect(write).toThrow(UnsupportedFeatureError);
           expect(write).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-blend-mode' }));
         }
