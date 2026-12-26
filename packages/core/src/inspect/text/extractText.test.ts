@@ -1330,6 +1330,34 @@ describe('text extraction', () => {
       ]);
     });
 
+    it('reads text in a Separation or DeviceN space that names process colorants alone as on the process plates', () => {
+      // ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5: a colorant is painted on the plate of its name, and None on no plate, so 1 g erases the text of Black as Ghostscript 10.05.1 separates it, and leaves what a varnish or All puts on other plates.
+      const spaces = [
+        '[/Separation/Black/DeviceCMYK 121 0 R]',
+        '[/Separation/Varnish/DeviceCMYK 121 0 R]',
+        '[/Separation/All/DeviceCMYK 121 0 R]',
+        '[/DeviceN[/Cyan/Magenta/Yellow 120 0 R/None]/DeviceCMYK 122 0 R]',
+        '[/DeviceN[/Black/Varnish]/DeviceCMYK 123 0 R]',
+        '[/Indexed[/DeviceN[/Black]/DeviceCMYK 121 0 R]0<ff>]',
+        '[/Indexed[/Separation/Varnish/DeviceCMYK 121 0 R]0<ff>]',
+      ];
+      const objects = [
+        { number: 120, body: '/Black' },
+        ...[1, 5, 2].map((inputs, index) => ({
+          number: 121 + index,
+          body: streamBody(`/FunctionType 4/Domain[${'0 1 '.repeat(inputs)}]/Range[0 1 0 1 0 1 0 1]`, `{${'pop '.repeat(inputs)}0 0 0 1}`),
+        })),
+      ];
+      const covered = spaces.map(text =>
+        glyphs(
+          '/Text cs BT /F1 10 Tf 100 200 Td (A) Tj ET /Over gs 1 g 90 190 30 30 re f',
+          objects,
+          `${FONT_RESOURCES}/ColorSpace<</Text ${text}>>/ExtGState<</Over<</op true/OPM 1>>>>`,
+        ).map(glyph => glyph.covered),
+      );
+      expect(covered).toStrictEqual([[true], [false], [false], [true], [false], [true], [false]]);
+    });
+
     it('marks glyphs one rectangle of a fill of several covers, unless the rectangles overlap', () => {
       // Overlapping rectangles can cancel by the nonzero rule when drawn in opposite directions, and leave a hole by the even-odd rule.
       expect([

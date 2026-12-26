@@ -71,8 +71,8 @@ export interface SpaceColorants {
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-// 8.6.6.4 describes a Separation space for "individual colour components of a device colour space for a subtractive device" without reserving names; these are taken as process colorants, the names 8.6.6.5 reserves for NChannel spaces.
-const PROCESS_NAMES = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
+/** The names of the process colorants: ISO 32000-1:2008, 8.6.6.4 describes a Separation space for "individual colour components of a device colour space for a subtractive device" without reserving names; these are taken as process colorants, the names 8.6.6.5 reserves for NChannel spaces. */
+export const PROCESS_NAMES: ReadonlySet<string> = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 

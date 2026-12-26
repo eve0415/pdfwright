@@ -1,4 +1,5 @@
 import type { ClipClass, Quad } from '../../content/clip.ts';
+import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type { ContentSource, CoverEvent, GlyphDrawnEvent, GraphicsState, MarkedContent, TextShowEvent } from '../../content/interpreter.ts';
 import type { OptionalContentSelection } from '../../content/optionalContent.ts';
@@ -16,7 +17,7 @@ import type { GlyphGeometry } from './glyphGeometry.ts';
 import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip, KeptClips } from '../../content/clip.ts';
-import { processComponents } from '../../content/defaultColorSpace.ts';
+import { colorSpaceFamily, processComponents } from '../../content/defaultColorSpace.ts';
 import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
 import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
@@ -31,9 +32,11 @@ import { unreadable } from '../../error/unreadable.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
 import { fontDictionaryForm, sameFontDictionary } from '../../font/fontValueComparison.ts';
-import { latin1, numberOf } from '../../object/objectValues.ts';
+import { latin1, nameEquals, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
+import { chargeItems, operationMemo } from '../../operation/itemWork.ts';
+import { PROCESS_NAMES } from '../colorants/colorSpaceColorants.ts';
 
 import { CoverIndex, quadBounds } from './coverIndex.ts';
 import { glyphGeometry } from './glyphGeometry.ts';
@@ -121,7 +124,7 @@ export interface PageGlyph {
   readonly strokeAlpha: number | undefined;
   /** Whether a soft mask was active where the glyph was painted, by an ExtGState SMask or on an enclosing transparency group. */
   readonly softMasked: boolean;
-  /** Whether later opaque fills of rectangles with sides parallel to the page axes cover the advance box where the clip shows it, tested at a 5 × 5 grid of points. Fills of other shapes, images and shadings are not considered, nor are overprinting fills that can leave the glyph on its plate (ISO 32000-1:2008, 8.6.7): in a Separation or DeviceN space, with a DeviceCMYK component of 0 in overprint mode 1, or over a glyph in a Separation, DeviceN or Pattern space or in a Type 3 font. */
+  /** Whether later opaque fills of rectangles with sides parallel to the page axes cover the advance box where the clip shows it, tested at a 5 × 5 grid of points. Fills of other shapes, images and shadings are not considered, nor are overprinting fills that can leave the glyph on its plate (ISO 32000-1:2008, 8.6.7): in a Separation or DeviceN space, in a space of four components in overprint mode 1 unless every component is above 0, or over a glyph in a Pattern space, in a Separation or DeviceN space that names a colorant other than Cyan, Magenta, Yellow, Black and None, or in a Type 3 font. */
   readonly covered: boolean;
   /**
    * How much of the glyph's ink box the clip or later opaque rectangle fills hide, tested at a 5 × 5 grid of points: `entirely`; `partly` when they cut more than CORE_BOX_TOLERANCE (0.1 em) into it from some side; otherwise `none`, as also where the clip's shape is unknown.
@@ -568,6 +571,14 @@ const embeddedCmapOf = (font: ShownFont): Pick<TextFont, 'cmap' | 'cmapMissing'>
   }
 };
 
+// The colorant names that put nothing on the plate of a spot colorant: the process colorants, and None, which paints nothing (ISO 32000-1:2008, 8.6.6.4).
+const NAMES_WITHOUT_SPOT = [...PROCESS_NAMES, 'None'];
+
+const namesNoSpot = (name: PdfObject | undefined): boolean => NAMES_WITHOUT_SPOT.some(text => nameEquals(name, text));
+
+// Whether a DeviceN space names no spot colorant, by its array of names, which every show of text in the space asks.
+const allNameNoSpot = operationMemo<boolean>(() => 0);
+
 class TextCollector {
   readonly glyphs: Array<PageGlyph> = [];
   private readonly shownFonts = new Map<string, ShownFont>();
@@ -650,7 +661,32 @@ class TextCollector {
     }
   }
 
-  // Whether text can paint a colorant other than the process colorants: in a space of its fill or stroke that is not a process one, or as the operators of a Type 3 font's procedures, which run after the event, do.
+  // Whether painting in a space can paint a colorant other than the process colorants, as it can in a Pattern space, one that cannot be read, and a Separation or DeviceN space, on its own or as the base of an Indexed one, that names another (8.6.6.3 to 8.6.6.5).
+  private spotSpace(read: ObjectReader, space: PdfObject | undefined): boolean {
+    if (processComponents(read, space) !== undefined) {
+      return false;
+    }
+    const base = space?.kind === 'array' && colorSpaceFamily(read, space) === 'Indexed' ? read(space.items[1]) : space;
+    const family = colorSpaceFamily(read, base);
+    if (base?.kind !== 'array' || (family !== 'Separation' && family !== 'DeviceN')) {
+      return true;
+    }
+    const names = read(base.items[1]);
+    if (family === 'Separation') {
+      return !namesNoSpot(names);
+    }
+    if (names?.kind !== 'array') {
+      return true;
+    }
+    return !allNameNoSpot(names, this.document.objects, () =>
+      names.items.every(name => {
+        chargeItems(1);
+        return namesNoSpot(read(name));
+      }),
+    );
+  }
+
+  // Whether text can paint a colorant other than the process colorants: in a space of its fill or stroke that can, or as the operators of a Type 3 font's procedures, which run after the event, do.
   private paintsSpot(font: FontModel, { renderMode, fill, stroke }: GraphicsState): boolean {
     if (font.type3 !== undefined) {
       return true;
@@ -665,10 +701,7 @@ class TextCollector {
         return undefined;
       }
     };
-    return (
-      (FILLING_MODES.has(renderMode) && processComponents(read, fill.space) === undefined) ||
-      (STROKING_MODES.has(renderMode) && processComponents(read, stroke.space) === undefined)
-    );
+    return (FILLING_MODES.has(renderMode) && this.spotSpace(read, fill.space)) || (STROKING_MODES.has(renderMode) && this.spotSpace(read, stroke.space));
   }
 
   add(event: TextShowEvent): void {

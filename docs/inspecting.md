@@ -303,7 +303,7 @@ A fill painted with overprint on (`op true`) leaves the plates it does not paint
 - in DeviceCMYK or an ICCBased space of four components under overprint mode 1 (`OPM 1`), unless every component is above 0
 - in an Indexed space based on one of those, under the same mode
 
-Any other overprinting fill paints every process plate: it hides text in a device, CIE-based or ICCBased colour, and leaves text in a Separation, DeviceN or Pattern colour and Type 3 text.
+Any other overprinting fill paints every process plate: it hides text in a device, CIE-based or ICCBased colour, and leaves text in a Pattern colour, Type 3 text, and text in a Separation or DeviceN colour that names a colorant other than Cyan, Magenta, Yellow, Black and None.
 
 ### Optional content and renderer differences
 
