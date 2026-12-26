@@ -1,5 +1,5 @@
 {
-  "revision": 96,
+  "revision": 97,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -193,10 +193,11 @@
     "save.incrementalHeadersOnRead": 71432,
     "save.incrementalAddedObject": 663,
     "checkPdfX4.paints": 19952,
-    "checkPdfX4.paintsWithoutCache": 194364,
-    "checkPdfX4.inlineLzwAppearancesWithoutCache": 231694,
-    "checkPdfX4.javascriptNameTreeWithoutCache": 43405,
-    "checkPdfX4.lzwFilterFoundWithoutCache": 42401,
+    "checkPdfX4.paintsWithoutCache": 169985,
+    "checkPdfX4.inlineLzwAppearancesWithoutCache": 228337,
+    "checkPdfX4.sharedAppearancesWithoutCache": 52143,
+    "checkPdfX4.javascriptNameTreeWithoutCache": 40859,
+    "checkPdfX4.lzwFilterFoundWithoutCache": 39855,
     "readMetadata.xmpPacket": 7719,
     "readMetadata.packetHeadersInOneObject": 674,
     "setMetadata.xmpPacket": 36668,

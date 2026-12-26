@@ -67,6 +67,7 @@ const expectedInputs = {
   convertedImageSource: '80da9c7c3ef06b0f6fb669dd578b8fdb3af2d303463cd0fe618857b7507c2cf9',
   convertedImageFallbackSource: '1d6212172f56eb73d28d043e864ce07166fadbb6abc6b443b0d74e973baeb3cc',
   inlineLzwAppearancesSource: 'fefb54981be20157cfe88ccec15d0312c1c1a6da8db0e6ee9772b4e533afb646',
+  sharedAppearancesSource: '0698a62769272bfabca49984de8597782a7a09bc80c7f2ce2f9019631d4543cd',
   javascriptNameTreeSource: 'c0bb8e72b255c1685e7934745149e87ff127ef2a6f65ea231a754200c004e962',
   lzwFilterFoundSource: 'c2f81658c53fab91e44720fbb23725061e13990c991f158f6d8b0a2b01011aaf',
   xmpPacketSource: '3a640695742a18361fc166d8d2818447df8c1f3bd931c699a146b46d62b47e48',
@@ -370,6 +371,19 @@ const inlineLzwAppearancesSource = () =>
     { number: 7, body: '<</N 8 0 R/D<</On 8 0 R/Off 8 0 R>>>>' },
     { number: 8, body: streamBody(`/BBox[0 0 1 1]/Extra[${'1 '.repeat(500)}]`, 'q Q') },
     ...Array.from({ length: 20 }, (_, index) => ({ number: 10 + index, body: '<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AP 7 0 R>>' })),
+  ]);
+
+// Object 7 is the appearances of three annotations, the appearance states of three more and the glyphs of three Type 3 fonts, and no stream it names holds an inline image, so the PDF/X-4 LZW rule reads all of them.
+const sharedAppearancesSource = () =>
+  onePage('/Private 6 0 R', 'q Q', [
+    { number: 6, body: `[${Array.from({ length: 9 }, (_, index) => `${String(10 + index)} 0 R`).join(' ')}]` },
+    { number: 7, body: '<</N 8 0 R/On 9 0 R>>' },
+    { number: 8, body: streamBody('/BBox[0 0 1 1]', 'q Q') },
+    { number: 9, body: streamBody('/BBox[0 0 1 1]', 'q Q q Q') },
+    ...Array.from({ length: 9 }, (_, index) => ({
+      number: 10 + index,
+      body: ['<</Subtype/Square/AP 7 0 R>>', '<</Subtype/Square/AP<</N 7 0 R>>>>', '<</Subtype/Type3/CharProcs 7 0 R>>'][index % 3] ?? '',
+    })),
   ]);
 
 // A JavaScript name tree, which decides the PDF/X-4 JavaScript rule before the rule reads actions, beside 20 actions whose S entries are one indirect name.
@@ -3814,6 +3828,7 @@ const inputs = {
   convertedImageSource: convertedImageSource(),
   convertedImageFallbackSource: convertedImageFallbackSource(),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
+  sharedAppearancesSource: sharedAppearancesSource(),
   javascriptNameTreeSource: javascriptNameTreeSource(),
   lzwFilterFoundSource: lzwFilterFoundSource(),
   xmpPacketSource: xmpPacketSource(),
@@ -5481,6 +5496,16 @@ const chargeMeasurements = () => {
     'checkPdfX4.inlineLzwAppearancesWithoutCache': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.inlineLzwAppearancesSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            checkPdfX4(document);
+          },
+        };
+      }),
+    'checkPdfX4.sharedAppearancesWithoutCache': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.sharedAppearancesSource, { parsedObjectCacheBytes: 0 });
         return {
           documents: [document],
           call: () => {
