@@ -1,3 +1,5 @@
+import { TextBuffer } from '../../unicode/textBuffer.ts';
+
 import { RefusalError } from './xmlRefusal.ts';
 
 /** A half-open range: start inclusive, end exclusive. XmpProperty.span uses byte offsets in the input packet; tokenizer spans use UTF-16 code unit offsets in decoded text. */
@@ -71,10 +73,14 @@ const characterReference = (name: string): number | undefined => {
 
 /** Expands character and predefined entity references in `raw`, whose first character is at `offset` of the text. */
 const expandReferences = (raw: string, offset: number): string => {
-  let result = '';
+  let at = raw.indexOf('&');
+  if (at === -1) {
+    return raw;
+  }
+  const result = new TextBuffer();
   let from = 0;
-  for (let at = raw.indexOf('&'); at !== -1; at = raw.indexOf('&', from)) {
-    result += raw.slice(from, at);
+  for (; at !== -1; at = raw.indexOf('&', from)) {
+    result.append(raw, from, at);
     const end = raw.indexOf(';', at);
     if (end === -1) {
       throw new RefusalError('not-well-formed', offset + at);
@@ -86,16 +92,17 @@ const expandReferences = (raw: string, offset: number): string => {
       if (replacement === undefined) {
         throw new RefusalError(/^[A-Za-z_:]/u.test(name) ? 'undefined-entity' : 'not-well-formed', offset + at);
       }
-      result += replacement;
+      result.append(replacement, 0, replacement.length);
     } else {
       if (code > 0x10_ff_ff || !isCharacter(code)) {
         throw new RefusalError('invalid-character', offset + at);
       }
-      result += String.fromCodePoint(code);
+      result.push(code);
     }
     from = end + 1;
   }
-  return result + raw.slice(from);
+  result.append(raw, from, raw.length);
+  return result.text();
 };
 
 // XML 1.0, 2.11: every CR LF pair and every CR not followed by LF reads as LF.
@@ -415,16 +422,16 @@ const decodeUtf32 = (bytes: Uint8Array, bigEndian: boolean): string | undefined 
   if (bytes.length % 4 !== 0) {
     return undefined;
   }
-  let text = '';
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  const text = new TextBuffer();
   for (let index = 0; index < bytes.length; index += 4) {
-    const [first = 0, second = 0, third = 0, fourth = 0] = bigEndian ? bytes.subarray(index, index + 4) : bytes.subarray(index, index + 4).toReversed();
-    const code = ((first * 256 + second) * 256 + third) * 256 + fourth;
+    const code = view.getUint32(index, !bigEndian);
     if (code > 0x10_ff_ff || (code >= 0xd8_00 && code <= 0xdf_ff)) {
       return undefined;
     }
-    text += String.fromCodePoint(code);
+    text.push(code);
   }
-  return text;
+  return text.text();
 };
 
 /**
