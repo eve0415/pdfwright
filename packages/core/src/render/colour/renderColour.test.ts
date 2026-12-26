@@ -568,7 +568,7 @@ describe('fallbacks', () => {
     });
     expect([paints.map(shown), warnings.map(warning => warning.kind)]).toStrictEqual([
       ['unreadable', 'unreadable'],
-      ['colour-space-unreadable', 'colour-space-unreadable'],
+      ['color-space-unreadable', 'color-space-unreadable'],
     ]);
   });
 
@@ -1211,7 +1211,7 @@ const alternateOf = (length: number) =>
     ],
   });
 const REFUSED: RenderColourWarning = {
-  kind: 'colour-space-unreadable',
+  kind: 'color-space-unreadable',
   detail: 'the colour space counts more than 16777216 bytes',
   reason: 'color-space-bytes',
 };
@@ -1343,7 +1343,7 @@ describe('spaces past the bound', () => {
     const ignored = [
       [[128, 128, 128]],
       [
-        ['colour-space-unreadable', 'color-space-bytes'],
+        ['color-space-unreadable', 'color-space-bytes'],
         ['default-space-unusable', undefined],
       ],
     ];
@@ -1363,7 +1363,7 @@ describe('spaces past the bound', () => {
         [[128, 128, 128]],
         [
           ['icc-profile-unusable', 'truncated'],
-          ['colour-space-unreadable', 'color-space-bytes'],
+          ['color-space-unreadable', 'color-space-bytes'],
         ],
       ],
     ]);
@@ -1388,7 +1388,7 @@ describe('spaces past the bound', () => {
       [[255, 0, 0]],
       [
         ['icc-profile-unusable', 'truncated'],
-        ['colour-space-unreadable', 'color-space-bytes'],
+        ['color-space-unreadable', 'color-space-bytes'],
       ],
     ]);
   });
@@ -1400,7 +1400,7 @@ describe('spaces past the bound', () => {
       [
         [[128, 128, 128]],
         [
-          ['colour-space-unreadable', 'color-space-bytes'],
+          ['color-space-unreadable', 'color-space-bytes'],
           ['default-space-unusable', undefined],
         ],
       ],
@@ -1987,7 +1987,7 @@ describe('options', () => {
     expect([
       fills(paintC1, '', objects, outputIntents(['GTS_PDFX', 100]), { defaultCmykProfile: synthetic }),
       fills(paintC1, '', objects, outputIntents(['GTS_PDFX', 101]), { defaultCmykProfile: fogra }),
-      fills(paintC1, '', objects, outputIntents(['GTS_PDFX', 100]), { outputIntent: 'honour', defaultCmykProfile: synthetic }),
+      fills(paintC1, '', objects, outputIntents(['GTS_PDFX', 100]), { outputIntent: 'honor', defaultCmykProfile: synthetic }),
       fills(paintC1, '', [], '', { defaultCmykProfile: synthetic }),
       fills(paintC1, '', [], '', { defaultCmykProfile: fogra }),
       fills(paintC1, '', [], '', {}),
@@ -2570,7 +2570,7 @@ describe('luminosity groups in another mode', () => {
     ]).toStrictEqual([
       [],
       [],
-      ['colour-space-unreadable'],
+      ['color-space-unreadable'],
       ['default-space-unusable'],
       { group: { mode: 'page', colourSpace: 'usable', backdrop: [95, 154, 13], backdropReading: 'read' }, warnings: ['icc-profile-unusable'] },
     ]);
@@ -2596,7 +2596,7 @@ describe('bounds scaled by keptStateScaleBytes', () => {
       },
       {
         shown: ['unreadable', 'unreadable'],
-        warnings: [{ kind: 'colour-space-unreadable', detail: 'the colour space counts more than 262144 bytes', reason: 'color-space-bytes' }],
+        warnings: [{ kind: 'color-space-unreadable', detail: 'the colour space counts more than 262144 bytes', reason: 'color-space-bytes' }],
         bytes: 0,
       },
     ]);
@@ -2727,7 +2727,7 @@ describe('bounds scaled by keptStateScaleBytes', () => {
       },
       {
         shown: ['unreadable', 'unreadable'],
-        warnings: [{ kind: 'colour-space-unreadable', detail: 'the colour space counts more than 262144 bytes', reason: 'color-space-bytes' }],
+        warnings: [{ kind: 'color-space-unreadable', detail: 'the colour space counts more than 262144 bytes', reason: 'color-space-bytes' }],
         bytes: 0,
       },
     ]);
@@ -2842,7 +2842,7 @@ describe('objects a space reads through a reference', () => {
     const kept = { shown: [[51, 51, 51]], warnings: [], bytes: 7635 };
     const refused = {
       shown: ['unreadable'],
-      warnings: [{ kind: 'colour-space-unreadable', detail: 'the colour space counts more than 7634 bytes', reason: 'color-space-bytes' }],
+      warnings: [{ kind: 'color-space-unreadable', detail: 'the colour space counts more than 7634 bytes', reason: 'color-space-bytes' }],
       bytes: 0,
     };
     expect([alternatingNamesAt(2 * 7635), alternatingNamesAt(2 * 7635 - 1)]).toStrictEqual([
@@ -2924,28 +2924,28 @@ describe('the reasons of colour warnings', () => {
     [
       'an Indexed lookup that is misplaced',
       misplacedIn(onePage(cs0('[/Indexed/DeviceRGB 1 9 0 R]'), fillCs0('1'), [{ number: 9, body: '<ff000000ff00>' }]), [9]),
-      [{ kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'xref-entry-offset' }],
+      [{ kind: 'color-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'xref-entry-offset' }],
     ],
     [
       'an Indexed lookup that does not inflate',
       misplacedIn(onePage(cs0('[/Indexed/DeviceRGB 1 9 0 R]'), fillCs0('1'), [{ number: 9, body: streamBody('/Filter/FlateDecode', NOT_DEFLATE) }]), []),
-      [{ kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'stream-data' }],
+      [{ kind: 'color-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'stream-data' }],
     ],
     [
       'an Indexed lookup through a filter that is not decoded',
       misplacedIn(onePage(cs0('[/Indexed/DeviceRGB 1 9 0 R]'), fillCs0('1'), [{ number: 9, body: streamBody('/Filter/JBIG2Decode', 'xxxxxx') }]), []),
-      [{ kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'stream-filter' }],
+      [{ kind: 'color-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'stream-filter' }],
     ],
     [
       'an Indexed hival that is misplaced',
       misplacedIn(onePage(cs0('[/Indexed/DeviceRGB 9 0 R<ff0000>]'), fillCs0('0'), [{ number: 9, body: '0' }]), [9]),
-      [{ kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'xref-entry-offset' }],
+      [{ kind: 'color-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'xref-entry-offset' }],
     ],
     [
       'an ICCBased profile stream that is misplaced',
       misplacedIn(onePage(cs0('[/ICCBased 9 0 R]'), fillCs0('1 0 0'), [iccStream(9, 3, fograBytes)]), [9]),
       [
-        { kind: 'colour-space-unreadable', detail: `${CS0}${NO_PROFILE}`, reason: 'xref-entry-offset' },
+        { kind: 'color-space-unreadable', detail: `${CS0}${NO_PROFILE}`, reason: 'xref-entry-offset' },
         { kind: 'content-unreadable', detail: `an object cannot be read: ${MISPLACED_9}`, reason: 'xref-entry-offset' },
       ],
     ],
@@ -2964,14 +2964,14 @@ describe('the reasons of colour warnings', () => {
         [10],
       ),
       [
-        { kind: 'colour-space-unreadable', detail: `${CS0}${NO_PROFILE}`, reason: 'xref-entry-offset' },
+        { kind: 'color-space-unreadable', detail: `${CS0}${NO_PROFILE}`, reason: 'xref-entry-offset' },
         { kind: 'content-unreadable', detail: 'an object cannot be read: object 10 is not at its cross-reference offset', reason: 'xref-entry-offset' },
       ],
     ],
     [
       'a Separation tint transform that is misplaced',
       misplacedIn(onePage(cs0('[/Separation/Spot/DeviceCMYK 9 0 R]'), fillCs0('1'), [{ number: 9, body: TINT }]), [9]),
-      [{ kind: 'colour-space-unreadable', detail: `${CS0}${NO_TINT}`, reason: 'xref-entry-offset' }],
+      [{ kind: 'color-space-unreadable', detail: `${CS0}${NO_TINT}`, reason: 'xref-entry-offset' }],
     ],
     [
       'a Separation tint transform that does not inflate',
@@ -2981,22 +2981,22 @@ describe('the reasons of colour warnings', () => {
         ]),
         [],
       ),
-      [{ kind: 'colour-space-unreadable', detail: `${CS0}${NO_TINT}`, reason: 'stream-data' }],
+      [{ kind: 'color-space-unreadable', detail: `${CS0}${NO_TINT}`, reason: 'stream-data' }],
     ],
     [
       'a Separation alternate space that is misplaced, which the warning of the missing space reports',
       misplacedIn(onePage(cs0(`[/Separation/Spot 9 0 R${TINT}]`), fillCs0('1'), [{ number: 9, body: '/DeviceCMYK' }]), [9]),
       [
-        { kind: 'colour-space-unreadable', detail: `${CS0}the colour space is missing`, reason: 'xref-entry-offset' },
-        { kind: 'colour-space-unreadable', detail: `${CS0}${NO_TINT}` },
+        { kind: 'color-space-unreadable', detail: `${CS0}the colour space is missing`, reason: 'xref-entry-offset' },
+        { kind: 'color-space-unreadable', detail: `${CS0}${NO_TINT}` },
       ],
     ],
     [
       'an alternate space that is misplaced inside a Default space, which the warning of the missing space reports',
       misplacedIn(onePage(`/ColorSpace<</DefaultGray[/Separation/Spot 9 0 R${TINT}]>>`, '0.5 g 0 0 10 10 re f', [{ number: 9, body: '/DeviceCMYK' }]), [9]),
       [
-        { kind: 'colour-space-unreadable', detail: `${DEFAULT_GRAY}the colour space is missing`, reason: 'xref-entry-offset' },
-        { kind: 'colour-space-unreadable', detail: `${DEFAULT_GRAY}${NO_TINT}` },
+        { kind: 'color-space-unreadable', detail: `${DEFAULT_GRAY}the colour space is missing`, reason: 'xref-entry-offset' },
+        { kind: 'color-space-unreadable', detail: `${DEFAULT_GRAY}${NO_TINT}` },
         { kind: 'default-space-unusable', detail: `${DEFAULT_GRAY}the Default space for DeviceGray is not a colour space of 1 components` },
       ],
     ],
@@ -3024,20 +3024,20 @@ describe('the reasons of colour warnings', () => {
       'a Lab dictionary that is misplaced',
       misplacedIn(onePage(cs0('[/Lab 9 0 R]'), fillCs0('50 0 0'), [{ number: 9, body: `<</WhitePoint${D65}>>` }]), [9]),
       [
-        { kind: 'colour-space-unreadable', detail: `${CS0}a Lab space has no WhitePoint with positive X and Z and Y of 1`, reason: 'xref-entry-offset' },
+        { kind: 'color-space-unreadable', detail: `${CS0}a Lab space has no WhitePoint with positive X and Z and Y of 1`, reason: 'xref-entry-offset' },
         { kind: 'content-unreadable', detail: `an object cannot be read: ${MISPLACED_9}`, reason: 'xref-entry-offset' },
       ],
     ],
     [
       'a Lab WhitePoint that is misplaced',
       misplacedIn(onePage(cs0('[/Lab<</WhitePoint 9 0 R>>]'), fillCs0('50 0 0'), [{ number: 9, body: D65 }]), [9]),
-      [{ kind: 'colour-space-unreadable', detail: `${CS0}a Lab space has no WhitePoint with positive X and Z and Y of 1`, reason: 'xref-entry-offset' }],
+      [{ kind: 'color-space-unreadable', detail: `${CS0}a Lab space has no WhitePoint with positive X and Z and Y of 1`, reason: 'xref-entry-offset' }],
     ],
     [
       'a DefaultRGB profile stream that is misplaced, whose Default space warning has no reason of its own',
       misplacedIn(onePage('/ColorSpace<</DefaultRGB[/ICCBased 9 0 R]>>', '1 0 0 rg 0 0 10 10 re f', [iccStream(9, 3, fograBytes)]), [9]),
       [
-        { kind: 'colour-space-unreadable', detail: `${DEFAULT_RGB}${NO_PROFILE}`, reason: 'xref-entry-offset' },
+        { kind: 'color-space-unreadable', detail: `${DEFAULT_RGB}${NO_PROFILE}`, reason: 'xref-entry-offset' },
         { kind: 'default-space-unusable', detail: `${DEFAULT_RGB}the Default space for DeviceRGB is not a colour space of 3 components` },
       ],
     ],
@@ -3070,7 +3070,7 @@ describe('the reasons of colour warnings', () => {
 
   it('gives no reason for an Indexed space whose hival is out of range, which warns with the detail of an unreadable lookup', () => {
     expect(warningsIn(misplacedIn(onePage(cs0('[/Indexed/DeviceRGB 300<ff0000>]'), fillCs0('0'), []), []))).toStrictEqual([
-      { kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}` },
+      { kind: 'color-space-unreadable', detail: `${CS0}${INDEXED}` },
     ]);
   });
 
@@ -3078,8 +3078,8 @@ describe('the reasons of colour warnings', () => {
     const resources = '/ColorSpace<</CS0[/Indexed/DeviceRGB 1 9 0 R]/CS1[/Indexed/DeviceRGB 300<ff0000>]>>';
     const content = '/CS0 cs 0 sc 0 0 5 5 re f /CS1 cs 0 sc 5 5 5 5 re f';
     expect(warningsIn(misplacedIn(onePage(resources, content, [{ number: 9, body: '<ff000000ff00>' }]), [9]))).toStrictEqual([
-      { kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'xref-entry-offset' },
-      { kind: 'colour-space-unreadable', detail: `${CS1}${INDEXED}` },
+      { kind: 'color-space-unreadable', detail: `${CS0}${INDEXED}`, reason: 'xref-entry-offset' },
+      { kind: 'color-space-unreadable', detail: `${CS1}${INDEXED}` },
     ]);
   });
 
@@ -3090,7 +3090,7 @@ describe('the reasons of colour warnings', () => {
     expect([
       warningsIn(misplacedIn(onePage(cs0(calGray), fillCs0('1'), gamma), [9])),
       warningsIn(misplacedIn(onePage(cs0(`[/Indexed${calGray} 300<00ff>]`), fillCs0('1'), gamma), [9])),
-    ]).toStrictEqual([[], [{ kind: 'colour-space-unreadable', detail: `${CS0}${INDEXED}` }]]);
+    ]).toStrictEqual([[], [{ kind: 'color-space-unreadable', detail: `${CS0}${INDEXED}` }]]);
   });
 
   it('draws a page whose output intent profile is misplaced as the same page with no output intent', () => {

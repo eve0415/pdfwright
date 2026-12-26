@@ -337,7 +337,7 @@ const buildEntry = ({ document, held }: Listing, model: FontModel, pageResources
     subset,
     encoding: model.encoding,
     toUnicode: model.toUnicode,
-    type3: glyphs === undefined ? undefined : { glyphs: glyphs.glyphs, procedures: glyphs.procedures, coloured: glyphs.coloured },
+    type3: glyphs === undefined ? undefined : { glyphs: glyphs.glyphs, procedures: glyphs.procedures, colored: glyphs.colored },
     pages,
     shownOn,
     problems,

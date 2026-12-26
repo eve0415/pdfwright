@@ -261,7 +261,7 @@ export type ContentSource =
   | { readonly kind: 'soft-mask'; readonly group: PdfReference | undefined };
 
 /** Whether colour operators take effect: 8.6.8 restricts them "In any glyph description that uses the d1 operator" and "In the content stream of an uncoloured tiling pattern", where they are ignored. */
-export type ColourUse = 'used' | 'd1-glyph' | 'uncoloured-pattern';
+export type ColourUse = 'used' | 'd1-glyph' | 'uncolored-pattern';
 
 /** Where a paint or text-show event happened. */
 export interface PaintContext {
@@ -2585,7 +2585,7 @@ class Interpreter {
     const state: GraphicsState = base === undefined ? { ...initial, ctm, drawClip } : { ...initial, ctm, drawClip, fill: base, stroke: base };
     const reference = value.kind === 'reference' ? value : undefined;
     const source: ContentSource = { kind: 'tiling-pattern', reference, coloured: base === undefined };
-    const colour = base === undefined ? parent.parentColour : 'uncoloured-pattern';
+    const colour = base === undefined ? parent.parentColour : 'uncolored-pattern';
     // A cell that a hidden paint would draw is hidden whole, and a reader need not run it.
     const scope = this.childScope(step.scope, { stream, reference, source, colour, state, hidden, skippable: step.scope.skippable || hidden !== false });
     const data = this.decoded(stream, step.where, undefined, reference);

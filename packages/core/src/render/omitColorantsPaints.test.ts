@@ -486,7 +486,7 @@ describe('paints decided from their pattern, their own space or the text they ar
 });
 
 describe('coloured tiling patterns in a Pattern space over a named space', () => {
-  // A coloured tiling pattern is drawn with its cell, whatever the Pattern space's underlying space; the underlying space is resolved all the same, and the tint transforms of FunctionType 99 cannot be built, which drawn whole raises colour-space-unreadable.
+  // A coloured tiling pattern is drawn with its cell, whatever the Pattern space's underlying space; the underlying space is resolved all the same, and the tint transforms of FunctionType 99 cannot be built, which drawn whole raises color-space-unreadable.
   const twin = { content: `${GROUND} /Pattern cs /C scn 1 1 3 4 re f`, resources: '/ColorSpace<<>>/Pattern<</C 110 0 R>>', objects: [colouredTiling(110)] };
 
   it.each([
@@ -514,14 +514,14 @@ describe('Pattern spaces over a space whose alternate is a named Separation', ()
       'All',
     ],
   ] as const)('resolves an underlying space whose alternate is %s as without the option, its tint transform warned of', (_name, space, name) => {
-    // An alternate is never left out, so the underlying space is resolved, and its tint transform of FunctionType 99, which cannot be built, raises colour-space-unreadable as without the option.
+    // An alternate is never left out, so the underlying space is resolved, and its tint transform of FunctionType 99, which cannot be built, raises color-space-unreadable as without the option.
     const spec = {
       content: `${GROUND} /V cs /C scn 1 1 3 4 re f`,
       resources: `/ColorSpace<</V[/Pattern ${space}]>>/Pattern<</C 110 0 R>>`,
       objects: [colouredTiling(110)],
     };
     const unset = outcome(spec);
-    expect(unset.warnings.map(warning => warning.kind)).toStrictEqual(['colour-space-unreadable', 'colour-space-unreadable']);
+    expect(unset.warnings.map(warning => warning.kind)).toStrictEqual(['color-space-unreadable', 'color-space-unreadable']);
     expect(outcome(spec, [name])).toStrictEqual(unset);
   });
 });

@@ -59,7 +59,7 @@ const DEVICE_COLORANT = pdfName('DeviceColorant').bytes;
 export type PaintedBy = 'fill' | 'stroke' | 'text' | 'image' | 'image-mask' | 'inline-image' | 'shading' | 'pattern' | 'type3-glyph' | 'annotation';
 
 /** Executed content that set the colorant's space as the current colour space without a visible mark: no later painting operator, or only painting that optional content hides, text in render mode 3 or at an alpha of 0 or less, which for a `d1` Type 3 glyph is the fill alpha and, in every render mode but 0 and 4, the stroke alpha too, since Ghostscript 10.05.1 or MuPDF 1.25.1 paints it at that, text in render mode 7 in a font other than Type 3, or a path that only clips. */
-export type SelectedBy = 'colour-space-only' | 'invisible-text' | 'clip-only';
+export type SelectedBy = 'color-space-only' | 'invisible-text' | 'clip-only';
 
 /**
  * Why a colorant is named without being painted there.
@@ -67,7 +67,7 @@ export type SelectedBy = 'colour-space-only' | 'invisible-text' | 'clip-only';
  * - `resources` — Named in a reachable resource dictionary and never painted on the page.
  * - `soft-mask` — Painted or selected only inside a soft mask's group: ISO 32000-1:2008, 11.7.3 substitutes the alternate space there.
  * - `d1-glyph` — Set inside a d1 glyph procedure, where ISO 32000-1:2008, 8.6.8 says colour operators are ignored.
- * - `uncoloured-pattern` — Set inside an uncoloured tiling pattern's cell, where colour operators are likewise ignored.
+ * - `uncolored-pattern` — Set inside an uncoloured tiling pattern's cell, where colour operators are likewise ignored.
  * - `annotation-not-printed` — In the appearance of an annotation that does not print (ISO 32000-1:2008, Table 165).
  * - `hidden-optional-content` — Painted only where optional content hides it under the document's default configuration (ISO 32000-1:2008, 8.11), with each listed group's own PrintState applied in `print` mode or with the groups an `OptionalContentSelection` names on and every other off, or selected only in a form, image, annotation, tiling cell or Type 3 glyph procedure a reader may skip because optional content hides it whole.
  * - `nchannel-colorants` — Listed in the Colorants dictionary of a DeviceN space's attributes without being a component of the space, whether or not its Subtype is NChannel, and in an NChannel space not named by that space's own Process dictionary (ISO 32000-1:2008, Table 71 and 8.6.6.5).
@@ -77,7 +77,7 @@ export type DeclaredOnlyReason =
   | 'resources'
   | 'soft-mask'
   | 'd1-glyph'
-  | 'uncoloured-pattern'
+  | 'uncolored-pattern'
   | 'annotation-not-printed'
   | 'hidden-optional-content'
   | 'nchannel-colorants'
@@ -145,12 +145,12 @@ const PAINTED_ORDER: ReadonlyArray<PaintedBy> = [
   'type3-glyph',
   'annotation',
 ];
-const SELECTED_ORDER: ReadonlyArray<SelectedBy> = ['colour-space-only', 'invisible-text', 'clip-only'];
+const SELECTED_ORDER: ReadonlyArray<SelectedBy> = ['color-space-only', 'invisible-text', 'clip-only'];
 const DECLARED_ORDER: ReadonlyArray<DeclaredOnlyReason> = [
   'resources',
   'soft-mask',
   'd1-glyph',
-  'uncoloured-pattern',
+  'uncolored-pattern',
   'annotation-not-printed',
   'hidden-optional-content',
   'nchannel-colorants',
@@ -608,7 +608,7 @@ class PageScan {
       .map(use => {
         const selected = new Set(use.selected);
         if (use.chosen && use.painted.size === 0 && selected.size === 0) {
-          selected.add('colour-space-only');
+          selected.add('color-space-only');
         }
         const declared = new Set(use.declared);
         if (use.inResources && use.painted.size === 0) {

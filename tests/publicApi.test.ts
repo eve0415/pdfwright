@@ -784,8 +784,8 @@ describe('@pdfwright/core', () => {
     });
     const paints: Array<string> = [];
     const walk = walkPaints(loadDocument(document.save().toBytes()), 0, paint => {
-      if (paint.mark === 'colour') {
-        const { space, components, alternate } = paint.colour;
+      if (paint.mark === 'color') {
+        const { space, components, alternate } = paint.color;
         paints.push(`${paint.operation} ${space.family} ${components.join(' ')} ${alternate?.components.join(' ') ?? ''}`.trim());
       }
       return undefined;

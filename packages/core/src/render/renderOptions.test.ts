@@ -159,9 +159,9 @@ describe('renderPage option domains', () => {
   });
 
   it.each([
-    { name: 'optionalContent', cases: ['Default', 'all', 'honour', 'Print', 'printed', '', 1, null, false] },
+    { name: 'optionalContent', cases: ['Default', 'all', 'honor', 'Print', 'printed', '', 1, null, false] },
     { name: 'annotations', cases: ['View', 'print', 'every', '', 1, null, true] },
-    { name: 'outputIntent', cases: ['Honour', 'honor', 'default', '', 1, null, true] },
+    { name: 'outputIntent', cases: ['Honor', 'honour', 'default', '', 1, null, true] },
     { name: 'background', cases: ['white', 'Paper', 'opaque', '', 1, null, false] },
     { name: 'predictorRows', cases: ['Any', 'all', 'none', 'within', '', 1, null, true] },
   ])('refuses a $name outside its set, naming it', ({ name, cases }) => {
@@ -246,7 +246,7 @@ describe('renderPage options that are accepted', () => {
     expect(pixels({})).toStrictEqual(RED_SQUARE);
     const given: Array<unknown> = [
       { box: undefined, optionalContent: undefined, annotations: undefined, outputIntent: undefined, background: undefined },
-      { box: 'CropBox', optionalContent: 'default', annotations: 'view', outputIntent: 'honour', background: 'paper' },
+      { box: 'CropBox', optionalContent: 'default', annotations: 'view', outputIntent: 'honor', background: 'paper' },
       { optionalContent: 'ignore', annotations: 'printable', outputIntent: 'ignore' },
       { optionalContent: 'print' },
       { annotations: 'none' },

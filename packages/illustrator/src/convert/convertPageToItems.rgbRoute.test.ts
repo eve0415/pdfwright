@@ -64,7 +64,7 @@ const cmykRoute = (document: LoadedDocument, pressProfile: Uint8Array): ConvertT
 // The page's items, converted again after convertToCmyk only when some placement refuses a colour space, so that a source whose placements refuse none skips the pass, which refuses PieceInfo.
 const convertPage = (document: LoadedDocument, page: number, placements: ReadonlyArray<PagePlacement>, pressProfile: Uint8Array): PageItems => {
   const direct = convertPageToItems(document, page, { placements });
-  if (!direct.placements.some(({ refused }) => refused.some(({ construct }) => construct === 'colour-space'))) {
+  if (!direct.placements.some(({ refused }) => refused.some(({ construct }) => construct === 'color-space'))) {
     return direct;
   }
   convertToCmyk(document, cmykRoute(document, pressProfile));
@@ -213,7 +213,7 @@ describe('the RGB route of convertPageToItems', () => {
     expect(converted(document).placements).toStrictEqual([
       {
         item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [placed(INTO_PRESS).items[1]] },
-        refused: [{ construct: 'colour-space', count: 3 }],
+        refused: [{ construct: 'color-space', count: 3 }],
         approximated: [],
       },
     ]);
@@ -292,7 +292,7 @@ describe('the RGB route of convertPageToItems', () => {
     expect(convertPageToItems(loadDocument(source), 0, { placements: [AT_ORIGIN] }).placements).toStrictEqual([
       {
         item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [placed(INTO_PRESS).items[1]] },
-        refused: [{ construct: 'colour-space', count: 1 }],
+        refused: [{ construct: 'color-space', count: 1 }],
         approximated: [],
       },
     ]);
@@ -316,7 +316,7 @@ describe('the RGB route of convertPageToItems', () => {
       ],
     );
     const document = loadDocument(source);
-    expect(converted(document).placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'colour-space', count: 4 }], approximated: [] }]);
+    expect(converted(document).placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'color-space', count: 4 }], approximated: [] }]);
     expect(convertPage(document, 0, [AT_ORIGIN], fograBytes).placements).toStrictEqual([
       {
         item: {
@@ -337,8 +337,8 @@ describe('the RGB route of convertPageToItems', () => {
           ],
         },
         refused: [
-          { construct: 'colour-unresolved', count: 1 },
-          { construct: 'colour-space', count: 1 },
+          { construct: 'color-unresolved', count: 1 },
+          { construct: 'color-space', count: 1 },
           { construct: 'image-samples', count: 1 },
         ],
         approximated: [],

@@ -230,14 +230,14 @@ const ROWS: ReadonlyArray<{
   },
   {
     case: 'an Indexed table one byte short of (hival + 1) × 4, against one that holds it',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: drawn(`${ONE_BY_ONE}/ColorSpace[/Indexed/DeviceCMYK 1<00000000000000ff>]`, [1]),
     kept: BLACK_RASTER,
     refuses: drawn(`${ONE_BY_ONE}/ColorSpace[/Indexed/DeviceCMYK 1<00000000000000>]`, [1]),
   },
   {
     case: 'an Indexed space of hival 256, against one of hival 255, each with a full table',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: drawn(`${ONE_BY_ONE}/ColorSpace[/Indexed/DeviceCMYK 255<${'00'.repeat(1023)}ff>]`, [255]),
     kept: BLACK_RASTER,
     refuses: drawn(`${ONE_BY_ONE}/ColorSpace[/Indexed/DeviceCMYK 256<${'00'.repeat(1027)}ff>]`, [255]),
@@ -313,42 +313,42 @@ const ROWS: ReadonlyArray<{
   },
   {
     case: 'a DeviceRGB image, against a DeviceCMYK one',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: BLACK_PAGE,
     kept: BLACK_RASTER,
     refuses: drawn(`${ONE_BY_ONE}/ColorSpace/DeviceRGB`, [0, 0, 0]),
   },
   {
     case: 'a DeviceGray image, against a DeviceCMYK one',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: BLACK_PAGE,
     kept: BLACK_RASTER,
     refuses: drawn(`${ONE_BY_ONE}/ColorSpace/DeviceGray`, [0]),
   },
   {
     case: 'a Lab image, against a DeviceCMYK one',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: BLACK_PAGE,
     kept: BLACK_RASTER,
     refuses: drawn(`${ONE_BY_ONE}/ColorSpace[/Lab<</WhitePoint[0.9505 1 1.089]>>]`, [0, 128, 128]),
   },
   {
     case: 'a Separation image with a DeviceRGB alternate, against a DeviceCMYK one',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: GOLD_PAGE,
     kept: GOLD_RASTER,
     refuses: drawn(`${ONE_BY_ONE}/ColorSpace${separation('Gold', '/DeviceRGB <</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0.5 0]/N 1>>')}`, [255]),
   },
   {
     case: 'a Separation image of the colorant All, against one of Gold',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: GOLD_PAGE,
     kept: GOLD_RASTER,
     refuses: drawn(`${ONE_BY_ONE}/ColorSpace${separation('All')}`, [255]),
   },
   {
     case: 'a Separation image of the colorant None, against one of Gold',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: GOLD_PAGE,
     kept: GOLD_RASTER,
     refuses: drawn(`${ONE_BY_ONE}/ColorSpace${separation('None')}`, [255]),
@@ -491,7 +491,7 @@ describe('convertPageToItems images', () => {
         convert(
           drawn(`${ONE_BY_ONE}/ColorSpace[/ICCBased 7 0 R]`, [1, 2, 3, 4], { objects: [{ number: 7, body: streamBody('/N 4/Range[0 2 0 2 0 2 0 2]', '') }] }),
         ).placements,
-      ).toStrictEqual(refusedAs('colour-space'));
+      ).toStrictEqual(refusedAs('color-space'));
     });
 
     it.each<[string, SourcePage, ReadonlyArray<number>, ReadonlyArray<PlacedItems>]>([
@@ -706,7 +706,7 @@ describe('convertPageToItems images', () => {
     );
 
     it('refuses an image mask painted in DeviceRGB under colour-space', () => {
-      expect(convert(drawn('/Width 1/Height 1/ImageMask true', [0], { before: '1 0 0 rg' })).placements).toStrictEqual(refusedAs('colour-space'));
+      expect(convert(drawn('/Width 1/Height 1/ImageMask true', [0], { before: '1 0 0 rg' })).placements).toStrictEqual(refusedAs('color-space'));
     });
   });
 
@@ -1115,15 +1115,15 @@ describe('convertPageToItems images', () => {
       );
     });
 
-    it('refuses a DeviceCMYK image and a fill as default-colour-space where the form gives a DefaultCMYK the page does not', () => {
+    it('refuses a DeviceCMYK image and a fill as default-color-space where the form gives a DefaultCMYK the page does not', () => {
       expect(convert(defaulted(false, true)).placements).toStrictEqual([
-        { item: undefined, refused: [{ construct: 'default-colour-space', count: 2 }], approximated: [] },
+        { item: undefined, refused: [{ construct: 'default-color-space', count: 2 }], approximated: [] },
       ]);
     });
 
     // Glyph a draws the image and a square in DeviceCMYK. The font's Resources alone give the DefaultCMYK, or the page's too.
     it.each([
-      { from: 'the font alone', onPage: '', refused: [{ construct: 'default-colour-space', count: 2 }], approximated: [] },
+      { from: 'the font alone', onPage: '', refused: [{ construct: 'default-color-space', count: 2 }], approximated: [] },
       { from: 'the font and the page', onPage: DEFAULT_CMYK, refused: [], approximated: [{ approximation: 'icc-profile-dropped', count: 2 }] },
     ] as const)('judges an image and a fill of a Type 3 glyph alike under a DefaultCMYK of $from', ({ onPage, refused, approximated }) => {
       const [converted] = convert({
@@ -1145,7 +1145,7 @@ describe('convertPageToItems images', () => {
 
     it('refuses a Separation image and fill whose DeviceCMYK alternate a DefaultCMYK replaces as colour-space', () => {
       expect(convert(defaulted(true, true, separation(), '/S cs 1 scn')).placements).toStrictEqual([
-        { item: undefined, refused: [{ construct: 'colour-space', count: 2 }], approximated: [] },
+        { item: undefined, refused: [{ construct: 'color-space', count: 2 }], approximated: [] },
       ]);
     });
   });

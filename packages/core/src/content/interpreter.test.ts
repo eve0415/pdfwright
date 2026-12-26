@@ -1449,9 +1449,9 @@ describe('patterns', () => {
         [0, 1, 0],
         [0, 1, 0],
       ],
-      ['used', 'uncoloured-pattern'],
+      ['used', 'uncolored-pattern'],
     ]);
-    expect(selects.map(select => select.context.colour)).toStrictEqual(['used', 'uncoloured-pattern']);
+    expect(selects.map(select => select.context.colour)).toStrictEqual(['used', 'uncolored-pattern']);
   });
 
   it("starts a coloured cell from the state at the beginning of the pattern's parent content stream and applies its colours, wherever the pattern paints", () => {

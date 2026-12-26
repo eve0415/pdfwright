@@ -15,7 +15,7 @@ import { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-// The inspection entries interpret content without a draw handler, so what a draw handler alone is given must leave their output, warnings and charges as they are. Each figure below was recorded before the soft mask events were extended, on pages with transparency groups and soft masks set in every kind of stream. The undecodable group's digests were recorded again when its warning gained the reason of the error behind it, and its charges are those first recorded. The walkPaints digests were recorded again when each paint and marked-content sequence gained its optional content groups, and when each paint gained its overprint flag and mode, with the charges unchanged. The listColorants charges were recorded again when it began to charge the 3 resources of the page that can name a colour space, 128 bytes each.
+// The inspection entries interpret content without a draw handler, so what a draw handler alone is given must leave their output, warnings and charges as they are. Each figure below was recorded before the soft mask events were extended, on pages with transparency groups and soft masks set in every kind of stream. The undecodable group's digests were recorded again when its warning gained the reason of the error behind it, and its charges are those first recorded. The walkPaints digests were recorded again when each paint and marked-content sequence gained its optional content groups, and when each paint gained its overprint flag and mode, with the charges unchanged, and again when its fields and values about colour took the spelling `color`. The listColorants charges were recorded again when it began to charge the 3 resources of the page that can name a colour space, 128 bytes each.
 
 const isDictionaryEntries = (entry: unknown): entry is PdfDictionaryEntries =>
   typeof entry === 'object' && entry !== null && Reflect.getPrototypeOf(entry) === PdfDictionaryEntries.prototype;
@@ -155,131 +155,131 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   [
     'set in a group at alpha 0.5',
     [
-      'walkPaints ed6d062d3d391d9e 8275 []',
-      'walkPaints once-per-state c6b2f59c3383e720 8275 []',
+      'walkPaints a88a79a73e8f1b68 8275 []',
+      'walkPaints once-per-state 0614cc0c5eea9a15 8275 []',
       'extractText 56fc39fd3a2925d9 10161 []',
       'listColorants d2bedfdc9404b29d 32956 []',
-      'listFonts ba5560a2606995b9 33957 []',
+      'listFonts ecc8c06a364ae284 33957 []',
     ],
   ],
   [
     'set in a mask group',
     [
-      'walkPaints da105232f8e37236 8003 []',
-      'walkPaints once-per-state 8569db8b690b9f54 8003 []',
+      'walkPaints 4acab03e876ce914 8003 []',
+      'walkPaints once-per-state 7d977c6ce54ecd9b 8003 []',
       'extractText 56fc39fd3a2925d9 8989 []',
       'listColorants d2bedfdc9404b29d 32932 []',
-      'listFonts ba5560a2606995b9 33933 []',
+      'listFonts ecc8c06a364ae284 33933 []',
     ],
   ],
   [
     'undecodable group',
     [
-      'walkPaints da74846fcc1a3cfd 5012 [content-unreadable]',
-      'walkPaints once-per-state 9320816349d5098a 5012 [content-unreadable]',
+      'walkPaints 2408d472e7d18bd3 5012 [content-unreadable]',
+      'walkPaints once-per-state 582e8c23079f07e4 5012 [content-unreadable]',
       'extractText 41b02166e0a3b3a8 5186 [content-unreadable]',
       'listColorants 2e6c7c310a5a5275 32932 [content-unreadable]',
-      'listFonts 569c48edb21887ec 33933 []',
+      'listFonts 5a93fb703ef1cb44 33933 []',
     ],
   ],
   [
     'stream soft mask',
     [
-      'walkPaints dc500d9101948174 4674 []',
-      'walkPaints once-per-state ef3acfab480942c1 4674 []',
+      'walkPaints 10dbd0e2fdca7272 4674 []',
+      'walkPaints once-per-state facf3b66c1b22038 4674 []',
       'extractText 56fc39fd3a2925d9 5785 []',
       'listColorants d2bedfdc9404b29d 32925 []',
-      'listFonts ba5560a2606995b9 33926 []',
+      'listFonts ecc8c06a364ae284 33926 []',
     ],
   ],
   [
     'unbalanced Q',
     [
-      'walkPaints 66e8606939794437 5042 [renderers-differ,renderers-differ]',
-      'walkPaints once-per-state fad904260f5afc33 5042 [renderers-differ,renderers-differ]',
+      'walkPaints 8fdae773425ae074 5042 [renderers-differ,renderers-differ]',
+      'walkPaints once-per-state 0e06ff801e562d9c 5042 [renderers-differ,renderers-differ]',
       'extractText 0d415eb5eb9998f2 6117 []',
       'listColorants d2bedfdc9404b29d 32972 []',
-      'listFonts f5fd3677a152fae7 33973 []',
+      'listFonts e9520e571a49ffcd 33973 []',
     ],
   ],
   [
     'set in a glyph procedure',
     [
-      'walkPaints 0fb75f014fec7ea5 11820 []',
-      'walkPaints once-per-state 1316c286517628ce 11820 []',
+      'walkPaints f16b6557b13ac1a8 11820 []',
+      'walkPaints once-per-state 268358f61f098b1f 11820 []',
       'extractText e141ec379cd89fcc 12702 []',
       'listColorants d2bedfdc9404b29d 34393 []',
-      'listFonts 794b81475c6480ab 34969 []',
+      'listFonts e71c3bd3b41738f2 34969 []',
     ],
   ],
   [
     'set in a tiling cell',
     [
-      'walkPaints 25307d5beb8630aa 7978 []',
-      'walkPaints once-per-state b387090ab7fca3e4 7978 []',
+      'walkPaints 11b1a4c2e8a2b1e9 7978 []',
+      'walkPaints once-per-state 5159842f6cb8f455 7978 []',
       'extractText 56fc39fd3a2925d9 8084 []',
       'listColorants d2bedfdc9404b29d 32939 []',
-      'listFonts ba5560a2606995b9 33940 []',
+      'listFonts ecc8c06a364ae284 33940 []',
     ],
   ],
   [
     'set in a form',
     [
-      'walkPaints e03c3e219efa5e7e 8529 []',
-      'walkPaints once-per-state 93687a46beb335e3 8529 []',
+      'walkPaints 3b05189bea0cd8ab 8529 []',
+      'walkPaints once-per-state b3b673ac224c6c9e 8529 []',
       'extractText 3631e0cbd2451f6b 10370 []',
       'listColorants d2bedfdc9404b29d 32982 []',
-      'listFonts f5fd3677a152fae7 33983 []',
+      'listFonts e9520e571a49ffcd 33983 []',
     ],
   ],
   [
     'group not a stream',
     [
-      'walkPaints dccc8adc827057ba 976 []',
-      'walkPaints once-per-state bb08eb8adfb69b5c 976 []',
+      'walkPaints 271ff08360d6919f 976 []',
+      'walkPaints once-per-state 6a1e3e74d8d75f67 976 []',
       'extractText 56fc39fd3a2925d9 440 []',
       'listColorants d2bedfdc9404b29d 32879 []',
-      'listFonts ba5560a2606995b9 33880 []',
+      'listFonts ecc8c06a364ae284 33880 []',
     ],
   ],
   [
     'replaced and removed',
     [
-      'walkPaints 305e7c39768c302c 5068 []',
-      'walkPaints once-per-state 2d8b97af58661a99 5068 []',
+      'walkPaints df7edf8847880742 5068 []',
+      'walkPaints once-per-state 65cda7ff6b60f3d9 5068 []',
       'extractText 0d415eb5eb9998f2 6143 []',
       'listColorants d2bedfdc9404b29d 32998 []',
-      'listFonts f5fd3677a152fae7 33999 []',
+      'listFonts e9520e571a49ffcd 33999 []',
     ],
   ],
   [
     'inline image keys past a name',
     [
-      'walkPaints e6d46b81cfff8dee 3841 [renderers-differ]',
-      'walkPaints once-per-state 826054e94dea2b01 3841 [renderers-differ]',
+      'walkPaints 620f8a3ef3cd908b 3841 [renderers-differ]',
+      'walkPaints once-per-state 2b7724a6f658b128 3841 [renderers-differ]',
       'extractText 56fc39fd3a2925d9 4095 []',
       'listColorants d2bedfdc9404b29d 33087 []',
-      'listFonts ba5560a2606995b9 34088 []',
+      'listFonts ecc8c06a364ae284 34088 []',
     ],
   ],
   [
     'set inside q and restored past',
     [
-      'walkPaints 67df7548249caf44 5076 []',
-      'walkPaints once-per-state ef48e573de1cc3b1 5076 []',
+      'walkPaints a3724f7c5c5a8323 5076 []',
+      'walkPaints once-per-state 71ddd6c9060aab43 5076 []',
       'extractText 3631e0cbd2451f6b 6150 []',
       'listColorants d2bedfdc9404b29d 33005 []',
-      'listFonts f5fd3677a152fae7 34006 []',
+      'listFonts e9520e571a49ffcd 34006 []',
     ],
   ],
   [
     'set in an annotation appearance',
     [
-      'walkPaints 80d809863d45c8a3 10887 []',
-      'walkPaints once-per-state 6ba8950e947e7e56 5015 []',
+      'walkPaints 64c7f38faad67773 10887 []',
+      'walkPaints once-per-state e43aaa23fadbb35c 5015 []',
       'extractText 3631e0cbd2451f6b 5178 []',
       'listColorants d2bedfdc9404b29d 38847 []',
-      'listFonts f5fd3677a152fae7 39848 []',
+      'listFonts e9520e571a49ffcd 39848 []',
     ],
   ],
 ]);

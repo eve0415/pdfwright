@@ -27,7 +27,7 @@ export interface Type3Summary {
   /** The entries of CharProcs. */
   readonly procedures: number;
   /** The procedures that begin with d0 and so set their own colours (ISO 32000-1:2008, 9.6.5). */
-  readonly coloured: number;
+  readonly colored: number;
 }
 
 /** A Type 3 font's glyph classification, and whether its procedures name resources at all. */
@@ -39,11 +39,11 @@ export interface Type3Reading extends Type3Summary {
 
 interface Procedure {
   readonly kind: 'vector' | 'image' | 'unreadable';
-  readonly coloured: boolean;
+  readonly colored: boolean;
   readonly namesResources: boolean;
 }
 
-const UNREADABLE: Procedure = { kind: 'unreadable', coloured: false, namesResources: false };
+const UNREADABLE: Procedure = { kind: 'unreadable', colored: false, namesResources: false };
 
 // 8.9.5 and 8.9.7: an image XObject drawn by Do, or an inline image, paints an image.
 const paintsImage = (document: DocumentInternals, operation: ContentOperation<MemoryStreamBytes>, resources: PdfDictionaryEntries | undefined): boolean => {
@@ -75,7 +75,7 @@ const readProcedure = (
     return UNREADABLE;
   }
   let image = false;
-  let coloured = false;
+  let colored = false;
   let names = 0;
   const countName = (): void => {
     names++;
@@ -84,13 +84,13 @@ const readProcedure = (
   for (const operation of readMeteredContent(data, document.maxNesting, currentMeter())) {
     // 9.6.5: a glyph description begins with d0, which sets its own colours, or d1.
     if (first) {
-      coloured = operation.operator === 'd0';
+      colored = operation.operator === 'd0';
     }
     first = false;
     image ||= paintsImage(document, operation, resources);
     forEachNameUse(operation.operator, operation.operands, operation.inlineImage, countName);
   }
-  return { kind: image ? 'image' : 'vector', coloured, namesResources: names > 0 };
+  return { kind: image ? 'image' : 'vector', colored, namesResources: names > 0 };
 };
 
 /**
@@ -118,7 +118,7 @@ export const readType3Glyphs = (
   const resources = inheritsPageResources ? pageResources : dictionaryOf(own);
   const kinds = new Set<Procedure['kind']>();
   let procedures = 0;
-  let coloured = 0;
+  let colored = 0;
   let namesResources = false;
   for (const [, value] of type3.charProcs?.entries() ?? []) {
     procedures++;
@@ -134,8 +134,8 @@ export const readType3Glyphs = (
       taken?.release(taken.bytes);
     }
     kinds.add(procedure.kind);
-    if (procedure.coloured) {
-      coloured++;
+    if (procedure.colored) {
+      colored++;
     }
     namesResources ||= procedure.namesResources;
   }
@@ -145,5 +145,5 @@ export const readType3Glyphs = (
   } else if (kinds.has('image')) {
     glyphs = kinds.has('vector') ? 'mixed' : 'image';
   }
-  return { glyphs, procedures, coloured, namesResources, inheritsPageResources };
+  return { glyphs, procedures, colored, namesResources, inheritsPageResources };
 };

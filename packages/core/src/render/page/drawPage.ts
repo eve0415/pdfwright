@@ -1184,7 +1184,7 @@ export class PageDrawer {
         const alpha = alphaByte(this.alphaOf(event, 0));
         const stencil = event.kind === 'image-mask' || event.kind === 'inline-image-mask';
         // ISO 32000-1:2008, 8.7.3.3: in an uncoloured cell a stencil mask gives its shape alone, as a path does (`partsOf`).
-        const colour = !stencil ? undefined : event.context.colour === 'uncoloured-pattern' ? SHAPE_COLOUR : paints.colourOf(event, 0);
+        const colour = !stencil ? undefined : event.context.colour === 'uncolored-pattern' ? SHAPE_COLOUR : paints.colourOf(event, 0);
         if (colour === 'omitted') {
           return;
         }
@@ -1297,7 +1297,7 @@ export class PageDrawer {
   private partsOf(event: PaintEvent, { fills, strokeIndex }: PaintRoles): PaintParts {
     const { paints } = this.parts;
     // ISO 32000-1:2008, 8.7.3.3: an uncoloured cell gives shapes alone, which the paint drawing the cell paints in the colour scn gave there, so a paint inside it resolves no colour and is drawn as its shape (`sampleTile`).
-    if (event.context.colour === 'uncoloured-pattern') {
+    if (event.context.colour === 'uncolored-pattern') {
       const shape = (index: number): Part => ({ colour: SHAPE_COLOUR, alpha: alphaByte(this.alphaOf(event, index)) });
       return { fill: fills ? shape(0) : undefined, stroke: strokeIndex === undefined ? undefined : shape(strokeIndex), leftOut: false };
     }

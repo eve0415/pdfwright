@@ -61,7 +61,7 @@ export type {
   NoMarkReason,
   PagePaint,
   PaintColorSpace,
-  PaintColour,
+  PaintColor,
   PaintCommon,
   PaintMarkedContent,
   PaintOperation,

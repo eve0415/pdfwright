@@ -46,11 +46,11 @@ export interface RenderColourWarning {
   /**
    * `icc-profile-unusable`: an ICCBased profile that cannot be read or used, converted through its Alternate or the device space of its component count instead.
    * `calibrated-space-unusable`: a CalGray or CalRGB space whose dictionary cannot be used, converted as the device space of its component count.
-   * `default-space-unusable`: a DefaultGray, DefaultRGB or DefaultCMYK space that cannot be read or has another number of components, ignored; one refused for what it counts raises this beside its `colour-space-unreadable` warning of reason `color-space-bytes`.
+   * `default-space-unusable`: a DefaultGray, DefaultRGB or DefaultCMYK space that cannot be read or has another number of components, ignored; one refused for what it counts raises this beside its `color-space-unreadable` warning of reason `color-space-bytes`.
    * `output-intent-unusable`: an output intent profile that cannot be read or used, ignored, including a DestOutputProfile that is present but whose object cannot be read (ISO 32000-1:2008, 14.11.5), so that the page converts as with no output intent.
    * `indexed-lookup-short`: an Indexed lookup shorter than m × (hival + 1) bytes, whose missing bytes are taken as 0.
    * `tint-transform-failed`: a tint transform that failed for a colour, which then takes the alternate space's minimum of each component.
-   * `colour-space-unreadable`: a colour space that cannot be read at all, which paints nothing.
+   * `color-space-unreadable`: a colour space that cannot be read at all, which paints nothing.
    * `colorant-not-omitted`: a DeviceN space some of whose components the resolver's `omitColorants` names, drawn with its named components as written, since a tint of 0 for them cannot be relied on to leave them out.
    */
   readonly kind:
@@ -60,10 +60,10 @@ export interface RenderColourWarning {
     | 'output-intent-unusable'
     | 'indexed-lookup-short'
     | 'tint-transform-failed'
-    | 'colour-space-unreadable'
+    | 'color-space-unreadable'
     | 'colorant-not-omitted';
   readonly detail: string;
-  /** The `reason` of the error behind the warning, where it carries one, as an InvalidProfileError does; `color-space-bytes` for a `colour-space-unreadable` space refused because what it read or built counts more than the 16 MiB the kept spaces may count in all. A warning that a space lacks a part carries the reason of the read of that part that failed, such as `xref-entry-offset` for an object not at its cross-reference offset or `stream-data` and `stream-filter` for a stream that cannot be decoded: the space itself, an ICCBased profile stream or its N, an Indexed hival or lookup, a CalGray, CalRGB or Lab dictionary or its WhitePoint, a Separation or DeviceN tint transform, and the output intent's DestOutputProfile (ISO 32000-1:2008, 8.6.5.2, 8.6.5.3, 8.6.5.4, 8.6.5.5, 8.6.6.3 to 8.6.6.5 and 14.11.5); a part that falls back to a default when it cannot be read, such as Gamma, Matrix or Range, lends no reason, and neither does a part of a base or alternate space, which warns of its own. */
+  /** The `reason` of the error behind the warning, where it carries one, as an InvalidProfileError does; `color-space-bytes` for a `color-space-unreadable` space refused because what it read or built counts more than the 16 MiB the kept spaces may count in all. A warning that a space lacks a part carries the reason of the read of that part that failed, such as `xref-entry-offset` for an object not at its cross-reference offset or `stream-data` and `stream-filter` for a stream that cannot be decoded: the space itself, an ICCBased profile stream or its N, an Indexed hival or lookup, a CalGray, CalRGB or Lab dictionary or its WhitePoint, a Separation or DeviceN tint transform, and the output intent's DestOutputProfile (ISO 32000-1:2008, 8.6.5.2, 8.6.5.3, 8.6.5.4, 8.6.5.5, 8.6.6.3 to 8.6.6.5 and 14.11.5); a part that falls back to a default when it cannot be read, such as Gamma, Matrix or Range, lends no reason, and neither does a part of a base or alternate space, which warns of its own. */
   readonly reason?: RenderWarningReason;
 }
 
@@ -749,8 +749,8 @@ export interface LuminosityGroup {
 
 /** How a `RenderColours` treats the document's output intent and which CMYK profile it falls back to. */
 export interface RenderColoursOptions {
-  /** `honour` (the default) reads the document's output intent; `ignore` reads none, for DeviceGray, DeviceRGB and DeviceCMYK alike. */
-  readonly outputIntent?: 'honour' | 'ignore';
+  /** `honor` (the default) reads the document's output intent; `ignore` reads none, for DeviceGray, DeviceRGB and DeviceCMYK alike. */
+  readonly outputIntent?: 'honor' | 'ignore';
   /** A parsed CMYK profile that converts DeviceCMYK where neither a DefaultCMYK space nor an honoured output intent applies, in place of the built-in default CMYK profile; what building its transform throws propagates from the first DeviceCMYK conversion, which renderPage never reaches, since it builds that transform when it checks its options. */
   readonly defaultCmykProfile?: IccProfile | undefined;
   /**
@@ -774,7 +774,7 @@ export const KEPT_SPACES_HELD: HeldMultiplier = { numerator: 121, denominator: 1
  * ICC conversions are relative colorimetric with black point compensation into the ICC's sRGB2014 profile. Compensation changes nothing where the source's black and sRGB's are both zero, as for the built-in profile, whose 400 % ink maps to L* 0, and for Lab.
  * The bounds named below, and the figures measured against them, are those at renderPage's default `keptStateScaleBytes`, which scales each of them (`scaledBound`), counts kept at least 1.
  * The resolver keeps up to KEPT_SPACES resolved spaces, counted as holding up to KEPT_SPACE_BYTES in all, keyed by the mode, the space object or family name and the resources, and by NamedColorants for a space that names a colorant `omitColorants` names or has a part that does, and up to MEMO_COLOURS colours converted for paints.
- * A space that alone counts more than KEPT_SPACE_BYTES, with the profiles it names, is refused as unreadable, with a `colour-space-unreadable` warning whose reason is `color-space-bytes`; the innermost space being built is the one refused, so that a Default space or an ICCBased space's Alternate past the bound is ignored as one that cannot be read is, a Default space raising `default-space-unusable` beside that warning.
+ * A space that alone counts more than KEPT_SPACE_BYTES, with the profiles it names, is refused as unreadable, with a `color-space-unreadable` warning whose reason is `color-space-bytes`; the innermost space being built is the one refused, so that a Default space or an ICCBased space's Alternate past the bound is ignored as one that cannot be read is, a Default space raising `default-space-unusable` beside that warning.
  * Whether a space or a part of it is refused, ignored or drawn, and whether resolving it throws, does not depend on what is kept: each is decided as a resolver that kept nothing would decide it, so that what the resolver keeps changes only the work it does and what that work charges.
  * Its warnings are the exception: a space met again while kept raises nothing, so that one kept space's warnings carry the name it was first met by, and one dropped and read again under another name warns again under that name, as does one the document parses again as a new object, unless it was refused and is met again through the reference it was remembered under.
  * An edit of the document's objects drops the kept spaces and the output intent read, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept, though the space that read it counts what it read.
@@ -989,7 +989,7 @@ export class RenderColours {
   }
 
   private refuse(): void {
-    this.warn('colour-space-unreadable', `the colour space counts more than ${String(this.ledger.maxBytes)} bytes`, undefined, REFUSED_REASON);
+    this.warn('color-space-unreadable', `the colour space counts more than ${String(this.ledger.maxBytes)} bytes`, undefined, REFUSED_REASON);
   }
 
   private warn(
@@ -1312,7 +1312,7 @@ export class RenderColours {
         return value === undefined ? undefined : this.build(value, resources, scope);
       });
       if (built === undefined) {
-        this.warn('colour-space-unreadable', 'the colour space is missing', failure);
+        this.warn('color-space-unreadable', 'the colour space is missing', failure);
         return UNREADABLE;
       }
       return built;
@@ -1379,7 +1379,7 @@ export class RenderColours {
         return this.keepRefused(keyed.key, at, resources, this.deepest - scope.depth);
       }
       if (found === undefined) {
-        this.warn('colour-space-unreadable', 'the colour space is missing', failure);
+        this.warn('color-space-unreadable', 'the colour space is missing', failure);
         return UNREADABLE;
       }
       if ('known' in found) {
@@ -1487,7 +1487,7 @@ export class RenderColours {
   private build(value: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {
     const familyObject = value?.kind === 'array' ? this.read(value.items[0]) : value;
     if (familyObject?.kind !== 'name') {
-      this.warn('colour-space-unreadable', 'the colour space is neither a family name nor an array beginning with one');
+      this.warn('color-space-unreadable', 'the colour space is neither a family name nor an array beginning with one');
       return UNREADABLE;
     }
     const family = familyName(familyObject.bytes);
@@ -1499,7 +1499,7 @@ export class RenderColours {
       // 8.6.6.2: [/Pattern underlying] gives the space of an uncoloured tiling pattern's colour; its Default space applies (8.6.5.6).
       const underlying = items[1] === undefined ? undefined : this.resolved(items[1], resources, { depth: scope.depth + 1, defaults: scope.defaults });
       if (underlying !== undefined && underlying.converter === undefined && underlying.space.kind !== 'omitted') {
-        this.warn('colour-space-unreadable', 'the underlying space of a Pattern space is not a colour space');
+        this.warn('color-space-unreadable', 'the underlying space of a Pattern space is not a colour space');
       }
       return {
         space: {
@@ -1527,7 +1527,7 @@ export class RenderColours {
     if (family === 'Separation' || family === 'DeviceN') {
       return this.special(family, items, resources, scope);
     }
-    this.warn('colour-space-unreadable', `${quotedName(familyObject.bytes)} is not a colour space family`);
+    this.warn('color-space-unreadable', `${quotedName(familyObject.bytes)} is not a colour space family`);
     return UNREADABLE;
   }
 
@@ -1539,7 +1539,7 @@ export class RenderColours {
     const componentsRead = this.readOrError(dictionary?.get(N));
     const components = numberOf(objectOf(componentsRead));
     if (stream?.kind !== 'stream' || dictionary === undefined || (components !== 1 && components !== 3 && components !== 4)) {
-      this.warn('colour-space-unreadable', 'an ICCBased space has no profile stream with N of 1, 3 or 4', failureOf(streamRead, componentsRead));
+      this.warn('color-space-unreadable', 'an ICCBased space has no profile stream with N of 1, 3 or 4', failureOf(streamRead, componentsRead));
       return UNREADABLE;
     }
     const given = this.numbers(dictionary.get(RANGE), components * 2);
@@ -1642,7 +1642,7 @@ export class RenderColours {
     const white = this.numbersOrError(dictionary?.get(WHITE_POINT), 3);
     const [whiteX = 0, whiteY = 0, whiteZ = 0] = Array.isArray(white) ? white : [];
     if (!(whiteX > 0 && whiteY === 1 && whiteZ > 0)) {
-      this.warn('colour-space-unreadable', 'a Lab space has no WhitePoint with positive X and Z and Y of 1', failureOf(dictionaryRead, white));
+      this.warn('color-space-unreadable', 'a Lab space has no WhitePoint with positive X and Z and Y of 1', failureOf(dictionaryRead, white));
       return UNREADABLE;
     }
     const whitePoint = { x: whiteX, y: whiteY, z: whiteZ };
@@ -1693,7 +1693,7 @@ export class RenderColours {
     const baseConverter = base.converter;
     // 8.6.6.3: hival is an integer from 0 to 255 and the lookup holds m × (hival + 1) bytes. The warning carries the reason of the hival or lookup read, or the lookup decode, that failed, and never one of the base, which warns of its own.
     if (baseConverter === undefined || hival?.kind !== 'integer' || hival.value < 0 || hival.value > 255 || table === undefined) {
-      this.warn('colour-space-unreadable', 'an Indexed space has no usable base, hival or lookup', failureOf(hivalRead, lookupRead, undecoded));
+      this.warn('color-space-unreadable', 'an Indexed space has no usable base, hival or lookup', failureOf(hivalRead, lookupRead, undecoded));
       return UNREADABLE;
     }
     const entries = hival.value + 1;
@@ -1747,7 +1747,7 @@ export class RenderColours {
       family === 'Separation' ? (names?.kind === 'name' ? [names] : undefined) : names?.kind === 'array' ? names.items.map(item => this.read(item)) : undefined;
     const colorants = nameObjects?.map(item => (item?.kind === 'name' ? latin1(item.bytes) : undefined));
     if (colorants === undefined || colorants.length === 0 || colorants.some(name => name === undefined)) {
-      this.warn('colour-space-unreadable', `a ${family} space has no colorant names`);
+      this.warn('color-space-unreadable', `a ${family} space has no colorant names`);
       return UNREADABLE;
     }
     // The colorants left out apply where Default spaces do, so never inside a Default space or an ICCBased space's Alternate.
@@ -1824,7 +1824,7 @@ export class RenderColours {
     }
     // ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5: the warning carries the reason of the error the tint transform's build failed with; an alternate space that cannot be read warns of its own.
     if (alternateConverter === undefined || tint === undefined) {
-      this.warn('colour-space-unreadable', `a ${family} space has no usable alternate space or tint transform`, failure);
+      this.warn('color-space-unreadable', `a ${family} space has no usable alternate space or tint transform`, failure);
       return UNREADABLE;
     }
     const tintTransform = tint;

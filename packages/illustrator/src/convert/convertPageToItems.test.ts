@@ -195,7 +195,7 @@ const ROWS: ReadonlyArray<{
   },
   {
     case: 'a colour space the resources lack, against DeviceCMYK named as a colour space',
-    construct: 'colour-unresolved',
+    construct: 'color-unresolved',
     converts: { content: `/DeviceCMYK cs 0 0 0 1 sc ${SQUARE}` },
     refuses: { content: `/Missing cs 1 sc ${SQUARE}` },
   },
@@ -207,7 +207,7 @@ const ROWS: ReadonlyArray<{
   },
   {
     case: 'a DefaultCMYK that is not ICCBased, against none',
-    construct: 'default-colour-space',
+    construct: 'default-color-space',
     converts: { content: `${CMYK} ${SQUARE}` },
     refuses: { content: `${CMYK} ${SQUARE}`, resources: '/ColorSpace<</DefaultCMYK/DeviceCMYK>>' },
   },
@@ -233,66 +233,66 @@ const ROWS: ReadonlyArray<{
   },
   {
     case: 'a DeviceRGB fill, against a DeviceGray one',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: { content: `0 g ${SQUARE}` },
     refuses: { content: `0 0 0 rg ${SQUARE}` },
   },
   {
     case: 'a CalRGB fill, against a DeviceGray one',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: { content: `0 g ${SQUARE}` },
     refuses: spotFill(`[/CalRGB${WHITE_POINT}]`, '0 0 0'),
   },
   {
     case: 'a Lab fill, against a DeviceGray one',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: { content: `0 g ${SQUARE}` },
     refuses: spotFill(`[/Lab${WHITE_POINT}]`, '0 0 0'),
   },
   {
     case: 'a three-component ICCBased fill, against a DeviceGray one',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: { content: `0 g ${SQUARE}` },
     refuses: spotFill('[/ICCBased 5 0 R]', '0 0 0', [ICC_PROFILE(3)]),
   },
   {
     case: 'a Separation with a DeviceRGB alternate, against a DeviceCMYK one',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: spotFill(separation('Gold')),
     kept: GOLD_SQUARE,
     refuses: spotFill(separation('Gold', '/DeviceRGB <</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0.75 0]/N 1>>')),
   },
   {
     case: 'a Separation with a Lab alternate, against a DeviceCMYK one',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: spotFill(separation('Gold')),
     kept: GOLD_SQUARE,
     refuses: spotFill(separation('Gold', `[/Lab${WHITE_POINT}] <</FunctionType 2/Domain[0 1]/C0[100 0 0]/C1[80 0 60]/N 1>>`)),
   },
   {
     case: 'a Separation with a four-component ICCBased alternate, against a DeviceCMYK one',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: spotFill(separation('Gold')),
     kept: GOLD_SQUARE,
     refuses: spotFill(separation('Gold', `[/ICCBased 5 0 R] ${GOLD_FUNCTION}`), '1', [ICC_PROFILE(4)]),
   },
   {
     case: 'a Separation of the colorant All, against one named Gold',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: spotFill(separation('Gold')),
     kept: GOLD_SQUARE,
     refuses: spotFill(separation('All')),
   },
   {
     case: 'a DeviceN space, against a Separation of its one colorant',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: spotFill(separation('Gold')),
     kept: GOLD_SQUARE,
     refuses: spotFill(`[/DeviceN[/Gold]/DeviceCMYK ${GOLD_FUNCTION}]`),
   },
   {
     case: 'an NChannel space, against a Separation of its one colorant',
-    construct: 'colour-space',
+    construct: 'color-space',
     converts: spotFill(separation('Gold')),
     kept: GOLD_SQUARE,
     refuses: spotFill(`[/DeviceN[/Gold]/DeviceCMYK ${GOLD_FUNCTION} <</Subtype/NChannel/Colorants<</Gold ${separation('Gold')}>>>>]`),
@@ -599,7 +599,7 @@ describe('convertPageToItems', () => {
       {
         item: undefined,
         refused: [
-          { construct: 'colour-space', count: 3 },
+          { construct: 'color-space', count: 3 },
           { construct: 'shading', count: 2 },
         ],
         approximated: [],
@@ -1345,7 +1345,7 @@ describe('convertPageToItems', () => {
         placed([paintedSquare({ kind: 'process', cmyk: [1, 0, 0, 0] })], [{ approximation: 'icc-profile-dropped', count: 1 }]),
       );
       expect(convert(ranged(nextAbove(1))).placements).toStrictEqual([
-        { item: undefined, refused: [{ construct: 'colour-space', count: 1 }], approximated: [] },
+        { item: undefined, refused: [{ construct: 'color-space', count: 1 }], approximated: [] },
       ]);
     });
 
@@ -1400,7 +1400,7 @@ describe('convertPageToItems', () => {
       ]);
       const alternates: Array<ReadonlyArray<number> | undefined> = [];
       walkGeometry(loadDocument(sourcePdf(page)), 0, paint => {
-        alternates.push(paint.operation !== 'clip' && paint.mark === 'colour' ? paint.colour.alternate?.components : undefined);
+        alternates.push(paint.operation !== 'clip' && paint.mark === 'color' ? paint.color.alternate?.components : undefined);
         return undefined;
       });
       expect(alternates).toStrictEqual([[cyan, 0, 0, 0.5]]);
@@ -1412,7 +1412,7 @@ describe('convertPageToItems', () => {
     it('refuses a Separation whose alternate at tint 1.0 leaves the alternate space, against one that stays in it', () => {
       // K = 2t is 1 at the painted tint 0.5 and 2 at 1.0, past DeviceCMYK's range, while K = t is 0.5 and 1.
       expect(convert(scaledTint('{ 2 mul 0 exch 0 exch 0 exch }')).placements).toStrictEqual([
-        { item: undefined, refused: [{ construct: 'colour-space', count: 1 }], approximated: [] },
+        { item: undefined, refused: [{ construct: 'color-space', count: 1 }], approximated: [] },
       ]);
       expect(convert(scaledTint('{ 0 exch 0 exch 0 exch }')).placements).toStrictEqual(
         placed([paintedSquare({ kind: 'spot', spot: { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0, 0, 1] } }, tint: 0.5 })]),

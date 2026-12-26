@@ -629,7 +629,7 @@ const expectedWarnings = new Map([
     'defaultSpaceForms',
     [
       {
-        kind: 'colour-space-unreadable',
+        kind: 'color-space-unreadable',
         detail: 'colour space /DefaultGray (6 0 R): the colour space counts more than 16777216 bytes',
         reason: 'color-space-bytes',
       },

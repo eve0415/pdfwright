@@ -106,7 +106,7 @@ describe('a colour space refused for what it counts', () => {
     expect(reads('/ColorSpace<</R 20 0 R>>', '/R cs 0.5 scn 0 0 1 1 re f /R cs 0.5 scn 2 0 1 1 re f', spaces(1))).toStrictEqual({
       space: 2,
       transform: 1,
-      warnings: ['colour-space-unreadable:color-space-bytes colour space /R (20 0 R): the colour space counts more than 262144 bytes'],
+      warnings: ['color-space-unreadable:color-space-bytes colour space /R (20 0 R): the colour space counts more than 262144 bytes'],
     });
   });
 
@@ -122,7 +122,7 @@ describe('a colour space refused for what it counts', () => {
       }),
     );
     expect(renderPage(document, 0, OPTIONS).warnings.map(warning => `${warning.kind}:${warning.reason ?? ''} ${warning.detail}`)).toStrictEqual([
-      'colour-space-unreadable:color-space-bytes colour space /R (20 0 R): the colour space counts more than 262144 bytes',
+      'color-space-unreadable:color-space-bytes colour space /R (20 0 R): the colour space counts more than 262144 bytes',
     ]);
   });
 

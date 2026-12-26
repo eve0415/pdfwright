@@ -396,7 +396,7 @@ describe('the output intent and the default CMYK profile', () => {
 
   it('converts DeviceCMYK through the output intent by default and with honour', () => {
     expect(fillOf({}, true)).toStrictEqual(cover(viaFirst, [1, 2], [1]));
-    expect(fillOf({ outputIntent: 'honour' }, true)).toStrictEqual(cover(viaFirst, [1, 2], [1]));
+    expect(fillOf({ outputIntent: 'honor' }, true)).toStrictEqual(cover(viaFirst, [1, 2], [1]));
   });
 
   it('ignores the output intent when told to', () => {
@@ -626,11 +626,11 @@ describe('what the warnings of shadings and patterns name', () => {
 // A Separation space with no alternate space or tint transform, which cannot be read.
 const BROKEN_SEPARATION = '[/Separation/A/DeviceGray]';
 const BROKEN = 'a Separation space has no usable alternate space or tint transform';
-const unreadable = (space: string): RenderWarning => ({ kind: 'colour-space-unreadable', detail: `colour space ${space}: ${BROKEN}` });
+const unreadable = (space: string): RenderWarning => ({ kind: 'color-space-unreadable', detail: `colour space ${space}: ${BROKEN}` });
 
 // The warning of a space refused for what it counts, named as `space`.
 const refused = (space: string): RenderWarning => ({
-  kind: 'colour-space-unreadable',
+  kind: 'color-space-unreadable',
   detail: `colour space ${space}: the colour space counts more than 16777216 bytes`,
   reason: 'color-space-bytes',
 });

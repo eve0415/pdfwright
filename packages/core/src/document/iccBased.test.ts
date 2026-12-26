@@ -539,7 +539,7 @@ describe('ICCBased colours across a document', () => {
     const colours = [0, 1, 2].map(index => {
       const seen: Array<unknown> = [];
       walkPaints(loaded, index, paint => {
-        seen.push(paint.mark === 'colour' ? { space: paint.colour.space, components: paint.colour.components } : paint.mark);
+        seen.push(paint.mark === 'color' ? { space: paint.color.space, components: paint.color.components } : paint.mark);
         return undefined;
       });
       return seen;

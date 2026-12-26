@@ -16,7 +16,7 @@ It also reports each chosen annotation without an appearance to draw.
 
 ## What a paint marks
 
-Each paint says what it marks: `none`, `colour` or `unknown`.
+Each paint says what it marks: `none`, `color` or `unknown`.
 
 ### `mark: 'none'`
 
@@ -27,9 +27,9 @@ Each paint says what it marks: `none`, `colour` or `unknown`.
 - it is in a soft mask's group
 - it paints a Pattern space with no pattern
 
-### `mark: 'colour'`
+### `mark: 'color'`
 
-`mark: 'colour'` deposits `colour`, composited with the Normal blend mode and no transfer function:
+`mark: 'color'` deposits `color`, composited with the Normal blend mode and no transfer function:
 
 - its space
 - its components after Default colour space substitution and an Indexed space's lookup
@@ -58,7 +58,7 @@ Each paint says what it marks: `none`, `colour` or `unknown`.
 
 ## Colorant names
 
-In `colour.space`, a Separation gives its name as `colorant` and a DeviceN gives its names as `colorants` in component order.
+In `color.space`, a Separation gives its name as `colorant` and a DeviceN gives its names as `colorants` in component order.
 Each name is decoded as UTF-8 when its bytes are well-formed, retaining a leading U+FEFF, and gives `undefined` otherwise (ISO 32000-1:2008, 7.3.5 recommends interpreting colorant names as UTF-8).
 `colorantBytes` gives a fresh copy of the original PDF name bytes for a Separation and an array of fresh copies in `colorants` order for a DeviceN.
 Encoding defined text as UTF-8 reproduces the original name bytes.
@@ -267,14 +267,14 @@ A soft mask's group is drawn in a context of its own (11.6.5.2), so its paints, 
 A `DefaultGray`, `DefaultRGB` or `DefaultCMYK` entry of the resources' `ColorSpace` dictionary replaces the device space it names for an image as for any other paint ([ISO 32000-1:2008, 8.6.5.6](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)): the space the samples are in, the base of their Indexed space, or the alternate of their Separation or DeviceN space where that is painted. The walk resolves no colour for an image, so `imageSubstitute` gives the replacement beside it, judged over the resource dictionaries of the page and of every stream drawing the image, a Type 3 font's among them, as the colour of a paint is.
 
 - `{ family: 'ICCBased', components }` where every one of them gives that same space.
-- `'unknown'` where they differ, one of them gives the space and another does not, the space is not ICCBased or cannot be read, or a `ColorSpace` dictionary repeats a key: a paint in that device space would be `unknown` with `default-colour-space`.
+- `'unknown'` where they differ, one of them gives the space and another does not, the space is not ICCBased or cannot be read, or a `ColorSpace` dictionary repeats a key: a paint in that device space would be `unknown` with `default-color-space`.
 - `undefined` where nothing replaces the device space, and for an image in no device space.
 
 What cannot be read for it adds no warning and leaves `complete` as it is.
 
 ### Full-tint alternates and alpha constants
 
-A paint's `colour.alternate` is the colour a Separation space's tint transform gives at the tint the paint is painted at ([ISO 32000-1:2008, 8.6.6.4](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and a transform need not be linear, so the colour at full tint cannot be recovered from it. `fullTintAlternate` is the colour the transform gives at tint 1.0, resolved as `alternate` is, with a Default space replacing the alternate space where one applies (8.6.5.6):
+A paint's `color.alternate` is the colour a Separation space's tint transform gives at the tint the paint is painted at ([ISO 32000-1:2008, 8.6.6.4](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and a transform need not be linear, so the colour at full tint cannot be recovered from it. `fullTintAlternate` is the colour the transform gives at tint 1.0, resolved as `alternate` is, with a Default space replacing the alternate space where one applies (8.6.5.6):
 
 - It is given for a paint whose colour space is Separation, or Indexed over a Separation base (8.6.6.3), where the walk resolves the alternate colour at the painted tint.
 - It is `undefined` for every other space, DeviceN among them, for the colorants `All` and `None`, which name no colorant an alternate stands in for, where the walk resolves no alternate colour at the painted tint or the transform cannot be evaluated at 1.0, for an `image` and a `shading`, whose colour the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give.
@@ -662,7 +662,7 @@ Ghostscript, MuPDF and Poppler also differ from the specification and from one a
 MuPDF also ignores transfer functions, paints a `None` separation in its alternate space and draws the annotations that do not print, as Poppler does, and Ghostscript paints a DeviceN space of `None` colorants in its alternate space.
 The walk reports these as unknown, and also:
 
-- the paints of a `d1` Type 3 glyph in a stroking render mode where the stroke colour differs from the fill colour, which MuPDF strokes in the stroke colour, as `type3-stroke-colour`
+- the paints of a `d1` Type 3 glyph in a stroking render mode where the stroke colour differs from the fill colour, which MuPDF strokes in the stroke colour, as `type3-stroke-color`
 - the paints of a tiling cell at its own alpha, since MuPDF does not composite a cell at the alpha of the paint that draws it
 
 A page the example rejects may still print white: all three renderers hide a group whose `Intent` the default configuration does not include, which 8.11.2.3 says has no effect.

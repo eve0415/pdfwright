@@ -743,7 +743,7 @@ const programPage = (program: string): Uint8Array =>
 const alternateKnown = (bytes: Uint8Array): boolean => {
   let known = false;
   walkPaints(loadDocument(bytes), 0, paint => {
-    known = paint.mark === 'colour' && paint.colour.alternate !== undefined;
+    known = paint.mark === 'color' && paint.color.alternate !== undefined;
     return undefined;
   });
   return known;

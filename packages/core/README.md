@@ -1925,7 +1925,7 @@ Why a colorant is named without being painted there.
 - `resources` — Named in a reachable resource dictionary and never painted on the page.
 - `soft-mask` — Painted or selected only inside a soft mask's group: ISO 32000-1:2008, 11.7.3 substitutes the alternate space there.
 - `d1-glyph` — Set inside a d1 glyph procedure, where ISO 32000-1:2008, 8.6.8 says colour operators are ignored.
-- `uncoloured-pattern` — Set inside an uncoloured tiling pattern's cell, where colour operators are likewise ignored.
+- `uncolored-pattern` — Set inside an uncoloured tiling pattern's cell, where colour operators are likewise ignored.
 - `annotation-not-printed` — In the appearance of an annotation that does not print (ISO 32000-1:2008, Table 165).
 - `hidden-optional-content` — Painted only where optional content hides it under the document's default configuration (ISO 32000-1:2008, 8.11), with each listed group's own PrintState applied in `print` mode or with the groups an `OptionalContentSelection` names on and every other off, or selected only in a form, image, annotation, tiling cell or Type 3 glyph procedure a reader may skip because optional content hides it whole.
 - `nchannel-colorants` — Listed in the Colorants dictionary of a DeviceN space's attributes without being a component of the space, whether or not its Subtype is NChannel, and in an NChannel space not named by that space's own Process dictionary (ISO 32000-1:2008, Table 71 and 8.6.6.5).
@@ -1946,15 +1946,15 @@ Why the colour a paint deposits is not known.
 
 - `image-samples` — An image, whose samples are not read.
 - `shading` — A shading, or a shading pattern.
-- `colour-unresolved` — A colour space or colour that cannot be read or resolved, a tint transform that cannot be evaluated, an Indexed index past hival, which renderers paint differently, or a Type 3 glyph whose procedure cannot be read.
+- `color-unresolved` — A colour space or colour that cannot be read or resolved, a tint transform that cannot be evaluated, an Indexed index past hival, which renderers paint differently, or a Type 3 glyph whose procedure cannot be read.
 - `none-colorant` — A Separation space whose colorant is None, or a DeviceN space whose colorants are all None. ISO 32000-1:2008, 8.6.6.4 requires no visible output, but MuPDF 1.25.1 paints the Separation space and Ghostscript 10.05.1 paints the DeviceN space in the alternate space.
 - `no-appearance` — An annotation without a normal appearance to draw, or a widget whose appearance a reader constructs (12.7.2, NeedAppearances), which renderers draw differently.
-- `default-colour-space` — A device colour whose Default space is not ICCBased or whose replacement differs between resource dictionaries. ISO 32000-1:2008, 8.6.5.6 uses the current resource dictionary. MuPDF 1.25.1 skips non-ICCBased replacements. Ghostscript 10.05.1 uses the nearest stream drawing the content that has a Default space, and Poppler 25.03 uses the stream that selected the colour.
+- `default-color-space` — A device colour whose Default space is not ICCBased or whose replacement differs between resource dictionaries. ISO 32000-1:2008, 8.6.5.6 uses the current resource dictionary. MuPDF 1.25.1 skips non-ICCBased replacements. Ghostscript 10.05.1 uses the nearest stream drawing the content that has a Default space, and Poppler 25.03 uses the stream that selected the colour.
 - `optional-content` — A paint that some renderers hide and others draw because of a visibility expression VE, the AllOn policy, a policy other than the four of Table 99, an OCGs entry that is not an array of groups, or an annotation's OC entry (ISO 32000-1:2008, 8.11.2.2 and 8.11.3.3). Ghostscript 10.05.1 ignores VE and, when printing, an annotation's OC. MuPDF 1.25.1 ignores VE and reads the AllOn policy and null OCGs entries differently. Poppler 25.03 reads an unknown policy differently.
 - `blend-mode` — A blend mode other than Normal, which composites the colour with what is below.
 - `transfer-function` — A transfer function, which changes the colour a device receives (10.4).
 - `geometry-not-finite` — The current transformation matrix at the paint, or at the paint that draws the tiling pattern whose cell it is in, is not finite, as products of finite `cm` operands can make it (ISO 32000-1:2008, 8.3.4), so the paint has no position and `renderPage` does not draw it; it is given in place of any other reason the colour is unknown.
-- `type3-stroke-colour` — A paint of a `d1` Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text. ISO 32000-1:2008, 9.3.6 and Table 113 paint the glyph in the fill colour in every mode, but MuPDF 1.25.1 strokes it in the stroke colour.
+- `type3-stroke-color` — A paint of a `d1` Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text. ISO 32000-1:2008, 9.3.6 and Table 113 paint the glyph in the fill colour in every mode, but MuPDF 1.25.1 strokes it in the stroke colour.
 
 ### `GlyphTextReason`
 
@@ -1993,7 +1993,7 @@ Why `renderPage` cannot draw a font from its own program, as `MissingFont.reason
 
 What `RenderWarning.reason` reports; `@pdfwright/core/render` exports the type. It is the reason of the error behind the warning, a `ParseReason`, `UnsupportedFeatureReason`, `ResourceLimitReason`, `InvalidProfileReason` or `InvalidArgumentReason`, each listed in its own section, or one of the renderer's own below. The class a name came from is not kept, so `stream-filter` means either a malformed filter chain (ParseError) or a filter pdfwright does not decode (UnsupportedFeatureError), and `xref-entry-offset` is always ParseError's.
 
-- `color-space-bytes` — A `colour-space-unreadable` space was refused because what it read or built counts more than the colour resolver's bound.
+- `color-space-bytes` — A `color-space-unreadable` space was refused because what it read or built counts more than the colour resolver's bound.
 - `soft-mask-subtype` — A soft mask's S is neither Alpha nor Luminosity (ISO 32000-1:2008, 11.6.5.2, Table 144).
 - `soft-mask-transfer` — A soft mask's TR cannot be used, and no error reason says why.
 - `soft-mask-group` — A soft mask's group stream has a Subtype other than Form or, for a luminosity mask, a Group dictionary, group colour space or resources that cannot be read, and no error reason says why.

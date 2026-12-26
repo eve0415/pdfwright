@@ -23,7 +23,7 @@ import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
 
 /** Why an image is refused, whatever placement draws it: each is the `RefusedConstruct` of the same name, which describes it. */
-export type ImageRefusal = 'image-data' | 'image-samples' | 'image-alpha' | 'colour-space' | 'spot-name';
+export type ImageRefusal = 'image-data' | 'image-samples' | 'image-alpha' | 'color-space' | 'spot-name';
 
 /**
  * Which of the eight quarter turns and mirrors an image is drawn in, as the samples of the raster the writer draws upright: `swap` makes the image's rows its columns, `flipColumns` reverses its columns and `flipRows` its rows, after the swap.
@@ -90,7 +90,7 @@ export class ImageReads {
   private readonly rowOptions: ImageRowsOptions;
   private spent = 0;
   private evaluated = 0;
-  private readonly tints = new Map<string, TintTransform | 'colour-space'>();
+  private readonly tints = new Map<string, TintTransform | 'color-space'>();
   private readonly objects = new Map<string, PdfObject | { readonly error: unknown }>();
   private readonly weights = new Map<string, number>();
   private readonly reader: PdfFunctionReader;
@@ -217,7 +217,7 @@ export class ImageReads {
   }
 
   // The tint transform `value` in the alternate space `family`, kept by its object where it is one, and otherwise by `space`, the reference of the colour space it is in, where there is one.
-  tintTransform(family: 'DeviceCMYK' | 'DeviceGray', value: ReadonlyPdfDirectObject, space: PdfReference | undefined): TintTransform | 'colour-space' {
+  tintTransform(family: 'DeviceCMYK' | 'DeviceGray', value: ReadonlyPdfDirectObject, space: PdfReference | undefined): TintTransform | 'color-space' {
     const key = value.kind === 'reference' ? `${family} ${referenceKey(value)}` : space === undefined ? undefined : `space ${referenceKey(space)}`;
     let known = key === undefined ? undefined : this.tints.get(key);
     if (known === undefined) {
@@ -229,8 +229,8 @@ export class ImageReads {
     return known;
   }
 
-  // The tint transform built, with its alternate at tint 1.0, or `colour-space` where it cannot be read or does not give the alternate space's components.
-  private readTintTransform(family: 'DeviceCMYK' | 'DeviceGray', value: ReadonlyPdfDirectObject): TintTransform | 'colour-space' {
+  // The tint transform built, with its alternate at tint 1.0, or `color-space` where it cannot be read or does not give the alternate space's components.
+  private readTintTransform(family: 'DeviceCMYK' | 'DeviceGray', value: ReadonlyPdfDirectObject): TintTransform | 'color-space' {
     const owned = ownedCopy(value);
     let tint: PdfFunction;
     let weight: number;
@@ -239,13 +239,13 @@ export class ImageReads {
       weight = this.weight(owned);
     } catch (error: unknown) {
       if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
-        return 'colour-space';
+        return 'color-space';
       }
       throw error;
     }
     const outputs = this.evaluate(tint, weight, 1);
     const full = outputs.length === (family === 'DeviceCMYK' ? 4 : 1) ? alternateOf(family, outputs) : undefined;
-    return full === undefined ? 'colour-space' : new TintTransform(family, tint, weight, full);
+    return full === undefined ? 'color-space' : new TintTransform(family, tint, weight, full);
   }
 }
 
@@ -352,7 +352,7 @@ const modelOf = (document: LoadedDocument, reads: ImageReads, entry: ReadonlyPdf
         lookup === undefined ||
         lookup.length < (high + 1) * 4
       ) {
-        return 'colour-space';
+        return 'color-space';
       }
       return { kind: 'indexed', icc: baseModel.icc, hival: high, lookup };
     }
@@ -362,21 +362,21 @@ const modelOf = (document: LoadedDocument, reads: ImageReads, entry: ReadonlyPdf
       const transform = items[3];
       const familyName = nameOf(alternate);
       if (colorant?.kind !== 'name' || transform === undefined || (familyName !== 'DeviceCMYK' && familyName !== 'DeviceGray')) {
-        return 'colour-space';
+        return 'color-space';
       }
       const name = text(colorant.bytes);
       if (name === 'All' || name === 'None') {
-        return 'colour-space';
+        return 'color-space';
       }
       const tint = reads.tintTransform(familyName, transform, entry?.kind === 'reference' ? entry : undefined);
-      if (tint === 'colour-space') {
+      if (tint === 'color-space') {
         return tint;
       }
       const spot = spotColour(colorant.bytes.slice(), tint.full);
       return spot === undefined ? 'spot-name' : { kind: 'spot', spot, transform: tint };
     }
     default: {
-      return 'colour-space';
+      return 'color-space';
     }
   }
 };

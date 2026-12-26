@@ -126,7 +126,7 @@ const CASES: ReadonlyArray<PlateCase> = [
     },
   },
   {
-    name: 'uncoloured-pattern',
+    name: 'uncolored-pattern',
     pdf: {
       pages: page('/CS1 cs 0.5 /P0 scn 10 10 100 100 re f', '/ColorSpace<</CS1[/Pattern/DeviceGray]>>/Pattern<</P0 100 0 R>>'),
       objects: [
@@ -143,7 +143,7 @@ const CASES: ReadonlyArray<PlateCase> = [
     plated: ['UncolPattern'],
   },
   {
-    name: 'uncoloured-pattern-base',
+    name: 'uncolored-pattern-base',
     pdf: {
       pages: page('/CS2 cs 0.7 /P0b scn 10 10 100 100 re f', `/ColorSpace<</CS2[/Pattern ${separation('UncolBase')}]>>/Pattern<</P0b 100 0 R>>`),
       objects: [
@@ -562,7 +562,7 @@ interface OptionalContentCase {
 }
 
 const NO_INK = { gs: false, mupdf: false, poppler: false };
-const SELECTED_HIDDEN = 'p= s=colour-space-only d=resources,hidden-optional-content';
+const SELECTED_HIDDEN = 'p= s=color-space-only d=resources,hidden-optional-content';
 const SKIPPED_HIDDEN = 'p= s= d=resources,hidden-optional-content';
 
 // ISO 32000-1:2008, 8.11.3.1: hidden content "shall not be drawn", but its graphics state operations "shall still be applied", and an object hidden by its own OC entry "may be skipped entirely".
