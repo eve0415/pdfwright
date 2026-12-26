@@ -96,9 +96,9 @@ Two groups may share a name, but only while both are visible and unlocked: creat
 
 ## Object streams
 
-`save({ objectStreams: 'generate' })` packs eligible objects, such as pages and font dictionaries, and writes a compressed cross-reference stream in the PDF 1.7 file. Streams, the catalog and Info dictionary stay top-level, along with other values that cannot be packed.
+`save({ objectStreams: 'generate' })` packs eligible objects, such as pages and font dictionaries, and writes a compressed cross-reference stream. Streams, the catalog and Info dictionary stay top-level, along with other values that cannot be packed.
 
-The default `'preserve'` writes the same PDF 1.7 bytes as `save()` has always written, with every object top-level and a classic cross-reference table.
+The default `'preserve'` writes every object top-level and a classic cross-reference table.
 
 ## Reusing images
 
