@@ -184,9 +184,10 @@ export const checkPoint = ({ x, y }: Point): void => {
   }
 };
 
+/** The box `a` and `b` share, or an empty box inside `a` where they share none, so that whole sides of `a` within the safe integers give such sides however far off `b` lies: `a` is the box known to lie on the page or in its buffer. */
 export const intersectBounds = (a: Bounds, b: Bounds): Bounds => {
-  const left = Math.max(a.left, b.left);
-  const top = Math.max(a.top, b.top);
+  const left = Math.min(a.right, Math.max(a.left, b.left));
+  const top = Math.min(a.bottom, Math.max(a.top, b.top));
   return { left, top, right: Math.max(left, Math.min(a.right, b.right)), bottom: Math.max(top, Math.min(a.bottom, b.bottom)) };
 };
 

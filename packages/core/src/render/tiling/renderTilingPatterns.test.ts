@@ -306,6 +306,16 @@ describe('the part of a cell a tile holds', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
+  it.each([
+    ['past the right of the page', '1000000 0 5 5 re f'],
+    ['past the bottom of the page', '0 -1000000 5 5 re f'],
+    ['past the left of the page', '-1000000 0 5 5 re f'],
+  ])('draws nothing of a fill whose device box lies beyond 2^53 pixels %s, and goes on with the page', (_case, path) => {
+    const page = heavyPage(`q 1000000 0 0 1000000 0 0 cm 1000000 0 0 1000000 0 0 cm ${path} Q 1 0 0 rg 0 0 2 2 re f`);
+    expect(pixels(page)).toStrictEqual(expectedPixels(20, 20, (x, y) => (x < 2 && y < 2 ? RED : BLUE)));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
   it('holds only the part of a cell the paint reaches, so that a cell larger than maxRenderBytes allows is drawn where the page shows less of it', () => {
     // The cell, 3000 by 3000 and blue with a red rectangle at u 1000 to 1050, v 1000 to 1100, is placed by Matrix [1 0 0 1 −1000 −1000], so the page of 100 by 100 shows u 1000 to 1100 of one copy; its whole tile, 36,000,000 bytes, would pass the default maxRenderBytes.
     const page = drawn(100, 100, '/Pattern<</P 10 0 R>>', '/Pattern cs /P scn 0 0 100 100 re f', [
