@@ -167,14 +167,12 @@ export class FullRewriter {
     const offsets = new Set(
       hints?.kind === 'array' ? hints.items.filter((_, index) => index % 2 === 0).map(item => (item.kind === 'integer' ? item.value : -1)) : [],
     );
-    // When bytes precede the header, H may count from the start of the file or, like the sections the index was read from, from the header. An object found under either reading is then dropped only if it is a stream whose dictionary has S, which a hint stream carries, so that the other reading never drops a live object.
+    // When bytes precede the header, H may count from the start of the file or, like the sections the index was read from, from the header, and an H that a later tool left behind can name any object.
+    // An object H locates is therefore dropped only if it is a stream whose dictionary has S, which Table F.2 requires of a primary hint stream, so that a wrong offset never drops a live object.
     const shift = this.input.base?.shift ?? 0;
     for (const number of store.index.inUse()) {
       const entry = store.index.get(number);
-      if (entry.type !== IN_FILE) {
-        continue;
-      }
-      if (shift === 0 ? offsets.has(entry.location) : (offsets.has(entry.location) || offsets.has(entry.location - shift)) && this.isHintStream(number)) {
+      if (entry.type === IN_FILE && (offsets.has(entry.location) || offsets.has(entry.location - shift)) && this.isHintStream(number)) {
         this.dropped.add(number);
       }
     }

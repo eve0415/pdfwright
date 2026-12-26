@@ -76,17 +76,17 @@ const editMember = (document: LoadedDocument): void => {
   document.set(pdfReference(5, 0), pdfName('Changed'));
 };
 
-// A hint stream whose dictionary has S, which the rewrite checks for only in a file read with a shift.
+// ISO 32000-1:2008, Annex F, Table F.2 requires S of a primary hint stream, by which the rewrite tells one from a live stream.
 const hintStream = { number: 10, body: streamBody('/S 0', 'hints') };
 
 // A linearized file whose H entry gives the offset of object 10, its hint stream, in ten digits so that the offsets do not depend on its value.
-const linearizedObjects = (hintOffset: number, hints: TestObject = { number: 10, body: streamBody('', 'hints') }): ReadonlyArray<TestObject> => [
+const linearizedObjects = (hintOffset: number): ReadonlyArray<TestObject> => [
   { number: 9, body: `<</Linearized 1/L 999/H[${String(hintOffset).padStart(10, '0')} 20]>>` },
   catalog,
   pages,
   page,
   content,
-  hints,
+  hintStream,
 ];
 
 // The same file with the hint stream between the content stream and the page, so that a prefix of the right length puts one of them where the other reading of H falls.
@@ -416,15 +416,30 @@ describe('full rewrite', () => {
     ]).toStrictEqual([true, 'stream', ['linearization-removed'], { kind: 'null' }, { kind: 'null' }, 1, 'intact']);
   });
 
+  it('keeps the content stream that a wrong H entry names, with the hint stream', () => {
+    const draft = buildPdf([{ xref: 'classic', objects: linearizedObjects(0), trailer: '/Root 1 0 R' }]);
+    const document = loadDocument(
+      buildPdf([{ xref: 'classic', objects: linearizedObjects(draft.offsets.get(content.number) ?? 0), trailer: '/Root 1 0 R' }]).bytes,
+    );
+    const saved = document.save({ mode: 'full' });
+    const reloaded = loadDocument(saved.chunks);
+    expect([
+      document.structure.linearized,
+      saved.warnings.map(warning => warning.code),
+      reloaded.get(pdfReference(9, 0)),
+      deepEqual(reloaded.get(pdfReference(content.number, 0)), document.get(pdfReference(content.number, 0)), 'strict'),
+      reloaded.get(pdfReference(10, 0)).kind,
+    ]).toStrictEqual([true, ['linearization-removed'], { kind: 'null' }, true, 'stream']);
+  });
+
   // The loader reads offsets relative to a header that bytes precede, or else as absolute offsets; the hint stream is found under either reading of H.
   it.each([
     ['relative to the header', 'relative', 4],
     ['from the start of the file', 'absolute', 0],
   ] as const)('drops the hint stream of a linearized file with bytes before its header, with offsets %s', (_, offsets, shift) => {
     const prefix = offsets === 'absolute' ? 'JUNK' : '';
-    const hints = offsets === 'absolute' ? undefined : hintStream;
-    const draft = buildPdf([{ xref: 'classic', objects: linearizedObjects(0, hints), trailer: '/Root 1 0 R' }], { prefix });
-    const linearized = buildPdf([{ xref: 'classic', objects: linearizedObjects(draft.offsets.get(10) ?? 0, hints), trailer: '/Root 1 0 R' }], { prefix });
+    const draft = buildPdf([{ xref: 'classic', objects: linearizedObjects(0), trailer: '/Root 1 0 R' }], { prefix });
+    const linearized = buildPdf([{ xref: 'classic', objects: linearizedObjects(draft.offsets.get(10) ?? 0), trailer: '/Root 1 0 R' }], { prefix });
     const document = loadDocument(latin1Bytes(offsets === 'absolute' ? linearized.text : `JUNK${linearized.text}`));
     const saved = document.save({ mode: 'full' });
     const reloaded = loadDocument(saved.chunks);
