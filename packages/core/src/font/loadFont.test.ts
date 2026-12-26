@@ -707,6 +707,46 @@ describe('simple font encodings and widths', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, 9.10.3: the CMap maps the font's codes, but some producers write them at another length, and readers such as Poppler and MuPDF look them up by value.
+  it.each([
+    ['1-byte codes as 2-byte codes', 'simple', '2 beginbfchar <0041> <0058> <0141> <0059> endbfchar', 'AB', ['X', undefined], [2, 1]],
+    ['2-byte codes as 1-byte codes', 'composite', '1 beginbfchar <41> <0058> endbfchar', '\0A\u0001A', ['X', undefined], [1, 2]],
+    ['1-byte codes at two other lengths, the shorter taken', 'simple', '2 beginbfchar <000041> <0059> <0041> <0058> endbfchar', 'A', ['X'], ['2 or 3', 1]],
+    ['some codes at their own length', 'simple', '2 beginbfchar <41> <0058> <0042> <0059> endbfchar', 'AB', ['X', undefined], undefined],
+    ['some codes at their own length in the CMap it uses', 'simple', '/Used usecmap 1 beginbfchar <0042> <0059> endbfchar', 'AB', ['Z', undefined], undefined],
+    [
+      'the 1-byte codes of a CMap of 1- and 2-byte codes as 2-byte codes',
+      'mixed',
+      '1 beginbfchar <0041> <0058> endbfchar',
+      'A\u0081A',
+      ['X', undefined],
+      undefined,
+    ],
+    ['no code', 'simple', '', 'A', [undefined], undefined],
+  ] as const)('matches the codes of a ToUnicode CMap that writes %s', (_, kind, mappings, shown, texts, lengths) => {
+    const toUnicode = { number: 12, body: streamBody('', `1 begincodespacerange <00> <FF> endcodespacerange ${mappings}`) };
+    const mixed = {
+      number: 13,
+      body: streamBody('/Type/CMap', '2 begincodespacerange <00> <7F> <8100> <81FF> endcodespacerange 1 begincidrange <00> <7F> 1 endcidrange'),
+    };
+    const cmapProvider: CMapProvider = { cmap: () => latin1Bytes('1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <005A> endbfchar') };
+    const font =
+      kind === 'simple'
+        ? fontOf(`<</Type/Font/Subtype/Type1/BaseFont/Test/ToUnicode 12 0 R${SIMPLE_WIDTHS}>>`, [descriptorObject(32), toUnicode], cmapProvider)
+        : fontOf(identityType0(`/ToUnicode 12 0 R/Encoding${kind === 'mixed' ? ' 13 0 R' : '/Identity-H'}`), [toUnicode, mixed]);
+    expect([glyphsOf(font, shown).map(glyph => inOperation(() => font.toUnicodeText(glyph))), warningsOf(font)]).toStrictEqual([
+      texts,
+      lengths === undefined
+        ? []
+        : [
+            {
+              code: 'to-unicode-unreadable',
+              detail: `the CMap maps codes of length ${String(lengths[0])} and the font's codes have length ${String(lengths[1])}, so they are matched by value`,
+            },
+          ],
+    ]);
+  });
+
   it('gives the same warnings at each read, and the one list for a font whose CMaps report nothing', () => {
     const clean = streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0042> endbfchar');
     const damaged = streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> 5 endbfchar');

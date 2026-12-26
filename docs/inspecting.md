@@ -271,6 +271,7 @@ An `Order` tree that nests more than 32 arrays, the `Order` array counting 1, th
 
 Each glyph has its code, font key, CID and GID where known, and three layers of text: `toUnicode`, `encodingText` (from the glyph name or CID collection) and the ActualText span it lies in.
 `text` is the glyph's own text, its ToUnicode text else its encoding text, never ActualText; when it is null, `reason` says why.
+A ToUnicode CMap that maps no code of the byte length a shown code has, such as one that writes the 1-byte codes of a simple font as 2-byte codes, is looked up by the code's value at the lengths it maps, as other readers look codes up; when it maps no code of any length the font's codes have, the page's warnings carry one `to-unicode-unreadable` for the font.
 A ToUnicode destination longer than 512 UTF-16 code units, twice the 512 bytes ISO 32000-1:2008, 9.10.3 allows, is cut to its first 512 code units, or 511 where a surrogate pair would be split, every code of a `bfrange` with such a destination maps to that text, and the page's warnings carry one `to-unicode-unreadable` for the font that counts the destinations cut.
 `walkPaints` and `listColorants` report the same warning for a font that a text-showing operator uses, `listFonts` reports it among the problems of every font the pages reach, shown or not, and `renderPage` does not report it.
 The `to-unicode-range-overflow` warning and the warning for an unpaired surrogate describe the whole destination, so a cut destination can raise them though the text kept holds no increment or no U+FFFD.

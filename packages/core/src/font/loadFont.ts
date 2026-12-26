@@ -7,6 +7,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { CMap, CodespaceBudget } from './cmap/cmap.ts';
 import type { CMapProblem } from './cmap/cmapProblems.ts';
 import type { CMapResolver, CMapResult } from './cmap/cmapResolver.ts';
+import type { UnicodeText } from './cmap/codeMappings.ts';
 import type { CMapCode } from './cmap/mappingTable.ts';
 import type { EncodingTable } from './encoding/simpleEncodings.ts';
 import type {
@@ -490,6 +491,38 @@ const TEXT_UNIT_BYTES = 2;
 const TEXT_ENTRY_BYTES = 96;
 const MISS_BYTES = 80;
 
+// The length of a simple font's codes, single bytes (ISO 32000-1:2008, 9.6.1), as CMap `codeLengths` gives lengths.
+const SINGLE_BYTE = 1;
+
+// The lengths in bytes that `lengths`, as CMap `codeLengths` gives them, holds.
+const byteLengths = (lengths: number): ReadonlyArray<number> => [1, 2, 3, 4].filter(length => (lengths & (1 << (length - 1))) !== 0);
+
+// The text a ToUnicode CMap maps a code to. ISO 32000-1:2008, 9.10.3 has the CMap map the font's codes, and codes of different lengths are different codes (9.7.6.2), but some producers write the 1-byte codes of a simple font as 2-byte codes, or the reverse, and other readers look a code up by its value alone. So where the CMap maps no code of the code's length, a code of another length with the same value, the shortest first, gives the text.
+const unicodeTextOf = (cmap: CMap, { code, bytes }: FontGlyph): UnicodeText | undefined => {
+  if (cmap.unicodeLengths === 0 || (cmap.unicodeLengths & (1 << (bytes.length - 1))) !== 0) {
+    return cmap.unicodeText({ value: code, length: bytes.length });
+  }
+  for (const length of byteLengths(cmap.unicodeLengths)) {
+    const text = cmap.unicodeText({ value: code, length });
+    if (text !== undefined) {
+      return text;
+    }
+  }
+  return undefined;
+};
+
+// Warns of a ToUnicode CMap that maps codes, but none of a length the font's codes have, so that every text it gives is found by value alone (`unicodeTextOf`).
+const checkToUnicodeLengths = (context: LoadContext, cmap: CMap | undefined, codeLengths: number): void => {
+  const mapped = cmap?.unicodeLengths ?? 0;
+  if (!context.includeToUnicodeWarnings || mapped === 0 || codeLengths === 0 || (mapped & codeLengths) !== 0) {
+    return;
+  }
+  context.warnings.push({
+    code: 'to-unicode-unreadable',
+    detail: `the CMap maps codes of length ${byteLengths(mapped).join(' or ')} and the font's codes have length ${byteLengths(codeLengths).join(' or ')}, so they are matched by value`,
+  });
+};
+
 // Each distinct code's ToUnicode text, charged when first asked for and built then from a string destination. While the model is kept, the text is kept with it and reported to `held` at the bytes it was charged; a code the CMap does not map is kept as null, uncharged, and reported at MISS_BYTES: measured in Node 26 over 1,000 to 1,000,000 distinct codes of one to four bytes, such an entry held at most 73 bytes. Once the model is dropped, the texts are emptied and each read builds and charges its text again.
 const toUnicodeTextOf = (context: LoadContext, cmap: CMap | undefined): FontModel['toUnicodeText'] => {
   const kept = new Map<number, string | null>();
@@ -506,7 +539,7 @@ const toUnicodeTextOf = (context: LoadContext, cmap: CMap | undefined): FontMode
     if (found !== undefined) {
       return found ?? undefined;
     }
-    const mapped = cmap.unicodeText({ value: glyph.code, length: glyph.bytes.length });
+    const mapped = unicodeTextOf(cmap, glyph);
     if (mapped === undefined) {
       if (context.residency.kept) {
         kept.set(key, null);
@@ -647,6 +680,8 @@ interface ModelParts {
     keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings' | 'identity' | 'identitySerial' | 'reads' | 'loadRevision' | 'written'
   >;
   readonly descriptor: PdfDictionaryEntries | undefined;
+  /** The lengths of the codes the font's strings split into, as CMap `codeLengths` gives them, 0 when its Encoding CMap is not available. */
+  readonly codeLengths: number;
 }
 
 const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
@@ -739,6 +774,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   const kept = subtype === 'TrueType' ? descriptor.dictionary : undefined;
   return {
     descriptor: kept,
+    codeLengths: SINGLE_BYTE,
     parts: {
       descendant: undefined,
       encoding: simpleEncoding(source, dictionary.get(ENCODING), differences),
@@ -1026,6 +1062,7 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   const writingMode = writingModeOf(result, encodingName);
   return {
     descriptor: kept,
+    codeLengths: result.kind === 'cmap' ? result.cmap.codeLengths : 0,
     parts: {
       descendant,
       encoding: compositeEncoding(source, { value: encodingValue, result, writingMode }),
@@ -1162,7 +1199,8 @@ export const loadFont = (
     baseFont: baseFont?.kind === 'name' ? baseFont.bytes : undefined,
     ...readToUnicode(context, dictionary),
   };
-  const { parts, descriptor } = subtype === 'Type0' ? compositeModel(context, loaded) : simpleModel(context, loaded);
+  const { parts, descriptor, codeLengths } = subtype === 'Type0' ? compositeModel(context, loaded) : simpleModel(context, loaded);
+  checkToUnicodeLengths(context, loaded.toUnicode, codeLengths);
   if (context.counts) {
     context.held(
       (subtype === 'Type0' ? COMPOSITE_FONT_BYTES : FONT_BYTES) +
