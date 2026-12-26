@@ -2,10 +2,9 @@ import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { GlyphCluster, PositionedGlyph } from './glyphRun.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
-import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { MAX_CLUSTER_CODE_UNITS } from '../fontFile/textUnits.ts';
+import { checkClusterText } from '../fontFile/textUnits.ts';
 
-import { MAX_GLYPH_NUMBER, MAX_RUN_GLYPHS, MAX_RUN_TEXT_BYTES, validatePositionedGlyph } from './glyphRun.ts';
+import { MAX_GLYPH_NUMBER, checkRunGlyphs, checkRunText, validatePositionedGlyph } from './glyphRun.ts';
 
 /** Direction of one positioned run. */
 export type ShapingDirection = 'ltr' | 'rtl' | 'ttb' | 'btt';
@@ -102,16 +101,12 @@ export const clustersFromRun = (text: unknown, glyphs: unknown, font: unknown, d
   if (!array(glyphs)) {
     throw new InvalidArgumentError('positioned glyphs must be an array', 'glyph-cluster');
   }
-  if (glyphs.length > MAX_RUN_GLYPHS) {
-    throw new ResourceLimitError('glyph-run-glyphs', 'a glyph run exceeds 65,535 glyphs');
-  }
+  checkRunGlyphs(glyphs.length);
   if (typeof text !== 'string') {
     throw new InvalidArgumentError('source text must be a string', 'glyph-source-text');
   }
   const { start, end } = runRange(text, options);
-  if (2 * (end - start) > MAX_RUN_TEXT_BYTES) {
-    throw new ResourceLimitError('glyph-run-text', 'a glyph run exceeds 1 MiB of source UTF-16 bytes');
-  }
+  checkRunText(2 * (end - start));
   if (!text.slice(start, end).isWellFormed()) {
     throw new InvalidArgumentError('source text must be well-formed UTF-16', 'glyph-source-text');
   }
@@ -152,9 +147,7 @@ export const clustersFromRun = (text: unknown, glyphs: unknown, font: unknown, d
   return groups.map(({ start: clusterStart, glyphs: positioned }, index) => {
     const clusterEnd = groups[index + 1]?.start ?? end;
     // ISO 32000-1:2008, 9.10.3: a ToUnicode destination is at most 512 bytes of UTF-16BE.
-    if (clusterEnd - clusterStart > MAX_CLUSTER_CODE_UNITS) {
-      throw new ResourceLimitError('glyph-cluster-text', 'a cluster exceeds 256 UTF-16 code units');
-    }
+    checkClusterText(clusterEnd - clusterStart);
     return { text: text.slice(clusterStart, clusterEnd), glyphs: backward ? fromEnd(positioned) : positioned };
   });
 };

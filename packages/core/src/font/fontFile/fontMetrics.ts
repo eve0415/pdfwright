@@ -1,8 +1,8 @@
 import type { ParseReason } from '../../error/parseError.ts';
 
 import { ParseError } from '../../error/parseError.ts';
-import { MAX_UNITS_PER_EM, MIN_UNITS_PER_EM } from '../trueType/glyphBounds.ts';
-import { sfntReader } from '../trueType/sfnt.ts';
+import { MAX_UNITS_PER_EM, MIN_UNITS_PER_EM, glyphHeaders } from '../trueType/glyphBounds.ts';
+import { locaOffsets, sfntReader } from '../trueType/sfnt.ts';
 
 // The readers below take one table's bytes each and report a problem inside a table with the byte offset in that table, after inflating for a WOFF file.
 
@@ -112,14 +112,14 @@ export const readAdvances = (table: Uint8Array, hhea: HheaTable, glyphCount: num
   return advances;
 };
 
-// OpenType 1.9.1, loca: numGlyphs + 1 offsets into glyf, as Offset16 values holding half the offset or Offset32 values; they never decrease, and the last one is the length of the glyph data.
+// OpenType 1.9.1, loca: the numGlyphs + 1 offsets into glyf never decrease, and the last one is the length of the glyph data.
 export const checkGlyphLocations = (loca: Uint8Array, glyf: Uint8Array, head: HeadTable, glyphCount: number): void => {
   const width = head.longOffsets ? 4 : 2;
   need('loca', loca, width * (glyphCount + 1));
-  const read = sfntReader(loca);
+  const offsetOf = locaOffsets(loca, head.longOffsets);
   let previous = 0;
   for (let index = 0; index <= glyphCount; index++) {
-    const offset = head.longOffsets ? read.u32(4 * index) : 2 * read.u16(2 * index);
+    const offset = offsetOf(index);
     if (offset < previous) {
       throw invalid(`the loca offset of glyph ${String(index)} is below the one before it`, width * index);
     }
@@ -141,21 +141,10 @@ export interface OpenTypeVerticalMetrics {
 }
 
 const trueTypeYMax = (tables: ReadonlyMap<string, Uint8Array>, longOffsets: boolean): ((glyph: number) => number) => {
-  const loca = sfntReader(requiredTable(tables, 'loca'));
-  const glyf = sfntReader(requiredTable(tables, 'glyf'));
-  // OpenType 1.9.1, loca, offsets: consecutive offsets delimit the glyph; equal offsets mean there is no glyph data.
-  const offset = (glyph: number): number => (longOffsets ? loca.u32(4 * glyph) : 2 * loca.u16(2 * glyph));
+  const header = glyphHeaders(requiredTable(tables, 'loca'), requiredTable(tables, 'glyf'), longOffsets);
   return glyph => {
-    const start = offset(glyph);
-    const end = offset(glyph + 1);
-    if (start === end) {
-      return 0;
-    }
-    // OpenType 1.9.1, glyf, Glyph Headers: the 10-byte header holds yMax at 8 for both simple and composite glyphs.
-    if (end - start < 10) {
-      throw new ParseError('the glyph ends before the end of its header', end, 'font-truncated');
-    }
-    return signed(glyf.u16(start + 8));
+    const read = header(glyph);
+    return read === 'empty' ? 0 : read.box[3];
   };
 };
 

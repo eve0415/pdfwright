@@ -4,10 +4,17 @@ import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
 import { hasStableNfc, isDefaultIgnorable, markClass, markPattern } from './markProperties.ts';
-import { isVariationSelector, openTypeInternalsOf } from './openTypeInternals.ts';
+import { isVariationSelector } from './openTypeInternals.ts';
 
 // ISO 32000-1:2008, 9.10.3: a ToUnicode destination holds at most 512 bytes of UTF-16BE.
 export const MAX_CLUSTER_CODE_UNITS = 256;
+
+/** Refuses the text of a cluster longer than MAX_CLUSTER_CODE_UNITS with ResourceLimitError reason `glyph-cluster-text`. */
+export const checkClusterText = (length: number): void => {
+  if (length > MAX_CLUSTER_CODE_UNITS) {
+    throw new ResourceLimitError('glyph-cluster-text', `a cluster exceeds ${String(MAX_CLUSTER_CODE_UNITS)} UTF-16 code units`);
+  }
+};
 
 /** One unit of text: a code point, or a code point and the variation selector after it, with the glyph that shows it, 0 when the font maps nothing to it. */
 export interface TextUnit {
@@ -31,7 +38,7 @@ export const isUnmappedIgnorable = (glyph: number, codePoint: number): boolean =
 
 /**
  * The glyph of a character and the variation selector after it, when the font's format 14 subtable lists the sequence (OpenType 1.9.1, cmap, format 14): the variant of a non-default entry, or the character's own glyph for a default one; undefined when the sequence is not listed or the character is an unpaired surrogate.
- * A variant outside the font is ignored, as `textWidth` ignores it.
+ * A variant outside the font is ignored.
  */
 const sequenceGlyph = (font: OpenTypeFont, internals: OpenTypeInternals, codePoint: number, selector: number): number | undefined => {
   if (isSurrogate(codePoint)) {
@@ -45,30 +52,15 @@ const sequenceGlyph = (font: OpenTypeFont, internals: OpenTypeInternals, codePoi
 };
 
 /**
- * The units of a string, segmented as `textWidth` measures it: a variation selector joins the code point before it, and its glyph is the variant the font's format 14 subtable maps the sequence to, if any, else the code point's own; a selector with no code point before it, or after another selector, is dropped.
- * An unpaired surrogate is never a character, so its glyph is 0 whatever the font maps.
+ * The units of a string for which `hasMarkCodePoints` is false, so one that holds no variation selector either: one for each code point.
  */
 export const textUnits = (text: string, font: OpenTypeFont): Array<TextUnit> => {
-  const internals = openTypeInternalsOf(font);
   const units: Array<TextUnit> = [];
-  // Whether the last unit can still take a selector.
-  let open = false;
   let index = 0;
   for (const character of text) {
     const codePoint = character.codePointAt(0) ?? 0;
-    const at = index;
+    units.push({ text: character, codePoint, glyph: baseGlyph(font, codePoint), index });
     index += character.length;
-    if (isVariationSelector(codePoint)) {
-      const base = units.at(-1);
-      if (open && base !== undefined) {
-        const glyph = (internals === undefined ? undefined : sequenceGlyph(font, internals, base.codePoint, codePoint)) ?? base.glyph;
-        units[units.length - 1] = { ...base, text: base.text + character, glyph };
-      }
-      open = false;
-      continue;
-    }
-    units.push({ text: character, codePoint, glyph: baseGlyph(font, codePoint), index: at });
-    open = true;
   }
   return units;
 };
@@ -89,24 +81,54 @@ interface ClusterGlyph extends TextUnit {
   readonly mark: boolean;
 }
 
+/** Whether the text holds a mark. Every variation selector is one, so a text without a mark holds no selector, and each of its code points is a unit of its own. */
 export const hasMarkCodePoints = (text: string): boolean => markPattern.test(text);
+
+/** Tells for each code point of a text, given in order with its UTF-16 offset, whether it starts a group: a base and the marks that follow it across default-ignorable characters. A variation selector starts none. */
+const groupStarter = (text: string): ((codePoint: number, at: number) => boolean) => {
+  let hasBase = false;
+  let lookahead = 0;
+  let followedByMark = false;
+  return (codePoint, at) => {
+    if (isVariationSelector(codePoint)) {
+      return false;
+    }
+    const isMark = markClass(codePoint) !== 0;
+    const ignorable = isDefaultIgnorable(codePoint);
+    if (!isMark && ignorable && hasBase && at >= lookahead) {
+      // Skip each intervening ignorable once, even when several precede the next mark.
+      lookahead = at + (codePoint > 0xff_ff ? 2 : 1);
+      for (let next = text.codePointAt(lookahead); next !== undefined; next = text.codePointAt(lookahead)) {
+        if (!isDefaultIgnorable(next) || (markClass(next) !== 0 && !isVariationSelector(next))) {
+          break;
+        }
+        lookahead += next > 0xff_ff ? 2 : 1;
+      }
+      const next = text.codePointAt(lookahead);
+      followedByMark = next !== undefined && markClass(next) !== 0;
+    }
+    const starts = !hasBase || (!isMark && !(ignorable && followedByMark));
+    if (starts) {
+      hasBase = !isMark && !ignorable;
+    }
+    return starts;
+  };
+};
 
 /** Groups a base and the marks that follow it across default-ignorable characters, keeping each variation selector with its own character. */
 export function* sourceClusters(text: string): Generator<SourceCluster> {
+  const startsGroup = groupStarter(text);
   let units: Array<SourceUnit> = [];
   let start = 0;
   let index = 0;
-  let hasBase = false;
   let open = false;
   let unitsLength = 0;
-  let lookahead = 0;
-  let followedByMark = false;
   for (const character of text) {
     const at = index;
     index += character.length;
     const codePoint = character.codePointAt(0) ?? 0;
-    if (units.length > 1 && unitsLength > MAX_CLUSTER_CODE_UNITS) {
-      throw new ResourceLimitError('glyph-cluster-text', 'a cluster exceeds 256 UTF-16 code units');
+    if (units.length > 1) {
+      checkClusterText(unitsLength);
     }
     if (isVariationSelector(codePoint)) {
       const unit = units.at(-1);
@@ -117,35 +139,20 @@ export function* sourceClusters(text: string): Generator<SourceCluster> {
       open = false;
       continue;
     }
-    const isMark = markClass(codePoint) !== 0;
-    const ignorable = isDefaultIgnorable(codePoint);
-    if (!isMark && ignorable && hasBase && at >= lookahead) {
-      // Skip each intervening ignorable once, even when several precede the next mark.
-      lookahead = index;
-      for (let next = text.codePointAt(lookahead); next !== undefined; next = text.codePointAt(lookahead)) {
-        if (!isDefaultIgnorable(next) || (markClass(next) !== 0 && !isVariationSelector(next))) {
-          break;
-        }
-        lookahead += next > 0xff_ff ? 2 : 1;
-      }
-      const next = text.codePointAt(lookahead);
-      followedByMark = next !== undefined && markClass(next) !== 0;
-    }
-    if (!hasBase || (!isMark && !(ignorable && followedByMark))) {
+    if (startsGroup(codePoint, at)) {
       if (at > start) {
         yield { text: text.slice(start, at), units };
       }
       units = [];
       unitsLength = 0;
       start = at;
-      hasBase = !isMark && !ignorable;
     }
     units.push({ text: character, codePoint, index: at, selector: undefined });
     unitsLength += character.length;
     open = true;
   }
-  if (units.length > 1 && unitsLength > MAX_CLUSTER_CODE_UNITS) {
-    throw new ResourceLimitError('glyph-cluster-text', 'a cluster exceeds 256 UTF-16 code units');
+  if (units.length > 1) {
+    checkClusterText(unitsLength);
   }
   if (index > start) {
     yield { text: text.slice(start, index), units };
@@ -156,39 +163,16 @@ export function* sourceClusters(text: string): Generator<SourceCluster> {
  * Tells whether a group of `sourceClusters` over the whole text starts at a UTF-16 offset, for offsets asked in increasing order: the grouping of `sourceClusters`, read forward once without collecting units, so with no limit on a group's length.
  */
 export const sourceClusterStarts = (text: string): ((offset: number) => boolean) => {
+  const startsGroup = groupStarter(text);
   let index = 0;
   let last = -1;
   let starts = false;
-  let hasBase = false;
-  let lookahead = 0;
-  let followedByMark = false;
   return offset => {
     while (index <= offset && index < text.length) {
-      const at = index;
-      const codePoint = text.codePointAt(at) ?? 0;
+      const codePoint = text.codePointAt(index) ?? 0;
+      starts = startsGroup(codePoint, index);
+      last = index;
       index += codePoint > 0xff_ff ? 2 : 1;
-      last = at;
-      if (isVariationSelector(codePoint)) {
-        starts = false;
-        continue;
-      }
-      const isMark = markClass(codePoint) !== 0;
-      const ignorable = isDefaultIgnorable(codePoint);
-      if (!isMark && ignorable && hasBase && at >= lookahead) {
-        lookahead = index;
-        for (let next = text.codePointAt(lookahead); next !== undefined; next = text.codePointAt(lookahead)) {
-          if (!isDefaultIgnorable(next) || (markClass(next) !== 0 && !isVariationSelector(next))) {
-            break;
-          }
-          lookahead += next > 0xff_ff ? 2 : 1;
-        }
-        const next = text.codePointAt(lookahead);
-        followedByMark = next !== undefined && markClass(next) !== 0;
-      }
-      starts = !hasBase || (!isMark && !(ignorable && followedByMark));
-      if (starts) {
-        hasBase = !isMark && !ignorable;
-      }
     }
     return last === offset && starts;
   };

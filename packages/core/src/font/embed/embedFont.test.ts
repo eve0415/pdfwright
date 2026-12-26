@@ -324,6 +324,9 @@ describe('embedFont', () => {
       '/Ascent 879.88281/Descent -217.77344/CapHeight 879.88281/',
     );
     expect(descriptorOf({ omit: ['OS/2'] })).toContain('/CapHeight 683.59375/StemV 80/');
+    // An H whose entry is one byte short of a header gives no top, and the font is still embedded while nothing shows it.
+    const shortH = OPTIONS.glyphs.map((glyph, index) => (index === 7 ? { advance: 1300, data: [0, 1, 0, 0, 0, 0, 0, 0, 0] } : glyph));
+    expect(descriptorOf({ os2: { version: 1 }, glyphs: shortH })).toContain('/CapHeight 879.88281/');
   });
 
   it('cuts the BaseFont to printable ASCII, and falls back to the family name', () => {
@@ -711,10 +714,21 @@ describe('embedFont', () => {
       ]);
     });
 
-    it('refuses an append that shows a malformed glyph and keeps the handle usable', () => {
-      // B maps to a composite that places itself.
+    // The glyphs from 2 on, where B maps to glyph 2.
+    it.each<{ readonly malformed: string; readonly reason: string; readonly glyphs: SyntheticFontOptions['glyphs'] }>([
+      { malformed: 'a composite that places itself', reason: 'font-invalid', glyphs: [{ advance: 700, components: [{ glyph: 2 }] }] },
+      { malformed: 'a glyph shorter than its header', reason: 'font-truncated', glyphs: [{ advance: 700, data: [0, 1, 0, 0, 0, 0, 0, 0, 0] }] },
+      {
+        malformed: 'a component shorter than its header',
+        reason: 'font-truncated',
+        glyphs: [
+          { advance: 700, components: [{ glyph: 3 }] },
+          { advance: 700, data: [0, 1, 0, 0, 0, 0, 0, 0, 0] },
+        ],
+      },
+    ])('refuses an append that shows $malformed with $reason and keeps the handle usable', ({ reason, glyphs }) => {
       const font = fontOf({
-        glyphs: [{ advance: 500 }, { advance: 600, box: [0, 0, 500, 700] }, { advance: 700, components: [{ glyph: 2 }] }],
+        glyphs: [{ advance: 500 }, { advance: 600, box: [0, 0, 500, 700] }, ...glyphs],
         characters: [
           [0x41, 1],
           [0x42, 2],
@@ -723,7 +737,7 @@ describe('embedFont', () => {
       });
       const document = loadDocument(sourcePdf());
       const handle = embedFont(document, font);
-      expect(() => {
+      const append = (): void => {
         document.page(0).appendContent(content => {
           content.text(writer => {
             writer.font(handle, 10);
@@ -731,7 +745,9 @@ describe('embedFont', () => {
             writer.show('AB');
           });
         });
-      }).toThrow(ParseError);
+      };
+      expect(append).toThrow(ParseError);
+      expect(append).toThrow(expect.objectContaining({ reason }));
       document.page(0).appendContent(content => {
         content.text(writer => {
           writer.font(handle, 10);

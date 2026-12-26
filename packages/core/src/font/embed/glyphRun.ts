@@ -1,8 +1,8 @@
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { MAX_CLUSTER_CODE_UNITS } from '../fontFile/textUnits.ts';
+import { checkClusterText } from '../fontFile/textUnits.ts';
 
-/** One already-shaped glyph, using its original TrueType glyph ID and font units, with positive Y upward; advances and offsets must be finite with magnitude at most 2,147,483,647. */
+/** One already-shaped glyph, using the font's original glyph ID and font units, with positive Y upward; advances and offsets must be finite with magnitude at most 2,147,483,647. */
 export interface PositionedGlyph {
   /** Original glyph ID, including 0 for .notdef; never a subset ID or CID. */
   readonly glyphId: number;
@@ -44,9 +44,23 @@ export interface EncodedGlyphRun {
   readonly commit: () => void;
 }
 
-export const MAX_RUN_GLYPHS = 65_535;
-export const MAX_RUN_TEXT_BYTES = 1_048_576;
+const MAX_RUN_GLYPHS = 65_535;
+const MAX_RUN_TEXT_BYTES = 1_048_576;
 export const MAX_GLYPH_NUMBER = 2_147_483_647;
+
+/** Refuses a run of more than MAX_RUN_GLYPHS glyphs or clusters with ResourceLimitError reason `glyph-run-glyphs`. */
+export const checkRunGlyphs = (count: number): void => {
+  if (count > MAX_RUN_GLYPHS) {
+    throw new ResourceLimitError('glyph-run-glyphs', `a glyph run exceeds ${String(MAX_RUN_GLYPHS)} glyphs`);
+  }
+};
+
+/** Refuses a run of more than MAX_RUN_TEXT_BYTES bytes of UTF-16 source text with ResourceLimitError reason `glyph-run-text`. */
+export const checkRunText = (bytes: number): void => {
+  if (bytes > MAX_RUN_TEXT_BYTES) {
+    throw new ResourceLimitError('glyph-run-text', `a glyph run exceeds ${String(MAX_RUN_TEXT_BYTES)} bytes of source UTF-16`);
+  }
+};
 
 const array = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
 
@@ -55,9 +69,7 @@ export const validateGlyphRun = (clusters: unknown, glyphCount: number): void =>
   if (!array(clusters)) {
     throw new InvalidArgumentError('glyph clusters must be an array', 'glyph-cluster');
   }
-  if (clusters.length > MAX_RUN_GLYPHS) {
-    throw new ResourceLimitError('glyph-run-glyphs', 'a glyph run exceeds 65,535 glyphs');
-  }
+  checkRunGlyphs(clusters.length);
   let glyphs = 0;
   let textBytes = 0;
   for (const cluster of clusters) {
@@ -74,20 +86,14 @@ export const validateGlyphRun = (clusters: unknown, glyphCount: number): void =>
       throw new InvalidArgumentError('a cluster needs source text and at least one glyph', 'glyph-cluster');
     }
     // ISO 32000-1:2008, 9.10.3: a ToUnicode destination is at most 512 bytes of UTF-16BE.
-    if (cluster.text.length > MAX_CLUSTER_CODE_UNITS) {
-      throw new ResourceLimitError('glyph-cluster-text', 'a cluster exceeds 256 UTF-16 code units');
-    }
+    checkClusterText(cluster.text.length);
     if (!cluster.text.isWellFormed()) {
       throw new InvalidArgumentError('cluster source text must be well-formed UTF-16', 'glyph-source-text');
     }
     glyphs += cluster.glyphs.length;
     textBytes += 2 * cluster.text.length;
-    if (glyphs > MAX_RUN_GLYPHS) {
-      throw new ResourceLimitError('glyph-run-glyphs', 'a glyph run exceeds 65,535 glyphs');
-    }
-    if (textBytes > MAX_RUN_TEXT_BYTES) {
-      throw new ResourceLimitError('glyph-run-text', 'a glyph run exceeds 1 MiB of source UTF-16 bytes');
-    }
+    checkRunGlyphs(glyphs);
+    checkRunText(textBytes);
     for (const glyph of cluster.glyphs) {
       validatePositionedGlyph(glyph, glyphCount);
     }

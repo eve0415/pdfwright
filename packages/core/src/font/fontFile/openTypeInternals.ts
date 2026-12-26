@@ -1,6 +1,7 @@
 import type { CffLayout } from '../cff/cffTable.ts';
 import type { CffGlyphWalks } from '../cff/charstring.ts';
 import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
+import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 import type { VerticalAlternates } from './verticalAlternates.ts';
 
@@ -12,6 +13,8 @@ interface CommonInternals {
   readonly longMetrics: number;
   /** The `GSUB` `vert` substitutions, read on first use, which the handle's `verticalAlternate` also reads. */
   readonly verticalAlternates: VerticalAlternates;
+  /** A glyph's box in ems, which `show`, `inkBounds` and `textGlyphs` all place marks by. */
+  readonly placementBounds: TrueTypeGlyphBounds['bounds'];
 }
 
 /** The internals of a font with TrueType outlines, whose `loca` and `glyf` tables `parseOpenTypeFont` has checked. */

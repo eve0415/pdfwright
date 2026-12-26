@@ -2,8 +2,9 @@
 // Source: https://www.unicode.org/Public/18.0.0/ucd/UnicodeData.txt (Unicode 18.0.0, sha256 0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950).
 // Source: https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt (Unicode 18.0.0, sha256 09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9).
 // Source: https://www.unicode.org/Public/18.0.0/ucd/DerivedAge.txt (Unicode 18.0.0, sha256 58b04334e3a31f9612694bbc3f6bff4a302b7d424565bca9c47e30aa74f8dbac).
+// Kept: the code points of General_Category Mn, Mc and Me by placement, the Default_Ignorable_Code_Point ranges and the ranges assigned by Unicode 16.0.
 // © 2026 Unicode®, Inc.
-// Distributed under the Unicode License v3 in THIRD-PARTY-NOTICES.md.
+// Distributed under the Unicode License v3, whose text is in THIRD-PARTY-NOTICES.md at the root of this package.
 
 /** Inclusive hexadecimal mark ranges by placement: spacing (1), centred (2), Kana Voicing (8), Below (DC) or Above (E6). */
 export const MARK_RANGES = `300;314;E6
