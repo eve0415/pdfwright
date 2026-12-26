@@ -23,6 +23,7 @@ import { formatLength } from '../length/length.ts';
 import { decimalRational, formatRational } from '../number/decimal.ts';
 import { formatNumber } from '../number/formatNumber.ts';
 
+import { copyColor, inColorRange } from './color.ts';
 import { arcCommands, ellipseCommands } from './pathShape.ts';
 import { writeTextObject } from './textObject.ts';
 
@@ -184,7 +185,7 @@ export interface ContentBuilder {
   dash: (array: Array<ContentNumber>, phase: ContentNumber) => void;
   /**
    * Sets the nonstroking colour (ISO 32000-1:2008, 8.6.8); a Separation takes a tint in 0–1, and a device or ICCBased colour none, which throws ValidationError.
-   * An ICCBased colour whose space another document created throws ValidationError with reason `foreign-color-space`, and one whose component count differs from its space's throws reason `color-components`.
+   * An ICCBased colour whose space another document created throws ValidationError with reason `foreign-color-space`, and a device or ICCBased colour with another number of components than its space has, or with a component outside 0 to 1, throws reason `color-components`.
    * A colour of any other kind throws InvalidArgumentError with reason `color-kind`. Nothing is written and the current colour stays when any of these is thrown.
    */
   fillColor: (color: DeviceColor | Separation | IccColor, tint?: number) => void;
@@ -506,7 +507,8 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     }
     return name;
   };
-  const paintColor = (color: DeviceColor | Separation | IccColor, tint: number | undefined, stroking: boolean): void => {
+  // Writes a colour's operators and gives the colour checked, with components of its own, which becomes the current colour.
+  const paintColor = (color: DeviceColor | Separation | IccColor, tint: number | undefined, stroking: boolean): DeviceColor | Separation | IccColor => {
     // A caller without type checking can pass any kind, and indexing the operator table with one it lacks would write `undefined` as the operator.
     const kind: string = color.kind;
     if (kind !== 'Separation' && kind !== 'ICCBased' && !Object.hasOwn(DEVICE_OPERATORS, kind)) {
@@ -519,20 +521,22 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       // A colour built by hand rather than by its space's `color`, or the space passed in place of a colour, can carry any number of components, and ISO 32000-1:2008, 8.6.8, Table 74 gives scn one operand per component of the current space.
       const given: { readonly space: unknown; readonly components: unknown } = color;
       const { space } = given;
+      const components = Array.isArray(given.components) ? [...color.components] : [];
+      // The check calls no method of the space, which can be any object until its document is found to hold it.
       if (
-        !Array.isArray(given.components) ||
         typeof space !== 'object' ||
         space === null ||
         !('components' in space) ||
-        given.components.length !== space.components
+        components.length !== space.components ||
+        !components.every(component => inColorRange(component))
       ) {
-        throw new ValidationError('an ICCBased colour needs as many components as its space', 'color-components');
+        throw new ValidationError('an ICCBased colour needs as many components in [0, 1] as its space has', 'color-components');
       }
-      const operands = line(stroking ? 'SCN' : 'scn', color.components);
+      const operands = line(stroking ? 'SCN' : 'scn', components);
       const name = iccSpaceName(color.space);
       push(`/${name} ${stroking ? 'CS' : 'cs'}\n`);
       push(operands);
-      return;
+      return { kind: 'ICCBased', space: color.space, components };
     }
     if (color.kind === 'Separation') {
       if (tint === undefined || !Number.isFinite(tint) || tint < 0 || tint > 1) {
@@ -540,13 +544,15 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       }
       push(`/${separationName(color)} ${stroking ? 'CS' : 'cs'}\n`);
       emit(stroking ? 'SCN' : 'scn', [tint]);
-      return;
+      return color;
     }
     if (tint !== undefined) {
       throw new ValidationError('device colour does not accept a tint');
     }
-    const [nonstroking, stroke] = DEVICE_OPERATORS[color.kind];
-    emit(stroking ? stroke : nonstroking, [...color.components]);
+    const checked = copyColor(color);
+    const [nonstroking, stroke] = DEVICE_OPERATORS[checked.kind];
+    emit(stroking ? stroke : nonstroking, [...checked.components]);
+    return checked;
   };
   const currentConditions = (stroking: boolean): WhiteRequirement => {
     const color = stroking ? state.strokeColor : state.fillColor;
@@ -751,13 +757,11 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
     fillColor: (color, tint): void => {
       ensureOpen();
-      paintColor(color, tint, false);
-      state.fillColor = color;
+      state.fillColor = paintColor(color, tint, false);
     },
     strokeColor: (color, tint): void => {
       ensureOpen();
-      paintColor(color, tint, true);
-      state.strokeColor = color;
+      state.strokeColor = paintColor(color, tint, true);
     },
     graphicsState: (options): void => {
       ensureOpen();

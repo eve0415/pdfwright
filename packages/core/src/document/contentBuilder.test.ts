@@ -275,6 +275,46 @@ describe('content builder', () => {
     expect(ascii(finish().data)).toBe('0.5 g\n');
   });
 
+  // ISO 32000-1:2008, 8.6.8, Table 74: k takes four operands, rg three and g one, each from 0.0 to 1.0, and the refused colour does not become the current one, so the white check still sees the zero DeviceCMYK set before it (8.6.7).
+  it.each([
+    ['percentages', { kind: 'DeviceCMYK', components: [1, 50, 3, 0] }],
+    ['a negative component', { kind: 'DeviceCMYK', components: [1, 0.5, -0.3, 0] }],
+    ['a component that is not a number', { kind: 'DeviceGray', components: ['0.5'] }],
+    ['too few DeviceCMYK components', { kind: 'DeviceCMYK', components: [1, 0] }],
+    ['too many DeviceRGB components', { kind: 'DeviceRGB', components: [1, 0, 0, 0] }],
+    ['two DeviceGray components', { kind: 'DeviceGray', components: [1, 0] }],
+    ['no components', { kind: 'DeviceGray' }],
+  ])('refuses a hand-built colour with %s, writing nothing', (_, color) => {
+    const { content, finish } = createContentBuilder(5);
+    content.fillColor(cmyk(0, 0, 0, 0));
+    content.strokeColor(cmyk(0, 0, 0, 0));
+    content.graphicsState({ overprintFill: true, overprintStroke: true, overprintMode: 1 });
+    for (const operation of ['fillColor', 'strokeColor'] as const) {
+      expect(() => {
+        // @ts-expect-error -- a caller without type checking can give a colour any components.
+        content[operation](color);
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-components' }));
+    }
+    for (const paint of ['fill', 'stroke'] as const) {
+      expect(() => {
+        content[paint]('nonzero');
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+    }
+    expect(ascii(finish().data)).toBe('0 0 0 0 k\n0 0 0 0 K\n/GS1 gs\n');
+  });
+
+  it('keeps the colour set when the caller changes the components given', () => {
+    const components: [number, number, number, number] = [0, 0, 0, 0];
+    const { content, finish } = createContentBuilder(5);
+    content.fillColor({ kind: 'DeviceCMYK', components });
+    components[3] = 1;
+    content.graphicsState({ overprintFill: true, overprintMode: 1 });
+    expect(() => {
+      content.fill('nonzero');
+    }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+    expect(ascii(finish().data)).toBe('0 0 0 0 k\n/GS1 gs\n');
+  });
+
   // The refused colour does not become the current colour, so the white check still sees the zero DeviceCMYK set before it (ISO 32000-1:2008, 8.6.7).
   it.each([
     [
