@@ -183,12 +183,12 @@ describe('pdfx structural checker', () => {
   });
 
   it('leaves the LZW rule unchecked when rereading a filter exceeds the stream resolution limit', () => {
-    // Object 11 warms the cache for object 10, then object 60, whose 3,273 bytes of syntax cost 131,048 of the cache's 131,072 bytes, evicts the whole chain before the rule reads Filter.
-    const catalog = '/Private[60 0 R 50 0 R 11 0 R]';
-    const filter = { number: 50, body: streamBody('/Filter 10 0 R', '') };
+    // Object 11 warms the cache for object 10, which object 50 names, then object 60, whose 3,273 bytes of syntax cost 131,048 of the cache's 131,072 bytes, evicts the whole chain before the rule reads the Filter of object 51.
+    const catalog = '/Private[51 0 R 60 0 R 50 0 R 11 0 R]';
+    const filters = [50, 51].map(number => ({ number, body: streamBody('/Filter 10 0 R', '') }));
     const filler = { number: 60, body: `(${'x'.repeat(3271)})` };
     const report = (depth: number) =>
-      checkPdfX4(raw({ catalog, extra: [...streamResolutionChain(10, depth), filter, filler] }, { parsedObjectCacheBytes: 128 * 1024 }));
+      checkPdfX4(raw({ catalog, extra: [...streamResolutionChain(10, depth), ...filters, filler] }, { parsedObjectCacheBytes: 128 * 1024 }));
     const atLimit = report(32);
     expect(report(33)).toStrictEqual({
       ...atLimit,

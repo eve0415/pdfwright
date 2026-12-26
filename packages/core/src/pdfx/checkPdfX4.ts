@@ -4,7 +4,7 @@ import type { BoxName, EffectiveBox, ObjectResolver } from '../document/loadedPa
 import type { PageEntry } from '../document/pageTree.ts';
 import type { DocumentMetadata } from '../metadata/readMetadata.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PdfX4RuleId, RuleAuthority } from './pdfX4Rules.ts';
 
@@ -21,6 +21,7 @@ import { parseIccProfile } from '../icc/iccProfile.ts';
 import { decodeTextString } from '../metadata/documentInfo.ts';
 import { PDFX_ID_NAMESPACE, PDF_NAMESPACE, XMP_MM_NAMESPACE } from '../metadata/mapping.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
+import { dictionaryOf, nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { mustPropagate } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
@@ -294,6 +295,7 @@ const checkBoxes: Check = context => {
 type NameReader = (value: PdfDirectObject | undefined) => string | undefined;
 type Forbidden = (value: PdfObject, name: NameReader) => boolean;
 type Stream = Extract<PdfObject, { kind: 'stream' }>;
+type Dictionary = Extract<PdfObject, { kind: 'dictionary' }>;
 
 // Whether a rule found a forbidden value among the reachable objects, and how many references the loader refused while it looked.
 interface Scan {
@@ -367,9 +369,27 @@ const inlineLzw = (context: Context, bytes: StreamBytes | ReadonlyArray<StreamBy
 
 const indirect = (value: PdfDirectObject | undefined): boolean => value?.kind === 'reference';
 
+// Visits a value and every value inside it, without following references: a value before those inside it, and of those the last first.
+const visitValues = (object: PdfObject | undefined, visit: (value: PdfObject) => void): void => {
+  const work = object === undefined ? [] : [object];
+  for (let value = work.pop(); value !== undefined; value = work.pop()) {
+    visit(value);
+    if (value.kind === 'array') {
+      for (const item of value.items) {
+        work.push(item);
+      }
+    } else if (value.kind === 'dictionary' || value.kind === 'stream') {
+      const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
+      for (const [, child] of entries.entries()) {
+        work.push(child);
+      }
+    }
+  }
+};
+
 // ISO 32000-1:2008, 7.8.2 and 8.9.7: inline images occur in content streams, which are page contents, form XObjects, tiling patterns, annotation appearance streams and Type 3 glyph descriptions.
 // Glyph descriptions are found through the CharProcs of a Type 3 font (9.6.5, Table 112), and appearance streams through an annotation's AP entry (12.5.5, Table 168), whether or not their own dictionary carries a Subtype.
-// The walk keeps the streams and dictionaries whose entries may name a content stream, and the references in them are read only when the LZW rule asks: forms and tiling patterns in the order of the reachable objects, then glyphs and appearances in the order the walk meets them.
+// The walk keeps only the numbers of the objects that are, or hold a dictionary that may name, a content stream, and reads those objects again one at a time when the LZW rule asks, so that the content streams of a large file are never in memory together: forms and tiling patterns in the order of the reachable objects, then glyphs and appearances from the last object to the first.
 const contentStreams = (context: Context) => {
   const { objects } = context.internals;
   const subtypeKey = key('Subtype');
@@ -381,61 +401,76 @@ const contentStreams = (context: Context) => {
     const patternType = objects.deref(entries.get(patternTypeKey));
     return subtypeOf(entries) === 'Form' || (patternType?.kind === 'integer' && patternType.value === 1);
   };
-  const reachableStreams: Array<Stream> = [];
-  const holders: Array<PdfDictionaryEntries> = [];
-  return {
-    reachable: (object: PdfObject): void => {
-      if (object.kind !== 'stream') {
-        return;
-      }
-      const entries = object.dictionary;
-      if (indirect(entries.get(subtypeKey)) || indirect(entries.get(patternTypeKey)) || isFormOrPattern(entries)) {
-        reachableStreams.push(object);
-      }
-    },
-    visit: (value: PdfObject): void => {
-      if (value.kind === 'dictionary' && (value.entries.has(appearanceKey) || value.entries.has(charProcsKey) || indirect(value.entries.get(subtypeKey)))) {
-        holders.push(value.entries);
-      }
-    },
-    streams: (): ReadonlySet<Stream> => {
-      const streams = new Set<Stream>();
-      const add = (value: PdfDirectObject | undefined): void => {
-        const resolved = objects.deref(value);
-        if (resolved?.kind === 'stream') {
-          streams.add(resolved);
+  const mayName = (value: PdfObject): value is Dictionary =>
+    value.kind === 'dictionary' && (value.entries.has(appearanceKey) || value.entries.has(charProcsKey) || indirect(value.entries.get(subtypeKey)));
+  const forms: Array<PdfReference> = [];
+  // By object number, since one object can hold several such dictionaries.
+  const holders = new Map<number, PdfReference>();
+  const streams = function* (): Generator<Stream> {
+    // The objects read already, so that a stream, CharProcs or appearance dictionary that many dictionaries name is read once.
+    const read = new Set<number>();
+    const once = (value: PdfDirectObject | undefined): PdfObject | undefined => {
+      if (value?.kind === 'reference') {
+        if (read.has(value.objectNumber)) {
+          return undefined;
         }
-      };
-      for (const object of reachableStreams) {
-        if (isFormOrPattern(object.dictionary)) {
-          streams.add(object);
+        read.add(value.objectNumber);
+      }
+      return objects.deref(value);
+    };
+    const streamsIn = function* (entries: PdfDictionaryEntries | undefined): Generator<Stream> {
+      for (const [, entry] of entries?.entries() ?? []) {
+        const object = once(entry);
+        if (object?.kind === 'stream') {
+          yield object;
         }
       }
-      for (const entries of holders) {
-        const glyphs = subtypeOf(entries) === 'Type3' ? entriesOf(context, entries.get(charProcsKey)) : undefined;
-        for (const [, glyph] of glyphs?.entries() ?? []) {
-          add(glyph);
+    };
+    for (const form of forms) {
+      const object = objects.deref(form);
+      if (object?.kind === 'stream' && isFormOrPattern(object.dictionary)) {
+        read.add(form.objectNumber);
+        yield object;
+      }
+    }
+    for (const holder of [...holders.values()].toReversed()) {
+      const dictionaries: Array<PdfDictionaryEntries> = [];
+      visitValues(objects.deref(holder), value => {
+        if (mayName(value)) {
+          dictionaries.push(value.entries);
         }
-        const appearances = entriesOf(context, entries.get(appearanceKey));
+      });
+      for (const entries of dictionaries) {
+        if (subtypeOf(entries) === 'Type3') {
+          yield* streamsIn(dictionaryOf(once(entries.get(charProcsKey))));
+        }
+        const appearances = dictionaryOf(once(entries.get(appearanceKey)));
         for (const name of ['N', 'R', 'D']) {
-          const appearance = appearances?.get(key(name));
-          const resolved = objects.deref(appearance);
           // Table 168: each appearance is a stream, or a subdictionary of streams keyed by appearance state.
-          if (resolved?.kind === 'dictionary') {
-            for (const [, state] of resolved.entries.entries()) {
-              add(state);
-            }
-          } else {
-            add(appearance);
+          const appearance = once(appearances?.get(key(name)));
+          if (appearance?.kind === 'stream') {
+            yield appearance;
+          } else if (appearance?.kind === 'dictionary') {
+            yield* streamsIn(appearance.entries);
           }
         }
       }
-      return streams;
+    }
+  };
+  return {
+    visit: (value: PdfObject, holder: PdfReference): void => {
+      if (mayName(value)) {
+        holders.set(holder.objectNumber, holder);
+      } else if (value.kind === 'stream') {
+        const { dictionary } = value;
+        if (indirect(dictionary.get(subtypeKey)) || indirect(dictionary.get(patternTypeKey)) || isFormOrPattern(dictionary)) {
+          forms.push(holder);
+        }
+      }
     },
+    streams,
   };
 };
-
-const javascriptAction: Forbidden = (value, name) => value.kind === 'dictionary' && name(value.entries.get(key('S'))) === 'JavaScript';
 
 const embeddedFile: Forbidden = (value, name) => {
   if (value.kind !== 'dictionary' && value.kind !== 'stream') {
@@ -460,51 +495,46 @@ interface Walk {
   readonly embedded: Scan;
   readonly external: Scan;
   // Throws what reading them throws.
-  readonly contentStreams: () => ReadonlySet<Stream>;
+  readonly contentStreams: () => Iterable<Stream>;
 }
 
-// Every rule that searches the reachable objects does so in this one walk, so each object is resolved once.
-// A JavaScript name tree decides the JavaScript rule before it searches, so the walk keeps the dictionaries with an S entry and reads their action types only when the rule asks.
+// Every rule that searches the reachable objects does so in this one walk, which resolves each object once and keeps none of them.
+// A JavaScript name tree decides the JavaScript rule before it searches, so the walk keeps the references S entries hold and reads those action types only when the rule asks.
 const walkReachable = (context: Context): Walk => {
   const actionTypeKey = key('S');
-  const actions: Array<PdfObject> = [];
+  const actionTypes: Array<PdfReference> = [];
+  let javascriptAction = false;
   const lzwFilter = search(context, (value, name) => value.kind === 'stream' && hasName(context, value.dictionary.get(key('Filter')), 'LZWDecode', name));
   const embedded = search(context, embeddedFile);
   const external = search(context, externalContent);
   const searches = [lzwFilter, embedded, external];
   const streams = contentStreams(context);
   let additionalActions = false;
-  const work: Array<PdfObject> = [];
-  for (const [number, generation] of context.reachable) {
-    const object = context.internals.objects.resolve(number, generation);
-    work.push(object);
-    streams.reachable(object);
-  }
-  for (let value = work.pop(); value !== undefined; value = work.pop()) {
-    for (const each of searches) {
-      each.visit(value);
-    }
-    if (value.kind === 'dictionary' && value.entries.has(actionTypeKey)) {
-      actions.push(value);
-    }
-    additionalActions ||= value.kind === 'dictionary' && value.entries.has(key('AA'));
-    streams.visit(value);
-    if (value.kind === 'array') {
-      for (const item of value.items) {
-        work.push(item);
+  for (const [objectNumber, generation] of context.reachable) {
+    const holder: PdfReference = { kind: 'reference', objectNumber, generation };
+    visitValues(context.internals.objects.resolve(objectNumber, generation), value => {
+      for (const each of searches) {
+        each.visit(value);
       }
-    } else if (value.kind === 'dictionary' || value.kind === 'stream') {
-      const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
-      for (const [, child] of entries.entries()) {
-        work.push(child);
+      if (value.kind === 'dictionary') {
+        const actionType = value.entries.get(actionTypeKey);
+        javascriptAction ||= nameEquals(actionType, 'JavaScript');
+        if (actionType?.kind === 'reference') {
+          actionTypes.push(actionType);
+        }
+        additionalActions ||= value.entries.has(key('AA'));
       }
-    }
+      streams.visit(value, holder);
+    });
   }
   return {
     javascript: () => {
-      const javascript = search(context, javascriptAction);
-      for (const action of actions) {
-        javascript.visit(action);
+      if (javascriptAction) {
+        return { found: true, unresolved: 0 };
+      }
+      const javascript = search(context, (value, name) => value.kind === 'reference' && name(value) === 'JavaScript');
+      for (const actionType of actionTypes) {
+        javascript.visit(actionType);
       }
       return javascript.scan();
     },
