@@ -10,6 +10,7 @@ import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { dictionaryOf, latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { originalValue } from '../save/originalValue.ts';
 
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
@@ -93,6 +94,7 @@ export const comparePieceInfo = (sides: GraphContext, owner: Owner, differences:
   if (dataA === undefined || dataB === undefined) {
     values.compare(pieceA, pieceB, path);
   } else {
+    chargeItems(Math.max(dataA.size, dataB.size));
     const applications = new Map([...dataA.entries(), ...dataB.entries()].map(([key]): readonly [string, Uint8Array] => [latin1(key), key]));
     for (const [application, key] of applications) {
       reportDuplicates(linkPlace(pieces, application), [duplicatesOf(sides.a, dataA.get(key)), duplicatesOf(sides.b, dataB.get(key))], differences);

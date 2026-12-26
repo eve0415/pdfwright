@@ -151,6 +151,35 @@ const crossedLater = (value: string): LoadedDocument =>
     { number: 59, body: `[[${value}][${value}]]` },
   ]);
 
+// A page entry of 400 references to 20 objects with the given body, which `at` picks for each place, under a limit of processed bytes.
+const manyReferences = (body: string, at: (place: number) => number, maxProcessedBytes: number): LoadedDocument =>
+  loadDocument(
+    pdf([
+      catalog(''),
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 10 10]>>' },
+      { number: 3, body: `<</Type/Page/Parent 2 0 R/Foo[${Array.from({ length: 400 }, (_, place) => `${String(20 + at(place))} 0 R`).join(' ')}]>>` },
+      ...Array.from({ length: 20 }, (_, index) => ({ number: 20 + index, body })),
+    ]),
+    { maxProcessedBytes, parsedObjectCacheBytes: 100_000_000 },
+  );
+
+// Forty pages under a node whose Resources repeats 200 keys, under a limit of processed bytes.
+const repeatedKeys = (maxProcessedBytes: number): LoadedDocument => {
+  const kids = Array.from({ length: 40 }, (_, page) => 10 + page);
+  const keys = Array.from({ length: 200 }, (_, index) => `/K${String(index)} 1/K${String(index)} 2`);
+  return loadDocument(
+    pdf([
+      catalog(''),
+      {
+        number: 2,
+        body: `<</Type/Pages/Kids[${kids.map(kid => `${String(kid)} 0 R`).join(' ')}]/Count 40/MediaBox[0 0 10 10]/Resources<</Properties<<${keys.join('')}>>>>>>`,
+      },
+      ...kids.map(number => ({ number, body: '<</Type/Page/Parent 2 0 R>>' })),
+    ]),
+    { maxProcessedBytes },
+  );
+};
+
 type GraphItem = { readonly kind: 'object' | 'wrapped'; readonly to: number } | { readonly kind: 'value'; readonly changed: boolean };
 type ObjectGraph = ReadonlyArray<ReadonlyArray<GraphItem>>;
 
@@ -407,6 +436,43 @@ describe('value graph comparison', () => {
       { kind: 'string', text: `(${'a'.repeat(118)})` },
       { kind: 'string', text: `(${'a'.repeat(116)}...` },
     ]);
+  });
+
+  // The text of each value is as the serializer writes it whole.
+  it.each([
+    { kind: 'array', whole: `[${'12 '.repeat(39)}1]`, longer: `[${'12 '.repeat(39)}12]` },
+    { kind: 'array', whole: `[${'['.repeat(59)}${']'.repeat(59)}]`, longer: `[${'['.repeat(60)}${']'.repeat(60)}]` },
+    { kind: 'dictionary', whole: `<</A(${'a'.repeat(92)})/B[1 2 3]/C<</D/EE>>>>`, longer: `<</A(${'a'.repeat(92)})/B[1 2 3]/C<</D/EEE>>>>` },
+    { kind: 'string', whole: `<${'AB'.repeat(59)}>`, longer: `<${'AB'.repeat(60)}>` },
+  ])('summarizes $kind $whole whole and a longer one by the start of its text', ({ kind, whole, longer }) => {
+    expect([whole.length, longer.length > 120]).toStrictEqual([120, true]);
+    expect(
+      [whole, longer].flatMap(value =>
+        compareDocuments(withPage(`/Foo${value}`), withPage('/Foo 1')).differences.map(each => (each.kind === 'page-attribute' ? each.a : undefined)),
+      ),
+    ).toStrictEqual([
+      { kind, text: whole },
+      { kind, text: `${longer.slice(0, 117)}...` },
+    ]);
+  });
+
+  // Each document holds the 20 objects once, and the 400 places pair every one of them with every one of the other document's.
+  it.each([
+    { name: 'arrays of 1,000 items', body: `[${'1 '.repeat(1000)}]`, limit: 10_000_000 },
+    { name: 'strings of 50,000 bytes', body: `(${'a'.repeat(50_000)})`, limit: 5_000_000 },
+    { name: 'streams of 50,000 bytes', body: streamBody('', 'a'.repeat(50_000)), limit: 5_000_000 },
+  ])('charges comparing $name again with others, and not comparing each once', ({ body, limit }) => {
+    const compare = (at: (place: number) => number) =>
+      compareDocuments(
+        manyReferences(body, place => place % 20, limit),
+        manyReferences(body, at, limit),
+      ).differences;
+    expect(compare(place => place % 20)).toStrictEqual([]);
+    expect(() => compare(place => Math.floor(place / 20))).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('reads the keys that an ancestor repeats once for the pages under it', () => {
+    expect(compareDocuments(repeatedKeys(3_000_000), repeatedKeys(3_000_000)).differences).toStrictEqual([]);
   });
 
   it('summarizes a name that cannot be written back by its kind', () => {

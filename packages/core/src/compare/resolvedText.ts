@@ -311,6 +311,7 @@ export class ResolvedTexts {
   private loop = 'null';
   /** The texts of stream encodings, worked out apart since a chain of references alone reads differently in them. */
   private encodings: ResolvedTexts | undefined;
+  private readonly streamEncodings = new WeakMap<PdfObject, { readonly text: string | undefined }>();
   private readonly known = new Map<string, string>();
   /** The objects found to lead into a reference cycle, by key. */
   private readonly endless = new Map<string, Reference>();
@@ -912,7 +913,13 @@ export class ResolvedTexts {
       this.encodings.cycleSteps = this.cycleSteps;
     }
     const texts = this.encodings;
-    return readable(() => `${texts.text(stream.dictionary.get(FILTER))} ${texts.text(stream.dictionary.get(DECODE_PARMS))}`);
+    // One stream can be compared with any number of others, and its parameters can be long, so its text is worked out once and kept short.
+    let encoding = this.streamEncodings.get(stream);
+    if (encoding === undefined) {
+      encoding = { text: readable(() => kept(`${texts.text(stream.dictionary.get(FILTER))} ${texts.text(stream.dictionary.get(DECODE_PARMS))}`)) };
+      this.streamEncodings.set(stream, encoding);
+    }
+    return encoding.text;
   }
 
   /** A value's text; undefined when an object it leads to cannot be read. */

@@ -12,6 +12,7 @@ import type { Place } from './valuePlace.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { dictionaryOf, latin1, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 
 import { duplicateKeys, reportDuplicates } from './duplicateKeys.ts';
 import { comparePieceInfo } from './pieceInfo.ts';
@@ -189,6 +190,7 @@ export const compareFormPieces = (
     const within = linkPlace(next.place, 'XObject');
     const formsA = xObjects('a', next.a, [next.place, within]);
     const formsB = xObjects('b', next.b, [next.place, within]);
+    chargeItems(formsA?.size ?? 0);
     for (const [key, valueA] of formsA?.entries() ?? []) {
       const valueB = formsB?.get(key);
       if (!enter('form', valueA, valueB)) {

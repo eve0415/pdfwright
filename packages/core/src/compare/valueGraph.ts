@@ -1,6 +1,5 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { StreamProducer } from '../document/editedObjects.ts';
-import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
@@ -12,8 +11,10 @@ import { createMd5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { latin1, numberOf, referenceKey } from '../object/objectValues.ts';
+import { nullEntriesOf, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { sameStreamBytes } from '../object/streamBytes.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
@@ -59,8 +60,9 @@ interface EncodedDigest {
   readonly digest: Uint8Array;
 }
 
-const encodedDigest = (data: StreamBytes, producer: StreamProducer | undefined): EncodedDigest => {
+const encodedDigest = (data: StreamBytes, producer: StreamProducer | undefined, storedBytes: StoredBytes): EncodedDigest => {
   if (producer === undefined) {
+    storedBytes.read(data.byteLength);
     return { length: data.byteLength, digest: streamMd5(data) };
   }
   const hash = createMd5();
@@ -73,7 +75,7 @@ const encodedDigest = (data: StreamBytes, producer: StreamProducer | undefined):
 };
 
 const producedData = (
-  sides: { readonly a: DocumentInternals; readonly b: DocumentInternals },
+  sides: Pick<GraphContext, 'a' | 'b' | 'storedBytes'>,
   values: readonly [StreamObject, StreamObject],
   sameEncoding: boolean,
 ): { readonly a: EncodedDigest; readonly b: EncodedDigest; readonly equal: boolean } | undefined => {
@@ -83,14 +85,46 @@ const producedData = (
   if (producedA === undefined && producedB === undefined) {
     return undefined;
   }
-  const a = encodedDigest(left.data, producedA);
-  const b = encodedDigest(right.data, producedB);
+  const a = encodedDigest(left.data, producedA, sides.storedBytes);
+  const b = encodedDigest(right.data, producedB, sides.storedBytes);
   return { a, b, equal: sameEncoding && a.length === b.length && sameViewedBytes(a.digest, b.digest) };
+};
+
+// The characters a summary shows of a longer text, and the longest text it shows whole.
+const SUMMARY_CUT = 117;
+const SUMMARY_LENGTH = 120;
+
+// The start of a value: at least the first `room.left` characters of its text come from what is kept, as each item, entry and byte of a string or token writes at least one. A name is kept whole, since the serializer refuses one too long to write.
+const startOf = (value: PdfDirectObject, room: { left: number }): PdfDirectObject => {
+  room.left--;
+  if (value.kind === 'string' || value.kind === 'invalid') {
+    const bytes = value.bytes.subarray(0, Math.max(0, room.left));
+    room.left -= bytes.length;
+    return { ...value, bytes };
+  }
+  if (value.kind === 'array') {
+    const items: Array<PdfDirectObject> = [];
+    for (let index = 0; index < value.items.length && room.left > 0; index++) {
+      items.push(startOf(value.items[index] ?? { kind: 'null' }, room));
+    }
+    return { kind: 'array', items };
+  }
+  if (value.kind === 'dictionary') {
+    const entries = new PdfDictionaryEntries();
+    for (const [key, entry] of value.entries.entries()) {
+      if (room.left <= 0) {
+        break;
+      }
+      entries.set(key, startOf(entry, room));
+    }
+    return { kind: 'dictionary', entries };
+  }
+  return value;
 };
 
 const serializedText = (value: PdfDirectObject): string => {
   try {
-    return latin1(serializeObject(value, { fractionDigits: 6 }));
+    return latin1(serializeObject(startOf(value, { left: SUMMARY_LENGTH + 1 }), { fractionDigits: 6 }));
   } catch {
     // Parsed names that the serializer refuses, such as ones with a null byte, are described by their kind.
     return value.kind;
@@ -106,7 +140,7 @@ export const summarize = (value: Value): ValueSummary => {
     return { kind: 'stream', text: `stream of ${String(value.data.byteLength)} bytes` };
   }
   const text = serializedText(value);
-  return { kind: value.kind, text: text.length > 120 ? `${text.slice(0, 117)}...` : text };
+  return { kind: value.kind, text: text.length > SUMMARY_LENGTH ? `${text.slice(0, SUMMARY_CUT)}...` : text };
 };
 
 const isNull = (value: Value): value is Extract<Value, { kind: 'null' }> | undefined => value === undefined || value.kind === 'null';
@@ -176,6 +210,25 @@ class SiteNames {
   }
 }
 
+/**
+ * Charges the bytes of strings, names and stream data compared or hashed as stored, past an allowance of `free` bytes that the length of both files gives: comparing every one of them once costs less than reading the files did, but any number of pairs can hold the same one (CWE-770).
+ */
+class StoredBytes {
+  private free: number;
+
+  constructor(free: number) {
+    this.free = free;
+  }
+
+  read(count: number): void {
+    const paid = Math.max(0, count - this.free);
+    this.free = Math.max(0, this.free - count);
+    if (paid > 0) {
+      currentMeter().charge(paid);
+    }
+  }
+}
+
 /** What every value graph of one comparison shares: the documents, where their pages are, and the pairs already compared. */
 export interface GraphContext {
   readonly a: DocumentInternals;
@@ -185,6 +238,7 @@ export interface GraphContext {
   /** The pairs compared so far, by value and by stored bytes, so that an object many pages share is compared once. */
   readonly pairs: { readonly value: Pairs; readonly raw: Pairs };
   readonly sites: SiteNames;
+  readonly storedBytes: StoredBytes;
   /** The forms, and the Resources that lead to them, among whose page-piece data nothing differs. */
   readonly sameForms: Set<string>;
   /** Resolved texts of each document's objects, worked out once per comparison. */
@@ -198,6 +252,7 @@ export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphC
   pagesB: pageNumbers(b),
   pairs: { value: new Map(), raw: new Map() },
   sites: new SiteNames(),
+  storedBytes: new StoredBytes(a.objects.store.source.length + b.objects.store.source.length),
   sameForms: new Set(),
   texts: { a: new ResolvedTexts(a), b: new ResolvedTexts(b) },
 });
@@ -217,6 +272,9 @@ type Task =
   | { readonly kind: 'close' };
 
 const UNREADABLE = Symbol('unreadable');
+
+// The entries of a dictionary that a walk goes through, null ones included.
+const entryCount = (entries: PdfDictionaryEntries): number => entries.size + nullEntriesOf(entries);
 
 const isContainer = (value: Value): value is Extract<PdfDirectObject, { kind: 'array' | 'dictionary' }> =>
   value?.kind === 'array' || value?.kind === 'dictionary';
@@ -289,6 +347,7 @@ export class ValueGraph {
 
   // Entries are pushed in reverse so that they are compared, and reported, in order.
   private pushEntries({ left, right, place, skip = new Set() }: EntryPair): void {
+    chargeItems(Math.max(entryCount(left), entryCount(right)));
     const keys = new Map<string, Uint8Array>();
     for (const [key] of left.entries()) {
       keys.set(latin1(key), key);
@@ -424,6 +483,7 @@ export class ValueGraph {
     const visit = (entry: PairPlace, from: Place): void => {
       if (entry.component !== undefined && !this.reported.has(entry.component)) {
         this.reported.add(entry.component);
+        chargeItems(entry.component.found.length);
         visits.push({ entry, from, next: 0 });
       }
     };
@@ -487,6 +547,8 @@ export class ValueGraph {
         if (followed.has(key)) {
           return undefined;
         }
+        // The object is parsed once, but many values can lead through one chain of references.
+        chargeItems(followed.size === 0 ? 0 : 1);
         followed.add(key);
         resolved = this.context[side].objects.deref(resolved);
       }
@@ -527,15 +589,23 @@ export class ValueGraph {
       // Streams compare by dictionary, apart from the keys that describe the encoding, then by data.
       this.tasks.push({ kind: 'data', left: a, right: b, place });
       this.pushEntries({ left: a.dictionary, right: b.dictionary, place, skip: STREAM_KEYS });
-    } else if (!scalarEqual(a, b)) {
+    } else if (!this.sameScalar(a, b)) {
       this.mismatch({ place, a: summarize(a), b: summarize(b) });
     }
+  }
+
+  private sameScalar(left: Value, right: Value): boolean {
+    if (left !== undefined && right !== undefined && 'bytes' in left && 'bytes' in right && left.bytes.length === right.bytes.length) {
+      this.context.storedBytes.read(left.bytes.length);
+    }
+    return scalarEqual(left, right);
   }
 
   // Readers disagree about which value a key held more than once has, so a duplicate in one document only is a difference (ISO 32000-1:2008, 7.3.7).
   private duplicates(left: Value, right: Value, place: Place): void {
     const duplicatesA = left?.kind === 'reference' ? duplicateKeys(this.context.a, left.objectNumber) : undefined;
     const duplicatesB = right?.kind === 'reference' ? duplicateKeys(this.context.b, right.objectNumber) : undefined;
+    chargeItems((duplicatesA?.size ?? 0) + (duplicatesB?.size ?? 0));
     for (const [at, { where, key }] of duplicatesA ?? []) {
       if (duplicatesB?.has(at) !== true) {
         this.find({ kind: 'duplicate-key', place: placeWithin(place, where), key, side: 'a' });
@@ -557,6 +627,7 @@ export class ValueGraph {
       });
       return;
     }
+    chargeItems(left.length);
     const tasks = left.map((item, index): Task => ({ kind: 'compare', left: item, right: right[index], place: linkPlace(place, index) }));
     this.tasks.push(...tasks.toReversed());
   }
@@ -564,7 +635,7 @@ export class ValueGraph {
   // Stream data is equal as raw bytes under the same resolved filters, else as decoded bytes; a form's content compares operation by operation (ISO 32000-1:2008, 8.10).
   private data([left, right]: readonly [StreamObject, StreamObject], place: Place): void {
     const { a, b } = this.context;
-    const produced = producedData({ a, b }, [left, right], sameText(this.context.texts.a.encoding(left), this.context.texts.b.encoding(right)));
+    const produced = producedData(this.context, [left, right], sameText(this.context.texts.a.encoding(left), this.context.texts.b.encoding(right)));
     if (produced !== undefined) {
       if (produced.equal) {
         return;
@@ -576,6 +647,9 @@ export class ValueGraph {
         b: { kind: 'stream', text: `${String(produced.b.length)} stored bytes` },
       });
       return;
+    }
+    if (left.data !== right.data && left.data.byteLength === right.data.byteLength) {
+      this.context.storedBytes.read(left.data.byteLength);
     }
     if (sameStreamBytes(left.data, right.data) && sameText(this.context.texts.a.encoding(left), this.context.texts.b.encoding(right))) {
       return;

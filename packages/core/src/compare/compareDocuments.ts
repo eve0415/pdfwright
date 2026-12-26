@@ -13,6 +13,7 @@ import { createInheritedCache, effectiveBoxes, inherited } from '../document/loa
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { optionReader } from '../error/optionReader.ts';
+import { referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { withOperation } from '../operation/operation.ts';
 
@@ -27,7 +28,7 @@ import {
 } from './attributes.ts';
 import { DifferenceList } from './differenceList.ts';
 import { DocumentFonts } from './documentFonts.ts';
-import { duplicateKeys, reportDuplicates, trailerDuplicateKeys, withinEntry } from './duplicateKeys.ts';
+import { duplicateKeys, NO_DUPLICATES, reportDuplicates, trailerDuplicateKeys, withinEntry } from './duplicateKeys.ts';
 import { fontSet } from './fontSet.ts';
 import { comparePageContent } from './pageContent.ts';
 import { comparePieceInfo } from './pieceInfo.ts';
@@ -112,6 +113,7 @@ class Comparison {
   private readonly pieces: DifferenceList;
   private readonly fonts = { a: new Map<string, FontIdentity>(), b: new Map<string, FontIdentity>() };
   private readonly documentFonts: { readonly a: DocumentFonts; readonly b: DocumentFonts };
+  private readonly duplicatesWithin = { a: new Map<string, ReadonlyMap<string, DuplicateKey>>(), b: new Map<string, ReadonlyMap<string, DuplicateKey>>() };
   private readonly inheritance = { a: createInheritedCache(), b: createInheritedCache() };
 
   constructor(sides: Sides, include: ReadonlySet<DifferenceArea>, maxDifferences: number) {
@@ -142,23 +144,35 @@ class Comparison {
     return read === undefined ? UNREADABLE : read.value;
   }
 
-  // An attribute a page inherits (ISO 32000-1:2008, 7.7.3.4) is read from the ancestor that holds it, so that ancestor's duplicate keys within it count for the page.
-  private inheritedDuplicates(page: number, entries: readonly [PageEntry, PageEntry]): void {
-    const holderDuplicates = (side: 'a' | 'b', key: string): Map<string, DuplicateKey> => {
-      const entry = side === 'a' ? entries[0] : entries[1];
-      try {
-        const found = inherited(this.sides[side].objects, entry, { key: pdfName(key).bytes, cache: this.inheritance[side] });
-        return found?.from === undefined ? new Map<string, DuplicateKey>() : withinEntry(duplicateKeys(this.sides[side], found.from.objectNumber), key);
-      } catch (error: unknown) {
-        // The areas that read the attribute report a value that cannot be parsed.
-        if (isUnreadableObject(error)) {
-          return new Map<string, DuplicateKey>();
-        }
-        throw error;
+  // The duplicate keys within an attribute the page inherits, in the ancestor that holds it, worked out once for all the pages under that ancestor.
+  private holderDuplicates(side: 'a' | 'b', entry: PageEntry, key: string): ReadonlyMap<string, DuplicateKey> {
+    try {
+      const from = inherited(this.sides[side].objects, entry, { key: pdfName(key).bytes, cache: this.inheritance[side] })?.from;
+      if (from === undefined) {
+        return NO_DUPLICATES;
       }
-    };
+      const held = this.duplicatesWithin[side];
+      const name = `${referenceKey(from)} ${key}`;
+      let duplicates = held.get(name);
+      if (duplicates === undefined) {
+        duplicates = withinEntry(duplicateKeys(this.sides[side], from.objectNumber), key);
+        held.set(name, duplicates);
+      }
+      return duplicates;
+    } catch (error: unknown) {
+      // The areas that read the attribute report a value that cannot be parsed.
+      if (isUnreadableObject(error)) {
+        return NO_DUPLICATES;
+      }
+      throw error;
+    }
+  }
+
+  // An attribute a page inherits (ISO 32000-1:2008, 7.7.3.4) is read from the ancestor that holds it, so that ancestor's duplicate keys within it count for the page.
+  private inheritedDuplicates(page: number, [entryA, entryB]: readonly [PageEntry, PageEntry]): void {
     for (const key of INHERITABLE) {
-      reportDuplicates(rootPlace(['page', page]), [holderDuplicates('a', key), holderDuplicates('b', key)], this.differences);
+      const duplicates = [this.holderDuplicates('a', entryA, key), this.holderDuplicates('b', entryB, key)] as const;
+      reportDuplicates(rootPlace(['page', page]), duplicates, this.differences);
     }
   }
 
