@@ -8,7 +8,6 @@ import path from 'node:path';
 import { env, stdout } from 'node:process';
 
 import { loadDocument, mm, pdfDate, pdfName } from '@pdfwright/core';
-import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { readIllustratorExportManifest } from '../../../../scripts/illustratorExports.ts';
@@ -16,6 +15,7 @@ import { readIllustratorPdf as readPublicIllustratorPdf } from '../index.ts';
 import { tokenizeNative } from '../read/nativeTokenizer.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
+import { decodeZstandard } from './decodeZstandard.ts';
 import { endCommentsLength } from './endComments.ts';
 import { artboardManualCheckModel, openPathManualCheckModel, strokeManualCheckModel } from './manualCheckModel.ts';
 import { normalizeModel } from './normalizeModel.ts';
@@ -235,14 +235,8 @@ describe('local Illustrator structure comparison', () => {
     const facts = readIllustratorContainer(await localSource(sample.file));
     const records = tokenizeNative(facts.native);
     const lines = textLines(records);
-    expect([
-      facts.containerVersion,
-      facts.creatorVersion,
-      facts.roundtripStreamType,
-      facts.roundtripVersion,
-      facts.frameHeaderDescriptor,
-      facts.windowDescriptor,
-    ]).toStrictEqual([9, 30, 2, 30, 0, 0x58]);
+    expect([facts.frameHeaderDescriptor, facts.windowDescriptor]).toStrictEqual([0, 0x58]);
+    expect(facts.versions()).toStrictEqual({ containerVersion: 9, creatorVersion: 30, roundtripStreamType: 2, roundtripVersion: 30 });
     expect(facts.blockLengths).toStrictEqual([...Array.from({ length: sample.blocks - 1 }, () => 65_536), sample.lastLength]);
     expect(facts.pageDate).toStrictEqual(facts.applicationDate);
     expect([lines.filter(line => line === '%AI5_BeginLayer').length, records.filter(record => record.kind === 'rasterData').length]).toStrictEqual([
@@ -251,7 +245,7 @@ describe('local Illustrator structure comparison', () => {
     ]);
     const metaDataLength = endCommentsLength(facts.native);
     expect(metaDataLength).toBeGreaterThan(0);
-    expect(facts.metaData).toStrictEqual(facts.native.slice(0, metaDataLength));
+    expect(facts.metaData()).toStrictEqual(facts.native.slice(0, metaDataLength));
   });
 
   it.skipIf(exportsDirectory === undefined).each(samples)('$file keeps observed geometry and object grammar', async sample => {
@@ -277,7 +271,7 @@ describe('local Illustrator structure comparison', () => {
 
   it.skipIf(exportsDirectory === undefined).each(samples)('$file reads through the public reader', async sample => {
     const bytes = await localSource(sample.file);
-    const read = readPublicIllustratorPdf(bytes, { zstandard: decompress });
+    const read = readPublicIllustratorPdf(bytes, { zstandard: decodeZstandard });
     expect(read.nativeOrigin).toBe('artboard-bottom-left');
     expect(read.compression).toStrictEqual({ kind: 'zstandard', frameHeaderDescriptor: 0, windowDescriptor: 0x58 });
     expect(read.blockLengths).toStrictEqual([...Array.from({ length: sample.blocks - 1 }, () => 65_536), sample.lastLength]);
@@ -289,7 +283,7 @@ describe('local Illustrator structure comparison', () => {
     const reproduced = readIllustratorPdf(writeIllustratorPdf(observed.document));
     expect(reproduced.document).toStrictEqual(normalizeModel(observed.document));
     expect(stableKeys(reproduced)).toStrictEqual(stableKeys(observed));
-    expect([reproduced.containerVersion, reproduced.creatorVersion, reproduced.roundtripStreamType, reproduced.roundtripVersion]).toStrictEqual([9, 30, 2, 30]);
+    expect(reproduced.versions()).toStrictEqual({ containerVersion: 9, creatorVersion: 30, roundtripStreamType: 2, roundtripVersion: 30 });
     expect([reproduced.frameHeaderDescriptor, reproduced.windowDescriptor]).toStrictEqual([observed.frameHeaderDescriptor, observed.windowDescriptor]);
     expect(reproduced.pageDate).toStrictEqual(reproduced.applicationDate);
   });

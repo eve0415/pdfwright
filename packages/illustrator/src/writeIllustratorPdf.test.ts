@@ -411,9 +411,9 @@ describe('title', () => {
     const utf8 = [0xce, 0xa9, 0xce, 0xbc, 0xce, 0xad, 0xce, 0xb3, 0xce, 0xb1, 0x20, 0xf0, 0x9f, 0x98, 0x80];
     const line = Uint8Array.from([...encoder.encode('\r%%Title: ('), ...utf8, ...encoder.encode(')\r')]);
     const length = endCommentsLength(facts.native);
-    expect(facts.metaData).toStrictEqual(facts.native.slice(0, length));
+    expect(facts.metaData()).toStrictEqual(facts.native.slice(0, length));
     expect(latin1(facts.native.slice(length - 14, length))).toBe('%%EndComments\r');
-    const metaData = facts.metaData ?? new Uint8Array();
+    const metaData = facts.metaData() ?? new Uint8Array();
     const at = metaData.findIndex((_byte, index) => line.every((value, offset) => metaData[index + offset] === value));
     expect(metaData.slice(at, at + line.length)).toStrictEqual(line);
   });

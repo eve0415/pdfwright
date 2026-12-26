@@ -4,11 +4,11 @@ import type { TestObject } from '@pdfwright/core/testing';
 
 import { ResourceLimitError, createBudget, loadDocument, pdfDate } from '@pdfwright/core';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
-import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { syntheticTrueType } from '../../../core/src/testing/syntheticTrueType.ts';
 import { readIllustratorPdf } from '../read/readIllustratorPdf.ts';
+import { decodeZstandard } from '../testing/decodeZstandard.ts';
 import { labelCffProgram, labelTrueTypeProgram } from '../testing/labelFonts.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
@@ -588,7 +588,7 @@ describe('the whole tree', () => {
 
 // The layer items of a file the package wrote, read back.
 const readBack = (file: Uint8Array | undefined): ReadonlyArray<Item> =>
-  file === undefined ? [] : (readIllustratorPdf(file, { zstandard: decompress }).document.layers[0]?.items ?? []);
+  file === undefined ? [] : (readIllustratorPdf(file, { zstandard: decodeZstandard }).document.layers[0]?.items ?? []);
 // A coordinate to the nearest 0.001, so that literals check what was written to well within 0.01.
 const thousandths = (value: Coordinate): number => Math.round(Number(value) * 1000) / 1000 + 0;
 // The start and segment end points of a geometry.

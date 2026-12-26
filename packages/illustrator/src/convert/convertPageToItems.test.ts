@@ -7,10 +7,10 @@ import type { TestObject } from '@pdfwright/core/testing';
 import { InvalidArgumentError, createDocument, loadDocument, pdfDate, placePage, pt, rect } from '@pdfwright/core';
 import { walkGeometry } from '@pdfwright/core/inspect';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
-import { decompress } from 'fzstd';
 import { describe, expect, it, vi } from 'vitest';
 
 import { readIllustratorPdf } from '../read/readIllustratorPdf.ts';
+import { decodeZstandard } from '../testing/decodeZstandard.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { convertPageToItems } from './convertPageToItems.ts';
@@ -1368,7 +1368,7 @@ describe('convertPageToItems', () => {
 
 // The layer items of a file the package wrote, read back.
 const readBack = (file: Uint8Array | undefined): ReadonlyArray<Item> =>
-  file === undefined ? [] : (readIllustratorPdf(file, { zstandard: decompress }).document.layers[0]?.items ?? []);
+  file === undefined ? [] : (readIllustratorPdf(file, { zstandard: decodeZstandard }).document.layers[0]?.items ?? []);
 
 const geometryPoints = (geometry: PathGeometry): Array<number> =>
   geometry.subpaths.flatMap(({ start, segments }) => [

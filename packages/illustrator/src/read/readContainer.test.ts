@@ -16,12 +16,12 @@ import {
 } from '@pdfwright/core';
 import { deflateZlib } from '@pdfwright/core/codec';
 import * as fc from 'fast-check';
-import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { comparison } from '../../../core/src/testing/byteComparison.ts';
 import { attachPrivateData } from '../container/privateData.ts';
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
+import { decodeZstandard } from '../testing/decodeZstandard.ts';
 import {
   SHAPED_DATE,
   illustratorShapedPdf,
@@ -36,6 +36,7 @@ import { writeIllustratorPdfExample } from '../testing/writeIllustratorPdfExampl
 import { encodeRawFrame, encodeZstandardFrame } from '../zstd/frame.ts';
 
 import { IllustratorContainerError } from './illustratorContainerError.ts';
+import { NativeWork } from './nativeWork.ts';
 import { readIllustratorContainer, readPrivateStream } from './readContainer.ts';
 import { readIllustratorPdf } from './readIllustratorPdf.ts';
 
@@ -62,17 +63,16 @@ describe('Illustrator container reader', () => {
   it('reads the facts of a container written without the package writer', () => {
     const facts = readIllustratorContainer(
       illustratorShapedPdf({ streams: [metaStream, block], privateEntries: '/ContainerVersion 9 /NumBlock 1' }),
-      decompress,
+      decodeZstandard,
     );
-    const { pageTrimSize, pageSpotColorants, ...data } = facts;
+    const { pageTrimSize, pageSpotColorants, metaData: readMetaData, versions, work, ...data } = facts;
     expect(pageTrimSize(0)).toStrictEqual([pt(200), pt(200)]);
     expect(pageSpotColorants([0])).toStrictEqual([]);
+    expect(work).toBeInstanceOf(NativeWork);
+    expect(readMetaData()).toStrictEqual(metaData);
+    expect(versions()).toStrictEqual({ containerVersion: 9, creatorVersion: undefined, roundtripStreamType: undefined, roundtripVersion: undefined });
     expect(data).toStrictEqual({
       privateKeys: ['AIMetaData', 'AIPDFPrivateData1', 'ContainerVersion', 'NumBlock'],
-      containerVersion: 9,
-      creatorVersion: undefined,
-      roundtripStreamType: undefined,
-      roundtripVersion: undefined,
       numBlock: 1,
       privateDataHeader: undefined,
       blockLengths: [wrapped.length],
@@ -81,8 +81,8 @@ describe('Illustrator container reader', () => {
       windowDescriptor: undefined,
       pageDate: encoder.encode(SHAPED_DATE),
       applicationDate: encoder.encode(SHAPED_DATE),
-      metaData,
       native,
+
       pageCount: 1,
     });
   });
@@ -93,7 +93,7 @@ describe('Illustrator container reader', () => {
     const pieces = splitBlocks(wrapped, lengths);
     const order = [10, 2, 1, 3, 4, 5, 6, 7, 8, 9];
     const streams = order.map(index => ({ key: `AIPDFPrivateData${String(index)}`, stored: pieces[index - 1] ?? new Uint8Array() }));
-    const facts = readIllustratorContainer(illustratorShapedPdf({ streams }), decompress);
+    const facts = readIllustratorContainer(illustratorShapedPdf({ streams }), decodeZstandard);
     expect(facts.native).toStrictEqual(native);
     expect(facts.blockLengths).toStrictEqual(pieces.map(piece => piece.length));
   });
@@ -106,15 +106,15 @@ describe('Illustrator container reader', () => {
       { key: 'AIPDFPrivateData1', stored: first },
       { key: 'AIPDFPrivateData2', stored: deflateZlib(second), filter: 'FlateDecode' },
     ];
-    const facts = readIllustratorContainer(illustratorShapedPdf({ streams }), decompress);
-    expect([facts.native, facts.metaData, facts.blockLengths]).toStrictEqual([native, metaData, [first.length, second.length]]);
+    const facts = readIllustratorContainer(illustratorShapedPdf({ streams }), decodeZstandard);
+    expect([facts.native, facts.metaData(), facts.blockLengths]).toStrictEqual([native, metaData, [first.length, second.length]]);
   });
 
   // ISO 32000-1:2008, 7.3.8.2, Table 5: filters in an array are applied in order.
   it('decodes a block with a filter array in order', () => {
     const stored = deflateZlib(Uint8Array.of(wrapped.length - 1, ...wrapped, 128));
     const pdf = illustratorShapedPdf({ streams: [{ ...block, stored, dictionary: '/Filter[/FlateDecode/RunLengthDecode]' }] });
-    const facts = readIllustratorContainer(pdf, decompress);
+    const facts = readIllustratorContainer(pdf, decodeZstandard);
     expect([facts.native, facts.blockLengths]).toStrictEqual([native, [wrapped.length]]);
   });
 
@@ -124,7 +124,7 @@ describe('Illustrator container reader', () => {
       streams: [{ ...block, stored: deflateZlib(wrapped), dictionary: '/Filter 20 0 R' }],
       objects: [{ number: 20, body: '/FlateDecode' }],
     });
-    const facts = readIllustratorContainer(pdf, decompress);
+    const facts = readIllustratorContainer(pdf, decodeZstandard);
     expect([facts.native, facts.blockLengths]).toStrictEqual([native, [wrapped.length]]);
   });
 
@@ -142,7 +142,7 @@ describe('Illustrator container reader', () => {
       ],
     });
     const original = pdf.slice();
-    const facts = readIllustratorContainer(pdf, decompress);
+    const facts = readIllustratorContainer(pdf, decodeZstandard);
     expect([facts.native, facts.blockLengths, facts.privateDataHeader]).toStrictEqual([native, [header.length, wrapped.length], header]);
     facts.privateDataHeader?.fill(0);
     expect(pdf).toStrictEqual(original);
@@ -156,7 +156,7 @@ describe('Illustrator container reader', () => {
         { ...block, stored: deflateZlib(predicted), filter: 'FlateDecode', dictionary: `/DecodeParms<</Predictor 11/Columns ${String(wrapped.length)}>>` },
       ],
     });
-    const facts = readIllustratorContainer(pdf, decompress);
+    const facts = readIllustratorContainer(pdf, decodeZstandard);
     expect([facts.native, facts.blockLengths]).toStrictEqual([native, [wrapped.length]]);
   });
 
@@ -173,20 +173,20 @@ describe('Illustrator container reader', () => {
         { key: 'AIPDFPrivateData2', stored: tail },
       ],
     });
-    const facts = readIllustratorContainer(pdf, decompress);
+    const facts = readIllustratorContainer(pdf, decodeZstandard);
     expect([facts.native, facts.blockLengths]).toStrictEqual([native, [4, tail.length]]);
   });
 
   // ISO 32000-1:2008, 7.5.7: a page dictionary may be stored in an object stream, which a cross-reference stream indexes.
   it('reads a page held in an object stream', () => {
-    const facts = readIllustratorContainer(illustratorShapedPdf({ streams: [block], pageInObjectStream: true }), decompress);
+    const facts = readIllustratorContainer(illustratorShapedPdf({ streams: [block], pageInObjectStream: true }), decodeZstandard);
     expect([facts.native, facts.pageDate]).toStrictEqual([native, encoder.encode(SHAPED_DATE)]);
   });
 
   // ISO 32000-1:2008, 7.5.6: the most recent copy of each object is the one accessed from the file.
   it('reads the page-piece dictionary an incremental update replaced', () => {
     const update = [{ number: 5, body: '<</LastModified(D:20261001000000Z)/Private 6 0 R>>' }];
-    const facts = readIllustratorContainer(illustratorShapedPdf({ streams: [block], update }), decompress);
+    const facts = readIllustratorContainer(illustratorShapedPdf({ streams: [block], update }), decodeZstandard);
     expect([facts.applicationDate, facts.pageDate]).toStrictEqual([encoder.encode('D:20261001000000Z'), encoder.encode(SHAPED_DATE)]);
   });
 
@@ -200,7 +200,7 @@ describe('Illustrator container reader', () => {
     const content = Uint8Array.from({ length: 300 }, (_, index) => index % 251);
     const facts = readIllustratorContainer(
       illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(rawZstandardFrame(content, descriptor)) }] }),
-      decompress,
+      decodeZstandard,
     );
     expect([facts.native, facts.compression]).toStrictEqual([content, { kind: 'zstandard', frameHeaderDescriptor: descriptor, windowDescriptor }]);
   });
@@ -208,7 +208,7 @@ describe('Illustrator container reader', () => {
   it('refuses a Zstandard frame of four bytes at the end of the payload', () => {
     const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(Uint8Array.of(0x28, 0xb5, 0x2f, 0xfd)) }] });
     const error = thrown(() => {
-      readIllustratorContainer(pdf, decompress);
+      readIllustratorContainer(pdf, decodeZstandard);
     });
     expect(error).toBeInstanceOf(ParseError);
     expect(error).toMatchObject({ offset: 24 });
@@ -222,7 +222,7 @@ describe('Illustrator container reader', () => {
     const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(frame) }] });
     const facts = readIllustratorContainer(pdf, bytes => {
       frames.push(bytes);
-      return decompress(bytes);
+      return decodeZstandard(bytes);
     });
     expect([frames, facts.native, facts.compression]).toStrictEqual([
       [frame],
@@ -236,7 +236,7 @@ describe('Illustrator container reader', () => {
     const second = Uint8Array.of(21, 34, 55);
     const frames = Uint8Array.of(...rawZstandardFrame(first, 0x20), ...rawZstandardFrame(second, 0x00));
     const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(frames) }] });
-    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(Uint8Array.of(...first, ...second));
+    expect(readIllustratorContainer(pdf, decodeZstandard).native).toStrictEqual(Uint8Array.of(...first, ...second));
   });
 
   it('reads an ordinary Zstandard frame after a skippable frame', () => {
@@ -245,7 +245,7 @@ describe('Illustrator container reader', () => {
     const skipped = new Uint8Array(0xc0).fill(7);
     const frames = Uint8Array.of(0x50, 0x2a, 0x4d, 0x18, 0xc0, 0, 0, 0, ...skipped, ...rawZstandardFrame(content, 0x20));
     const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(frames) }] });
-    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
+    expect(readIllustratorContainer(pdf, decodeZstandard).native).toStrictEqual(content);
   });
 });
 
@@ -259,13 +259,21 @@ const refusals = [
   },
   { name: 'an Illustrator entry without LastModified', input: { streams: [block], applicationEntries: '/Private 6 0 R' }, error: ParseError },
   { name: 'a Private dictionary without private-data blocks', input: { streams: [metaStream] }, error: ValidationError },
-  { name: 'a ContainerVersion that is not an integer', input: { streams: [block], privateEntries: '/ContainerVersion 9.5' }, error: ParseError },
 ] as const satisfies Array<{ name: string; input: ShapedPdfInput; error: typeof ParseError | typeof ValidationError }>;
 
 describe('Illustrator container refusals', () => {
+  it('refuses a ContainerVersion that is not an integer when the versions are read, not before', () => {
+    const { versions, native: read } = readIllustratorContainer(
+      illustratorShapedPdf({ streams: [block], privateEntries: '/ContainerVersion 9.5' }),
+      decodeZstandard,
+    );
+    expect(read).toStrictEqual(native);
+    expect(versions).toThrow(ParseError);
+  });
+
   it.each(refusals)('refuses $name', ({ input, error }) => {
     const pdf = illustratorShapedPdf(input);
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(error);
+    expect(() => readIllustratorContainer(pdf, decodeZstandard)).toThrow(error);
   });
 
   it.each([
@@ -275,7 +283,7 @@ describe('Illustrator container refusals', () => {
     { name: 'an external-file stream', dictionary: '/F(external)', reason: 'external-stream' },
   ])('refuses $name on a private-data block', ({ dictionary, reason }) => {
     const pdf = illustratorShapedPdf({ streams: [{ ...block, dictionary }] });
-    const read = (): ContainerFacts => readIllustratorContainer(pdf, decompress);
+    const read = (): ContainerFacts => readIllustratorContainer(pdf, decodeZstandard);
     expect(read).toThrow(UnsupportedFeatureError);
     expect(read).toThrow(expect.objectContaining({ reason }));
   });
@@ -284,14 +292,14 @@ describe('Illustrator container refusals', () => {
     const pdf = illustratorShapedPdf({
       streams: [{ ...block, stored: deflateZlib(wrapped), filter: 'FlateDecode', dictionary: '/DecodeParms<</Columns/bad>>' }],
     });
-    const read = (): ContainerFacts => readIllustratorContainer(pdf, decompress);
+    const read = (): ContainerFacts => readIllustratorContainer(pdf, decodeZstandard);
     expect(read).toThrow(ParseError);
     expect(read).toThrow(expect.objectContaining({ offset: 0, reason: 'stream-filter' }));
   });
 
   it('refuses a private-data block that references a non-stream object', () => {
     const pdf = illustratorShapedPdf({ streams: [], privateEntries: '/AIPDFPrivateData1 10 0 R', objects: [{ number: 10, body: '17' }] });
-    const read = (): ContainerFacts => readIllustratorContainer(pdf, decompress);
+    const read = (): ContainerFacts => readIllustratorContainer(pdf, decodeZstandard);
     expect(read).toThrow(IllustratorContainerError);
     expect(read).toThrow(expect.objectContaining({ containerReason: 'stream-type' }));
   });
@@ -305,10 +313,10 @@ describe('Illustrator container refusals', () => {
           body: index === depth - 2 ? String(wrapped.length) : `<</Length ${String(41 + index)} 0 R>>\nstream\nq Q\nendstream`,
         })),
       });
-    const atLimit = readIllustratorContainer(pdf(32), decompress);
+    const atLimit = readIllustratorContainer(pdf(32), decodeZstandard);
     expect([atLimit.native, atLimit.blockLengths]).toStrictEqual([native, [wrapped.length]]);
     const pastLimit = pdf(33);
-    const read = (): ContainerFacts => readIllustratorContainer(pastLimit, decompress);
+    const read = (): ContainerFacts => readIllustratorContainer(pastLimit, decodeZstandard);
     expect(read).toThrow(ResourceLimitError);
     expect(read).toThrow(expect.objectContaining({ reason: 'stream-resolution-depth' }));
   });
@@ -331,10 +339,10 @@ describe('Illustrator container refusals', () => {
           },
         ],
       });
-    const atLimit = readIllustratorContainer(pdf(limit), decompress, 2 ** 40);
+    const atLimit = readIllustratorContainer(pdf(limit), decodeZstandard, 2 ** 40);
     expect([atLimit.native, atLimit.blockLengths]).toStrictEqual([native, [wrapped.length]]);
     const pastLimit = pdf(limit + 1);
-    const read = (): ContainerFacts => readIllustratorContainer(pastLimit, decompress, 2 ** 40);
+    const read = (): ContainerFacts => readIllustratorContainer(pastLimit, decodeZstandard, 2 ** 40);
     expect(read).toThrow(ResourceLimitError);
     expect(read).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
@@ -353,7 +361,7 @@ describe('private-data block key length', () => {
 
   it.each(['', '/NumBlock 1'])('reads a 127-byte block key and refuses a 128-byte block key with entries "%s"', privateEntries => {
     const atLimit = illustratorShapedPdf({ streams: [{ ...block, key: limitKey }], privateEntries: `${privateEntries} / 7 /AIPDFPrivateData1#00 8` });
-    const facts = readIllustratorContainer(atLimit, decompress);
+    const facts = readIllustratorContainer(atLimit, decodeZstandard);
     const keys = [`AIPDFPrivateData${blockKeyOf(127)}`, ...(privateEntries === '' ? [] : ['NumBlock']), '', 'AIPDFPrivateData1\0'];
     expect([facts.privateKeys, facts.blockLengths, facts.native]).toStrictEqual([keys, [wrapped.length], native]);
 
@@ -364,11 +372,11 @@ describe('private-data block key length', () => {
       ],
       privateEntries,
     });
-    expect(() => readIllustratorContainer(mixed, decompress)).toThrow(IllustratorContainerError);
-    expect(() => readIllustratorContainer(mixed, decompress)).toThrow(expect.objectContaining({ containerReason: 'block-spelling' }));
+    expect(() => readIllustratorContainer(mixed, decodeZstandard)).toThrow(IllustratorContainerError);
+    expect(() => readIllustratorContainer(mixed, decodeZstandard)).toThrow(expect.objectContaining({ containerReason: 'block-spelling' }));
 
     const pastLimit = illustratorShapedPdf({ streams: [{ ...block, key: longKey }], privateEntries });
-    const read = () => readIllustratorContainer(pastLimit, decompress);
+    const read = () => readIllustratorContainer(pastLimit, decodeZstandard);
     expect(read).toThrow(IllustratorContainerError);
     expect(read).toThrow(expect.objectContaining({ containerReason: 'block-numbering' }));
   });
@@ -378,7 +386,7 @@ describe('private-data block key length', () => {
     { name: 'a block is not a stream', otherEntries: `/${longKey} 17 /NumBlock 1` },
   ])('refuses a 128-byte block key before checking whether $name', ({ otherEntries }) => {
     const pdf = illustratorShapedPdf({ streams: [{ key: 'AIMetaData', stored: wrapped }], privateEntries: otherEntries });
-    const read = () => readIllustratorContainer(pdf, decompress);
+    const read = () => readIllustratorContainer(pdf, decodeZstandard);
     expect(read).toThrow(IllustratorContainerError);
     expect(read).toThrow(expect.objectContaining({ containerReason: 'block-numbering' }));
   });
@@ -396,7 +404,7 @@ describe('NumBlock', () => {
     { name: 'three blocks written out of order', indices: ['3', '1', '2'], numBlock: '3' },
   ])('reads $name that NumBlock counts', ({ indices, numBlock }) => {
     const pdf = illustratorShapedPdf({ streams: blockStreams(indices), privateEntries: `/NumBlock ${numBlock}` });
-    const facts = readIllustratorContainer(pdf, decompress);
+    const facts = readIllustratorContainer(pdf, decodeZstandard);
     expect(facts.numBlock).toBe(Number(numBlock));
     // The wrapped frame takes 330 bytes, and its one raw block holds the content as stored, so blocks joined in any other order decode to other bytes.
     expect(facts.blockLengths).toStrictEqual([100, 100, 130]);
@@ -419,7 +427,7 @@ describe('NumBlock', () => {
     const calls: Array<Uint8Array> = [];
     const zstandard = (frame: Uint8Array): Uint8Array => {
       calls.push(frame);
-      return decompress(frame);
+      return decodeZstandard(frame);
     };
     expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(ParseError);
     expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(/NumBlock/u);
@@ -430,8 +438,8 @@ describe('NumBlock', () => {
     // Reading block 3 would raise UnsupportedFeatureError for its filter, so a ParseError shows the count was checked first.
     const streams = [...blockStreams(['1']), { key: 'AIPDFPrivateData3', stored: pieces[2] ?? new Uint8Array(), filter: 'Unknown' }];
     const pdf = illustratorShapedPdf({ streams, privateEntries: '/NumBlock 3' });
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(IllustratorContainerError);
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(expect.objectContaining({ containerReason: 'block-numbering' }));
+    expect(() => readIllustratorContainer(pdf, decodeZstandard)).toThrow(IllustratorContainerError);
+    expect(() => readIllustratorContainer(pdf, decodeZstandard)).toThrow(expect.objectContaining({ containerReason: 'block-numbering' }));
   });
 
   // The dictionary as read keeps only the last of a repeated key, so blocks 1, 1, 2 and 3 read as three blocks numbered 1 to 3.
@@ -449,7 +457,7 @@ describe('NumBlock', () => {
     const calls: Array<Uint8Array> = [];
     const zstandard = (frame: Uint8Array): Uint8Array => {
       calls.push(frame);
-      return decompress(frame);
+      return decodeZstandard(frame);
     };
     expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(ParseError);
     expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(/NumBlock/u);
@@ -462,7 +470,7 @@ describe('NumBlock', () => {
     { name: 'the page that holds Private directly', input: { pieceInfo: `<< /Illustrator << ${countedPrivate} >> >>/Rotate 0/Rotate 0` } },
   ])('reads counted blocks when a key other than a block key is repeated in $name', ({ input }) => {
     const pdf = illustratorShapedPdf({ streams: blockStreams(['1', '2', '3']), ...input });
-    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
+    expect(readIllustratorContainer(pdf, decodeZstandard).native).toStrictEqual(content);
   });
 
   // Each malformed name in the page, which the load reads, is a warning: 1,024 leave the document's warnings whole, and 1,025 cut them short at 1,024, after which a repeated block key could have gone unreported.
@@ -481,7 +489,7 @@ describe('NumBlock', () => {
         privateEntries,
         pieceInfo: `<< /Illustrator 5 0 R >>/Junk[${'/A#zz '.repeat(names)}]`,
       });
-      const error = thrown(() => readIllustratorContainer(pdf, decompress));
+      const error = thrown(() => readIllustratorContainer(pdf, decodeZstandard));
       expect(error === undefined ? 'read' : [error.name, error instanceof IllustratorContainerError ? error.containerReason : undefined]).toStrictEqual(
         outcome,
       );
@@ -530,7 +538,7 @@ describe('NumBlock', () => {
       pieceInfo: `<< /Illustrator 5 0 R >>/Junk[${'/A#zz '.repeat(1025)}]`,
       objects: [{ number: 20, body: '17' }],
     });
-    const error = thrown(() => readIllustratorContainer(pdf, decompress, 0));
+    const error = thrown(() => readIllustratorContainer(pdf, decodeZstandard, 0));
     const field =
       error instanceof IllustratorContainerError
         ? error.containerReason
@@ -568,7 +576,7 @@ describe('NumBlock', () => {
     },
   ])('checks counted block keys beside $name', ({ blocks, extra, outcome }) => {
     const pdf = illustratorShapedPdf({ streams: blockStreams(blocks), privateEntries: `/NumBlock 3 ${extra}` });
-    const error = thrown(() => readIllustratorContainer(pdf, decompress));
+    const error = thrown(() => readIllustratorContainer(pdf, decodeZstandard));
     expect(
       error === undefined ? 'read' : [error.name, error instanceof IllustratorContainerError ? error.containerReason : undefined, error.message],
     ).toStrictEqual(outcome);
@@ -588,7 +596,7 @@ describe('NumBlock', () => {
     const calls: Array<Uint8Array> = [];
     const zstandard = (frame: Uint8Array): Uint8Array => {
       calls.push(frame);
-      return decompress(frame);
+      return decodeZstandard(frame);
     };
     expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(ParseError);
     expect(calls).toHaveLength(0);
@@ -605,13 +613,13 @@ describe('NumBlock', () => {
       ],
     });
   it('reads a PieceInfo dictionary reached through a reference to a reference', () => {
-    expect(readIllustratorContainer(chained('/AIPDFPrivateData1 10 0 R /NumBlock 1'), decompress).native).toStrictEqual(content);
+    expect(readIllustratorContainer(chained('/AIPDFPrivateData1 10 0 R /NumBlock 1'), decodeZstandard).native).toStrictEqual(content);
   });
 
   it('refuses a block key repeated in a Private dictionary held directly by a PieceInfo dictionary reached through two references', () => {
     const pdf = chained('/AIPDFPrivateData1 10 0 R /AIPDFPrivateData1 10 0 R /NumBlock 1');
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(ParseError);
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(/NumBlock/u);
+    expect(() => readIllustratorContainer(pdf, decodeZstandard)).toThrow(ParseError);
+    expect(() => readIllustratorContainer(pdf, decodeZstandard)).toThrow(/NumBlock/u);
   });
 
   it('reads counted blocks when a block key is repeated in another object', () => {
@@ -620,7 +628,7 @@ describe('NumBlock', () => {
       privateEntries: '/NumBlock 3',
       pieceInfo: '<< /Illustrator 5 0 R /Other << /AIPDFPrivateData1 1 /AIPDFPrivateData1 2 >> >>',
     });
-    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
+    expect(readIllustratorContainer(pdf, decodeZstandard).native).toStrictEqual(content);
   });
 
   // EF BB BF is the UTF-8 byte order mark, so these names are AIPDFPrivateData1 behind three more bytes: a different name, which a decoder that drops the mark reads as block 1.
@@ -638,7 +646,7 @@ describe('NumBlock', () => {
     },
   ])('reads counted blocks beside a name that is a block key behind a byte order mark in $name', ({ input }) => {
     const pdf = illustratorShapedPdf(input);
-    const facts = readIllustratorContainer(pdf, decompress);
+    const facts = readIllustratorContainer(pdf, decodeZstandard);
     expect(facts.blockLengths).toStrictEqual(pieces.map(piece => piece.length));
     expect(facts.native).toStrictEqual(content);
   });
@@ -656,7 +664,7 @@ const recording = (): Recording => {
     calls,
     zstandard: frame => {
       calls.push(frame);
-      return decompress(frame);
+      return decodeZstandard(frame);
     },
   };
 };
@@ -683,7 +691,10 @@ describe('private-data key spellings and layouts', () => {
       undefined,
       1,
     ]);
-    expect([facts.containerVersion, facts.roundtripStreamType, facts.roundtripVersion, facts.numBlock]).toStrictEqual([12, 2, 24, 3]);
+    expect([facts.versions(), facts.numBlock]).toStrictEqual([
+      { containerVersion: 12, creatorVersion: undefined, roundtripStreamType: 2, roundtripVersion: 24 },
+      3,
+    ]);
   });
 
   it.each(['AIPrivateData', 'AIPDFPrivateData'] as const)(
@@ -706,14 +717,14 @@ describe('private-data key spellings and layouts', () => {
 
   it('reads a header layout whose wrapper runs on from block 2 into block 3', () => {
     const pdf = illustratorShapedPdf({ streams: privateDataBlocks('AIPrivateData', [header, ...splitBlocks(zlibWrapped(native), [7])]) });
-    const facts = readIllustratorContainer(pdf, decompress);
+    const facts = readIllustratorContainer(pdf, decodeZstandard);
     expect([facts.native, facts.privateDataHeader]).toStrictEqual([native, header]);
   });
 
   it('reports a truncated Zstandard frame after a text header at its offset in the joined blocks', () => {
     const pdf = illustratorShapedPdf({ streams: privateDataBlocks('AIPrivateData', [header, zstandardWrapped(Uint8Array.of(0x28, 0xb5, 0x2f, 0xfd))]) });
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(ParseError);
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(expect.objectContaining({ offset: header.length + 24 }));
+    expect(() => readIllustratorContainer(pdf, decodeZstandard)).toThrow(ParseError);
+    expect(() => readIllustratorContainer(pdf, decodeZstandard)).toThrow(expect.objectContaining({ offset: header.length + 24 }));
   });
 
   it.each([
@@ -750,8 +761,8 @@ describe('private-data key spellings and layouts', () => {
     { name: 'with NumBlock', privateEntries: '/AIPrivateData2 10 0 R /NumBlock 2' },
   ])('refuses two block keys that name one stream object, $name, before reading a block', ({ privateEntries }) => {
     const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPrivateData1', stored: zlibWrapped(native), filter: 'Unknown' }], privateEntries });
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(IllustratorContainerError);
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(expect.objectContaining({ containerReason: 'block-reference' }));
+    expect(() => readIllustratorContainer(pdf, decodeZstandard)).toThrow(IllustratorContainerError);
+    expect(() => readIllustratorContainer(pdf, decodeZstandard)).toThrow(expect.objectContaining({ containerReason: 'block-reference' }));
   });
 
   // The payload after each wrapper is cut short, so the error offset is the end of the joined blocks whichever block the wrapper starts.
@@ -779,8 +790,8 @@ describe('private-data key spellings and layouts', () => {
         { key: 'AIPrivateData2', stored: new Uint8Array(), filter: 'Unknown' },
       ],
     });
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(IllustratorContainerError);
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(expect.objectContaining({ containerReason: 'block-spelling' }));
+    expect(() => readIllustratorContainer(pdf, decodeZstandard)).toThrow(IllustratorContainerError);
+    expect(() => readIllustratorContainer(pdf, decodeZstandard)).toThrow(expect.objectContaining({ containerReason: 'block-spelling' }));
   });
 
   it('refuses a repeated AIPrivateData key before decoding', () => {
@@ -799,7 +810,7 @@ describe('private-data key spellings and layouts', () => {
       streams: [...privateDataBlocks('AIPrivateData', zstandardLayout), { key: '#EF#BB#BFAIPrivateData1', stored: encoder.encode('other') }],
       privateEntries: '/NumBlock 3',
     });
-    const facts = readIllustratorContainer(pdf, decompress);
+    const facts = readIllustratorContainer(pdf, decodeZstandard);
     expect([facts.native, facts.privateKeys]).toStrictEqual([
       content,
       ['AIPrivateData1', 'AIPrivateData2', 'AIPrivateData3', '\uFEFFAIPrivateData1', 'NumBlock'],
@@ -815,14 +826,145 @@ describe('maxNativeBytes', () => {
   ])('reads $name native data of exactly maxNativeBytes and refuses one byte less', ({ stored, expected }) => {
     const { length } = expected;
     const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPrivateData1', stored }] });
-    expect(readIllustratorContainer(pdf, decompress, length).native).toStrictEqual(expected);
-    expect(() => readIllustratorContainer(pdf, decompress, length - 1)).toThrow(ResourceLimitError);
-    expect(() => readIllustratorContainer(pdf, decompress, length - 1)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
+    expect(readIllustratorContainer(pdf, decodeZstandard, length).native).toStrictEqual(expected);
+    expect(() => readIllustratorContainer(pdf, decodeZstandard, length - 1)).toThrow(ResourceLimitError);
+    expect(() => readIllustratorContainer(pdf, decodeZstandard, length - 1)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
+  });
+
+  // RFC 8878, 3.1.1.1.1 and 3.1.1.1.4: descriptor 0xa0 gives a single-segment frame a four-byte content size, here the count the block holds plus 1000.
+  const overstated = (count: number): Uint8Array => {
+    const frame = rawZstandardFrame(content.subarray(0, count), 0xa0);
+    new DataView(frame.buffer).setUint32(5, count + 1000, true);
+    return frame;
+  };
+  // RFC 8878, 3.1.2: a skippable frame of two bytes.
+  const skippable = [0x5f, 0x2a, 0x4d, 0x18, 2, 0, 0, 0, 9, 9];
+  const declaring = rawZstandardFrame(content.subarray(0, 200), 0xa0);
+  const undeclared = rawZstandardFrame(content.subarray(0, 200), 0x00);
+  it.each([
+    { name: 'a frame', frame: overstated(200), limit: 1199 },
+    { name: 'a frame followed by other bytes', frame: Uint8Array.of(...overstated(200), 1, 2, 3), limit: 1199 },
+    { name: 'a frame whose blocks are cut short', frame: overstated(200).subarray(0, 50), limit: 1199 },
+    { name: 'a frame after a skippable one', frame: Uint8Array.of(...skippable, ...overstated(200)), limit: 1199 },
+    { name: 'two frames, the first within the limit alone', frame: Uint8Array.of(...declaring, ...declaring), limit: 399 },
+    { name: 'a frame after one that declares no size', frame: Uint8Array.of(...undeclared, ...declaring), limit: 199 },
+  ])('refuses $name declaring one byte more than maxNativeBytes before calling the decoder', ({ frame, limit }) => {
+    const { calls, zstandard } = recording();
+    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPrivateData1', stored: zstandardWrapped(frame) }] });
+    const read = (maxNativeBytes: number) => () => readIllustratorContainer(pdf, zstandard, maxNativeBytes);
+    expect(read(limit)).toThrow(ResourceLimitError);
+    expect(read(limit)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
+    expect(calls).toHaveLength(0);
+    thrown(read(limit + 1));
+    expect(calls).toStrictEqual([frame]);
+  });
+
+  it('gives the decoder maxNativeBytes and refuses a longer result from a frame that declares no size', () => {
+    const limits: Array<number> = [];
+    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPrivateData1', stored: zstandardWrapped(undeclared) }] });
+    const read = (maxNativeBytes: number) => () =>
+      readIllustratorContainer(
+        pdf,
+        (frame, maxOutputBytes) => {
+          limits.push(maxOutputBytes);
+          return decodeZstandard(frame);
+        },
+        maxNativeBytes,
+      );
+    expect(read(200)().native).toStrictEqual(content.subarray(0, 200));
+    expect(read(199)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
+    expect(limits).toStrictEqual([200, 199]);
   });
 
   it.each([-1, 1.5, Number.NaN])('refuses a maxNativeBytes of %s', limit => {
     const pdf = illustratorShapedPdf({ streams: [block] });
-    expect(() => readIllustratorContainer(pdf, decompress, limit)).toThrow(InvalidArgumentError);
+    expect(() => readIllustratorContainer(pdf, decodeZstandard, limit)).toThrow(InvalidArgumentError);
+  });
+});
+
+const pdfOf = (...stored: ReadonlyArray<Uint8Array>): Uint8Array =>
+  illustratorShapedPdf({ streams: stored.map((bytes, index) => ({ key: `AIPrivateData${String(index + 1)}`, stored: bytes })) });
+
+// The native data is far longer than its compressed form, so that decompressing it needs more than any call on the document.
+describe('limits on decompressing the native data', () => {
+  const size = 100_000;
+  const content = new Uint8Array(size);
+  const undeclared = zstandardWrapped(encodeZstandardFrame(content));
+  const zlib = zlibWrapped(content);
+  const declared = zstandardWrapped(rawZstandardFrame(content, 0xa0));
+
+  // The joined blocks are held throughout. inflateZlib grows its buffer to 131,072 bytes and copies the data out of it, and a Zstandard decoder gives back the data alone.
+  it.each([
+    { name: 'zlib data', stored: zlib, peak: zlib.length + 131_072 + size },
+    { name: 'a Zstandard frame that declares its size', stored: declared, peak: declared.length + size },
+    { name: 'a Zstandard frame that declares no size', stored: undeclared, peak: undeclared.length + size },
+  ])('holds the blocks and buffers of $name and then the native data alone', ({ stored, peak }) => {
+    const pdf = pdfOf(stored);
+    const read = (maxHeldBytes: number) => () => readIllustratorContainer(pdf, decodeZstandard, undefined, { maxHeldBytes });
+    const { native: decompressed, work } = read(peak)();
+    expect(decompressed).toStrictEqual(content);
+    expect(work.room()).toMatchObject({ bytes: peak - size, option: 'maxHeldBytes' });
+    expect(read(peak - 1)).toThrow(ResourceLimitError);
+    expect(read(peak - 1)).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+  });
+
+  it('holds the text header it returns beside the native data', () => {
+    const header = privateDataTextHeader();
+    const { work } = readIllustratorContainer(pdfOf(header, zlib), undefined, undefined, { maxHeldBytes: 1_000_000 });
+    expect(work.room()).toMatchObject({ bytes: 1_000_000 - header.length - size });
+  });
+
+  it.each([
+    { name: 'zlib data', stored: zlib },
+    { name: 'a Zstandard frame that declares its size', stored: declared },
+    { name: 'a Zstandard frame that declares no size', stored: undeclared },
+  ])('counts each byte of $name once as processed', ({ stored }) => {
+    const { work } = readIllustratorContainer(pdfOf(stored), decodeZstandard, undefined, { maxProcessedBytes: 1_000_000 });
+    expect(work.room()).toMatchObject({ bytes: 1_000_000 - size, option: 'maxProcessedBytes' });
+  });
+
+  it.each([
+    { name: 'maxNativeBytes', load: { maxHeldBytes: 1_000_000 }, maxNativeBytes: size, refusal: { illustratorReason: 'max-native-bytes' } },
+    { name: 'maxHeldBytes', load: { maxHeldBytes: undeclared.length + size }, maxNativeBytes: 1_000_000, refusal: { reason: 'max-held-bytes' } },
+    { name: 'maxProcessedBytes', load: { maxProcessedBytes: size }, maxNativeBytes: 1_000_000, refusal: { reason: 'max-processed-bytes' } },
+  ])('gives the decoder what $name leaves room for and names it when the decoder throws or returns more', ({ name, load, maxNativeBytes, refusal }) => {
+    const limits: Array<number> = [];
+    const read = (extra: number, failure?: Error) => () =>
+      readIllustratorContainer(
+        pdfOf(undeclared),
+        (_, maxOutputBytes) => {
+          limits.push(maxOutputBytes);
+          if (failure !== undefined) {
+            throw failure;
+          }
+          return new Uint8Array(maxOutputBytes + extra);
+        },
+        maxNativeBytes,
+        load,
+      );
+    expect(read(0)().native).toStrictEqual(content);
+    expect(read(1)).toThrow(ResourceLimitError);
+    expect(read(1)).toThrow(expect.objectContaining(refusal));
+    const cause = new Error('too long');
+    const error = thrown(read(0, cause));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ illustratorReason: 'native-zstandard', cause });
+    expect(error?.message).toContain(name);
+    expect(limits).toStrictEqual([size, size, size, size]);
+  });
+
+  it('gives the decoder the room there was before the declared size was held', () => {
+    const limits: Array<number> = [];
+    readIllustratorContainer(
+      pdfOf(declared),
+      (frame, maxOutputBytes) => {
+        limits.push(maxOutputBytes);
+        return decodeZstandard(frame);
+      },
+      undefined,
+      { maxHeldBytes: declared.length + size + 1 },
+    );
+    expect(limits).toStrictEqual([size + 1]);
   });
 });
 
@@ -854,17 +996,17 @@ describe('private-data block bytes', () => {
     { name: 'mixed', storages: ['flate', 'raw', 'flate'] as const },
   ])('reads $name blocks that total exactly the limit and refuses one byte more', ({ storages }) => {
     const atLimit = container(limit, storages);
-    const facts = readIllustratorContainer(atLimit.pdf, decompress, maxNativeBytes);
+    const facts = readIllustratorContainer(atLimit.pdf, decodeZstandard, maxNativeBytes);
     expect([facts.native, facts.blockLengths]).toStrictEqual([native, atLimit.lengths]);
     const past = container(limit + 1, storages).pdf;
-    expect(() => readIllustratorContainer(past, decompress, maxNativeBytes)).toThrow(ResourceLimitError);
-    expect(() => readIllustratorContainer(past, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
+    expect(() => readIllustratorContainer(past, decodeZstandard, maxNativeBytes)).toThrow(ResourceLimitError);
+    expect(() => readIllustratorContainer(past, decodeZstandard, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 
   it('refuses blocks that are each under the limit and together over it', () => {
     const { pdf, lengths } = container(limit + 1, ['raw', 'raw', 'raw']);
     expect(lengths.every(length => length < limit)).toBe(true);
-    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
+    expect(() => readIllustratorContainer(pdf, decodeZstandard, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 
   it('charges Identity Crypt block bytes against the allowance for the next block', () => {
@@ -876,14 +1018,14 @@ describe('private-data block bytes', () => {
           { ...block, key: 'AIPDFPrivateData2' },
         ],
       });
-    const atLimit = readIllustratorContainer(pdf(0), decompress, maxNativeBytes);
+    const atLimit = readIllustratorContainer(pdf(0), decodeZstandard, maxNativeBytes);
     expect([atLimit.native, atLimit.blockLengths]).toStrictEqual([native, [headerSize, wrapped.length]]);
     expect(atLimit.privateDataHeader === undefined ? undefined : comparison(atLimit.privateDataHeader, new Uint8Array(headerSize).fill(0x25))).toStrictEqual([
       headerSize,
       -1,
     ]);
     const pastLimit = pdf(1);
-    const read = (): ContainerFacts => readIllustratorContainer(pastLimit, decompress, maxNativeBytes);
+    const read = (): ContainerFacts => readIllustratorContainer(pastLimit, decodeZstandard, maxNativeBytes);
     expect(read).toThrow(ResourceLimitError);
     expect(read).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
@@ -897,8 +1039,8 @@ describe('private-data block bytes', () => {
       { key: 'AIPDFPrivateData3', stored: Uint8Array.of(1, 2, 3, 4), filter: 'FlateDecode' },
     ];
     const pdf = illustratorShapedPdf({ streams });
-    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(ResourceLimitError);
-    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
+    expect(() => readIllustratorContainer(pdf, decodeZstandard, maxNativeBytes)).toThrow(ResourceLimitError);
+    expect(() => readIllustratorContainer(pdf, decodeZstandard, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 
   it('caps RunLengthDecode at the remaining block budget before later runs are read', () => {
@@ -912,10 +1054,10 @@ describe('private-data block bytes', () => {
         ],
       });
     // ISO 32000-1:2008, 7.4.5: a literal run holds one more byte than its length code, 128 marks EOD, and 129 starts a repeat that needs another byte.
-    const atLimit = readIllustratorContainer(pdf(Uint8Array.of(wrapped.length - 1, ...wrapped, 128)), decompress, maxNativeBytes);
+    const atLimit = readIllustratorContainer(pdf(Uint8Array.of(wrapped.length - 1, ...wrapped, 128)), decodeZstandard, maxNativeBytes);
     expect([atLimit.native, atLimit.blockLengths]).toStrictEqual([native, [header.length, wrapped.length]]);
     const past = pdf(Uint8Array.of(wrapped.length, ...wrapped, 0x41, 129));
-    const read = (): ContainerFacts => readIllustratorContainer(past, decompress, maxNativeBytes);
+    const read = (): ContainerFacts => readIllustratorContainer(past, decodeZstandard, maxNativeBytes);
     expect(read).toThrow(ResourceLimitError);
     expect(read).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
@@ -935,14 +1077,14 @@ describe('private-data block bytes', () => {
     const pdf = (header: Uint8Array): Uint8Array =>
       illustratorShapedPdf({ streams: [{ ...block, stored: header }, { ...block, key: 'AIPDFPrivateData2' }, ...emptyBlocks] });
     const header = new Uint8Array(limit - wrapped.length - charged).fill(0x25);
-    const atLimit = readIllustratorContainer(pdf(header), decompress, maxNativeBytes);
+    const atLimit = readIllustratorContainer(pdf(header), decodeZstandard, maxNativeBytes);
     expect([atLimit.native, atLimit.privateDataHeader, atLimit.blockLengths]).toStrictEqual([
       native,
       header,
       [header.length, wrapped.length, ...emptyBlocks.map(() => 0)],
     ]);
     const pastLimit = pdf(new Uint8Array(header.length + 1).fill(0x25));
-    const read = (): ContainerFacts => readIllustratorContainer(pastLimit, decompress, maxNativeBytes);
+    const read = (): ContainerFacts => readIllustratorContainer(pastLimit, decodeZstandard, maxNativeBytes);
     expect(read).toThrow(ResourceLimitError);
     expect(read).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
@@ -986,18 +1128,20 @@ describe('private-data block bytes', () => {
 
   it('refuses a Flate block that inflates past the limit on its own', () => {
     const pdf = illustratorShapedPdf({ streams: filtered([new Uint8Array(limit + 1).fill(0x41)], ['flate']) });
-    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
+    expect(() => readIllustratorContainer(pdf, decodeZstandard, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
   });
 
   it('reads Flate metadata of exactly the limit', () => {
-    const { metaData } = readIllustratorContainer(withMetadata(limit), decompress, maxNativeBytes);
-    expect(metaData === undefined ? undefined : comparison(metaData, new Uint8Array(limit))).toStrictEqual([limit, -1]);
+    const read = readIllustratorContainer(withMetadata(limit), decodeZstandard, maxNativeBytes).metaData();
+    expect(read === undefined ? undefined : comparison(read, new Uint8Array(limit))).toStrictEqual([limit, -1]);
   });
 
   it('refuses Flate metadata one byte past the limit', () => {
     const pdf = withMetadata(limit + 1);
-    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(ResourceLimitError);
-    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
+    expect(() => readIllustratorContainer(pdf, decodeZstandard, maxNativeBytes).metaData()).toThrow(ResourceLimitError);
+    expect(() => readIllustratorContainer(pdf, decodeZstandard, maxNativeBytes).metaData()).toThrow(
+      expect.objectContaining({ illustratorReason: 'max-native-bytes' }),
+    );
   });
 });
 
@@ -1029,17 +1173,27 @@ describe('properties', () => {
           const document = createDocument();
           const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
           attachPrivateData(document, [page], { native: { bytes, metaDataLength }, lastModified: date, options: { compression } });
-          const facts = readIllustratorContainer(document.save().toBytes(), decompress);
+          const facts = readIllustratorContainer(document.save().toBytes(), decodeZstandard);
           const frame = compression === 'zstandard' ? encodeZstandardFrame(bytes) : encodeRawFrame(bytes);
           const total = 20 + frame.length;
           const lengths = Array.from({ length: Math.ceil(total / 65_536) }, (_, index) => Math.min(65_536, total - index * 65_536));
           expect(comparison(facts.native, bytes)).toStrictEqual([bytes.byteLength, -1]);
-          expect(facts.metaData === undefined ? undefined : comparison(facts.metaData, bytes.subarray(0, metaDataLength))).toStrictEqual([metaDataLength, -1]);
+          const metaData = facts.metaData();
+          expect(metaData === undefined ? undefined : comparison(metaData, bytes.subarray(0, metaDataLength))).toStrictEqual([metaDataLength, -1]);
           expect(facts.blockLengths).toStrictEqual(lengths);
         },
       ),
     );
   });
+});
+
+// The facts with what their functions read in place of the functions.
+const called = (facts: ContainerFacts) => ({
+  ...facts,
+  pageTrimSize: facts.pageTrimSize(0),
+  pageSpotColorants: facts.pageSpotColorants([0]),
+  metaData: facts.metaData(),
+  versions: facts.versions(),
 });
 
 it('borrows segmented private-data blocks through the allowance check and reads the same native payload', () => {
@@ -1055,14 +1209,10 @@ it('borrows segmented private-data blocks through the allowance check and reads 
   const tooLarge = () => readPrivateStream(loaded, reference, 'AIPDFPrivateData1', stored.length - 1);
   expect(tooLarge).toThrow(ResourceLimitError);
   expect(tooLarge).toThrow(expect.objectContaining({ illustratorReason: 'max-native-bytes' }));
-  const loadedParts = readIllustratorContainer(cuts, decompress);
-  const singleParts = readIllustratorContainer(pdf, decompress);
-  expect({ ...loadedParts, pageTrimSize: loadedParts.pageTrimSize(0), pageSpotColorants: loadedParts.pageSpotColorants([0]) }).toStrictEqual({
-    ...singleParts,
-    pageTrimSize: singleParts.pageTrimSize(0),
-    pageSpotColorants: singleParts.pageSpotColorants([0]),
-  });
+  const loadedParts = readIllustratorContainer(cuts, decodeZstandard);
+  const singleParts = readIllustratorContainer(pdf, decodeZstandard);
+  expect(called(loadedParts)).toStrictEqual(called(singleParts));
   const artwork = writeIllustratorPdfExample();
   const parts = Array.from({ length: Math.ceil(artwork.length / 17) }, (_, index) => artwork.subarray(index * 17, (index + 1) * 17));
-  expect(readIllustratorPdf(parts, { zstandard: decompress })).toStrictEqual(readIllustratorPdf(artwork, { zstandard: decompress }));
+  expect(readIllustratorPdf(parts, { zstandard: decodeZstandard })).toStrictEqual(readIllustratorPdf(artwork, { zstandard: decodeZstandard }));
 });

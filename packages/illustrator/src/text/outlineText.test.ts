@@ -18,11 +18,11 @@ import {
   rect,
 } from '@pdfwright/core';
 import { renderPage } from '@pdfwright/core/render';
-import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { syntheticTrueType } from '../../../core/src/testing/syntheticTrueType.ts';
 import { readIllustratorPdf } from '../read/readIllustratorPdf.ts';
+import { decodeZstandard } from '../testing/decodeZstandard.ts';
 import { labelCff, labelTrueType } from '../testing/labelFonts.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
@@ -178,7 +178,7 @@ describe('outlineText', () => {
 
   it('writes the label as a group of paths, a glyph of several contours a compound path, that reads back as cubic curves at the same points in the same order', () => {
     const bytes = write([outlined(TRUE_TYPE, 'o=x̣́', { fontSize: 16, matrix: [1, 0, 0, 1, 10, 20], fill: BLACK })]);
-    const read = readIllustratorPdf(bytes, { zstandard: decompress });
+    const read = readIllustratorPdf(bytes, { zstandard: decodeZstandard });
     const written = (...subpaths: ReadonlyArray<readonly [Point, ReadonlyArray<Segment>]>): PathItem => ({
       kind: 'path',
       locked: false,
@@ -288,7 +288,7 @@ describe('outlineText', () => {
     ]);
     const strokedOnly = outlined(TRUE_TYPE, 'o', { fontSize: 16, matrix: [1, 0, 0, 1, 0, 0], stroke });
     expect(strokedOnly.items.map(item => (item.kind === 'path' ? [item.fill, item.stroke] : []))).toStrictEqual([[undefined, stroke]]);
-    expect(readIllustratorPdf(write([strokedOnly]), { zstandard: decompress }).document.layers[0]?.items).toMatchObject([
+    expect(readIllustratorPdf(write([strokedOnly]), { zstandard: decodeZstandard }).document.layers[0]?.items).toMatchObject([
       { kind: 'group', items: [{ kind: 'path', stroke: { paint: stroke.paint, width: 0.25 } }] },
     ]);
   });
@@ -314,7 +314,7 @@ describe('outlineText', () => {
     const group = outlined(TRUE_TYPE, 'o', { fontSize: 16, matrix: [0, 2, -2, 0, 50, 10], stroke });
     const written = { paint: BLACK.paint, width: 0.5, ...style, dash: { array: [6, 1], phase: 1.5 } };
     expect(group.items.map(item => (item.kind === 'path' ? item.stroke : undefined))).toStrictEqual([written]);
-    expect(readIllustratorPdf(write([group]), { zstandard: decompress }).document.layers[0]?.items).toMatchObject([
+    expect(readIllustratorPdf(write([group]), { zstandard: decodeZstandard }).document.layers[0]?.items).toMatchObject([
       { kind: 'group', items: [{ kind: 'path', stroke: written }] },
     ]);
   });

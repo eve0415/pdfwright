@@ -1,7 +1,7 @@
 import type { RasterItem } from '../model/illustratorDocument.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 
-import { ParseError, UnsupportedFeatureError } from '@pdfwright/core';
+import { ParseError, ResourceLimitError, UnsupportedFeatureError } from '@pdfwright/core';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -9,7 +9,8 @@ import { escapeNativeString } from '../native/nativeString.ts';
 import { createNativeWriter } from '../native/nativeWriter.ts';
 import { writeRaster } from '../native/writeRaster.ts';
 
-import { matchLiteralLine, parseNativeLiteral, tokenizeNative } from './nativeTokenizer.ts';
+import { NativeScanner, matchLiteralLine, parseNativeLiteral, tokenizeNative } from './nativeTokenizer.ts';
+import { NativeWork } from './nativeWork.ts';
 
 const lines = (records: ReadonlyArray<NativeRecord>): Array<string> => records.flatMap(record => (record.kind === 'line' ? [record.text] : []));
 const encoder = new TextEncoder();
@@ -234,6 +235,32 @@ describe('native tokenizer', () => {
   });
 });
 
+const literalOf = (length: number): string => `(${'a'.repeat(length - 2)})`;
+const lineUnder = (line: string, maxHeldBytes: number) => (): string => {
+  const work = new NativeWork({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxHeldBytes, stop: undefined });
+  const scanner = new NativeScanner(encoder.encode(`${line}\r`), work);
+  scanner.advance();
+  return scanner.text;
+};
+
+describe('room for a long line', () => {
+  // A line without a backslash is decoded as it is, one with a backslash is rewritten, and the length of one that runs on past its first CR is known only at its end.
+  it.each([
+    { name: 'without a backslash', line: literalOf(65_537), text: literalOf(65_537) },
+    { name: 'with a backslash', line: String.raw`(\(` + literalOf(65_535).slice(1), text: String.raw`(\(` + literalOf(65_535).slice(1) },
+    { name: 'continued past a CR', line: `(\\\r${literalOf(65_535).slice(1)}`, text: literalOf(65_535) },
+  ])('takes 18 bytes for each byte of a line $name longer than 65,536', ({ line, text }) => {
+    expect(encoder.encode(line)).toHaveLength(65_537);
+    expect(lineUnder(line, 18 * 65_537)()).toBe(text);
+    expect(lineUnder(line, 18 * 65_537 - 1)).toThrow(ResourceLimitError);
+    expect(lineUnder(line, 18 * 65_537 - 1)).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+  });
+
+  it('takes none for a line of 65,536 bytes', () => {
+    expect(lineUnder(literalOf(65_536), 0)()).toBe(literalOf(65_536));
+  });
+});
+
 describe('native data the tokenizer cannot size', () => {
   it.each([
     { case: 'a raster of 16 bits per component', text: '[ 1 0 0 1 0 0 ] 0 0 2 1 2 1 16 4 1 18 1 0 4 4 0 0\r%%BeginData: 19\rXI\n0123456789abcdef1122\r' },
@@ -284,6 +311,27 @@ describe('malformed native bytes', () => {
     });
     expect(error).toBeInstanceOf(ParseError);
     expect(error).toMatchObject({ offset: native.length });
+  });
+
+  // 32 MiB is 33,554,432 bytes. The tokenizer rewrites the second line as it reads, which runs on past a CR well within the limit.
+  it.each([
+    { case: 'plain line', start: '%', kept: '%' },
+    { case: 'continued line', start: '(\\\r', kept: '(' },
+  ])('reads a $case of 32 MiB and refuses one of a byte more at its start', { timeout: 60_000 }, ({ start, kept }) => {
+    const prefix = encoder.encode(`%!PS\r${start}`);
+    const native = new Uint8Array(5 + 33_554_432 + 2).fill(97);
+    native.set(prefix);
+    native[5 + 33_554_432] = 13;
+    const [, line] = tokenizeNative(native.subarray(0, -1));
+    expect(line).toMatchObject({ kind: 'line', offset: 5 });
+    expect(line?.kind === 'line' && line.text === `${kept}${'a'.repeat(33_554_432 - start.length)}`).toBe(true);
+    native[5 + 33_554_432] = 97;
+    native[5 + 33_554_433] = 13;
+    const error = thrown(() => {
+      tokenizeNative(native);
+    });
+    expect(error).toBeInstanceOf(ResourceLimitError);
+    expect(error).toMatchObject({ illustratorReason: 'native-line-length', offset: 5 });
   });
 
   it('reports a literal string that is not closed', () => {
