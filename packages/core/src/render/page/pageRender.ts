@@ -19,7 +19,7 @@ import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
 import { HeldTally, bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
-import { sampleVisits, scanZeroedCoverage, thinRowMidpoint } from '../scan.ts';
+import { sampleVisits, scanCoverage, thinRowMidpoint } from '../scan.ts';
 
 import { chargeModeSteps, EDGE_STEP_BYTES } from './renderCharges.ts';
 
@@ -135,7 +135,7 @@ export const chargedZeroedScan = (
     surface.charges.visits(sampleVisits(path, band, thinSample));
   }
   surface.charges.cells(bandPixels(band));
-  scanZeroedCoverage(path, bounds, band, coverage, surface.memory, mode, SCAN_CHARGES, thinSample);
+  scanCoverage(path, band, coverage, surface.memory, mode, SCAN_CHARGES, thinSample, bounds);
 };
 
 /** The coverage of one part of a paint: one byte per pixel of `band`, which lies inside the target, rows top to bottom. */

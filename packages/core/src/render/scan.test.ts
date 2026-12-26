@@ -14,12 +14,12 @@ const point = (x: number, y: number): Point => ({ x, y });
 const rectangle = (l: number, t: number, r: number, b: number): FlatPath['subpaths'][number] => polygon(point(l, t), point(r, t), point(r, b), point(l, b));
 
 const draw = (subpaths: FlatPath['subpaths'], band: Bounds, fillRule: FillRule = 'nonzero', mode: CoverageMode = 'accumulate'): Array<number> => {
-  const output = new Uint8Array((band.right - band.left) * (band.bottom - band.top)).fill(77);
+  const output = new Uint8Array((band.right - band.left) * (band.bottom - band.top));
   scanCoverage({ fillRule, subpaths }, band, output, new RenderMemory(), mode);
   return [...output];
 };
 
-it('integrates fractional edges into an offset band and clears unwritten pixels', () => {
+it('integrates fractional edges into an offset band', () => {
   expect(draw([rectangle(10.25, 2, 12.5, 3.5)], { left: 10, top: 1, right: 13, bottom: 5 })).toStrictEqual([0, 0, 0, 191, 255, 128, 96, 128, 64, 0, 0, 0]);
 });
 
@@ -240,8 +240,8 @@ describe('properties', () => {
         // Five vertices make rectangle() decline, forcing the general edge scan over the same horizontal and vertical edges.
         const general = [polygon(point(left, top), point(left / 2 + right / 2, top), point(right, top), point(right, bottom), point(left, bottom))];
         const thin = thinRowMidpoint(bottom);
-        const fastOut = new Uint8Array(width * height).fill(77);
-        const generalOut = new Uint8Array(width * height).fill(77);
+        const fastOut = new Uint8Array(width * height);
+        const generalOut = new Uint8Array(width * height);
         scanCoverage({ fillRule, subpaths: fast }, band, fastOut, new RenderMemory(), mode, undefined, thin);
         scanCoverage({ fillRule, subpaths: general }, band, generalOut, new RenderMemory(), mode, undefined, thin);
         expect([...fastOut]).toStrictEqual([...generalOut]);
@@ -257,6 +257,25 @@ describe('properties', () => {
       },
     );
   });
+});
+
+it('refuses a band past the pixel limit and a buffer that does not match its band, before it writes anything', () => {
+  const band = { left: 0, top: 0, right: 2, bottom: 2 };
+  const path: FlatPath = { fillRule: 'nonzero', subpaths: [rectangle(0, 0, 2, 2)] };
+  const output = new Uint8Array(5);
+  const past = (): void => {
+    scanCoverage(path, band, new Uint8Array(4), new RenderMemory({ maxPixels: 3 }), 'accumulate');
+  };
+  const short = (): void => {
+    scanCoverage(path, band, new Uint8Array(3), new RenderMemory(), 'accumulate');
+  };
+  const long = (): void => {
+    scanCoverage(path, band, output, new RenderMemory({ maxPixels: 4 }), 'accumulate');
+  };
+  expect(past).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
+  expect(short).toThrow(RangeError);
+  expect(long).toThrow(RangeError);
+  expect([...output]).toStrictEqual([0, 0, 0, 0, 0]);
 });
 
 it('counts explicit closes toward the scan segment limit', () => {

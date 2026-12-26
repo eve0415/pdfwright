@@ -888,30 +888,29 @@ const scanRectangle = (rect: Bounds, box: Bounds, band: Bounds, coverage: Uint8A
   }
 };
 
-/** Internal scan entry when the caller has already computed `bounds` (`pathBounds(path)`) and `coverage` is already zero-filled. */
-export const scanZeroedCoverage = (
+/**
+ * Writes the path's coverage, one byte per pixel of the band, into `coverage`, which the caller gives zero-filled: a pixel the path does not reach is not written.
+ * `bounds` is `pathBounds(path)`, taken here unless the caller has it.
+ * Use accumulate for contours whose windings differ by at most one inside each pixel.
+ * It integrates area before applying the fill rule and can give incorrect coverage where the windings differ by two or more.
+ * Use overlapping for contours that can cross, overlap or meet with opposite winding.
+ * It applies the rule on 64 sub-scanline midpoints per row and integrates each filled span analytically in x.
+ * When `thinSample` is given, the scan takes just that midpoint in the page's thin last row, with the same weight as one regular midpoint.
+ * Each horizontal boundary in a pixel row adds up to two levels of error and the errors of several boundaries add, so its error bound grows with the number of horizontal boundaries in the row.
+ * Accumulate mode integrates the band and path intersection at once with eight bytes of scratch per pixel of it, or, for an intersection of more than 16,384 pixels where that is no more, one row at a time with eight bytes per column and ROW_EDGE_BYTES for each nonhorizontal edge that reaches its rows.
+ * Overlapping mode uses eight bytes per column, 1,036 bytes for ordering crossings, and CROSSING_BYTES for the record and array slots it keeps for each nonhorizontal edge that reaches the band's rows.
+ * The scratch is reserved with `memory` before any of it is made and released when the scan returns.
+ * Overlapping mode keeps the crossings of each sample in order by insertion, up to four moves per active crossing; past that it sorts them in full, calling `charges.sort` with their number before each such sort. Accumulate mode calls `charges.edges` with the pieces it cuts the path's edges into, before it cuts any; a rectangle filled without its edges calls neither.
+ */
+export const scanCoverage = (
   path: FlatPath,
-  bounds: Bounds,
   band: Bounds,
   coverage: Uint8Array,
   memory: RenderMemory,
   mode: CoverageMode,
   charges?: ScanCharges,
   thinSample?: number,
-): void => {
-  scanCoverageWith(path, bounds, band, coverage, memory, mode, true, charges, thinSample);
-};
-
-const scanCoverageWith = (
-  path: FlatPath,
-  bounds: Bounds,
-  band: Bounds,
-  coverage: Uint8Array,
-  memory: RenderMemory,
-  mode: CoverageMode,
-  zeroed: boolean,
-  charges: ScanCharges | undefined,
-  thinSample: number | undefined,
+  bounds: Bounds = pathBounds(path),
 ): void => {
   const pixels = bandPixels(band);
   memory.checkPixels(pixels);
@@ -922,9 +921,6 @@ const scanCoverageWith = (
   const width = box.right - box.left;
   const height = box.bottom - box.top;
   if (width === 0 || height === 0) {
-    if (!zeroed) {
-      coverage.fill(0);
-    }
     return;
   }
   const overlapping = mode === 'overlapping';
@@ -934,9 +930,6 @@ const scanCoverageWith = (
     ? width * Float64Array.BYTES_PER_ELEMENT + RADIX_BYTES + overlapEdges * CROSSING_BYTES
     : (rowPlan?.bytes ?? width * height * Float64Array.BYTES_PER_ELEMENT);
   memory.withBytes(scratch, () => {
-    if (!zeroed) {
-      coverage.fill(0);
-    }
     const rect = rectangle(path);
     if (rect !== undefined && isDirectRectangle(rect, box, mode)) {
       scanRectangle(rect, box, band, coverage, overlapping, thinSample);
@@ -976,34 +969,4 @@ const scanCoverageWith = (
       }
     }
   });
-};
-
-/**
- * Writes one byte of coverage per pixel in the band, including zeros outside the path.
- * Use accumulate for contours whose windings differ by at most one inside each pixel.
- * It integrates area before applying the fill rule and can give incorrect coverage where the windings differ by two or more.
- * Use overlapping for contours that can cross, overlap or meet with opposite winding.
- * It applies the rule on 64 sub-scanline midpoints per row and integrates each filled span analytically in x.
- * When `thinSample` is given, the scan takes just that midpoint in the page's thin last row, with the same weight as one regular midpoint.
- * Each horizontal boundary in a pixel row adds up to two levels of error and the errors of several boundaries add, so its error bound grows with the number of horizontal boundaries in the row.
- * Accumulate mode integrates the band and path intersection at once with eight bytes of scratch per pixel of it, or, for an intersection of more than 16,384 pixels where that is no more, one row at a time with eight bytes per column and ROW_EDGE_BYTES for each nonhorizontal edge that reaches its rows.
- * Overlapping mode uses eight bytes per column, 1,036 bytes for ordering crossings, and CROSSING_BYTES for the record and array slots it keeps for each nonhorizontal edge that reaches the band's rows.
- * The scratch is reserved with `memory` before any of it is made and released when the scan returns.
- * Overlapping mode keeps the crossings of each sample in order by insertion, up to four moves per active crossing; past that it sorts them in full, calling `charges.sort` with their number before each such sort. Accumulate mode calls `charges.edges` with the pieces it cuts the path's edges into, before it cuts any; a rectangle filled without its edges calls neither.
- */
-export const scanCoverage = (
-  path: FlatPath,
-  band: Bounds,
-  coverage: Uint8Array,
-  memory: RenderMemory,
-  mode: CoverageMode,
-  charges?: ScanCharges,
-  thinSample?: number,
-): void => {
-  const pixels = bandPixels(band);
-  memory.checkPixels(pixels);
-  if (coverage.length !== pixels) {
-    throw new RangeError('The coverage buffer must match the band.');
-  }
-  scanCoverageWith(path, pathBounds(path), band, coverage, memory, mode, false, charges, thinSample);
 };
