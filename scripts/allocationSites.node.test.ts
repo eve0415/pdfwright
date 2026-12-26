@@ -79,7 +79,7 @@ const ALLOWED = {
   'color/srgbSource.ts: new Uint8Array(SRGB2014_HEX.length / 2)': { sites: 1, why: 'A: the bytes of the sRGB profile the module embeds as a hex constant' },
   'colorConvert/convertIndexed.ts: new Uint8Array((indexed.hival + 1) * 4)': {
     sites: 1,
-    why: 'D: four bytes for each of at most 256 Indexed entries, hival being at most 255 (ISO 32000-1:2008, 8.6.6.3), checked at colorConvert/sourceSpace.ts:247',
+    why: 'D: four bytes for each of at most 256 Indexed entries, hival being at most 255 (ISO 32000-1:2008, 8.6.6.3), checked by indexed in colorConvert/sourceSpace.ts',
   },
   'colorConvert/convertMeshes.ts: Float64Array.from(fn(input))': {
     sites: 1,
@@ -117,11 +117,11 @@ const ALLOWED = {
   },
   'colorConvert/meshSamples.ts: new Float64Array(options.channels)': {
     sites: 1,
-    why: 'A: the one or three channels of a Gray or RGB mesh (colorConvert/convertMeshes.ts:145)',
+    why: 'A: the one or three channels of a Gray or RGB mesh (sourceChannels in colorConvert/convertMeshes.ts)',
   },
   'colorConvert/meshSamples.ts: new Float64Array(options.outputChannels)': {
     sites: 1,
-    why: 'A: the four channels of a CMYK mesh (colorConvert/convertMeshes.ts:172)',
+    why: 'A: the four channels of a CMYK mesh (meshParameters in colorConvert/convertMeshes.ts)',
   },
   'colorConvert/meshSubdivision.ts: Float64Array.from(rgb)': { sites: 1, why: 'D: the components of one RGB colour, a JS array already held' },
   'colorConvert/paintScan.ts: Uint8Array.from(name, character => character.codePointAt(0) ?? 0)': {
@@ -162,15 +162,15 @@ const ALLOWED = {
   },
   'content/rawPath.ts: new Float64Array(Math.max(needed, this.points.length * 2))': {
     sites: 1,
-    why: 'A: at most twice the coordinates of MAX_PATH_POINTS (1,048,576) points, since no caller passes maxPathPoints and no public option reaches it (content/interpreter.ts:1464, content/interpreter.ts:758, render/renderPage.ts:356)',
+    why: 'A: at most twice the coordinates of MAX_PATH_POINTS (1,048,576) points, since the interpreter holds a path to InterpretOptions.maxPathPoints, MAX_PATH_POINTS of content/rawPath.ts by default, which no caller of interpretPage passes and no public option reaches',
   },
   'content/rawPath.ts: new Uint8Array(this.verbs.length * 2)': {
     sites: 1,
-    why: 'A: at most twice the verbs of a path of at most MAX_PATH_POINTS (1,048,576) points, since no caller passes maxPathPoints and no public option reaches it (content/interpreter.ts:1464, content/interpreter.ts:758, render/renderPage.ts:356)',
+    why: 'A: at most twice the verbs of a path of at most MAX_PATH_POINTS (1,048,576) points, since the interpreter holds a path to InterpretOptions.maxPathPoints, MAX_PATH_POINTS of content/rawPath.ts by default, which no caller of interpretPage passes and no public option reaches',
   },
   'document/editedObjects.ts: Uint8Array.from(key)': {
     sites: 1,
-    why: 'A: the trailer key of the one caller, the four-byte name Info (metadata/setMetadata.ts:171)',
+    why: 'A: the trailer key of the one caller, the four-byte name Info (placeObjects in metadata/setMetadata.ts)',
   },
   'document/imagePlane.ts: Uint8Array.from({ length: Math.min(count, UNIFORM_BYTES - (UNIFORM_BYTES % components)) }, (_, index) => samples[index % components] ?? 0)':
     {
@@ -231,7 +231,7 @@ const ALLOWED = {
   'font/embed/glyphClosure.ts: new Uint8Array(glyphCount)': { sites: 4, why: 'D: one mark for each glyph, at most 65,535, since numGlyphs is a uint16' },
   'font/fontFile/fontMetrics.ts: new Uint16Array(hhea.longMetrics)': {
     sites: 1,
-    why: 'D: one advance for each long metric, at most numGlyphs, a uint16, checked at font/fontFile/fontMetrics.ts:95',
+    why: 'D: one advance for each long metric, at most numGlyphs, a uint16, checked by readHhea in font/fontFile/fontMetrics.ts',
   },
   'font/fontFile/woffFile.ts: Uint8Array.from(padding(offset))': { sites: 1, why: 'A: at most three bytes of padding to a four-byte boundary' },
   'font/fontFile/woffFile.ts: Uint8Array.from(padding(table.stored.length))': { sites: 1, why: 'A: at most three bytes of padding to a four-byte boundary' },
@@ -268,7 +268,7 @@ const ALLOWED = {
   },
   'icc/iccLut.ts: new Uint16Array(config.count)': {
     sites: 1,
-    why: 'D: a lut16 curve table of at most 4,096 entries, checked at icc/iccLut.ts:52 (ICC.1:2022, 10.10)',
+    why: 'D: a lut16 curve table of at most 4,096 entries, checked by dimensions in icc/iccLut.ts (ICC.1:2022, 10.10)',
   },
   'icc/iccMultiLut.ts: new Uint16Array(count)': {
     sites: 1,
@@ -312,7 +312,7 @@ const ALLOWED = {
   'object/pdfObject.ts: new Uint8Array(text.length)': { sites: 1, why: 'D: one byte for each character of a JS string the caller already holds' },
   'object/valueDigest.ts: new Uint32Array(doubles.buffer)': {
     sites: 1,
-    why: 'a view over the buffer of an eight-byte Float64Array (ECMA-262 16th edition (ES2025), 23.2.5.1); a `.buffer` argument is not read as a view in general, since a field named `buffer` is a Uint8Array at flate/chunkedInflateOutput.ts:18',
+    why: 'a view over the buffer of an eight-byte Float64Array (ECMA-262 16th edition (ES2025), 23.2.5.1); a `.buffer` argument is not read as a view in general, since a field named `buffer` is a Uint8Array in ChunkedInflateOutput (flate/chunkedInflateOutput.ts)',
   },
   'parse/endstreamIndex.ts: Uint16Array.from(entries)': {
     sites: 1,
@@ -358,11 +358,11 @@ const ALLOWED = {
   },
   'render/colour/renderColour.ts: new Int32Array(slots)': {
     sites: 1,
-    why: 'A: at most ROW_CACHE_SLOTS (65,536) cache slots (render/colour/renderColour.ts:129)',
+    why: 'A: at most ROW_CACHE_SLOTS (65,536) cache slots (render/colour/renderColour.ts)',
   },
   'render/colour/renderColour.ts: new Uint32Array(slots)': {
     sites: 1,
-    why: 'A: at most ROW_CACHE_SLOTS (65,536) cache slots (render/colour/renderColour.ts:129)',
+    why: 'A: at most ROW_CACHE_SLOTS (65,536) cache slots (render/colour/renderColour.ts)',
   },
   'render/colour/renderColour.ts: new Uint8Array(width * entries)': {
     sites: 1,
@@ -383,7 +383,7 @@ const ALLOWED = {
   },
   'save/objectStreamWriter.ts: new Uint8Array(header.length + offset - 1)': {
     sites: 1,
-    why: 'A: at most MAX_MEMBER_BYTES (65,536) bytes of at most MAX_MEMBERS members in all, checked at save/objectStreamWriter.ts:227, with their header',
+    why: 'A: at most MAX_MEMBER_BYTES (65,536) bytes of at most MAX_MEMBERS members in all, checked by StreamBuilder.add in save/objectStreamWriter.ts, with their header',
   },
   'save/xrefWriter.ts: new Uint8Array(Math.floor(PIECE_BYTES / tagged) * tagged)': {
     sites: 1,
@@ -640,6 +640,12 @@ describe('allocation sites', () => {
       'Uint16Array.of(1, ...a)',
       'Uint8Array.from({ length: 4 })',
     ]);
+  });
+
+  // An edit above a cited line moves it, and nothing would notice the reason pointing at other code.
+  it('names code rather than line numbers in the reason of each listed site', () => {
+    const reasons = [...Object.values(ALLOWED), ...Object.values(ILLUSTRATOR_ALLOWED)].map(({ why }) => why);
+    expect(reasons.filter(why => /\.ts:\d/u.test(why))).toStrictEqual([]);
   });
 
   it('allocates a computed length or a static copy only through the allocation helpers in every module outside the excluded paths, beside the listed sites of a bounded size', async () => {
