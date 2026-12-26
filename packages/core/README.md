@@ -940,14 +940,17 @@ document.addPage({ mediaBox }).draw(content => {
     text.matrix(1, 0, 0, 1, 72, 700);
     for (const run of runs) {
       const handle = run.font === undefined ? undefined : handles[run.font];
-      if (handle !== undefined) {
-        text.font(handle, 9);
-        text.show(run.text);
+      if (handle === undefined) {
+        throw new Error(`No font covers ${JSON.stringify(run.text)}`);
       }
+      text.font(handle, 9);
+      text.show(run.text);
     }
   });
 });
 ```
+
+A run whose `font` is undefined is text that none of the fonts covers. The example throws on it, since skipping the run would leave those characters out of the page without an error.
 
 `content.text(draw)` writes a text object, `BT` and `ET` around what `draw` writes (ISO 32000-1:2008, 9.4). Its `TextBuilder` writes one operator per line:
 
