@@ -19,7 +19,7 @@ import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
 import { HeldTally, bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
-import { scanCoverage, scanZeroedCoverage, thinRowMidpoint } from '../scan.ts';
+import { scanZeroedCoverage, thinRowMidpoint } from '../scan.ts';
 
 import { chargeModeSteps, EDGE_STEP_BYTES } from './renderCharges.ts';
 
@@ -198,18 +198,9 @@ const SCAN_CHARGES: ScanCharges = {
 };
 
 /**
- * Scans `path` into `coverage` over `band` in `mode`, charging first the band's cells and, in overlapping mode, the sample-edge visits within it, then, in overlapping mode, sortBytes before each full sort of a sample's crossings, and in accumulate mode EDGE_STEP_BYTES for each piece it cuts the path's edges into, a rectangle filled without its edges having none.
- * scanCoverage reserves its own scratch, released when it returns: in accumulate mode eight bytes per cell of the band, or, for more than 16,384 cells scanned one row at a time, eight bytes per column and 128 bytes for each edge that reaches its rows; in overlapping mode eight bytes per column, 1,036 bytes and 128 bytes for each edge that reaches its rows.
+ * Scans `path`, of the box `bounds` (`pathBounds(path)`), into `coverage`, already zero-filled, over `band` in `mode`, charging first the band's cells and, in overlapping mode, the sample-edge visits within it, then, in overlapping mode, sortBytes before each full sort of a sample's crossings, and in accumulate mode EDGE_STEP_BYTES for each piece it cuts the path's edges into, a rectangle filled without its edges having none.
+ * The scan reserves its own scratch, released when it returns: in accumulate mode eight bytes per cell of the band, or, for more than 16,384 cells scanned one row at a time, eight bytes per column and 128 bytes for each edge that reaches its rows; in overlapping mode eight bytes per column, 1,036 bytes and 128 bytes for each edge that reaches its rows.
  */
-export const chargedScan = (surface: FillSurface, path: FlatPath, band: Bounds, coverage: Uint8Array, mode: CoverageMode, thinSample?: number): void => {
-  if (mode === 'overlapping') {
-    surface.charges.visits(sampleVisits(path, band, thinSample));
-  }
-  surface.charges.cells(bandPixels(band));
-  scanCoverage(path, band, coverage, surface.memory, mode, SCAN_CHARGES, thinSample);
-};
-
-/** As chargedScan when `bounds` (`pathBounds(path)`) is already computed and `coverage` is already zero-filled. */
 export const chargedZeroedScan = (
   surface: FillSurface,
   path: FlatPath,

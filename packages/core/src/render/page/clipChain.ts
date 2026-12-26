@@ -24,7 +24,7 @@ import { HeldTally, MAX_PATH_SEGMENTS, bandPixels, checkPoint, intersectBounds, 
 
 import { checkRecordedSegments, mapRawPath, rawFlatPart, rawPathBytes } from './drawPath.ts';
 import { shapePath } from './drawText.ts';
-import { chargedFlatten, chargedScan, chargedZeroedScan, flatDevicePart, geometry } from './pageRender.ts';
+import { chargedFlatten, chargedZeroedScan, flatDevicePart, geometry } from './pageRender.ts';
 import { chargeModeSteps } from './renderCharges.ts';
 
 // A clip node as built: what it clips to, and the bytes its mask holds reserved while the node is in the chain.
@@ -260,14 +260,7 @@ export class ClipChain {
     checkRecordedSegments(node.path);
     const matrix = multiply(node.path.matrix, this.device);
     // A path the coverage mode test would not read, inside the guard box, is flattened from its arrays; it has too many segments to be a rectangle.
-    const part = rawFlatPart(this.surface, node.path, matrix, node.rule, held);
-    if (part !== undefined) {
-      const flatBounds = pathBounds(part.flat);
-      return this.mask(this.maskBox(flatBounds, parent), parent, mask => {
-        chargedZeroedScan(this.surface, part.flat, flatBounds, mask.bounds, mask.coverage, part.mode);
-      });
-    }
-    const built = this.mappedPart(node, matrix, parent, held);
+    const built = rawFlatPart(this.surface, node.path, matrix, node.rule, held) ?? this.mappedPart(node, matrix, parent, held);
     if (!('flat' in built)) {
       return built;
     }
@@ -364,7 +357,8 @@ export class ClipChain {
         }
       }
       if (!outcome.united) {
-        chargedScan(this.surface, { fillRule: 'nonzero', subpaths: pending.flatMap(flat => flat?.subpaths ?? []) }, mask.bounds, mask.coverage, mode);
+        const joined: FlatPath = { fillRule: 'nonzero', subpaths: pending.flatMap(flat => flat?.subpaths ?? []) };
+        chargedZeroedScan(this.surface, joined, pathBounds(joined), mask.bounds, mask.coverage, mode);
       }
     });
     if (outcome.united && !this.approximated.has(node)) {
