@@ -5,6 +5,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { LongNameKeys } from '../../object/longNameKeys.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
@@ -153,7 +154,7 @@ describe('colorants of colour spaces', () => {
   it('reads the last entry within the Colorants budget and refuses one more', () => {
     const separation = `[/Separation/Gold/DeviceCMYK ${TINT}]`;
     const space = `[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Colorants<</Gold ${separation}>>>>]`;
-    const read = (entries: number): SpaceColorants => colorants(space, [], { entries, views: new WeakMap() });
+    const read = (entries: number): SpaceColorants => colorants(space, [], { entries, views: new WeakMap(), names: new LongNameKeys() });
     const result = read(65_535);
     expect([summary(result), result.warnings]).toStrictEqual([['Gold:spot:DeviceCMYK'], []]);
     expect(() => read(65_536)).toThrow(ResourceLimitError);

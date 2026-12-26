@@ -1,14 +1,24 @@
+import type { PdfDifference } from '../compare/pdfDifference.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
+import { compareDocuments } from '../compare/compareDocuments.ts';
+import { loadDocument } from '../document/loadDocument.ts';
+import { createDocument } from '../document/pdfDocument.ts';
+import { rect } from '../document/rect.ts';
+import { listColorants } from '../inspect/colorants/listColorants.ts';
+import { pt } from '../length/length.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { parseObject } from '../parse/parseObject.ts';
+import { placePage } from '../place/placePage.ts';
+import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
+import { unhashedKeys } from '../testing/unhashedKeys.ts';
 
 import { LongNameKeys } from './longNameKeys.ts';
 import { latin1 } from './objectValues.ts';
-import { parsedDictionaryEntries } from './pdfDictionaryEntries.ts';
-import { pdfInteger } from './pdfObject.ts';
+import { entryNamed, parsedDictionaryEntries, storesNull } from './pdfDictionaryEntries.ts';
+import { pdfInteger, pdfReference } from './pdfObject.ts';
 
 // The most characters of a string V8 hashes; it hashes a longer one by its length alone.
 const HASHED = 16_383;
@@ -27,9 +37,9 @@ const names = [
   `${'A'.repeat(47_999)}B`,
 ];
 
-const parsed = (text: string) => {
+const parsed = (text: string, table: { readonly maxNames?: number } = {}) => {
   const warnings: Array<LoadWarning> = [];
-  const context = { maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, maxObjectBytes: Number.POSITIVE_INFINITY, names: new Map<string, Uint8Array>() };
+  const context = { ...table, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, maxObjectBytes: Number.POSITIVE_INFINITY, names: new Map<string, Uint8Array>() };
   const lexer = new Lexer({ bytes: encode(text), base: 0, final: true }, 0, {
     ...context,
     warn: warning => {
@@ -83,16 +93,108 @@ describe('dictionaries with names longer than 16,383 bytes', () => {
     expect(repeats).toStrictEqual([encode(first)]);
   });
 
-  it('keeps no string longer than 16,383 characters as a key of a Map or Set', () => {
-    const [set, add] = [vi.spyOn(Map.prototype, 'set'), vi.spyOn(Set.prototype, 'add')];
-    let lengths: Array<number>;
-    try {
-      parsed(`<<${names.map(name => `/${name} 1`).join('')}/${names.at(-1) ?? ''} 2>>`);
-      lengths = [...set.mock.calls, ...add.mock.calls].map(([key]) => (typeof key === 'string' ? key.length : 0));
-    } finally {
-      set.mockRestore();
-      add.mockRestore();
-    }
-    expect(Math.max(...lengths)).toBe(HASHED);
+  it.each([
+    ['a table of any names', {}],
+    ['a table of names of at most 127 bytes', { maxNames: 4096 }],
+  ])('reads names with %s, storing and looking up no string longer than 16,383 characters', (_, table) => {
+    expect(unhashedKeys(() => parsed(`<<${names.map(name => `/${name} 1`).join('')}/${names.at(-1) ?? ''} 2>>`, table))).toStrictEqual([]);
+  });
+
+  it('looks up no string longer than 16,383 characters in dictionaries, whether or not they hold longer names', () => {
+    const holding = parsedDictionaryEntries(names.map(name => [encode(name), pdfInteger(1)] as const));
+    const short = parsedDictionaryEntries([[encode('A'), pdfInteger(1)]]);
+    const absent = encode('C'.repeat(20_000));
+    const found: Array<unknown> = [];
+    const keys = unhashedKeys(() => {
+      for (const entries of [holding, short]) {
+        found.push(
+          entries.has(encode(names.at(-1) ?? '')),
+          entries.get(absent),
+          entryNamed(entries, 'C'.repeat(20_000)),
+          storesNull(entries, absent),
+          entries.delete(absent),
+        );
+      }
+    });
+    expect([found, keys]).toStrictEqual([[true, undefined, undefined, false, false, false, undefined, undefined, false, false], []]);
+  });
+});
+
+describe('documents with names longer than 16,383 bytes', () => {
+  const first = 'A'.repeat(20_000);
+  const second = 'B'.repeat(20_000);
+  // A page whose graphics states, colour space, colorants, page-piece data and trailer hold both names, and `repeated` twice in one dictionary.
+  const document = (repeated = first) =>
+    loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          trailer: `/Root 1 0 R/${first} 1/${second} 2`,
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            {
+              number: 3,
+              body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents 4 0 R/Resources 5 0 R/LastModified(D:20260101)/PieceInfo<</${first}<</LastModified(D:20260101)>>/${second}<</LastModified(D:20260101)>>>>>>`,
+            },
+            { number: 4, body: streamBody('', `/${first} cs 1 scn /${second} cs 1 1 scn 0 0 5 5 re f`) },
+            {
+              number: 5,
+              body: `<</ExtGState<</${first}<</LW 1>>/${second}<</LW 1>>/${repeated}<</LW 1>>>>/ColorSpace<</${first}[/Separation/${first}/DeviceGray 6 0 R]/${second}[/DeviceN[/${second}/${first}]/DeviceGray 7 0 R<</Subtype/NChannel/Colorants<</${second}[/Separation/${second}/DeviceGray 6 0 R]>>/Process<</ColorSpace/DeviceGray/Components[/${first}]>>>>]>>>>`,
+            },
+            { number: 6, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
+            { number: 7, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{pop}') },
+          ],
+        },
+      ]).bytes,
+    );
+
+  it('are compared without storing or looking up a string longer than 16,383 characters', () => {
+    const differences: Array<PdfDifference> = [];
+    const keys = unhashedKeys(() => {
+      differences.push(...compareDocuments(document(first), document(second)).differences);
+    });
+    const found = differences.map(difference =>
+      difference.kind === 'ambiguous-duplicate-key' ? [difference.document, latin1(difference.key)] : difference.kind,
+    );
+    expect([found, keys]).toStrictEqual([
+      [
+        ['a', first],
+        ['b', second],
+      ],
+      [],
+    ]);
+  });
+
+  it('have their colorants listed without storing or looking up a string longer than 16,383 characters', () => {
+    const colorants: Array<readonly [string, string]> = [];
+    const keys = unhashedKeys(() => {
+      colorants.push(...listColorants(document()).flatMap(page => page.colorants.map(({ name, kind }) => [latin1(name), kind] as const)));
+    });
+    expect([colorants, keys]).toStrictEqual([
+      [
+        [first, 'spot'],
+        [second, 'spot'],
+      ],
+      [],
+    ]);
+  });
+
+  it('are placed and saved without storing or looking up a string longer than 16,383 characters', () => {
+    const colorants: Array<ReadonlyArray<string>> = [];
+    const keys = unhashedKeys(() => {
+      const target = createDocument();
+      const form = placePage(target, document(), 0);
+      target.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) }).draw(content => {
+        content.form(form, [1, 0, 0, 1, 0, 0]);
+      });
+      target.save().toBytes();
+      const edited = document();
+      edited.set(pdfReference(3, 0), edited.get(pdfReference(3, 0)));
+      edited.save({ mode: 'incremental' }).toBytes();
+      edited.save({ mode: 'full' }).toBytes();
+      colorants.push(form.placement.colorants.map(name => latin1(name)));
+    });
+    expect([colorants, keys]).toStrictEqual([[[first, second]], []]);
   });
 });

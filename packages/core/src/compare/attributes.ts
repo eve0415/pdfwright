@@ -2,7 +2,6 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
-import type { DuplicateKey } from './duplicateKeys.ts';
 import type { PdfDifference, ValuePath, ValueSummary } from './pdfDifference.ts';
 import type { Owner } from './pieceInfo.ts';
 import type { GraphContext } from './valueGraph.ts';
@@ -134,8 +133,8 @@ export const compareDuplicateKeys = (
   objects: { readonly where: ValuePath; readonly a: PdfReference | undefined; readonly b: PdfReference | undefined },
   differences: Array<PdfDifference>,
 ): void => {
-  const left = objects.a === undefined ? new Map<string, DuplicateKey>() : duplicateKeys(sides.a, objects.a.objectNumber);
-  const right = objects.b === undefined ? new Map<string, DuplicateKey>() : duplicateKeys(sides.b, objects.b.objectNumber);
+  const left = objects.a === undefined ? [] : duplicateKeys(sides.a, objects.a.objectNumber);
+  const right = objects.b === undefined ? [] : duplicateKeys(sides.b, objects.b.objectNumber);
   reportDuplicates(objects.where, [left, right], differences);
 };
 

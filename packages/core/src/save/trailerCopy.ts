@@ -1,6 +1,7 @@
 import type { TrailerChange } from '../document/editedObjects.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 
+import { holdsName } from '../object/longNameKeys.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
@@ -35,7 +36,7 @@ export const withTrailerChanges = (entries: PdfDictionaryEntries, changes: Reado
 /** The entries of the base trailer that a new trailer carries over, in their order. */
 export const copiedTrailerEntries = (base: PdfDictionaryEntries, baseKind: 'classic' | 'stream'): PdfDictionaryEntries => {
   const excluded = baseKind === 'classic' ? CLASSIC_EXCLUDED : STREAM_EXCLUDED;
-  return parsedDictionaryEntries([...base.entries()].filter(([key]) => !excluded.has(latin1(key))));
+  return parsedDictionaryEntries([...base.entries()].filter(([key]) => !holdsName(excluded, latin1(key))));
 };
 
 export const TRAILER_KEYS: Readonly<Record<'size' | 'prev' | 'id' | 'root' | 'info' | 'type' | 'index' | 'w', Uint8Array>> = {

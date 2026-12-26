@@ -10,13 +10,14 @@ import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
+import { holdsName } from '../object/longNameKeys.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { sameStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { readOperations } from './contentTokens.ts';
-import { duplicateKeys } from './duplicateKeys.ts';
+import { duplicateKeys, unmatchedDuplicates } from './duplicateKeys.ts';
 import { decodeForComparison } from './pageContent.ts';
 import { ResolvedTexts, sameText } from './resolvedText.ts';
 
@@ -276,7 +277,7 @@ export class ValueGraph {
     const tasks: Array<Task> = [];
     const compare = (key: Uint8Array): void => {
       const name = latin1(key);
-      if (!skip.has(name)) {
+      if (!holdsName(skip, name)) {
         tasks.push({ kind: 'compare', left: left.get(key), right: right.get(key), path: { parent: path, key: name } });
       }
     };
@@ -421,17 +422,10 @@ export class ValueGraph {
 
   // Readers disagree about which value a key held more than once has, so a duplicate in one document only is a difference (ISO 32000-1:2008, 7.3.7).
   private duplicates(left: Value, right: Value, path: Where): void {
-    const duplicatesA = left?.kind === 'reference' ? duplicateKeys(this.context.a, left.objectNumber) : undefined;
-    const duplicatesB = right?.kind === 'reference' ? duplicateKeys(this.context.b, right.objectNumber) : undefined;
-    for (const [place, { where, key }] of duplicatesA ?? []) {
-      if (duplicatesB?.has(place) !== true) {
-        this.report.duplicateKey([...pathOf(path), ...where], key, 'a');
-      }
-    }
-    for (const [place, { where, key }] of duplicatesB ?? []) {
-      if (duplicatesA?.has(place) !== true) {
-        this.report.duplicateKey([...pathOf(path), ...where], key, 'b');
-      }
+    const duplicatesA = left?.kind === 'reference' ? duplicateKeys(this.context.a, left.objectNumber) : [];
+    const duplicatesB = right?.kind === 'reference' ? duplicateKeys(this.context.b, right.objectNumber) : [];
+    for (const { where, key, side } of unmatchedDuplicates(duplicatesA, duplicatesB)) {
+      this.report.duplicateKey([...pathOf(path), ...where], key, side);
     }
   }
 

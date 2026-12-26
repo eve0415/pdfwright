@@ -1,5 +1,8 @@
-/** The most characters of a string V8 hashes: it hashes a longer one by its length alone, so names of one such length all meet in one bucket of a Map or Set. */
+/** The most characters of a string V8 hashes: it hashes a longer one by its length alone, so names of one such length all meet in one bucket of a Map or Set, and only looking one up, whether or not anything is stored, takes time in proportion to the names of its length looked up before it. */
 export const HASHED_CHARACTERS = 16_383;
+
+/** Whether a set of fixed names, each of at most 16,383 characters, holds a name, without looking up a longer one. */
+export const holdsName = (names: ReadonlySet<string>, name: string): boolean => name.length <= HASHED_CHARACTERS && names.has(name);
 
 // The characters of a name one part key holds, which leaves room for the number before them.
 const PART = 16_000;

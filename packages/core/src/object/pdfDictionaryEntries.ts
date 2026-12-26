@@ -140,7 +140,7 @@ export class PdfDictionaryEntries {
 
   // The key a name of these characters is stored under, or undefined when only a name not stored can have them.
   #keyOf(name: string): string | undefined {
-    return this.#longNames === undefined ? name : this.#longNames.find(name);
+    return name.length > SHORT ? this.#longNames?.find(name) : name;
   }
 
   #stored(name: string): { key: Uint8Array; value: PdfDirectObject } | undefined {

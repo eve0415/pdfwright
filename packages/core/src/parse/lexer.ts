@@ -651,10 +651,14 @@ export class Lexer {
       return { kind: 'name', bytes: candidate, start, end };
     }
     const key = latin1(candidate, 0, candidate.length);
+    // The table never holds a longer name, and looking one up would cost as much as holding it.
+    if (candidate.length > (maxNames === undefined ? HASHED_CHARACTERS : 127)) {
+      return { kind: 'name', bytes: candidate, start, end, spelling: key };
+    }
     let interned = names.get(key);
     if (interned === undefined) {
       interned = candidate;
-      if (maxNames === undefined ? candidate.length <= HASHED_CHARACTERS : names.size < maxNames && candidate.length <= 127) {
+      if (maxNames === undefined || names.size < maxNames) {
         names.set(key, interned);
       }
     }
