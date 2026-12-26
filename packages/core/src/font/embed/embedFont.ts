@@ -46,6 +46,9 @@ export interface EmbedFontOptions {
 const RIGHTS = new Set<string>(['from-font', 'granted']);
 const WRITING_MODES = new Set<string>(['horizontal', 'vertical']);
 
+// The most bytes of UTF-16 source text one embedded font keeps for its ToUnicode CMap.
+const MAX_FONT_UNICODE_BYTES = 1_048_576;
+
 interface PreparedCodes {
   readonly codes: Uint8Array;
   readonly commit: () => void;
@@ -84,8 +87,8 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
           throw new ResourceLimitError('font-character-codes', `the font exceeds ${String(maxCodes)} character codes`);
         }
         bytes += 2 * unit.text.length;
-        if (bytes > 1_048_576) {
-          throw new ResourceLimitError('font-unicode-bytes', 'the font exceeds 1 MiB of UTF-16 mapping bytes');
+        if (bytes > MAX_FONT_UNICODE_BYTES) {
+          throw new ResourceLimitError('font-unicode-bytes', `the font exceeds ${String(MAX_FONT_UNICODE_BYTES)} bytes of UTF-16 mappings`);
         }
         if (copies !== undefined) {
           copied += copies.bytes(unit.glyph);

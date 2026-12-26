@@ -9,6 +9,13 @@ import { isVariationSelector, openTypeInternalsOf } from './openTypeInternals.ts
 // ISO 32000-1:2008, 9.10.3: a ToUnicode destination holds at most 512 bytes of UTF-16BE.
 export const MAX_CLUSTER_CODE_UNITS = 256;
 
+/** Refuses the text of a cluster longer than MAX_CLUSTER_CODE_UNITS with ResourceLimitError reason `glyph-cluster-text`. */
+export const checkClusterText = (length: number): void => {
+  if (length > MAX_CLUSTER_CODE_UNITS) {
+    throw new ResourceLimitError('glyph-cluster-text', `a cluster exceeds ${String(MAX_CLUSTER_CODE_UNITS)} UTF-16 code units`);
+  }
+};
+
 /** One unit of text: a code point, or a code point and the variation selector after it, with the glyph that shows it, 0 when the font maps nothing to it. */
 export interface TextUnit {
   readonly text: string;
@@ -105,8 +112,8 @@ export function* sourceClusters(text: string): Generator<SourceCluster> {
     const at = index;
     index += character.length;
     const codePoint = character.codePointAt(0) ?? 0;
-    if (units.length > 1 && unitsLength > MAX_CLUSTER_CODE_UNITS) {
-      throw new ResourceLimitError('glyph-cluster-text', 'a cluster exceeds 256 UTF-16 code units');
+    if (units.length > 1) {
+      checkClusterText(unitsLength);
     }
     if (isVariationSelector(codePoint)) {
       const unit = units.at(-1);
@@ -144,8 +151,8 @@ export function* sourceClusters(text: string): Generator<SourceCluster> {
     unitsLength += character.length;
     open = true;
   }
-  if (units.length > 1 && unitsLength > MAX_CLUSTER_CODE_UNITS) {
-    throw new ResourceLimitError('glyph-cluster-text', 'a cluster exceeds 256 UTF-16 code units');
+  if (units.length > 1) {
+    checkClusterText(unitsLength);
   }
   if (index > start) {
     yield { text: text.slice(start, index), units };
