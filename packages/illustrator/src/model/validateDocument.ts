@@ -32,23 +32,15 @@ import { rasterWithoutArea } from '../syntax/rasterTokens.ts';
 import { ARTBOARD_LIMIT, matchesArtboard } from './artboardPages.ts';
 import { bleedSides } from './bleedSides.ts';
 import { CANVAS_SIZE, rulerOffset } from './canvas.ts';
+import { ARTBOARD_SIZE_LIMIT, DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT } from './documentLimits.ts';
 import { firstArtboard } from './firstArtboard.ts';
 import { plateSpot, swatchNameKey, swatchPlate } from './processSwatch.ts';
 import { fillsLayout } from './rasterPlanes.ts';
 import { sameAlternate } from './spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from './spotName.ts';
 
-/** The name Illustrator's registration swatch has when a document gives no `registrationName`. */
-export const DEFAULT_REGISTRATION_NAME = '[Registration]';
-
-/** The deepest group and clipping-group nesting a document may have, counted from a layer's own items; the reader holds native data to the same limit. */
-export const GROUP_NESTING_LIMIT = 128;
-
 /** The lowest and highest midpoint of a gradient stop, the 13 % and 87 % Illustrator's scripting reference gives `GradientStop.midPoint`. */
 const MIDPOINT_RANGE = [0.13, 0.87] as const;
-
-/** The largest artboard width or height, in points, which its page with the bleed around it stays within too. */
-export const ARTBOARD_SIZE_LIMIT = 14_400;
 
 // The widest stroke the writer writes, in points.
 const STROKE_WIDTH_LIMIT = 14_400;

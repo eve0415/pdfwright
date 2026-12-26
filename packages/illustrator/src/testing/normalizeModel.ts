@@ -26,9 +26,9 @@ import type {
 
 import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 import { cubicSegments } from '../geometry/cubicSegments.ts';
+import { DEFAULT_REGISTRATION_NAME } from '../model/documentLimits.ts';
 import { gradientDefinitions, rampPercent } from '../model/gradientDefinitions.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
-import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
 import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
 import { canonicalLinear, linearVector } from '../syntax/gradientRamp.ts';
 

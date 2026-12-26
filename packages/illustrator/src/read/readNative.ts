@@ -43,11 +43,11 @@ import { IllustratorResourceLimitError } from '../error/illustratorResourceLimit
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { singularMatrix } from '../geometry/rasterMatrix.ts';
 import { ARTBOARD_LIMIT } from '../model/artboardPages.ts';
+import { DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT } from '../model/documentLimits.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { swatchPlate } from '../model/processSwatch.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
 import { blendModeOfCode } from '../syntax/blendModeCodes.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../syntax/formatNativeNumber.ts';
 import { gradientRamp, canonicalLinear, radialRamp } from '../syntax/gradientRamp.ts';

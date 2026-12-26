@@ -1,10 +1,10 @@
+import type { DocumentColors } from '../model/documentColors.ts';
 import type { IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { NativeWriter } from './nativeWriter.ts';
-import type { DocumentColors } from './writeHeader.ts';
 
-import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
+import { documentColors } from '../model/documentColors.ts';
+import { DEFAULT_REGISTRATION_NAME } from '../model/documentLimits.ts';
 
-import { documentColors } from './writeHeader.ts';
 import { writeRegistrationPaint } from './writePath.ts';
 import { writeSpotPaint } from './writeSpotPaint.ts';
 import { writeSwatchFill } from './writeSwatchFill.ts';

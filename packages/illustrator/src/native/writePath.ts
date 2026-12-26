@@ -6,8 +6,8 @@ import { InvalidArgumentError } from '@pdfwright/core';
 
 import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 import { cubicSegments } from '../geometry/cubicSegments.ts';
+import { DEFAULT_REGISTRATION_NAME } from '../model/documentLimits.ts';
 import { DEFAULT_GRADIENT_NAME } from '../model/gradientDefinitions.ts';
-import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
 import { objectLine } from '../syntax/blendModeCodes.ts';
 import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
 import { gradientRamp, radialRamp } from '../syntax/gradientRamp.ts';
