@@ -16,6 +16,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
+import { setFlateEntries } from '../object/flateEntries.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
@@ -90,8 +91,6 @@ interface FormPlan extends Scope {
 
 const XOBJECT = pdfName('XObject').bytes;
 const RESOURCES = pdfName('Resources').bytes;
-const FILTER = pdfName('Filter').bytes;
-const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const LENGTH = pdfName('Length').bytes;
 
 const bytesKey = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -332,8 +331,7 @@ class FormWriter {
       }
       dictionary.set(RESOURCES, this.resourceCopies.write(copy));
     }
-    dictionary.set(FILTER, pdfName('FlateDecode'));
-    dictionary.delete(DECODE_PARMS);
+    setFlateEntries(dictionary);
     dictionary.delete(LENGTH);
     this.document.set(outputReference(plan), { kind: 'stream', dictionary, data: deflateStreamBytes(data) });
     return discarded;
@@ -382,8 +380,7 @@ class FormWriter {
     let { data } = scope.stream;
     if (renamed !== undefined) {
       data = deflateStreamBytes(renamed);
-      dictionary.set(FILTER, pdfName('FlateDecode'));
-      dictionary.delete(DECODE_PARMS);
+      setFlateEntries(dictionary);
       dictionary.delete(LENGTH);
     }
     this.document.set(scope.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(data) });

@@ -374,6 +374,7 @@ const RESOURCES = pdfName('Resources').bytes;
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const LENGTH = pdfName('Length').bytes;
+const DECODED_LENGTH = pdfName('DL').bytes;
 const EXTERNAL_FILE = pdfName('F').bytes;
 
 const count = (value: number | undefined, fallback: number, name: string): number => {
@@ -910,6 +911,8 @@ class LoadedPdf implements LoadedDocument {
     const dictionary = cloneDictionaryShallow(stream.dictionary);
     dictionary.set(FILTER, pdfName(options.filter));
     dictionary.delete(DECODE_PARMS);
+    // ISO 32000-1:2008, 7.3.8.2, Table 5: DL counts the decoded bytes of the data replaced.
+    dictionary.delete(DECODED_LENGTH);
     dictionary.set(LENGTH, pdfInteger(compressed.length));
     this.objects.set(reference, { kind: 'stream', dictionary, data: compressed });
   }

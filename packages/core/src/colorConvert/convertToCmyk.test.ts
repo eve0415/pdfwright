@@ -2149,6 +2149,63 @@ const convertedAnnotationColor = (color: string): PdfObject | undefined => {
 };
 
 // ISO 32000-1:2008, 7.3.10: "Any object in a PDF file may be labelled as an indirect object", so an array, one of its items or a number can be one.
+// The numbers of the streams of a document whose dictionary has `key`, and of those whose dictionary has not.
+const streamsBy = (document: LoadedDocument, key: string): { having: Array<number>; without: Array<number> } => {
+  const having: Array<number> = [];
+  const without: Array<number> = [];
+  for (let number = 1; number < 200; number++) {
+    const object = document.get(pdfReference(number, 0));
+    if (object.kind === 'stream') {
+      (object.dictionary.has(pdfName(key).bytes) ? having : without).push(number);
+    }
+  }
+  return { having, without };
+};
+
+// ISO 32000-1:2008, 7.3.8.2, Table 5: DL counts the decoded bytes of the data its dictionary describes.
+describe('streams that give the length of their decoded data', () => {
+  it('keeps no DL on a form, an image, a mesh, a pattern or a part of a soft mask that it converts', () => {
+    const red = '1 0 0 rg 0 0 10 10 re f';
+    const form = '/DL 23/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources';
+    const image = streamBody('/DL 3/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB', String.fromCodePoint(255, 0, 0));
+    const mesh = streamBody(
+      '/DL 18/ShadingType 4/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 2/Decode[0 100 0 100 0 1 0 1 0 1]',
+      rgbTriangle(),
+    );
+    const document = loadDocument(
+      documentBytes(
+        [
+          {
+            resources: '/XObject<</Fm 5 0 R/Im 6 0 R>>/Shading<</Sh 7 0 R>>/Pattern<</P 8 0 R>>/ExtGState<</Masked<</SMask<</S/Luminosity/G 9 0 R>>>>>>',
+            content: '1 0 0 rg /Fm Do /Im Do /Sh sh /Pattern cs /P scn 0 0 10 10 re f /Masked gs 0 0 10 10 re f',
+          },
+        ],
+        [
+          { number: 5, body: streamBody(`${form}<<>>`, red) },
+          { number: 6, body: image },
+          { number: 7, body: mesh },
+          { number: 8, body: streamBody('/DL 23/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', red) },
+          {
+            number: 9,
+            body: streamBody(
+              `${form}<</XObject<</Fm 12 0 R/Im 10 0 R>>/Shading<</Sh 11 0 R>>>>/Group<</S/Transparency/CS/DeviceRGB>>`,
+              '/Fm Do /Im Do /Sh sh   ',
+            ),
+          },
+          { number: 10, body: image },
+          { number: 11, body: mesh },
+          { number: 12, body: streamBody(`${form}<<>>`, red) },
+        ],
+      ),
+    );
+    expect(streamsBy(document, 'DL').having).toStrictEqual([5, 6, 7, 8, 9, 10, 11, 12]);
+    convertToCmyk(document, cmykOptions);
+    // Conversion encodes what it writes, and nothing in the file was encoded, so no stream was left as it was.
+    expect(streamsBy(document, 'Filter').without).toStrictEqual([]);
+    expect(streamsBy(document, 'DL').having).toStrictEqual([]);
+  });
+});
+
 describe('indirect numbers and arrays', () => {
   const vertices = String.fromCodePoint(...[0, 0, 0, 100, 100, 0, 100, 100].flatMap((value, index) => (index % 2 === 0 ? [value] : [value, 255, 0, 0])));
   const paint = [

@@ -11,6 +11,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
+import { setFlateEntries } from '../object/flateEntries.ts';
 import { numbersOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
@@ -70,8 +71,6 @@ interface Scan {
 
 const RESOURCES = pdfName('Resources').bytes;
 const EXT_G_STATE = pdfName('ExtGState').bytes;
-const FILTER = pdfName('Filter').bytes;
-const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const MK = pdfName('MK').bytes;
 
@@ -279,8 +278,7 @@ const apply = (scan: Scan): OtherCarrierReport => {
   }
   for (const plan of scan.streams) {
     const dictionary = new PdfDictionaryEntries(plan.stream.dictionary.entries());
-    dictionary.set(FILTER, pdfName('FlateDecode'));
-    dictionary.delete(DECODE_PARMS);
+    setFlateEntries(dictionary);
     if (plan.copy !== undefined) {
       const oldResources = dictionary.get(RESOURCES);
       if (oldResources?.kind === 'reference') {

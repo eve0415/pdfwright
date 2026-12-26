@@ -15,6 +15,7 @@ import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { setFlateEntries } from '../object/flateEntries.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
@@ -88,8 +89,6 @@ const BITS_PER_FLAG = pdfName('BitsPerFlag').bytes;
 const VERTICES_PER_ROW = pdfName('VerticesPerRow').bytes;
 const DECODE = pdfName('Decode').bytes;
 const BACKGROUND = pdfName('Background').bytes;
-const FILTER = pdfName('Filter').bytes;
-const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const FUNCTION = pdfName('Function').bytes;
 
 const invalid = (detail: string): never => {
@@ -361,8 +360,7 @@ export const convertMeshShadings = (
         dictionary.set(BITS_PER_FLAG, { kind: 'integer', value: 8 });
         dictionary.delete(VERTICES_PER_ROW);
       }
-      dictionary.set(FILTER, pdfName('FlateDecode'));
-      dictionary.delete(DECODE_PARMS);
+      setFlateEntries(dictionary);
     }
     if (plan.kind !== 'space' && plan.background !== undefined) {
       dictionary.set(BACKGROUND, plan.background);
