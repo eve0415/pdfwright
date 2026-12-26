@@ -988,6 +988,28 @@ describe('forms drawn from converted pages', () => {
   });
 
   // ISO 32000-1:2008, 7.7.3.3, Table 30: Contents is a stream or an array of streams, here an indirect array, which the converted page replaces with one stream.
+  // ISO 32000-1:2008, 7.3.8.2, Table 5: DL counts the decoded bytes of the data its dictionary describes, which conversion replaces.
+  it('writes converted page content to a stream that keeps no entry of the old one', () => {
+    const { bytes } = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('/DL 28', '1 0 0 rg 0 0 10 10 re f') },
+        ],
+      },
+    ]);
+    const document = loadDocument(bytes);
+    expect(convertToCmyk(document, cmykOptions).page.operators).toBe(1);
+    const page = document.get(pdfReference(3, 0));
+    const contents = page.kind === 'dictionary' ? page.entries.get(pdfName('Contents').bytes) : undefined;
+    const stream = contents?.kind === 'reference' ? document.get(contents) : undefined;
+    expect(stream?.kind === 'stream' ? [...stream.dictionary.entries()].map(([key]) => latin1Text(key)) : []).toStrictEqual(['Filter']);
+  });
+
   it('deletes the streams of an indirect Contents array when the page renames a form copy, keeping one another page uses', () => {
     const { bytes } = buildPdf([
       {

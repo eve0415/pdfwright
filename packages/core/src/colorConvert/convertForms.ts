@@ -24,6 +24,7 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { scanPaint } from './paintScan.ts';
+import { replacePageContents } from './replacePageContents.ts';
 import { referenceKey } from './resourceCarriers.ts';
 import { ResourceCopies } from './resourceCopies.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
@@ -92,7 +93,6 @@ const RESOURCES = pdfName('Resources').bytes;
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const LENGTH = pdfName('Length').bytes;
-const CONTENTS = pdfName('Contents').bytes;
 
 const bytesKey = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -357,25 +357,9 @@ class FormWriter {
       page.entries.set(RESOURCES, this.resourceCopies.write(copy));
     }
     if (renamed !== undefined) {
-      const old = page.entries.get(CONTENTS);
-      if (old?.kind === 'reference') {
-        discarded.push(old);
+      for (const reference of replacePageContents(this.document, this.internals, page.entries, deflateStreamBytes(renamed))) {
+        discarded.push(reference);
       }
-      // ISO 32000-1:2008, 7.7.3.3, Table 30: Contents is a stream or an array of streams, and the array may itself be indirect.
-      const streams = this.internals.objects.deref(old);
-      if (streams?.kind === 'array') {
-        for (const item of streams.items) {
-          if (item.kind === 'reference') {
-            discarded.push(item);
-          }
-        }
-      }
-      const stream = this.document.object({
-        kind: 'stream',
-        dictionary: new PdfDictionaryEntries([[FILTER, pdfName('FlateDecode')]]),
-        data: deflateStreamBytes(renamed),
-      });
-      page.entries.set(CONTENTS, stream);
     }
     this.document.set(scope.reference, page);
     return discarded;
