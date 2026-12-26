@@ -45,10 +45,17 @@ export interface DeclaredImage {
   readonly declared: number;
 }
 
-/** Recreates a changed stream's encoded bytes without retaining the complete result; `images` are the images it reads, which a save charges before it writes anything. */
+/** What each reading of a decoded JPEG's rows holds: the coefficients it keeps, as `DecodedJpeg.coefficientBytes` counts them, and the row of blocks being decoded. */
+export interface JpegHeldBytes {
+  readonly coefficientBytes: number;
+  readonly bandBytes: number;
+}
+
+/** Recreates a changed stream's encoded bytes without retaining the complete result; `images` are the images it reads, which a save charges before it writes anything, and `jpeg` is what decoding the JPEG it reads holds while it runs, absent when it reads none. */
 export interface StreamProducer {
   (): Generator<Uint8Array<ArrayBuffer>>;
   readonly images?: ReadonlyArray<DeclaredImage>;
+  readonly jpeg?: JpegHeldBytes;
 }
 
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;

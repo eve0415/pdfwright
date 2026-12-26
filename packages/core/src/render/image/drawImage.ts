@@ -23,13 +23,14 @@ import { rowBytes, unpackRow } from '../../resample/samples.ts';
 import { rowCacheSlots } from '../colour/renderColour.ts';
 import { GeometryError } from '../page/pageRender.ts';
 import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
+import { CONVERSION_BYTES } from '../page/renderCharges.ts';
 import { errorReason } from '../page/renderWarnings.ts';
 import { namedReference, referenceSubject } from '../page/warningSubject.ts';
 import { bandPixels } from '../path.ts';
 
 import { gridLine, gridTolerance, imageBand, pastLine, squareMeetsBand, withImageCoverage } from './imageCoverage.ts';
-import { describeImage } from './imageDescription.ts';
-import { maskWords, matteCodes, planOf } from './imagePlan.ts';
+import { describeImage, producerAt } from './imageDescription.ts';
+import { isJpeg, maskWords, matteCodes, planOf } from './imagePlan.ts';
 import { openSampleRows } from './sampleRows.ts';
 import { alphaRow, colourKeyRow, unblendRow } from './samples.ts';
 
@@ -59,9 +60,6 @@ const IMAGE_LIMITS: ReadonlySet<string> = new Set([
 
 /** The slots of a row converter's cache of two to four components for each processed byte building it is charged, for the cache it allocates and fills: 1,024 bytes for the 65,536 slots of the largest. */
 export const ROW_CACHE_SLOTS_PER_BYTE = 64;
-
-/** The processed bytes each colour an image's row converter converts is charged before it converts it: each of the 2^n codes of one component, each miss of the cache of two to four components, each pixel past four. */
-export const CONVERSION_BYTES = 32;
 
 /** The processed bytes each row read from an image's or a mask's samples is charged before it is read, beside its samples, for the fixed work of a row. */
 export const ROW_BYTES = 8;
@@ -489,8 +487,6 @@ const readRows = (
   return { rows: index, damage: undefined };
 };
 
-const isJpeg = (stream: SampleStream): boolean => stream.filters.at(-1)?.name === 'DCTDecode';
-
 // The cells a JPEG stream is reduced onto along each axis, by which openSampleRows picks the scale it is decoded at (jpegScaleOf); undefined for any other stream.
 const jpegCellsOf = (stream: SampleStream, fromDevice: Matrix, width: number, height: number): ReducedCells | undefined => {
   if (!isJpeg(stream)) {
@@ -592,8 +588,8 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   }
   const source =
     shape.kind === 'image'
-      ? { dictionary: shape.image.dictionary, data: shape.image.data, key: shape.image }
-      : { dictionary: shape.parameters, data: shape.image.data, key: shape.image.data };
+      ? { dictionary: shape.image.dictionary, data: shape.image.data, produce: producerAt(page.document, shape.reference), key: shape.image }
+      : { dictionary: shape.parameters, data: shape.image.data, produce: undefined, key: shape.image.data };
   const reading = page.images.read(
     shape.kind === 'image' ? shape.reference : undefined,
     source.dictionary,
@@ -709,7 +705,9 @@ const drawCovered = (
   const { description, space, channels, mask } = plan;
   // A Matte is removed only beside a mask read row by row with the image (11.6.5.3), so an image whose soft mask of its size has one is not decoded at an eighth of its size, which would part their rows.
   const matted = mask?.matte !== undefined && mask.image.width === description.width && mask.image.height === description.height;
-  const source = open(page, description.stream, fromDevice, description.width, description.height, channels, description.bitsPerComponent, !matted);
+  // A colour key is compared with the raw samples (8.9.6.4) and an index selects its colour alone (8.6.6.3), so neither takes the mean of a block, which an eighth of the size gives.
+  const eighthAllowed = !matted && plan.colourKey === undefined && space?.readsIndices !== true;
+  const source = open(page, description.stream, fromDevice, description.width, description.height, channels, description.bitsPerComponent, eighthAllowed);
   if (source.kind === 'undecodable') {
     return refuse({ kind: 'placeholder', warning: 'image-not-drawn', why: `its ${source.filter} filter is not decoded`, reason: undefined });
   }
@@ -738,15 +736,22 @@ const drawCovered = (
           reason: undefined,
         });
       }
-      // A mask whose rows part from the image's is reduced onto its own grid afterwards, read from this opening, so that its data is read and charged once. Until then it is held as the lock-step mask is held while the image is read, and has read no row. A JPEG mask opened at full scale for its Matte, which rows that part cannot remove, is closed instead and opened again where it may be decoded at an eighth of its size.
+      // A mask whose rows part from the image's is reduced onto its own grid afterwards, read from this opening, so that its data is read and charged once. Until then it is held as the lock-step mask is held while the image is read, and has read no row. A JPEG mask opened at full scale for its Matte, which rows that part cannot remove, is closed instead and opened again below, its frame read a second time and charged again, where it may be decoded at an eighth of its size.
       maskSource = matted && isJpeg(mask.image.stream) && (opened.width !== source.width || opened.height !== source.height) ? undefined : opened;
       if (maskSource === undefined) {
         opened.rows.return?.(undefined);
       }
     }
     const lockStep = maskSource !== undefined && maskSource.width === source.width && maskSource.height === source.height ? maskSource : undefined;
-    const maskGrid = mask === undefined || lockStep !== undefined ? undefined : gridOf(fromDevice, part.band, mask.image.width, mask.image.height);
-    if (maskGrid !== undefined && mask !== undefined && !exact(maskGrid, mask.image.width, mask.image.height)) {
+    // A mask reduced onto its own grid is read after the image's rows, but a JPEG mask is opened here, which reads its headers alone, since its rows are its frame's, whatever its dictionary says.
+    let separate: SampleRows | Failure | undefined = maskSource;
+    if (separate === undefined && mask !== undefined && isJpeg(mask.image.stream)) {
+      separate = openMask(page, mask, fromDevice);
+      maskSource = separate.kind === 'rows' ? separate : undefined;
+    }
+    const maskSize = maskSource ?? { width: mask?.image.width ?? 0, height: mask?.image.height ?? 0, bits: mask?.image.bitsPerComponent ?? 0 };
+    const maskGrid = mask === undefined || lockStep !== undefined ? undefined : gridOf(fromDevice, part.band, maskSize.width, maskSize.height);
+    if (maskGrid !== undefined && mask !== undefined && !exact(maskGrid, maskSize.width, maskSize.height)) {
       return refuse({
         kind: 'placeholder',
         warning: 'image-over-limit',
@@ -775,7 +780,7 @@ const drawCovered = (
     }
     if (maskGrid !== undefined && mask !== undefined) {
       const maskCells = maskGrid.window.columns.end - maskGrid.window.columns.start;
-      reserved += windowCells(maskGrid) + readingBytes(maskCells, 1, mask.image.width, rowBytes(mask.image.width, 1, mask.image.bitsPerComponent));
+      reserved += windowCells(maskGrid) + readingBytes(maskCells, 1, maskSize.width, rowBytes(maskSize.width, 1, maskSize.bits));
     }
     // Buffers whose bytes pass 2^53 pass any reservation, and are refused as one that does not fit.
     if (!Number.isSafeInteger(reserved)) {
@@ -819,7 +824,7 @@ const drawCovered = (
           cells: allocate(Uint8Array, windowCells(maskGrid), "an image mask's cells"),
           smooth: smoothingOf(maskGrid, mask.image.width, mask.image.height, description.interpolate),
         };
-        failures.push(...readMask(page, fromDevice, mask, maskPlane, maskSource, !failures.some(failure => failure.kind === 'placeholder')));
+        failures.push(...readMask(page, fromDevice, mask, maskPlane, separate, !failures.some(failure => failure.kind === 'placeholder')));
       }
       if (failures.some(failure => failure.kind === 'placeholder')) {
         for (const failure of failures) {
@@ -915,9 +920,7 @@ const readColour = (
   const srgb = indices ? allocate(Uint8Array, samples * 4, "a row of an image's colours") : undefined;
   const packed = indices ? allocate(Uint8Array, samples * 3, "a row of an image's packed colours") : undefined;
   const readAlpha =
-    mask !== undefined && lockStep !== undefined && space !== undefined
-      ? maskReader(columns, mask.image.bitsPerComponent, mask, "a row of an image's alpha")
-      : undefined;
+    mask !== undefined && lockStep !== undefined && space !== undefined ? maskReader(columns, lockStep.bits, mask, "a row of an image's alpha") : undefined;
   const ownAlpha = plan.colourKey !== undefined || space === undefined ? allocate(Uint8Array, samples, "a row of an image's alpha") : undefined;
   const mode = indices || ownBits ? 'indices' : 'codes';
   // Whether the error that ended the reading came from the mask's rows, read in step with the image's, and how many of the mask's rows were read.
@@ -993,10 +996,10 @@ const readMask = (
   fromDevice: Matrix,
   mask: MaskPlan,
   plane: Plane,
-  opened: Extract<SampleRows, { readonly kind: 'rows' }> | undefined,
+  opened: SampleRows | Failure | undefined,
   draw: boolean,
 ): ReadonlyArray<Failure> => {
-  // A mask not opened already is opened here: a mask of another size than its image, or a JPEG mask opened at full scale for its Matte and closed, whose frame is then read a second time, and charged again, to be decoded at the scale its own grid allows.
+  // A mask of another size than its image that is not a JPEG is opened here.
   const source = opened ?? openMask(page, mask, fromDevice);
   if (source.kind === 'undecodable') {
     return [

@@ -159,5 +159,8 @@
  * They include `convertToCmyk` of an image behind FlateDecode then ASCIIHexDecode whose rows end before 1 MiB of spaces, of which the conversion decodes no more than one chunk, and of two pages that name one XObject category and each move an inline image to a name it does not hold, whose entries are charged as one value each once for both pages.
  * They include `convertToCmyk` of three pages, two that share one Resources object and one whose Resources name the same indirect categories, whose annotations share an appearance subdictionary and whose luminosity mask draws an RGB image in its group and in a form, with the image bytes of that conversion and of one refused for the Matte of the image's soft mask.
  * They include `listFonts` and `listColorants` of the same pages, which charge one value for each font, colorant or warning they repeat for the second of two pages that share one Resources object, whose categories are gone through for the first page alone or, in `listColorants`, once more to find what every page after the first repeats.
+ * They include `renderPage` of two combs of 20 thin teeth, one whose long sides cross many pixel rows in few columns and one whose long sides cross many columns in few rows, each scanned in the accumulate mode and charged each piece its sides are cut into.
+ * They include `renderPage` of a page whose image `convertToCmyk` converted and no save has written, which converts the image again as it is drawn.
+ * They include `renderPage`, in a document that sets NeedAppearances, of an annotation and a widget whose AS names are one name of 500 bytes, charged its bytes each time it is looked up in their appearance subdictionary.
  */
-export const CHARGE_REVISION: number = 125;
+export const CHARGE_REVISION: number = 126;

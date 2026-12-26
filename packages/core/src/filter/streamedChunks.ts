@@ -713,6 +713,11 @@ const predicted = function* (source: ByteSource, writer: ChunkWriter, parameters
   yield* parameters.predictor === 2 ? tiffRows(source, writer, parameters, context.memory) : pngRows(source, writer, parameters, context.memory);
 };
 
+/** A stream's encoded data given as chunks that are made as they are read, whose maker charges them, rather than as data that is held. */
+export interface GeneratedData {
+  readonly chunks: Generator<Uint8Array>;
+}
+
 /** The input of the next stage: the stream's encoded data, or the chunks the stage before it yields. */
 type StageInput = { readonly kind: 'raw'; readonly data: StreamBytes } | { readonly kind: 'chunks'; readonly chunks: Generator<Uint8Array> };
 
@@ -874,9 +879,14 @@ export const chainHeldBytes = (filters: ReadonlyArray<StreamFilter>, predictors:
  * A reservation that does not fit throws ResourceLimitError `max-render-bytes`, so a chain can hold at most 32 × (288.25 + 128) KiB, 13 MiB, and its rows.
  * With no filter that decodes, the chunks are the spans of `data` itself and nothing is charged, where decodeStream charges a copy that joins segmented data. Each chunk a stage yields, a predictor's included, is charged to `meter` after it is decoded and before it is yielded, so that a stream read to its end is charged what decodeStream charges less the encoded length and the items of Filter and DecodeParms.
  * Damaged data yields every byte each stage decoded before the damage and then throws the first failure in streaming order: a stage that fails or ends reads the output of the filter before it no further, as every reader that pulls a chain does, so a later filter that fails or ends before it has read an earlier filter's damage throws its own error, or none, where decodeStream, which decodes each filter whole before the next, throws the earlier filter's; ISO 32000-1:2008, 7.4 does not say which failure of a chain is reported. A filter refused for its parameters reads none of its input. The exceptions are FlateDecode, which reads one byte past its Adler-32 to detect data after it (RFC 1950, 2.2), and the stream's own data, which the first filter reads to its end after it ends or fails, since reading it decodes nothing and it is charged in full, so that a single filter without a predictor throws the error decodeStream throws, an ASCII85Decode final group's error at the length of the whole input included. Not decoding the rest of a highly compressed input once a filter after it has failed or ended keeps a small damaged stream from costing what its filters could output (CWE-409; OWASP Denial of Service Cheat Sheet), so a damaged stream is charged what its stages decoded up to the failure. A ResourceLimitError of the meter or of `memory` is thrown at once, without the bytes a stage holds and has not yielded.
+ * Data given as GeneratedData is read as the output of a filter before the first is: no further than the first filter reads, and never on to its end after that filter ends or fails.
  * The FlateDecode trailer warnings go to `warn`, in chain order as decodeStream reports them, when the generator ends, is returned or throws, for each stage that has read the rest of its input by then: its input has ended, is the stream's own data, or was read on. A stage that ends while `readOn` gives true reads the output of the filter before it on to its end, charging what that decodes and throwing its errors; one that ends while it gives false keeps its input unread, and once the last stage has ended, if `readOn` then gives true, the inputs kept are read on in turn, from the stage nearest the last filter toward the first. A stage whose input is never read on reports no warnings.
  */
-export const streamedChunks = function* (data: StreamBytes, filters: ReadonlyArray<StreamFilter>, options: StreamedChunksOptions): Generator<Uint8Array> {
+export const streamedChunks = function* (
+  data: StreamBytes | GeneratedData,
+  filters: ReadonlyArray<StreamFilter>,
+  options: StreamedChunksOptions,
+): Generator<Uint8Array> {
   const planned = plannedChain(filters, options.deref);
   const context: StageContext = {
     meter: options.meter,
@@ -886,7 +896,7 @@ export const streamedChunks = function* (data: StreamBytes, filters: ReadonlyArr
     pending: [],
     reported: [],
   };
-  let input: StageInput = { kind: 'raw', data };
+  let input: StageInput = 'chunks' in data ? { kind: 'chunks', chunks: data.chunks } : { kind: 'raw', data };
   for (const step of planned) {
     if (step instanceof ParseError) {
       input = refused(input, step, context);

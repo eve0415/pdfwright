@@ -95,6 +95,30 @@ describe('axial and radial shadings', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
+  it.each([
+    { circles: 'grow to the right', coords: '30.3 30 5.1 45.4 30 20.2', x0: 303, r0: 51, dx: 151, dr: 151 },
+    { circles: 'shrink to the left', coords: '45.4 30 20.2 30.3 30 5.1', x0: 454, r0: 202, dx: -151, dr: -151 },
+    { circles: 'grow to the left', coords: '45.6 30 .3 40.2 30 5.7', x0: 456, r0: 3, dx: -54, dr: 54 },
+  ])('draws touching circles that $circles, whose Coords no binary fraction holds exactly, by the one root they leave', ({ coords, x0, r0, dx, dr }) => {
+    const page = drawn(100, 60, '/Shading<</Sh 10 0 R>>', '/Sh sh', [
+      { number: 10, body: `<</ShadingType 3/ColorSpace/DeviceRGB/Coords[${coords}]/Extend[true true]/Function ${linear('1 0 0', '0 0 1')}>>` },
+    ]);
+    expect(pixels(page)).toStrictEqual(
+      expectedPixels(100, 60, (x, y) => {
+        // In tenths of a point, whole numbers: (px − dx s)² + py² = (r0 + dr s)² with dx² = dr², linear in s.
+        const px = 10 * x - x0;
+        const py = 10 * y - 300;
+        const s = (px * px + py * py - r0 * r0) / (2 * (px * dx + r0 * dr));
+        if (!Number.isFinite(s) || r0 + dr * s < 0) {
+          return WHITE;
+        }
+        const t = lineSample(Math.min(1, Math.max(0, s)));
+        return [byte(1 - t), 0, byte(t), 255];
+      }),
+    );
+    expect(page.warnings).toStrictEqual([]);
+  });
+
   it('takes the larger root whose circle is drawn, the smaller where the larger circle has a negative radius', () => {
     // From centre (8, 2) radius 4 to centre (4, 2) radius 1, both ends extended: r(s) = 4 − 3 s is negative past s = 4 / 3, so a point whose larger root lies there takes its smaller one.
     const page = drawn(16, 4, '/Shading<</Sh 10 0 R>>', '/Sh sh', [

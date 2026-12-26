@@ -1,7 +1,7 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { RenderedPage } from '../renderPage.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
@@ -235,5 +235,72 @@ describe('the stream a warning names when the resources that name it cannot be r
         },
       ],
     });
+  });
+});
+
+// How many names of more than 256 bytes are decoded while a page fills itself red `fills` times in what `resources` and `paint` choose, with the page's pixels and warnings.
+const drawn = (paint: string, resources: string, objects: ReadonlyArray<TestObject>, fills: number) => {
+  const document = loadDocument(
+    textPdfBytes({ pages: [{ content: `${paint} ${'0 0 4 3 re f '.repeat(fills)}`, resources, entries: '/CropBox[0 0 4 3]' }], objects }),
+  );
+  using spell = vi.spyOn(String, 'fromCharCode');
+  const page = renderPage(document, 0, { size: PPI_72 });
+  return { long: spell.mock.calls.filter(bytes => bytes.length > 256).length, shown: shown(page) };
+};
+
+describe('a long resource name', () => {
+  const NAME = 'N'.repeat(5000);
+  const TILING: TestObject = {
+    number: 100,
+    body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>', '1 0 0 rg 0 0 1 1 re f'),
+  };
+  const SHADED: TestObject = {
+    number: 100,
+    body: '<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Extend[true true]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>>>>>',
+  };
+
+  it.each([
+    { kind: 'colour space', paint: `/${NAME} cs 1 0 0 sc`, resources: `/ColorSpace<</${NAME}/DeviceRGB>>`, objects: [] },
+    { kind: 'tiling pattern', paint: `/Pattern cs /${NAME} scn`, resources: `/Pattern<</${NAME} 100 0 R>>`, objects: [TILING] },
+    { kind: 'shading pattern', paint: `/Pattern cs /${NAME} scn`, resources: `/Pattern<</${NAME} 100 0 R>>`, objects: [SHADED] },
+  ])('of a $kind is decoded no more often for twenty fills than for two, where none is warned of', ({ paint, resources, objects }) => {
+    const two = drawn(paint, resources, objects, 2);
+    const twenty = drawn(paint, resources, objects, 20);
+    expect([two.shown, twenty.shown, twenty.long]).toStrictEqual([{ pixels: RED, warnings: [] }, { pixels: RED, warnings: [] }, two.long]);
+  });
+
+  // A page that selects a direct dictionary, whose read is not kept, `states` times.
+  const blended = (states: number) =>
+    drawn(
+      `1 0 0 rg ${'/GS0 gs '.repeat(states)}`,
+      '/ExtGState 100 0 R',
+      [
+        { number: 100, body: '<</GS0<</BM 101 0 R>>>>' },
+        { number: 101, body: `/${NAME}` },
+      ],
+      1,
+    );
+
+  it('of a blend mode is decoded no more often for twenty gs operators than for two', () => {
+    const two = blended(2);
+    const twenty = blended(20);
+    expect([two.shown.pixels, twenty.shown, twenty.long]).toStrictEqual([RED, two.shown, two.long]);
+  });
+
+  it('of a font that cannot be drawn is decoded no more often for twenty strings than for two', () => {
+    const FONT: TestObject = { number: 100, body: `<</Type/Font/Subtype/TrueType/BaseFont/${NAME}/FirstChar 97/LastChar 97/Widths[1000]>>` };
+    const strings = (count: number) => drawn(`BT /F0 4 Tf ${'(a) Tj '.repeat(count)}ET`, '/Font<</F0 100 0 R>>', [FONT], 0);
+    const two = strings(2);
+    const twenty = strings(20);
+    expect([two.shown.warnings, twenty.shown.warnings, twenty.long]).toStrictEqual([
+      [{ kind: 'font-not-drawn', detail: NAME.slice(0, 256) }],
+      two.shown.warnings,
+      two.long,
+    ]);
+  });
+
+  it('is quoted by its first 256 bytes in the detail of a warning, which is cut to 256 characters', () => {
+    const { shown: page } = drawn(`/${NAME} cs 1 0 0 sc`, `/ColorSpace<</${NAME}[/ICCBased 103 0 R]>>`, [UNUSABLE_PROFILE], 1);
+    expect(page).toStrictEqual({ pixels: RED, warnings: [{ kind: 'icc-profile-unusable', detail: `colour space /${NAME}`.slice(0, 256) }] });
   });
 });

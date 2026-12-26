@@ -95,7 +95,7 @@ describe('the W entries of the fonts a page alternates', () => {
     ]).toStrictEqual([
       [63_965_967, 330],
       [58_753_766, 39],
-      [58_755_578, 38],
+      [58_755_734, 38],
       [79_196_956, 39],
     ]);
   });
@@ -114,7 +114,7 @@ describe('the W entries of the fonts a page alternates', () => {
       }),
     ]).toStrictEqual([
       [19_035_634, 114],
-      [19_045_450, 38],
+      [19_045_846, 38],
       [19_041_363, 120],
     ]);
   });

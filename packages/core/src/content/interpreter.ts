@@ -94,7 +94,6 @@ const MATRIX = pdfName('Matrix').bytes;
 const BBOX = pdfName('BBox').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const GROUP = pdfName('Group').bytes;
-const TRANSPARENCY = pdfName('Transparency').bytes;
 const PAINT_TYPE = pdfName('PaintType').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const APPEARANCE = pdfName('AP').bytes;
@@ -212,6 +211,12 @@ const RESOURCE_CHAIN_ENTRY_BYTES = 16;
  * No parse charges such an array or the annotations written in it, and no `maxObjectValues` bounds its length, while the optional content reader keeps a membership for the OC entry of each annotation it reads. Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, rendering 50,000 such annotations held about 499 bytes each when each OC entry named a missing object and 816 when each was a membership dictionary written directly with warnings of its own, at most 0.80 bytes for each byte this charges.
  */
 const EDITED_ANNOTATION_BYTES = 1024;
+
+/** The appearance that an annotation's AS, whose name is `state`, selects from an appearance subdictionary (ISO 32000-1:2008, 12.5.5). The lookup reads the whole name, which any number of annotations may refer to, so its bytes are charged first. */
+export const appearanceOfState = (states: PdfDictionaryEntries, state: Uint8Array): PdfDirectObject | undefined => {
+  currentMeter().charge(state.length);
+  return states.get(state);
+};
 
 // The key of a chain extended by a stream that has no resources, which a weak map cannot take as `undefined`.
 const NO_RESOURCES: Readonly<Record<string, never>> = Object.freeze({});
@@ -923,7 +928,7 @@ const INITIAL_STATE: GraphicsState = {
 };
 
 // 11.3.5, Tables 136 and 137: the standard blend modes.
-const BLEND_MODES = new Set([
+const BLEND_MODES = [
   'Normal',
   'Compatible',
   'Multiply',
@@ -941,7 +946,7 @@ const BLEND_MODES = new Set([
   'Saturation',
   'Color',
   'Luminosity',
-]);
+];
 
 // 8.6.5.1 and 8.6.6.1: these family names select a colour space directly; any other name is a ColorSpace resource.
 const FAMILIES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
@@ -1048,11 +1053,8 @@ const allowedDash = (items: ReadonlyArray<PdfDirectObject>, read: (value: PdfDir
   return valid && nonzero;
 };
 
-// 11.3.5: the blend mode a name gives, undefined for anything else.
-const blendModeOf = (value: PdfObject | undefined): string | undefined => {
-  const name = value?.kind === 'name' ? latin1(value.bytes) : undefined;
-  return name !== undefined && holdsName(BLEND_MODES, name) ? name : undefined;
-};
+// 11.3.5: the blend mode a name gives, undefined for anything else. A name of any length, which many graphics state dictionaries may refer to, is compared without being decoded.
+const blendModeOf = (value: PdfObject | undefined): string | undefined => BLEND_MODES.find(mode => nameEquals(value, mode));
 
 // 8.4.3: the operators that set the line parameters.
 const LINE_OPERATORS: ReadonlySet<string> = new Set(['w', 'J', 'j', 'M', 'd']);
@@ -1125,7 +1127,7 @@ const isFunction = (value: PdfObject | undefined): boolean => {
   const type = numberOf(dictionaryOf(value)?.get(FUNCTION_TYPE));
   return type === 0 || type === 2 || type === 3 || type === 4;
 };
-const isNamed = (value: PdfObject | undefined, names: ReadonlyArray<string>): boolean => value?.kind === 'name' && names.includes(latin1(value.bytes));
+const isNamed = (value: PdfObject | undefined, names: ReadonlyArray<string>): boolean => names.some(name => nameEquals(value, name));
 
 // ISO 32000-1:2008, 8.4.3.6, Tables 52 and 58: whether a D entry is a dash array and a phase that d would take. Every value is read before the entry is judged, as allowedDash reads its items.
 const validDash = (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined): boolean => {
@@ -2184,7 +2186,7 @@ class Interpreter {
   // 7.7.3.3, Table 30: the Type of a page object "shall be Page"; Ghostscript 10.05.1 finds no page in a leaf of the page tree without it. Reported for a handler that asks.
   pageType(page: PdfObject | undefined): void {
     const type = dictionaryOf(page)?.get(TYPE);
-    if (this.handlers.ambiguous !== undefined && !(type?.kind === 'name' && latin1(type.bytes) === 'Page')) {
+    if (this.handlers.ambiguous !== undefined && !nameEquals(type, 'Page')) {
       this.ambiguity('the page object has no Type of Page');
     }
   }
@@ -2633,8 +2635,7 @@ class Interpreter {
     const value = this.deref(stream.dictionary.get(GROUP));
     this.dictionaryExpected(value, where, 'the Group of a form');
     const group = dictionaryOf(value);
-    const subtype = this.deref(group?.get(MASK_SUBTYPE));
-    return subtype?.kind === 'name' && latin1(subtype.bytes) === latin1(TRANSPARENCY);
+    return nameEquals(this.deref(group?.get(MASK_SUBTYPE)), 'Transparency');
   }
 
   private matrixOf(value: PdfDirectObject | undefined): Matrix | undefined {
@@ -3382,8 +3383,7 @@ class Interpreter {
       const value = parameters.get(key);
       const resolved = this.quietly(value);
       if (value !== undefined && resolved?.kind !== 'null') {
-        const name = resolved?.kind === 'name' ? latin1(resolved.bytes) : undefined;
-        return name === 'Identity' || name === 'Default' ? undefined : value;
+        return nameEquals(resolved, 'Identity') || nameEquals(resolved, 'Default') ? undefined : value;
       }
     }
     return 'absent';
@@ -3897,7 +3897,7 @@ class Interpreter {
 
   private shadowsColorSpace(resources: PdfDictionaryEntries | undefined, name: Uint8Array, family: string): boolean {
     const value = this.quietly(dictionaryOf(this.quietly(resources?.get(COLOR_SPACE)))?.get(name));
-    return value !== undefined && value.kind !== 'null' && !(value.kind === 'name' && latin1(value.bytes) === family);
+    return value !== undefined && value.kind !== 'null' && !nameEquals(value, family);
   }
 
   // A colour space operand: a family name, or a ColorSpace resource (8.6.3).
@@ -4040,7 +4040,7 @@ class Interpreter {
       const listed = list?.kind === 'name' ? this.deref(named) : list;
       const properties = dictionaryOf(listed);
       // 8.11.3.2: the sequence is optional content "only if the tag is OC and the dictionary operand is a valid optional content group or optional content membership dictionary", which "shall be a named resource listed in the Properties subdictionary".
-      const marksOptional = operator === 'BDC' && named !== undefined && latin1(nameBytes(tag)) === 'OC';
+      const marksOptional = operator === 'BDC' && named !== undefined && nameEquals(tag, 'OC');
       const optional = marksOptional && this.optionalContent !== undefined;
       const visibility = optional ? this.visibility(named) : 'none';
       const hides = visibility === 'hidden' || visibility === 'contested';
@@ -4192,7 +4192,7 @@ class Interpreter {
       const state = this.deref(annotation.get(APPEARANCE_STATE));
       let value = normal;
       if (resolved?.kind === 'dictionary') {
-        value = state?.kind === 'name' ? resolved.entries.get(state.bytes) : undefined;
+        value = state?.kind === 'name' ? appearanceOfState(resolved.entries, state.bytes) : undefined;
       }
       const stream = this.deref(value);
       const rectangle = this.rectangleOf(annotation.get(RECT));
@@ -4213,8 +4213,7 @@ class Interpreter {
         decoded =
           stream?.kind === 'stream' && rectangle !== undefined ? this.decoded(stream, where, value?.kind === 'reference' ? value : undefined) : undefined;
         const undecodable = stream?.kind === 'stream' && rectangle !== undefined && decoded === undefined;
-        const subtype = this.deref(annotation.get(SUBTYPE));
-        const widget = subtype?.kind === 'name' && latin1(subtype.bytes) === 'Widget';
+        const widget = nameEquals(this.deref(annotation.get(SUBTYPE)), 'Widget');
         if (widget) {
           needAppearances ??= this.needAppearances();
         }
@@ -4587,7 +4586,7 @@ class Interpreter {
       return { kind: 'absent' };
     }
     // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read the name Pattern as the family, not as a resource.
-    if (operand.kind === 'name' && latin1(operand.bytes) === 'Pattern') {
+    if (operand.kind === 'name' && nameIs(operand.bytes, 'Pattern')) {
       return { kind: 'pattern' };
     }
     const space = use?.space;

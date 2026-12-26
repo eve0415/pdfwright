@@ -122,7 +122,7 @@ describe('the charges of reading CMaps', () => {
   });
 
   it('charges a page of Type 0 fonts with embedded Encoding CMaps, a UseCMap chain and a damaged ToUnicode CMap they share what it was charged when each mapping was an object, 16 bytes for the code the chain leaves to the parent, and the problems each font reads', () => {
-    expect(charges(encodingPage)).toStrictEqual([13_561, 13_574]);
+    expect(charges(encodingPage)).toStrictEqual([13_621, 13_574]);
   });
 
   it('charges a page whose fonts share one damaged ToUnicode CMap for the problems each font reads', () => {
@@ -133,7 +133,7 @@ describe('the charges of reading CMaps', () => {
     const fonts = [10, 11, 12].map(number => ({ number, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 9 0 R>>' }));
     const open = (): LoadedDocument =>
       page('BT /A 12 Tf 10 100 Td (ABC) Tj /B 12 Tf (ABC) Tj /C 12 Tf (ABC) Tj ET', '/A 10 0 R/B 11 0 R/C 12 0 R', [{ number: 9, body: damaged }, ...fonts]);
-    expect(charges(open)).toStrictEqual([5828, 11_035]);
+    expect(charges(open)).toStrictEqual([5882, 11_035]);
   });
 
   describe('each font that reads the problems of a CMap it shares', () => {
@@ -212,7 +212,7 @@ describe('the charges of reading CMaps', () => {
       });
     });
     const bytes = writer.save().toBytes();
-    expect(charges(() => loadDocument(bytes))).toStrictEqual([37_747, 30_156]);
+    expect(charges(() => loadDocument(bytes))).toStrictEqual([37_849, 30_156]);
   });
 });
 

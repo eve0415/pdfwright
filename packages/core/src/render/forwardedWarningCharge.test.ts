@@ -32,7 +32,7 @@ describe('the charge for reading a warning of the content interpreter', () => {
   it('charges an unreadable font its detail length, and not the widths warning no render warning reports', () => {
     const font = { number: 100, body: '<</Type/Font/Subtype/TrueType/BaseFont/Helvetica/Encoding/NoSuchEncoding>>' };
     expect(charged({ content: 'BT /F1 10 Tf (A) Tj ET', resources: '/Font<</F1 100 0 R>>' }, [font])).toBe(
-      1838 + 'font 100.0: the Encoding name NoSuchEncoding is not a predefined encoding'.length,
+      1840 + 'font 100.0: the Encoding name NoSuchEncoding is not a predefined encoding'.length,
     );
   });
 
@@ -54,6 +54,6 @@ describe('the charge for reading a warning of the content interpreter', () => {
   });
 
   it('charges content that cannot be read further its detail length', () => {
-    expect(charged({ content: '0 0 1 1 re f [1 2 >> f' })).toBe(579 + 'the content cannot be read further: unexpected end of dictionary'.length);
+    expect(charged({ content: '0 0 1 1 re f [1 2 >> f' })).toBe(581 + 'the content cannot be read further: unexpected end of dictionary'.length);
   });
 });

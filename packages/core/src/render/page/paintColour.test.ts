@@ -5,15 +5,17 @@ import type { TextPdf } from '../../testing/textPdf.ts';
 import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
 import type { RenderWarning } from './renderWarnings.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createColorTransform } from '../../color/createColorTransform.ts';
 import { srgbColorSource } from '../../color/srgbSource.ts';
+import { IDENTITY } from '../../content/matrix.ts';
 import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { countedObject } from '../../function/functionCost.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
+import { dictionaryOf } from '../../object/objectValues.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import {
@@ -925,10 +927,10 @@ describe('the Function of a shading painted again', () => {
     expect(ink(page)).toStrictEqual(cover([204, 204, 204], [1, 2], [1]));
   });
 
-  // Each shading's function is one exponential function, whose reading charges one byte, once for each time it is built, and a build evaluates it at the 257 samples, 288 each, where a paint of a kept shading charges one evaluation: 1 + 256 × 288 = 73,729 bytes more.
+  // Each shading's function is one exponential function, whose reading charges one byte, once for each time it is built, and a build evaluates it at the 257 samples, 288 each, and converts them, 32 each, where a paint of a kept shading charges one evaluation: 1 + 256 × 288 + 257 × 32 = 81,953 bytes more.
   it.each([
     [64, 0],
-    [65, 73_729],
+    [65, 81_953],
   ])('keeps the samples of the last 64 shadings: %i shadings painted, then the first again, charge %i bytes more than the last again', (count, extra) => {
     const names = Array.from({ length: count }, (_, index) => `S${String(index).padStart(2, '0')}`);
     const painted = (again: string): number => {
@@ -961,6 +963,41 @@ const axialShading = (number: number, functionEntry: string): TestObject => ({
   body: `<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function ${functionEntry}>>`,
 });
 
+// How many objects a second paint of a shading pattern whose arrays each end in `extra` references looks up.
+const lookupsOf = (shading: (tail: string) => string, extra: number): number =>
+  inOperation(() => {
+    const tail = '101 0 R '.repeat(extra);
+    const internals = internalsOf(
+      loadDocument(
+        textPdfBytes({
+          pages: [{ content: '' }],
+          objects: [
+            { number: 100, body: shading(tail) },
+            { number: 101, body: '1' },
+            { number: 102, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{ mul }') },
+          ],
+        }),
+      ),
+    );
+    if (internals === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const paints = new PaintColours(new RenderColours(internals), internals, () => undefined);
+    const pattern = { toPage: IDENTITY, named: () => ({ subject: '', object: '' }) };
+    paints.shadingPaint(pdfReference(100, 0), GRAY, undefined, pattern);
+    using lookups = vi.spyOn(internals.objects, 'deref');
+    paints.shadingPaint(pdfReference(100, 0), GRAY, undefined, pattern);
+    return lookups.mock.calls.length;
+  });
+
+// Shadings whose arrays end in `tail`.
+const longGrid = (tail: string): string =>
+  `<</ShadingType 1/ColorSpace/DeviceGray/Domain[0 1 0 1 ${tail}]/Matrix[1 0 0 1 0 0 ${tail}]/BBox[0 0 1 1 ${tail}]/Background[0 ${tail}]/Function 102 0 R>>`;
+const longAxial = (tail: string): string =>
+  `<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Domain[0 1 ${tail}]/Function<</FunctionType 2/Domain[0 1]/N 1>>>>`;
+const longMesh = (tail: string): string =>
+  streamBody(`/ShadingType 4/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 1 0 1 0 1 ${tail}]`, '');
+
 describe('the samples of a shading kept for the call', () => {
   it('keeps the samples of a shading under its reference, so that the shading parsed again builds and evaluates nothing', () => {
     // The same shading read from a second load of the file is another dictionary under the same reference; drawing it charges one evaluation of the exponential function, 192 and 96 for its output.
@@ -984,8 +1021,45 @@ describe('the samples of a shading kept for the call', () => {
     expect(charged).toStrictEqual([false, 288]);
   });
 
+  it('converts the samples of a shading once for each space it is painted in, charging 32 bytes for each, and gives a paint in the same space again the same colours', () => {
+    // A function-based shading, 1,089 samples, of a calculator function. DefaultGray replaces the DeviceGray of the resources that hold it by a grey of gamma 3.
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: '<</ShadingType 1/ColorSpace/DeviceGray/Function 101 0 R>>' },
+      { number: 101, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{ mul }') },
+      { number: 102, body: '<</ColorSpace<</DefaultGray[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 3>>]>>>>' },
+    ];
+    const paints = inOperation(() => {
+      const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
+      if (internals === undefined) {
+        throw new Error('the document has no internals');
+      }
+      const resources = dictionaryOf(internals.objects.deref(pdfReference(102, 0)));
+      const colours = new PaintColours(new RenderColours(internals), internals, () => undefined);
+      return [undefined, undefined, resources, resources, undefined].map(used => {
+        const before = currentMeter().used;
+        const paint = colours.shadingPaint(pdfReference(100, 0), GRAY, used, undefined);
+        const grid = paint !== undefined && paint !== 'omitted' && paint.plan.kind === 'function' ? paint.plan.grid : undefined;
+        return { grid, charged: currentMeter().used - before };
+      });
+    });
+    const [first, second, third, fourth, fifth] = paints;
+    // The first paint also reads the function; each later one charges one evaluation, and those whose space differs from the last one's the conversion.
+    const evaluation = second?.charged ?? 0;
+    expect(paints.slice(1).map(({ charged }) => charged - evaluation)).toStrictEqual([0, 1089 * 32, 0, 1089 * 32]);
+    expect([second?.grid === first?.grid, fourth?.grid === third?.grid]).toStrictEqual([true, true]);
+    // The sample at the middle of both inputs is 0.25: 64 of 255 as DeviceGray, and darker through the gamma.
+    const middle = 544 * 3;
+    expect([first?.grid?.[middle], fifth?.grid?.[middle], (third?.grid?.[middle] ?? 255) < 64]).toStrictEqual([64, 64, true]);
+  });
+
+  it('reads no more of the arrays of a shading than their entries take, however long they are', () => {
+    for (const shading of [longGrid, longAxial, longMesh]) {
+      expect(lookupsOf(shading, 1000)).toBe(lookupsOf(shading, 1));
+    }
+  });
+
   it('keeps the samples of 64 shadings, dropping the oldest and what it counts to keep a 65th', () => {
-    // Each entry holds 257 outputs of one exponential function, one for each sample, and its cost, counted at 512 + 8 × 258 = 2,576 bytes, under a reference, which adds nothing.
+    // Each entry holds 257 outputs of one exponential function, one for each sample, its cost and the sRGB of each sample, counted at 768 + 8 × 258 + 3 × 257 = 3,603 bytes, under a reference, which adds nothing.
     const numbers = Array.from({ length: 65 }, (_, index) => 100 + 2 * index);
     const objects = numbers.flatMap(number => [
       axialShading(number, `${String(number + 1)} 0 R`),
@@ -1002,7 +1076,7 @@ describe('the samples of a shading kept for the call', () => {
         return paints.keptBytes;
       });
     });
-    expect([kept[63], kept[64]]).toStrictEqual([64 * 2576, 64 * 2576]);
+    expect([kept[63], kept[64]]).toStrictEqual([64 * 3603, 64 * 3603]);
   });
 
   it('drops a kept shading to make room for one whose entry would take the kept colours past 4 MiB', () => {
@@ -1032,7 +1106,7 @@ describe('the samples of a shading kept for the call', () => {
         return object;
       };
       const first = shading(100);
-      const entry = 2576 + countedObject(first).bytes;
+      const entry = 3603 + countedObject(first).bytes;
       paints.shadingPaint(first, GRAY, undefined, undefined, undefined);
       const afterFirst = paints.keptBytes;
       paints.shadingPaint(shading(110), GRAY, undefined, undefined, undefined);

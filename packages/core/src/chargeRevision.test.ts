@@ -169,6 +169,8 @@ const expectedInputs = {
   imageSource: '133a931a2f7677cc96db52a2d7bea1ee78538682358bb2b71b1cc1873ae81702',
   rectangleFillSource: '0e56c7aaab62a1229afa84ec182be0ed707f5a0c58f123b085ad5ead0f866cec',
   curveFillSource: 'd862377c197224e1522861c43245be6caf869ef614b5073c4f1bd450eb19aa8d',
+  tallCombFillSource: '07ac8e61f3b817d6636fb59f0c6cd990a002bd2de0a77cede4404f3f0ea92761',
+  wideCombFillSource: '21d980ec1946bec1c3396c58eb3a1add348e4e43a6bb88c25ec3aaba81da9108',
   overlappingFillSource: 'a96d6b85a0be9785fc1a782a44c47bd46443fc75e60ea21aa6a7adba2563f1dd',
   rectangleClipsSource: '89c47f780f1476d65ab7bfab688782b4f402da6a527d88c3e7f084317fd31029',
   maskClipsSource: 'bff764b7061de874377ab14bbdfb407599c33ca134e62ae5ccbc3c3ed916ba8e',
@@ -247,6 +249,7 @@ const expectedInputs = {
   reducedSubsampledJpegSource: 'af2ea5858bf65f7693410a479cb1da42b3bee75c32aab2159e780d70d9104617',
   eighthJpegSoftMaskSource: '46571194b659994f786af28758d62bfe26de37f403576681875ed6070f4373b5',
   parentCycleSource: '76adb84e74090b268dedcaac918df33edf4bc682c8f916e50deafebbb8bf6ef9',
+  appearanceStatesSource: 'ffe4f69f8b870b0d690a8dacf6154ad963b21b5aa7ea718b5b0e7fa4e856bfb2',
   keptParentsSource: '6e4a6973ad4106cfdc3b5c0b5add0af1bfdd67de20dc9cf794e34898e04837b9',
   parentChainSource: 'e4b2e18a99bc19e30cb997f9b3690012a032648c811061b2779db315b64ebc74',
   offPageImageArraysSource: '24dfe69d724d58cb72026ee0628d5ea51c6d334c96e4e7786e985f577338e1a6',
@@ -2814,6 +2817,20 @@ const rectangleFillSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0
 // The curved path filled: its move and four curves are 13 recorded points, which flattening at a tenth of a pixel turns into 33 segments.
 const curveFillSource = (): Uint8Array<ArrayBuffer> => renderSource('', `0 0 1 rg ${CURVE} f`);
 
+// Combs of 20 teeth along a bar, each tooth 23.5 or 33.5 points long and 0.1 thick, 0.2 apart, whose contour does not cross itself, so that the fill is scanned in the accumulate mode: the tall one's 40 long sides lie in 4 pixel columns and cross 24 rows each, and the wide one's lie in 4 rows and, a hundredth of a point out of level, cross 34 columns each.
+const TEETH = Array.from({ length: 20 }, (_, tooth) => 10 + tooth / 5);
+const fixed = (value: number): string => String(Math.round(value * 1000) / 1000);
+const tallCombFillSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '',
+    `0 0 1 rg 10 3 m ${TEETH.map(x => `${fixed(x)} 3.5 l ${fixed(x)} 27 l ${fixed(x + 0.1)} 27 l ${fixed(x + 0.1)} 3.5 l`).join(' ')} 15 3.5 l 15 3 l h f`,
+  );
+const wideCombFillSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '',
+    `0 0 1 rg 3 10 m ${TEETH.map(y => `3.5 ${fixed(y)} l 37 ${fixed(y + 0.01)} l 37 ${fixed(y + 0.1)} l 3.5 ${fixed(y + 0.11)} l`).join(' ')} 3.5 15 l 3 15 l h f`,
+  );
+
 // Two rectangles wound the same way that cross, where the winding number reaches 2, so the fill is scanned in the overlapping mode.
 // Its vertical edges, two 10 rows high and two 24 rows high, take 64 samples a row: (2 × 10 + 2 × 24) × 64 = 4,352 sample-edge visits.
 const overlappingFillSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 rg 3 4 20 10 re 10 2 8 24 re f');
@@ -4187,6 +4204,24 @@ const parentCycleSource = (): Uint8Array<ArrayBuffer> =>
     ],
   );
 
+// A Square and a text field's widget whose AS refers to one name of 500 bytes, the one state of the appearance subdictionary both share, in a document that sets NeedAppearances: each annotation looks the state up once, and the widget once more for the warning.
+const appearanceStatesSource = (): Uint8Array<ArrayBuffer> => {
+  const state = 'S'.repeat(500);
+  return Uint8Array.from(
+    textPdfBytes({
+      pages: [{ content: '', resources: '', entries: '/CropBox[0 0 40 30]/Annots[100 0 R 101 0 R]' }],
+      objects: [
+        { number: 100, body: '<</Type/Annot/Subtype/Square/Rect[2 2 12 8]/F 4/AS 102 0 R/AP<</N 103 0 R>>>>' },
+        { number: 101, body: '<</Type/Annot/Subtype/Widget/FT/Tx/T(field)/Rect[14 2 24 8]/F 4/AS 102 0 R/AP<</N 103 0 R>>>>' },
+        { number: 102, body: `/${state}` },
+        { number: 103, body: `<</${state} 104 0 R>>` },
+        { number: 104, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '1 0 0 rg 0 0 10 10 re f') },
+      ],
+      catalog: '/AcroForm<</NeedAppearances true>>',
+    }),
+  );
+};
+
 // Three widgets over a chain of 1,025 parent fields, objects 11 to 1035, of which only 1035 has a field type, Sig: the first walks all 1,025, each step charged PARENT_STEP_BYTES, and keeps the type for the first 1,024 it read; the second, whose Parent is 1034, the last kept, takes it without a step, and the third, whose Parent is 1035, which was not kept, reads it in one step.
 const keptParentsSource = (): Uint8Array<ArrayBuffer> =>
   widgetsSource(
@@ -4870,6 +4905,8 @@ const inputs = {
   outputProfile: Uint8Array.from(conversionOptions.outputProfile),
   rectangleFillSource: rectangleFillSource(),
   curveFillSource: curveFillSource(),
+  tallCombFillSource: tallCombFillSource(),
+  wideCombFillSource: wideCombFillSource(),
   overlappingFillSource: overlappingFillSource(),
   rectangleClipsSource: rectangleClipsSource(),
   maskClipsSource: maskClipsSource(),
@@ -5020,6 +5057,7 @@ const inputs = {
   eighthJpegSoftMaskSource: eighthJpegSoftMaskSource(),
   parentChainSource: parentChainSource(),
   parentCycleSource: parentCycleSource(),
+  appearanceStatesSource: appearanceStatesSource(),
   keptParentsSource: keptParentsSource(),
   offPageImageArraysSource: offPageImageArraysSource(),
   offPageImageSource: offPageImageSource(),
@@ -6546,6 +6584,18 @@ const chargeMeasurements = () => {
       });
       return budget.imageBytes.spent;
     },
+    // The page whose image was converted and not saved, which drawing converts again.
+    'renderPage.convertedImage': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.convertedImageSource);
+        convertToCmyk(document, conversionOptions);
+        return {
+          documents: [document],
+          call: () => {
+            expect(renderPage(document, 0, { size: PPI_72 }).warnings, 'The page must be drawn without a warning.').toStrictEqual([]);
+          },
+        };
+      }),
     'convertToCmyk.imageBytes': () => {
       const document = loadDocument(paints);
       const budget = createBudget([document]);
@@ -6934,6 +6984,8 @@ const chargeMeasurements = () => {
     'renderPage.useCMapChain': () => rendered(inputs.useCMapChainSource),
     'renderPage.largeCidVerticalMetrics': () => rendered(inputs.largeCidVerticalMetricsSource, { size: { kind: 'resolution', pixelsPerInch: 144 } }),
     'renderPage.curveFill': () => rendered(inputs.curveFillSource),
+    'renderPage.tallCombFill': () => drawn(inputs.tallCombFillSource),
+    'renderPage.wideCombFill': () => drawn(inputs.wideCombFillSource),
     'renderPage.overlappingFill': () => rendered(inputs.overlappingFillSource),
     'renderPage.rectangleClips': () => rendered(inputs.rectangleClipsSource),
     'renderPage.maskClips': () => rendered(inputs.maskClipsSource),
@@ -7030,6 +7082,7 @@ const chargeMeasurements = () => {
     'renderPage.eighthJpegSoftMask': () => drawn(inputs.eighthJpegSoftMaskSource),
     'renderPage.parentChain': () => drawn(inputs.parentChainSource, { annotations: 'printable' }),
     'renderPage.parentCycle': () => rendered(inputs.parentCycleSource, { annotations: 'printable' }),
+    'renderPage.appearanceStates': () => rendered(inputs.appearanceStatesSource),
     'renderPage.keptParents': () => drawn(inputs.keptParentsSource, { annotations: 'printable' }),
     'renderPage.offPageImageArrays': () => drawn(inputs.offPageImageArraysSource),
     'renderPage.offPageImage': () => drawn(inputs.offPageImageSource),

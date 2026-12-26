@@ -2,6 +2,9 @@ import type { GeometryWork } from '../path.ts';
 
 import { currentMeter } from '../../operation/operation.ts';
 
+/** The processed bytes the conversion of a colour to sRGB is charged before it, where a paint converts more than its own: by an image's row converter, each of the 2^n codes of one component, each miss of the cache of two to four components and each pixel past four; and each sample of a shading's Function. */
+export const CONVERSION_BYTES = 32;
+
 /** The processed bytes each segment a flattened path or a stroke outline emits is charged: the two 8-byte coordinates of its end point. */
 export const SEGMENT_BYTES = 16;
 
@@ -21,6 +24,9 @@ export const CELLS_PER_BYTE = 4;
 
 /** The sample-edge visits of the overlapping scan mode that count as one processed byte, beside the cells it sweeps. */
 export const VISITS_PER_BYTE = 2;
+
+/** The processed bytes the accumulate scan mode is charged for each piece it cuts an edge into, one for each pixel row and one for each further column the edge crosses, beside the cells it sweeps: a piece takes about 6 to 24 ns, up to what a charged byte stands for. */
+export const EDGE_STEP_BYTES = 1;
 
 /** The processed bytes charged for each pixel a paint or a group blends under a blend mode other than Normal, in place of the cell of compositing it: a blend function costs several times what compositing under Normal does. */
 export const BLEND_PIXEL_BYTES = 2;

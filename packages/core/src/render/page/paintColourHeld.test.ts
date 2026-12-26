@@ -39,13 +39,13 @@ describe('the shading outputs kept, through held', () => {
         current -= bytes;
       },
     };
-    // At a keptStateScaleBytes of 61,440 the kept entries and a build may count 7,680 bytes together: each entry of 257 outputs counts 2,576, and the build of the second shading counts more than 5,104 once its outputs are made, so making them drops the first entry.
+    // At a keptStateScaleBytes of 61,440 the kept entries and a build may count 7,680 bytes together: each entry of 257 outputs counts 3,603, and the build of the second shading counts more than 4,077 once its outputs are made, so making them drops the first entry.
     const paints = new PaintColours(new RenderColours(internals), internals, () => undefined, 61_440, held);
     inOperation(() => {
       paints.shadingPaint(pdfReference(100, 0), GRAY, undefined, undefined);
     });
     const first = [paints.keptBytes, current];
-    // Each shading charges 77,755 processed bytes, so a budget of 60,000 ends the second while its outputs are being evaluated, after the first entry was dropped, and the error, which does not bound its function, keeps no entry.
+    // Each shading charges 85,979 processed bytes, so a budget of 60,000 ends the second while its outputs are being evaluated, after the first entry was dropped, and the error, which does not bound its function, keeps no entry.
     const second = (): void => {
       withOperation([], { maxProcessedBytes: 60_000, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
         paints.shadingPaint(pdfReference(102, 0), GRAY, undefined, undefined);
@@ -53,7 +53,7 @@ describe('the shading outputs kept, through held', () => {
     };
     expect(second).toThrow(ResourceLimitError);
     expect(second).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
-    expect(first).toStrictEqual([2576, 2576]);
+    expect(first).toStrictEqual([3603, 3603]);
     expect([paints.keptBytes, current]).toStrictEqual([0, 0]);
   });
 });

@@ -12,12 +12,11 @@ import { FontOutlineReader, MAX_KEPT_FONTS } from '../../font/glyph/fontOutlineR
 import { DEFAULT_FONT_PROGRAM_BYTES } from '../../font/glyph/fontPrograms.ts';
 import { DEFAULT_GLYPH_OUTLINE_CACHE_BYTES } from '../../font/glyph/glyphOutlineCache.ts';
 import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../../font/glyph/glyphPath.ts';
-import { latin1 } from '../../object/objectValues.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
-import { cutWarningText } from './renderWarnings.ts';
+import { cutWarningText, quotedName } from './renderWarnings.ts';
 
 /** What a glyph is drawn as: its outline in glyph space, a thousand units to the text space unit, with the coverage mode its winding allows, `glyph`, the glyph's index in its font's program, under which and the font's instance key the outline cache keeps it, and `program`, the key of the program its font's outlines are read from as the glyph is looked up (FontOutlines `programKey`), so that an outline read again from the same program gives the same keys and one read from a program an edit put in place does not, though a path the outline cache still held from before that edit comes under the new program's key; or a box in glyph space, as left, bottom, right and top. */
 export type GlyphShape =
@@ -202,7 +201,7 @@ export class TextDrawer {
       return { kind: 'outline', path: result.path, mode, glyph: result.glyph, program: entry.outlines.programKey() };
     }
     if (result.kind === 'cannot-draw' || result.kind === 'not-kept') {
-      const name = font.baseFont === undefined ? font.key : latin1(font.baseFont);
+      const name = font.baseFont === undefined ? font.key : quotedName(font.baseFont);
       const why = result.kind === 'cannot-draw' ? `${result.reason}: ${result.detail}` : result.detail;
       this.warn('font-not-drawn', font.key, `${name}: ${why}${entry.note}`, result.kind === 'cannot-draw' ? result.errorReason : undefined);
       return this.box(glyph, result.pdfWidth);

@@ -524,13 +524,14 @@ const transcodeJpegImage = (
   const read = { image: geometry, declared: 3 * geometry.width * geometry.height, encoded: image.data };
   // Charged before the JPEG is parsed, so that a declared size past the budget is refused before any of it is decoded.
   chargeImage(read.image, read.declared);
-  const { jpeg, ambiguousTransform } = decodeJpegRows(
+  const { jpeg, bandBytes, ambiguousTransform } = decodeJpegRows(
     memoryStreamBytes(image.data),
     colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform },
   );
   if (jpeg.components !== 3 || jpeg.width !== geometry.width || jpeg.height !== geometry.height) {
     return invalid('JPEG frame geometry differs from the image dictionary');
   }
+  const held = { coefficientBytes: jpeg.coefficientBytes, bandBytes };
   const rows = chargedRows(read, () => jpeg.rows());
   drainRows(rows);
   const { matte } = geometry;
@@ -554,7 +555,7 @@ const transcodeJpegImage = (
       }
       yield deflater.finish();
     },
-    { images: declaredImages(read, matte) },
+    { images: declaredImages(read, matte), jpeg: held },
   );
   const { ranges } = geometry;
   const stencil: StreamProducer | undefined =
@@ -568,7 +569,7 @@ const transcodeJpegImage = (
             }
             yield deflater.finish();
           },
-          { images: [read] },
+          { images: [read], jpeg: held },
         );
   return { data, bits: 8, stencil, matte, ambiguousTransform };
 };

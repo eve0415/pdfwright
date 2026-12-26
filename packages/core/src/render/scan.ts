@@ -352,8 +352,26 @@ class IndexOrder {
   }
 }
 
-/** Called with the number of active crossings before the overlapping scan sorts them in full, so that the work of the sort can be charged before it runs. */
-export type ChargeSort = (crossings: number) => void;
+/** What a scan calls before work that its band's cells do not measure, so that the work can be charged before it runs. */
+export interface ScanCharges {
+  /** Called with the number of active crossings before the overlapping scan sorts them in full. */
+  readonly sort: (crossings: number) => void;
+  /** Called with the steps the accumulate scan takes along the path's edges (edgeSteps) before it takes them. */
+  readonly edges: (steps: number) => void;
+}
+
+// The pieces accumulate mode cuts the path's nonhorizontal edges into within the box, one for each pixel row an edge reaches and one more for each further column it crosses there, taken from the whole edge, so that an edge that leaves the box's rows can count columns it crosses outside them.
+const edgeSteps = (path: FlatPath, box: Bounds): number => {
+  let steps = 0;
+  visitEdges(path, (top, bottom) => {
+    const rows = Math.min(box.bottom, Math.ceil(bottom.y)) - Math.max(box.top, Math.floor(top.y));
+    if (rows > 0) {
+      const columns = Math.min(box.right, Math.ceil(Math.max(top.x, bottom.x))) - Math.max(box.left, Math.floor(Math.min(top.x, bottom.x)));
+      steps += rows + Math.max(0, columns - 1);
+    }
+  });
+  return steps;
+};
 
 // Crossings usually stay in order between neighbouring samples, so insertion takes up to four moves per crossing before a full sort.
 const orderActive = (
@@ -365,7 +383,7 @@ const orderActive = (
   signs: Int8Array,
   scratch: Int32Array,
   order: IndexOrder,
-  chargeSort: ChargeSort | undefined,
+  charges: ScanCharges | undefined,
 ): void => {
   if (activeLen <= 1) {
     return;
@@ -390,7 +408,7 @@ const orderActive = (
     active[j] = crossing;
     activeSign[j] = cs;
     if (moves === 0) {
-      chargeSort?.(activeLen);
+      charges?.sort(activeLen);
       for (let k = 0; k < activeLen; k++) {
         curX[active[k] ?? 0] = activeX[k] ?? 0;
       }
@@ -460,7 +478,7 @@ const scanOverlaps = (
   band: Bounds,
   coverage: Uint8Array,
   edgeCount: number,
-  chargeSort: ChargeSort | undefined,
+  charges: ScanCharges | undefined,
   thinSample: number | undefined,
 ): void => {
   if (edgeCount === 0) {
@@ -523,7 +541,7 @@ const scanOverlaps = (
         for (let i = 0; i < activeLen; i++) {
           activeX[i] = topX[active[i] ?? 0] ?? 0;
         }
-        orderActive(active, activeX, activeSign, activeLen, curX, signs, scratch, order, chargeSort);
+        orderActive(active, activeX, activeSign, activeLen, curX, signs, scratch, order, charges);
         let winding = 0;
         let inside = false;
         let from = 0;
@@ -586,7 +604,7 @@ const scanOverlaps = (
             const e = active[i] ?? 0;
             activeX[i] = (isVert[e] ?? 0) !== 0 ? (topX[e] ?? 0) : xAt(topX[e] ?? 0, topY[e] ?? 0, botX[e] ?? 0, botY[e] ?? 0, y);
           }
-          orderActive(active, activeX, activeSign, activeLen, curX, signs, scratch, order, chargeSort);
+          orderActive(active, activeX, activeSign, activeLen, curX, signs, scratch, order, charges);
           let winding = 0;
           let inside = false;
           let from = 0;
@@ -666,7 +684,7 @@ const scanOverlaps = (
           // Interpolation can round a vertical edge's x by one unit in the last place, which would reorder coincident vertical edges, such as those the guard band projects onto one side, on every sample.
           activeX[i] = (isVert[e] ?? 0) !== 0 ? (topX[e] ?? 0) : xAt(topX[e] ?? 0, topY[e] ?? 0, botX[e] ?? 0, botY[e] ?? 0, y);
         }
-        orderActive(active, activeX, activeSign, activeLen, curX, signs, scratch, order, chargeSort);
+        orderActive(active, activeX, activeSign, activeLen, curX, signs, scratch, order, charges);
         let winding = 0;
         let inside = false;
         let from = 0;
@@ -854,10 +872,10 @@ export const scanZeroedCoverage = (
   coverage: Uint8Array,
   memory: RenderMemory,
   mode: CoverageMode,
-  chargeSort?: ChargeSort,
+  charges?: ScanCharges,
   thinSample?: number,
 ): void => {
-  scanCoverageWith(path, bounds, band, coverage, memory, mode, true, chargeSort, thinSample);
+  scanCoverageWith(path, bounds, band, coverage, memory, mode, true, charges, thinSample);
 };
 
 const scanCoverageWith = (
@@ -868,7 +886,7 @@ const scanCoverageWith = (
   memory: RenderMemory,
   mode: CoverageMode,
   zeroed: boolean,
-  chargeSort: ChargeSort | undefined,
+  charges: ScanCharges | undefined,
   thinSample: number | undefined,
 ): void => {
   const pixels = bandPixels(band);
@@ -901,9 +919,10 @@ const scanCoverageWith = (
       return;
     }
     if (overlapping) {
-      scanOverlaps(path, box, band, coverage, overlapEdges, chargeSort, thinSample);
+      scanOverlaps(path, box, band, coverage, overlapEdges, charges, thinSample);
       return;
     }
+    charges?.edges(edgeSteps(path, box));
     if (rowPlan !== undefined) {
       scanRows(path, box, band, coverage, rowPlan.edges);
       return;
@@ -946,7 +965,7 @@ const scanCoverageWith = (
  * Accumulate mode integrates the band and path intersection at once with eight bytes of scratch per pixel of it, or, for an intersection of more than 16,384 pixels where that is no more, one row at a time with eight bytes per column and ROW_EDGE_BYTES for each nonhorizontal edge that reaches its rows.
  * Overlapping mode uses eight bytes per column, 1,036 bytes for ordering crossings, and CROSSING_BYTES for the record and array slots it keeps for each nonhorizontal edge that reaches the band's rows.
  * The scratch is reserved with `memory` before any of it is made and released when the scan returns.
- * Overlapping mode keeps the crossings of each sample in order by insertion, up to four moves per active crossing; past that it sorts them in full, calling `chargeSort` with their number before each such sort.
+ * Overlapping mode keeps the crossings of each sample in order by insertion, up to four moves per active crossing; past that it sorts them in full, calling `charges.sort` with their number before each such sort. Accumulate mode calls `charges.edges` with the pieces it cuts the path's edges into, before it cuts any; a rectangle filled without its edges calls neither.
  */
 export const scanCoverage = (
   path: FlatPath,
@@ -954,7 +973,7 @@ export const scanCoverage = (
   coverage: Uint8Array,
   memory: RenderMemory,
   mode: CoverageMode,
-  chargeSort?: ChargeSort,
+  charges?: ScanCharges,
   thinSample?: number,
 ): void => {
   const pixels = bandPixels(band);
@@ -962,5 +981,5 @@ export const scanCoverage = (
   if (coverage.length !== pixels) {
     throw new RangeError('The coverage buffer must match the band.');
   }
-  scanCoverageWith(path, pathBounds(path), band, coverage, memory, mode, false, chargeSort, thinSample);
+  scanCoverageWith(path, pathBounds(path), band, coverage, memory, mode, false, charges, thinSample);
 };

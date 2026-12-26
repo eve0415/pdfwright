@@ -1,5 +1,5 @@
 import type { ColourConverter } from '../colour/renderColour.ts';
-import type { NumbersEntry, SoftMaskImage, StencilMaskImage, ImageDescription } from './imageDescription.ts';
+import type { ImageDescription, NumbersEntry, SampleStream, SoftMaskImage, StencilMaskImage } from './imageDescription.ts';
 
 // ISO 32000-1:2008, 8.9.5, Table 89: the depths a sample may have.
 const DEPTHS: ReadonlySet<number> = new Set([1, 2, 4, 8, 16]);
@@ -27,6 +27,12 @@ const numbersOf = (entry: NumbersEntry, count: number): ReadonlyArray<number> | 
   return entry.read() ?? 'not-numbers';
 };
 
+/** Whether a stream's samples are a JPEG's, 8 bits each on the grid of its frame whatever its dictionary says (ISO 32000-1:2008, 7.4.8). */
+export const isJpeg = (stream: SampleStream): boolean => stream.filters.at(-1)?.name === 'DCTDecode';
+
+// Why a stencil behind DCTDecode is refused as one of another depth is: a stencil's samples are one bit each (8.9.6.2), and reading a JPEG's as bits or as a fraction of alpha would draw another shape.
+const JPEG_STENCIL = 'DCTDecode samples are 8 bits each, not 1, as a stencil mask needs';
+
 // The two numbers of a Decode array of one component, or [0 1].
 const decodePair = (decode: ReadonlyArray<number> | undefined): readonly [number, number] => [decode?.[0] ?? 0, decode?.[1] ?? 1];
 
@@ -51,7 +57,7 @@ export interface ImagePlan {
 }
 
 /**
- * The plan of one image whose colour space is `space`, the paint's resolved one (8.9.5), never read from inline parameters, or undefined for a stencil mask; or why it is drawn as the placeholder: a depth Table 89 does not allow, the image's or its mask's, 16-bit indices, or a mask behind a filter that cannot be decoded, each entry ignored as written being warned of first.
+ * The plan of one image whose colour space is `space`, the paint's resolved one (8.9.5), never read from inline parameters, or undefined for a stencil mask; or why it is drawn as the placeholder: a depth Table 89 does not allow, the image's or its mask's, 16-bit indices, a stencil mask behind DCTDecode, the image or its mask, or a mask behind a filter that cannot be decoded, each entry ignored as written being warned of first.
  * A Decode array or colour key that is not two numbers for each component, a stencil mask, a mask image and an image that reads indices having one, an SMask or Mask of a type Table 89 does not allow, and a Matte that is not one number for each component (11.6.5.3, Table 146) are ignored, and `warn` told why and which entry it ignored. The items of such an array are read, each charged first, only when it has as many as its colour space takes, so that the work of reading them is bounded by the space's components, which the colour resolver bounds.
  */
 export const planOf = (
@@ -109,6 +115,9 @@ export const planOf = (
       why: `its BitsPerComponent ${String(bitsPerComponent)} is not ${stencil ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}`,
     };
   }
+  if (stencil && isJpeg(description.stream)) {
+    return { warning: 'image-not-drawn', why: `its ${JPEG_STENCIL}` };
+  }
   if (space?.readsIndices === true && bitsPerComponent === 16) {
     return { warning: 'image-not-drawn', why: 'its 16-bit samples are indices into a lookup, which takes at most 8 bits (8.6.6.3)' };
   }
@@ -122,6 +131,9 @@ export const planOf = (
         warning: 'image-not-drawn',
         why: `${maskWords(given.kind)}'s BitsPerComponent ${String(given.bitsPerComponent)} is not ${given.kind === 'stencil-mask' ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}`,
       };
+    }
+    if (given.kind === 'stencil-mask' && isJpeg(given.stream)) {
+      return { warning: 'image-not-drawn', why: `${maskWords(given.kind)}'s ${JPEG_STENCIL}` };
     }
     mask = { image: given, decode: decodePair(maskDecode), stencil: given.kind === 'stencil-mask', matte };
   }
