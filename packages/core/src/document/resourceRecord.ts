@@ -15,7 +15,6 @@ import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 
-import { softMaskKey } from './contentBuilder.ts';
 import { dropAdded } from './dropAdded.ts';
 import { formRecord } from './formRecord.ts';
 import { colorantKey, separationObject } from './separation.ts';
@@ -292,6 +291,22 @@ export interface HookOptions {
 }
 
 const joinedName = (prefix: ResourcePrefix, ordinal: number): string => `${prefix}${String(ordinal)}`;
+
+// What tells a soft mask apart from others in one content stream: its group by an ordinal `groups` gives it, since a record has no text of its own.
+const softMaskKey = (
+  mask: { readonly kind: SoftMask['kind']; readonly group: GroupRecord; readonly backdrop?: ReadonlyArray<number> | undefined } | 'None' | undefined,
+  groups: Map<GroupRecord, number>,
+): string | undefined => {
+  if (mask === undefined || mask === 'None') {
+    return mask;
+  }
+  let ordinal = groups.get(mask.group);
+  if (ordinal === undefined) {
+    ordinal = groups.size;
+    groups.set(mask.group, ordinal);
+  }
+  return JSON.stringify([mask.kind, ordinal, mask.backdrop]);
+};
 
 export const createContentHooks = (resources: ResourceRecord, records: DocumentRecords, options: HookOptions): ContentHooks => {
   const name = options.name ?? joinedName;

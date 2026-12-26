@@ -22,7 +22,6 @@ import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { gammaCurveTag, iccProfileBytes, lut16Tag, matrixLutTag, xyzTag } from '../testing/iccProfileBytes.ts';
 
 import { cmyk } from './color.ts';
-import { createContentBuilder } from './contentBuilder.ts';
 import { objectText, pageContent, pageResource, reload, resolved, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
@@ -74,8 +73,6 @@ const rgbProfile = (): Uint8Array => iccProfileBytes({ profileClass: 'mntr', col
 const grayProfile = (): Uint8Array => iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(2.2)]] });
 
 const PAGE = { mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) };
-
-const ascii = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
 // A one-page document that draws once with the space `make` creates, saved and read back.
 const drawn = (make: (document: PdfDocument) => IccBased, draw: (content: ContentBuilder, space: IccBased) => void): LoadedDocument => {
@@ -408,14 +405,6 @@ describe('ICCBased colours', () => {
           content.fillColor(color);
         });
       }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'foreign-color-space' }));
-    });
-
-    it('a colour drawn by content with no document to name its space', () => {
-      const { content, finish } = createContentBuilder(5);
-      expect(() => {
-        content.fillColor(space().color(0.1, 0.2, 0.3, 0.4));
-      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'foreign-color-space' }));
-      expect(ascii(finish().data)).toBe('');
     });
   });
 

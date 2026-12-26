@@ -10,6 +10,7 @@ import { pdfName } from '../object/pdfObject.ts';
 
 import { cmyk, gray, rgb } from './color.ts';
 import { createContentBuilder } from './contentBuilder.ts';
+import { contentHooks } from './contentFixture.ts';
 import { keys, objectText, pageContent, pageResource, reload, resolved } from './inspectSaved.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -28,7 +29,7 @@ describe('device colours and graphics state', () => {
     expect(() => cmyk(0, 0, 0, 1.01)).toThrow(ValidationError);
     expect(() => rgb(-0.1, 0, 0)).toThrow(ValidationError);
     expect(() => gray(Number.NaN)).toThrow(ValidationError);
-    const { content: builder, finish } = createContentBuilder(5);
+    const { content: builder, finish } = createContentBuilder(5, contentHooks());
     builder.fillColor(cmyk(0, 0.1, 0.2, 0.3));
     builder.strokeColor(rgb(1, 0.5, 0));
     builder.fillColor(gray(0.25));
@@ -89,7 +90,7 @@ const valid = (value: number): boolean => Number.isFinite(value) && value >= 0 &
 
 // The content a colour writes as a fill, or the class of the error its constructor throws.
 const written = (make: () => DeviceColor): string => {
-  const { content, finish } = createContentBuilder(5);
+  const { content, finish } = createContentBuilder(5, contentHooks());
   try {
     content.fillColor(make());
   } catch (error: unknown) {
