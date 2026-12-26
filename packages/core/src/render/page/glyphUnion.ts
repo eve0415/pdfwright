@@ -2,11 +2,11 @@ import type { BlendMode } from '../../content/blendModes.ts';
 import type { ContentSource, PaintEvent, SoftMask } from '../../content/interpreter.ts';
 import type { CoverageMask, KnockoutPart } from '../composite.ts';
 import type { Bounds } from '../path.ts';
+import type { RenderCharges } from '../renderCharges.ts';
 import type { RenderMemory } from '../renderMemory.ts';
+import type { WarnRender } from '../renderWarnings.ts';
 import type { Frames } from '../transparency/frames.ts';
 import type { CompositeTarget, FillSurface } from './pageRender.ts';
-import type { RenderCharges } from './renderCharges.ts';
-import type { WarnRender } from './renderWarnings.ts';
 
 import { allocateBytes } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';

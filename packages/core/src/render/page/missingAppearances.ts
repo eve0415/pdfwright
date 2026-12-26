@@ -10,8 +10,7 @@ import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { annotationFlags } from '../../resourceGraph/annotationFlags.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledCount } from '../keptStateScale.ts';
-
-import { quotedName } from './renderWarnings.ts';
+import { quotedName } from '../renderWarnings.ts';
 const ANNOTS = pdfName('Annots').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const BORDER = pdfName('Border').bytes;

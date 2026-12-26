@@ -3,7 +3,7 @@ import type { ColorSpaceUse } from '../../content/interpreter.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TextPdf } from '../../testing/textPdf.ts';
 import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
-import type { RenderWarning } from './renderWarnings.ts';
+import type { RenderWarning } from '../renderWarnings.ts';
 
 import { describe, expect, it, vi } from 'vitest';
 

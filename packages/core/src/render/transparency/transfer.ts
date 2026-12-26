@@ -1,7 +1,7 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
-import type { RenderWarningReason } from '../page/renderWarnings.ts';
+import type { RenderWarningReason } from '../renderWarnings.ts';
 
 import { HeldMirror } from '../../error/heldCount.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';

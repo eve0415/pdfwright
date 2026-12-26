@@ -7,8 +7,8 @@ import type { Matrix } from '../../number/matrix.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { ColourConverter, NamedColorants, RenderColours, RenderSpace } from '../colour/renderColour.ts';
 import type { ChargedFunction } from '../functionBuild.ts';
+import type { WarnRender } from '../renderWarnings.ts';
 import type { ShadeOptions, ShadingPlan } from '../shading/shadeBand.ts';
-import type { WarnRender } from './renderWarnings.ts';
 import type { HoldingStream } from './warningSubject.ts';
 
 import { allocate, allocateBytes } from '../../error/allocation.ts';
@@ -32,10 +32,10 @@ import {
   rethrowUndecodable,
 } from '../functionBuild.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
+import { CONVERSION_BYTES } from '../renderCharges.ts';
+import { quotedName } from '../renderWarnings.ts';
 import { GRID_SAMPLES, LINE_SAMPLES } from '../shading/shadeBand.ts';
 
-import { CONVERSION_BYTES } from './renderCharges.ts';
-import { quotedName } from './renderWarnings.ts';
 import { holdingStream } from './warningSubject.ts';
 
 const PATTERN_TYPE = pdfName('PatternType').bytes;

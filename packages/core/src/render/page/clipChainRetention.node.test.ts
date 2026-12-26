@@ -12,12 +12,12 @@ import { pageTarget } from '../../testing/pageTarget.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { RenderCharges } from '../renderCharges.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage } from '../renderPage.ts';
 
 import { ClipChain } from './clipChain.ts';
 import { TextDrawer } from './drawText.ts';
-import { RenderCharges } from './renderCharges.ts';
 
 // A chain on an 8 by 6 page whose device matrix is the identity, run inside a budget over the document, since the chain charges the running operation.
 const chainOf = () => {

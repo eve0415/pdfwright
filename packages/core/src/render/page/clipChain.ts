@@ -4,10 +4,10 @@ import type { GlyphPath } from '../../font/glyph/glyphPath.ts';
 import type { Matrix } from '../../number/matrix.ts';
 import type { Clip, Mask } from '../clip.ts';
 import type { Bounds, DevicePath, FlatPath, FlatSubpath, PathSubpath } from '../path.ts';
+import type { RenderWarningReason, WarnRender } from '../renderWarnings.ts';
 import type { CoverageMode } from '../scan.ts';
 import type { GlyphShape, TextDrawer } from './drawText.ts';
 import type { FillSurface, FlatPart } from './pageRender.ts';
-import type { RenderWarningReason, WarnRender } from './renderWarnings.ts';
 
 import { allocateBytes } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -32,11 +32,11 @@ import {
   subpathBytes,
   unionBounds,
 } from '../path.ts';
+import { chargeModeSteps } from '../renderCharges.ts';
 
 import { checkRecordedSegments, mapRawPath, rawFlatPart, rawPathBytes } from './drawPath.ts';
 import { shapePath } from './drawText.ts';
 import { chargedFlatten, chargedZeroedScan, flatDevicePart } from './pageRender.ts';
-import { chargeModeSteps } from './renderCharges.ts';
 
 // A clip node as built: what it clips to, and the bytes its mask holds reserved while the node is in the chain.
 interface BuiltNode {

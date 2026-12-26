@@ -4,11 +4,11 @@ import type { RenderColours } from '../colour/renderColour.ts';
 import type { KnockoutPart } from '../composite.ts';
 import type { ImageReads } from '../image/imageReads.ts';
 import type { Bounds, DevicePath, FlatPath, GeometryWork, HeldRecords } from '../path.ts';
+import type { RenderCharges } from '../renderCharges.ts';
 import type { RenderMemory } from '../renderMemory.ts';
+import type { WarnRender } from '../renderWarnings.ts';
 import type { CoverageMode, ScanCharges } from '../scan.ts';
 import type { PaintColours } from './paintColour.ts';
-import type { RenderCharges } from './renderCharges.ts';
-import type { WarnRender } from './renderWarnings.ts';
 
 import { allocateBytes } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
@@ -19,9 +19,8 @@ import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
 import { HeldTally, bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
+import { chargeModeSteps, EDGE_STEP_BYTES } from '../renderCharges.ts';
 import { sampleVisits, scanCoverage, thinRowMidpoint } from '../scan.ts';
-
-import { chargeModeSteps, EDGE_STEP_BYTES } from './renderCharges.ts';
 
 /** Where paints are composited: a straight-alpha RGBA buffer in the coordinates of a page of `width` by `height` pixels, holding the pixels of `box`, that takes a band of coverage at a time. */
 export interface CompositeTarget {

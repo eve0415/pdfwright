@@ -1,5 +1,5 @@
 import type { RandomAccessSource } from '../parse/sourcePages.ts';
-import type { RenderWarning } from './page/renderWarnings.ts';
+import type { RenderWarning } from './renderWarnings.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';

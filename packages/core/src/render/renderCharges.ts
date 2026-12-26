@@ -1,6 +1,6 @@
-import type { GeometryWork } from '../path.ts';
+import type { GeometryWork } from './path.ts';
 
-import { currentMeter } from '../../operation/operation.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 /** The processed bytes the conversion of a colour to sRGB is charged before it, where a paint converts more than its own: by an image's row converter, each of the 2^n codes of one component, each miss of the cache of two to four components and each pixel past four; and each sample of a shading's Function. */
 export const CONVERSION_BYTES = 32;

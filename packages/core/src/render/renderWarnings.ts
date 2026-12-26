@@ -1,17 +1,17 @@
-import type { InvalidArgumentReason } from '../../error/invalidArgumentError.ts';
-import type { InvalidProfileReason } from '../../error/invalidProfileError.ts';
-import type { ParseReason } from '../../error/parseError.ts';
-import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
-import type { UnsupportedFeatureReason } from '../../error/unsupportedFeatureError.ts';
+import type { InvalidArgumentReason } from '../error/invalidArgumentError.ts';
+import type { InvalidProfileReason } from '../error/invalidProfileError.ts';
+import type { ParseReason } from '../error/parseError.ts';
+import type { ResourceLimitReason } from '../error/resourceLimitError.ts';
+import type { UnsupportedFeatureReason } from '../error/unsupportedFeatureError.ts';
 
-import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
-import { InvalidProfileError } from '../../error/invalidProfileError.ts';
-import { ParseError } from '../../error/parseError.ts';
-import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { isSourceRefusal } from '../../error/workBudget.ts';
-import { latin1 } from '../../object/objectValues.ts';
-import { truncatedDetail } from '../../warning/warningText.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { InvalidProfileError } from '../error/invalidProfileError.ts';
+import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { isSourceRefusal } from '../error/workBudget.ts';
+import { latin1 } from '../object/objectValues.ts';
+import { truncatedDetail } from '../warning/warningText.ts';
 
 /**
  * What a render warning reports:
