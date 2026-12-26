@@ -30,7 +30,6 @@ import { rasterMatrix } from '../native/writeRaster.ts';
 import { ARTBOARD_LIMIT, matchesArtboard } from './artboardPages.ts';
 import { coordinateNumber } from './coordinateNumber.ts';
 import { firstArtboard } from './firstArtboard.ts';
-import { gradientDefinitions } from './gradientDefinitions.ts';
 import { plateSpot, swatchNameKey, swatchPlate } from './processSwatch.ts';
 import { matrixCorners, singularMatrix } from './rasterMatrix.ts';
 import { fillsLayout } from './rasterPlanes.ts';
@@ -364,7 +363,7 @@ const checkPageSizes = ({ artboards, bleed = 0 }: IllustratorDocument, fractionD
   }
 };
 
-/** Validates every model value before any output is emitted, with the page's reals written with `fractionDigits` fractional digits, 5 by default. */
+/** Validates every model value before any output is emitted, with the page's reals written with `fractionDigits` fractional digits, 5 by default; `prepareDocument`, which names the gradients, refuses one gradient name given two definitions. */
 export const validateDocument = (document: IllustratorDocument, fractionDigits = 5): void => {
   knownFields(document, ['artboards', 'bleed', 'layers', 'lastModified', 'title', 'registrationName', 'gradientName'], 'document');
   if (document.gradientName !== undefined) {
@@ -867,5 +866,4 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     items(layer.items, 0);
   }
   checkSwatchesAgainstSpots();
-  gradientDefinitions(document);
 };

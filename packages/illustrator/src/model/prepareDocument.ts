@@ -18,5 +18,7 @@ export interface PreparedDocument {
 /** Validates the document with the page's reals written with `fractionDigits` fractional digits and computes what both outputs share. */
 export const prepareDocument = (document: IllustratorDocument, fractionDigits?: number): PreparedDocument => {
   validateDocument(document, fractionDigits);
-  return { bounds: artBounds(document), colors: documentColors(document), gradients: gradientDefinitions(document) };
+  // Naming the gradients refuses a name given two definitions, so it comes before anything is computed from the document.
+  const gradients = gradientDefinitions(document);
+  return { bounds: artBounds(document), colors: documentColors(document), gradients };
 };

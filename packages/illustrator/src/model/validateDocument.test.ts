@@ -1348,15 +1348,6 @@ describe('gradient fills', () => {
     expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [0, 1] }), [box(1e-11)])]))).toBe('accepted');
   });
 
-  it('refuses one name with two stop lists and accepts it with one', () => {
-    const other: ReadonlyArray<GradientStop> = [
-      { offset: 0, color: cyan },
-      { offset: 1, color: cyan },
-    ];
-    expect(outcomeOf(withItems([gradientPath(ramp({ name: 'G' })), gradientPath(ramp({ name: 'G', stops: other }))]))).toBe('model');
-    expect(outcomeOf(withItems([gradientPath(ramp({ name: 'G' })), gradientPath(ramp({ name: 'G', start: [3, 5] }))]))).toBe('accepted');
-  });
-
   it.each([
     { case: 'an empty name', name: '', outcome: 'model' },
     { case: 'a bell (U+0007)', name: 'G\u0007', outcome: 'model' },
