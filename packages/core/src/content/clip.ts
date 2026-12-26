@@ -2,6 +2,7 @@ import type { Intervals } from './bands.ts';
 import type { Matrix } from './matrix.ts';
 import type { Point } from './path.ts';
 
+import { vectorLength } from '../number/vectorLength.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { Bands } from './bands.ts';
@@ -86,7 +87,7 @@ const INDEXED_EDGES = 16;
 const ENTRIES_PER_EDGE = 8;
 
 // The edges of a path listed by horizontal band, or null when the path has too few edges or a coordinate past RECTANGLE_LIMIT or not finite.
-// The margin around each edge's spans covers how far onSegment's nearest point can land outside them by rounding, about 6 × 2^-53 times the largest coordinate, and how far rounding moves hypot and the differences it takes, with room to spare.
+// The margin around each edge's spans covers how far onSegment's nearest point can land outside them by rounding, about 6 × 2^-53 times the largest coordinate, and how far rounding moves vectorLength and the differences it takes, with room to spare.
 const buildIndex = (path: ClipPath): EdgeIndex | null => {
   if (path.edges < INDEXED_EDGES) {
     return null;
@@ -160,7 +161,7 @@ const onSegment = (a: Point, b: Point, p: Point): boolean => {
   const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
   const length = dx * dx + dy * dy;
   const t = length === 0 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length));
-  return Math.hypot(a[0] + t * dx - p[0], a[1] + t * dy - p[1]) <= ON_EDGE;
+  return vectorLength(a[0] + t * dx - p[0], a[1] + t * dy - p[1]) <= ON_EDGE;
 };
 
 // Every edge of the polygons, each closed implicitly: 8.5.3.3.1, "Any subpaths that are open shall be implicitly closed before being filled".

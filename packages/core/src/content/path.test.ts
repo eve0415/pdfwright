@@ -70,6 +70,16 @@ describe('path flattening', () => {
     expect(path.vertices).toBe(4097);
   });
 
+  it('counts 4,096 chords for a curve whose control points overflow, to infinity or to a difference that is not a number', () => {
+    const vertices = [1, 10].map(scale => {
+      const path = new PathBuilder([scale, 0, 0, scale, 0, 0]);
+      path.moveTo(1e308, 0);
+      path.curveTo([1e308, 0, 1e308, 0, 1e308, 0]);
+      return path.vertices;
+    });
+    expect(vertices).toStrictEqual([4097, 4097]);
+  });
+
   it('keeps no vestige of an m that another m or a re follows, and no polygon of a single point', () => {
     // ISO 32000-1:2008, 8.5.2.1, Table 59.
     const path = new PathBuilder(IDENTITY);
