@@ -50,10 +50,10 @@ export const numberOf = (value: PdfObject | undefined): number | undefined => {
   return typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator);
 };
 
-/** The numbers of an array, resolving references to its items, or undefined when it is not an array of numbers. */
-export const numbersOf = (source: Dereferencer, value: PdfDirectObject | undefined): Array<number> | undefined => {
+/** The numbers of an array, resolving references to its items, or undefined when it is not an array of numbers. Given `length`, the count the format fixes, an array of any other length gives undefined without any of its items being read. */
+export const numbersOf = (source: Dereferencer, value: PdfDirectObject | undefined, length?: number): Array<number> | undefined => {
   const array = source.objects.deref(value);
-  if (array?.kind !== 'array') {
+  if (array?.kind !== 'array' || (length !== undefined && array.items.length !== length)) {
     return undefined;
   }
   const numbers: Array<number> = [];

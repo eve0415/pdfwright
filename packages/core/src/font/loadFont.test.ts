@@ -2158,23 +2158,22 @@ const setAgain = (objects: EditedObjects, number: number): void => {
 // A font's ToUnicode state and writing mode.
 const cmapState = (font: FontModel): [FontModel['toUnicode'], 0 | 1] => [font.toUnicode, font.writingMode];
 
-// A font whose descendant's W array, 900, holds `references` references, the first to a name, so that its load reads `references` + 3 objects and builds no W entry.
+// A font whose descendant's W array, 900, gives the CIDs from 0 their widths through `references` references, so that its load reads `references` + 3 objects.
 const fontReading = (references: number): ReadonlyArray<TestObject> => [
   { number: 20, body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[21 0 R]>>' },
   { number: 21, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W 900 0 R>>' },
-  { number: 900, body: `[${Array.from({ length: references }, (_, index) => `${String(1000 + index)} 0 R`).join(' ')}]` },
-  { number: 1000, body: '/X' },
-  ...Array.from({ length: references - 1 }, (_, index) => ({ number: 1001 + index, body: '0' })),
+  { number: 900, body: `[0[${Array.from({ length: references }, (_, index) => `${String(1000 + index)} 0 R`).join(' ')}]]` },
+  ...Array.from({ length: references }, (_, index) => ({ number: 1000 + index, body: '0' })),
   { number: 30, body: '1' },
   { number: 31, body: '1' },
   { number: 32, body: '1' },
 ];
 
-// A Type 0 font whose descendant's W array holds `references` references to integers, which its load reads and which build no W entry since the array's first item is not a number.
+// A Type 0 font whose descendant's W array gives the CIDs from 0 their widths through `references` references to integers, which its load reads.
 const readingShape = (references: number): CountedShape => ({
   font: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/X/W 30 0 R>>]>>',
   objects: [
-    { number: 30, body: `[/X ${Array.from({ length: references }, (_, index) => `${String(100 + index)} 0 R`).join(' ')}]` },
+    { number: 30, body: `[0[${Array.from({ length: references }, (_, index) => `${String(100 + index)} 0 R`).join(' ')}]]` },
     ...Array.from({ length: references }, (_, index) => ({ number: 100 + index, body: '0' })),
   ],
 });
@@ -2876,6 +2875,72 @@ const walkedRead = (retention: 'whole-call' | 'least-recently-used') => {
   const glyphs = glyphsOf(model, 'AB');
   return [entries.walks, pick(glyphs, 'glyphName'), pick(glyphs, 'width'), model.encoding];
 };
+
+// `count` dictionary entries.
+const numberedEntries = (count: number): string => Array.from({ length: count }, (_, index) => `/n${String(index)} 0`).join('');
+
+// What reading font 20 and then font 21, both `font`, charges when every object of the document is parsed already, for object 30 with `count` entries beside `own`.
+const chargesOf = (font: string, own: string, count: number): ReadonlyArray<number> => {
+  const document = fontDocument([
+    { number: 20, body: font },
+    { number: 21, body: font },
+    { number: 30, body: `<<${own}${numberedEntries(count)}>>` },
+  ]);
+  return inOperation(() => {
+    for (const number of [20, 21, 30]) {
+      document.objects.deref(pdfReference(number, 0));
+    }
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    return [20, 21].map(number => {
+      const before = currentMeter().used;
+      read(cache, number);
+      return currentMeter().used - before;
+    });
+  });
+};
+
+describe('dictionaries and arrays that several fonts name', () => {
+  const CHAR_PROCS_FONT = '<</Type/Font/Subtype/Type3/FontBBox[0 0 750 750]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs 30 0 R>>';
+  const TRUE_TYPE = '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 30 0 R>>';
+  const SHARED_CID_FONT = '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[30 0 R]>>';
+
+  it.each([
+    ['CharProcs', CHAR_PROCS_FONT, '', 0, 1],
+    ['a TrueType descriptor', TRUE_TYPE, '/Flags 32', 1, 1],
+    ['a descendant', SHARED_CID_FONT, '/Subtype/CIDFontType0/BaseFont/X', 2, 1],
+    // The descendant is walked once to be counted and once to be copied without its W, whose width is charged as an entry of W is and not walked.
+    ['a descendant with a direct W', SHARED_CID_FONT, '/Subtype/CIDFontType0/BaseFont/X/W[1[600]]', 3, 2],
+  ])('walks the values of %s once for the operation, charging 128 bytes for each entry past the 256th', (_, font, own, ownEntries, walks) => {
+    const [within, first, second] = [256 - ownEntries, 257 - ownEntries, 356 - ownEntries].map(count => chargesOf(font, own, count));
+    const base = within?.[1];
+    expect([within, first, second]).toStrictEqual([
+      [base, base],
+      [(base ?? 0) + 128 * walks, base],
+      [(base ?? 0) + 12_800 * walks, base],
+    ]);
+  });
+
+  it('reads no item of a FontMatrix that does not hold six values or of a FontBBox that does not hold four', () => {
+    const references = Array.from({ length: 7 }, (_, index) => `${String(40 + index)} 0 R`).join(' ');
+    const numbers = Array.from({ length: 7 }, (_, index) => ({ number: 40 + index, body: '5' }));
+    const loadedWith = (font: string) => {
+      const document = fontDocument([{ number: 20, body: font }, ...numbers]);
+      return inOperation(() => {
+        document.objects.deref(pdfReference(20, 0));
+        const before = currentMeter().used;
+        const { glyphMatrix, type3: parts, verticalExtent } = read(new FontCache(document, undefined, 'whole-call'), 20);
+        return [currentMeter().used - before, glyphMatrix, parts?.fontBBox, verticalExtent.estimated];
+      });
+    };
+    expect([
+      loadedWith(`<</Type/Font/Subtype/Type3/FontBBox[0 0 750 750]/FontMatrix[${references}]>>`),
+      loadedWith(`<</Type/Font/Subtype/Type3/FontBBox[${references}]/FontMatrix[0.002 0 0 0.002 0 0]>>`),
+    ]).toStrictEqual([
+      [0, [0.001, 0, 0, 0.001, 0, 0], [0, 0, 750, 750], false],
+      [0, [0.002, 0, 0, 0.002, 0, 0], undefined, true],
+    ]);
+  });
+});
 
 describe('the font dictionaries a cache sizes', () => {
   it('walks a font dictionary to count it in a least-recently-used cache and not in a whole-call cache, which give the same reads', () => {
@@ -3739,8 +3804,8 @@ describe('fonts in a call with no edit', () => {
 
   it('counts a font whose load read more than 16 objects as it counts one that read fewer, so that it is dropped only when the fonts count past the bound', () => {
     expect([readingPastBound(4325), readingPastBound(4324)]).toStrictEqual([
-      [30_289_791, true],
-      [30_296_825, false],
+      [30_295_679, true],
+      [30_302_713, false],
     ]);
   });
 });

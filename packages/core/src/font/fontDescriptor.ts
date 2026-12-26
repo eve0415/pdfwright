@@ -43,8 +43,8 @@ export const readDescriptorEntry = (source: FontSource, entry: PdfDirectObject |
 // ISO 32000-1:2008, 7.9.5: "A rectangle shall be written as an array of four numbers giving the coordinates of a pair of diagonally opposite corners", so the y range is normalised; Chromium writes a Type 3 FontBBox with its top below its bottom.
 // Table 112, FontBBox: "If all four elements of the rectangle are zero, a conforming reader shall make no assumptions about glyph sizes based on the font bounding box."
 const boxExtent = (source: FontSource, value: PdfDirectObject | undefined): VerticalExtent | undefined => {
-  const box = numbersOf(source, value);
-  if (box?.length !== 4) {
+  const box = numbersOf(source, value, 4);
+  if (box === undefined) {
     return undefined;
   }
   const [, y1 = 0, , y2 = 0] = box;

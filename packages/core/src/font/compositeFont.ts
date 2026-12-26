@@ -1,6 +1,6 @@
 import type { HeldCount } from '../error/heldCount.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { CidFontSubtype, DescendantFont, VerticalMetrics } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 
@@ -97,7 +97,7 @@ const metricLookup =
  * The clause says nothing of malformed groups, which are read as follows. CIDs are checked by their numeric value, so a real such as `2.0` is read as the CID 2, although for the first W format the clause says c "shall be an integer" and 7.3.3 makes `2.0` a real object.
  * In a `c [ … ]` group, a value that is not a number ends that group: the metrics before it are kept, the rest of its array is dropped, and reading goes on with the next group. Numbers left over after the last complete metric of such an array are dropped, and so are the metrics of CIDs past 65,535, the largest CID of Annex C, Table C.1, so a group starting past it gives none and reading goes on with the next group. A `cfirst clast m` group is one entry whatever CIDs it spans, and is kept as it is.
  * The whole reading ends, keeping the groups before it, at a starting CID that is not a number whose value is a non-negative integer, and at a `cfirst clast m` group whose clast is not a number whose value is an integer no less than cfirst, or which is not followed by `size` numbers.
- * Each group's entries are charged to the operation, `entryBytes` each, before they are built, duplicates included.
+ * Each group's entries are charged to the operation, `entryBytes` each, before they are built, duplicates included, and a `c [ … ]` group that gives none is charged as one. An item is dereferenced only when the reading reaches it, so that what a font reads of an array any number of fonts can name is bounded by what it is charged.
  * `held`, where given, takes METRIC_LOOKUP_BYTES before the reading starts and `entryBytes` for each entry of a group before the group is built, as it is charged: at least what the lookup holds, since `entryBytes` is more than an entry holds while the table is built and after.
  */
 export const cidMetrics = <T>(
@@ -109,7 +109,8 @@ export const cidMetrics = <T>(
   const meter = currentMeter();
   held?.reserve(METRIC_LOOKUP_BYTES);
   const array = source.objects.deref(value);
-  const items = array?.kind === 'array' ? array.items.map(item => source.objects.deref(item)) : [];
+  const items = array?.kind === 'array' ? array.items : [];
+  const item = (index: number): PdfObject | undefined => source.objects.deref(items[index]);
   // The entries as ranges of 2-byte codes whose value is the CID, for MappingTable, and the metric of each.
   const lengths: Array<number> = [];
   const lows: Array<number> = [];
@@ -123,14 +124,14 @@ export const cidMetrics = <T>(
   };
   let index = 0;
   while (index < items.length) {
-    const first = numberOf(items[index]);
-    const next = items[index + 1];
+    const first = numberOf(item(index));
     if (first === undefined || !Number.isInteger(first) || first < 0) {
       break;
     }
+    const next = item(index + 1);
     if (next?.kind === 'array') {
       const numbers = groupNumbers(source, next.items, first, size);
-      meter.charge((numbers.length / size) * entryBytes);
+      meter.charge(Math.max(1, numbers.length / size) * entryBytes);
       held?.reserve((numbers.length / size) * entryBytes);
       for (let group = 0; group < numbers.length; group += size) {
         const cid = first + group / size;
@@ -140,8 +141,11 @@ export const cidMetrics = <T>(
       continue;
     }
     const last = numberOf(next);
-    const numbers = items.slice(index + 2, index + 2 + size).map(item => numberOf(item));
-    if (last === undefined || !Number.isInteger(last) || last < first || numbers.length < size || numbers.includes(undefined)) {
+    if (last === undefined || !Number.isInteger(last) || last < first) {
+      break;
+    }
+    const numbers = Array.from({ length: size }, (_, offset) => numberOf(item(index + 2 + offset)));
+    if (numbers.includes(undefined)) {
       break;
     }
     meter.charge(entryBytes);
@@ -213,7 +217,6 @@ export const cidVertical = (source: FontSource, descendant: PdfDictionaryEntries
     },
     held,
   );
-  const defaults = numbersOf(source, descendant.get(DEFAULT_VERTICAL));
-  const [vy, w1] = defaults?.length === 2 ? defaults : [880, -1000];
-  return (cid, w0) => table(cid) ?? { w1: w1 ?? -1000, vx: w0 / 2, vy: vy ?? 880 };
+  const [vy = 880, w1 = -1000] = numbersOf(source, descendant.get(DEFAULT_VERTICAL), 2) ?? [];
+  return (cid, w0) => table(cid) ?? { w1, vx: w0 / 2, vy };
 };

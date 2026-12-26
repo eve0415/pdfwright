@@ -6,6 +6,7 @@ import type { FontSource } from './fontValues.ts';
 
 import { latin1, nameOf, numberOf, numbersOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { STANDARD_ENCODING, SYMBOL_ENCODING, ZAPF_DINGBATS_ENCODING, namedEncoding } from './encoding/simpleEncodings.ts';
@@ -73,6 +74,9 @@ export const knownStandardEncoding = (
   descriptor: Pick<Descriptor, 'dictionary' | 'nonsymbolic'>,
 ): boolean =>
   subtype === 'Type1' && baseFont !== undefined && STANDARD_14.has(withoutSubsetTag(baseFont)) && builtInEncoding(subtype, baseFont, descriptor) !== undefined;
+
+// The codes of a simple font, single bytes (ISO 32000-1:2008, 9.6.1).
+const CODES = 256;
 
 const GLYPH_INDEX_NAME = /^g[0-9A-F]+$/u;
 
@@ -190,9 +194,15 @@ export type SimpleWidths = { readonly width: (code: number) => number | undefine
 /**
  * Widths from FirstChar, LastChar and Widths (Table 111): "For character codes outside the range FirstChar to LastChar, the value of MissingWidth from the FontDescriptor entry for this font shall be used"; for a Type 3 font "the width shall be 0" there (Table 112).
  * Only the widths of codes 0 to 255, the "single-byte character codes" that select a simple font's glyphs (9.6.1), are kept, none when FirstChar is not an integer, although every item of Widths must be a number for the font to have widths.
+ * Any number of fonts can name one Widths array, so its items past the 256 a font can use are charged before the array is read.
  */
 export const simpleWidths = ({ source, font, subtype, descriptor }: SimpleFontInput): SimpleWidths => {
-  const widths = numbersOf(source, font.get(WIDTHS));
+  const array = source.objects.deref(font.get(WIDTHS));
+  if (array?.kind !== 'array') {
+    return undefined;
+  }
+  chargeItems(Math.max(0, array.items.length - CODES));
+  const widths = numbersOf(source, array);
   const first = numberOf(source.objects.deref(font.get(FIRST_CHAR)));
   if (widths === undefined || first === undefined) {
     return undefined;
@@ -201,6 +211,6 @@ export const simpleWidths = ({ source, font, subtype, descriptor }: SimpleFontIn
   const last = Math.min(lastChar, first + widths.length - 1);
   const outside = subtype === 'Type3' ? 0 : descriptor.missingWidth;
   const start = Math.max(0, -first);
-  const kept = Number.isInteger(first) ? widths.slice(start, Math.max(start, 256 - first)) : [];
+  const kept = Number.isInteger(first) ? widths.slice(start, Math.max(start, CODES - first)) : [];
   return { width: code => (code >= first && code <= last ? (kept[code - first - start] ?? outside) : outside), entries: kept.length };
 };
