@@ -944,6 +944,20 @@ describe('placePage reads outside the copy', () => {
     expect(placeFresh(bytes, { report: { [field]: false } }).placement.copied.objects).toBe(2);
   });
 
+  // ISO 32000-2:2020, 7.9.2.2: a text string marked as UTF-8 is UTF-8 only from PDF 2.0, which the catalog Version can declare, and a Version that cannot be read leaves the 1.7 of the header.
+  it.each([
+    ['a Version of 2.0', '/2.0', 'A'],
+    ['a Version of 1.7', '/1.7', '\u00EF\u00BB\u00BFA'],
+    ['a Version that does not parse', '[0 ) 5', '\u00EF\u00BB\u00BFA'],
+  ])('reads an output condition identifier marked as UTF-8 under %s given by reference', (_, version, outputConditionIdentifier) => {
+    const bytes = makePdf(
+      structurePage,
+      [...structurePageObjects, { number: 8, body: '<</S/GTS_PDFX/OutputConditionIdentifier<EFBBBF41>>>' }, { number: 9, body: version }],
+      '/Version 9 0 R/OutputIntents[8 0 R]',
+    );
+    expect(placeFresh(bytes).placement.outputIntents).toStrictEqual([{ subtype: 'GTS_PDFX', outputConditionIdentifier }]);
+  });
+
   it('refuses an OutputIntents array far past the caps unless the report leaves it out', () => {
     const { copied } = placeFresh(sourceWithIntents(1, '20 0 R')).placement;
     const caps = { maxCopiedObjects: copied.objects, maxCopiedBytes: copied.bytes, maxStructureBytes: 64 * 1024 };
