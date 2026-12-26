@@ -13,7 +13,8 @@ import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 import { calibratedProfile } from '../color/calibratedSource.ts';
 import { labToXyz } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
-import { readContentByteSpans } from '../content/contentOperations.ts';
+import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
+import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { allocateBytes } from '../error/allocation.ts';
@@ -157,16 +158,6 @@ const filterName = (value: PdfObject | undefined): string | undefined => {
 
 const compressedRgbFilter = (filter: string | undefined): boolean => filter === 'DCTDecode' || filter === 'DCT' || filter === 'JPXDecode';
 
-const inlineParameter = (parameters: ReadonlyArray<PdfDirectObject>, names: ReadonlyArray<string>): PdfDirectObject | undefined => {
-  for (let index = 0; index + 1 < parameters.length; index += 2) {
-    const key = nameOf(parameters[index]);
-    if (key !== undefined && names.includes(key)) {
-      return parameters[index + 1];
-    }
-  }
-  return undefined;
-};
-
 const checkCompressedRgbImages = (scan: MaskScan, bytes: StreamBytes, resources: PdfDictionaryEntries): void => {
   const category = scan.internals.objects.deref(resources.get(XOBJECT));
   for (const operation of readContentByteSpans(bytes, scan.internals.maxNesting)) {
@@ -193,9 +184,9 @@ const checkCompressedRgbImages = (scan: MaskScan, bytes: StreamBytes, resources:
       }
     }
     if (operation.operator === 'BI' && operation.inlineImage !== undefined) {
-      const parameters = operation.inlineImage.parameters.filter(value => value.kind !== 'stray-delimiter');
-      const filter = filterName(inlineParameter(parameters, ['F', 'Filter']));
-      const color = inlineParameter(parameters, ['CS', 'ColorSpace']);
+      const parameters = inlineImageParameters(directValues(operation.inlineImage.parameters));
+      const filter = filterName(parameters.get('Filter'));
+      const color = parameters.get('ColorSpace');
       if (compressedRgbFilter(filter) && color !== undefined) {
         const rgb = resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile }).kind === 'rgb';
         if (rgb) {

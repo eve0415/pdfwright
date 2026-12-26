@@ -1,8 +1,11 @@
 import type { InlineImage } from '../content/contentOperations.ts';
+import type { InlineImageParameters } from '../content/inlineImageParameters.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { directValues } from '../content/contentOperations.ts';
+import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -16,8 +19,7 @@ import { currentMeter } from '../operation/operation.ts';
 import { imageByteRows, readImageSample } from './imageRows.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
 
-const parameters = (image: InlineImage<MemoryStreamBytes>): Map<string, PdfDirectObject> => {
-  const values = new Map<string, PdfDirectObject>();
+const parameters = (image: InlineImage<MemoryStreamBytes>): InlineImageParameters => {
   if (image.parameters.length % 2 !== 0) {
     throw new ValidationError('luminosity inline image parameters are unpaired', 'color-space');
   }
@@ -27,9 +29,8 @@ const parameters = (image: InlineImage<MemoryStreamBytes>): Map<string, PdfDirec
     if (key?.kind !== 'name' || value === undefined || value.kind === 'stray-delimiter') {
       throw new ValidationError('luminosity inline image parameter is malformed', 'color-space');
     }
-    values.set(new TextDecoder('latin1').decode(key.bytes), value);
   }
-  return values;
+  return inlineImageParameters(directValues(image.parameters));
 };
 
 const integer = (value: PdfDirectObject | undefined, name: string): number => {
@@ -39,8 +40,8 @@ const integer = (value: PdfDirectObject | undefined, name: string): number => {
   return value.value;
 };
 
-const isRgb = (entries: ReadonlyMap<string, PdfDirectObject>): boolean => {
-  const color = entries.get('CS') ?? entries.get('ColorSpace');
+const isRgb = (entries: InlineImageParameters): boolean => {
+  const color = entries.get('ColorSpace');
   if (color?.kind !== 'name') {
     throw new ValidationError('luminosity inline image ColorSpace is missing', 'color-space');
   }
@@ -118,9 +119,9 @@ export const grayInlineImage = (
   if (!isRgb(entries)) {
     return null;
   }
-  const width = integer(entries.get('W') ?? entries.get('Width'), 'Width');
-  const height = integer(entries.get('H') ?? entries.get('Height'), 'Height');
-  const bits = integer(entries.get('BPC') ?? entries.get('BitsPerComponent'), 'BitsPerComponent');
+  const width = integer(entries.get('Width'), 'Width');
+  const height = integer(entries.get('Height'), 'Height');
+  const bits = integer(entries.get('BitsPerComponent'), 'BitsPerComponent');
   if (![1, 2, 4, 8, 16].includes(bits)) {
     throw new UnsupportedFeatureError('luminosity inline image bit depth is unsupported');
   }
@@ -130,8 +131,8 @@ export const grayInlineImage = (
   if (!Number.isSafeInteger((inputRowBytes + outputRowBytes) * height) || (inputRowBytes + outputRowBytes) * height > maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'luminosity inline image exceeds maxDecodedBytes');
   }
-  const filter = entries.get('F') ?? entries.get('Filter');
-  const parms = entries.get('DP') ?? entries.get('DecodeParms');
+  const filter = entries.get('Filter');
+  const parms = entries.get('DecodeParms');
   const dictionary = new PdfDictionaryEntries();
   if (filter !== undefined) {
     dictionary.set(pdfName('Filter').bytes, filter);
@@ -152,7 +153,7 @@ export const grayInlineImage = (
   if (data.byteLength !== inputRowBytes * height) {
     throw new ValidationError('luminosity inline image sample count is invalid', 'color-space');
   }
-  const decode = decodeValues(entries.get('D') ?? entries.get('Decode'));
+  const decode = decodeValues(entries.get('Decode'));
   const output = graySamples({ data, width, height, bits, outputBits, decode, gray });
   const writer = new ByteWriter();
   writer.writeAscii(`BI /W ${String(width)} /H ${String(height)} /BPC ${String(outputBits)} /CS /G ${INLINE_FLATE_FILTER} ID\n`);

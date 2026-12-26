@@ -627,8 +627,8 @@ describe('convertPageToItems', () => {
   });
 
   it('takes the walk complete flag and warnings', () => {
-    // MuPDF, Ghostscript and Poppler end the inline image's data at AEI, which the walk reads as data, so that the rest of the stream is not read.
-    expect(convert({ content: `BI /IM true /W 8 /H 1 ID AEI ${CMYK} ${SQUARE}` })).toStrictEqual({
+    // No EI ends the inline image, whose data the walk reads to the end of the stream.
+    expect(convert({ content: `BI /IM true /W 8 /H 1 ID A ${CMYK} ${SQUARE}` })).toStrictEqual({
       placements: [{ item: undefined, refused: [{ construct: 'inline-image', count: 1 }], approximated: [] }],
       complete: false,
       warnings: [expect.objectContaining({ code: 'renderers-differ' })],

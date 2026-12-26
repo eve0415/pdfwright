@@ -117,5 +117,8 @@
  * They include `convertToCmyk` of a page whose forms share its resource categories, each gone through once in each pass, and its image and shading read again beside another ColorSpace dictionary.
  * They include a full save, read with `toBytes`, of a file of classic tables that leaves 4,996 object numbers unused, each charged for its entry.
  * They include `renderPage` of a fill in an ICCBased space whose profile has a malformed copyright tag, which is drawn through the profile and leaves the space's indirect Alternate unread.
+ * They include `walkPaints` of a page that selects a DeviceN space of five colorants, charged for the tints it starts with and once for its names, and fills in an Indexed space over another DeviceN space naming the same colorants.
+ * They include `walkPaints` of a page that fills in a Separation space whose tint transform stitches three functions naming one C0 array, each read of which after the first is charged.
+ * They include `walkPaints` of a page that fills twice in a DeviceN space of nine colorants whose tint transform is a sampled function, charged for the samples each evaluation reads.
  */
-export const CHARGE_REVISION: number = 103;
+export const CHARGE_REVISION: number = 104;

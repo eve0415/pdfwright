@@ -98,6 +98,9 @@ describe('glyph procedures of Type 3 fonts', () => {
     ['0.5 scn', false],
     ['/OC <</Type/OCMD>> BDC EMC', false],
     ['BI /CS /G /W 1 /H 1 /BPC 8 ID \u0000 EI', false],
+    // Of a key written twice, the last value holds.
+    ['BI /CS /CS0 /ColorSpace /G /W 1 /H 1 /BPC 8 ID \u0000 EI', false],
+    ['BI /ColorSpace /G /CS /CS0 /W 1 /H 1 /BPC 8 ID \u0000 EI', true],
     ['0 0 1 1 re f', false],
   ])('reports a font without Resources whose procedure runs %s as inheriting the page resources: %s', (operations, inherits) => {
     const font = type3([streamBody('', `1000 0 d0 ${operations}`)]);

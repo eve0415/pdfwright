@@ -2,6 +2,8 @@ import type { InlineImage } from '../content/contentOperations.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 
+import { directValues } from '../content/contentOperations.ts';
+import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { latin1 } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -35,7 +37,6 @@ const FAMILIES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceRGB', 'Devic
 
 // 8.9.7, Table 93: an inline image's ColorSpace entry names a colour space in the ColorSpace resources unless it names one of these families, written in full or as an abbreviation of Table 94, which "always identify the corresponding colour spaces directly".
 const INLINE_FAMILIES: ReadonlySet<string> = new Set(['G', 'RGB', 'CMYK', 'I', 'DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Indexed']);
-const INLINE_SPACE_KEYS: ReadonlySet<string> = new Set(['CS', 'ColorSpace']);
 
 // 8.6.5.6: the default colour spaces replace device spaces without being named, so a copy keeps them.
 const DEFAULT_SPACES: ReadonlySet<string> = new Set(['DefaultGray', 'DefaultRGB', 'DefaultCMYK']);
@@ -70,13 +71,9 @@ export const forEachNameUse = (
       use('Properties', second.bytes);
     }
   } else if (image !== undefined) {
-    const { parameters } = image;
-    for (let index = 0; index + 1 < parameters.length; index += 2) {
-      const key = parameters[index];
-      const value = parameters[index + 1];
-      if (key?.kind === 'name' && INLINE_SPACE_KEYS.has(latin1(key.bytes)) && value?.kind === 'name' && !INLINE_FAMILIES.has(latin1(value.bytes))) {
-        use('ColorSpace', value.bytes);
-      }
+    const space = inlineImageParameters(directValues(image.parameters)).get('ColorSpace');
+    if (space?.kind === 'name' && !INLINE_FAMILIES.has(latin1(space.bytes))) {
+      use('ColorSpace', space.bytes);
     }
   }
 };

@@ -14,7 +14,8 @@ import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColo
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
-import { readContentByteSpans } from '../content/contentOperations.ts';
+import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
+import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
@@ -607,18 +608,9 @@ const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; max
       // ISO 32000-1:2008, 8.9.7, Table 93: an inline image names its colour space by CS or ColorSpace, and converting one in RGB or in an Indexed space over RGB reads DefaultRGB.
       fixedRead(reads, intern, 'default-rgb');
       fixedRead(reads, intern, 'image-names');
-      const { parameters } = operation.inlineImage;
-      for (let index = 0; index + 1 < parameters.length; index += 2) {
-        const key = parameters[index];
-        const value = parameters[index + 1];
-        if (
-          key?.kind === 'name' &&
-          (latin1(key.bytes) === 'CS' || latin1(key.bytes) === 'ColorSpace') &&
-          value !== undefined &&
-          value.kind !== 'stray-delimiter'
-        ) {
-          spaceRead(reads, intern, value);
-        }
+      const space = inlineImageParameters(directValues(operation.inlineImage.parameters)).get('ColorSpace');
+      if (space !== undefined) {
+        spaceRead(reads, intern, space);
       }
     }
   }

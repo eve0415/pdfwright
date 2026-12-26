@@ -13,7 +13,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
-import type { ContentOperand, ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
+import type { ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
 import type { FontSelection } from './fontSelections.ts';
 import type { InlineImageSpace } from './inlineImageEnd.ts';
 import type { InspectWarning, InspectWarningCode, InspectWarningReason } from './inspectWarning.ts';
@@ -38,18 +38,19 @@ import { holdsName } from '../object/longNameKeys.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { dictionaryOf, latin1, numberOf, numbersOf } from '../object/objectValues.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
-import { pdfName } from '../object/pdfObject.ts';
+import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
 import { currentMeter, pollStop, withCredit } from '../operation/operation.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
 import { directValues, MAX_OPERATIONS, readContentByteSpans, readTransientContent } from './contentOperations.ts';
-import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges } from './defaultColorSpace.ts';
 import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
+import { inlineImageKey, inlineImageParameters } from './inlineImageParameters.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
 import { IDENTITY, multiply, multiplyAt, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
@@ -1167,22 +1168,6 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
 // Ghostscript 10.05.1 and MuPDF 1.25.1 read a real of 2^31 or more in magnitude otherwise than its value, -2147483648.0 among them.
 const outside32Bits = (value: number | undefined): boolean => value !== undefined && Math.abs(value) >= 2_147_483_648;
 
-// 8.9.7, Table 93: the abbreviations of inline image keys.
-const INLINE_KEYS: ReadonlyMap<string, string> = new Map([
-  ['BPC', 'BitsPerComponent'],
-  ['CS', 'ColorSpace'],
-  ['D', 'Decode'],
-  ['DP', 'DecodeParms'],
-  ['F', 'Filter'],
-  ['H', 'Height'],
-  ['IM', 'ImageMask'],
-  ['I', 'Interpolate'],
-  ['W', 'Width'],
-]);
-
-// The bytes of the longest abbreviation, BPC.
-const LONGEST_INLINE_KEY = 3;
-
 // 7.8.3, Table 33: what each resource category holds.
 const RESOURCE_KINDS: ReadonlyMap<string, ReadonlyArray<PdfObject['kind']>> = new Map<string, ReadonlyArray<PdfObject['kind']>>([
   ['ExtGState', ['dictionary']],
@@ -2101,11 +2086,10 @@ class Interpreter {
     } else if (named || numbers.some(value => value.kind === 'name')) {
       return 'a name operand outside a Pattern space';
     }
-    const ranges = componentRanges(read, space);
+    const ranges = componentCount(read, space) === numbers.length ? componentRanges(read, space) : undefined;
     const indexed = colorSpaceFamily(read, space) === 'Indexed';
     const accepted =
       ranges !== undefined &&
-      ranges.length === numbers.length * 2 &&
       numbers.every((value, index) => {
         const number = numberOf(value);
         return number !== undefined && number >= (ranges[index * 2] ?? 0) && number <= (ranges[index * 2 + 1] ?? 0) && (!indexed || value.kind === 'integer');
@@ -2574,9 +2558,11 @@ class Interpreter {
     }
   }
 
-  private numbers(value: PdfDirectObject | undefined): Array<number> | undefined {
+  // The numbers of an array of `length` items; undefined, none of its items read, for one of another length, which can be as long as a file makes it.
+  private numbers(value: PdfDirectObject | undefined, length: number): Array<number> | undefined {
     try {
-      return numbersOf(this.document, value);
+      const array = this.document.objects.deref(value);
+      return array?.kind === 'array' && array.items.length === length ? numbersOf(this.document, array) : undefined;
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
@@ -2596,17 +2582,16 @@ class Interpreter {
   }
 
   private matrixOf(value: PdfDirectObject | undefined): Matrix | undefined {
-    const numbers = this.numbers(value);
-    const [a, b, c, d, e, f, ...rest] = numbers ?? [];
-    if (a === undefined || b === undefined || c === undefined || d === undefined || e === undefined || f === undefined || rest.length > 0) {
+    const [a, b, c, d, e, f] = this.numbers(value, 6) ?? [];
+    if (a === undefined || b === undefined || c === undefined || d === undefined || e === undefined || f === undefined) {
       return undefined;
     }
     return [a, b, c, d, e, f];
   }
 
   private rectangleOf(value: PdfDirectObject | undefined): readonly [number, number, number, number] | undefined {
-    const [x1, y1, x2, y2, ...rest] = this.numbers(value) ?? [];
-    if (x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined || rest.length > 0) {
+    const [x1, y1, x2, y2] = this.numbers(value, 4) ?? [];
+    if (x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined) {
       return undefined;
     }
     // 7.9.5: a rectangle gives "a pair of diagonally opposite corners", which readers normalise.
@@ -3968,15 +3953,16 @@ class Interpreter {
     const parameter = space?.kind === 'array' ? this.deref(space.items[1]) : undefined;
     if (name === 'DeviceN') {
       if (parameter?.kind === 'array') {
+        // The operator is charged for its bytes, which do not grow with the colorants it gives a tint.
+        currentMeter().charge(parameter.items.length);
         return this.stateOperands.replace(previous, parameter.items.length, () => parameter.items.map(() => 1));
       }
       this.stateOperands.release(previous);
       return [];
     }
     const dictionary = dictionaryOf(parameter);
-    const range = this.numbers(dictionary?.get(RANGE));
     if (name === 'Lab') {
-      const [aMinimum = 0, aMaximum = 0, bMinimum = 0, bMaximum = 0] = range?.length === 4 ? range : LAB_RANGE;
+      const [aMinimum = 0, aMaximum = 0, bMinimum = 0, bMaximum = 0] = this.numbers(dictionary?.get(RANGE), LAB_RANGE.length) ?? LAB_RANGE;
       return this.stateOperands.replace(previous, 3, () => [0, clampedZero(aMinimum, aMaximum), clampedZero(bMinimum, bMaximum)]);
     }
     const count = numberOf(this.deref(dictionary?.get(COMPONENT_COUNT)));
@@ -3984,7 +3970,7 @@ class Interpreter {
       this.stateOperands.release(previous);
       return [];
     }
-    const bounds = range?.length === count * 2 ? range : undefined;
+    const bounds = this.numbers(dictionary?.get(RANGE), count * 2);
     return this.stateOperands.replace(previous, count, () =>
       Array.from({ length: count }, (_, index) => clampedZero(bounds?.[index * 2] ?? 0, bounds?.[index * 2 + 1] ?? 1)),
     );
@@ -4631,8 +4617,8 @@ class Interpreter {
   }
 
   // What the colour space of an inline image that is not an image mask gives its data, from the operand and the space it names.
-  private inlineSpace(operand: ContentOperand | undefined, use: ColorSpaceUse | undefined): InlineImageSpace {
-    if (operand === undefined || operand.kind === 'stray-delimiter') {
+  private inlineSpace(operand: PdfDirectObject | undefined, use: ColorSpaceUse | undefined): InlineImageSpace {
+    if (operand === undefined) {
       return { kind: 'absent' };
     }
     // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read the name Pattern as the family, not as a resource.
@@ -4647,26 +4633,19 @@ class Interpreter {
     if (colorSpaceFamily(read, space) === 'Pattern') {
       return { kind: 'pattern' };
     }
-    const ranges = componentRanges(read, space);
-    return ranges === undefined ? { kind: 'unknown' } : { kind: 'components', count: ranges.length / 2 };
+    // 8.9.7, Table 94: in an inline image, I stands for Indexed.
+    const indexed = space.kind === 'array' && colorSpaceFamily(read, space) === 'I';
+    const count = componentCount(read, indexed ? pdfArray(space.items.with(0, pdfName('Indexed'))) : space);
+    return count === undefined ? { kind: 'unknown' } : { kind: 'components', count };
   }
 
   private inlineImage(step: Step, image: InlineImage<MemoryStreamBytes>): void {
     const { scope } = step;
-    const parameter = (keys: ReadonlyArray<string>): ContentOperand | undefined => {
-      for (let index = 0; index + 1 < image.parameters.length; index += 2) {
-        const key = image.parameters[index];
-        if (key?.kind === 'name' && keys.includes(latin1(key.bytes))) {
-          return image.parameters[index + 1];
-        }
-      }
-      return undefined;
-    };
-    const mask = parameter(['IM', 'ImageMask']);
+    const parameters = inlineImageParameters(directValues(image.parameters));
+    const mask = parameters.get('ImageMask');
     const isMask = mask?.kind === 'boolean' && mask.value;
-    const bits = parameter(['BPC', 'BitsPerComponent']);
-    const maskBits = bits?.kind === 'stray-delimiter' ? undefined : bits;
-    const space = isMask ? undefined : parameter(['CS', 'ColorSpace']);
+    const maskBits = parameters.get('BitsPerComponent');
+    const space = isMask ? undefined : parameters.get('ColorSpace');
     let use: ColorSpaceUse | undefined;
     if (space?.kind === 'name') {
       const family = INLINE_FAMILIES.get(latin1(space.bytes));
@@ -4675,7 +4654,7 @@ class Interpreter {
         family === undefined
           ? { space: this.deref(this.resource(step, COLOR_SPACE, space.bytes)), resourceName: space.bytes, components: [], pattern: undefined }
           : { space: pdfName(family), resourceName: undefined, components: [], pattern: undefined };
-    } else if (space !== undefined && space.kind !== 'stray-delimiter') {
+    } else if (space !== undefined) {
       use = this.imageUse(space);
     }
     // An image mask of other than 1 bit a sample, whose data renderers also end in other places, is reported as such below.
@@ -4687,7 +4666,7 @@ class Interpreter {
     const counts = new Map<string, number>();
     for (let index = 0; index + 1 < image.parameters.length; index += 2) {
       const key = image.parameters[index];
-      const name = key?.kind === 'name' ? (INLINE_KEYS.get(latin1(key.bytes)) ?? latin1(key.bytes)) : '';
+      const name = key?.kind === 'name' ? (inlineImageKey(key.bytes) ?? latin1(key.bytes)) : '';
       counts.set(name, (counts.get(name) ?? 0) + 1);
     }
     for (const count of counts.values()) {
@@ -4713,7 +4692,7 @@ const inlineShape = (image: InlineImage<MemoryStreamBytes>): DrawShape => {
     const key = image.parameters[index];
     const value = image.parameters[index + 1];
     if (key?.kind === 'name' && value !== undefined && value.kind !== 'stray-delimiter') {
-      const full = key.bytes.length <= LONGEST_INLINE_KEY ? INLINE_KEYS.get(latin1(key.bytes)) : undefined;
+      const full = inlineImageKey(key.bytes);
       entries.push([full === undefined ? copiedBytes(key.bytes, 'the bytes of a name') : pdfName(full).bytes, value]);
     }
   }

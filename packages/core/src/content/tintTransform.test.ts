@@ -288,6 +288,10 @@ describe('tint transforms', () => {
     }).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });
 
+  it('gives no colour for a calculator transform that leaves more values than its outputs', () => {
+    expect([calculated('{ 0.5 }'), calculated('{ pop 0.5 }')]).toStrictEqual(['undefined', 'DeviceGray 0.5']);
+  });
+
   it('gives no colour for a calculator transform that rounds -0.5, which PostScript rounds to 0 and Poppler 25.03 to -1', () => {
     expect(evaluate(109, [0])).toBe('undefined');
   });
@@ -389,6 +393,11 @@ describe('tint transforms', () => {
       'DeviceGray 0.25',
       'undefined',
     ]);
+  });
+
+  // Table 39: Order 3 asks for cubic splines, which Ghostscript 10.05.1 fits between two samples and Poppler 25.03 does not.
+  it('gives no colour for a sampled transform of Order 3', () => {
+    expect(sampledAtZero('/Size[2]/BitsPerSample 8/Order 3')).toBe('undefined');
   });
 
   // Table 39 makes these integers; Ghostscript 10.05.1 and Poppler 25.03 refuse a real Size, and Poppler a real BitsPerSample.
@@ -823,7 +832,9 @@ describe('tint transforms', () => {
         { number: 160, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
       ];
       // 320,410 for reading the objects, 66 for the functions walked and 128 for the entries of the two Functions arrays, read once each, and the evaluation: 192, 16 and 320 for each of the two levels, 96 for the type 2 function, and three functions on bounds, and five for the lookup.
-      expect(firstCharge(objects, 400_000)).toBe(320_410 + 66 + 128 + 192 + 2 * (16 + 320) + 96 + 3 + 5);
+      // Besides, the function reader and the one on bounds each read again the 64 references 63 times, the 63 bounds 64 times and the 128 numbers of Encode 64 times, at 128 bytes an item.
+      const again = 2 * 128 * (64 * 63 + 63 * 64 + 128 * 64);
+      expect(firstCharge(objects, 5_000_000)).toBe(320_410 + 66 + 128 + 192 + 2 * (16 + 320) + 96 + 3 + 5 + again);
     });
   });
   describe('built transforms kept', () => {

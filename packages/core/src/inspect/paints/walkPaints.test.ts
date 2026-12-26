@@ -1533,10 +1533,10 @@ describe('numbers outside the regular spelling', () => {
     expect(reading(walk(page, objects))).toStrictEqual([complete, complete ? 0 : 1]);
   });
 
-  // 8.9.7 does not say how the end of inline image data is found; Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 end `ID AEI` at that EI and paint what follows, which this reads as image data.
+  // 8.9.7 does not say how the end of inline image data is found; Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 end `ID AEI` at that EI and paint what follows.
   it.each([
     ['white space before EI', `BI /IM true /W 8 /H 1 ID A EI 0 g ${FILL}`, ['image-mask', 'fill'], true],
-    ['no white space before EI', `BI /IM true /W 8 /H 1 ID AEI 0 g ${FILL}`, ['image-mask'], false],
+    ['no white space before EI', `BI /IM true /W 8 /H 1 ID AEI 0 g ${FILL}`, ['image-mask', 'fill'], true],
     // All three read unfiltered data by the length its parameters give, so that an EI inside it does not end it.
     ['an EI inside its data that white space does not surround', `BI /IM true /W 24 /H 1 ID AEI EI 0 g ${FILL}`, ['image-mask', 'fill'], true],
     ['no EI at all', `BI /IM true /W 8 /H 1 ID A 0 g ${FILL}`, ['image-mask'], false],
@@ -1550,6 +1550,15 @@ describe('numbers outside the regular spelling', () => {
   ])('reads an inline image with %s', (_name, content, operations, complete) => {
     const walked = walk({ content: `1 g ${content}` });
     expect([walked.paints.map(paint => paint.operation), ...reading(walked)]).toStrictEqual([operations, complete, complete ? 0 : 1]);
+  });
+
+  // The 8 samples hold an EI between white space, and are the data's length in one component.
+  it.each([
+    ['the name of a resource', '/R0', '/ColorSpace<</R0/DeviceGray>>'],
+    ['an abbreviated Indexed array', '[/I /RGB 0 <000000>]', ''],
+  ])('reads the data of an inline image whose space is %s by its length', (_name, space, resources) => {
+    const walked = walk({ content: `1 g BI /W 8 /H 1 /BPC 8 /CS ${space} ID A EI q 0\nEI 0 g ${FILL}`, resources });
+    expect([walked.paints.map(paint => paint.operation), ...reading(walked)]).toStrictEqual([['image', 'fill'], true, 0]);
   });
 
   it('reports the decoded-byte limit separately from ambiguous inline image ends', () => {
@@ -3775,6 +3784,19 @@ describe('paint colorant names', () => {
     expect(spaces).toStrictEqual([
       { family: 'Separation', colorant: name, colorantBytes: Uint8Array.of(0xef, 0xbb, 0xbf, 0xe7, 0xae, 0x94, 0x23, 0xc3, 0xa9) },
     ]);
+  });
+});
+
+describe('arrays of a length their entry does not allow', () => {
+  // The last item of each array names an object that cannot be read, so reading the item gives a warning.
+  it.each([
+    ['the Range of an ICCBased space', '/S cs 0 0 5 5 re f', { number: 100, body: streamBody('/N 1/Range[0 1 101 0 R]', 'x') }, ['fill ICCBased 0']],
+    ['the Range of a Lab space', '/L cs 0 0 5 5 re f', { number: 100, body: 'null' }, ['fill Lab 0 0 0']],
+    ['the Matrix of a form', '/F Do', form(100, '0 0 5 5 re f', '/Matrix[1 0 0 1 0 0 101 0 R]'), ['fill DeviceGray 0']],
+  ] as const)('reads no item of %s one item too long', (_, content, object, paints) => {
+    const resources = '/ColorSpace<</S[/ICCBased 100 0 R]/L[/Lab<</WhitePoint[1 1 1]/Range[0 1 0 1 101 0 R]>>]>>/XObject<</F 100 0 R>>';
+    const result = walk({ content, resources }, [object, { number: 101, body: '[' }]);
+    expect([result.paints.map(paint => describePaint(paint)), result.walk.warnings]).toStrictEqual([paints, []]);
   });
 });
 

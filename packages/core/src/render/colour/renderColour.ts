@@ -1815,7 +1815,7 @@ export class RenderColours {
       const transform = items[3];
       if (transform !== undefined) {
         ({ fn: tint, cost } = builtFunction(transform, {
-          // An object of the tint transform that cannot be read fails its build with the error that says why: the reader refuses an absent one all the same (`functionReads`).
+          // An object of the tint transform that cannot be read fails its build with the error that says why, where one that is null is an absent entry (`functionReads`).
           read: value => this.readOrThrow(value),
           counted: object => this.countOf(object),
           decoded: stream => ({ data: this.decoded(stream), written: 0 }),
@@ -2035,7 +2035,7 @@ const builtFunction = (value: PdfObject, source: FunctionSource): ChargedFunctio
   if (direct !== undefined) {
     currentMeter().charge(source.charges === 'values' ? direct.values : direct.bytes);
   }
-  const fn = pdfFunctionReader(resolve)(value);
+  const fn = pdfFunctionReader(resolve, source.charges === 'counted' ? 'charged' : 'uncharged')(value);
   const cost = functionEvaluationCost(value, quiet, streams, source.held);
   source.held.bytes += direct?.bytes ?? 0;
   source.check();
@@ -2082,10 +2082,8 @@ const functionReads = (source: FunctionSource, streams: WeakMap<PdfObject, Uint8
   const { held, check } = source;
   const read = new Map<string, { readonly object: PdfObject; readonly bytes: number }>();
   const first = (value: PdfObject, key: string | undefined): PdfObject => {
-    const object = source.read(value);
-    if (object === undefined) {
-      throw new ParseError('a function object cannot be read', 0);
-    }
+    // ISO 32000-1:2008, 7.3.10: "an indirect reference to an undefined object shall not be considered an error by a conforming reader; it shall be treated as a reference to the null object", which the function reader takes for an absent entry (7.3.7).
+    const object: PdfObject = source.read(value) ?? { kind: 'null' };
     const counted = key === undefined ? undefined : source.counted(object);
     const bytes = counted?.bytes ?? 0;
     // An object read through a reference is charged as `source.charges` says before the function reader, which builds each such object once, builds from it; a direct object is its holder's.

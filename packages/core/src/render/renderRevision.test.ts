@@ -66,6 +66,8 @@ const expectedInputs = {
   meshShadings: '261f374c1e11f325e164d48cc34a3fc79c4d2676d1532d6eb01a18582c349ba8',
   shadingPatterns: '70c8a59e9e169877d88f59514a5ea54997486fca85b7dd41ae62a6e5daf56b45',
   tilingPatterns: 'dcb6d11c2b7a89a69e7f8c91bf70bebc00eab6dbce56e7a0cea887bd03b7811c',
+  tintFunctions: '648c821e20b225d834b73a826697d77915352e7dc8f663fe7550c97856f04a70',
+  inlineImageEnds: '4abebb1256d3234c01ffa1bfb944851bbbcf1e56d25301a227b72304a10b4293',
   providedSymbol: '7715d9c177eeeb2f043469c13f937c76e2abb92e1d4f3a13d5b2a93d216d6683',
   profileCurves: '670c07f6eee8c95cc1a09647cadec2d06ed7a68b3d8cc44972a70fbd5560af59',
   nonFiniteOutlines: '8ec8b8a794fe055242189938f062795b921773db1b970293671144f14eed80c2',
@@ -875,6 +877,49 @@ const tilingPatterns = (): Uint8Array<ArrayBuffer> =>
     ],
   );
 
+// Bars filled through tint transforms: a sampled function of nine inputs between the samples of two axes, one of Order 3 between two samples, a calculator function that leaves its input under its outputs, and an exponential function whose Range names an object the file does not hold.
+const tintFunctions = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 40 30]',
+    [
+      '/ColorSpace<<',
+      `/N[/DeviceN[${Array.from('ABCDEFGHI', name => `/${name}`).join('')}]/DeviceRGB 10 0 R]`,
+      '/O[/Separation/O/DeviceGray 11 0 R]',
+      '/C[/Separation/C/DeviceRGB 12 0 R]',
+      '/M[/Separation/M/DeviceRGB<</FunctionType 2/Domain[0 1]/Range 77 0 R/C0[1 1 0]/C1[0.2 0 0.8]/N 1>>]',
+      '>>',
+    ].join(''),
+    '/N cs 1 0.5 0 0 0.25 0 0 0 1 scn 0 0 9.5 30 re f /O cs 0.375 scn 10 0 9.5 30 re f /C cs 0.75 scn 20 0 9.5 30 re f /M cs 0.5 scn 30 0 9.5 30 re f',
+    [
+      {
+        number: 10,
+        body: streamBody(
+          `/FunctionType 0/Domain[${'0 1 '.repeat(9)}]/Range[0 1 0 1 0 1]/Size[${'2 '.repeat(9)}]/BitsPerSample 8`,
+          latin1Text(Uint8Array.from({ length: 3 * 512 }, (_, index) => (index * 37) % 256)),
+        ),
+      },
+      {
+        number: 11,
+        body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[5]/BitsPerSample 8/Order 3', latin1Text(Uint8Array.of(255, 40, 160, 20, 0))),
+      },
+      { number: 12, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]', '{ dup 0.2 exch 0.4 }') },
+    ],
+  );
+
+// A bar of its own colour painted after each of five inline images, whose data holds an EI among its samples or ends at one that no white space precedes: gray samples, ASCII base-85 text, Indexed samples whose space is an array, samples in a space the resources name, and an image that writes its width twice.
+const inlineImageEnds = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 40 30]',
+    '/ColorSpace<</R/DeviceRGB>>',
+    [
+      'q 8 0 0 12 0 0 cm BI /W 3 /H 1 /BPC 8 /CS /G ID \u0040\u0080\u00C0EI Q 0.8 0.1 0.1 rg 0 15 7.5 15 re f',
+      'q 8 0 0 12 8 0 cm BI /W 1 /H 1 /BPC 8 /CS /G /F /A85 ID 5l~>EI Q 0.1 0.6 0.1 rg 8 15 7.5 15 re f',
+      'q 8 0 0 12 16 0 cm BI /W 6 /H 1 /BPC 8 /CS [/I /RGB 90 <' + '204080A0C0E0'.repeat(46) + '>] ID \u0001 EI \u0002\nEI Q 0.1 0.2 0.9 rg 16 15 7.5 15 re f',
+      'q 8 0 0 12 24 0 cm BI /W 3 /H 1 /BPC 8 /CS /R ID A EI \u00F0\u0040\u0080\u00FF\nEI Q 0.9 0.6 0 rg 24 15 7.5 15 re f',
+      'q 8 0 0 12 32 0 cm BI /W 1 /H 1 /BPC 8 /CS /G /Width 6 ID \u0010 EI \u00F0\nEI Q 0.5 0 0.5 rg 32 15 7.5 15 re f',
+    ].join(' '),
+  );
+
 const addedPastListed = (): Uint8Array<ArrayBuffer> =>
   buildPdf([
     {
@@ -1012,6 +1057,8 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     meshShadings: meshShadings(),
     shadingPatterns: shadingPatterns(),
     tilingPatterns: tilingPatterns(),
+    tintFunctions: tintFunctions(),
+    inlineImageEnds: inlineImageEnds(),
     providedSymbol: providedSymbol(),
     profileCurves: profileCurves(),
     nonFiniteOutlines: nonFiniteOutlinePage(),

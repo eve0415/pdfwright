@@ -21,7 +21,7 @@ import type { HeldAccount } from '../../operation/heldBytes.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
 import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 
-import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
 import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
 import {
@@ -49,6 +49,7 @@ import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
+import { chargeItems } from '../../operation/itemWork.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { REGULAR_NUMBER_LENGTH } from '../../parse/numberSpelling.ts';
 import { colorantText } from '../colorantName.ts';
@@ -469,6 +470,8 @@ class PaintWalker<G extends object, E extends object> {
   private keptRevision = 0;
   // The indirect objects the walk has read, each of which the parsed-object cache may have dropped and a later read parses again.
   private indirectReads = 0;
+  // The DeviceN spaces described, by their arrays of names, where no name is a reference.
+  private readonly deviceNs = new WeakMap<PdfObject, PaintColorSpace>();
   private readonly blended = new WeakMap<Outcome, Outcome>();
   private readonly transferred = new WeakMap<Outcome, Outcome>();
   private readonly contested = new WeakMap<Outcome, Outcome>();
@@ -727,8 +730,8 @@ class PaintWalker<G extends object, E extends object> {
     }
     const parameter = space?.kind === 'array' ? this.read(space.items[1]) : undefined;
     if (family === 'ICCBased') {
-      const ranges = componentRanges(this.read, space);
-      return ranges === undefined ? undefined : Object.freeze({ family, components: ranges.length / 2 });
+      const components = componentCount(this.read, space);
+      return components === undefined ? undefined : Object.freeze({ family, components });
     }
     if (family === 'Separation') {
       if (parameter?.kind !== 'name') {
@@ -743,20 +746,31 @@ class PaintWalker<G extends object, E extends object> {
         },
       });
     }
-    if (family === 'DeviceN' && parameter?.kind === 'array') {
-      const names = parameter.items.map(item => this.read(item));
-      if (names.length === 0 || !names.every(name => name?.kind === 'name')) {
-        return undefined;
-      }
-      return Object.freeze({
-        family,
-        colorants: Object.freeze(names.map(({ bytes }) => colorantText(bytes))),
-        get colorantBytes(): ReadonlyArray<Uint8Array> {
-          return names.map(({ bytes }) => copiedBytes(bytes, 'the bytes of a colorant name'));
-        },
-      });
+    return family === 'DeviceN' && parameter?.kind === 'array' ? this.describeDeviceN(parameter) : undefined;
+  }
+
+  // A DeviceN space with the colorants of a names array, which many colours, and spaces, can name: made once for an array of names written directly, and read again, and charged again, for one that holds a reference, whose object an edit can change.
+  private describeDeviceN(array: PdfObject & { readonly kind: 'array' }): PaintColorSpace | undefined {
+    const known = this.deviceNs.get(array);
+    if (known !== undefined) {
+      return known;
     }
-    return undefined;
+    chargeItems(array.items.length);
+    const names = array.items.map(item => this.read(item));
+    if (names.length === 0 || !names.every(name => name?.kind === 'name')) {
+      return undefined;
+    }
+    const described: PaintColorSpace = Object.freeze({
+      family: 'DeviceN',
+      colorants: Object.freeze(names.map(({ bytes }) => colorantText(bytes))),
+      get colorantBytes(): ReadonlyArray<Uint8Array> {
+        return names.map(({ bytes }) => copiedBytes(bytes, 'the bytes of a colorant name'));
+      },
+    });
+    if (array.items.every(item => item.kind === 'name')) {
+      this.deviceNs.set(array, described);
+    }
+    return described;
   }
 
   // A colour in a space that is not Indexed or Pattern: a device space replaced by its Default space, components clamped to the space's ranges, and a spot space's alternate colour; `alternate` is set for the alternate space itself, which 8.6.6.4 says "may be any device or CIE-based colour space but may not be another special colour space".
@@ -779,9 +793,13 @@ class PaintWalker<G extends object, E extends object> {
           const category = dictionaryOf(this.read(resources?.get(COLOR_SPACE)));
           return category !== undefined && repeatsKeys(category);
         }));
+    // Compared first, so that what follows reads as many names or ranges as the colour has components.
+    if (componentCount(this.read, space) !== components.length) {
+      return UNRESOLVED;
+    }
     const described = this.describe(space);
     const ranges = componentRanges(this.read, space);
-    if (described === undefined || ranges === undefined || ranges.length !== components.length * 2) {
+    if (described === undefined || ranges === undefined) {
       return UNRESOLVED;
     }
     const clamp = (values: ReadonlyArray<number>): ReadonlyArray<number> =>
