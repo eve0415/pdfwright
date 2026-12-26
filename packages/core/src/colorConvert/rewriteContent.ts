@@ -13,6 +13,7 @@ import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 import type { Paints, Type3Font } from './type3Glyphs.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { hexText } from '../bytes/hexText.ts';
 import { directValues, PATH_CONSTRUCTION, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { isTextRenderingMode } from '../content/operands.ts';
@@ -143,6 +144,30 @@ export interface InheritedPaint {
   readonly stroke: boolean;
 }
 
+/** A place where content paints, or lets what a Do operator draws paint, with the fill or the stroke colour it started with. */
+export interface StartUse extends InheritedPaint {
+  /** The rendering intent in force there, or undefined for the one the content started with. */
+  readonly intent: RenderingIntent | undefined;
+  /** The name that the Do operator selects, or undefined where the content paints itself. */
+  readonly drawn: Uint8Array | undefined;
+}
+
+/** The distinct uses that content makes of the colours it starts with. */
+export class StartUses {
+  private readonly found = new Map<string, StartUse>();
+
+  add(use: StartUse): void {
+    if (use.fill || use.stroke) {
+      const key = `${use.intent ?? ''}|${String(use.fill)}|${String(use.stroke)}|${use.drawn === undefined ? '' : `/${hexText(use.drawn)}`}`;
+      this.found.set(key, this.found.get(key) ?? use);
+    }
+  }
+
+  list(): ReadonlyArray<StartUse> {
+    return [...this.found.values()];
+  }
+}
+
 export interface FormUse {
   readonly name: Uint8Array;
   readonly entry: ColorEntryState;
@@ -230,6 +255,8 @@ interface RewriteContext {
   /** The selections of a pattern that painted, which are recorded once. */
   readonly painted: Set<Uint8Array>;
   readonly inheritedPaint: { fill: boolean; stroke: boolean };
+  /** Found only in `uses` mode. */
+  readonly startUses: StartUses;
   /** Whether the text-showing operator read last is to be bracketed. */
   textNeutralised: boolean;
   keepsMode: boolean;
@@ -657,7 +684,7 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
   return undefined;
 };
 
-const COLOR_OPERATORS = new Set(['rg', 'RG', 'g', 'G', 'k', 'K', 'cs', 'CS', 'sc', 'SC', 'scn', 'SCN']);
+export const COLOR_OPERATORS: ReadonlySet<string> = new Set(['rg', 'RG', 'g', 'G', 'k', 'K', 'cs', 'CS', 'sc', 'SC', 'scn', 'SCN']);
 
 // ISO 32000-1:2008, 8.6.8 Table 74: in a Pattern colour space, the last operand of scn and SCN names an entry in the Pattern subdictionary, and every other colour operator sets a colour that is not a pattern.
 const selectPattern = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
@@ -686,8 +713,31 @@ const paintedColors = (operation: SpannedContentOperation<MemoryStreamBytes>): I
   };
 };
 
+/** Notes in `uses` what `operation` can paint with of the colours that `started` tells are those the content started with: what a Do operator draws or text shows can paint with either. */
+export const noteStartUse = (
+  uses: StartUses,
+  operation: SpannedContentOperation<MemoryStreamBytes>,
+  { started, intent }: { readonly started: InheritedPaint; readonly intent: RenderingIntent | undefined },
+): void => {
+  const { operator, operands } = operation;
+  if (!started.fill && !started.stroke) {
+    return;
+  }
+  const { fill, stroke } = operator === 'Do' || TEXT_SHOW.has(operator) ? { fill: true, stroke: true } : paintedColors(operation);
+  const [name] = operands;
+  const drawn = operator === 'Do' && name?.kind === 'name' ? copiedBytes(name.bytes, 'the bytes of a name') : undefined;
+  uses.add({ fill: fill && started.fill, stroke: stroke && started.stroke, intent, drawn });
+};
+
 // What an XObject or text paints with depends on what it paints, which a reader of the uses decides from the colours its Do or text-showing operator records.
 const recordPatternPaint = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
+  if (context.mode === 'uses') {
+    const { fill: filling, stroke: stroking } = context.colors;
+    noteStartUse(context.startUses, operation, {
+      started: { fill: filling === 'inherited', stroke: stroking === 'inherited' },
+      intent: context.intentInherited ? undefined : context.state.intent,
+    });
+  }
   const { fill, stroke } = paintedColors(operation);
   if (fill) {
     paintWith(context, 'fill');
@@ -988,6 +1038,7 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: Pi
   colors: { fill: 'inherited', stroke: 'inherited' },
   painted: new Set(),
   inheritedPaint: { fill: false, stroke: false },
+  startUses: new StartUses(),
   textNeutralised: false,
   keepsMode: false,
   nested: config.nested === true,
@@ -1003,7 +1054,7 @@ export const contentUses = (
   document: LoadedDocument,
   bytes: StreamBytes,
   config: Omit<ContextConfig, 'overprintNames'> & { readonly lookUp: LookUp },
-): ContentUses => {
+): ContentUses & { readonly startUses: ReadonlyArray<StartUse> } => {
   const context = newContext(document, config, { internals: requireInternals(document), mode: 'uses', lookUp: config.lookUp });
   for (const operation of readContentByteSpans(bytes, REWRITE_MAX_NESTING)) {
     rewriteOperation(context, operation);
@@ -1014,6 +1065,7 @@ export const contentUses = (
     patternUses: context.patternUses,
     textUses: context.textUses,
     inheritedPaint: { ...context.inheritedPaint },
+    startUses: context.startUses.list(),
   };
 };
 

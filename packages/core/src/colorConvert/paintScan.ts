@@ -10,7 +10,17 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
 import type { OverprintSearch } from './overprintResources.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
-import type { ColorEntryState, ContentUses, ConvertedColor, FormUse, OverprintNames, RewriteColorOptions, SiteColor, TextFont } from './rewriteContent.ts';
+import type {
+  ColorEntryState,
+  ContentUses,
+  ConvertedColor,
+  FormUse,
+  OverprintNames,
+  RewriteColorOptions,
+  SiteColor,
+  StartUse,
+  TextFont,
+} from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 import type { Paints, Shape } from './type3Glyphs.ts';
 
@@ -45,11 +55,14 @@ import { searchOverprintNames } from './overprintResources.ts';
 import { pageResources } from './pageResources.ts';
 import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import {
+  COLOR_OPERATORS,
   contentUses,
   DEFAULT_STATE,
   drawsImageMask,
+  noteStartUse,
   REWRITE_MAX_NESTING,
   rewriteContentColors,
+  StartUses,
   TEXT_FILL,
   TEXT_SHOW,
   TEXT_STROKE,
@@ -91,6 +104,7 @@ export interface PlannedForm {
   readonly resources: PdfDictionaryEntries;
   /** The identity of `resources` that `PaintPlan.borrowed` is keyed by. */
   readonly scope: number;
+  /** The state that `output` was converted from, which holds no colour that its conversion does not depend on, since places that paint it with other colours share it. */
   readonly start: ColorEntryState;
   readonly output: PlannedOutput;
   readonly dos: ReadonlyArray<PlannedDo>;
@@ -292,6 +306,8 @@ interface Facts {
   readonly shows: boolean;
   /** Whether an ri operator selects a rendering intent. */
   readonly selectsIntent: boolean;
+  /** In plan mode, the uses it makes of the colours it starts with, without the intents that its operators select. */
+  readonly startUses: ReadonlyArray<StartUse>;
   /** In plan mode, every name its operators look up in its resources, which Resources written for it from its scope must hold as that scope does. */
   readonly lookups: ReadonlyArray<Lookup>;
   bytes: StreamBytes | undefined;
@@ -303,8 +319,8 @@ interface Facts {
 interface Interpretation {
   readonly id: number;
   readonly uses: ContentUses;
-  /** The font the content was interpreted starting with; a use that holds it shows the font each invocation starts with. */
-  readonly startFont: TextFont | undefined;
+  /** The state the content was interpreted starting in, which holds of the state each invocation starts in what conversion depends on, but for the font: a use that holds the font of this one shows the font each invocation starts with. */
+  readonly start: ColorEntryState;
   readonly output: (PlannedOutput & { readonly id: number }) | undefined;
   /** A site's children depend on the font the content starts with. */
   readonly needsFont: boolean;
@@ -432,6 +448,46 @@ const stencilPaint = (node: StencilNode): StencilPaint => ({ fill: node.fill, st
 
 /** Whether what a d1 glyph paints, as `paint` gives it, in content with scope `content` on a page with resources `page` can differ between pages: it looks a name up in the page's resources, which are not the content's own. */
 const pageStencil = (paint: StencilPaint, page: Scope, content: Scope): boolean => paint.readsPage && page.uid !== content.uid;
+
+/** The rendering intents under which content paints with the fill and with the stroke colour it starts with, undefined for the intent it starts with. */
+interface StartIntents {
+  readonly fill: ReadonlySet<RenderingIntent | undefined>;
+  readonly stroke: ReadonlySet<RenderingIntent | undefined>;
+  /** Whether a form it draws looks names up in the resources of the page, which another page can give other values. */
+  readonly readsPage: boolean;
+}
+
+/** A form whose uses of the colours it starts with `startIntents` is following. */
+interface IntentNode {
+  readonly invocation: Invocation;
+  /** The use that the form below it on the stack makes of it. */
+  readonly use: StartUse | undefined;
+  readonly uses: ReadonlyArray<StartUse>;
+  /** The XObject category that the names it draws are looked up in. */
+  readonly objects: PdfDictionaryEntries | undefined;
+  next: number;
+  readonly intents: { readonly fill: Set<RenderingIntent | undefined>; readonly stroke: Set<RenderingIntent | undefined> };
+  readsPage: boolean;
+}
+
+/** What content that paints with both colours under no intent of its own makes of them. */
+const OWN_INTENT: StartIntents = { fill: new Set([undefined]), stroke: new Set([undefined]), readsPage: false };
+
+/** Gives `node` the intents that `found` tells what its use `use` draws paints with, which starts with the intent in force there. */
+const joinIntents = (node: IntentNode | undefined, use: StartUse | undefined, found: StartIntents): void => {
+  if (node === undefined || use === undefined) {
+    return;
+  }
+  node.readsPage ||= found.readsPage;
+  for (const channel of ['fill', 'stroke'] as const) {
+    for (const intent of use[channel] ? found[channel] : []) {
+      node.intents[channel].add(intent ?? use.intent);
+    }
+  }
+};
+
+// A form without Resources that nothing paints looks its names up in the content that draws it, and one that is painted in the page's resources.
+const intentsKey = ({ id, scope, fallback }: Invocation): string => `${id}|${String(scope.uid)}|${fallback ? 'fallback' : ''}`;
 
 const isPattern = (color: SiteColor): color is Uint8Array => color !== undefined && color !== 'inherited';
 
@@ -568,6 +624,7 @@ const lookupAdd = (lookups: Map<string, Lookup>, intern: Intern, category: Uint8
 interface StreamReads {
   readonly shows: boolean;
   readonly selectsIntent: boolean;
+  readonly startUses: ReadonlyArray<StartUse>;
   readonly reads: Array<Read>;
   readonly masks: Array<Read>;
   readonly lookups: Array<Lookup>;
@@ -585,6 +642,9 @@ const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; max
   const lookups = new Map<string, Lookup>();
   let shows = false;
   let selectsIntent = false;
+  const startUses = new StartUses();
+  let started = BOTH_PAINT;
+  const saved: Array<Paints> = [];
   for (const operation of readContentByteSpans(bytes, maxNesting)) {
     const { operator, operands } = operation;
     const [operand] = operands;
@@ -596,6 +656,15 @@ const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; max
     }
     shows ||= TEXT_SHOW.has(operator);
     selectsIntent ||= operator === 'ri';
+    if (operator === 'q') {
+      saved.push(started);
+    } else if (operator === 'Q') {
+      started = saved.pop() ?? started;
+    } else if (COLOR_OPERATORS.has(operator)) {
+      started = operator === operator.toUpperCase() ? { ...started, stroke: false } : { ...started, fill: false };
+    } else {
+      noteStartUse(startUses, operation, { started, intent: undefined });
+    }
     if (operator === 'Do') {
       lookupAdd(lookups, intern, XOBJECT, operand);
       if (operand?.kind === 'name') {
@@ -640,7 +709,7 @@ const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; max
       lookupAdd(lookups, intern, EXT_G_STATE, { kind: 'name', bytes: read.name });
     }
   }
-  return { reads: [...reads.values()], masks: [...masks.values()], lookups: [...lookups.values()], shows, selectsIntent };
+  return { reads: [...reads.values()], masks: [...masks.values()], lookups: [...lookups.values()], shows, selectsIntent, startUses: startUses.list() };
 };
 
 const colorKey = (color: ConvertedColor | undefined): string => (color === undefined ? '' : `${color.components.join(' ')} ${color.operator}`);
@@ -785,8 +854,10 @@ class PaintScan {
   private readonly formsResolved = new Set<string>();
   private readonly objects = new Map<string, PdfObject | undefined>();
   private readonly facts = new Map<string, Facts | undefined>();
-  /** Whether each form, in each scope, or a form it paints selects a rendering intent. */
-  private readonly intentForms = new Map<string, boolean>();
+  /** What `startIntents` found for each form in each scope, by `intentsKey`, and also by the page's scope where a form it draws looks its names up there. */
+  private readonly formIntents = new Map<string, StartIntents>();
+  /** The uses that content which selects rendering intents makes of the colours it starts with, by its facts and the intents its graphics states select. */
+  private readonly intentUses = new Map<string, ReadonlyArray<StartUse>>();
   private readonly interpretations = new Map<string, Interpretation>();
   private readonly reachKeys = new Map<string, Reach>();
   /** The value each read takes in each category, as the small integer of its text. */
@@ -1316,59 +1387,119 @@ class PaintScan {
     return integerIs(this.lookUp(state?.get(OVERPRINT_MODE)), 1);
   }
 
-  /** The forms that the Do operators of `invocation` name, each as an invocation from which only its content is read. */
-  private namedForms(invocation: Invocation, facts: Facts): Array<Invocation> {
-    const { scope } = invocation;
-    const forms = this.dictionary(scope.entries.get(XOBJECT));
-    return facts.masks.flatMap(read => {
-      const reference = read.kind === 'image-mask' ? forms?.get(read.name) : undefined;
-      const stream = this.lookUp(reference);
-      if (reference?.kind !== 'reference' || stream?.kind !== 'stream' || !nameIs(this.lookUp(stream.dictionary.get(SUBTYPE)), 'Form')) {
-        return [];
-      }
-      const own = this.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(reference));
-      const painted = { reference, stream, scope: own ?? (invocation.fallback ? scope : invocation.page.scope), ownResources: own !== undefined };
-      return [this.child(invocation, { kind: 'form', ...painted, start: PAGE_START, owner: PAGE_START })];
-    });
+  /** What a Do operator of `invocation` draws with the colours in force there by a name for `reference`: a form, as an invocation from which only its content is read, an image mask, or nothing. */
+  private drawnObject(invocation: Invocation, reference: PdfDirectObject | undefined): Invocation | 'mask' | undefined {
+    const stream = this.lookUp(reference);
+    if (reference?.kind !== 'reference' || stream?.kind !== 'stream') {
+      return undefined;
+    }
+    const subtype = this.lookUp(stream.dictionary.get(SUBTYPE));
+    if (nameIs(subtype, 'Image')) {
+      const mask = this.lookUp(stream.dictionary.get(IMAGE_MASK));
+      return mask?.kind === 'boolean' && mask.value ? 'mask' : undefined;
+    }
+    if (!nameIs(subtype, 'Form')) {
+      return undefined;
+    }
+    const own = this.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(reference));
+    const painted = { reference, stream, scope: own ?? (invocation.fallback ? invocation.scope : invocation.page.scope), ownResources: own !== undefined };
+    return this.child(invocation, { kind: 'form', ...painted, start: PAGE_START, owner: PAGE_START });
+  }
+
+  /** The uses that the content of `invocation` makes of the colours it starts with, read once for each set of intents that its graphics states select. */
+  private startUses(invocation: Invocation, facts: Facts): ReadonlyArray<StartUse> {
+    const states = this.dictionary(invocation.scope.entries.get(EXT_G_STATE));
+    const intents = facts.reads.flatMap(read => (read.kind === 'state' ? [this.lookUp(this.dictionary(states?.get(read.name))?.get(RENDERING_INTENT))] : []));
+    if (facts.startUses.length === 0 || (!facts.selectsIntent && intents.every(intent => intent?.kind !== 'name'))) {
+      return facts.startUses;
+    }
+    const key = `${String(facts.id)}|${intents.map(intent => hex(nameBytes(intent))).join(',')}`;
+    let uses = this.intentUses.get(key);
+    if (uses === undefined) {
+      const content = facts.bytes ?? this.decodedAgain(invocation, facts);
+      const lookUp = (value: PdfDirectObject | undefined): PdfObject | undefined => this.lookUp(value);
+      uses = contentUses(this.document, content, { resources: invocation.scope.entries, options: this.options, lookUp }).startUses;
+      this.intentUses.set(key, uses);
+    }
+    return uses;
+  }
+
+  /** What `startIntents` found for `invocation` before, for every page or, where a form it draws looks its names up in the page's resources, for this one. */
+  private knownIntents(invocation: Invocation): StartIntents | undefined {
+    const key = intentsKey(invocation);
+    return this.formIntents.get(key) ?? this.formIntents.get(`${key}|${String(invocation.page.scope.uid)}`);
   }
 
   /**
-   * Whether the content of `root`, or of a form that it paints at any depth, can select a rendering intent, under which the colours it starts with are then converted again.
+   * The rendering intents under which the content of `root` and of the forms it draws at any depth paint with the fill and with the stroke colour that `root` starts with.
    * What a pattern or glyph that it paints with selects does not count, as those keep the colours they start with.
    */
-  private selectsIntent(root: Invocation): boolean {
-    const keyOf = ({ id, scope }: Invocation): string => `${id}|${String(scope.uid)}`;
-    // Forms nest as deep as content does, so they are followed from an explicit stack, which holds the forms that paint one another down to the one reached.
-    const stack: Array<{ readonly key: string; readonly forms: Array<Invocation> }> = [];
-    const enter = (invocation: Invocation): boolean => {
-      const key = keyOf(invocation);
-      const known = this.intentForms.get(key);
-      if (known !== undefined) {
-        return known;
-      }
-      // Until a form it paints is found to select one; a form that paints itself is refused where the scan meets it again.
-      this.intentForms.set(key, false);
+  private startIntents(root: Invocation): StartIntents {
+    // Forms nest as deep as content does, so they are followed from an explicit stack, which holds the forms that draw one another down to the one reached.
+    const stack: Array<IntentNode> = [];
+    const active = new Set<string>();
+    const enter = (invocation: Invocation, use: StartUse | undefined): void => {
       const facts = this.factsOf(invocation, undefined);
-      if (facts === undefined) {
-        return false;
-      }
-      const states = this.dictionary(invocation.scope.entries.get(EXT_G_STATE));
-      stack.push({ key, forms: this.namedForms(invocation, facts) });
-      return facts.selectsIntent || facts.reads.some(read => read.kind === 'state' && this.dictionary(states?.get(read.name))?.has(RENDERING_INTENT) === true);
+      active.add(invocation.id);
+      stack.push({
+        invocation,
+        use,
+        uses: facts === undefined ? [] : this.startUses(invocation, facts),
+        objects: this.dictionary(invocation.scope.entries.get(XOBJECT)),
+        next: 0,
+        intents: { fill: new Set(), stroke: new Set() },
+        readsPage: false,
+      });
     };
-    let found = enter(root);
-    while (!found && stack.length > 0) {
-      const next = stack.at(-1)?.forms.pop();
-      if (next === undefined) {
+    let found = this.knownIntents(root);
+    if (found === undefined) {
+      enter(root, undefined);
+    }
+    for (let node = stack.at(-1); node !== undefined; node = stack.at(-1)) {
+      const use = node.uses[node.next];
+      if (use === undefined) {
         stack.pop();
+        active.delete(node.invocation.id);
+        found = { ...node.intents, readsPage: node.readsPage };
+        const { scope, page } = node.invocation;
+        this.formIntents.set(
+          node.readsPage && scope.uid !== page.scope.uid ? `${intentsKey(node.invocation)}|${String(page.scope.uid)}` : intentsKey(node.invocation),
+          found,
+        );
+        joinIntents(stack.at(-1), node.use, found);
+        continue;
+      }
+      node.next++;
+      const form = use.drawn === undefined ? 'itself' : this.drawnObject(node.invocation, node.objects?.get(use.drawn));
+      if (form === 'itself' || form === 'mask') {
+        joinIntents(node, form === 'mask' ? { ...use, stroke: false } : use, OWN_INTENT);
+        continue;
+      }
+      // A form that draws itself is refused where the scan meets it again.
+      if (form === undefined || active.has(form.id)) {
+        continue;
+      }
+      node.readsPage ||= looksUpInPage(form);
+      const known = this.knownIntents(form);
+      if (known === undefined) {
+        enter(form, use);
       } else {
-        found = enter(next);
+        joinIntents(node, use, known);
       }
     }
-    for (const { key } of found ? stack : []) {
-      this.intentForms.set(key, true);
+    return found ?? invalid('intents of a form are missing');
+  }
+
+  /** Which of the converted colours that `invocation` starts with its content, or a form that it draws, paints with under another rendering intent than the one it starts with, and so converts again. */
+  private convertedAgain(invocation: Invocation): Paints {
+    const { state } = invocation.start;
+    if ((this.options.intent !== undefined && this.options.intent !== 'document') || (state.fillColor === undefined && state.strokeColor === undefined)) {
+      return NO_PAINT;
     }
-    return found;
+    const { fill, stroke } = this.startIntents(invocation);
+    const changes = (intents: ReadonlySet<RenderingIntent | undefined>): boolean =>
+      [...intents].some(intent => intent !== undefined && intent !== state.intent);
+    return { fill: state.fillColor !== undefined && changes(fill), stroke: state.strokeColor !== undefined && changes(stroke) };
   }
 
   /** The text of the value `read` takes in `scope`, and the steps of resolving it: one for each colour space and each byte of the colorant names and lookup data they hold, or one and the bytes of the intent name of a graphics state. */
@@ -1459,7 +1590,7 @@ class PaintScan {
       encoded: invocation.stream?.data.byteLength ?? data.byteLength,
       decoded: data.byteLength,
       ...(invocation.kind === 'page'
-        ? { reads: [], masks: [], lookups: [], shows: false, selectsIntent: false }
+        ? { reads: [], masks: [], lookups: [], shows: false, selectsIntent: false, startUses: [] }
         : readsOf(data, { mode: this.mode, kind: invocation.kind, maxNesting: this.internals.maxNesting, intern: text => this.intern(text) })),
       bytes: data,
       reached: false,
@@ -1471,11 +1602,12 @@ class PaintScan {
 
   private bytesFor(invocation: Invocation, facts: Facts): StreamBytes {
     const { bytes } = facts;
-    if (bytes !== undefined) {
-      facts.bytes = undefined;
-      return bytes;
-    }
-    // A stream converted again under another key is decoded again, which costs its encoded and its decoded length.
+    facts.bytes = undefined;
+    return bytes ?? this.decodedAgain(invocation, facts);
+  }
+
+  private decodedAgain(invocation: Invocation, facts: Facts): StreamBytes {
+    // A stream read again after its first conversion is decoded again, which costs its encoded and its decoded length.
     this.budget.charge(facts.encoded + facts.decoded);
     const { stream } = invocation;
     const read = stream === undefined ? 'content stream is missing' : decoded(this.internals, stream, value => this.lookUp(value));
@@ -1555,12 +1687,12 @@ class PaintScan {
       uses.patternUses.length > 0 ||
       uses.textUses.some(use => use.font === font || isPattern(use.colors.fill) || isPattern(use.colors.stroke)) ||
       uses.formUses.some(use => use.entry.font === font || isPattern(use.colors.fill) || isPattern(use.colors.stroke));
-    return { id: this.interpretations.size, uses, startFont: font, output, needsFont, entered: false };
+    return { id: this.interpretations.size, uses, start: state, output, needsFont, entered: false };
   }
 
   /** The font that `font`, held by a use of `interpretation`, names for `invocation`: the font the invocation starts with, or one its content selects in its own scope. */
   private bind(invocation: Invocation, interpretation: Interpretation, font: TextFont | undefined): ShownFont {
-    if (font === interpretation.startFont) {
+    if (font === interpretation.start.font) {
       return invocation.start.font;
     }
     if (font === undefined) {
@@ -1675,7 +1807,7 @@ class PaintScan {
 
   /** The steps of binding `font`, held by a use of `interpretation`: a font that Tf selects is looked up by its name. */
   private bindCost(interpretation: Interpretation, font: TextFont | undefined): number {
-    return font === undefined || font === interpretation.startFont || font.kind === 'state' ? 0 : font.name.length;
+    return font === undefined || font === interpretation.start.font || font.kind === 'state' ? 0 : font.name.length;
   }
 
   /**
@@ -2057,15 +2189,17 @@ class PaintScan {
     const kept = keptZeros ? `|${String(state.fillKeptZero)}|${String(state.strokeKeptZero)}` : '';
     const shown = overprinted && facts.shows ? `|${String(invocation.start.font.uid)}` : '';
     // The colours it starts with matter one by one only where they are converted again.
-    const documentIntent = this.options.intent === undefined || this.options.intent === 'document';
-    const startsConverted = state.fillColor !== undefined || state.strokeColor !== undefined;
-    const recolored = documentIntent && startsConverted && this.selectsIntent(invocation);
-    const colors = recolored ? `|${colorKey(state.fillColor)}|${colorKey(state.strokeColor)}` : '';
+    const again = this.convertedAgain(invocation);
+    const recolored: ColorEntryState = {
+      ...state,
+      fillColor: again.fill ? state.fillColor : undefined,
+      strokeColor: again.stroke ? state.strokeColor : undefined,
+    };
+    const colors = again.fill || again.stroke ? `|${colorKey(recolored.fillColor)}|${colorKey(recolored.strokeColor)}` : '';
     const conversion = `${String(facts.id)}|${values}|${startKey(invocation.start, this.mode, this.options, space => this.spaceId(space))}${kept}${shown}${colors}`;
     let interpretation = this.interpretations.get(conversion);
     if (interpretation === undefined) {
-      const start = keptZeros ? state : { ...state, fillKeptZero: false, strokeKeptZero: false };
-      interpretation = this.interpret(invocation, facts, recolored ? start : withoutColors(start));
+      interpretation = this.interpret(invocation, facts, keptZeros ? recolored : { ...recolored, fillKeptZero: false, strokeKeptZero: false });
       this.interpretations.set(conversion, interpretation);
     }
     const key = [
@@ -3036,7 +3170,7 @@ class Planner {
       stream,
       resources: representative.invocation.scope.entries,
       scope: representative.invocation.scope.uid,
-      start: representative.invocation.start.state,
+      start: interpretation.start,
       output,
       dos: this.dosOf(representative),
       clone: key !== this.originals.get(invocation.id),
@@ -3205,7 +3339,7 @@ export const scanPaint = (
       resources: invocation.scope.entries,
       ownResources: invocation.ownResources,
       scope: invocation.scope.uid,
-      start: invocation.start.state,
+      start: chosen.interpretation.start,
       output,
       // A carrier whose Do operators cannot name a copy keeps every name, which then names an original that the plan keeps.
       dos: planner.renamable(id) ? planner.dosOf(chosen) : [],

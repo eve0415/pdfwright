@@ -974,6 +974,98 @@ describe('forms drawn from converted pages', () => {
       });
       expect(inner).toStrictEqual([colors, others].map(of => `/Rel gs\n${again('RelativeColorimetric', of)} ${paint}`));
     });
+
+    it.each([
+      { name: 'an inline image mask', content: 'BI /W 8 /H 1 /IM true /BPC 1 ID \u000F EI' },
+      { name: 'an image mask', content: '/Mask Do' },
+      { name: 'text', content: '(A) Tj' },
+      { name: 'a form', content: '/Plain Do' },
+    ])('give the colours again under it to $name', ({ content }) => {
+      const drawing = `/RelativeColorimetric ri ${content}`;
+      const objects = [
+        { number: 5, body: streamBody(`${FORM}<</XObject<</Mask 6 0 R/Plain 7 0 R>>>>`, drawing) },
+        { number: 6, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/BitsPerComponent 1/ImageMask true', 'A') },
+        { number: 7, body: streamBody(`${FORM}<<>>`, paint) },
+      ];
+      const document = loadDocument(documentBytes([{ resources: '/XObject<</Fm 5 0 R>>', content: `/AbsoluteColorimetric ri ${colors} /Fm Do` }], objects));
+      convertToCmyk(document, cmykOptions);
+      const [fill = ''] = again('RelativeColorimetric', colors).split('\n');
+      expect(streamText(document, 5)).toContain(`/RelativeColorimetric ri\n${fill}`);
+    });
+
+    // Reading a form again costs its length twice, which is past the steps allowed here.
+    it.each([
+      { name: 'select the intent they start with', content: `/AbsoluteColorimetric ri ${paint}` },
+      { name: 'select it by a graphics state', content: `/Abs gs ${paint}` },
+      { name: 'return to it before they paint', content: `q /Perceptual ri Q /Perceptual ri /Abs gs ${paint}` },
+      { name: 'give colours of their own under another', content: `${paint} /Perceptual ri 0 g ${paint.replace('B', 'f')} 0 G ${paint}` },
+      { name: 'draw a form that does under another', content: `${paint} /Perceptual ri /Own Do` },
+      { name: 'draw an image under another', content: `${paint} /Perceptual ri /Im Do` },
+    ])('are read once for every colour that they start with where they $name', ({ content }) => {
+      const padded = `${content} %${'x'.repeat(400)}`;
+      const document = loadDocument(
+        documentBytes(
+          [
+            {
+              resources: '/XObject<</Fm 5 0 R>>',
+              content: `/AbsoluteColorimetric ri ${['.1', '.2', '.3', '.4'].map(red => `${red} .5 .7 rg .3 .6 ${red} RG /Fm Do`).join(' ')}`,
+            },
+          ],
+          [
+            { number: 5, body: streamBody(`${FORM}<</ExtGState<</Abs<</RI/AbsoluteColorimetric>>>>/XObject<</Own 6 0 R/Im 7 0 R>>>>`, padded) },
+            { number: 6, body: streamBody(`${FORM}<<>>`, `0 g 0 G ${paint}`) },
+            { number: 7, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', 'a') },
+          ],
+        ),
+      );
+      const { forms } = convertToCmyk(document, { ...cmykOptions, maxCarrierScanSteps: 400 });
+      expect([forms.clones, streamText(document, 5)]).toStrictEqual([0, padded]);
+    });
+
+    it('take no colour of one of the places that share them where a Do operator in them is renamed', () => {
+      const drawing = `/Red Do /Saturation ri /Red Do /AbsoluteColorimetric ri ${paint}`;
+      const document = loadDocument(
+        documentBytes(
+          [{ resources: '/XObject<</Fm 5 0 R>>', content: `/AbsoluteColorimetric ri ${colors} /Fm Do 0.5 0.7 1 rg /Fm Do` }],
+          [
+            { number: 5, body: streamBody(`${FORM}<</XObject<</Red 6 0 R>>>>`, drawing) },
+            { number: 6, body: streamBody(`${FORM}<<>>`, '0.9 0.2 0.1 rg 0 0 10 10 re f') },
+          ],
+        ),
+      );
+      convertToCmyk(document, cmykOptions);
+      const { names, text } = drawnForms(document);
+      expect([names, text('Fm')]).toStrictEqual([['Fm', 'Fm'], drawing.replace('ri /Red', 'ri /PWFORM0')]);
+    });
+
+    // 7.8.3: Inner, without Resources, looks R up on the page, while Fm, which draws it, has Resources of its own that both pages share.
+    it('do so on the page alone whose resources select it for a form that pages draw, in whichever order', () => {
+      const states = ['<</LW 1>>', '<</RI/RelativeColorimetric>>'];
+      const expected = [`/R gs ${paint}`, `/R gs\n${again('RelativeColorimetric', colors)} ${paint}`];
+      for (const order of [
+        [0, 1, 0],
+        [1, 0, 1],
+      ]) {
+        const document = loadDocument(
+          documentBytes(
+            order.map(index => ({
+              resources: `/ExtGState<</R ${states[index] ?? ''}>>/XObject<</Fm 5 0 R>>`,
+              content: `/AbsoluteColorimetric ri ${colors} /Fm Do`,
+            })),
+            [
+              { number: 5, body: streamBody(`${FORM}<</XObject<</Inner 6 0 R>>>>`, '/Inner Do') },
+              { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', `/R gs ${paint}`) },
+            ],
+          ),
+        );
+        convertToCmyk(document, cmykOptions);
+        const inner = order.map((_, page) => {
+          const drawn = entryAt(document, document.page(page).reference, ['Resources', 'XObject', 'Fm', 'Resources', 'XObject', 'Inner']);
+          return drawn?.kind === 'reference' ? streamText(document, drawn.objectNumber) : undefined;
+        });
+        expect(inner).toStrictEqual(order.map(index => expected[index]));
+      }
+    });
   });
 
   // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space.
