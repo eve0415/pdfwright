@@ -1508,6 +1508,23 @@ describe('text extraction', () => {
       expect(one(shown).coreHidden).toBe(expected);
     });
 
+    // A page smaller than the quarter of a large glyph's box that lies between two points of the grid. The A's core box is 0.6 em wide and spans −0.12 to 0.8 em.
+    it.each<[string, TestPage, PageGlyph['coreHidden']]>([
+      ['a business card in it', { content: 'BT /F1 1000 Tf -271 10 Td (A) Tj ET', mediaBox: '0 0 255 155' }, 'partly'],
+      ['a page within its box', { content: 'BT /F1 1000 Tf (A) Tj ET', entries: '/CropBox[200 300 240 340]' }, 'partly'],
+      ['a page beside its box', { content: 'BT /F1 1000 Tf -600 0 Td (A) Tj ET', mediaBox: '0 0 40 40' }, 'entirely'],
+      ['a page in its box, turned 45 degrees', { content: 'BT /F1 1 Tf 700 700 -700 700 300 -200 Tm (A) Tj ET', mediaBox: '180 100 220 140' }, 'partly'],
+      [
+        'a page beside its box and within the bounds of it, turned 45 degrees',
+        { content: 'BT /F1 1 Tf 700 700 -700 700 300 -200 Tm (A) Tj ET', mediaBox: '600 -200 640 -160' },
+        'entirely',
+      ],
+      ['a page a later fill hides', { content: 'BT /F1 1000 Tf (A) Tj ET 1 g 200 300 40 40 re f', entries: '/CropBox[200 300 240 340]' }, 'entirely'],
+      ['a page outside its clip', { content: '0 0 190 800 re W n BT /F1 1000 Tf (A) Tj ET', entries: '/CropBox[200 300 240 340]' }, 'entirely'],
+    ])('tells whether a glyph larger than the page shows on it: %s', (_, page, expected) => {
+      expect(one(extract({ ...page, resources: FONT_RESOURCES }).glyphs).coreHidden).toBe(expected);
+    });
+
     it('does not test a glyph of a tiling pattern’s cell against the edge of the page, since its place is unknown', () => {
       const cell = streamBody(
         `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 2000 800]/XStep 600/YStep 800/Resources<<${FONT_RESOURCES}>>`,

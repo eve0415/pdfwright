@@ -441,6 +441,19 @@ describe('text matching', () => {
     ]);
   });
 
+  it('compares a glyph far larger than the page that shows on it', () => {
+    // At 800 points the core box of 山 spans −271 to 529 and −229 to 571, so that all of the card lies in it and between four points of a 5 × 5 grid over it.
+    const proof = { texts: ['山'], content: `BT /T 800 Tf -271 -133 Td ${show(1)} ET`, entries: '/CropBox[0 0 120 155]' };
+    expect(summaryOf(proof, '')).toStrictEqual([
+      'mismatch',
+      '山',
+      [
+        { kind: 'extra', found: '山', glyphs: [0] },
+        { kind: 'partly-hidden', glyphs: [0] },
+      ],
+    ]);
+  });
+
   it('says nothing of a space the edge of the page cuts unless white space is compared', () => {
     // The space spans 110 to 120.
     const proof = { texts: ['山', ' '], content: line(2), entries: '/CropBox[0 0 114 800]' };
