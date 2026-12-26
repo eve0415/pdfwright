@@ -21,6 +21,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { formatLength } from '../length/length.ts';
 import { formatNumber } from '../number/formatNumber.ts';
 import { deepEqual } from '../object/deepEqual.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { isRegular } from '../parse/characterClass.ts';
@@ -265,7 +266,8 @@ export const materializeFonts = (state: FontState): void => {
   }
 };
 
-const additions = (resources: PdfDirectObject | undefined): Array<ResourceAddition> => {
+// The resources of appended content as additions to its page; `found` has each name the page gave one of them already, after its category and a space.
+const additions = (resources: PdfDirectObject | undefined, found: ReadonlySet<string>): Array<ResourceAddition> => {
   const list: Array<ResourceAddition> = [];
   if (resources?.kind !== 'dictionary') {
     return list;
@@ -279,7 +281,7 @@ const additions = (resources: PdfDirectObject | undefined): Array<ResourceAdditi
       throw new ValidationError(`unexpected resource category ${name}`);
     }
     for (const [key, value] of entries.entries.entries()) {
-      list.push({ category: name, name: key, value });
+      list.push({ category: name, name: key, value, found: found.has(`${name} ${latin1(key)}`) });
     }
   }
   return list;
@@ -296,11 +298,11 @@ const writtenNumber = (value: PdfDirectObject, fractionDigits: number): number |
   return Number(typeof value.value === 'number' ? formatNumber(value.value, fractionDigits) : formatLength(value.value, fractionDigits));
 };
 
-// Whether an existing resource value is written as the same object as a new one; numbers compare as written, and the new values hold no strings.
-const sameAsWritten = (existing: PdfDirectObject, value: PdfDirectObject, fractionDigits: number): boolean => {
-  const number = writtenNumber(value, fractionDigits);
+// Whether an existing resource value is the same object as a new one, its numbers compared as `numberIn` reads them; the new values hold no strings.
+const sameResource = (existing: PdfDirectObject, value: PdfDirectObject, numberIn: (value: PdfDirectObject) => number | undefined): boolean => {
+  const number = numberIn(value);
   if (number !== undefined) {
-    return writtenNumber(existing, fractionDigits) === number;
+    return numberIn(existing) === number;
   }
   if (value.kind === 'array') {
     return (
@@ -308,7 +310,7 @@ const sameAsWritten = (existing: PdfDirectObject, value: PdfDirectObject, fracti
       existing.items.length === value.items.length &&
       value.items.every((item, index) => {
         const other = existing.items[index];
-        return other !== undefined && sameAsWritten(other, item, fractionDigits);
+        return other !== undefined && sameResource(other, item, numberIn);
       })
     );
   }
@@ -318,7 +320,7 @@ const sameAsWritten = (existing: PdfDirectObject, value: PdfDirectObject, fracti
       existing.entries.size === value.entries.size &&
       [...value.entries.entries()].every(([key, item]) => {
         const other = existing.entries.get(key);
-        return other !== undefined && sameAsWritten(other, item, fractionDigits);
+        return other !== undefined && sameResource(other, item, numberIn);
       })
     );
   }
@@ -361,8 +363,11 @@ const existingName = (context: ContentContext, names: PdfDictionaryEntries, reso
   if (value === undefined) {
     return undefined;
   }
+  // A colour space matches one an earlier save rounded. The numbers of a graphics state compare exactly, since a save can write more fraction digits than the content has.
+  const exact = resource.kind === 'graphicsState' || resource.kind === 'initialState';
+  const numberIn = exact ? numberOf : (item: PdfDirectObject): number | undefined => writtenNumber(item, context.fractionDigits);
   for (const [key, existing] of names.entries()) {
-    if (writtenVerbatim(key) && sameAsWritten(existing, value, context.fractionDigits)) {
+    if (writtenVerbatim(key) && sameResource(existing, value, numberIn)) {
       return latin1(key);
     }
   }
@@ -408,9 +413,18 @@ const built = (
     return found;
   };
   const record = createResourceRecord();
+  // The names the page already gives resources of the content, each after its category and a space.
+  const found = new Set<string>();
   const hooks = createContentHooks(record, context.handles.records, {
     blendingSpace: blendingSpace(context, page),
-    existing: resource => existingName(context, takenIn(EXISTING[resource.kind]).entries, resource),
+    existing: resource => {
+      const category = EXISTING[resource.kind];
+      const name = existingName(context, takenIn(category).entries, resource);
+      if (name !== undefined) {
+        found.add(`${category} ${name}`);
+      }
+      return name;
+    },
     name: (prefix, ordinal) => {
       const { names } = takenIn(CATEGORY[prefix]);
       let number = ordinal;
@@ -438,7 +452,7 @@ const built = (
       }
     }
     place(context, record, formObjects(context.objects, context.placed, catalogEdits));
-    addPageResources(context, page, additions(resourceDictionary(record, context.placed)));
+    addPageResources(context, page, additions(resourceDictionary(record, context.placed), found));
   };
   return { data, write };
 };

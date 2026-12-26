@@ -750,6 +750,43 @@ describe('appending built content', () => {
     },
   );
 
+  // ISO 32000-1:2008, 7.3.3: a save can write more fraction digits than the five the content is written with, so two states apart by less than those stay two.
+  it('keeps the graphics states and colour spaces of the page as they are when appended content selects one that differs past the fifth fraction digit', () => {
+    const spot = '[/Separation /Spot /DeviceCMYK <</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.500001 0 0]/N 1>>]';
+    const document = load(page(`/Contents 4 0 R/Resources<</ExtGState<</Own<</ca 0.5>>>>/ColorSpace<</CS7 ${spot}>>>>`));
+    for (const fillAlpha of [0.500003, 0.500004, 0.5, 0.500003]) {
+      document.page(0).appendContent(builder => {
+        builder.graphicsState({ fillAlpha });
+        builder.fillColor(document.separation({ name: 'Spot', alternate: cmyk(0, 0.5, 0, 0) }), 1);
+      });
+    }
+    const resources = loadDocument(document.save({ fractionDigits: 10 }).chunks)
+      .page(0)
+      .resources();
+    expect(latin1Text(serializeObject(pdfDictionary(resources), { fractionDigits: 10 }))).toBe(
+      `<</ExtGState<</Own<</ca 0.5>>/GS1<</ca 0.500003>>/GS2<</ca 0.500004>>>>/ColorSpace<</CS7${spot}>>>>`,
+    );
+  });
+
+  it('leaves the resources a page inherits where they are when they name everything the appended content uses', () => {
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]/Resources<</ExtGState<</Own<</ca 0.5>>>>>>>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R>>' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const document = loadDocument(pdf.bytes);
+    document.page(0).appendContent(builder => {
+      builder.graphicsState({ fillAlpha: 0.5 });
+    });
+    expect([object(document, 3), content(document, 4)]).toStrictEqual(['<</Type/Page/Parent 2 0 R/Contents 4 0 R>>', 'q\n/Own gs\nQ\n']);
+  });
+
   it('writes a group drawn by two appends once and reuses its name', () => {
     const document = load(page('/Resources<<>>'));
     const group = document.group({ bbox: rect(pt(0), pt(0), pt(1), pt(1)) }, builder => {
