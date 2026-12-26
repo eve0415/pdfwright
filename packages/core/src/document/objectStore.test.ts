@@ -1345,6 +1345,79 @@ describe('object store', () => {
     expect([warnings.length, counts.get(2)?.length, counts.get(1025)?.length, counts.get(1026)?.length]).toStrictEqual([1027, 1, 1, 3]);
   });
 
+  // Object stream 20 has a wrong checksum and holds 6, 7 and 9, object 5 is a stream whose Length is 7, and object stream 21, which holds 8, names the absent object 30 as its DecodeParms.
+  // The dropped call reads two objects, the second of which comes to rest on what the first reported, and the call after it reads the second alone.
+  describe.each([
+    { caches: 'the default caches', options: {} },
+    { caches: 'spare streams alone', options: { maxPinnedObjectStreamBytes: 0 } },
+    { caches: 'only what the running operation holds', options: { maxPinnedObjectStreamBytes: 0, parsedObjectCacheBytes: 0 } },
+  ])('a call whose warnings are dropped, with $caches', ({ options }) => {
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [{ number: 5, body: '<</Length 7 0 R>>\nstream\nhello world\nendstream' }],
+        objectStreams: [
+          {
+            number: 20,
+            members: [
+              { number: 6, body: '(six)' },
+              { number: 7, body: '11' },
+              { number: 9, body: '(nine)' },
+            ],
+            encoding: 'flate',
+          },
+          { number: 21, members: [{ number: 8, body: '(eight)' }], dictionary: '/DecodeParms 30 0 R' },
+        ],
+      },
+    ]);
+    const checksumEnd = pdf.text.indexOf('\nendstream', pdf.text.indexOf('20 0 obj')) - 1;
+    pdf.bytes[checksumEnd] = (pdf.bytes[checksumEnd] ?? 0) ^ 1;
+
+    it.each([
+      { read: 'another member of a damaged object stream', first: 6, second: 9, code: 'flate-checksum-mismatch' },
+      { read: 'a stream whose Length is another member of a damaged object stream', first: 6, second: 5, code: 'flate-checksum-mismatch' },
+      { read: 'a member of an object stream decoded with an absent object', first: 30, second: 8, code: 'dangling-reference' },
+    ])('has the damage reported again by the next read of $read', ({ first, second, code }) => {
+      const { store, warnings } = storeFrom(pdf.bytes, lastSection(pdf.sections), options);
+      const reported = inOperation(() => {
+        const end = store.beginCall();
+        store.resolve(first, 0);
+        store.resolve(second, 0);
+        end('drop');
+        return [warnings.splice(0), [store.resolve(second, 0).kind], warnings].map(list => list.length);
+      });
+      expect([reported, warnings.map(warning => warning.code)]).toStrictEqual([[1, 1, 1], [code]]);
+    });
+
+    it('has the damage a call inside it reported and kept reported again', () => {
+      const { store, warnings } = storeFrom(pdf.bytes, lastSection(pdf.sections), options);
+      inOperation(() => {
+        const endOuter = store.beginCall();
+        const endInner = store.beginCall();
+        store.resolve(6, 0);
+        endInner('keep');
+        store.resolve(9, 0);
+        endOuter('drop');
+        store.resolve(9, 0);
+      });
+      expect(warnings.map(warning => warning.code)).toStrictEqual(['flate-checksum-mismatch', 'flate-checksum-mismatch']);
+    });
+
+    it('keeps what it read of an object stream whose damage an earlier call reported', () => {
+      const { store, warnings } = storeFrom(pdf.bytes, lastSection(pdf.sections), options);
+      const [before, after] = inOperation(() => {
+        const endEarlier = store.beginCall();
+        store.resolve(6, 0);
+        endEarlier('keep');
+        const end = store.beginCall();
+        const read = store.resolve(9, 0);
+        end('drop');
+        return [read, store.resolve(9, 0)];
+      });
+      expect([after === before, warnings.map(warning => warning.code)]).toStrictEqual([true, ['flate-checksum-mismatch']]);
+    });
+  });
+
   it('reads a compressed object under another generation as null when asked to', () => {
     const pdf = buildPdf([{ xref: 'stream', objects: [], objectStreams: [{ number: 5, members: [{ number: 3, body: '(member)' }] }] }]);
     const { store, warnings } = storeFrom(pdf.bytes, lastSection(pdf.sections), { generationMismatch: 'null' });

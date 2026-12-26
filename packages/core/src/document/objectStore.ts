@@ -107,13 +107,13 @@ export const defaultMaxPinnedObjectStreamBytes = (maxDecodedBytes: number, maxOb
 // House limit, not a PDF rule: parses of in-file objects and decodes of object streams nested in one another, as resolving a stream's Length, Filter or DecodeParms nests them, at most this many deep, so that a chain of such references cannot exhaust the call stack.
 const MAX_RESOLUTION_DEPTH = 32;
 
-// A call running on the document, inside `outer` when another call on it made it, and whether its warnings were dropped when it ended.
+// A call made on the document, inside `outer` when another call on it made it: whether it is running, and once it has ended, whether its warnings were dropped.
 interface StoreCall {
   readonly outer: StoreCall | undefined;
-  forgotten: boolean;
+  state: 'running' | 'kept' | 'forgotten';
 }
 
-// Something the store came to keep: `warned` is the call it was read in when the read, or a read it made, reported a warning, which the store does not report again while it keeps it.
+// Something the store came to keep: `warned` is the call it was read in when the read reported a warning, itself or through a read it made, or was served something kept with a call whose warnings could still be dropped. The store does not report those warnings again while it keeps it.
 interface Kept {
   readonly warned: StoreCall | undefined;
 }
@@ -121,7 +121,17 @@ interface Kept {
 // Whether the warnings reported by the read that gave `kept` were dropped with its call, or with a call that one ran in.
 const forgotten = ({ warned }: Kept): boolean => {
   for (let call = warned; call !== undefined; call = call.outer) {
-    if (call.forgotten) {
+    if (call.state === 'forgotten') {
+      return true;
+    }
+  }
+  return false;
+};
+
+// Whether the warnings reported by the read that gave `kept` can still be dropped, which the end of a running call does.
+const unsettled = ({ warned }: Kept): boolean => {
+  for (let call = warned; call !== undefined; call = call.outer) {
+    if (call.state === 'running') {
       return true;
     }
   }
@@ -226,9 +236,9 @@ export class ObjectStore {
   private watcher: ((objectNumber: number) => void) | undefined = undefined;
   // The object numbers of the first MAX_LOAD_WARNINGS dangling references, each warned once, with the call each was warned in; a dangling reference to any other object number warns at every read, and the log counts what it does not keep.
   private readonly dangling = new Map<number, Kept>();
-  // The innermost call running on the document, and the number of warnings the store has reported.
+  // The innermost call running on the document, and the number of warnings the store has reported and of times it served something whose warnings could still be dropped.
   private call: StoreCall | undefined = undefined;
-  private warnings = 0;
+  private reports = 0;
   /** Where each stream whose Length does not hold ends: the load's index of the source when it has one, else one of the store's own. */
   readonly endstreams: EndstreamIndex;
   // The count of the call running that the parsed objects, the spare streams and the pinned streams take through, and what it has taken.
@@ -247,7 +257,7 @@ export class ObjectStore {
     this.context = {
       ...context,
       warn: warning => {
-        this.warnings++;
+        this.reports++;
         context.warn(warning);
       },
     };
@@ -395,27 +405,34 @@ export class ObjectStore {
   }
 
   // The parsed object held for the running operation, for one that alone costs more than the budget.
-  private heldObject(objectNumber: number): StoredObject | undefined {
+  private heldObject(objectNumber: number): (Kept & { readonly object: StoredObject }) | undefined {
     const key = operationKey();
     const held = key === undefined ? undefined : this.heldObjects.get(key);
-    return held?.object.objectNumber === objectNumber && !forgotten(held) ? held.object : undefined;
+    return held?.object.objectNumber === objectNumber && !forgotten(held) ? held : undefined;
   }
 
   // The decoded object stream held for the running operation, for one that alone costs more than maxPinnedObjectStreamBytes.
-  private heldStream(objectNumber: number): DecodedObjectStream | undefined {
+  private heldStream(objectNumber: number): (Kept & { readonly stream: DecodedObjectStream }) | undefined {
     const key = operationKey();
     const held = key === undefined ? undefined : this.held.get(key);
-    return held?.objectNumber === objectNumber && !forgotten(held) ? held.stream : undefined;
+    return held?.objectNumber === objectNumber && !forgotten(held) ? held : undefined;
   }
 
-  // The running call when the store has reported a warning since it had reported `warnings`.
-  private warnedSince(warnings: number): StoreCall | undefined {
-    return this.warnings === warnings ? undefined : this.call;
+  // The running call when the store has reported a warning, or served something whose warnings could still be dropped, since it had counted `reports`.
+  private warnedSince(reports: number): StoreCall | undefined {
+    return this.reports === reports ? undefined : this.call;
+  }
+
+  // Counts something kept that a read in progress is given, when its warnings could still be dropped: what that read gives is then forgotten with it, since the next read of either is to report them.
+  private serve(kept: Kept): void {
+    if (unsettled(kept)) {
+      this.reports++;
+    }
   }
 
   // The parsed object from the cache, or held for the running operation, without making it the most recently used.
   private keptObject(objectNumber: number): StoredObject | undefined {
-    return this.cachedObject(objectNumber)?.object ?? this.heldObject(objectNumber);
+    return this.cachedObject(objectNumber)?.object ?? this.heldObject(objectNumber)?.object;
   }
 
   private cachedObject(objectNumber: number): CachedObject | undefined {
@@ -547,15 +564,17 @@ export class ObjectStore {
     if (pinned !== undefined) {
       this.pinned.delete(objectNumber);
       this.pinned.set(objectNumber, pinned);
+      this.serve(pinned);
       return pinned.decoded.stream;
     }
     const key = operationKey();
     const held = this.heldStream(objectNumber);
     if (held !== undefined) {
-      return held;
+      this.serve(held);
+      return held.stream;
     }
     const spare = this.spare.get(objectNumber);
-    const warnings = this.warnings;
+    const reports = this.reports;
     let decoded: Decoded;
     if (spare === undefined) {
       decoded = this.decode(objectNumber);
@@ -571,7 +590,11 @@ export class ObjectStore {
       }
     }
     // A spare form read again keeps the call that decoded it, whose warnings it reported, so that forgetting a later call does not drop it.
-    const warned = spare !== undefined && decoded === spare.decoded ? spare.warned : this.warnedSince(warnings);
+    const served = spare !== undefined && decoded === spare.decoded ? spare : undefined;
+    if (served !== undefined) {
+      this.serve(served);
+    }
+    const warned = served === undefined ? this.warnedSince(reports) : served.warned;
     // Pinned after decoding, since a decode that resolves a member of another object stream pins that stream first.
     const cost = this.decodedCost(decoded.stream);
     // CWE-770: ISO 32000-1:2008, 7.5.7 sets no bound on an object stream's decoded size, so the streams kept between operations are bounded by their cost as well as their number, and one that alone costs more than the bound is kept only while the operation that read it runs.
@@ -857,29 +880,29 @@ export class ObjectStore {
     }
     const held = this.heldObject(objectNumber);
     if (held !== undefined) {
-      return held;
+      return held.object;
     }
-    const warnings = this.warnings;
+    const reports = this.reports;
     const object = this.parse(objectNumber, 'skip', aside);
     // Only a stream lacks anything a later read needs, so any other object is cached as load caches it.
     if (object !== undefined && object.value.kind !== 'stream') {
-      this.remember(object, this.warnedSince(warnings));
+      this.remember(object, this.warnedSince(reports));
     }
     return object;
   }
 
   /**
    * Begins a call on the document, inside the call running on it when one is, and returns what ends it.
-   * A call that ends with its warnings dropped drops each parsed object, decoded object stream and dangling reference kept during it whose read reported a warning, itself or through a read it made, so that the next read parses, decodes and warns again; what was read without a warning, or before the call, stays.
+   * A call that ends with its warnings dropped drops each parsed object, decoded object stream and dangling reference kept during it whose read reported a warning, itself or through a read it made, or used something else dropped with it, so that the next read parses, decodes and warns again; what was read without a warning, or before the call, stays.
    */
   beginCall(): (outcome: CallOutcome) => void {
-    const call: StoreCall = { outer: this.call, forgotten: false };
+    const call: StoreCall = { outer: this.call, state: 'running' };
     this.call = call;
-    const { warnings } = this;
+    const { reports } = this;
     return outcome => {
       this.call = call.outer;
-      if (outcome === 'drop' && this.warnings !== warnings) {
-        call.forgotten = true;
+      call.state = outcome === 'drop' ? 'forgotten' : 'kept';
+      if (outcome === 'drop' && this.reports !== reports) {
         this.dropForgotten();
       }
     };
@@ -1142,7 +1165,7 @@ export class ObjectStore {
   private decodedStream(streamNumber: number, decoded: Map<number, DecodedObjectStream>): DecodedObjectStream {
     const kept =
       this.pinned.get(streamNumber)?.decoded.stream ??
-      this.heldStream(streamNumber) ??
+      this.heldStream(streamNumber)?.stream ??
       this.spare.get(streamNumber)?.decoded.stream ??
       decoded.get(streamNumber);
     if (kept !== undefined) {
@@ -1228,16 +1251,18 @@ export class ObjectStore {
     const hit = this.cachedObject(objectNumber);
     if (hit !== undefined) {
       this.cache.setNewest(hit);
+      this.serve(hit);
       return hit.object;
     }
     const held = this.heldObject(objectNumber);
     if (held !== undefined) {
-      return held;
+      this.serve(held);
+      return held.object;
     }
-    const warnings = this.warnings;
+    const reports = this.reports;
     const object = this.parse(objectNumber);
     if (object !== undefined) {
-      this.remember(object, this.warnedSince(warnings));
+      this.remember(object, this.warnedSince(reports));
     }
     return object;
   }
@@ -1251,7 +1276,8 @@ export class ObjectStore {
     const entry = this.index.get(objectNumber);
     if (entry.type !== IN_FILE && entry.type !== COMPRESSED) {
       this.watcher?.(objectNumber);
-      if (!this.dangling.has(objectNumber)) {
+      const dangling = this.dangling.get(objectNumber);
+      if (dangling === undefined) {
         if (this.dangling.size < MAX_LOAD_WARNINGS) {
           this.dangling.set(objectNumber, { warned: this.call });
         }
@@ -1260,6 +1286,8 @@ export class ObjectStore {
           detail: `reference ${String(objectNumber)} ${String(generation)} R has no in-use object and reads as null`,
           objectNumber,
         });
+      } else {
+        this.serve(dangling);
       }
       return { kind: 'null' };
     }
