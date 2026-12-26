@@ -205,7 +205,7 @@ const ALLOWED = {
     sites: 2,
     why: 'D: about one entry for each item of a range of the search text and the page clusters, both already held',
   },
-  'jpeg/decodeJpeg.ts: Float64Array.from({ length: 64 }, (_, index) => cosine(Math.floor(index / 8), index % 8))': {
+  'jpeg/jpegInverseDct.ts: Float64Array.from({ length: 64 }, (_, index) => cosine(Math.floor(index / 8), index % 8))': {
     sites: 1,
     why: 'A: the 64 cosine factors of the 8 × 8 inverse DCT (ITU-T T.81, A.3.3)',
   },
