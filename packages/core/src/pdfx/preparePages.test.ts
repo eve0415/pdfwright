@@ -1,5 +1,5 @@
 import type { LoadedDocument, LoadOptions } from '../document/loadDocument.ts';
-import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import * as fc from 'fast-check';
@@ -11,7 +11,7 @@ import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pt } from '../length/length.ts';
-import { pdfName } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfDictionary, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 import { checkPdfX4 } from './checkPdfX4.ts';
@@ -351,6 +351,17 @@ describe('pdfx page preparation', () => {
       { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Group<</S/Transparency/CS/DeviceGray>>', '') },
     ]);
     expect(addedGroups(document)).toStrictEqual(groups);
+  });
+
+  it.each<[string, 'ca' | 'CA', PdfDirectObject, Array<number>]>([
+    ['one half', 'ca', pdfReal(pt(0.5)), [0]],
+    ['one half', 'CA', pdfReal(pt(0.5)), [0]],
+    ['one', 'ca', pdfReal(pt(1)), []],
+  ])('reads an alpha that an edit gives as the exact length %s in %s', (_, name, alpha, groups) => {
+    const document = single('<</ExtGState<</GS1 5 0 R>>>>', streamBody('', '/GS1 gs 0 0 10 10 re f'), [{ number: 5, body: '<<>>' }]);
+    document.set(pdfReference(5, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName(name).bytes, alpha]])));
+    const saved = reloaded(document);
+    expect([addedGroups(document), addedGroups(saved)]).toStrictEqual([groups, groups]);
   });
 
   it.each<[string, string, Array<number>]>([

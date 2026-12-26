@@ -26,6 +26,7 @@ import { decodedBytes } from '../filter/readStream.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
 import { inflateStreamChunks } from '../flate/inflate.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
@@ -254,14 +255,7 @@ const decodeArray = (scan: ImageScan, image: PdfStream, channels: number): Array
   }
   const values: Array<number> = [];
   for (const item of value.items) {
-    const component = deref(scan, item);
-    if (component?.kind !== 'integer' && component?.kind !== 'real') {
-      return invalid('image Decode entry is not numeric');
-    }
-    if (typeof component.value !== 'number') {
-      return invalid('image Decode entry is not numeric');
-    }
-    values.push(component.value);
+    values.push(numberOf(deref(scan, item)) ?? invalid('image Decode entry is not numeric'));
   }
   return values;
 };
@@ -332,16 +326,7 @@ const softMaskMatte = (scan: ImageScan, image: PdfStream, parent: { width: numbe
   if (matte.kind !== 'array' || matte.items.length !== parent.channels) {
     return invalid('soft-mask Matte does not match the image colour space');
   }
-  const values = matte.items.map(item => {
-    const component = deref(scan, item);
-    if (component?.kind !== 'integer' && component?.kind !== 'real') {
-      return invalid('soft-mask Matte entry is not numeric');
-    }
-    if (typeof component.value !== 'number') {
-      return invalid('soft-mask Matte entry is not numeric');
-    }
-    return component.value;
-  });
+  const values = matte.items.map(item => numberOf(deref(scan, item)) ?? invalid('soft-mask Matte entry is not numeric'));
   const width = imageNumber(scan, mask, WIDTH);
   const height = imageNumber(scan, mask, HEIGHT);
   if (width !== parent.width || height !== parent.height) {

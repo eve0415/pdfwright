@@ -2,7 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
@@ -11,6 +11,7 @@ import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
+import { nameOf, numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
@@ -62,18 +63,6 @@ const FONT = pdfName('Font').bytes;
 const CHAR_PROCS = pdfName('CharProcs').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const AP = pdfName('AP').bytes;
-
-const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? new TextDecoder('latin1').decode(value.bytes) : undefined);
-
-const numberOf = (value: PdfObject | undefined): number | undefined => {
-  if (value?.kind === 'integer') {
-    return value.value;
-  }
-  if (value?.kind === 'real' && typeof value.value === 'number') {
-    return value.value;
-  }
-  return undefined;
-};
 
 const usedState = (scan: Scan, resources: PdfDictionaryEntries, name: Uint8Array): PdfDictionaryEntries | undefined => {
   const category = scan.internals.objects.deref(resources.get(EXT_G_STATE));

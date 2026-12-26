@@ -2,7 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { EffectiveBoxes } from '../document/loadedPage.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { readContentByteSpans } from '../content/contentOperations.ts';
@@ -13,6 +13,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { pt } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
+import { dictionaryOf, latin1, nameOf, numberOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 
 /** Adds the default TrimBox when a page has neither TrimBox nor ArtBox by default; `refuse` instead raises ValidationError without a reason under ISO 32000-1:2008, 14.11.2 and Table 30. */
@@ -29,24 +30,9 @@ export interface PdfX4PageChange {
   readonly addedPageGroups: ReadonlyArray<number>;
 }
 
-const latin1 = new TextDecoder('latin1');
 const key = (name: string): Uint8Array => pdfName(name).bytes;
-const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? latin1.decode(value.bytes) : undefined);
-const entriesOf = (internals: DocumentInternals, value: PdfDirectObject | undefined): PdfDictionaryEntries | undefined => {
-  const resolved = internals.objects.deref(value);
-  if (resolved?.kind === 'dictionary') {
-    return resolved.entries;
-  }
-  return resolved?.kind === 'stream' ? resolved.dictionary : undefined;
-};
-// An object number and generation, so that a reference to another generation of an object read before is still read, and refused or read as null, as the loader does (ISO 32000-1:2008, 7.3.10).
-const referenceText = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
-const numeric = (value: PdfObject | undefined): number | undefined => {
-  if (value?.kind === 'integer') {
-    return value.value;
-  }
-  return value?.kind === 'real' && typeof value.value === 'number' ? value.value : undefined;
-};
+const entriesOf = (internals: DocumentInternals, value: PdfDirectObject | undefined): PdfDictionaryEntries | undefined =>
+  dictionaryOf(internals.objects.deref(value));
 
 // Each token is a tag that only one kind uses, then the length of its text and the text, so two different objects never spell the same text.
 const token = (parts: Array<string>, tag: string, text: string): void => {
@@ -72,13 +58,13 @@ const directText = (value: PdfDirectObject, parts: Array<string>): void => {
       token(parts, 'R', `${String(value.objectNumber)} ${String(value.generation)}`);
       return;
     case 'name':
-      token(parts, 'n', latin1.decode(value.bytes));
+      token(parts, 'n', latin1(value.bytes));
       return;
     case 'string':
-      token(parts, 's', latin1.decode(value.bytes));
+      token(parts, 's', latin1(value.bytes));
       return;
     case 'invalid':
-      token(parts, 'x', latin1.decode(value.bytes));
+      token(parts, 'x', latin1(value.bytes));
       return;
     case 'array':
       parts.push('[');
@@ -90,7 +76,7 @@ const directText = (value: PdfDirectObject, parts: Array<string>): void => {
     case 'dictionary':
       parts.push('<');
       for (const [name, item] of value.entries.entries()) {
-        token(parts, 'k', latin1.decode(name));
+        token(parts, 'k', latin1(name));
         directText(item, parts);
       }
       parts.push('>');
@@ -101,8 +87,8 @@ const transparentState = (internals: DocumentInternals, state: PdfDictionaryEntr
   const { objects } = internals;
   const fill = objects.deref(state.get(key('ca')));
   const stroke = objects.deref(state.get(key('CA')));
-  const fillAlpha = numeric(fill);
-  const strokeAlpha = numeric(stroke);
+  const fillAlpha = numberOf(fill);
+  const strokeAlpha = numberOf(stroke);
   if ((fillAlpha !== undefined && fillAlpha < 1) || (strokeAlpha !== undefined && strokeAlpha < 1)) {
     return true;
   }
@@ -200,7 +186,7 @@ class TransparencyScan {
   private readonly internals: DocumentInternals;
   private readonly page: PdfDictionaryEntries;
   private readonly stack: Array<Frame> = [];
-  // References are remembered with their generation, so that one to another generation, read as null, does not hide the object itself.
+  // References are remembered with their generation, so that one to another generation of an object read before is still read, and refused or read as null, as the loader does (ISO 32000-1:2008, 7.3.10).
   private readonly seen = new Set<string>();
   // Streams that Do skipped, kept apart from the ones read, so that Do passes over each as it passes over one already read, while scn painting one as a pattern or an annotation naming one as its appearance still reads it.
   private readonly skipped = new Set<string>();
@@ -290,7 +276,7 @@ class TransparencyScan {
         }
         const use = next.value;
         if (frame.record !== undefined) {
-          const text = `${use.operator} ${latin1.decode(use.name)}`;
+          const text = `${use.operator} ${latin1(use.name)}`;
           if (!frame.record.has(text)) {
             frame.record.set(text, use);
           }
@@ -338,7 +324,7 @@ class TransparencyScan {
     if (value?.kind !== 'reference') {
       return false;
     }
-    const text = referenceText(value);
+    const text = referenceKey(value);
     if (this.seen.has(text) || (!appearance && this.skipped.has(text))) {
       return false;
     }
@@ -375,7 +361,7 @@ class TransparencyScan {
 
   private pattern(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
-      const text = referenceText(value);
+      const text = referenceKey(value);
       if (this.seen.has(text)) {
         return false;
       }
@@ -417,7 +403,7 @@ class TransparencyScan {
   }
 
   private font(value: PdfDirectObject | undefined): boolean {
-    if (value?.kind === 'reference' && this.fontObjects.has(referenceText(value))) {
+    if (value?.kind === 'reference' && this.fontObjects.has(referenceKey(value))) {
       return false;
     }
     const font = entriesOf(this.internals, value);
@@ -427,7 +413,7 @@ class TransparencyScan {
     }
     // A reference is remembered only once it names a font, so that a reference to another generation, read as null, does not hide the font itself.
     if (value?.kind === 'reference') {
-      this.fontObjects.add(referenceText(value));
+      this.fontObjects.add(referenceKey(value));
     }
     this.fonts.add(font);
     if (nameOf(this.internals.objects.deref(font.get(key('Subtype')))) !== 'Type3') {
@@ -482,7 +468,7 @@ class TransparencyScan {
 
   /** Reads one glyph procedure of a CharProcs walk with the walk's Resources, adding the names it selects to the walk's once they are all known. */
   private glyph(procedure: PdfReference, walk: CharProcsFrame): void {
-    const glyphKey = referenceText(procedure);
+    const glyphKey = referenceKey(procedure);
     const known = this.glyphUses.get(glyphKey);
     if (known !== undefined) {
       this.replay(known.values(), walk.resources, () => {
@@ -517,7 +503,7 @@ class TransparencyScan {
 
   private appearance(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
-      const text = referenceText(value);
+      const text = referenceKey(value);
       if (this.seen.has(text)) {
         return false;
       }
