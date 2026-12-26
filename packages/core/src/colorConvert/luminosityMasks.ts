@@ -5,16 +5,18 @@ import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { CarrierContent, CarrierVisitor } from './carrierContents.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
 import type { GrayFunctionPlan } from './luminosityShading.ts';
+import type { Place, PlacedResources } from './resourcePlace.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
+import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
+import { hexText } from '../bytes/hexText.ts';
 import { calibratedProfile } from '../color/calibratedSource.ts';
 import { labToXyz } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
-import { pageContent } from '../content/pageContent.ts';
-import { internalsOf } from '../document/documentInternals.ts';
 import { allocateBytes, copiedBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -23,69 +25,111 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
-import { dictionaryOf } from '../object/objectValues.ts';
+import { dictionaryOf, nameEquals, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { chargeImage } from '../operation/operation.ts';
-import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { stencilRow } from './convertImages.ts';
 import { convertedPatternResources } from './convertIndexed.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { imageByteRows, readImageSample } from './imageRows.ts';
-import { integerIn, numbersIn } from './indirectNumbers.ts';
+import { numbersIn } from './indirectNumbers.ts';
 import { addInlineXObjects } from './inlineResources.ts';
 import { jpxColorFamily } from './jpxColor.ts';
 import { deviceRgbLuminosity, rewriteDeviceRgbLuminosity } from './luminosityContent.ts';
 import { grayInlineImage } from './luminosityInline.ts';
 import { grayFunctionShading } from './luminosityShading.ts';
 import { addOverprintStates, chooseOverprintNames } from './overprintResources.ts';
+import { dictionaryAt, placeKey, placeOf, PlaceEdits } from './resourcePlace.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
-import { resolveSourceSpace } from './sourceSpace.ts';
+import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
-interface MaskGroup {
+type ToGray = (values: ReadonlyArray<number>) => number;
+
+/** How a mask group turns RGB colours into gray, with text that two of them share only when they turn every colour into the same gray. */
+interface Gray {
+  readonly key: string;
+  readonly convert: ToGray;
+}
+
+/** The transparency group of a soft mask. */
+interface GroupForm {
   readonly reference: PdfReference;
   readonly form: PdfStream;
   readonly group: PdfDictionaryEntries;
-  readonly data: Uint8Array;
-  readonly outputSpace: 'DeviceGray' | 'DeviceCMYK';
-  readonly resources?: PdfDictionaryEntries | undefined;
-  readonly overprintNames?: OverprintNames;
-  readonly overprintAdjustments?: number;
-  readonly newInlineImages?: ReadonlyArray<NamedInlineImage>;
-  readonly grayXObjects?: ReadonlyArray<GrayXObjectPlan>;
-  readonly grayShadings?: ReadonlyArray<GrayShadingPlan>;
+  /** The resources its names resolve in: its own, or those of the content that selects the mask. */
+  readonly resources: PlacedResources;
 }
 
-interface GrayXObjectPlan {
-  readonly name: Uint8Array;
+/** A mask group whose content becomes DeviceGray, for a luminosity mask in RGB. */
+interface GrayGroup extends GroupForm {
+  readonly outputSpace: 'DeviceGray';
+  readonly data: StreamBytes;
+  /** The new resources that its content needs, when it paints with any image, form or shading that gray ones replace. */
+  readonly scope: GrayScope | undefined;
+  /** How the backdrop colour of its masks, which is in its colour space, becomes gray. */
+  readonly backdrop: ToGray;
+}
+
+/** A mask group whose content becomes DeviceCMYK, for an alpha mask in RGB. */
+interface CmykGroup extends GroupForm {
+  readonly outputSpace: 'DeviceCMYK';
+  readonly data: StreamBytes;
+  readonly colorSpaces: PdfDictionaryEntries | undefined;
+  readonly overprintNames: OverprintNames | undefined;
+  readonly newInlineImages: ReadonlyArray<NamedInlineImage>;
+}
+
+type MaskGroup = GrayGroup | CmykGroup;
+
+interface GrayImage {
   readonly stream: PdfStream;
   /** The stencil that replaces a colour-key mask, written beside the gray image. */
-  readonly stencil?: PdfStream | undefined;
-  readonly resources?: PdfDictionaryEntries | undefined;
-  readonly children: ReadonlyArray<GrayXObjectPlan>;
-  readonly shadings: ReadonlyArray<GrayShadingPlan>;
+  readonly stencil: PdfStream | undefined;
 }
 
-interface GrayShadingPlan {
-  readonly name: Uint8Array;
+/** A form XObject that mask content draws, converted to gray as a new object. */
+interface GrayForm {
+  readonly reference: PdfReference;
+  readonly data: StreamBytes;
+  readonly scope: GrayScope | undefined;
+  /** How many levels of forms nest below it. */
+  readonly height: number;
+}
+
+interface GrayShading {
   readonly dictionary: PdfDictionaryEntries;
   readonly functionPlan: GrayFunctionPlan | undefined;
   readonly data: StreamBytes | undefined;
 }
 
-interface MaskResource {
-  readonly owner: PdfReference;
-  readonly resources: PdfDictionaryEntries;
-  readonly stateName: Uint8Array;
-  readonly state: PdfDictionaryEntries;
-  readonly mask: PdfDictionaryEntries;
-  /** The object number of the mask's group, which a copy replaces when the group is also drawn. */
+type GrayXObject = { readonly kind: 'image'; readonly image: GrayImage } | { readonly kind: 'form'; readonly form: GrayForm };
+
+/** One entry of a resource category, and what replaces it, or undefined for one that stays as it is. */
+interface Replacement<Value> {
+  readonly name: Uint8Array;
+  readonly value: Value | undefined;
+}
+
+/** A resource dictionary as gray mask content uses it: every group and form that names it is given one copy, in which the entries that any of them paints with are replaced by gray ones. */
+interface GrayScope {
+  readonly resources: PlacedResources;
+  /** The names that content was found to paint with, in hexadecimal. */
+  readonly xobjects: Map<string, Replacement<GrayXObject>>;
+  readonly shadings: Map<string, Replacement<GrayShading>>;
+  /** How many groups and forms are given the copy. */
+  users: number;
+}
+
+/** A soft-mask dictionary, whose entries follow what becomes of its group. */
+interface MaskUse {
+  readonly place: Place;
   readonly group: number;
-  /** False when the mask dictionary changes only if its group is copied. */
-  readonly changesMask: boolean;
+  readonly subtype: 'Luminosity' | 'Alpha';
 }
 
 export interface LuminosityPreparation {
@@ -99,28 +143,40 @@ export interface LuminosityPreparation {
   apply: () => void;
 }
 
+export interface LuminosityScan {
+  /** Plans the groups of the masks that the visited contents select. */
+  readonly visitor: CarrierVisitor;
+  /** What the visit planned, once every content is visited. */
+  readonly prepare: () => LuminosityPreparation;
+}
+
 interface MaskScan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
   readonly options: RewriteColorOptions;
-  readonly groups: Map<number, MaskGroup>;
-  readonly resources: Array<MaskResource>;
+  /** The planned groups, by `groupKey`. */
+  readonly groups: Map<string, MaskGroup>;
+  /** Every soft-mask dictionary met, by `placeKey`, so that each one that names a converted group follows it, whether or not content selects it. */
+  readonly masks: Map<string, MaskUse>;
   readonly kept: Set<number>;
   readonly approximated: Set<number>;
-  readonly seenForms: Set<number>;
-  readonly seenCarriers: Set<number>;
-  /** The XObjects each scanned page, form or carrier draws with Do, by object number. */
-  readonly draws: Map<number, Array<number>>;
+  /** The object numbers of the tiling patterns, glyphs and appearances visited. */
+  readonly carriers: Set<number>;
+  readonly pages: Array<number>;
+  /** The XObjects each visited page, form or carrier draws with Do, by object number. */
+  readonly draws: Map<number, Set<number>>;
   readonly refusals: Array<UnsupportedFeatureError>;
+  readonly spaces: SpaceCache;
+  /** The conversions of colorimetric RGB spaces to gray, by `Gray.key`. */
+  readonly grays: Map<string, Gray>;
+  /** The gray scopes, forms, images and shadings planned, by what they are made from, so that each is made and written once however many contents paint with it. */
+  readonly scopes: Map<string, GrayScope>;
+  readonly forms: Map<string, GrayForm>;
+  readonly images: Map<string, GrayImage | undefined>;
+  readonly shadings: Map<string, GrayShading>;
 }
 
 const EXT_G_STATE = pdfName('ExtGState').bytes;
-const PATTERN = pdfName('Pattern').bytes;
-const PATTERN_TYPE = pdfName('PatternType').bytes;
-const FONT = pdfName('Font').bytes;
-const CHAR_PROCS = pdfName('CharProcs').bytes;
-const ANNOTS = pdfName('Annots').bytes;
-const AP = pdfName('AP').bytes;
 const XOBJECT = pdfName('XObject').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const RESOURCES = pdfName('Resources').bytes;
@@ -144,7 +200,17 @@ const COLOR_KEY = pdfName('Mask').bytes;
 const IMAGE_MASK = pdfName('ImageMask').bytes;
 const TYPE = pdfName('Type').bytes;
 
-const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? new TextDecoder('latin1').decode(value.bytes) : undefined);
+/** The most conversions of colorimetric spaces to gray one scan keeps, each of which can hold the tables of a profile. */
+const MAX_GRAYS = 32;
+
+const DEVICE_GRAY: Gray = { key: 'device', convert: deviceRgbLuminosity };
+
+const groupKey = (number: number, outputSpace: MaskGroup['outputSpace']): string => `${String(number)} ${outputSpace}`;
+
+const isDeviceRgb = (value: PdfObject | undefined): boolean => nameEquals(value, 'DeviceRGB') || nameEquals(value, 'RGB');
+
+const spaceOf = (scan: MaskScan, color: PdfDirectObject, resources: PdfDictionaryEntries): SourceSpace =>
+  resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile, cache: scan.spaces });
 
 const filterName = (value: PdfObject | undefined): string | undefined => {
   if (value?.kind === 'name') {
@@ -168,28 +234,32 @@ const inlineParameter = (parameters: ReadonlyArray<PdfDirectObject>, names: Read
   return undefined;
 };
 
+const isCompressedRgb = (scan: MaskScan, value: PdfDirectObject | undefined, resources: PdfDictionaryEntries): boolean => {
+  const image = scan.internals.objects.deref(value);
+  if (image?.kind !== 'stream' || !nameEquals(scan.internals.objects.deref(image.dictionary.get(SUBTYPE)), 'Image')) {
+    return false;
+  }
+  const filter = filterName(scan.internals.objects.deref(image.dictionary.get(FILTER)));
+  if (!compressedRgbFilter(filter)) {
+    return false;
+  }
+  const color = image.dictionary.get(COLOR_SPACE_ENTRY);
+  return color === undefined
+    ? filter === 'JPXDecode' && jpxColorFamily(image.data, scan.internals.maxDecodedBytes) === 'rgb'
+    : spaceOf(scan, color, resources).kind === 'rgb';
+};
+
 const checkCompressedRgbImages = (scan: MaskScan, bytes: StreamBytes, resources: PdfDictionaryEntries): void => {
   const category = scan.internals.objects.deref(resources.get(XOBJECT));
+  const checked = new Set<string>();
   for (const operation of readContentByteSpans(bytes, scan.internals.maxNesting)) {
     if (operation.operator === 'Do') {
       const [operand] = operation.operands;
-      if (operand?.kind !== 'name' || category?.kind !== 'dictionary') {
+      if (operand?.kind !== 'name' || category?.kind !== 'dictionary' || checked.has(hexText(operand.bytes))) {
         continue;
       }
-      const image = scan.internals.objects.deref(category.entries.get(operand.bytes));
-      if (image?.kind !== 'stream' || nameOf(scan.internals.objects.deref(image.dictionary.get(SUBTYPE))) !== 'Image') {
-        continue;
-      }
-      const filter = filterName(scan.internals.objects.deref(image.dictionary.get(FILTER)));
-      if (!compressedRgbFilter(filter)) {
-        continue;
-      }
-      const color = image.dictionary.get(COLOR_SPACE_ENTRY);
-      const rgb =
-        color === undefined
-          ? filter === 'JPXDecode' && jpxColorFamily(image.data, scan.internals.maxDecodedBytes) === 'rgb'
-          : resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile }).kind === 'rgb';
-      if (rgb) {
+      checked.add(hexText(operand.bytes));
+      if (isCompressedRgb(scan, category.entries.get(operand.bytes), resources)) {
         throw new UnsupportedFeatureError('compressed RGB image in a luminosity mask', 'luminosity-compressed-rgb-image');
       }
     }
@@ -197,11 +267,8 @@ const checkCompressedRgbImages = (scan: MaskScan, bytes: StreamBytes, resources:
       const parameters = operation.inlineImage.parameters.filter(value => value.kind !== 'stray-delimiter');
       const filter = filterName(inlineParameter(parameters, ['F', 'Filter']));
       const color = inlineParameter(parameters, ['CS', 'ColorSpace']);
-      if (compressedRgbFilter(filter) && color !== undefined) {
-        const rgb = resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile }).kind === 'rgb';
-        if (rgb) {
-          throw new UnsupportedFeatureError('compressed RGB inline image in a luminosity mask', 'luminosity-compressed-rgb-image');
-        }
+      if (compressedRgbFilter(filter) && color !== undefined && spaceOf(scan, color, resources).kind === 'rgb') {
+        throw new UnsupportedFeatureError('compressed RGB inline image in a luminosity mask', 'luminosity-compressed-rgb-image');
       }
     }
   }
@@ -248,11 +315,6 @@ const colorKeyRanges = (scan: MaskScan, image: PdfStream, bits: number): Array<n
     return resolved.value;
   });
 };
-
-interface GrayImage {
-  readonly stream: PdfStream;
-  readonly stencil: PdfStream | undefined;
-}
 
 // ISO 32000-1:2008, 11.6.5.3, Table 146: Matte gives one value per component of the image's colour space, the samples are preblended with it, and the soft mask has the image's Width and Height.
 const preblendedSoftMask = (scan: MaskScan, image: PdfStream, size: { width: number; height: number }): boolean => {
@@ -399,7 +461,7 @@ const checkGrayPaint = (scan: MaskScan, paint: 'image' | 'shading'): void => {
   }
 };
 
-const cieLuminosity = (source: ColorSource, encoding: 'icc' | 'adobe'): ((values: ReadonlyArray<number>) => number) => {
+const cieLuminosity = (source: ColorSource, encoding: 'icc' | 'adobe'): ToGray => {
   const profile = source.kind === 'icc' ? source.profile : calibratedProfile(source);
   const toPcs = sourceEvaluator(profile, 'relativeColorimetric', encoding);
   return values => {
@@ -408,15 +470,84 @@ const cieLuminosity = (source: ColorSource, encoding: 'icc' | 'adobe'): ((values
   };
 };
 
-const planGrayShadings = (
+/** The luminosity of the colours of an RGB space by its colorimetry. */
+const colorimetricGray = (scan: MaskScan, space: Extract<SourceSpace, { kind: 'rgb' }>): Gray => {
+  const key = spaceKey(space, scan.spaces);
+  let gray = scan.grays.get(key);
+  if (gray === undefined) {
+    if (scan.grays.size >= MAX_GRAYS) {
+      scan.grays.clear();
+    }
+    gray = { key, convert: cieLuminosity(space.source, scan.options.lut8LabEncoding ?? 'icc') };
+    scan.grays.set(key, gray);
+  }
+  return gray;
+};
+
+/** How the RGB colours of an image or shading in `space`, which `color` names, become gray where the paint of its group becomes `paint`. */
+const grayOf = (scan: MaskScan, color: PdfDirectObject, space: Extract<SourceSpace, { kind: 'rgb' }>, paint: Gray): Gray =>
+  isDeviceRgb(scan.internals.objects.deref(color)) ? paint : colorimetricGray(scan, space);
+
+const scopeFor = (scan: MaskScan, resources: PlacedResources, gray: Gray): GrayScope => {
+  const key = `${placeKey(resources.place)}|${gray.key}`;
+  let scope = scan.scopes.get(key);
+  if (scope === undefined) {
+    scope = { resources, xobjects: new Map(), shadings: new Map(), users: 0 };
+    scan.scopes.set(key, scope);
+  }
+  return scope;
+};
+
+const planGrayShading = (
   scan: MaskScan,
-  config: { bytes: StreamBytes; resources: PdfDictionaryEntries; paintGray: (values: ReadonlyArray<number>) => number },
-): ReadonlyArray<GrayShadingPlan> => {
-  const { bytes, resources, paintGray } = config;
-  const category = scan.internals.objects.deref(resources.get(SHADING));
-  const plans: Array<GrayShadingPlan> = [];
-  const seen = new Set<string>();
-  for (const operation of readContentByteSpans(bytes, scan.internals.maxNesting)) {
+  value: PdfDirectObject | undefined,
+  config: { readonly resources: PlacedResources; readonly gray: Gray },
+): GrayShading | undefined => {
+  const { resources, gray } = config;
+  const shading = scan.internals.objects.deref(value);
+  const color = dictionaryOf(shading)?.get(COLOR_SPACE_ENTRY);
+  if (shading === undefined || dictionaryOf(shading) === undefined) {
+    throw new ValidationError('luminosity shading is missing', 'color-space');
+  }
+  if (color === undefined) {
+    throw new ValidationError('luminosity shading ColorSpace is missing', 'color-space');
+  }
+  const space = spaceOf(scan, color, resources.entries);
+  if (space.kind === 'gray') {
+    checkGrayPaint(scan, 'shading');
+    return undefined;
+  }
+  if (space.kind === 'deviceGray') {
+    return undefined;
+  }
+  if (space.kind !== 'rgb') {
+    throw new UnsupportedFeatureError('luminosity shading colour space is unsupported');
+  }
+  const shadingGray = grayOf(scan, color, space, gray);
+  const key = value?.kind === 'reference' ? `${referenceKey(value)}|${shadingGray.key}` : undefined;
+  const known = key === undefined ? undefined : scan.shadings.get(key);
+  if (known !== undefined) {
+    return known;
+  }
+  // A shading function returns one value per component of the shading's colour space, and the shading pass rejects any other count with InvalidArgumentError.
+  const planned = grayFunctionShading(scan.internals, shading, values => {
+    if (values.length !== 3) {
+      throw new InvalidArgumentError('luminosity shading function does not return three RGB components');
+    }
+    return shadingGray.convert(values);
+  });
+  if (key !== undefined) {
+    scan.shadings.set(key, planned);
+  }
+  return planned;
+};
+
+/** Plans the shadings that sh paints in `bytes`, and tells whether a gray one replaces any of them. */
+const planGrayShadings = (scan: MaskScan, scope: GrayScope, config: { readonly bytes: StreamBytes; readonly gray: Gray }): boolean => {
+  const { resources, shadings } = scope;
+  const category = scan.internals.objects.deref(resources.entries.get(SHADING));
+  let replaced = false;
+  for (const operation of readContentByteSpans(config.bytes, scan.internals.maxNesting)) {
     if (operation.operator !== 'sh') {
       continue;
     }
@@ -424,95 +555,34 @@ const planGrayShadings = (
     if (operand?.kind !== 'name' || category?.kind !== 'dictionary') {
       throw new ValidationError('luminosity Shading resource is missing', 'color-space');
     }
-    const key = [...operand.bytes].join(',');
-    if (seen.has(key)) {
-      continue;
+    const key = hexText(operand.bytes);
+    let known = shadings.get(key);
+    if (known === undefined) {
+      known = {
+        name: copiedBytes(operand.bytes, 'the bytes of a name'),
+        value: planGrayShading(scan, category.entries.get(operand.bytes), { resources, gray: config.gray }),
+      };
+      shadings.set(key, known);
     }
-    seen.add(key);
-    const shading = scan.internals.objects.deref(category.entries.get(operand.bytes));
-    if (shading?.kind !== 'dictionary' && shading?.kind !== 'stream') {
-      throw new ValidationError('luminosity shading is missing', 'color-space');
-    }
-    const shadingEntries = shading.kind === 'dictionary' ? shading.entries : shading.dictionary;
-    const color = shadingEntries.get(COLOR_SPACE_ENTRY);
-    if (color === undefined) {
-      throw new ValidationError('luminosity shading ColorSpace is missing', 'color-space');
-    }
-    const space = resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile });
-    if (space.kind === 'gray') {
-      checkGrayPaint(scan, 'shading');
-      continue;
-    }
-    if (space.kind === 'deviceGray') {
-      continue;
-    }
-    if (space.kind !== 'rgb') {
-      throw new UnsupportedFeatureError('luminosity shading colour space is unsupported');
-    }
-    const name = nameOf(scan.internals.objects.deref(color));
-    const gray = name === 'DeviceRGB' || name === 'RGB' ? paintGray : cieLuminosity(space.source, scan.options.lut8LabEncoding ?? 'icc');
-    // A shading function returns one value per component of the shading's colour space, and the shading pass rejects any other count with InvalidArgumentError.
-    const planned = grayFunctionShading(scan.internals, shading, values => {
-      if (values.length !== 3) {
-        throw new InvalidArgumentError('luminosity shading function does not return three RGB components');
-      }
-      return gray(values);
-    });
-    plans.push({ name: copiedBytes(operand.bytes, 'the bytes of a name'), ...planned });
+    replaced ||= known.value !== undefined;
   }
-  return plans;
+  return replaced;
 };
 
 interface GrayWalk {
   readonly bytes: StreamBytes;
-  readonly resources: PdfDictionaryEntries;
-  readonly paintGray: (values: ReadonlyArray<number>) => number;
+  readonly resources: PlacedResources;
+  readonly gray: Gray;
+  /** The object numbers of the group and the forms that this content is drawn through. */
   readonly active: ReadonlySet<number>;
 }
 
-const planGrayForm = (
-  scan: MaskScan,
-  input: { name: Uint8Array; reference: PdfReference; form: PdfStream; walk: GrayWalk; recurse: (walk: GrayWalk) => ReadonlyArray<GrayXObjectPlan> },
-): GrayXObjectPlan => {
-  const { name, reference, form, walk, recurse } = input;
-  if (walk.active.has(reference.objectNumber)) {
-    throw new ResourceLimitError('recursive-form', 'recursive form XObject conversion is unsupported');
-  }
-  if (walk.active.size >= scan.internals.maxNesting) {
-    throw new ResourceLimitError('max-nesting', 'luminosity form nesting exceeds maxNesting');
-  }
-  const own = scan.internals.objects.deref(form.dictionary.get(RESOURCES));
-  const resources = own?.kind === 'dictionary' ? own.entries : walk.resources;
-  const bytes = decodedBytes(scan.internals, form);
-  if (typeof bytes === 'string') {
-    throw new ValidationError(`luminosity form cannot be read: ${bytes}`, 'color-operator');
-  }
-  checkCompressedRgbImages(scan, bytes, resources);
-  const children = recurse({ bytes, resources, paintGray: walk.paintGray, active: new Set([...walk.active, reference.objectNumber]) });
-  const shadings = planGrayShadings(scan, { bytes, resources, paintGray: walk.paintGray });
-  const rewritten = rewriteDeviceRgbLuminosity(memoryStreamBytes(bytes), walk.paintGray, image =>
-    grayInlineImage(image, walk.paintGray, scan.internals.maxDecodedBytes),
-  );
-  if (rewritten.byteLength > scan.internals.maxDecodedBytes) {
-    throw new ResourceLimitError('max-decoded-bytes', 'converted luminosity form exceeds maxDecodedBytes');
-  }
-  const dictionary = new Entries(form.dictionary.entries());
-  const groupValue = scan.internals.objects.deref(dictionary.get(GROUP));
-  if (groupValue?.kind === 'dictionary' && groupValue.entries.get(COLOR_SPACE) !== undefined) {
-    const group = new Entries(groupValue.entries.entries());
-    group.set(COLOR_SPACE, pdfName('DeviceGray'));
-    dictionary.set(GROUP, pdfDictionary(group));
-  }
-  dictionary.set(FILTER, pdfName('FlateDecode'));
-  dictionary.delete(DECODE_PARMS);
-  return { name, stream: { kind: 'stream', dictionary, data: deflateStreamBytes(rewritten) }, resources, children, shadings };
-};
-
 const planGrayImage = (
   scan: MaskScan,
-  input: { name: Uint8Array; image: PdfStream; resources: PdfDictionaryEntries; paintGray: (values: ReadonlyArray<number>) => number },
-): GrayXObjectPlan | undefined => {
-  const { name, image, resources, paintGray } = input;
+  reference: PdfReference,
+  config: { readonly image: PdfStream; readonly resources: PlacedResources; readonly gray: Gray },
+): GrayImage | undefined => {
+  const { image, resources, gray } = config;
   // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space and paints with the current colour, which the content rewrite makes gray.
   const mask = scan.internals.objects.deref(image.dictionary.get(IMAGE_MASK));
   if (mask?.kind === 'boolean' && mask.value) {
@@ -522,7 +592,7 @@ const planGrayImage = (
   if (color === undefined) {
     throw new ValidationError('luminosity image ColorSpace is missing', 'color-space');
   }
-  const space = resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile });
+  const space = spaceOf(scan, color, resources.entries);
   if (space.kind === 'gray') {
     checkGrayPaint(scan, 'image');
     return undefined;
@@ -533,17 +603,74 @@ const planGrayImage = (
   if (space.kind !== 'rgb') {
     throw new UnsupportedFeatureError('luminosity image colour space is unsupported');
   }
-  const gray = nameOf(scan.internals.objects.deref(color));
-  const imageGray = gray === 'DeviceRGB' || gray === 'RGB' ? paintGray : cieLuminosity(space.source, scan.options.lut8LabEncoding ?? 'icc');
-  const converted = grayImage(scan, image, imageGray);
-  return converted === undefined ? undefined : { name, ...converted, children: [], shadings: [] };
+  const converted = grayOf(scan, color, space, gray);
+  const key = `${referenceKey(reference)}|${converted.key}`;
+  if (!scan.images.has(key)) {
+    scan.images.set(key, grayImage(scan, image, converted.convert));
+  }
+  return scan.images.get(key);
 };
 
-const planGrayXObjects = (scan: MaskScan, walk: GrayWalk): ReadonlyArray<GrayXObjectPlan> => {
-  const { bytes, resources } = walk;
-  const category = scan.internals.objects.deref(resources.get(XOBJECT));
-  const plans: Array<GrayXObjectPlan> = [];
+/** The content of a mask group or of a form it draws, rewritten to gray, with the scope of its new resources when it needs any and how many levels of forms nest below it. */
+type GrayContent = Omit<GrayForm, 'reference'>;
+
+const planGrayContent = (scan: MaskScan, walk: GrayWalk, planForms: typeof planGrayXObjects): GrayContent => {
+  const { bytes, resources, gray } = walk;
+  const scope = scopeFor(scan, resources, gray);
+  const drawn = planForms(scan, scope, walk);
+  const shaded = planGrayShadings(scan, scope, walk);
+  const rewritten = rewriteDeviceRgbLuminosity(memoryStreamBytes(bytes), gray.convert, image =>
+    grayInlineImage(image, gray.convert, scan.internals.maxDecodedBytes),
+  );
+  if (rewritten.byteLength > scan.internals.maxDecodedBytes) {
+    throw new ResourceLimitError('max-decoded-bytes', 'converted luminosity content exceeds maxDecodedBytes');
+  }
+  const replaced = drawn.replaced || shaded;
+  if (replaced) {
+    scope.users++;
+  }
+  return { data: deflateStreamBytes(rewritten), scope: replaced ? scope : undefined, height: drawn.height };
+};
+
+/** The gray form of `form`, planned once for each resource dictionary its names resolve in and each conversion to gray, however many contents draw it. */
+const planGrayForm = (scan: MaskScan, reference: PdfReference, config: { readonly form: PdfStream; readonly walk: GrayWalk }): GrayForm => {
+  const { form, walk } = config;
+  const { active, gray } = walk;
+  if (active.has(reference.objectNumber)) {
+    throw new ResourceLimitError('recursive-form', 'recursive form XObject conversion is unsupported');
+  }
+  const tooDeep = (levels: number): void => {
+    if (active.size + levels >= scan.internals.maxNesting) {
+      throw new ResourceLimitError('max-nesting', 'luminosity form nesting exceeds maxNesting');
+    }
+  };
+  tooDeep(0);
+  const value = form.dictionary.get(RESOURCES);
+  const own = scan.internals.objects.deref(value);
+  const resources = own?.kind === 'dictionary' ? { entries: own.entries, place: placeOf({ kind: 'object', reference }, RESOURCES, value) } : walk.resources;
+  const key = `${referenceKey(reference)}|${placeKey(resources.place)}|${gray.key}`;
+  let planned = scan.forms.get(key);
+  if (planned === undefined) {
+    const bytes = decodedBytes(scan.internals, form);
+    if (typeof bytes === 'string') {
+      throw new ValidationError(`luminosity form cannot be read: ${bytes}`, 'color-operator');
+    }
+    checkCompressedRgbImages(scan, bytes, resources.entries);
+    const content = planGrayContent(scan, { bytes, resources, gray, active: new Set([...active, reference.objectNumber]) }, planGrayXObjects);
+    planned = { reference, ...content };
+    scan.forms.set(key, planned);
+  }
+  tooDeep(planned.height);
+  return planned;
+};
+
+/** Plans the images and forms that Do draws in the content of `walk`, and tells whether a gray one replaces any of them and how many levels of forms they nest. */
+const planGrayXObjects = (scan: MaskScan, scope: GrayScope, walk: GrayWalk): { readonly replaced: boolean; readonly height: number } => {
+  const { bytes, resources, gray } = walk;
+  const category = scan.internals.objects.deref(resources.entries.get(XOBJECT));
   const seen = new Set<string>();
+  let replaced = false;
+  let height = 0;
   for (const operation of readContentByteSpans(bytes, scan.internals.maxNesting)) {
     if (operation.operator !== 'Do') {
       continue;
@@ -552,7 +679,7 @@ const planGrayXObjects = (scan: MaskScan, walk: GrayWalk): ReadonlyArray<GrayXOb
     if (operand?.kind !== 'name' || category?.kind !== 'dictionary') {
       throw new ValidationError('luminosity XObject is missing', 'color-space');
     }
-    const key = [...operand.bytes].join(',');
+    const key = hexText(operand.bytes);
     if (seen.has(key)) {
       continue;
     }
@@ -562,78 +689,65 @@ const planGrayXObjects = (scan: MaskScan, walk: GrayWalk): ReadonlyArray<GrayXOb
     if (reference?.kind !== 'reference' || object?.kind !== 'stream') {
       throw new ValidationError('luminosity XObject is missing', 'color-space');
     }
-    const subtype = nameOf(scan.internals.objects.deref(object.dictionary.get(SUBTYPE)));
-    if (subtype === 'Form') {
-      plans.push(
-        planGrayForm(scan, {
-          name: copiedBytes(operand.bytes, 'the bytes of a name'),
-          reference,
-          form: object,
-          walk,
-          recurse: child => planGrayXObjects(scan, child),
-        }),
-      );
-      continue;
-    }
-    if (subtype !== 'Image') {
+    const subtype = scan.internals.objects.deref(object.dictionary.get(SUBTYPE));
+    let value: GrayXObject | undefined;
+    if (nameEquals(subtype, 'Form')) {
+      const form = planGrayForm(scan, reference, { form: object, walk });
+      height = Math.max(height, form.height + 1);
+      value = { kind: 'form', form };
+    } else if (nameEquals(subtype, 'Image')) {
+      const image = planGrayImage(scan, reference, { image: object, resources, gray });
+      value = image === undefined ? undefined : { kind: 'image', image };
+    } else {
       throw new UnsupportedFeatureError('luminosity mask XObject subtype is unsupported');
     }
-    const planned = planGrayImage(scan, { name: copiedBytes(operand.bytes, 'the bytes of a name'), image: object, resources, paintGray: walk.paintGray });
-    if (planned !== undefined) {
-      plans.push(planned);
+    if (value !== undefined) {
+      replaced = true;
+      scope.xobjects.set(key, { name: copiedBytes(operand.bytes, 'the bytes of a name'), value });
     }
   }
-  return plans;
+  return { replaced, height };
 };
 
-const convertBackdrop = (
-  internals: DocumentInternals,
-  mask: PdfDictionaryEntries,
-  rgbToGray: (values: ReadonlyArray<number>) => number,
-): PdfDictionaryEntries => {
-  const mapped = new Entries(mask.entries());
-  const backdrop = mask.get(BACKDROP);
-  if (backdrop === undefined) {
-    return mapped;
-  }
-  const values = numbersIn(internals, backdrop, 3);
-  if (values === undefined) {
-    throw new ValidationError('RGB soft-mask backdrop needs three components', 'color-space');
-  }
-  mapped.set(BACKDROP, pdfArray([pdfReal(rgbToGray(values))]));
-  return mapped;
+/** The gray that the BC entry of a mask of an RGB group becomes, or undefined when it does not hold three numbers. */
+const grayBackdrop = (internals: DocumentInternals, mask: PdfDictionaryEntries, convert: ToGray): PdfDirectObject | undefined => {
+  const values = numbersIn(internals, mask.get(BACKDROP), 3);
+  return values === undefined ? undefined : pdfArray([pdfReal(convert(values))]);
 };
 
-const maskGroupForm = (scan: MaskScan, mask: PdfDictionaryEntries) => {
-  const groupReference = mask.get(MASK_GROUP);
-  if (groupReference?.kind !== 'reference') {
+const groupFormOf = (scan: MaskScan, mask: PdfDictionaryEntries, fallback: PlacedResources): GroupForm => {
+  const reference = mask.get(MASK_GROUP);
+  if (reference?.kind !== 'reference') {
     throw new ValidationError('luminosity mask group is not indirect', 'color-space');
   }
-  const form = scan.internals.objects.deref(groupReference);
+  const form = scan.internals.objects.deref(reference);
   if (form?.kind !== 'stream') {
     throw new ValidationError('luminosity mask group is missing', 'color-space');
   }
-  const groupValue = scan.internals.objects.deref(form.dictionary.get(GROUP));
-  if (groupValue?.kind !== 'dictionary') {
+  const group = scan.internals.objects.deref(form.dictionary.get(GROUP));
+  if (group?.kind !== 'dictionary') {
     throw new ValidationError('luminosity mask has no transparency group', 'color-space');
   }
-  return { reference: groupReference, form, group: groupValue.entries };
+  const value = form.dictionary.get(RESOURCES);
+  const own = scan.internals.objects.deref(value);
+  const resources = own?.kind === 'dictionary' ? { entries: own.entries, place: placeOf({ kind: 'object', reference }, RESOURCES, value) } : fallback;
+  return { reference, form, group: group.entries, resources };
 };
 
-const planAlphaMask = (
+/** The RGB space that `group` blends in and the value that names it, or undefined for a group that blends in another space or names none. */
+const rgbGroupSpace = (
   scan: MaskScan,
-  input: { reference: PdfReference; form: PdfStream; group: PdfDictionaryEntries; resources: PdfDictionaryEntries },
-): void => {
-  const { reference, form, group, resources } = input;
-  if (scan.groups.has(reference.objectNumber)) {
-    return;
-  }
+  { group, resources }: GroupForm,
+): { readonly color: PdfDirectObject; readonly space: Extract<SourceSpace, { kind: 'rgb' }> } | undefined => {
   const color = group.get(COLOR_SPACE);
-  if (color === undefined) {
-    return;
-  }
-  const source = resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile });
-  if (source.kind !== 'rgb') {
+  const space = color === undefined ? undefined : spaceOf(scan, color, resources.entries);
+  return color === undefined || space?.kind !== 'rgb' ? undefined : { color, space };
+};
+
+const planAlphaMask = (scan: MaskScan, groupForm: GroupForm): void => {
+  const { reference, form, resources: placed } = groupForm;
+  const key = groupKey(reference.objectNumber, 'DeviceCMYK');
+  if (scan.groups.has(key) || rgbGroupSpace(scan, groupForm) === undefined) {
     return;
   }
   if (scan.options.blendingSpace === 'refuse') {
@@ -643,183 +757,144 @@ const planAlphaMask = (
   if (typeof bytes === 'string') {
     throw new ValidationError(`alpha mask content cannot be read: ${bytes}`, 'color-operator');
   }
+  const resources = placed.entries;
   const names = chooseOverprintNames(scan.document, resources);
   const rewritten = rewriteContentColors(scan.document, memoryStreamBytes(bytes), { resources, options: scan.options, overprintNames: names });
   // The image pass converts the images of the group, but no pass converts the forms that only a mask draws.
   const xobjects = dictionaryOf(scan.internals.objects.deref(resources.get(XOBJECT)));
   for (const { name } of rewritten.formUses) {
     const drawn = scan.internals.objects.deref(xobjects?.get(name));
-    if (drawn?.kind === 'stream' && nameOf(scan.internals.objects.deref(drawn.dictionary.get(SUBTYPE))) === 'Form') {
+    if (drawn?.kind === 'stream' && nameEquals(scan.internals.objects.deref(drawn.dictionary.get(SUBTYPE)), 'Form')) {
       throw new UnsupportedFeatureError('alpha mask contains a nested form', 'alpha-mask-form');
     }
   }
   if (rewritten.bytes.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'converted alpha mask exceeds maxDecodedBytes');
   }
-  // The passes that convert ColorSpace resources leave those of a soft-mask group, so the Pattern spaces whose colours the content now gives in DeviceCMYK are converted here.
-  const converted = new Entries(resources.entries());
-  const colorSpaces = convertedPatternResources(scan.document, scan.options, resources);
-  if (colorSpaces !== undefined) {
-    converted.set(COLOR_SPACE_ENTRY, pdfDictionary(colorSpaces));
-  }
-  scan.groups.set(reference.objectNumber, {
-    reference,
-    form,
-    group,
-    data: deflateStreamBytes(rewritten.bytes),
+  scan.groups.set(key, {
+    ...groupForm,
     outputSpace: 'DeviceCMYK',
-    resources: converted,
-    overprintNames: names,
-    overprintAdjustments: rewritten.overprintAdjustments,
+    data: deflateStreamBytes(rewritten.bytes),
+    // The passes that convert ColorSpace resources leave those of a soft-mask group, so the Pattern spaces whose colours the content now gives in DeviceCMYK are converted here.
+    colorSpaces: convertedPatternResources(scan.document, scan.options, resources),
+    overprintNames: rewritten.overprintAdjustments > 0 ? names : undefined,
     newInlineImages: rewritten.newInlineImages,
   });
 };
 
-const planRgbLuminosityMask = (
-  scan: MaskScan,
-  input: {
-    owner: PdfReference;
-    resources: PdfDictionaryEntries;
-    name: Uint8Array;
-    state: PdfDictionaryEntries;
-    mask: PdfDictionaryEntries;
-    groupForm: ReturnType<typeof maskGroupForm>;
-    groupResources: PdfDictionaryEntries;
-  },
-): void => {
-  const { owner, resources, name, state, mask, groupForm, groupResources } = input;
-  const { reference: groupReference, form, group } = groupForm;
-  const color = group.get(COLOR_SPACE);
-  if (color === undefined) {
-    return;
+const planLuminosityGroup = (scan: MaskScan, groupForm: GroupForm): GrayGroup | undefined => {
+  const { reference, form, resources } = groupForm;
+  const number = reference.objectNumber;
+  const known = scan.groups.get(groupKey(number, 'DeviceGray'));
+  if (known?.outputSpace === 'DeviceGray') {
+    return known;
   }
-  const space = resolveSourceSpace(scan.document, color, { resources: groupResources, sourceRgbProfile: scan.options.sourceRgbProfile });
-  if (space.kind !== 'rgb') {
-    return;
+  const blending = scan.kept.has(number) ? undefined : rgbGroupSpace(scan, groupForm);
+  if (blending === undefined) {
+    return undefined;
   }
-  const colorValue = scan.internals.objects.deref(color);
-  const explicit = nameOf(colorValue);
-  const cie = explicit !== 'DeviceRGB' && explicit !== 'RGB';
+  const colorimetric = !isDeviceRgb(scan.internals.objects.deref(blending.color));
   const bytes = decodedBytes(scan.internals, form);
   if (typeof bytes === 'string') {
     throw new ValidationError(`luminosity mask content cannot be read: ${bytes}`, 'color-operator');
   }
-  checkCompressedRgbImages(scan, bytes, groupResources);
-  if (cie && scan.options.luminosityGroups !== 'gray') {
-    scan.kept.add(groupReference.objectNumber);
-    return;
+  checkCompressedRgbImages(scan, bytes, resources.entries);
+  if (colorimetric && scan.options.luminosityGroups !== 'gray') {
+    scan.kept.add(number);
+    return undefined;
   }
   if (scan.options.blendingSpace === 'refuse') {
     throw new ValidationError('RGB luminosity group would change blending space', 'blend-space-change');
   }
-  if (!scan.groups.has(groupReference.objectNumber)) {
-    const rgbSource = resolveSourceSpace(scan.document, pdfName('DeviceRGB'), { resources: groupResources, sourceRgbProfile: scan.options.sourceRgbProfile });
-    if (rgbSource.kind !== 'rgb') {
-      throw new ValidationError('DeviceRGB does not resolve to an RGB profile', 'color-space');
-    }
-    const paintGray = cie ? cieLuminosity(rgbSource.source, scan.options.lut8LabEncoding ?? 'icc') : deviceRgbLuminosity;
-    const grayXObjects = planGrayXObjects(scan, { bytes, resources: groupResources, paintGray, active: new Set([groupReference.objectNumber]) });
-    const grayShadings = planGrayShadings(scan, { bytes, resources: groupResources, paintGray });
-    const rewritten = rewriteDeviceRgbLuminosity(memoryStreamBytes(bytes), paintGray, image =>
-      grayInlineImage(image, paintGray, scan.internals.maxDecodedBytes),
-    );
-    if (rewritten.byteLength > scan.internals.maxDecodedBytes) {
-      throw new ResourceLimitError('max-decoded-bytes', 'converted luminosity mask exceeds maxDecodedBytes');
-    }
-    scan.groups.set(groupReference.objectNumber, {
-      reference: groupReference,
-      form,
-      group,
-      data: deflateStreamBytes(rewritten),
-      outputSpace: 'DeviceGray',
-      resources: grayXObjects.length === 0 && grayShadings.length === 0 ? undefined : groupResources,
-      grayXObjects,
-      grayShadings,
-    });
-    if (cie) {
-      scan.approximated.add(groupReference.objectNumber);
-    }
+  const device = spaceOf(scan, pdfName('DeviceRGB'), resources.entries);
+  if (device.kind !== 'rgb') {
+    throw new ValidationError('DeviceRGB does not resolve to an RGB profile', 'color-space');
   }
-  const backdropGray = cie ? cieLuminosity(space.source, scan.options.lut8LabEncoding ?? 'icc') : deviceRgbLuminosity;
-  scan.resources.push({
-    owner,
-    resources,
-    stateName: copiedBytes(name, 'the bytes of a name'),
-    state,
-    mask: convertBackdrop(scan.internals, mask, backdropGray),
-    group: groupReference.objectNumber,
-    changesMask: true,
-  });
+  const gray = colorimetric ? colorimetricGray(scan, device) : DEVICE_GRAY;
+  const { data, scope } = planGrayContent(scan, { bytes, resources, gray, active: new Set([number]) }, planGrayXObjects);
+  const backdrop = colorimetric ? colorimetricGray(scan, blending.space).convert : deviceRgbLuminosity;
+  const planned: GrayGroup = { ...groupForm, outputSpace: 'DeviceGray', data, scope, backdrop };
+  scan.groups.set(groupKey(number, 'DeviceGray'), planned);
+  if (colorimetric) {
+    scan.approximated.add(number);
+  }
+  return planned;
 };
 
-const planMask = (scan: MaskScan, input: { owner: PdfReference; resources: PdfDictionaryEntries; name: Uint8Array; state: PdfDictionaryEntries }): void => {
-  const { resources, state } = input;
-  const maskValue = scan.internals.objects.deref(state.get(MASK));
-  if (maskValue?.kind !== 'dictionary') {
+const maskSubtype = (scan: MaskScan, mask: PdfDictionaryEntries): MaskUse['subtype'] | undefined => {
+  const subtype = nameOf(scan.internals.objects.deref(mask.get(MASK_SUBTYPE)));
+  return subtype === 'Luminosity' || subtype === 'Alpha' ? subtype : undefined;
+};
+
+/** Plans the group of the mask that content selects with the graphics state `state`. */
+const planMask = (scan: MaskScan, state: PdfDictionaryEntries, resources: PlacedResources): void => {
+  const mask = scan.internals.objects.deref(state.get(MASK));
+  const subtype = mask?.kind === 'dictionary' ? maskSubtype(scan, mask.entries) : undefined;
+  if (mask?.kind !== 'dictionary' || subtype === undefined) {
     return;
   }
-  const subtype = nameOf(scan.internals.objects.deref(maskValue.entries.get(MASK_SUBTYPE)));
-  if (subtype !== 'Luminosity' && subtype !== 'Alpha') {
-    return;
-  }
-  const groupForm = maskGroupForm(scan, maskValue.entries);
-  const own = scan.internals.objects.deref(groupForm.form.dictionary.get(RESOURCES));
-  const groupResources = own?.kind === 'dictionary' ? own.entries : resources;
+  const groupForm = groupFormOf(scan, mask.entries, resources);
   if (subtype === 'Alpha') {
-    planAlphaMask(scan, { ...groupForm, resources: groupResources });
-    if (scan.groups.has(groupForm.reference.objectNumber)) {
-      const { owner, name } = input;
-      scan.resources.push({
-        owner,
-        resources,
-        stateName: copiedBytes(name, 'the bytes of a name'),
-        state,
-        mask: maskValue.entries,
-        group: groupForm.reference.objectNumber,
-        changesMask: false,
-      });
-    }
+    planAlphaMask(scan, groupForm);
     return;
   }
-  planRgbLuminosityMask(scan, { ...input, mask: maskValue.entries, groupForm, groupResources });
+  const planned = planLuminosityGroup(scan, groupForm);
+  if (planned !== undefined && mask.entries.has(BACKDROP) && grayBackdrop(scan.internals, mask.entries, planned.backdrop) === undefined) {
+    throw new ValidationError('RGB soft-mask backdrop needs three components', 'color-space');
+  }
 };
 
-const scanContent = (
-  scan: MaskScan,
-  scope: { owner: PdfReference; resources: PdfDictionaryEntries; content: StreamBytes | ReadonlyArray<StreamBytes> },
-): void => {
-  const { owner, resources, content } = scope;
-  const category = scan.internals.objects.deref(resources.get(EXT_G_STATE));
-  const xobjects = scan.internals.objects.deref(resources.get(XOBJECT));
-  if (category?.kind !== 'dictionary' && xobjects?.kind !== 'dictionary') {
+const visitContent = (scan: MaskScan, { kind, owner, resources, content }: CarrierContent): void => {
+  if (kind === 'page') {
+    scan.pages.push(owner.objectNumber);
+  } else if (kind === 'carrier') {
+    scan.carriers.add(owner.objectNumber);
+  }
+  const states = scan.internals.objects.deref(resources.entries.get(EXT_G_STATE));
+  const xobjects = scan.internals.objects.deref(resources.entries.get(XOBJECT));
+  if (states?.kind !== 'dictionary' && xobjects?.kind !== 'dictionary') {
     return;
   }
-  const draws = scan.draws.get(owner.objectNumber) ?? [];
+  const draws = scan.draws.get(owner.objectNumber) ?? new Set();
   scan.draws.set(owner.objectNumber, draws);
-  for (const operation of readContentByteSpans(content, scan.internals.maxNesting)) {
-    const [operand] = operation.operands;
+  // A state that the content selects again selects the same mask.
+  const selected = new Set<string>();
+  for (const { operator, operands } of readContentByteSpans(content, scan.internals.maxNesting)) {
+    const [operand] = operands;
     if (operand?.kind !== 'name') {
       continue;
     }
-    if (operation.operator === 'Do' && xobjects?.kind === 'dictionary') {
+    if (operator === 'Do' && xobjects?.kind === 'dictionary') {
       const drawn = xobjects.entries.get(operand.bytes);
       if (drawn?.kind === 'reference') {
-        draws.push(drawn.objectNumber);
+        draws.add(drawn.objectNumber);
       }
-      continue;
-    }
-    const state =
-      operation.operator === 'gs' && category?.kind === 'dictionary' ? scan.internals.objects.deref(category.entries.get(operand.bytes)) : undefined;
-    if (state?.kind === 'dictionary') {
-      planMask(scan, { owner, resources, name: operand.bytes, state: state.entries });
+    } else if (operator === 'gs' && states?.kind === 'dictionary' && !selected.has(hexText(operand.bytes))) {
+      selected.add(hexText(operand.bytes));
+      const state = scan.internals.objects.deref(states.entries.get(operand.bytes));
+      if (state?.kind === 'dictionary') {
+        planMask(scan, state.entries, resources);
+      }
     }
   }
 };
 
+const visitState = (scan: MaskScan, { entries, place }: PlacedResources): void => {
+  const value = entries.get(MASK);
+  const mask = scan.internals.objects.deref(value);
+  const group = mask?.kind === 'dictionary' ? mask.entries.get(MASK_GROUP) : undefined;
+  const subtype = mask?.kind === 'dictionary' ? maskSubtype(scan, mask.entries) : undefined;
+  if (group?.kind !== 'reference' || subtype === undefined) {
+    return;
+  }
+  const maskPlace = placeOf(place, MASK, value);
+  scan.masks.set(placeKey(maskPlace), { place: maskPlace, group: group.objectNumber, subtype });
+};
+
 // The objects that pages and carriers draw with Do, directly or through the forms they draw; a form that a resource dictionary only lists is not drawn. Each object is visited once.
-const drawnObjects = (scan: MaskScan, roots: ReadonlyArray<number>): Set<number> => {
+const drawnObjects = (scan: MaskScan): Set<number> => {
   const drawn = new Set<number>();
-  const pending = [...roots];
+  const pending = [...scan.pages, ...scan.carriers];
   for (let number = pending.pop(); number !== undefined; number = pending.pop()) {
     for (const target of scan.draws.get(number) ?? []) {
       if (!drawn.has(target)) {
@@ -829,144 +904,6 @@ const drawnObjects = (scan: MaskScan, roots: ReadonlyArray<number>): Set<number>
     }
   }
   return drawn;
-};
-
-const scanForms = (scan: MaskScan, resources: PdfDictionaryEntries): void => {
-  const category = scan.internals.objects.deref(resources.get(XOBJECT));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
-    if (value.kind !== 'reference' || scan.seenForms.has(value.objectNumber)) {
-      continue;
-    }
-    const form = scan.internals.objects.deref(value);
-    if (form?.kind !== 'stream') {
-      continue;
-    }
-    if (nameOf(scan.internals.objects.deref(form.dictionary.get(SUBTYPE))) !== 'Form') {
-      continue;
-    }
-    scan.seenForms.add(value.objectNumber);
-    const own = scan.internals.objects.deref(form.dictionary.get(RESOURCES));
-    const formResources = own?.kind === 'dictionary' ? own.entries : resources;
-    const bytes = decodedBytes(scan.internals, form);
-    if (typeof bytes === 'string') {
-      throw new ValidationError(`form content cannot be read: ${bytes}`, 'color-operator');
-    }
-    scanContent(scan, { owner: value, resources: formResources, content: bytes });
-    scanForms(scan, formResources);
-  }
-};
-
-const scanCarrier = (scan: MaskScan, reference: PdfReference, fallback: PdfDictionaryEntries): void => {
-  if (scan.seenCarriers.has(reference.objectNumber)) {
-    return;
-  }
-  scan.seenCarriers.add(reference.objectNumber);
-  const stream = scan.internals.objects.deref(reference);
-  if (stream?.kind !== 'stream') {
-    return;
-  }
-  const own = scan.internals.objects.deref(stream.dictionary.get(RESOURCES));
-  const resources = own?.kind === 'dictionary' ? own.entries : fallback;
-  const bytes = decodedBytes(scan.internals, stream);
-  if (typeof bytes === 'string') {
-    throw new ValidationError(`carrier content cannot be read: ${bytes}`, 'color-operator');
-  }
-  scanContent(scan, { owner: reference, resources, content: bytes });
-  scanForms(scan, resources);
-};
-
-const scanPatterns = (scan: MaskScan, resources: PdfDictionaryEntries): void => {
-  const category = scan.internals.objects.deref(resources.get(PATTERN));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
-    if (value.kind !== 'reference') {
-      continue;
-    }
-    const pattern = scan.internals.objects.deref(value);
-    if (pattern?.kind !== 'stream') {
-      continue;
-    }
-    if (integerIn(scan.internals, pattern.dictionary.get(PATTERN_TYPE)) === 1) {
-      scanCarrier(scan, value, resources);
-    }
-  }
-};
-
-const scanGlyphs = (scan: MaskScan, resources: PdfDictionaryEntries): void => {
-  const category = scan.internals.objects.deref(resources.get(FONT));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
-    const font = scan.internals.objects.deref(value);
-    if (font?.kind !== 'dictionary' || nameOf(scan.internals.objects.deref(font.entries.get(SUBTYPE))) !== 'Type3') {
-      continue;
-    }
-    const own = scan.internals.objects.deref(font.entries.get(RESOURCES));
-    const effective = own?.kind === 'dictionary' ? own.entries : resources;
-    const glyphs = scan.internals.objects.deref(font.entries.get(CHAR_PROCS));
-    if (glyphs?.kind !== 'dictionary') {
-      continue;
-    }
-    for (const [, glyph] of glyphs.entries.entries()) {
-      if (glyph.kind !== 'reference') {
-        continue;
-      }
-      const stream = scan.internals.objects.deref(glyph);
-      if (stream?.kind !== 'stream') {
-        continue;
-      }
-      const bytes = decodedBytes(scan.internals, stream);
-      if (typeof bytes === 'string') {
-        throw new ValidationError(`glyph content cannot be read: ${bytes}`, 'color-operator');
-      }
-      const [first] = readContentByteSpans(bytes, scan.internals.maxNesting);
-      if (first?.operator === 'd0') {
-        scanCarrier(scan, glyph, effective);
-      }
-    }
-  }
-};
-
-const scanAppearances = (scan: MaskScan, page: PdfReference, resources: PdfDictionaryEntries): void => {
-  const owner = scan.internals.objects.deref(page);
-  if (owner?.kind !== 'dictionary') {
-    return;
-  }
-  const annotations = scan.internals.objects.deref(owner.entries.get(ANNOTS));
-  if (annotations?.kind !== 'array') {
-    return;
-  }
-  for (const annotation of annotations.items) {
-    const item = scan.internals.objects.deref(annotation);
-    if (item?.kind !== 'dictionary') {
-      continue;
-    }
-    const appearances = scan.internals.objects.deref(item.entries.get(AP));
-    if (appearances?.kind !== 'dictionary') {
-      continue;
-    }
-    for (const state of ['N', 'R', 'D']) {
-      const entry = appearances.entries.get(pdfName(state).bytes);
-      if (entry?.kind === 'reference') {
-        scanCarrier(scan, entry, resources);
-      }
-      const variants = scan.internals.objects.deref(entry);
-      if (variants?.kind !== 'dictionary') {
-        continue;
-      }
-      for (const [, value] of variants.entries.entries()) {
-        if (value.kind === 'reference') {
-          scanCarrier(scan, value, resources);
-        }
-      }
-    }
-  }
 };
 
 const writeGrayFunction = (scan: MaskScan, plan: GrayFunctionPlan): PdfReference => {
@@ -979,275 +916,276 @@ const writeGrayFunction = (scan: MaskScan, plan: GrayFunctionPlan): PdfReference
   return scan.document.object(pdfDictionary(dictionary));
 };
 
-// Each replaced resource is discarded, and deleteDiscarded keeps the ones that other content still uses.
-const grayShadings = (
-  scan: MaskScan,
-  resources: PdfDictionaryEntries,
-  plans: ReadonlyArray<GrayShadingPlan>,
-  discarded: Array<PdfReference>,
-): PdfDictionaryEntries => {
-  const original = scan.internals.objects.deref(resources.get(SHADING));
-  if (original?.kind !== 'dictionary') {
-    throw new ValidationError('luminosity Shading resources are missing', 'color-space');
-  }
-  const shadings = new Entries(original.entries.entries());
-  for (const plan of plans) {
-    const replaced = original.entries.get(plan.name);
-    if (replaced?.kind === 'reference') {
-      discarded.push(replaced);
-    }
-    const shading = scan.internals.objects.deref(replaced);
-    const functionValue =
-      shading?.kind === 'dictionary' ? shading.entries.get(FUNCTION) : shading?.kind === 'stream' ? shading.dictionary.get(FUNCTION) : undefined;
-    if (functionValue !== undefined) {
-      discarded.push(...discardedFunctionObjects(scan.internals, functionValue));
-    }
-    const dictionary = new Entries(plan.dictionary.entries());
-    if (plan.functionPlan !== undefined) {
-      dictionary.set(pdfName('Function').bytes, writeGrayFunction(scan, plan.functionPlan));
-    }
-    const object = plan.data === undefined ? pdfDictionary(dictionary) : { kind: 'stream' as const, dictionary, data: plan.data };
-    shadings.set(plan.name, scan.document.object(inMemory(object)));
-  }
-  const oldCategory = resources.get(SHADING);
-  if (oldCategory?.kind === 'reference') {
-    discarded.push(oldCategory);
-  }
-  const mapped = new Entries(resources.entries());
-  mapped.set(SHADING, pdfDictionary(shadings));
-  return mapped;
-};
+/** Writes what a scan planned; each replaced object is discarded, and `deleteDiscarded` keeps the ones that other content still uses. */
+class MaskWriter {
+  private readonly scan: MaskScan;
+  private readonly discarded: Array<PdfReference> = [];
+  private readonly images = new Map<GrayImage, PdfReference>();
+  private readonly forms = new Map<GrayForm, PdfReference>();
+  private readonly shadings = new Map<GrayShading, PdfReference>();
+  /** The new object of each scope that more than one group or form is given, which can hold those forms, and so is numbered before any of them is written. */
+  private readonly scopes = new Map<GrayScope, PdfReference>();
 
-const grayXObjects = (
-  scan: MaskScan,
-  resources: PdfDictionaryEntries,
-  plans: ReadonlyArray<GrayXObjectPlan>,
-  discarded: Array<PdfReference>,
-): PdfDictionaryEntries => {
-  const original = scan.internals.objects.deref(resources.get(XOBJECT));
-  if (original?.kind !== 'dictionary') {
-    throw new ValidationError('luminosity XObjects are missing', 'color-space');
+  constructor(scan: MaskScan) {
+    this.scan = scan;
   }
-  const xobjects = new Entries(original.entries.entries());
-  for (const plan of plans) {
-    const replaced = original.entries.get(plan.name);
-    if (replaced?.kind === 'reference') {
-      discarded.push(replaced);
-    }
-    const dictionary = new Entries(plan.stream.dictionary.entries());
-    if (plan.children.length > 0 || plan.shadings.length > 0) {
-      if (plan.resources === undefined) {
-        throw new ValidationError('luminosity form resources are missing', 'color-space');
-      }
-      let mapped = plan.resources;
-      if (plan.children.length > 0) {
-        mapped = grayXObjects(scan, mapped, plan.children, discarded);
-      }
-      if (plan.shadings.length > 0) {
-        mapped = grayShadings(scan, mapped, plan.shadings, discarded);
-      }
-      const oldResources = dictionary.get(RESOURCES);
-      if (oldResources?.kind === 'reference') {
-        discarded.push(oldResources);
-      }
-      dictionary.set(RESOURCES, pdfDictionary(mapped));
-    }
-    if (plan.stencil !== undefined) {
-      dictionary.set(COLOR_KEY, scan.document.object(inMemory(plan.stencil)));
-    }
-    xobjects.set(plan.name, scan.document.object({ kind: 'stream', dictionary, data: memoryStreamBytes(plan.stream.data) }));
-  }
-  const oldCategory = resources.get(XOBJECT);
-  if (oldCategory?.kind === 'reference') {
-    discarded.push(oldCategory);
-  }
-  const mapped = new Entries(resources.entries());
-  mapped.set(XOBJECT, pdfDictionary(xobjects));
-  return mapped;
-};
 
-// A group stream that is also drawn with Do or as a carrier keeps its own content for that use, so the mask gets the converted group as a new object.
-const applyGroups = (scan: MaskScan, shared: ReadonlySet<number>, discarded: Array<PdfReference>): Map<number, PdfReference> => {
-  const copies = new Map<number, PdfReference>();
-  for (const plan of scan.groups.values()) {
-    const dictionary = new Entries(plan.form.dictionary.entries());
-    const group = new Entries(plan.group.entries());
-    group.set(COLOR_SPACE, pdfName(plan.outputSpace));
-    const oldGroup = dictionary.get(GROUP);
-    if (oldGroup?.kind === 'reference') {
-      discarded.push(oldGroup);
+  private discard(value: PdfDirectObject | undefined): void {
+    if (value?.kind === 'reference') {
+      this.discarded.push(value);
     }
-    dictionary.set(GROUP, pdfDictionary(group));
+  }
+
+  /**
+   * Makes every mask dictionary follow its group where the document holds it, so that whatever selects it reads it changed, a glyph through the resources of its font as well as a page.
+   * ISO 32000-1:2008, 11.6.5.2, Table 144: G names the group and BC is a colour in its colour space.
+   */
+  masks(copies: ReadonlyMap<MaskGroup, PdfReference>): void {
+    const { document, internals, groups } = this.scan;
+    const edits = new PlaceEdits(document, internals);
+    for (const { place, group, subtype } of this.scan.masks.values()) {
+      const planned = groups.get(groupKey(group, subtype === 'Alpha' ? 'DeviceCMYK' : 'DeviceGray'));
+      const copy = planned === undefined ? undefined : copies.get(planned);
+      const current = planned === undefined ? undefined : dictionaryAt(internals, place);
+      if (planned === undefined || current === undefined) {
+        continue;
+      }
+      const backdrop = planned.outputSpace === 'DeviceGray' ? grayBackdrop(internals, current, planned.backdrop) : undefined;
+      if (copy === undefined && backdrop === undefined) {
+        continue;
+      }
+      const mask = edits.edit(place);
+      if (copy !== undefined) {
+        mask?.set(MASK_GROUP, copy);
+      }
+      if (backdrop !== undefined) {
+        mask?.set(BACKDROP, backdrop);
+      }
+    }
+    edits.write();
+  }
+
+  private shading(plan: GrayShading): PdfReference {
+    let reference = this.shadings.get(plan);
+    if (reference === undefined) {
+      const dictionary = new Entries(plan.dictionary.entries());
+      if (plan.functionPlan !== undefined) {
+        dictionary.set(FUNCTION, writeGrayFunction(this.scan, plan.functionPlan));
+      }
+      const object = plan.data === undefined ? pdfDictionary(dictionary) : { kind: 'stream' as const, dictionary, data: plan.data };
+      reference = this.scan.document.object(inMemory(object));
+      this.shadings.set(plan, reference);
+    }
+    return reference;
+  }
+
+  /** A copy of the category `key` of `resources` with the entries that `replacements` replace, which `reference` writes. */
+  private category<Value>(
+    resources: PdfDictionaryEntries,
+    key: Uint8Array,
+    config: { readonly replacements: Iterable<Replacement<Value>>; readonly reference: (value: Value) => PdfReference },
+  ): PdfDictionaryEntries {
+    const { internals } = this.scan;
+    const value = resources.get(key);
+    const original = internals.objects.deref(value);
+    if (original?.kind !== 'dictionary') {
+      throw new ValidationError('luminosity resources are missing', 'color-space');
+    }
+    chargeItems(original.entries.size);
+    const mapped = new Entries(original.entries.entries());
+    for (const replacement of config.replacements) {
+      if (replacement.value === undefined) {
+        continue;
+      }
+      const replaced = original.entries.get(replacement.name);
+      this.discard(replaced);
+      const functionValue = dictionaryOf(internals.objects.deref(replaced))?.get(FUNCTION);
+      if (functionValue !== undefined) {
+        for (const reference of discardedFunctionObjects(internals, functionValue)) {
+          this.discarded.push(reference);
+        }
+      }
+      mapped.set(replacement.name, config.reference(replacement.value));
+    }
+    this.discard(value);
+    return mapped;
+  }
+
+  private xobject(value: GrayXObject): PdfReference {
+    const reference = value.kind === 'form' ? this.forms.get(value.form) : this.images.get(value.image);
+    if (reference === undefined) {
+      throw new ValidationError('a gray XObject is not planned', 'color-space');
+    }
+    return reference;
+  }
+
+  /** The copy that `scope` gives the groups and forms that use it. */
+  private entries({ resources, xobjects, shadings }: GrayScope): PdfDictionaryEntries {
+    const current = dictionaryAt(this.scan.internals, resources.place) ?? resources.entries;
+    chargeItems(current.size);
+    const mapped = new Entries(current.entries());
+    if (xobjects.size > 0) {
+      mapped.set(XOBJECT, pdfDictionary(this.category(current, XOBJECT, { replacements: xobjects.values(), reference: value => this.xobject(value) })));
+    }
+    if ([...shadings.values()].some(({ value }) => value !== undefined)) {
+      mapped.set(SHADING, pdfDictionary(this.category(current, SHADING, { replacements: shadings.values(), reference: value => this.shading(value) })));
+    }
+    return mapped;
+  }
+
+  private setResources(dictionary: PdfDictionaryEntries, scope: GrayScope | undefined): void {
+    if (scope !== undefined) {
+      this.discard(dictionary.get(RESOURCES));
+      dictionary.set(RESOURCES, this.scopes.get(scope) ?? pdfDictionary(this.entries(scope)));
+    }
+  }
+
+  /** The entries of `reference`'s stream as the document holds them now, with data that Flate alone encodes. */
+  private flateDictionary({ reference, form }: { readonly reference: PdfReference; readonly form?: PdfStream }): PdfDictionaryEntries {
+    const current = dictionaryOf(this.scan.internals.objects.deref(reference)) ?? form?.dictionary;
+    const dictionary = new Entries(current?.entries() ?? []);
     dictionary.set(FILTER, pdfName('FlateDecode'));
     dictionary.delete(DECODE_PARMS);
-    if (plan.resources !== undefined) {
-      const resources = new Entries(plan.resources.entries());
-      if (plan.overprintAdjustments !== undefined && plan.overprintAdjustments > 0 && plan.overprintNames !== undefined) {
-        addOverprintStates(scan.document, resources, plan.overprintNames);
+    return dictionary;
+  }
+
+  /** Writes the gray images, shadings, resources and forms. */
+  grayObjects(): void {
+    const { document, internals, images, forms, scopes } = this.scan;
+    for (const image of images.values()) {
+      if (image === undefined) {
+        continue;
       }
-      addInlineXObjects(scan.document, resources, plan.newInlineImages ?? []);
-      if (plan.grayXObjects !== undefined && plan.grayXObjects.length > 0) {
-        const mapped = grayXObjects(scan, resources, plan.grayXObjects, discarded);
-        const xobjects = mapped.get(XOBJECT);
-        if (xobjects === undefined) {
-          throw new ValidationError('luminosity XObjects are missing', 'color-space');
-        }
-        resources.set(XOBJECT, xobjects);
+      const dictionary = new Entries(image.stream.dictionary.entries());
+      if (image.stencil !== undefined) {
+        dictionary.set(COLOR_KEY, document.object(inMemory(image.stencil)));
       }
-      if (plan.grayShadings !== undefined && plan.grayShadings.length > 0) {
-        const mapped = grayShadings(scan, resources, plan.grayShadings, discarded);
-        const shadings = mapped.get(SHADING);
-        if (shadings === undefined) {
-          throw new ValidationError('luminosity Shading resources are missing', 'color-space');
-        }
-        resources.set(SHADING, shadings);
-      }
-      const oldResources = dictionary.get(RESOURCES);
-      if (oldResources?.kind === 'reference') {
-        discarded.push(oldResources);
-      }
-      dictionary.set(RESOURCES, pdfDictionary(resources));
+      this.images.set(image, document.object({ kind: 'stream', dictionary, data: memoryStreamBytes(image.stream.data) }));
     }
-    const stream: PdfStream = { kind: 'stream', dictionary, data: plan.data };
-    if (shared.has(plan.reference.objectNumber)) {
-      copies.set(plan.reference.objectNumber, scan.document.object(inMemory(stream)));
-    } else {
-      scan.document.set(plan.reference, inMemory(stream));
+    for (const form of forms.values()) {
+      this.forms.set(form, document.object({ kind: 'null' }));
+    }
+    const shared = [...scopes.values()].filter(({ users }) => users > 1);
+    for (const scope of shared) {
+      this.scopes.set(scope, document.object({ kind: 'null' }));
+    }
+    for (const scope of shared) {
+      const reference = this.scopes.get(scope);
+      if (reference !== undefined) {
+        document.set(reference, pdfDictionary(this.entries(scope)));
+      }
+    }
+    for (const [form, reference] of this.forms) {
+      const dictionary = this.flateDictionary(form);
+      const group = internals.objects.deref(dictionary.get(GROUP));
+      if (group?.kind === 'dictionary' && group.entries.has(COLOR_SPACE)) {
+        const attributes = new Entries(group.entries.entries());
+        attributes.set(COLOR_SPACE, pdfName('DeviceGray'));
+        dictionary.set(GROUP, pdfDictionary(attributes));
+      }
+      this.setResources(dictionary, form.scope);
+      document.set(reference, { kind: 'stream', dictionary, data: memoryStreamBytes(form.data) });
     }
   }
-  return copies;
+
+  private cmykResources(plan: CmykGroup): PdfDictionaryEntries {
+    const { document, internals } = this.scan;
+    const resources = new Entries((dictionaryAt(internals, plan.resources.place) ?? plan.resources.entries).entries());
+    if (plan.colorSpaces !== undefined) {
+      resources.set(COLOR_SPACE_ENTRY, pdfDictionary(plan.colorSpaces));
+    }
+    if (plan.overprintNames !== undefined) {
+      addOverprintStates(document, resources, plan.overprintNames);
+    }
+    addInlineXObjects(document, resources, plan.newInlineImages);
+    return resources;
+  }
+
+  // A group stream that is also drawn with Do or as a carrier keeps its own content for that use, so the mask gets the converted group as a new object; copies are written first, from the entries that the group itself then loses.
+  groups(copies: ReadonlyMap<MaskGroup, PdfReference>): void {
+    const inPlace = [...this.scan.groups.values()].filter(plan => !copies.has(plan));
+    for (const plan of [...copies.keys(), ...inPlace]) {
+      const dictionary = this.flateDictionary(plan);
+      const group = new Entries(plan.group.entries());
+      group.set(COLOR_SPACE, pdfName(plan.outputSpace));
+      this.discard(dictionary.get(GROUP));
+      dictionary.set(GROUP, pdfDictionary(group));
+      if (plan.outputSpace === 'DeviceGray') {
+        this.setResources(dictionary, plan.scope);
+      } else {
+        this.discard(dictionary.get(RESOURCES));
+        dictionary.set(RESOURCES, pdfDictionary(this.cmykResources(plan)));
+      }
+      this.scan.document.set(copies.get(plan) ?? plan.reference, inMemory({ kind: 'stream', dictionary, data: plan.data }));
+    }
+  }
+
+  finish(): void {
+    deleteDiscarded(this.scan.document, this.scan.internals, this.discarded);
+    this.scan.internals.objects.requireFullRewrite('color-conversion');
+  }
+}
+
+const preparation = (scan: MaskScan): LuminosityPreparation => {
+  const groups = [...scan.groups.values()];
+  const drawn = drawnObjects(scan);
+  // The object itself becomes the group of its luminosity masks unless something draws it, and of its alpha masks unless a luminosity mask also reads it.
+  const copied = ({ reference: { objectNumber }, outputSpace }: MaskGroup): boolean =>
+    drawn.has(objectNumber) ||
+    scan.carriers.has(objectNumber) ||
+    (outputSpace === 'DeviceCMYK' && (scan.kept.has(objectNumber) || scan.groups.has(groupKey(objectNumber, 'DeviceGray'))));
+  return {
+    groupNumbers: new Set([...groups.flatMap(plan => (copied(plan) ? [] : [plan.reference.objectNumber])), ...scan.kept]),
+    changed: groups.length,
+    kept: scan.kept.size,
+    approximated: scan.approximated.size,
+    refusal: scan.refusals[0],
+    apply() {
+      if (groups.length === 0) {
+        return;
+      }
+      const copies = new Map(groups.flatMap(plan => (copied(plan) ? [[plan, scan.document.object({ kind: 'null' })] as const] : [])));
+      const writer = new MaskWriter(scan);
+      // The masks inside a group are changed before its resources are copied, so that the copies hold them changed.
+      writer.masks(copies);
+      writer.grayObjects();
+      writer.groups(copies);
+      writer.finish();
+    },
+  };
 };
 
-const applyResources = (scan: MaskScan, copies: ReadonlyMap<number, PdfReference>, discarded: Array<PdfReference>): void => {
-  const grouped = new Map<number, Array<MaskResource>>();
-  for (const plan of scan.resources) {
-    if (!plan.changesMask && !copies.has(plan.group)) {
-      continue;
-    }
-    const list = grouped.get(plan.owner.objectNumber) ?? [];
-    list.push(plan);
-    grouped.set(plan.owner.objectNumber, list);
-  }
-  for (const group of grouped.values()) {
-    const [first] = group;
-    if (first === undefined) {
-      continue;
-    }
-    const original = scan.internals.objects.deref(first.resources.get(EXT_G_STATE));
-    if (original?.kind !== 'dictionary') {
-      throw new ValidationError('ExtGState resources are missing', 'color-space');
-    }
-    const states = new Entries(original.entries.entries());
-    for (const plan of group) {
-      const state = new Entries(plan.state.entries());
-      const oldMask = state.get(MASK);
-      if (oldMask?.kind === 'reference') {
-        discarded.push(oldMask);
-      }
-      const mask = new Entries(plan.mask.entries());
-      const copy = copies.get(plan.group);
-      if (copy !== undefined) {
-        mask.set(MASK_GROUP, copy);
-      }
-      state.set(MASK, pdfDictionary(mask));
-      const oldState = original.entries.get(plan.stateName);
-      if (oldState?.kind === 'reference') {
-        discarded.push(oldState);
-      }
-      states.set(plan.stateName, pdfDictionary(state));
-    }
-    const resources = new Entries(first.resources.entries());
-    const oldStates = resources.get(EXT_G_STATE);
-    if (oldStates?.kind === 'reference') {
-      discarded.push(oldStates);
-    }
-    resources.set(EXT_G_STATE, pdfDictionary(states));
-    const owner = scan.document.get(first.owner);
-    if (owner.kind === 'dictionary') {
-      const oldResources = owner.entries.get(RESOURCES);
-      if (oldResources?.kind === 'reference') {
-        discarded.push(oldResources);
-      }
-      owner.entries.set(RESOURCES, pdfDictionary(resources));
-      scan.document.set(first.owner, owner);
-    } else if (owner.kind === 'stream') {
-      const dictionary = new Entries(owner.dictionary.entries());
-      const oldResources = dictionary.get(RESOURCES);
-      if (oldResources?.kind === 'reference') {
-        discarded.push(oldResources);
-      }
-      dictionary.set(RESOURCES, pdfDictionary(resources));
-      scan.document.set(first.owner, { kind: 'stream', dictionary, data: owner.data });
-    }
-  }
-};
-
-/** Prepares RGB luminosity masks before any document edits are made. */
+/** Plans the conversion of RGB soft-mask groups, which is applied once every content is visited, so that nothing is written before the masks are refused or planned. */
 // ISO 32000-1:2008, 11.6.5.2, Table 144: a Luminosity soft mask derives values from its transparency group and the BC backdrop colour.
-export const prepareLuminosityMasks = (document: LoadedDocument, options: RewriteColorOptions): LuminosityPreparation => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+export const luminosityScan = (document: LoadedDocument, internals: DocumentInternals, options: RewriteColorOptions): LuminosityScan => {
   const scan: MaskScan = {
     document,
     internals,
     options,
     groups: new Map(),
-    resources: [],
+    masks: new Map(),
     kept: new Set(),
     approximated: new Set(),
-    seenForms: new Set(),
-    seenCarriers: new Set(),
+    carriers: new Set(),
+    pages: [],
     draws: new Map(),
     refusals: [],
+    spaces: spaceCache(),
+    grays: new Map(),
+    scopes: new Map(),
+    forms: new Map(),
+    images: new Map(),
+    shadings: new Map(),
   };
-  const pages: Array<number> = [];
-  for (let page = 0; page < document.pageCount; page++) {
-    const entry = internals.pages[page];
-    if (entry === undefined) {
-      throw new ValidationError('page entry is missing', 'color-space');
-    }
-    pages.push(entry.reference.objectNumber);
-    const content = pageContent(internals, entry);
-    if (content.problems.length > 0) {
-      throw new ValidationError('page content cannot be read', 'color-operator');
-    }
-    const resources = document.page(page).resources();
-    scanContent(scan, { owner: entry.reference, resources, content: content.streams });
-    scanForms(scan, resources);
-    scanPatterns(scan, resources);
-    scanGlyphs(scan, resources);
-    scanAppearances(scan, entry.reference, resources);
-    const unreadable = walkResources(internals, entry, {
-      resources: pdfDictionary(resources),
-      visit: visit => {
-        scanForms(scan, visit.resources);
-        scanPatterns(scan, visit.resources);
-        scanGlyphs(scan, visit.resources);
-      },
-    });
-    if (unreadable.length > 0) {
-      throw new ValidationError('mask carriers cannot be read', 'unreadable-resource');
-    }
-  }
-  const drawn = drawnObjects(scan, [...pages, ...scan.seenCarriers]);
-  const shared = new Set([...scan.groups.keys()].filter(number => drawn.has(number) || scan.seenCarriers.has(number)));
   return {
-    groupNumbers: new Set([...[...scan.groups.keys()].filter(number => !shared.has(number)), ...scan.kept]),
-    changed: scan.groups.size,
-    kept: scan.kept.size,
-    approximated: scan.approximated.size,
-    refusal: scan.refusals[0],
-    apply() {
-      if (scan.groups.size === 0) {
-        return;
-      }
-      const discarded: Array<PdfReference> = [];
-      const copies = applyGroups(scan, shared, discarded);
-      applyResources(scan, copies, discarded);
-      deleteDiscarded(document, internals, discarded);
-      internals.objects.requireFullRewrite('color-conversion');
+    visitor: {
+      content: content => {
+        visitContent(scan, content);
+      },
+      state: state => {
+        visitState(scan, state);
+      },
     },
+    prepare: () => preparation(scan),
   };
 };

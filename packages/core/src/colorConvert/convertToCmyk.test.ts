@@ -9,6 +9,7 @@ import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB2014.icc?icc-bytes';
 import syntheticCmykBytes from '../../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
 import { pdfDate } from '../date/pdfDate.ts';
+import { createBudget } from '../document/budget.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -666,6 +667,17 @@ describe('refused shading functions', () => {
 });
 
 const resolved = (document: LoadedDocument, value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? document.get(value) : value);
+
+// What the dictionary or stream `holder` holds under the first of `keys`, or what that holds under the next, and so on.
+const entryAt = (document: LoadedDocument, holder: PdfDirectObject | undefined, keys: ReadonlyArray<string>): PdfDirectObject | undefined => {
+  let value = holder;
+  for (const key of keys) {
+    const found = resolved(document, value);
+    const entries = found?.kind === 'stream' ? found.dictionary : found?.kind === 'dictionary' ? found.entries : undefined;
+    value = entries?.get(pdfName(key).bytes);
+  }
+  return value;
+};
 
 // The decoded content of a stream object, as text.
 const streamText = (document: LoadedDocument, number: number): string => {
@@ -1578,6 +1590,193 @@ describe('luminosity soft masks', () => {
       }
     };
     expect([outcome(declared), outcome(declared - 1)]).toStrictEqual([reached, 'ResourceLimitError max-image-bytes']);
+  });
+
+  const FORM = '/Type/XObject/Subtype/Form/BBox[0 0 10 10]';
+
+  // Each of 30 forms draws the next under two names, so 2 to the 30 paths lead to the last.
+  it('converts each form that a mask draws once however many paths lead to it', () => {
+    const levels = 30;
+    const forms = Array.from({ length: levels }, (_, index) => {
+      const next = `${String(11 + index)} 0 R`;
+      const last = index === levels - 1;
+      return { number: 10 + index, body: streamBody(`${FORM}/Resources<</XObject<</A ${next}/B ${next}>>>>`, last ? '1 0 0 rg 0 0 1 1 re f' : '/A Do /B Do') };
+    });
+    const document = loadDocument(documentBytes([maskPage], [maskGroup('/XObject<</A 10 0 R/B 10 0 R>>', '/A Do /B Do'), ...forms]));
+    convertToCmyk(document, cmykOptions);
+    const contents: Array<string> = [];
+    const same: Array<boolean> = [];
+    let holder = 6;
+    for (let level = 0; level < levels; level++) {
+      const [first, second] = ['A', 'B'].map(name => entryAt(document, pdfReference(holder, 0), ['Resources', 'XObject', name]));
+      if (first?.kind !== 'reference' || second?.kind !== 'reference') {
+        throw new Error(`level ${String(level)} names no forms`);
+      }
+      same.push(first.objectNumber === second.objectNumber);
+      holder = first.objectNumber;
+      contents.push(streamText(document, holder));
+    }
+    expect([contents, same]).toStrictEqual([
+      [...Array.from({ length: levels - 1 }, () => '/A Do /B Do'), '0.3 g 0 0 1 1 re f'],
+      Array.from({ length: levels }, () => true),
+    ]);
+  });
+
+  // Form 10 starts a chain of `depth` forms, which form 9 draws one level deeper after the group has drawn it.
+  it.each([
+    ['converts', 6, 'converted'],
+    ['refuses', 7, 'ResourceLimitError max-nesting'],
+  ])('%s a chain of %i forms drawn again one level deeper under a nesting limit of 8', (_, depth, expected) => {
+    const chain = Array.from({ length: depth }, (_item, index) => ({
+      number: 10 + index,
+      body: streamBody(`${FORM}/Resources<</XObject<</Fm ${String(11 + index)} 0 R>>>>`, index === depth - 1 ? '1 0 0 rg' : '/Fm Do'),
+    }));
+    const objects = [
+      maskGroup('/XObject<</A 10 0 R/B 9 0 R>>', '/A Do /B Do'),
+      { number: 9, body: streamBody(`${FORM}/Resources<</XObject<</Fm 10 0 R>>>>`, '/Fm Do') },
+      ...chain,
+    ];
+    let outcome = 'converted';
+    try {
+      convertToCmyk(loadDocument(documentBytes([maskPage], objects), { maxNesting: 8 }), cmykOptions);
+    } catch (error: unknown) {
+      outcome = error instanceof ResourceLimitError ? `${error.name} ${error.reason}` : String(error);
+    }
+    expect(outcome).toBe(expected);
+  });
+
+  it('gives the forms of a mask that share one Resources one gray copy of it, in which each image they draw is converted once', () => {
+    const document = loadDocument(
+      documentBytes(
+        [maskPage],
+        [
+          maskGroup('/XObject<</A 10 0 R/B 11 0 R>>', '/A Do /B Do'),
+          { number: 10, body: streamBody(`${FORM}/Resources 12 0 R`, '/Im Do') },
+          { number: 11, body: streamBody(`${FORM}/Resources 12 0 R`, '/Im Do /Same Do') },
+          { number: 12, body: '<</XObject<</Im 9 0 R/Same 9 0 R/Other 13 0 R>>>>' },
+          maskImage,
+          { ...maskImage, number: 13 },
+        ],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const [first, second] = ['A', 'B'].map(name => maskResource(document, 'XObject', name).entries.get(pdfName('Resources').bytes));
+    const names = ['Im', 'Same', 'Other'].map(name => entryAt(document, first, ['XObject', name]));
+    expect(first?.kind).toBe('reference');
+    expect(second).toStrictEqual(first);
+    expect(names[1]).toStrictEqual(names[0]);
+    expect([names[0]?.kind === 'reference' && names[0].objectNumber > 100, names[2]]).toStrictEqual([true, pdfReference(13, 0)]);
+  });
+
+  // GT is a state without a mask, so selecting it instead costs what reading the content does.
+  it.each([
+    ['converts', '/DeviceRGB'],
+    ['keeps', '[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]'],
+  ])('reads the group of a mask whose space it %s once however often content selects the mask', (_, space) => {
+    const spent = (state: string): number => {
+      const page = {
+        resources: `/ExtGState<</GS<</SMask<</S/Luminosity/G 6 0 R>>>>/GT<</LW 1>>>>`,
+        content: `/GS gs ${`/${state} gs `.repeat(20)}0 0 10 10 re f`,
+      };
+      const group = { number: 6, body: maskGroup('', '0 1 0 rg 0 0 10 10 re f '.repeat(100)).body.replace('/CS/DeviceRGB', `/CS${space}`) };
+      const document = loadDocument(documentBytes([page], [group]));
+      const budget = createBudget([document]);
+      budget.run(() => convertToCmyk(document, cmykOptions));
+      return budget.processedBytes.spent;
+    };
+    expect(spent('GS')).toBe(spent('GT'));
+  });
+
+  // ISO 32000-1:2008, 9.6.5, Table 112: a glyph looks its names up in the Resources of its font, not in its own stream.
+  it.each([
+    ['the Resources of its font', '/Resources<<STATES>>', '', ['Resources', 'ExtGState', 'GS']],
+    ['an indirect Resources of its font', '/Resources 12 0 R', '', ['Resources', 'ExtGState', 'GS']],
+    ['the resources of the page', '', '/ExtGState<</GS 7 0 R>>', undefined],
+  ])('converts a soft mask that a Type 3 glyph selects from %s where the glyph finds it', (_, fontResources, pageResources, path) => {
+    const states = '/ExtGState<</GS 7 0 R>>';
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: `${pageResources}/Font<</F 8 0 R>>/XObject<</Fx 6 0 R>>`, content: 'BT /F 1 Tf (A) Tj ET /Fx Do' }],
+        [
+          maskGroup('', '0 1 0 rg 0 0 10 10 re f'),
+          { number: 7, body: '<</SMask<</S/Luminosity/G 6 0 R/BC[0 1 0]>>>>' },
+          {
+            number: 8,
+            body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A 9 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]${fontResources.replace('STATES', states)}>>`,
+          },
+          { number: 9, body: streamBody('', '1 0 d0 /GS gs 0 g 0 0 1 1 re f') },
+          { number: 12, body: `<<${states}>>` },
+        ],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const state =
+      path === undefined ? entryAt(document, pdfDictionary(document.page(0).resources()), ['ExtGState', 'GS']) : entryAt(document, pdfReference(8, 0), path);
+    const group = entryAt(document, state, ['SMask', 'G']);
+    if (group?.kind !== 'reference') {
+      throw new Error('the soft mask has no group reference');
+    }
+    // The page draws the group too, so the mask reads a gray copy of it, and its backdrop is one gray value.
+    expect([group.objectNumber > 100, streamText(document, group.objectNumber), entryAt(document, state, ['SMask', 'BC'])]).toStrictEqual([
+      true,
+      '0.59 g 0 0 10 10 re f',
+      pdfArray([pdfReal(0.59)]),
+    ]);
+    const glyph = document.get(pdfReference(9, 0));
+    expect(glyph.kind === 'stream' && glyph.dictionary.has(pdfName('Resources').bytes)).toBe(false);
+  });
+
+  // A group that becomes DeviceGray takes the masks of every state that names it along, selected or not, as its colour space is that of their backdrops (11.6.5.2, Table 144).
+  it('converts the backdrop of a mask that no content selects when another mask converts its group', () => {
+    const page = { ...maskPage, resources: '/ExtGState<</GS<</SMask<</S/Luminosity/G 6 0 R>>>>/Unused<</SMask 7 0 R>>>>' };
+    const document = loadDocument(
+      documentBytes([page], [maskGroup('', '0 1 0 rg 0 0 10 10 re f'), { number: 7, body: '<</S/Luminosity/G 6 0 R/BC[0 1 0]>>' }]),
+    );
+    convertToCmyk(document, cmykOptions);
+    const mask = document.get(pdfReference(7, 0));
+    expect(mask.kind === 'dictionary' ? mask.entries.get(pdfName('BC').bytes) : undefined).toStrictEqual(pdfArray([pdfReal(0.59)]));
+  });
+
+  it('gives an alpha mask a DeviceCMYK copy of a group that a luminosity mask reads in gray', () => {
+    const page = {
+      resources: '/ExtGState<</A<</SMask 7 0 R>>/L<</SMask 8 0 R>>>>',
+      content: 'q /A gs 0 0 10 10 re f Q /L gs 0 0 10 10 re f',
+    };
+    const objects = [
+      maskGroup('/XObject<</Im 9 0 R>>', '0 1 0 rg 0 0 10 10 re f /Im Do'),
+      { number: 7, body: '<</S/Alpha/G 6 0 R>>' },
+      { number: 8, body: '<</S/Luminosity/G 6 0 R>>' },
+      maskImage,
+    ];
+    const document = loadDocument(documentBytes([page], objects));
+    convertToCmyk(document, cmykOptions);
+    const [alpha, luminosity] = [7, 8].map(number => {
+      const group = entryAt(document, pdfReference(number, 0), ['G']);
+      const space = entryAt(document, group, ['Resources', 'XObject', 'Im', 'ColorSpace']);
+      return group?.kind === 'reference' ? [streamText(document, group.objectNumber), space] : group;
+    });
+    expect([alpha, luminosity]).toStrictEqual([
+      [`${pageCmyk('rg', '0 1 0')}k 0 0 10 10 re f /Im Do`, pdfName('DeviceCMYK')],
+      ['0.59 g 0 0 10 10 re f /Im Do', pdfName('DeviceGray')],
+    ]);
+  });
+
+  // Every form names the resource dictionary that names them all, so going through them must neither nest once for each nor go through that dictionary again for each.
+  it.each([
+    ['without Resources', ''],
+    ['whose Resources name them all again', '/Resources 6 0 R'],
+  ])('converts a page of 10,000 forms %s', (_, own) => {
+    const forms = Array.from({ length: 10_000 }, (_item, index) => ({
+      number: 1000 + index,
+      body: streamBody(`${FORM}${own}${index === 9999 ? '/Group<</S/Transparency/CS/DeviceRGB>>' : ''}`, '0 0 9 9 re f'),
+    }));
+    const named = forms.map(({ number }, index) => `/F${String(index)} ${String(number)} 0 R`).join('');
+    const names = [
+      { number: 5, body: `<<${named}>>` },
+      { number: 6, body: '<</XObject 5 0 R>>' },
+    ];
+    const document = loadDocument(documentBytes([{ resources: '/XObject 5 0 R', content: '/F0 Do' }], [...names, ...forms]));
+    expect(convertTransparencyGroups(document, { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) }).groups).toBe(1);
   });
 
   const alphaPage = { resources: '/ExtGState<</GS<</SMask<</S/Alpha/G 6 0 R>>>>>>', content: '/GS gs 0 0 10 10 re f' };
