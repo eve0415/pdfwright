@@ -98,7 +98,7 @@ export const knownFilterName = (bytes: Uint8Array): string | undefined => {
 /** The most filters that decode a stream's data as a stream, so that the stages, which nest one in another, stay within any runtime's call stack. */
 export const MAX_FILTER_STAGES = 32;
 
-/** The most items a stream's Filter or DecodeParms array may hold: MAX_FILTER_STAGES filters that decode and the identity Crypt filter, which comes first (ISO 32000-1:2008, 7.4.10). */
+/** The most items of a Filter or DecodeParms array that a chain decoded as a stream needs: MAX_FILTER_STAGES filters that decode and the identity Crypt filter, which comes first (ISO 32000-1:2008, 7.4.10). */
 export const MAX_FILTER_ENTRIES: number = MAX_FILTER_STAGES + 1;
 
 // The most bytes of a filter's name an error quotes.
@@ -108,13 +108,8 @@ const direct: Deref = item => item;
 
 type ItemMeter = Pick<WorkMeter, 'charge'>;
 
-// CWE-770: any number of streams can name one Filter or DecodeParms array, and each decode reads every item of it again, so an array is refused past MAX_FILTER_ENTRIES before its items are read, and each item is charged as an item read again is.
-const asList = (
-  entry: 'Filter' | 'DecodeParms',
-  value: PdfDirectObject | undefined,
-  deref: Deref,
-  meter: ItemMeter | undefined,
-): Array<PdfObject | undefined> => {
+// CWE-770: any number of streams can name one Filter or DecodeParms array, and each decode reads every item of it again, so each item is charged as an item read again is, before any is read. ISO 32000-1:2008, 7.3.8.2, Table 5 sets no limit on their number.
+const asList = (value: PdfDirectObject | undefined, deref: Deref, meter: ItemMeter | undefined): Array<PdfObject | undefined> => {
   const resolved = deref(value);
   if (resolved === undefined || resolved.kind === 'null') {
     return [];
@@ -123,12 +118,6 @@ const asList = (
     return [resolved];
   }
   const { items } = resolved;
-  if (items.length > MAX_FILTER_ENTRIES) {
-    throw new ResourceLimitError(
-      'render-filter-stages',
-      `a stream's ${entry} array has ${String(items.length)} items, more than ${String(MAX_FILTER_ENTRIES)}`,
-    );
-  }
   meter?.charge(items.length * VALUE_WEIGHT);
   return items.map(item => deref(item));
 };
@@ -144,8 +133,8 @@ interface FilterLink {
  * Validation happens after resolving these entries. The items are charged to `meter`, unless the caller has charged them.
  */
 const resolveFilterChain = (stream: PdfStream, deref: Deref, meter: ItemMeter | undefined): ReadonlyArray<FilterLink> => {
-  const filters = asList('Filter', stream.dictionary.get(FILTER), deref, meter);
-  const parameters = asList('DecodeParms', stream.dictionary.get(DECODE_PARMS), deref, meter);
+  const filters = asList(stream.dictionary.get(FILTER), deref, meter);
+  const parameters = asList(stream.dictionary.get(DECODE_PARMS), deref, meter);
   return filters.map((filter, index) => ({ filter, parameters: parameters[index] }));
 };
 
@@ -225,7 +214,7 @@ export const readStreamFilterChain = (stream: PdfStream, deref: Deref, spell: (b
 
 /**
  * Reads the stream's filter names and parameter dictionaries, each the stream's own rather than a copy, without following values that a decoder would use.
- * A Filter or DecodeParms array of more than MAX_FILTER_ENTRIES items throws ResourceLimitError `render-filter-stages` before its items are read. Each item is charged VALUE_WEIGHT to `meter`, and a name that names no filter, which is given whole, its bytes.
+ * Each item of a Filter or DecodeParms array is charged VALUE_WEIGHT to `meter`, and a name that names no filter, which is given whole, its bytes.
  */
 export const borrowStreamFilters = (stream: PdfStream, deref: Deref, meter: Pick<WorkMeter, 'charge'>): ReadonlyArray<StreamFilter> => {
   const spell: Spell = bytes => {
@@ -392,7 +381,7 @@ const decodeAllFilters = (stream: PdfStream, input: StreamBytes, context: Decode
 /**
  * Decodes a stream's data through the filters its dictionary names; ISO 32000-1:2008, 7.3.8.2, Table 5, Filter: "Multiple filters shall be specified in the order in which they are to be applied."
  * Filter, DecodeParms, their items and the decode parameters are read through the context's `deref`, one step each, before any filter runs; a malformed filter throws ParseError `stream-filter` when the decode reaches it, and so does a predictor parameter outside ISO 32000-1:2008, 7.4.4.3, Table 8, before the filter reads its data.
- * Filters that are not implemented throw UnsupportedFeatureError; decoded output above maxDecodedBytes throws ResourceLimitError, and so does a Filter or DecodeParms array of more than MAX_FILTER_ENTRIES items, `render-filter-stages`, before its items are read.
+ * Filters that are not implemented throw UnsupportedFeatureError; decoded output above maxDecodedBytes throws ResourceLimitError. Each filter reads the whole output of the one before it, so a chain can be as long as the charge for its items allows.
  * The raw data, each item of such an array and each filter's output, including output produced before a failure, are charged to the context's meter, whose exhaustion throws ResourceLimitError `max-processed-bytes`.
  */
 export const decodeStreamBytes = (stream: PdfStream, context: DecodeContext): StreamBytes => {

@@ -206,7 +206,7 @@ DCTDecode, JPXDecode, CCITTFaxDecode and JBIG2Decode throw `UnsupportedFeatureEr
 
 In `'stop'` mode the whole chain is checked before any filter is applied. The same checks apply to the filters before and after the image filter.
 
-In either mode a `Filter` or `DecodeParms` array of more than 33 items, 32 filters that decode and the identity Crypt filter, throws `ResourceLimitError` with reason `render-filter-stages` before its items are read.
+In either mode a chain can name any number of filters. Each item of a `Filter` or `DecodeParms` array is charged 128 processed bytes before it is read, as is each value of a parameter dictionary copied into `remainingFilters`.
 
 ### Errors
 
