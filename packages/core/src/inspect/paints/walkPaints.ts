@@ -21,6 +21,7 @@ import type { HeldAccount } from '../../operation/heldBytes.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
 import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 
+import { sameBytes } from '../../bytes/compareBytes.ts';
 import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
 import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
@@ -351,15 +352,42 @@ interface ReadSpace {
   readonly ranges: ReadonlyArray<number>;
 }
 
-const sameColour = (left: PaintColour | undefined, right: PaintColour | undefined): boolean =>
-  left === right ||
-  (left !== undefined &&
-    right !== undefined &&
-    JSON.stringify(left.space) === JSON.stringify(right.space) &&
-    left.components.length === right.components.length &&
+// The name bytes behind each Separation and DeviceN space described, which its `colorantBytes` copies at each read.
+const nameBytesOf = new WeakMap<PaintColorSpace, ReadonlyArray<Uint8Array>>();
+
+const sameNames = (left: ReadonlyArray<Uint8Array>, right: ReadonlyArray<Uint8Array>): boolean =>
+  left.length === right.length &&
+  left.every((name, index) => {
+    const other = right[index];
+    if (other?.length !== name.length) {
+      return false;
+    }
+    currentMeter().charge(name.length);
+    return sameBytes(name, other);
+  });
+
+const sameSpace = (left: PaintColorSpace, right: PaintColorSpace): boolean => {
+  if (left.family === 'ICCBased' && right.family === 'ICCBased') {
+    return left.components === right.components;
+  }
+  return left === right || (left.family === right.family && sameNames(nameBytesOf.get(left) ?? [], nameBytesOf.get(right) ?? []));
+};
+
+// The components and names are charged as they are compared (CWE-770).
+const sameColour = (left: PaintColour | undefined, right: PaintColour | undefined): boolean => {
+  if (left === undefined || right === undefined || left === right) {
+    return left === right;
+  }
+  if (left.components.length !== right.components.length || left.substituted !== right.substituted) {
+    return false;
+  }
+  chargeItems(left.components.length);
+  return (
     left.components.every((value, index) => value === right.components[index]) &&
-    left.substituted === right.substituted &&
-    sameColour(left.alternate, right.alternate));
+    sameSpace(left.space, right.space) &&
+    sameColour(left.alternate, right.alternate)
+  );
+};
 
 const freezeSource = (source: ContentSource): PaintSource => {
   switch (source.kind) {
@@ -482,6 +510,7 @@ class PaintWalker<G extends object, E extends object> {
   private readonly blended = new WeakMap<Outcome, Outcome>();
   private readonly transferred = new WeakMap<Outcome, Outcome>();
   private readonly contested = new WeakMap<Outcome, Outcome>();
+  private readonly comparedColours = new WeakMap<PaintColour, WeakMap<PaintColour, boolean>>();
   // With `PaintExtension.fullTints`, the colour at tint 1.0 that goes with each colour `colourIn` resolved in a Separation space, the alternate the space's tint transform gives at 1.0, and with each alternate colour resolved beside one, the alternate space's colour at 1.0.
   private readonly fullTintOf: WeakMap<PaintColour, PaintColour | undefined> | undefined;
   // The alternate colour at tint 1.0 of each Separation space object under each resource chain, dropped at an edit, which can change the tint transform a kept one read.
@@ -777,13 +806,15 @@ class PaintWalker<G extends object, E extends object> {
         return undefined;
       }
       const { bytes } = name;
-      return Object.freeze({
+      const space: PaintColorSpace = Object.freeze({
         family,
         colorant: colorantText(bytes),
         get colorantBytes(): Uint8Array {
           return copiedBytes(bytes, 'the bytes of a colorant name');
         },
       });
+      nameBytesOf.set(space, [bytes]);
+      return space;
     }
     if (family === 'DeviceN') {
       const array = this.read(second);
@@ -796,13 +827,18 @@ class PaintWalker<G extends object, E extends object> {
       if (names.length === 0 || !names.every(name => name?.kind === 'name')) {
         return undefined;
       }
-      return Object.freeze({
+      const space: PaintColorSpace = Object.freeze({
         family,
         colorants: Object.freeze(names.map(({ bytes }) => colorantText(bytes))),
         get colorantBytes(): ReadonlyArray<Uint8Array> {
           return names.map(({ bytes }) => copiedBytes(bytes, 'the bytes of a colorant name'));
         },
       });
+      nameBytesOf.set(
+        space,
+        names.map(({ bytes }) => bytes),
+      );
+      return space;
     }
     return undefined;
   }
@@ -1142,6 +1178,21 @@ class PaintWalker<G extends object, E extends object> {
     return outcome;
   }
 
+  // Whether two colours are the same, compared once however many paints of a run of text share them.
+  private sameColours(left: PaintColour, right: PaintColour): boolean {
+    let byRight = this.comparedColours.get(left);
+    let same = byRight?.get(right);
+    if (same === undefined) {
+      same = sameColour(left, right);
+      if (byRight === undefined) {
+        byRight = new WeakMap();
+        this.comparedColours.set(left, byRight);
+      }
+      byRight.set(right, same);
+    }
+    return same;
+  }
+
   // The colour space use an event's own space at `owner` paints in: a d1 glyph procedure's paints in the current colour are in the fill colour of the text (Table 113).
   private useOf(event: PaintEvent, owner: number): ColorSpaceUse | undefined {
     return event.context.colour === 'd1-glyph' && CURRENT_COLOUR.has(event.kind) ? event.state.fill : event.colorSpaces[owner];
@@ -1250,7 +1301,7 @@ class PaintWalker<G extends object, E extends object> {
         const stroked = this.outcomeOf(event, operation, owner, event.state.stroke);
         if (stroked?.mark !== 'colour') {
           outcome = UNRESOLVED;
-        } else if (!sameColour(stroked.colour, outcome.colour)) {
+        } else if (!this.sameColours(stroked.colour, outcome.colour)) {
           outcome = TYPE3_STROKE_COLOUR;
         }
       }

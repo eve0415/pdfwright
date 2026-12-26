@@ -1203,6 +1203,44 @@ describe('patterns and Type 3 glyphs', () => {
     ]);
   });
 
+  // The fill is in the DeviceN space [/Gold/#ff#01] whose second name is not UTF-8, at 1 0.5; the stroke in the space given, written apart from it.
+  it.each([
+    ['the same names and tints', '[/DeviceN[/Gold/#ff#01]/DeviceGray 102 0 R]', '1 0.5', 'colour'],
+    ['another name that is not UTF-8', '[/DeviceN[/Gold/#ff#02]/DeviceGray 102 0 R]', '1 0.5', 'type3-stroke-colour'],
+    ['the names in another order', '[/DeviceN[/#ff#01/Gold]/DeviceGray 102 0 R]', '1 0.5', 'type3-stroke-colour'],
+    ['another tint', '[/DeviceN[/Gold/#ff#01]/DeviceGray 102 0 R]', '1 0.25', 'type3-stroke-colour'],
+    ['one name fewer', '[/DeviceN[/Gold]/DeviceGray 103 0 R]', '1', 'type3-stroke-colour'],
+    ['another family', '[/Separation/Gold/DeviceGray 103 0 R]', '1', 'type3-stroke-colour'],
+  ])('compares the stroke colour of a d1 glyph with the fill colour by %s', (_, stroke, tints, expected) => {
+    const program = { number: 102, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{ pop }') };
+    const single = { number: 103, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ }') };
+    const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', `1000 0 0 0 750 750 d1 ${FILL}`) }, program, single];
+    const resources = `/Font<</T3 100 0 R>>/ColorSpace<</F[/DeviceN[/Gold/#ff#01]/DeviceGray 102 0 R]/S${stroke}>>`;
+    const { paints } = walk({ content: `BT /T3 10 Tf 2 Tr /F cs 1 0.5 scn /S CS ${tints} SCN (a) Tj ET`, resources }, objects);
+    expect(paints.map(paint => (paint.mark === 'unknown' ? paint.unknownBecause : paint.mark))).toStrictEqual([expected]);
+  });
+
+  it('compares the stroke and fill colours of d1 glyphs once for all their paints', () => {
+    // Spaces F and S name 60 components alike; the padding gives every procedure one length, so that only its paints differ.
+    const names = Array.from({ length: 60 }, (_, index) => `/C${String(index + 10)}`).join('');
+    const space = `[/DeviceN[${names}]/DeviceGray 102 0 R]`;
+    const spent = (paints: number, mode: number): number => {
+      const objects = [
+        TYPE3('/a 101 0 R'),
+        { number: 101, body: streamBody('', `1000 0 0 0 750 750 d1 ${'0 0 1 1 re f '.repeat(paints)}`.padEnd(200)) },
+        { number: 102, body: streamBody(`/FunctionType 4/Domain[${'0 1 '.repeat(60)}]/Range[0 1]`, `{ ${'pop '.repeat(59)}}`) },
+      ];
+      const page = {
+        content: `BT /T3 10 Tf ${String(mode)} Tr /F cs /S CS (a) Tj (a) Tj ET`,
+        resources: `/Font<</T3 100 0 R>>/ColorSpace<</F ${space}/S ${space}>>`,
+      };
+      return resolved(textPdfBytes({ pages: [page], objects })).spent;
+    };
+    expect([spent(10, 2), spent(10, 0)]).toStrictEqual([spent(1, 2), spent(1, 0)]);
+    // Render mode 2 also reads the stroke's space, selects its colour and compares the colours, 7,680 bytes each for 60 components, looks 60 tints up and compares the 180 bytes of the names and, at 128 bytes, the component of the alternate colours.
+    expect(spent(1, 2) - spent(1, 0)).toBe(3 * 7680 + 60 + 180 + 128);
+  });
+
   it('reports the paints of a glyph procedure that begins with neither d0 nor d1 as unknown', () => {
     // Table 112: the procedure's "first operator" is "either d0 or d1"; renderers paint such a glyph in differing colours.
     const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1 g 1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f') }];
