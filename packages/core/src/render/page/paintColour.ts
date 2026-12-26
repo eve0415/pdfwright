@@ -21,7 +21,7 @@ import { unreadable } from '../../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { decodeStream } from '../../filter/decodeStream.ts';
 import { pdfFunctionReader } from '../../function/pdfFunction.ts';
-import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { functionEvaluationCost } from '../functionEvaluationCost.ts';
@@ -55,9 +55,15 @@ export type Srgb = readonly [red: number, green: number, blue: number];
 /** The flat colour a coloured tiling pattern and a mesh shading without Background are drawn in. */
 export const MIDDLE_GREY: Srgb = [128, 128, 128];
 
+/** The subject of a pattern's warning and the words that name the pattern in its detail, its resource name by the first 256 bytes a warning quotes. */
+export interface NamedPattern {
+  readonly subject: string;
+  readonly object: string;
+}
+
 /**
  * A shading as one paint draws it: what it draws (ShadingPlan), the Background and BBox of a shading pattern (ShadeOptions), and the one colour it is drawn in where it cannot be drawn point by point, its Function at the middle of its Domain for types 1 to 3 and its Background, or sRGB 128 128 128, for a mesh.
- * For a shading pattern, `toPage` maps the pattern's space to the page's default space, its Matrix followed by the CTM at the start of the pattern's parent content stream (ISO 32000-1:2008, 8.7.2), and `named` gives the subject and words a warning names the pattern by; for a shading `sh` paints both are undefined, and the shading is placed by the CTM in force at the paint.
+ * For a shading pattern, `toPage` maps the pattern's space to the page's default space, its Matrix followed by the CTM at the start of the pattern's parent content stream (ISO 32000-1:2008, 8.7.2), and `named` gives the subject and words a warning names the pattern by, read only for a warning; for a shading `sh` paints both are undefined, and the shading is placed by the CTM in force at the paint.
  */
 export interface ShadingPaint {
   readonly kind: 'shading';
@@ -65,18 +71,18 @@ export interface ShadingPaint {
   readonly options: ShadeOptions;
   readonly flat: Srgb;
   readonly toPage: Matrix | undefined;
-  readonly named: { readonly subject: string; readonly object: string } | undefined;
+  readonly named: (() => NamedPattern) | undefined;
 }
 
 /**
- * A tiling pattern as one paint draws it: the cell the content interpreter draws after the paint, and the one colour it is drawn in where its cell cannot be drawn, sRGB 128 128 128 for a coloured pattern and the colour scn gave in its underlying space for an uncoloured one (ISO 32000-1:2008, 8.7.3.3); `named` gives the subject and words a warning names the pattern by.
+ * A tiling pattern as one paint draws it: the cell the content interpreter draws after the paint, and the one colour it is drawn in where its cell cannot be drawn, sRGB 128 128 128 for a coloured pattern and the colour scn gave in its underlying space for an uncoloured one (ISO 32000-1:2008, 8.7.3.3); `named` gives the subject and words a warning names the pattern by, read only for a warning.
  */
 export interface TilingPaint {
   readonly kind: 'tiling';
   readonly flat: Srgb;
   /** Whether the pattern is uncoloured (PaintType 2), whose cell gives shapes alone, painted in `flat`. */
   readonly uncoloured: boolean;
-  readonly named: { readonly subject: string; readonly object: string };
+  readonly named: () => NamedPattern;
 }
 
 /** The colour a paint's part is drawn in: sRGB, a shading pattern's shading, a tiling pattern, `omitted` where the colorants `omitColorants` names leave it out, or undefined where it paints nothing. */
@@ -252,12 +258,6 @@ interface FunctionReads {
   readonly quiet: FunctionResolver;
 }
 
-// The subject of a pattern warning and the words that name the pattern in its detail.
-interface NamedPattern {
-  readonly subject: string;
-  readonly object: string;
-}
-
 // Where the space a pattern paints in comes from: the space the content interpreter appended to the paint's spaces, if any, or the pattern itself for a space the paint does not list.
 type PaintedSpace = { readonly kind: 'listed'; readonly use: ColorSpaceUse | undefined } | { readonly kind: 'unlisted' };
 
@@ -384,15 +384,15 @@ export class PaintColours {
     return space;
   }
 
-  // How a colour warning names a space, given as a function that the resolver calls only when it needs the name: a ColorSpace resource by its name and reference, `/CS1 (12 0 R)`, or one that is not an indirect object by its name and the content stream of the paint, since streams may each list a different space under one name; a space given by its family name, or written directly in a shading, by that family name; undefined for a space with no family name to name it by.
+  // How a colour warning names a space, given as a function that the resolver calls only when it needs the name, which alone reads its bytes, 256 at most: a ColorSpace resource by its name and reference, `/CS1 (12 0 R)`, or one that is not an indirect object by its name and the content stream of the paint, since streams may each list a different space under one name; a space given by its family name, or written directly in a shading, by that family name; undefined for a space with no family name to name it by.
   private spaceName(use: ColorSpaceUse, event: PaintEvent | undefined): (() => string) | undefined {
     if (use.resourceName !== undefined) {
-      const name = `/${latin1(use.resourceName)}`;
-      const { reference } = use;
+      const { resourceName, reference } = use;
+      const name = (): string => `/${quotedName(resourceName)}`;
       if (reference !== undefined) {
-        return () => `${name} (${referenceSubject(reference)})`;
+        return () => `${name()} (${referenceSubject(reference)})`;
       }
-      return event === undefined ? () => name : () => `${name}, which has no object number, in ${paintStream(this.document, event).description}`;
+      return event === undefined ? name : () => `${name()}, which has no object number, in ${paintStream(this.document, event).description}`;
     }
     const family = use.space?.kind === 'array' ? use.space.items[0] : use.space;
     if (family?.kind !== 'name') {
@@ -462,12 +462,12 @@ export class PaintColours {
     const dictionary = value?.kind === 'stream' ? value.dictionary : dictionaryOf(value);
     const type = numberOf(this.read(dictionary?.get(PATTERN_TYPE)));
     // A pattern is named as the stream whose scn chose it names it; one that is not an indirect object is keyed by the stream that holds the paint, so that its warning is one for that stream.
-    const named = (kind: string): NamedPattern => {
+    const named = (kind: string) => (): NamedPattern => {
       if (pattern.reference !== undefined) {
-        return { subject: referenceSubject(pattern.reference), object: `the ${kind} /${latin1(pattern.name)} (${referenceSubject(pattern.reference)})` };
+        return { subject: referenceSubject(pattern.reference), object: `the ${kind} /${quotedName(pattern.name)} (${referenceSubject(pattern.reference)})` };
       }
       const stream = paintStream(this.document, event);
-      return { subject: `pattern:${stream.key}`, object: `the ${kind} /${latin1(pattern.name)}, which has no object number, in ${stream.description}` };
+      return { subject: `pattern:${stream.key}`, object: `the ${kind} /${quotedName(pattern.name)}, which has no object number, in ${stream.description}` };
     };
     const paintedUse = painted.kind === 'listed' ? painted.use : undefined;
     if (type === 1) {
@@ -519,7 +519,7 @@ export class PaintColours {
     shading: PdfObject | undefined,
     use: ColorSpaceUse,
     resources: PdfDictionaryEntries | undefined,
-    pattern: { readonly toPage: Matrix; readonly named: NamedPattern } | undefined,
+    pattern: { readonly toPage: Matrix; readonly named: () => NamedPattern } | undefined,
     reference: PdfReference | undefined = shading?.kind === 'reference' ? shading : undefined,
     event?: PaintEvent,
   ): ShadingPaint | 'omitted' | undefined {
