@@ -334,6 +334,8 @@ const readTransparency = (chunk: Chunk, header: Header, palette: Uint8Array | un
   // PNG Third Edition, 11.3.1.1: an alpha table for indexed-colour, one grey or RGB sample value otherwise, and no tRNS where the image has an alpha channel.
   const { data, offset } = chunk;
   const { colorType } = header.info;
+  // PNG Third Edition, 11.3.1.1: below 16 bits "the least significant bits are used", and decoders mask the others to 0.
+  const key = (index: number): number => ((data[index] ?? 0) * 256 + (data[index + 1] ?? 0)) % 2 ** header.bitDepth;
   if (colorType === 'indexed') {
     if (palette === undefined || data.length > palette.length / 3) {
       return fail(offset, 'tRNS has more entries than PLTE');
@@ -344,13 +346,13 @@ const readTransparency = (chunk: Chunk, header: Header, palette: Uint8Array | un
     if (data.length !== 2) {
       return fail(offset, 'grey tRNS length is not 2');
     }
-    return { paletteAlpha: undefined, transparentColor: [(data[0] ?? 0) * 256 + (data[1] ?? 0)] };
+    return { paletteAlpha: undefined, transparentColor: [key(0)] };
   }
   if (colorType === 'rgb') {
     if (data.length !== 6) {
       return fail(offset, 'truecolour tRNS length is not 6');
     }
-    return { paletteAlpha: undefined, transparentColor: [0, 2, 4].map(index => (data[index] ?? 0) * 256 + (data[index + 1] ?? 0)) };
+    return { paletteAlpha: undefined, transparentColor: [key(0), key(2), key(4)] };
   }
   return fail(offset, 'tRNS appears in an image with an alpha channel');
 };

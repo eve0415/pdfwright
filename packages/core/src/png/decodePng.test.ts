@@ -600,6 +600,23 @@ describe('converting decoded PNG to 8-bit RGBA', () => {
     ]);
   });
 
+  it.each([
+    // PNG Third Edition, 11.3.1.1: 0x05fd and 0x0305 hold a key in their low 2 and 8 bits, with other bits set above it.
+    { name: '2-bit grey', source: { width: 2, height: 1, colorType: 0, bitDepth: 2, samples: [1, 2] }, key: [0x05, 0xfd], color: [1] },
+    { name: '8-bit grey', source: { width: 2, height: 1, colorType: 0, bitDepth: 8, samples: [5, 6] }, key: [0x03, 0x05], color: [5] },
+    { name: '16-bit grey', source: { width: 2, height: 1, colorType: 0, bitDepth: 16, samples: [0x03_05, 5] }, key: [0x03, 0x05], color: [0x03_05] },
+    {
+      name: '8-bit truecolour',
+      source: { width: 2, height: 1, colorType: 2, bitDepth: 8, samples: [5, 6, 7, 5, 6, 8] },
+      key: [1, 5, 2, 6, 3, 7],
+      color: [5, 6, 7],
+    },
+  ])('masks a tRNS colour key to the bits of a $name sample', ({ source, key, color }) => {
+    const png = decodePng(encodeTestPng({ ...source, before: [pngChunk('tRNS', key)] }));
+    const pixels = pngToRgba8(png);
+    expect([png.transparentColor, pixels[3], pixels[7]]).toStrictEqual([color, 0, 255]);
+  });
+
   it('applies palette alpha with opaque entries past the end of tRNS', () => {
     const before = [pngChunk('PLTE', [10, 20, 30, 40, 50, 60, 70, 80, 90]), pngChunk('tRNS', [0, 128])];
     const indexed: TestPng = { width: 3, height: 1, colorType: 3, bitDepth: 2, samples: [0, 1, 2], before };
