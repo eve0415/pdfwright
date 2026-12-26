@@ -2204,6 +2204,9 @@ class Interpreter {
 
   // 7.8.2 joins a page's content streams; MuPDF 1.25.1 and Poppler 25.03 carry a comment the end of one stream leaves open into the next, where Ghostscript 10.05.1 and this end it.
   commentsAcrossStreams(streams: ReadonlyArray<StreamBytes>): void {
+    if (this.handlers.ambiguous === undefined) {
+      return;
+    }
     for (const [index, stream] of streams.entries()) {
       if (index === streams.length - 1) {
         break;
