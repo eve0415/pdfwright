@@ -105,7 +105,7 @@
  * They include `renderPage` of a curve 9 points wide with miter joins that turns gently, whose outline is offset along each side and whose vertices inside the curve connect there as a round join connects them.
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
- * They include `compareDocuments` of two three-page files whose pages inherit one Resources that holds a changed array, repeated keys, a color space behind a reference to a reference and a form that draws a form with changed page-piece data, which the first page compares and the later pages report again.
- * They include `compareDocuments` of two pages that pair each of four strings and four streams of one document with each of the other's, longer together than both files, and a stream with one the second document produces.
+ * They include `compareDocuments` of two three-page files whose pages name one PieceInfo with a changed date and inherit one Resources that holds a font, a changed array, repeated keys, a color space behind a reference to a reference and a form that draws a form with changed page-piece data, which the first page compares and the later pages report again.
+ * They include `compareDocuments` of two two-page files whose first pages pair each of four strings and four streams of one document with each of the other's, longer together than both files, and a stream with one the second document produces, so that every key, name and date compared on the second pages is charged by its length.
  */
-export const CHARGE_REVISION: number = 96;
+export const CHARGE_REVISION: number = 97;
