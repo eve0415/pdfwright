@@ -365,7 +365,7 @@ export class Frames {
   }
 
   /**
-   * Pops the innermost entry: a group's buffer is composited back onto the frame below, over its dirty area, charged as composited first, at its alpha through its soft mask under its blend mode, its backdrop removed first when it took it in (ISO 32000-1:2008, 11.3.5, 11.3.6, 11.4.8, 11.6.4.3), its dirty area charged once more for a blend mode other than Normal or a buffer that took in its backdrop; a soft mask's buffer is reduced to the mask's bytes and kept with the soft masks, charged first as composited and KEPT_MASK_CHARGE_BYTES for the mask kept; the buffer's reservation is released whether or not that throws. Nothing is popped below the page.
+   * Pops the innermost entry: a group's buffer is composited back onto the frame below, over its dirty area, charged as composited first, at its alpha through its soft mask under its blend mode, its backdrop removed first when it took it in (ISO 32000-1:2008, 11.3.5, 11.3.6, 11.4.8, 11.6.4.3), its dirty area charged once more for a buffer that took in its backdrop, and as blended for a blend mode other than Normal; a soft mask's buffer is reduced to the mask's bytes and kept with the soft masks, charged first as composited and KEPT_MASK_CHARGE_BYTES for the mask kept; the buffer's reservation is released whether or not that throws. Nothing is popped below the page.
    */
   pop(): void {
     const level = this.levels.pop();
@@ -425,14 +425,14 @@ export class Frames {
     if (mask !== undefined) {
       this.charges.cells(pixels);
     }
+    if (frame.blendMode !== 'Normal') {
+      this.charges.blended(pixels);
+    }
     const blending: Blending = { mode: frame.blendMode, groupAlpha: parent.groupAlpha };
     if (frame.groupAlpha !== undefined) {
       this.charges.cells(pixels);
       compositeNonIsolated(parent.raster, frame.raster, frame.groupAlpha, area, frame.alpha, mask, blending);
     } else if (frame.blendMode !== 'Normal' || parent.groupAlpha !== undefined) {
-      if (frame.blendMode !== 'Normal') {
-        this.charges.blended(pixels);
-      }
       blendLayer(parent.raster, frame.raster, area, frame.alpha, mask, blending);
     } else {
       compositeLayer(parent.raster, frame.raster, area, frame.alpha, mask);
