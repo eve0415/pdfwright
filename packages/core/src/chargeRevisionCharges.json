@@ -1,5 +1,5 @@
 {
-  "revision": 104,
+  "revision": 105,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -178,9 +178,9 @@
     "placePage.pagedViewRenderRefused": 27536,
     "placePage.selfUtf8GroupName": 4514,
     "placePage.selfPdfDocGroupName": 4360,
-    "convertToCmyk.paints": 465875,
+    "convertToCmyk.paints": 464507,
     "convertToCmyk.secondCall": 1011474,
-    "convertToCmyk.shared": 761191,
+    "convertToCmyk.shared": 760885,
     "convertToCmyk.functions": 4131677,
     "convertToCmyk.smallMesh": 1216726,
     "convertToCmyk.returningMesh": 1802107,
@@ -190,7 +190,7 @@
     "convertToCmyk.matteImageBytes": 48,
     "convertToCmyk.imageBytes": 6,
     "convertToCmyk.chainedImage": 476960,
-    "convertToCmyk.inlineNames": 415620,
+    "convertToCmyk.inlineNames": 415436,
     "convertToCmyk.invalidScanSteps": 0,
     "save.undrawnGradient": 2016,
     "save.convertedImage": 7734,

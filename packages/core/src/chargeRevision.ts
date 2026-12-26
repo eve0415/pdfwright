@@ -113,4 +113,4 @@
  * They include `convertToCmyk` of three pages, two that share one Resources object and one whose Resources name the same indirect categories, whose annotations share an appearance subdictionary and whose luminosity mask draws an RGB image in its group and in a form, with the image bytes of that conversion and of one refused for the Matte of the image's soft mask.
  * They include `listFonts` and `listColorants` of the same pages, which charge one value for each font, colorant or warning they repeat for the second of two pages that share one Resources object and for each entry of an indirect category they go through again, for other Resources or, in `listColorants`, for the scan that finds what every page after the first repeats.
  */
-export const CHARGE_REVISION: number = 104;
+export const CHARGE_REVISION: number = 105;
