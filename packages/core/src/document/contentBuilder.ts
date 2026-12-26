@@ -235,6 +235,9 @@ export interface ContentSession {
 
 const EMPTY_SUMMARY: ContentSummary = { whiteRequirements: [], depth: 0 };
 
+// A condition of a form's paint where the form is placed: what the form set itself, or what it inherits from the caller.
+const settledCondition = (condition: WhiteCondition, caller: WhiteCondition): WhiteCondition => (condition === 'inherited' ? caller : condition);
+
 const INHERITED_TEXT: TextStateKnowledge = { characterSpacing: 'inherited', horizontalScaling: 'inherited', rise: 'inherited', renderMode: 'inherited' };
 
 // ISO 32000-1:2008, 9.3.1, Table 104: character spacing 0, horizontal scaling 100, rise 0 and rendering mode 0 at the start of a page.
@@ -577,31 +580,24 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       whiteRequirements.set(JSON.stringify(requirement), requirement);
     };
   };
-  const settle = (...settling: [WhiteRequirement, PaintOptions | undefined, string]): void => {
-    assess(...settling)();
-  };
   const WHITE_MESSAGE =
     'Writer policy: all-zero DeviceCMYK or four-component ICCBased colour with overprint mode 1 leaves underlying colorants unchanged and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge';
-  const checkWhiteOverprint = (stroking: boolean, options?: PaintOptions): void => {
-    settle(currentConditions(stroking), options, WHITE_MESSAGE);
-  };
-  const checkGroupWhite = (summary: ContentSummary, options?: PaintOptions): void => {
-    for (const requirement of summary.whiteRequirements) {
+  const assessPaint = (stroking: boolean, options?: PaintOptions): (() => void) => assess(currentConditions(stroking), options, WHITE_MESSAGE);
+  const assessGroup = (summary: ContentSummary, options?: PaintOptions): Array<() => void> =>
+    summary.whiteRequirements.map(requirement => {
       const current = currentConditions(requirement.stroking);
-      const resolve = (condition: WhiteCondition, caller: WhiteCondition): WhiteCondition => (condition === 'inherited' ? caller : condition);
-      settle(
+      return assess(
         {
           stroking: requirement.stroking,
-          color: resolve(requirement.color, current.color),
-          overprint: resolve(requirement.overprint, current.overprint),
-          mode: resolve(requirement.mode, current.mode),
-          space: resolve(requirement.space, current.space),
+          color: settledCondition(requirement.color, current.color),
+          overprint: settledCondition(requirement.overprint, current.overprint),
+          mode: settledCondition(requirement.mode, current.mode),
+          space: settledCondition(requirement.space, current.space),
         },
         options,
         'Writer policy: all-zero DeviceCMYK or four-component ICCBased colour inside this group gets overprint mode 1 from the graphics state here and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge',
       );
-    }
-  };
+    });
   const pathBuilder: PathBuilder = {
     // ISO 32000-1:2008, 8.5.2, Table 59 defines m, l, c, re, and h as path construction operators.
     moveTo: (...coordinates): PathBuilder => {
@@ -690,21 +686,25 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     // ISO 32000-1:2008, 8.5.3.1, Table 60 defines f, f*, S, B, and B* as path-painting operators.
     fill: (rule, options): void => {
       outsideText();
-      checkWhiteOverprint(false, options);
+      const record = assessPaint(false, options);
       emit(rule === 'evenodd' ? 'f*' : 'f');
+      record();
       pathOpen = false;
     },
     stroke: (options): void => {
       outsideText();
-      checkWhiteOverprint(true, options);
+      const record = assessPaint(true, options);
       emit('S');
+      record();
       pathOpen = false;
     },
     fillAndStroke: (rule, options): void => {
       outsideText();
-      checkWhiteOverprint(false, options);
-      checkWhiteOverprint(true, options);
+      const recordFill = assessPaint(false, options);
+      const recordStroke = assessPaint(true, options);
       emit(rule === 'evenodd' ? 'B*' : 'B');
+      recordFill();
+      recordStroke();
       pathOpen = false;
     },
     clip: (rule): void => {
@@ -796,9 +796,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
     image: (image, matrix, options): void => {
       outsidePath();
-      if (hooks.imageMask?.(image) === true) {
-        checkWhiteOverprint(false, options);
-      }
+      const record = hooks.imageMask?.(image) === true ? assessPaint(false, options) : undefined;
       reach(depth + 1);
       let name = localImages.get(image);
       if (name === undefined) {
@@ -810,6 +808,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       emit('cm', matrix);
       push(`/${name} Do\n`);
       emit('Q');
+      record?.();
     },
     form: (form, matrix): void => {
       outsidePath();
@@ -844,7 +843,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       const summary = hooks.groupSummary?.(group) ?? EMPTY_SUMMARY;
       // The placement's own q, then Do, which ISO 32000-1:2008, 8.10.1 says "Saves the current graphics state", then the form's own nesting.
       reach(depth + 2 + summary.depth);
-      checkGroupWhite(summary, options);
+      const records = assessGroup(summary, options);
       let name = localGroups.get(group);
       if (name === undefined) {
         name = hooks.registerGroup?.(group) ?? `Fm${String(localGroups.size + 1)}`;
@@ -854,6 +853,9 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       emit('cm', matrix);
       push(`/${name} Do\n`);
       emit('Q');
+      for (const record of records) {
+        record();
+      }
     },
     optionalContent: (group, draw): void => {
       outsideText();
@@ -912,7 +914,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
               }
               return hooks.prepareGlyphs(font, clusters);
             },
-            checkFill: options => assess(currentConditions(false), options, WHITE_MESSAGE),
+            checkFill: options => assessPaint(false, options),
           },
           draw,
         );

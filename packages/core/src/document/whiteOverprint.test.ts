@@ -36,6 +36,11 @@ const overprintPage = (document: PdfDocument, group?: PageOptions['group']): ((d
   };
 };
 
+const overprintBox = (content: ContentBuilder): void => {
+  content.graphicsState({ overprintFill: true, overprintStroke: true, overprintMode: 1 });
+  content.path(path => path.rect(0, 0, 20, 20));
+};
+
 describe('white overprint guard', () => {
   it('rejects direct zero DeviceCMYK fill under OPM 1 unless acknowledged', () => {
     const { content } = createContentBuilder(5);
@@ -240,6 +245,32 @@ describe('white overprint through groups', () => {
       }).toThrow(ValidationError);
       content.group(inheritsColour, IDENTITY, { acknowledgeInvisibleOverprint: true });
     });
+  });
+
+  // The inherited fill colour alone would make a white fill invisible, but the refused stroke leaves neither paint in the group.
+  it('keeps no requirement of the fill when the stroke of the same fillAndStroke is refused', () => {
+    const document = createDocument();
+    const refused = document.group({ bbox: BOX, isolated: true, colorSpace: 'DeviceCMYK' }, content => {
+      content.strokeColor(cmyk(0, 0, 0, 0));
+      overprintBox(content);
+      expect(() => {
+        content.fillAndStroke('nonzero');
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+      content.clip('nonzero');
+    });
+    const painted = document.group({ bbox: BOX, isolated: true, colorSpace: 'DeviceCMYK' }, content => {
+      content.strokeColor(cmyk(0, 0, 0, 1));
+      overprintBox(content);
+      content.fillAndStroke('nonzero');
+    });
+    document.addPage({ mediaBox: BOX }).draw(content => {
+      content.fillColor(cmyk(0, 0, 0, 0));
+      content.group(refused, IDENTITY);
+      expect(() => {
+        content.group(painted, IDENTITY);
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+    });
+    expect(pageContent(reload(document.save()), 0)).toBe('q\n0 0 0 0 k\nq\n1 0 0 1 0 0 cm\n/Fm1 Do\nQ\nQ\n');
   });
 
   it('passes a nested group requirement to the group that places it', () => {
