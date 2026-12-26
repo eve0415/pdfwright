@@ -720,8 +720,8 @@ const seacOf = (tokens: ReadonlyArray<Token>, parts: FontParts = {}, mode: Chars
   const walk = record(
     fontOf(program(...tokens), parts),
     {
-      seac: (...arguments_) => {
-        seacs.push(arguments_);
+      seac: (adx, ady, bchar, achar) => {
+        seacs.push([adx, ady, bchar, achar]);
       },
     },
     mode,

@@ -88,8 +88,8 @@ export interface CharstringVisitor {
   readonly curveTo?: (x1: number, y1: number, x2: number, y2: number, x3: number, y3: number) => void;
   readonly mask?: (operator: 'hintmask' | 'cntrmask', owner: CharstringOwner, at: number, bytes: Uint8Array) => void;
   readonly call?: (call: SubroutineCall) => void;
-  /** Given, the deprecated seac form of endchar (Adobe Technical Note #5177, Appendix C) ends the glyph and reports its four arguments, the accent's offset and the StandardEncoding codes of the base and accent characters, in place of a refusal. */
-  readonly seac?: (adx: number, ady: number, bchar: number, achar: number) => void;
+  /** Given, the deprecated seac form of endchar (Adobe Technical Note #5177, Appendix C) ends the glyph and reports its four arguments, the accent's offset and the StandardEncoding codes of the base and accent characters, and the offset of the endchar in the CFF table, in place of a refusal. */
+  readonly seac?: (adx: number, ady: number, bchar: number, achar: number, at: number) => void;
   /** Called with the steps of the walk when it ends, however it ends, an error a callback of the visitor throws included; for a glyph walked again without reuse, called again with the steps of both walks. */
   readonly steps?: (count: number) => void;
   /** Given true, the walk computes no bounds and reports them as `empty`, or `undetermined` for a glyph that uses random, for a caller that reads only the width, the steps, the hint masks and the calls. */
@@ -726,7 +726,7 @@ const walkCharstring = (
       case 14: {
         readWidth(stack.length === 1 || stack.length === 5);
         if (stack.length === 4 && visitor.seac !== undefined) {
-          visitor.seac(arg(0), arg(1), arg(2), arg(3));
+          visitor.seac(arg(0), arg(1), arg(2), arg(3), at);
           ended = true;
           return -1;
         }

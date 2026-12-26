@@ -60,7 +60,7 @@ export const cffOutlinesOf = (table: Uint8Array, layout: CffLayout): CffOutlines
 
   const walk = (glyph: number, drawing: Drawing, dx: number, dy: number, inSeac: boolean): number => {
     const { builder, steps: before } = drawing;
-    let accented: readonly [number, number, number, number] | undefined;
+    let accented: readonly [number, number, number, number, number] | undefined;
     const visitor: CharstringVisitor = {
       moveTo: (x, y) => {
         builder.moveTo(x + dx, y + dy);
@@ -71,8 +71,8 @@ export const cffOutlinesOf = (table: Uint8Array, layout: CffLayout): CffOutlines
       curveTo: (x1, y1, x2, y2, x3, y3) => {
         builder.cubicTo(x1 + dx, y1 + dy, x2 + dx, y2 + dy, x3 + dx, y3 + dy);
       },
-      seac: (adx, ady, bchar, achar) => {
-        accented = [adx, ady, bchar, achar];
+      seac: (adx, ady, bchar, achar, at) => {
+        accented = [adx, ady, bchar, achar, at];
       },
       steps: count => {
         drawing.steps = before + count;
@@ -81,13 +81,13 @@ export const cffOutlinesOf = (table: Uint8Array, layout: CffLayout): CffOutlines
     const { width } = walkGlyph(table, layout, glyph, visitor, drawing.budget - before, 'lenient');
     builder.close();
     if (accented !== undefined) {
-      const [adx, ady, bchar, achar] = accented;
+      const [adx, ady, bchar, achar, at] = accented;
       // Adobe Technical Note #5177, Appendix C: seac composes two glyphs of StandardEncoding, and it is defined for name-keyed fonts only.
       const component = (code: number): number => {
         const name = Number.isInteger(code) ? STANDARD_ENCODING[code] : undefined;
         const found = name === undefined || charset.kind !== 'charset' ? undefined : charset.glyphNamed(name);
         if (inSeac || layout.keying === 'cid' || found === undefined) {
-          throw new CharstringRefusalError('seac', `glyph ${String(glyph)} composes a character seac cannot draw from this font`, 0, 0);
+          throw new CharstringRefusalError('seac', `glyph ${String(glyph)} composes a character seac cannot draw from this font`, at, drawing.steps);
         }
         return found;
       };
