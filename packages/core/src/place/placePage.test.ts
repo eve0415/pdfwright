@@ -1666,6 +1666,19 @@ const patternsOnOneDictionary = (count: number): Uint8Array =>
     ...numbered(count, streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources 7 0 R', '0 0 5 5 re f')),
   ]);
 
+// A Type 3 font written directly, whose Resources, given or holding a property list its procedure does not use, change as they are pruned.
+const directFont = (resources = '<</Properties<</Dropped<</MCID 0>>>>>>'): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/Encoding<<>>/FirstChar 0/LastChar 0/Widths[0]/CharProcs<</P 9 0 R>>/Resources ${resources}>>`;
+const procedure: TestObject = { number: 9, body: streamBody('', '0 0 d0') };
+// A page selecting `count` names of one graphics state of `entries` other entries that holds such a font.
+const namesOfOneState = (count: number, entries: number): Uint8Array =>
+  makePdf(`/Contents 4 0 R/Resources<</ExtGState<<${Array.from({ length: count }, (_, index) => `/F${String(100 + index)} 7 0 R`).join('')}>>>>`, [
+    { number: 4, body: using(count, 'gs') },
+    { number: 7, body: `<</Font[${directFont()} 1]${names(entries, index => `E${String(100 + index)}`)}>>` },
+    { number: 8, body: 'null' },
+    procedure,
+  ]);
+
 describe('placePage with an optional content selection', () => {
   // Groups A, B, C and D, the default configuration turning B off. The page fills red, draws an image in a White separation and shows text in A, fills blue and a Gold separation and draws an image whose own OC entry names B in B, fills green and shows text in C, and fills grey outside any optional content; D is listed in Properties but no content names it.
   const LAYERED = makePdf(
@@ -2080,6 +2093,72 @@ describe('placePage with an optional content selection', () => {
     expect([first?.kind, holders.length, resources]).toStrictEqual(['reference', 3, [first, first, first]]);
     const shared = [category, holders[0] ?? '', 'Resources'];
     expect([keysAt(placed, shared), keysAt(placed, [...shared, ...categories])]).toStrictEqual([categories, names]);
+  });
+
+  it.each([
+    ['a graphics state that several names give', namesOfOneState(3, 2), ['ExtGState'], []],
+    [
+      'a graphics state that several shading patterns name',
+      makePdf(`/Contents 4 0 R/Resources<</Pattern${listing(3)}>>`, [
+        { number: 4, body: using(3, 'scn') },
+        { number: 7, body: `<</Font[${directFont()} 1]>>` },
+        procedure,
+        ...numbered(3, '<</PatternType 2/Shading<<>>/ExtGState 7 0 R>>'),
+      ]),
+      ['Pattern'],
+      ['ExtGState'],
+    ],
+    [
+      'a Font array that several graphics states name',
+      makePdf(`/Contents 4 0 R/Resources<</ExtGState${listing(3)}>>`, [
+        { number: 4, body: using(3, 'gs') },
+        { number: 7, body: `[${directFont()} 1]` },
+        procedure,
+        ...numbered(3, '<</Font 7 0 R>>'),
+      ]),
+      ['ExtGState'],
+      ['Font'],
+    ],
+  ])('writes %s as one object when the font in it changes', (_, bytes, category, path) => {
+    const placed = drawn(loadDocument(bytes), NOTHING);
+    const values = keysAt(placed, category).map(name => at(placed, [...category, name, ...path]));
+    const [first] = values;
+    const saved = Array.from(placed.save().chunks, chunk => latin1Text(chunk)).join('');
+    expect([first?.kind, values, saved.split('/CharProcs').length - 1, saved.includes('Dropped')]).toStrictEqual([
+      'reference',
+      [first, first, first],
+      1,
+      false,
+    ]);
+  });
+
+  it('writes the Resources that fonts written directly and a tiling pattern share as one object for the fonts and in the pattern', () => {
+    const fonts = Array.from({ length: 3 }, (_, index) => `/F${String(100 + index)}${directFont('7 0 R')}`).join('');
+    const bytes = makePdf(`/Contents[4 0 R 5 0 R]/Resources<</Font<<${fonts}>>/Pattern<</P 6 0 R>>>>`, [
+      { number: 4, body: using(3, '1 Tf') },
+      { number: 5, body: streamBody('', '/P scn') },
+      { number: 6, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources 7 0 R', '0 0 5 5 re f') },
+      { number: 7, body: '<</Font<</Kept 8 0 R>>/Properties<</Dropped<</MCID 0>>>>>>' },
+      { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      procedure,
+    ]);
+    const placed = drawn(loadDocument(bytes), NOTHING);
+    const resources = keysAt(placed, ['Font']).map(name => at(placed, ['Font', name, 'Resources']));
+    const [first] = resources;
+    expect([first?.kind, resources]).toStrictEqual(['reference', [first, first, first]]);
+    expect(
+      [
+        ['Font', 'F100'],
+        ['Pattern', 'P'],
+      ].map(holder => [keysAt(placed, [...holder, 'Resources']), keysAt(placed, [...holder, 'Resources', 'Font'])]),
+    ).toStrictEqual([
+      [['Font'], ['Kept']],
+      [['Font'], ['Kept']],
+    ]);
+  });
+
+  it('charges each entry of a graphics state copied for the font in it once however many names give it', () => {
+    expect(perEntry(namesOfOneState, 9)).toBe(perEntry(namesOfOneState, 1));
   });
 
   it('charges linear work for forms without Resources', () => {

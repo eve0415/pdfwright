@@ -2,20 +2,20 @@ import type { Membership, SelectedGroups } from '../content/optionalContent.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PageCopy } from './copyPage.ts';
-import type { FilteredContent, FormVariant, LayerFilterBudget } from './filterLayers.ts';
+import type { Container, FilteredContent, FormVariant, LayerFilterBudget } from './filterLayers.ts';
 import type { CopiedObject } from './placementHost.ts';
 
 import { MAX_EXPRESSION_DEPTH, OptionalContent } from '../content/optionalContent.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
-import { latin1, nameOf, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter } from '../operation/operation.ts';
 
-import { filterLayers, LayerPlan, layerResources } from './filterLayers.ts';
+import { containerOf, filterLayers, LayerPlan, layerResources } from './filterLayers.ts';
 
 const TYPE = pdfName('Type').bytes;
 const RESOURCES = pdfName('Resources').bytes;
@@ -95,11 +95,11 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
       return undefined;
     }
   };
-  const copyDeref = (value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
+  const copyDeref = (value: PdfDirectObject | undefined, at: PageCopy['at'] = page.at): PdfDirectObject | undefined => {
     if (value?.kind !== 'reference') {
       return value;
     }
-    const copy = page.at(value.objectNumber);
+    const copy = at(value.objectNumber);
     return copy?.kind === 'value' ? copy.value : undefined;
   };
   const optionalContent = new NamingOptionalContent(source, selection);
@@ -120,36 +120,7 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
     ids.set(key, known);
   }
   const overlay = new Map<number, CopiedObject>();
-
-  // `kept`, a value of a pruned dictionary, written with the values of `copy` that stand where it keeps those of `original`: what it keeps as it is takes the copy's value, and a dictionary or array it makes anew is made anew of the copy's.
-  const translate = (kept: PdfDirectObject, original: PdfDirectObject | undefined, copy: PdfDirectObject | undefined): PdfDirectObject | undefined => {
-    currentMeter().charge(VALUE_WEIGHT);
-    if (copy === undefined || kept === original || (kept.kind !== 'dictionary' && kept.kind !== 'array')) {
-      return copy;
-    }
-    const from = sourceDeref(original);
-    const to = copyDeref(copy);
-    if (kept.kind === 'dictionary') {
-      if (to?.kind !== 'dictionary') {
-        return copy;
-      }
-      const entries = new PdfDictionaryEntries();
-      for (const [key, value] of kept.entries.entries()) {
-        const written = translate(value, from?.kind === 'dictionary' ? from.entries.get(key) : undefined, to.entries.get(key));
-        if (written !== undefined) {
-          entries.set(key, written);
-        }
-      }
-      return { kind: 'dictionary', entries };
-    }
-    if (to?.kind !== 'array') {
-      return copy;
-    }
-    return {
-      kind: 'array',
-      items: kept.items.map((item, index) => translate(item, from?.kind === 'array' ? from.items[index] : undefined, to.items[index]) ?? { kind: 'null' }),
-    };
-  };
+  const placedAt = overlayLookup(overlay, page.at);
 
   // The variants drawn, each with the id it is written under; a variant whose form has no copy is not written, and the name drawing it resolves to nothing.
   const fresh = new Map<FormVariant, { readonly id: number; readonly copy: Extract<CopiedObject, { kind: 'stream' }> }>();
@@ -166,6 +137,48 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
     const id = nextId--;
     overlay.set(id, { kind: 'value', value });
     return { kind: 'reference', objectNumber: id, generation: 0 };
+  };
+  // The objects written for the values the pruned dictionaries hold more than once.
+  const sharedObjects = new Map<Container, PdfReference>();
+  // `kept`, a value of a pruned dictionary, written with the values of `copy` that stand where it keeps those of `original`: what it keeps as it is takes the copy's value, and a dictionary or array it makes anew is made anew of the copy's, as an object of its own where the pruned dictionaries hold it more than once.
+  const translate = (kept: PdfDirectObject, original: PdfDirectObject | undefined, copy: PdfDirectObject | undefined): PdfDirectObject | undefined => {
+    currentMeter().charge(VALUE_WEIGHT);
+    if (copy === undefined || kept === original || (kept.kind !== 'dictionary' && kept.kind !== 'array')) {
+      return copy;
+    }
+    const container = containerOf(kept);
+    const known = sharedObjects.get(container);
+    if (known !== undefined) {
+      return known;
+    }
+    const from = sourceDeref(original);
+    const to = copyDeref(copy);
+    if (to?.kind !== kept.kind) {
+      return copy;
+    }
+    let made: PdfDirectObject;
+    if (kept.kind === 'dictionary') {
+      const entries = new PdfDictionaryEntries();
+      for (const [key, value] of kept.entries.entries()) {
+        const written = translate(value, from?.kind === 'dictionary' ? from.entries.get(key) : undefined, dictionaryOf(to)?.get(key));
+        if (written !== undefined) {
+          entries.set(key, written);
+        }
+      }
+      made = { kind: 'dictionary', entries };
+    } else {
+      const items = to.kind === 'array' ? to.items : [];
+      made = {
+        kind: 'array',
+        items: kept.items.map((item, index) => translate(item, from?.kind === 'array' ? from.items[index] : undefined, items[index]) ?? { kind: 'null' }),
+      };
+    }
+    if (!pruned.shared.has(container)) {
+      return made;
+    }
+    const object = objectOf(made);
+    sharedObjects.set(container, object);
+    return object;
   };
   // What reads each source resource dictionary, a dictionary the page lacks included: how many objects written here hold its copy, and the names its filtered streams add to its XObject resources, each with the id of the variant it draws, unique within the dictionary.
   const readers = new Map<PdfDictionaryEntries | undefined, { holders: number; readonly names: Map<string, number>; written: PdfReference | undefined }>();
@@ -204,11 +217,11 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
       return reader.written;
     }
     const kept = dictionary === undefined ? undefined : (pruned.dictionaries.get(dictionary) ?? dictionary);
-    const written = kept === undefined ? undefined : translate({ kind: 'dictionary', entries: kept }, original, copy);
-    const entries = new PdfDictionaryEntries(written?.kind === 'dictionary' ? written.entries.entries() : []);
+    // The Resources of fonts written directly can be an object written already.
+    const written = kept === undefined ? undefined : copyDeref(translate({ kind: 'dictionary', entries: kept }, original, copy), placedAt);
+    const entries = new PdfDictionaryEntries(dictionaryOf(written)?.entries());
     if (reader.names.size > 0) {
-      const category = copyDeref(entries.get(XOBJECT));
-      const held = category?.kind === 'dictionary' ? category.entries : undefined;
+      const held = dictionaryOf(copyDeref(entries.get(XOBJECT)));
       chargeItems((held?.size ?? 0) + reader.names.size);
       const xObjects = new PdfDictionaryEntries(held?.entries());
       for (const [name, id] of reader.names) {
@@ -316,7 +329,7 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
   return {
     resources: resourcesFor(resources, page.resourceReference, page.copy.resources),
     content: encoded(filtered.bytes),
-    at: overlayLookup(overlay, page.at),
+    at: placedAt,
     kept,
   };
 };
