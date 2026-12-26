@@ -6,6 +6,7 @@ import type { Reconstruction } from './recover.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
+import { EncryptedDocumentError } from '../error/encryptedDocumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { deepEqual } from '../object/deepEqual.ts';
@@ -264,6 +265,14 @@ describe('cross-reference reconstruction', () => {
     const { reconstruction } = reconstruct(text);
     expect([reconstruction.unreadable, reconstruction.ambiguous, reconstruction.objectStreams]).toStrictEqual([[3], [], 0]);
     expect(located(reconstruction).map(([number]) => number)).toStrictEqual([1]);
+  });
+
+  // ISO 32000-1:2008, 7.6.1: the object streams of an encrypted file cannot be decoded without decrypting them.
+  it('refuses a file with an Encrypt trailer before it decodes any object stream', () => {
+    // Decoding object stream 3 would refuse its two members, more than the one allowed.
+    const stream = paddedObjectStream(2, '11 0 12 2', '1 2');
+    expect(() => reconstruct(`${stream}trailer\n<</Root 1 0 R>>\n`, 1)).toThrow(expect.objectContaining({ reason: 'max-object-stream-members' }));
+    expect(() => reconstruct(`${stream}trailer\n<</Root 1 0 R/Encrypt 2 0 R>>\n`, 1)).toThrow(EncryptedDocumentError);
   });
 
   it('keeps readable copies when another copy is an unreadable object stream', () => {

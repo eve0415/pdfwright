@@ -286,8 +286,6 @@ export const readFromChain = (session: LoadSession, header: HeaderLocation, prob
 export const reconstruct = (session: LoadSession, reason: string, header: HeaderLocation): ReadStructure => {
   const context = logged(session);
   const reconstruction = reconstructIndex(session.source, { ...context, maxRecoveredObjects: session.options.maxRecoveredObjects });
-  // Encryption is checked on every trailer the scan found before any of them is used.
-  refuseEncryption(reconstruction.trailers);
   if (reconstruction.objects === 0) {
     throw new ParseError('not a PDF file: no objects found', 0);
   }
