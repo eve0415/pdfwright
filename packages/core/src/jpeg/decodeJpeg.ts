@@ -662,11 +662,11 @@ export const createInverseDctScratch = (): Float64Array => new Float64Array(128)
 // ITU-T T.81 (1992), A.3.3 and F.2.1.5: inverse-DCT one dequantized 8-by-8 data unit and add the 8-bit level shift, writing sample (x, y) to destination[offset + y * stride + x].
 // Each sum adds its terms in the order of increasing frequency, and a term whose coefficient is zero is left out: it is ±0, which changes no sum that starts at +0, so the samples are those of the full 8-term sums.
 export const inverseDctInto = (coefficients: Int32Array, scratch: Float64Array, destination: Uint8Array, offset: number, stride: number): void => {
-  let acOnly = true;
-  for (let index = 1; index < 64 && acOnly; index++) {
-    acOnly = (coefficients[index] ?? 0) === 0;
+  let dcOnly = true;
+  for (let index = 1; index < 64 && dcOnly; index++) {
+    dcOnly = (coefficients[index] ?? 0) === 0;
   }
-  if (acOnly) {
+  if (dcOnly) {
     // Only S00 is nonzero, so every first-pass sum is S00 / √2 × 1 and every second-pass sum √2⁻¹ times that, the same value at every position.
     const level = clamp(128 + (Math.SQRT1_2 * (Math.SQRT1_2 * (coefficients[0] ?? 0))) / 4);
     for (let y = 0; y < 8; y++) {
