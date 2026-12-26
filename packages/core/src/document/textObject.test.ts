@@ -622,8 +622,8 @@ describe('content.text', () => {
     expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => glyph.text)).toStrictEqual(['A']);
   });
 
-  it('checks text appended without isolation as fill is checked there, from the initial colour and overprint state', () => {
-    // The page's own content leaves white with overprint mode 1 set, which content appended without isolation does not see.
+  it('checks text appended without isolation as fill is checked there, for a colour the content sets under the overprint state it can inherit', () => {
+    // The page's own content leaves white with overprint mode 1 set, of which the check can tell neither and assumes the overprint state alone.
     const source = buildPdf([
       {
         xref: 'classic',
@@ -644,7 +644,6 @@ describe('content.text', () => {
           content => {
             if (white) {
               content.fillColor(cmyk(0, 0, 0, 0));
-              content.graphicsState({ overprintFill: true, overprintMode: 1 });
             }
             if (paint === 'fill') {
               content.path(path => path.rect(0, 0, 1, 1));

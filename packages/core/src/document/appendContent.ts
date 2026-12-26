@@ -517,8 +517,7 @@ const built = (
   });
   // As for created pages, the content is wrapped in q and Q, which counts as one level of the 28 that ISO 32000-1:2008, Annex C allows.
   hooks.maxDepth = 27;
-  // Without isolation the content follows the page's own, which can leave any text state set.
-  hooks.inheritsTextState = !isolate;
+  hooks.followsContent = !isolate;
   const session = createContentBuilder(context.fractionDigits, hooks);
   render(session.content);
   refuseUndone(context.handles.records, record);

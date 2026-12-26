@@ -1,7 +1,7 @@
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject } from '../object/publicObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { ContentBuilder } from './contentBuilder.ts';
+import type { ContentBuilder, GraphicsStateOptions } from './contentBuilder.ts';
 import type { PdfGroup } from './group.ts';
 import type { ImageOptions, PdfImage } from './image.ts';
 import type { LoadedDocument } from './loadDocument.ts';
@@ -497,9 +497,9 @@ const rawAppend = (document: LoadedDocument, raw: string | Uint8Array, isolate: 
 const rawOutcome = (raw: string | Uint8Array, isolate: boolean): string => rawAppend(load(page('/Contents 4 0 R/Resources<<>>')), raw, isolate);
 
 // The outcome of appending built content, as the class and reason of the error or 'accepted'.
-const builtOutcome = (document: LoadedDocument, render: (builder: ContentBuilder) => void): string => {
+const builtOutcome = (document: LoadedDocument, render: (builder: ContentBuilder) => void, isolate = true): string => {
   try {
-    document.page(0).appendContent(render);
+    document.page(0).appendContent(render, { isolate });
   } catch (error: unknown) {
     return error instanceof ValidationError ? `ValidationError ${String(error.reason)}` : String(error);
   }
@@ -525,6 +525,11 @@ const nestedSaves =
   };
 
 const unchecked = 'ValidationError raw-content-unchecked';
+
+const fillBox = (builder: ContentBuilder, options?: { acknowledgeInvisibleOverprint: boolean }): void => {
+  builder.path(path => path.rect(0, 0, 5, 5));
+  builder.fill('nonzero', options);
+};
 
 // A PDF 1.3 file with one page and no content.
 const loadPdf13 = (): LoadedDocument =>
@@ -675,6 +680,48 @@ describe('appending built content', () => {
     ],
   ])('reads the blending space from %s', (_, group, extra, expected) => {
     expect(builtOutcome(load([...page(`/Resources<<>>${group}`), ...extra]), whiteOverprintFill)).toBe(expected);
+  });
+
+  // ISO 32000-1:2008, 8.4.2: without isolation the content starts with whatever overprint flags and mode the page's content leaves, under which 8.6.7 can make white print on no plate.
+  it.each<[string, GraphicsStateOptions | undefined, string, string]>([
+    ['sets no overprint state', undefined, 'ValidationError invisible-overprint', 'accepted'],
+    ['sets overprint mode 1 alone', { overprintMode: 1 }, 'ValidationError invisible-overprint', 'accepted'],
+    ['turns the fill flag on alone', { overprintFill: true }, 'ValidationError invisible-overprint', 'accepted'],
+    ['sets overprint mode 0', { overprintMode: 0 }, 'accepted', 'accepted'],
+    ['turns the fill flag off', { overprintFill: false }, 'accepted', 'accepted'],
+    ['turns the stroke flag on alone, which would set the fill flag too', { overprintStroke: true }, 'ValidationError undefined', 'accepted'],
+  ])('judges white content that %s by the overprint state it can inherit without isolation', (_, options, following, isolated) => {
+    const outcomes = [false, true].map(isolate =>
+      builtOutcome(
+        load(page('/Contents 4 0 R/Resources<<>>')),
+        builder => {
+          if (options !== undefined) {
+            builder.graphicsState(options);
+          }
+          // Written as 0 0 0 0 k.
+          builder.fillColor(cmyk(0, 0, 0, 0.000004));
+          builder.path(path => path.rect(0, 0, 5, 5));
+          builder.fill('nonzero');
+        },
+        isolate,
+      ),
+    );
+    expect(outcomes).toStrictEqual([following, isolated]);
+  });
+
+  it('accepts without isolation an acknowledged white fill, a fill with ink and one in a colour the content does not set', () => {
+    const document = load(page('/Contents 4 0 R/Resources<<>>'));
+    document.page(0).appendContent(
+      builder => {
+        fillBox(builder);
+        builder.fillColor(cmyk(0, 0, 0, 0));
+        fillBox(builder, { acknowledgeInvisibleOverprint: true });
+        builder.fillColor(cmyk(0, 0, 0, 1));
+        fillBox(builder);
+      },
+      { isolate: false },
+    );
+    expect(content(document, 5)).toBe('\nq\n0 0 5 5 re\nf\n0 0 0 0 k\n0 0 5 5 re\nf\n0 0 0 1 k\n0 0 5 5 re\nf\nQ\n');
   });
 
   // ISO 32000-1:2008, 8.4.5, Table 58: CA, ca, BM and SMask are PDF 1.4 features, while op, OP and OPM are not; 11.1 makes groups and soft masks PDF 1.4 too.

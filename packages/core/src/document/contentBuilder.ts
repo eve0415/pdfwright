@@ -105,6 +105,7 @@ export interface WhiteRequirement {
 
 /**
  * Acknowledgment for paint that may disappear under white overprint; omission is false, and unacknowledged cases raise ValidationError with reason `invisible-overprint` under ISO 32000-1:2008, 8.6.7.
+ * Content appended to a page without isolation can inherit an overprint flag and mode from the content before it, so its white paint is refused too unless it sets the flag to false or the mode to 0 itself.
  * All-zero DeviceCMYK, its components taken as written with the content's fraction digits, counts as white, and so does an all-zero colour in a four-component ICCBased space, on the assumption of a reader that converts that space to its CMYK device, where 8.6.5.7 and 8.6.7 apply overprint mode 1 to it; a reader that does not lets the zero paint knock out (11.7.4.3, Table 148).
  */
 export interface PaintOptions {
@@ -140,8 +141,8 @@ export interface ContentHooks {
   blendingSpace?: BlendingSpace;
   // True for a form, which starts from the graphics state of whatever content invokes it (ISO 32000-1:2008, 8.10.1).
   inheritsState?: boolean;
-  // True for content appended after a page's content without isolating it, which continues with whatever text state that content left.
-  inheritsTextState?: boolean;
+  // True for content appended after a page's content without isolating it, which continues with whatever text state, overprint flags and overprint mode that content left.
+  followsContent?: boolean;
   maxDepth?: number;
 }
 
@@ -243,12 +244,16 @@ const INHERITED_TEXT: TextStateKnowledge = { characterSpacing: 'inherited', hori
 // ISO 32000-1:2008, 9.3.1, Table 104: character spacing 0, horizontal scaling 100, rise 0 and rendering mode 0 at the start of a page.
 const INITIAL_TEXT: TextStateKnowledge = { characterSpacing: '0', horizontalScaling: '100', rise: '0', renderMode: '0' };
 
-const INHERITED_STATE: CurrentGraphicsState = {
-  fillColor: 'inherited',
-  strokeColor: 'inherited',
+const INHERITED_OVERPRINT: Pick<CurrentGraphicsState, 'overprintFill' | 'overprintStroke' | 'overprintMode'> = {
   overprintFill: 'inherited',
   overprintStroke: 'inherited',
   overprintMode: 'inherited',
+};
+
+const INHERITED_STATE: CurrentGraphicsState = {
+  fillColor: 'inherited',
+  strokeColor: 'inherited',
+  ...INHERITED_OVERPRINT,
   ...INHERITED_TEXT,
 };
 
@@ -273,7 +278,7 @@ const validFlag = (name: string, value: unknown): void => {
 const validAlpha = (value: number | undefined): boolean => value === undefined || (Number.isFinite(value) && value >= 0 && value <= 1);
 
 // ISO 32000-1:2008, 8.4.5, Table 58: "Specifying an OP entry shall set both parameters unless there is also an op entry in the same graphics state parameter dictionary", and for op, "If this entry is absent, the OP entry, if any, shall also set this parameter."
-// So op alone sets only the fill flag, while the stroke flag alone needs op beside OP to keep the fill flag. A missing flag is filled in only from a value this content set itself: a form cannot know a flag it inherits, so it writes op alone and refuses OP alone.
+// So op alone sets only the fill flag, while the stroke flag alone needs op beside OP to keep the fill flag. A missing flag is filled in only from a value this content set itself: a form, or content appended without isolation, cannot know a flag it inherits, so it writes op alone and refuses OP alone.
 const overprintFlags = (options: GraphicsStateOptions, state: CurrentGraphicsState): Pick<GraphicsStateOptions, 'overprintFill' | 'overprintStroke'> => {
   const { overprintFill, overprintStroke } = options;
   if (overprintFill === undefined) {
@@ -282,7 +287,7 @@ const overprintFlags = (options: GraphicsStateOptions, state: CurrentGraphicsSta
     }
     if (state.overprintFill === 'inherited') {
       throw new ValidationError(
-        'inside a group, overprintStroke also needs overprintFill: OP alone sets both flags, and a group cannot know the fill flag it inherits',
+        'inside a group or content appended without isolation, overprintStroke also needs overprintFill: OP alone sets both flags, and such content cannot know the fill flag it inherits',
       );
     }
     return { overprintFill: state.overprintFill, overprintStroke };
@@ -412,8 +417,9 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     deepest = Math.max(deepest, level);
   };
   let state: CurrentGraphicsState = { ...(hooks.inheritsState === true ? INHERITED_STATE : INITIAL_STATE) };
-  if (hooks.inheritsTextState === true) {
-    state = { ...state, ...INHERITED_TEXT };
+  const followsContent = hooks.followsContent === true;
+  if (followsContent) {
+    state = { ...state, ...INHERITED_OVERPRINT, ...INHERITED_TEXT };
   }
   let inText = false;
   // Whether a path construction operator has been written that no painting or clipping operator has ended yet: ISO 32000-1:2008, 8.2, Figure 9 allows a text object only between path objects.
@@ -534,20 +540,22 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   // ISO 32000-1:2008, 8.6.7: "When the overprint mode is 1 (also called nonzero overprint mode), a tint value of 0.0 for a source colour component shall leave the corresponding component of the previously painted colour unchanged."
   // 8.6.7 applies that when the current colour space is DeviceCMYK "(or is implicitly converted to DeviceCMYK)", and 8.6.5.7 says that under that implicit conversion of a CIE-based space the nonzero overprint mode "shall determine the interpretation of colour component values in the space", and 11.7.4.3 applies it only where the group colour space is DeviceCMYK too, so there an all-zero paint in DeviceCMYK or in a four-component ICCBased space, with overprint on, prints on no plate.
   // A writer cannot know whether a reader converts implicitly (8.6.5.7, NOTE 3), and one that does not lets the zero ICCBased paint knock out (11.7.4.3, Table 148); the ICCBased case is refused on the assumption of a reader that matches the profile to its CMYK device.
-  // A condition a form inherits is kept as a requirement and settled where the form is placed.
+  // A condition a form inherits is kept as a requirement and settled where the form is placed. Content that follows a page's own inherits what only a reading of that content could tell, so a white paint of it is refused unless it sets a flag or mode that rules the case out.
   // Throws for a paint that is invisible white, and returns what records a requirement that depends on inherited state, so that a caller can record it only once the paint is written.
   const assess = (...[requirement, options, message]: [WhiteRequirement, PaintOptions | undefined, string]): (() => void) => {
     const conditions = [requirement.color, requirement.overprint, requirement.mode, requirement.space];
     if (conditions.includes(false) || options?.acknowledgeInvisibleOverprint === true) {
       return () => undefined;
     }
-    if (conditions.every(condition => condition === true)) {
-      throw new ValidationError(message, 'invisible-overprint');
+    if (conditions.every(condition => condition === true || (followsContent && condition === 'inherited'))) {
+      throw new ValidationError(conditions.includes('inherited') ? FOLLOWING_MESSAGE : message, 'invisible-overprint');
     }
     return () => {
       whiteRequirements.set(JSON.stringify(requirement), requirement);
     };
   };
+  const FOLLOWING_MESSAGE =
+    'Writer policy: content appended without isolation can inherit overprint mode 1 from the content before it, under which all-zero DeviceCMYK or four-component ICCBased colour prints on no plate; set overprintMode 0 or the overprint flag to false with graphicsState first, or pass acknowledgeInvisibleOverprint: true to acknowledge';
   const WHITE_MESSAGE =
     'Writer policy: all-zero DeviceCMYK or four-component ICCBased colour with overprint mode 1 leaves underlying colorants unchanged and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge';
   const assessPaint = (stroking: boolean, options?: PaintOptions): (() => void) => assess(currentConditions(stroking), options, WHITE_MESSAGE);
