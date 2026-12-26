@@ -16,7 +16,7 @@ import type { ConvertedCmykFunction, StitchedChildren, StitchedCmykFunction } fr
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { hexText } from '../bytes/hexText.ts';
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { nameEquals, referenceKey } from '../object/objectValues.ts';
@@ -45,6 +45,7 @@ export interface SpotConversionReport {
 
 export interface SpotContext {
   readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly memo: SpotMemo;
@@ -70,6 +71,7 @@ interface PlannedTint {
 /** What writing keeps: the new object of each function, and of each converted space that was an indirect object, by its plan's key. */
 interface SpotWriter {
   readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
   readonly functions: Map<ConvertedCmykFunction, PdfReference>;
   readonly spaces: Map<string, PdfReference>;
 }
@@ -82,7 +84,7 @@ export interface SpotSpaces {
 
 export const spotSpaces = (document: LoadedDocument): SpotSpaces => ({
   memo: { spaces: spaceCache(), tints: new Map(), children: new Map() },
-  writer: { document, functions: new Map(), spaces: new Map() },
+  writer: { document, internals: requireInternals(document), functions: new Map(), spaces: new Map() },
 });
 
 type SampledFunction = SampledCmykFunction;
@@ -194,21 +196,13 @@ const stitchedFunction = (context: SpotContext, space: SourceSpace & { kind: 'se
 };
 
 const convertedTint = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }): ConvertedTint => {
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals } = context;
   const read = functionSources(internals, 'tint function');
   return isStitchingFunction(internals, space.tint) ? stitchedFunction(context, space, read) : sampleFunction(context, space, read);
 };
 
-const plannedTint = (
-  context: SpotContext,
-  space: SourceSpace & { kind: 'separation' | 'deviceN' },
-  held: { readonly functionValue: PdfDirectObject; readonly internals: DocumentInternals },
-): PlannedTint => {
-  const { memo } = context;
-  const { functionValue, internals } = held;
+const plannedTint = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }, functionValue: PdfDirectObject): PlannedTint => {
+  const { memo, internals } = context;
   const key = `${functionText(functionValue)}|${space.kind}|${String(space.names.length)}|${tintIntent(context)}|${spaceKey(space.alternate, memo.spaces)}`;
   let planned = memo.tints.get(key);
   if (planned === undefined) {
@@ -224,10 +218,7 @@ const planKey = (value: PdfDirectObject, tint: PlannedTint | undefined, colorant
     : undefined;
 
 const checkNChannel = (context: SpotContext, original: Extract<PdfDirectObject, { kind: 'array' }>): void => {
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals } = context;
   const attributes = internals.objects.deref(original.items[4]);
   if (attributes?.kind !== 'dictionary') {
     return;
@@ -264,10 +255,7 @@ const planSpace = (context: SpotContext, name: Uint8Array, value: PdfDirectObjec
   if (resolved.kind !== 'separation' && (resolved.kind !== 'deviceN' || family === 'separation')) {
     return undefined;
   }
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals } = context;
   // Every name of one space reads its colorant names again.
   chargeItems(resolved.names.length);
   const convertible = alternateSource(resolved.alternate) !== undefined;
@@ -290,7 +278,7 @@ const planSpace = (context: SpotContext, name: Uint8Array, value: PdfDirectObjec
   if (functionValue === undefined) {
     return invalid('spot colour space is incomplete');
   }
-  const tint = convertible ? plannedTint(context, resolved, { functionValue, internals }) : undefined;
+  const tint = convertible ? plannedTint(context, resolved, functionValue) : undefined;
   discarded.push(...(tint?.discarded ?? []));
   return {
     name,
@@ -310,10 +298,7 @@ const MAXIMUM_HOLDERS = 2;
 
 /** Plans the Separation or DeviceN space that `value` is, or that underlies it as a Pattern space, the base of an Indexed space or both. */
 export const planSpot = (context: SpotContext, name: Uint8Array, value: PdfDirectObject): SpotPlan | undefined => {
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals } = context;
   const spaces: Array<Extract<PdfDirectObject, { kind: 'array' }>> = [];
   const discarded: Array<PdfReference> = [];
   let inner = value;
@@ -343,12 +328,11 @@ export const planSpot = (context: SpotContext, name: Uint8Array, value: PdfDirec
 
 // ISO 32000-1:2008, 8.6.6.5, Table 71: the Colorants entry of a DeviceN attributes dictionary maps colorant names to Separation colour spaces.
 // The entries describe each colorant by itself and the DeviceN space paints through its own alternate, so they are converted as definitions whatever paints it.
-const colorantPlans = ({ document, resources, options, memo }: SpotContext, original: Extract<PdfDirectObject, { kind: 'array' }>): ColorantPlans => {
-  const context: SpotContext = { document, resources, options, memo };
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+const colorantPlans = (
+  { document, internals, resources, options, memo }: SpotContext,
+  original: Extract<PdfDirectObject, { kind: 'array' }>,
+): ColorantPlans => {
+  const context: SpotContext = { document, internals, resources, options, memo };
   const attributesValue = original.items.at(4);
   const attributes = internals.objects.deref(attributesValue);
   const colorantsValue = attributes?.kind === 'dictionary' ? attributes.entries.get(COLORANTS) : undefined;
@@ -378,11 +362,7 @@ const colorantPlans = ({ document, resources, options, memo }: SpotContext, orig
 };
 
 const resourceSpots = (context: SpotContext): ResourceSpotPlan | undefined => {
-  const { document, resources } = context;
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals, resources } = context;
   const spaces = internals.objects.deref(resources.get(COLOR_SPACE));
   if (spaces?.kind !== 'dictionary') {
     return undefined;
@@ -422,10 +402,7 @@ const planCarriers = (
   page: { index: number; reference: PdfReference },
   state: { seen: CarrierSeen; plans: Array<CarrierPlan> },
 ): void => {
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals } = context;
   for (const carrier of resourceCarriers(internals, { ...page, resources: context.resources }, state.seen)) {
     const planned = resourceSpots({ ...context, resources: carrier.resources });
     if (planned !== undefined) {
@@ -466,10 +443,7 @@ const scanImages = (
   { categories, intents }: { readonly categories: CategoriesSeen; readonly intents: ImageIntents },
   plans: Map<number, ImagePlan>,
 ): void => {
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals } = context;
   for (const [, value] of categories.entries(context.resources, XOBJECT, COLOR_SPACE)) {
     if (value.kind !== 'reference') {
       continue;
@@ -502,10 +476,7 @@ const scanImages = (
 };
 
 const convertedAttributes = (writer: SpotWriter, spot: SpotPlan, attributes: PdfDirectObject): PdfDirectObject => {
-  const internals = internalsOf(writer.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals } = writer;
   const entries = internals.objects.deref(attributes);
   const colorants = entries?.kind === 'dictionary' ? internals.objects.deref(entries.entries.get(COLORANTS)) : undefined;
   if (entries?.kind !== 'dictionary' || colorants?.kind !== 'dictionary') {
@@ -590,15 +561,12 @@ export const convertSpotSpaces = (
   { memo, writer }: SpotSpaces = spotSpaces(document),
   intents: ImageIntents = imageIntents(document, options),
 ): SpotConversionReport => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const pages = new Map<string, PagePlan>();
   const carriers: Array<CarrierPlan> = [];
   const images = new Map<number, ImagePlan>();
   const seenCarriers = carrierSeen();
-  const shared = { document, options, memo };
+  const shared = { document, internals, options, memo };
   const categories = new CategoriesSeen(internals);
   const visit = ({ resources }: ResourceVisit): void => {
     scanImages({ ...shared, resources }, { categories, intents }, images);

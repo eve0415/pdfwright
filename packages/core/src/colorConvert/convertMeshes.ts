@@ -11,7 +11,7 @@ import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { PlannedSpace } from './shadingSpace.ts';
 import type { ConvertedCmykFunction, StitchedChildren } from './stitchCmykFunction.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
@@ -273,7 +273,7 @@ const meshPlan = (scan: MeshScan, target: MeshTarget, resources: PdfDictionaryEn
   const intent =
     options.intent === undefined || options.intent === 'document' ? (usage.indirect.get(reference.objectNumber) ?? 'relativeColorimetric') : options.intent;
   if (space.kind !== 'rgb' && space.kind !== 'gray') {
-    const planned = planShadingSpace({ document: scan.document, resources, options, spots: scan.spots }, color, { resolved: space, intent });
+    const planned = planShadingSpace({ document: scan.document, internals, resources, options, spots: scan.spots }, color, { resolved: space, intent });
     return planned === undefined ? undefined : { kind: 'space', reference, shading, space: planned };
   }
   const channels = sourceChannels(space.kind);
@@ -334,10 +334,7 @@ export const convertMeshShadings = (
   usage: ShadingIntents = shadingIntents(document, options),
   spots: SpotSpaces = spotSpaces(document),
 ): MeshConversionReport => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const scan: MeshScan = {
     document,
     internals,

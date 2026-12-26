@@ -9,7 +9,7 @@ import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
@@ -29,6 +29,7 @@ export interface IndexedConversionReport {
 
 interface IndexedContext {
   readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly cache: SpaceCache;
@@ -71,10 +72,6 @@ const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const XOBJECT = pdfName('XObject').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 
-const invalid = (detail: string): never => {
-  throw new ValidationError(detail, 'color-space');
-};
-
 /** The Indexed space that takes the place of `space`, or a Pattern space over the one that takes the place of its underlying space, whose operands, an index, stay as they are. */
 const convertedIndexedResource = (options: RewriteColorOptions, space: SourceSpace): PdfDirectObject | undefined => {
   if (space.kind === 'indexed') {
@@ -93,11 +90,7 @@ const sourceSpaceOf = ({ document, resources, options, cache }: IndexedContext, 
   });
 
 const convertedResources = (context: IndexedContext): ResourceResult => {
-  const { document, resources } = context;
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals, resources } = context;
   const colors = internals.objects.deref(resources.get(COLOR_SPACE));
   if (colors?.kind !== 'dictionary') {
     return { resources: undefined, discarded: [], count: 0 };
@@ -145,11 +138,7 @@ const planImages = (
   { categories, intents }: { readonly categories: CategoriesSeen; readonly intents: ImageIntents },
   updates: Map<number, ImageUpdate>,
 ): void => {
-  const { document, resources, options } = context;
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals, resources, options } = context;
   for (const [, value] of categories.entries(resources, XOBJECT, COLOR_SPACE)) {
     if (value.kind !== 'reference') {
       continue;
@@ -188,10 +177,7 @@ const planCarriers = (
   page: { index: number; reference: PdfReference },
   state: { seen: CarrierSeen; updates: Array<CarrierUpdate> },
 ): number => {
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals } = context;
   let count = 0;
   for (const carrier of resourceCarriers(internals, { ...page, resources: context.resources }, state.seen)) {
     const converted = convertedResources({ ...context, resources: carrier.resources });
@@ -238,15 +224,12 @@ export const convertIndexedSpaces = (
   options: RewriteColorOptions,
   intents: ImageIntents = imageIntents(document, options),
 ): IndexedConversionReport => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const pages = new Map<string, PageUpdate>();
   const images = new Map<number, ImageUpdate>();
   const carriers: Array<CarrierUpdate> = [];
   const seen = carrierSeen();
-  const shared = { document, options, cache: spaceCache() };
+  const shared = { document, internals, options, cache: spaceCache() };
   const categories = new CategoriesSeen(internals);
   const visit = ({ resources }: ResourceVisit): void => {
     planImages({ ...shared, resources }, { categories, intents }, images);

@@ -1,4 +1,5 @@
 import type { InlineImage } from '../content/contentOperations.ts';
+import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { StreamProducer } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
@@ -9,7 +10,6 @@ import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SourceSpace } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { internalsOf } from '../document/documentInternals.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -51,6 +51,7 @@ export interface ConvertedInlineImage {
 
 interface InlineConfig {
   readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
   readonly image: InlineImage<MemoryStreamBytes>;
   /** Resolves a colour space, or the name of one, against the resources of the content (ISO 32000-1:2008, 8.9.7). */
   readonly resolve: (value: PdfDirectObject) => SourceSpace;
@@ -210,7 +211,7 @@ const inlineColorTransform = (values: ReadonlyMap<string, PdfDirectObject>): 0 |
 };
 
 const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<string, PdfDirectObject>, space: ConvertedSpace): ConvertedInlineImage => {
-  const { document, image, options } = config;
+  const { internals, image, options } = config;
   if (space.kind !== 'rgb') {
     throw new UnsupportedFeatureError('compressed non-RGB JPEG conversion is unavailable', 'compressed-rgb-image');
   }
@@ -219,10 +220,6 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
   const bits = number(values.get('BPC') ?? values.get('BitsPerComponent'), 'BitsPerComponent');
   if (bits !== 8) {
     return invalid('inline JPEG BitsPerComponent must be 8');
-  }
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
   }
   const maxRowBytes = Math.min(internals.maxDecodedBytes, 4 * 1024 * 1024);
   const colorTransform = inlineColorTransform(values);
@@ -332,7 +329,7 @@ const compressedImage = (
 
 /** Converts an inline image using its current graphics-state intent and the same row evaluator as image XObjects; undefined for one that needs no conversion, or whose colour space is an Indexed one in the resources, which another pass converts there. */
 export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage | undefined => {
-  const { document, image, options } = config;
+  const { internals, image, options } = config;
   const values = parameters(image);
   const color = values.get('CS') ?? values.get('ColorSpace');
   if (color === undefined) {
@@ -359,10 +356,6 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
     .find(name => name === 'DCT' || name === 'DCTDecode' || name === 'JPXDecode');
   if (compressed !== undefined) {
     return compressedImage(config, values, { filters, compressed, space, device });
-  }
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
   }
   const channels = space.kind === 'rgb' ? 3 : 1;
   const ceiling = Math.min(internals.maxDecodedBytes, 4 * 1024 * 1024);

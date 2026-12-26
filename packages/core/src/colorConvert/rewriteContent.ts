@@ -1,5 +1,6 @@
 import type { ColorSource } from '../color/createColorTransform.ts';
 import type { ContentOperand, SpannedContentOperation } from '../content/contentOperations.ts';
+import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
@@ -11,7 +12,7 @@ import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -172,6 +173,7 @@ interface ConvertedColors {
 
 interface RewriteContext {
   readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
   /** `convert` rewrites colours and records uses; `uses` only records uses and the graphics state they start in. */
   readonly mode: 'convert' | 'uses';
   readonly lookUp: LookUp;
@@ -628,6 +630,7 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
     const name = inlineResourceName(context);
     const converted = convertInlineImage({
       document: context.document,
+      internals: context.internals,
       image: operation.inlineImage,
       resolve: value => sourceFor(context, value),
       options: context.options,
@@ -826,7 +829,7 @@ interface ContextConfig {
   readonly cache?: SpaceCache | undefined;
 }
 
-const newContext = (document: LoadedDocument, config: ContextConfig, reading: { mode: RewriteContext['mode']; lookUp: LookUp }): RewriteContext => ({
+const newContext = (document: LoadedDocument, config: ContextConfig, reading: Pick<RewriteContext, 'internals' | 'mode' | 'lookUp'>): RewriteContext => ({
   document,
   ...reading,
   cache: config.cache,
@@ -865,7 +868,7 @@ export const contentUses = (
   bytes: StreamBytes,
   config: Omit<ContextConfig, 'overprintNames'> & { readonly lookUp: LookUp },
 ): ContentUses => {
-  const context = newContext(document, config, { mode: 'uses', lookUp: config.lookUp });
+  const context = newContext(document, config, { internals: requireInternals(document), mode: 'uses', lookUp: config.lookUp });
   for (const operation of readContentByteSpans(bytes, REWRITE_MAX_NESTING)) {
     rewriteOperation(context, operation);
   }
@@ -884,16 +887,9 @@ export const rewriteContentColors = <Data extends MemoryStreamBytes>(
   bytes: Data,
   config: ContextConfig,
 ): RewrittenContent<Data | Uint8Array> => {
-  const lookUp: LookUp =
-    config.lookUp ??
-    (value => {
-      const internals = internalsOf(document);
-      if (internals === undefined) {
-        return invalid('document internals are unavailable');
-      }
-      return internals.objects.deref(value);
-    });
-  const context = newContext(document, config, { mode: 'convert', lookUp });
+  const internals = requireInternals(document);
+  const lookUp: LookUp = config.lookUp ?? (value => internals.objects.deref(value));
+  const context = newContext(document, config, { internals, mode: 'convert', lookUp });
   let operators = 0;
   for (const operation of readContentByteSpans(bytes, REWRITE_MAX_NESTING)) {
     if (config.skipInlineImages === true && operation.inlineImage !== undefined) {

@@ -6,6 +6,7 @@ import type { DocumentStructure, SaveBase } from './readStructure.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { shownValue } from '../error/shownValue.ts';
+import { ValidationError } from '../error/validationError.ts';
 import { withCap, withOperation } from '../operation/operation.ts';
 
 /** What other parts of the library read from a loaded document; the public interface does not expose it. */
@@ -47,6 +48,15 @@ export const registerInternals = (document: LoadedDocument, parts: DocumentInter
 
 /** The internals of a document this library loaded, or undefined for any other value. */
 export const internalsOf = (document: LoadedDocument): DocumentInternals | undefined => internals.get(document);
+
+/** The internals of a document this library loaded, for a call that takes no other document; any other value throws ValidationError. */
+export const requireInternals = (document: LoadedDocument): DocumentInternals => {
+  const parts = internals.get(document);
+  if (parts === undefined) {
+    throw new ValidationError('document internals are unavailable');
+  }
+  return parts;
+};
 
 /** Runs a public operation on `document` under the document's processed-bytes budget; a value this library did not load has no source to process. */
 export const withDocumentOperation = <T>(document: LoadedDocument, run: () => T): T => withCappedDocumentOperation(document, undefined, run);
