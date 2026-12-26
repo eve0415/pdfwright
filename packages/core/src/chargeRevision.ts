@@ -106,5 +106,7 @@
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
  * They include `convertToCmyk` of a page with two names for one DeviceN space, whose tint transform is sampled once at a charge of one value a sample; with forms and appearances that take the same new Resources, whose entries are copied once at a charge of one value an entry; and with a Separation space and a shading written directly in Resources that a second page shares, whose functions are sampled once for both pages at a charge of each byte of a function's text wherever it is named.
+ * They include `convertToCmyk` of three pages, two that share one Resources object and one whose Resources name the same indirect categories, whose annotations share an appearance subdictionary and whose luminosity mask draws an RGB image in its group and in a form, with the image bytes of that conversion and of one refused for the Matte of the image's soft mask.
+ * They include `listFonts` and `listColorants` of the same pages, which go through the Resources that two pages share once and charge one value for each font, colorant or warning they repeat for the second page and for each entry of an indirect category that other Resources name again.
  */
-export const CHARGE_REVISION: number = 97;
+export const CHARGE_REVISION: number = 98;
