@@ -48,8 +48,13 @@ export type FormScope = 'in-kept-layer' | 'unlayered';
 /** What one content stream draws once filtered. */
 export interface FilteredContent {
   readonly bytes: Uint8Array<ArrayBuffer>;
-  /** The XObject names the renamed Do operators of `bytes` draw, each with the form variant it draws; the XObject resources of the resource dictionary the stream reads have no entry of that name, so one is added to a copy of them. A name is unique within one XObject dictionary only, whichever resource dictionaries name it. */
-  readonly names: ReadonlyMap<string, FormVariant>;
+  /** The XObject names the renamed Do operators of `bytes` draw, each with the form variant or alternate image it draws; the XObject resources of the resource dictionary the stream reads have no entry of that name, so one is added to a copy of them. A name is unique within one XObject dictionary only, whichever resource dictionaries name it. */
+  readonly names: ReadonlyMap<string, FormVariant | AlternateImage>;
+}
+
+/** An alternate image drawn in place of a base image its own OC entry hides (ISO 32000-1:2008, 8.9.5.4), one instance for each image. */
+export interface AlternateImage {
+  readonly image: PdfReference;
 }
 
 /** A form XObject filtered under the state it is drawn in, which every draw in an equal state shares. */
@@ -80,9 +85,9 @@ interface FormEntry {
   readonly variants: Map<string, FormVariant>;
 }
 
-// The names made for variants in one XObject dictionary, and the number of the next.
+// The names made for variants and alternate images in one XObject dictionary, and the number of the next.
 interface Names {
-  readonly byVariant: Map<FormVariant, string>;
+  readonly byVariant: Map<FormVariant | AlternateImage, string>;
   next: number;
 }
 
@@ -92,6 +97,8 @@ export class LayerPlan {
   readonly variants: Array<FormVariant> = [];
   /** The images drawn in kept content or by a stream copied unfiltered whose dictionary has an OC entry (ISO 32000-1:2008, 8.11.3.3) or alternate images (8.9.5.4), by reference, which are copied without either: an alternate, which can name a group of its own (Table 91), is for a reader to draw in place of the image, and the selection draws the image. */
   readonly images: Map<string, PdfReference> = new Map();
+  /** The alternate images drawn in place of hidden base images, by reference. */
+  readonly alternates: Map<string, AlternateImage> = new Map();
   /** The variants by form, scope and the inherited state they read. */
   readonly entries: Map<string, FormEntry> = new Map();
   /** The forms being filtered, by reference. */
@@ -130,6 +137,7 @@ const FONT = pdfName('Font').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const OPTIONAL_CONTENT = pdfName('OC').bytes;
 const ALTERNATES = pdfName('Alternates').bytes;
+const IMAGE = pdfName('Image').bytes;
 const SOFT_MASK = pdfName('SMask').bytes;
 const GROUP = pdfName('G').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
@@ -339,7 +347,7 @@ class Filter {
   private readonly resources: PdfDictionaryEntries | undefined;
   private readonly start: StreamStart;
   readonly edits: Array<Edit> = [];
-  readonly names: Map<string, FormVariant> = new Map();
+  readonly names: Map<string, FormVariant | AlternateImage> = new Map();
   private readonly groups: Array<Group> = [];
   private readonly marked: Array<Marked> = [];
   private path: Path | undefined;
@@ -658,7 +666,12 @@ class Filter {
     const top = this.top();
     const { visibility } = this.context.optionalContent.membership(entry);
     if (top?.hidden === true || visibility === 'hidden') {
-      this.remove(start, end);
+      const alternate = top?.hidden !== true && kind === 'image' ? this.visibleAlternate(object.dictionary) : undefined;
+      if (alternate === undefined) {
+        this.remove(start, end);
+      } else {
+        this.rename(alternate, start, end);
+      }
       return;
     }
     const layered = top?.layered === true || visibility === 'visible';
@@ -680,7 +693,12 @@ class Filter {
       this.remove(start, end);
       return;
     }
-    const text = `/${this.nameFor(variant)} Do`;
+    this.rename(variant, start, end);
+  }
+
+  // Draws `drawn` in place of the XObject the Do between `start` and `end` names.
+  private rename(drawn: FormVariant | AlternateImage, start: number, end: number): void {
+    const text = `/${this.nameFor(drawn)} Do`;
     this.keep();
     this.drew = true;
     this.edits.push({ start, end, text, through: false });
@@ -688,8 +706,42 @@ class Filter {
     this.charge(text.length + 1);
   }
 
-  // The name the variant is drawn by in this stream's XObject resources, made once for each XObject dictionary as one its entries do not use, as colour conversion names its form copies.
-  private nameFor(variant: FormVariant): string {
+  // 8.9.5.4: where a base image's own OC entry hides it, the first of its alternates whose OC entry says it is visible is shown in its place, and an alternate without an OC entry never is. The alternate's image is an image XObject, which an OC entry of its own can hide as well (8.11.3.3).
+  private visibleAlternate(base: PdfDictionaryEntries): AlternateImage | undefined {
+    const { optionalContent, plan } = this.context;
+    const alternates = this.deref(base.get(ALTERNATES));
+    if (alternates?.kind !== 'array') {
+      return undefined;
+    }
+    for (const item of alternates.items) {
+      chargeItems(1);
+      const alternate = this.deref(item);
+      if (alternate?.kind !== 'dictionary' || optionalContent.membership(alternate.entries.get(OPTIONAL_CONTENT)).visibility !== 'visible') {
+        continue;
+      }
+      const value = alternate.entries.get(IMAGE);
+      const image = this.deref(value);
+      const subtype = image?.kind === 'stream' ? this.deref(image.dictionary.get(SUBTYPE)) : undefined;
+      if (value?.kind !== 'reference' || image?.kind !== 'stream' || subtype?.kind !== 'name' || !nameIs(subtype.bytes, 'Image')) {
+        return undefined;
+      }
+      const entry = image.dictionary.get(OPTIONAL_CONTENT);
+      if (optionalContent.membership(entry).visibility === 'hidden') {
+        return undefined;
+      }
+      const key = referenceKey(value);
+      if (entry !== undefined || image.dictionary.has(ALTERNATES)) {
+        plan.images.set(key, value);
+      }
+      const known = plan.alternates.get(key) ?? { image: value };
+      plan.alternates.set(key, known);
+      return known;
+    }
+    return undefined;
+  }
+
+  // The name the variant or alternate image is drawn by in this stream's XObject resources, made once for each XObject dictionary as one its entries do not use, as colour conversion names its form copies.
+  private nameFor(variant: FormVariant | AlternateImage): string {
     const { plan } = this.context;
     const xObjects = this.named('XObject');
     const value = this.resources?.get(categoryKey('XObject'));
@@ -1022,7 +1074,7 @@ const filterStream = (
  * Writes what one decoded content stream of a page draws under the visibility `filter.optionalContent` gives and nothing else, copying every kept operation byte for byte (ISO 32000-1:2008, 8.11.3.1).
  * Graphics state operators stay wherever they are. A hidden path object loses its construction and painting operators, or, with a pending clip, its painting operator becomes n (8.5.4). Hidden shadings, inline images and image XObjects are removed. Marked content with the tag OC is removed with its EMC, other marked content stays (14.6), and an EMC with no sequence open in the stream is removed. A q…Q group that keeps nothing is removed whole (8.4.2), unless it opens or closes inside a text object.
  * A hidden text show stays, so that it still moves the text position and `"` still sets the spacing (9.4.3, Table 109), and is wrapped as `<k> Tr <show> <restore> Tr`, `<restore>` being the Tr operand in force as written and consecutive hidden shows sharing one wrapper: `k` is 3 in modes 0 to 2 and 7 in modes 4 to 6, so that hidden clipping text still clips, and 3 in every mode for a Type 3 font or a font that cannot be resolved; a show in mode 3, or in mode 7 in another font, is not wrapped (9.3.6, Table 106). The stream starts in mode 0 with no font, and Tf or a graphics state's Font entry selects one (8.4.5, Table 58). A kept show, in any mode, is kept content of its group, and a hidden one is only outside a text object, where the text matrix it moves outlives Q.
- * A Do in hidden content, or of a form or image whose own OC entry hides it, is removed (8.11.3.1, 8.11.3.3); an image drawn is kept, and recorded in `filter.plan.images` when it has an OC entry or alternate images. A form drawn is filtered by the same rules under the state it starts with (8.10.1): the marked content open where it is drawn, which gives its scope, in a group the selection keeps or outside any optional content, and the render mode and font in force. Each form has one variant for each scope and, where a hidden show reads them before the form sets its own, each inherited render mode and Type 3-ness of the inherited font; a hidden show restores the inherited mode as the variant records it, since q and Q cannot stand in for the restore inside a text object (8.2, Figure 9). The Do is renamed to a name of `PWLAYER` and a number that the resource dictionary the stream reads does not use, listed in the result's `names`, or removed when the variant keeps nothing. Variants are recorded in `filter.plan.variants`. A form drawn while it is filtered throws ParseError `content-cycle`, and a form whose data cannot be decoded throws the ParseError or UnsupportedFeatureError of its decoding. Soft-mask groups, tiling-pattern cells, shading patterns and Type 3 glyph procedures are not filtered; `layerResources` checks them.
+ * A Do in hidden content, or of a form or image whose own OC entry hides it, is removed (8.11.3.1, 8.11.3.3), but for an image with a visible alternate image, whose first such alternate it draws under a new name (8.9.5.4); an image drawn is kept, and recorded in `filter.plan.images` when it has an OC entry or alternate images. A form drawn is filtered by the same rules under the state it starts with (8.10.1): the marked content open where it is drawn, which gives its scope, in a group the selection keeps or outside any optional content, and the render mode and font in force. Each form has one variant for each scope and, where a hidden show reads them before the form sets its own, each inherited render mode and Type 3-ness of the inherited font; a hidden show restores the inherited mode as the variant records it, since q and Q cannot stand in for the restore inside a text object (8.2, Figure 9). The Do is renamed to a name of `PWLAYER` and a number that the resource dictionary the stream reads does not use, listed in the result's `names`, or removed when the variant keeps nothing. Variants are recorded in `filter.plan.variants`. A form drawn while it is filtered throws ParseError `content-cycle`, and a form whose data cannot be decoded throws the ParseError or UnsupportedFeatureError of its decoding. Soft-mask groups, tiling-pattern cells, shading patterns and Type 3 glyph procedures are not filtered; `layerResources` checks them.
  * The resource names the operations the result keeps look up are recorded in `filter.plan.used`, against the resource dictionary they are looked up in, for `layerResources` to prune the copied resources to.
  * Content that cannot be read, such as an unterminated string, throws the ParseError of the content reader rather than being cut short (ISO 32000-1:2008, 7.8.2).
  * A q…Q group holding whole text objects and no kept content is removed whole, so the text matrix they leave does not reach a later show outside any text object, which content conforming to 9.4.1 does not have.

@@ -2393,6 +2393,57 @@ describe('placePage with an optional content selection', () => {
     expect(paths.map(path => at(placed, [...path, 'Width']))).toStrictEqual([pdfInteger(1), pdfInteger(1)]);
   });
 
+  // ISO 32000-1:2008, 8.9.5.4: where the OC entry of an image hides it, the first alternate whose own OC entry shows it is drawn, and one without an OC entry never is. The image is grey 0x40 and images 8 and 9 are 0x80 and 0xC0; group 21 is selected and 20 is not.
+  it.each<[string, { oc: string; alternates: string; eight?: string; content?: string }, number, Array<number>]>([
+    ['the visible alternate of a hidden image', { oc: '/OC 20 0 R', alternates: '<</Image 8 0 R/OC 21 0 R>>' }, 0x80, [21]],
+    [
+      'the first visible alternate, past a hidden one and one without a group',
+      {
+        oc: '/OC 20 0 R',
+        alternates: '<</Image 8 0 R/OC 20 0 R>><</Image 8 0 R/DefaultForPrinting true>><</Image 9 0 R/OC 21 0 R>><</Image 8 0 R/OC 21 0 R>>',
+      },
+      0xc0,
+      [21],
+    ],
+    ['the image where it is visible', { oc: '/OC 21 0 R', alternates: '<</Image 8 0 R/OC 21 0 R>>' }, 0x40, [21]],
+    ['nothing where no alternate names a visible group', { oc: '/OC 20 0 R', alternates: '<</Image 8 0 R>><</Image 9 0 R/OC 20 0 R>>' }, 0xff, []],
+    ['nothing where the alternate itself is hidden', { oc: '/OC 20 0 R', alternates: '<</Image 8 0 R/OC 21 0 R>>', eight: '/OC 20 0 R' }, 0xff, [21]],
+    ['nothing in hidden content', { oc: '/OC 20 0 R', alternates: '<</Image 8 0 R/OC 21 0 R>>', content: '/OC /Off BDC /Im Do EMC' }, 0xff, []],
+    [
+      'an alternate without the entries that could hide or replace it',
+      { oc: '/OC 20 0 R', alternates: '<</Image 8 0 R/OC 21 0 R>>', eight: '/OC 21 0 R/Alternates[<</Image 9 0 R>>]' },
+      0x80,
+      [21],
+    ],
+  ])('draws %s', (_, { oc, alternates, eight = '', content = '/Im Do' }, sample, kept) => {
+    const image = '/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode';
+    const source = loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources<</XObject<</Im 7 0 R/PWLAYER0 9 0 R>>/Properties<</Off 20 0 R>>>>',
+        [
+          { number: 4, body: streamBody('', content) },
+          { number: 7, body: streamBody(`${image}${oc}/Alternates[${alternates}]`, '40>') },
+          { number: 8, body: streamBody(`${image}${eight}`, '80>') },
+          { number: 9, body: streamBody(image, 'C0>') },
+          ...[20, 21].map(number => ({ number, body: `<</Type/OCG/Name(${String(number)})>>` })),
+        ],
+        '/OCProperties<</OCGs[20 0 R 21 0 R]/D<<>>>>',
+      ),
+    );
+    const target = createDocument();
+    const form = placePage(target, source, 0, { optionalContent: { on: [pdfReference(21, 0)] } });
+    target.addPage({ mediaBox: pageBox }).draw(builder => {
+      builder.form(form, [...identity]);
+    });
+    const placed = loadDocument(target.save().chunks);
+    const written = Array.from(placed.save().chunks, chunk => latin1Text(chunk)).join('');
+    expect([
+      renderPage(placed, 0, { size: SIZE }).rgba[99 * 140 * 4],
+      form.placement.optionalContent.kept.map(({ objectNumber }) => objectNumber),
+      /\/OCG|\/OC |\/Alternates/u.test(written),
+    ]).toStrictEqual([sample, kept, false]);
+  });
+
   // Every dictionary between the page's Resources and the images is an object of its own, which both placements reach.
   it.each([
     ['selected', 'merged'],

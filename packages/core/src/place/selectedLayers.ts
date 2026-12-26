@@ -57,7 +57,7 @@ const overlayLookup =
   id =>
     overlay.get(id) ?? at(id);
 
-// The form variants added to one copy of XObject resources, by name, each with the id it is written under, with how many resource dictionaries hold that copy and, once it is written as an object of its own, its reference.
+// The form variants and alternate images added to one copy of XObject resources, by name, each with the id it is written under, with how many resource dictionaries hold that copy and, once it is written as an object of its own, its reference.
 interface AddedForms {
   holders: number;
   readonly names: Map<string, number>;
@@ -283,11 +283,11 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
   const record = (dictionary: PdfDictionaryEntries | undefined, stream: FilteredContent): void => {
     const reader = readerOf(dictionary);
     reader.holders++;
-    for (const [name, variant] of stream.names) {
-      const written = fresh.get(variant);
-      if (written !== undefined) {
+    for (const [name, drawn] of stream.names) {
+      const id = 'image' in drawn ? ids.get(referenceKey(drawn.image))?.[0] : fresh.get(drawn)?.id;
+      if (id !== undefined) {
         reader.forms ??= formsOf(dictionary);
-        reader.forms.names.set(name, written.id);
+        reader.forms.names.set(name, id);
       }
     }
   };
