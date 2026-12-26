@@ -438,6 +438,15 @@ describe('luminosityByte', () => {
       luminosityByte(0, 0, 0),
     ]).toStrictEqual([77, 150, 28, 255, 0]);
   });
+
+  it('gives the quotient of the weighted sum in hundredths, rounded half up, for any three bytes', async () => {
+    const byte = fc.integer({ min: 0, max: 255 });
+    await fc.assert(
+      fc.property(byte, byte, byte, (red, green, blue) => {
+        expect(luminosityByte(red, green, blue)).toBe(Math.floor((30 * red + 59 * green + 11 * blue + 50) / 100));
+      }),
+    );
+  });
 });
 
 describe('masked and buffered compositing properties', () => {

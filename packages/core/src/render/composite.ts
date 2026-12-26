@@ -343,8 +343,8 @@ export const compositeKnockout = (target: Raster, fill: KnockoutPart, stroke: Kn
   }
 };
 
-/** The luminosity of a byte-valued RGB colour as a byte, 0.30 R + 0.59 G + 0.11 B rounded half up (ISO 32000-1:2008, 11.5.3, NOTE 3). */
-export const luminosityByte = (red: number, green: number, blue: number): number => Math.floor((30 * red + 59 * green + 11 * blue + 50) / 100);
+/** The luminosity of a byte-valued RGB colour as a byte, 0.30 R + 0.59 G + 0.11 B rounded half up (ISO 32000-1:2008, 11.5.3, NOTE 3), in the integer multiply and shift that equals ⌊(30 R + 59 G + 11 B + 50) / 100⌋ for every byte-valued channel. */
+export const luminosityByte = (red: number, green: number, blue: number): number => ((30 * red + 59 * green + 11 * blue + 50) * 5243) >> 19;
 
 /**
  * Composites the pixels of `source` inside `area` onto `target` as compositeColours composites per-pixel colours, the source pixels being the colours and the coverage 255 everywhere: a pixel whose own alpha is a composites at a source alpha of `alpha` × m × a / 255, m the mask's value at the pixel and 255 with no mask, and `alpha` from 0 to 255, blended under `blending` as compositeBand blends a colour.

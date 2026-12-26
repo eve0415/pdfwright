@@ -4,6 +4,8 @@ import type { RenderWarningReason } from '../page/renderWarnings.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 
+import { luminosityByte } from '../composite.ts';
+
 /** The processed bytes charged for each soft mask kept: its entry in the registry, found again at each paint under it, and its release when it is dropped. */
 export const KEPT_MASK_CHARGE_BYTES = 256;
 
@@ -34,9 +36,6 @@ const isIdentityTable = (table: Uint8Array): boolean => {
   return true;
 };
 
-// Exact integer form of ⌊(30 R + 59 G + 11 B + 50) / 100⌋ for all byte-valued RGB channels.
-const fastLuminosity = (red: number, green: number, blue: number): number => ((30 * red + 59 * green + 11 * blue + 50) * 5243) >> 19;
-
 const reduceSpan = (
   rgba: Uint8ClampedArray,
   rgbaStart: number,
@@ -63,11 +62,11 @@ const reduceSpan = (
   }
   if (identity) {
     for (let index = byteStart; index < end; index++, at += 4) {
-      bytes[index] = fastLuminosity(rgba[at] ?? 0, rgba[at + 1] ?? 0, rgba[at + 2] ?? 0);
+      bytes[index] = luminosityByte(rgba[at] ?? 0, rgba[at + 1] ?? 0, rgba[at + 2] ?? 0);
     }
   } else {
     for (let index = byteStart; index < end; index++, at += 4) {
-      bytes[index] = table[fastLuminosity(rgba[at] ?? 0, rgba[at + 1] ?? 0, rgba[at + 2] ?? 0)] ?? 0;
+      bytes[index] = table[luminosityByte(rgba[at] ?? 0, rgba[at + 1] ?? 0, rgba[at + 2] ?? 0)] ?? 0;
     }
   }
 };
