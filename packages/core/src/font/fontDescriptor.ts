@@ -55,11 +55,12 @@ const boxExtent = (source: FontSource, value: PdfDirectObject | undefined): Vert
 };
 
 /**
- * The vertical extent of a font's glyphs in glyph space: the descriptor's Descent and Ascent (Table 122) when both are present and Ascent is above Descent, else the y range of the descriptor's FontBBox or of `fontBBox` (a Type 3 font's own, Table 112), else [−200, 800], estimated.
+ * The vertical extent of a font's glyphs in glyph space: the descriptor's Descent and Ascent (Table 122) when both are present and Ascent is above Descent, a positive Descent taken as the magnitude of the negative number the table requires, else the y range of the descriptor's FontBBox or of `fontBBox` (a Type 3 font's own, Table 112), else [−200, 800], estimated.
  */
 export const verticalExtent = (source: FontSource, descriptor: PdfDictionaryEntries | undefined, fontBBox?: PdfDirectObject): VerticalExtent => {
   const ascent = numberOf(source.objects.deref(descriptor?.get(ASCENT)));
-  const descent = numberOf(source.objects.deref(descriptor?.get(DESCENT)));
+  const written = numberOf(source.objects.deref(descriptor?.get(DESCENT)));
+  const descent = written !== undefined && written > 0 ? -written : written;
   if (ascent !== undefined && descent !== undefined && ascent > descent) {
     return { descent, ascent, estimated: false };
   }
