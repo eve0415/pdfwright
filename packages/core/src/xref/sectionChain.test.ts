@@ -110,7 +110,7 @@ describe('cross-reference section chains', () => {
       const pdf = updated(formats);
       const { chain, warnings } = chainOf(pdf.bytes);
       expect(order(chain)).toStrictEqual(expectedOrder(pdf, formats));
-      expect([chain.mixed, chain.startxrefCorrected, warnings]).toStrictEqual([false, false, []]);
+      expect(warnings).toStrictEqual([]);
     }
   });
 
@@ -124,10 +124,11 @@ describe('cross-reference section chains', () => {
         trailer: '/Root 1 0 R',
       },
     ]);
-    const { chain } = chainOf(pdf.bytes);
+    const { chain, warnings } = chainOf(pdf.bytes);
     const [newest, oldest] = pdf.sections.toReversed();
     expect(order(chain)).toStrictEqual([`classic@${String(newest)}`, `stream@${String(hybridOffset(chain))}`, `classic@${String(oldest)}`]);
-    expect([chain.mixed]).toStrictEqual([false]);
+    // A hybrid section's stream is not a Prev, so the chain is not mixed.
+    expect(warnings).toStrictEqual([]);
   });
 
   it('reports mixed chains, Prev cycles and a corrected startxref', () => {
@@ -141,7 +142,7 @@ describe('cross-reference section chains', () => {
     expect([aliasedChain.chain.sections.length, aliasedChain.warnings.map(warning => warning.code)]).toStrictEqual([1, ['prev-cycle']]);
     const shifted = pdf.text.replace(/startxref\n(\d+)\n%%EOF\n$/u, (_, offset: string) => `startxref\n${String(Number(offset) + 3)}\n%%EOF\n`);
     const corrected = chainOf(latin1Bytes(shifted));
-    expect([corrected.chain.startxrefCorrected, corrected.warnings.map(warning => warning.code)]).toStrictEqual([true, ['startxref-corrected']]);
+    expect(corrected.warnings.map(warning => warning.code)).toStrictEqual(['startxref-corrected']);
   });
 
   it('parses the dictionary of each cross-reference stream section once to find it and once to read it', () => {
@@ -227,7 +228,6 @@ describe('cross-reference section chains', () => {
 
 interface ChainView {
   readonly sections: Array<readonly [XrefSection['kind'], number, ReadonlyArray<XrefEntry>, number, number]>;
-  readonly mixed: boolean;
   readonly codes: Array<LoadWarning['code']>;
 }
 
@@ -252,7 +252,6 @@ const viewOf = (bytes: Uint8Array | ReadonlyArray<Uint8Array>, startxref: number
   );
   return {
     sections: searchOrder(chain).map(section => [section.kind, section.offset, entryList(section.entries), section.trailerStart, section.trailerEnd] as const),
-    mixed: chain.mixed,
     codes: warnings.map(warning => warning.code),
   };
 };
