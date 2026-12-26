@@ -729,6 +729,21 @@ describe('forms without Resources painted by content with Resources of its own',
     ]);
   });
 
+  it('gives each page the conversion of a form that its own ColorSpace resource named RGB gives', () => {
+    // ISO 32000-1:2008, 8.6.8, Table 74: cs looks the name RGB up in the ColorSpace resources.
+    const paint = '/RGB cs 0.2 0.3 0.4 sc 0 0 1 1 re f';
+    const spaces = [CALRGB, GAMMA_ONE].map(space => `/ColorSpace<</RGB ${space}>>`);
+    const document = pdf(
+      spaces.map(space => ({ page: `/Resources<<${space}/XObject<</F 7 0 R>>>>`, content: '/F Do' })),
+      [{ number: 7, body: streamBody(FORM, `%mark\n${paint}`) }],
+    );
+    convertToCmyk(document, FULL);
+    const painted = spaces.map((_, index) =>
+      afterMark(streamText(document, throughDo(document, document.get(pdfReference(20 + 2 * index, 0)), pageText(document, index)))),
+    );
+    expect(painted).toStrictEqual(spaces.map(space => onPage(space, '', paint)));
+  });
+
   it.each(['a pattern', 'an appearance'] as const)(
     'refuses %s with Resources that pages whose colour spaces differ paint when the form without Resources it paints converts differently on each',
     painter => {

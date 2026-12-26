@@ -12,6 +12,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 export type SourceSpace =
@@ -49,6 +50,8 @@ interface ResolveContext {
   readonly options: SourceSpaceOptions;
   readonly depth: number;
   readonly allowDefault: boolean;
+  /** Whether the name to resolve is an operand of cs or CS. */
+  readonly operand: boolean;
   readonly cache: SpaceCache | undefined;
   readonly lookUp: ((value: PdfDirectObject | undefined) => PdfObject | undefined) | undefined;
 }
@@ -56,12 +59,25 @@ interface ResolveContext {
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const DEFAULT_RGB = pdfName('DefaultRGB').bytes;
 const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1] as const;
+/** ISO 32000-1:2008, 8.6.8, Table 74: the spaces that cs and CS take by name, not as a ColorSpace resource. */
+const NAMED_FAMILIES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
+/** ISO 32000-1:2008, 8.9.7, Table 94: what inline images call the device spaces, instead of a ColorSpace resource. */
+const ABBREVIATIONS: ReadonlyMap<string, string> = new Map([
+  ['G', 'DeviceGray'],
+  ['RGB', 'DeviceRGB'],
+  ['CMYK', 'DeviceCMYK'],
+]);
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-const child = (context: ResolveContext, allowDefault = true): ResolveContext => ({ ...context, depth: context.depth + 1, allowDefault });
+const child = (context: ResolveContext, allowDefault = true): ResolveContext => ({
+  ...context,
+  depth: context.depth + 1,
+  allowDefault,
+  operand: false,
+});
 
 const deref = (context: ResolveContext, value: PdfDirectObject | undefined): PdfObject | undefined => {
   if (context.lookUp !== undefined) {
@@ -186,34 +202,35 @@ const iccSpace = (context: ResolveContext, reference: PdfDirectObject | undefine
 type Resolver = (context: ResolveContext, value: PdfDirectObject | undefined) => SourceSpace;
 
 const named = (context: ResolveContext, name: Uint8Array, visitSpace: Resolver): SourceSpace => {
-  const text = new TextDecoder('latin1').decode(name);
-  if (text === 'DeviceRGB' || text === 'RGB') {
+  const text = latin1(name);
+  const resources = dictionary(context, context.resources.get(COLOR_SPACE));
+  const value = NAMED_FAMILIES.has(text) || (!context.operand && ABBREVIATIONS.has(text)) ? undefined : resources?.get(name);
+  if (value !== undefined) {
+    return visitSpace(child(context, context.allowDefault), value);
+  }
+  // An operand that no resource defines is read as the abbreviation it spells.
+  const family = ABBREVIATIONS.get(text) ?? text;
+  if (family === 'DeviceRGB') {
     // ISO 32000-1:2008, 8.6.5.6: DefaultRGB remaps DeviceRGB in the current resources.
-    const resources = dictionary(context, context.resources.get(COLOR_SPACE));
     const replacement = context.allowDefault ? resources?.get(DEFAULT_RGB) : undefined;
     if (replacement !== undefined) {
       return visitSpace(child(context, false), replacement);
     }
     return { kind: 'rgb', source: { kind: 'icc', profile: context.fallback } };
   }
-  if (text === 'DeviceGray' || text === 'G') {
+  if (family === 'DeviceGray') {
     return { kind: 'deviceGray' };
   }
-  if (text === 'DeviceCMYK' || text === 'CMYK') {
+  if (family === 'DeviceCMYK') {
     return { kind: 'deviceCmyk' };
   }
-  if (text === 'Lab') {
+  if (family === 'Lab') {
     return { kind: 'untouched' };
   }
-  if (text === 'Pattern') {
+  if (family === 'Pattern') {
     return { kind: 'pattern' };
   }
-  const resources = dictionary(context, context.resources.get(COLOR_SPACE));
-  const value = resources?.get(name);
-  if (value === undefined) {
-    return invalid(`colour space resource ${text} is missing`);
-  }
-  return visitSpace(child(context, context.allowDefault), value);
+  return invalid(`colour space resource ${text} is missing`);
 };
 
 const lookupBytes = (context: ResolveContext, value: PdfDirectObject | undefined): Uint8Array => {
@@ -340,6 +357,8 @@ export const resolveSourceSpace = (
     readonly resources: PdfDictionaryEntries;
     readonly sourceRgbProfile: IccProfile;
     readonly options?: SourceSpaceOptions | undefined;
+    /** Whether `value` is the operand of cs or CS, which abbreviates no device space (ISO 32000-1:2008, 8.6.8, Table 74). */
+    readonly operand?: boolean;
     readonly cache?: SpaceCache | undefined;
     /** Looks up the objects the space names; the document's own lookup when absent. */
     readonly lookUp?: ((value: PdfDirectObject | undefined) => PdfObject | undefined) | undefined;
@@ -353,6 +372,7 @@ export const resolveSourceSpace = (
       options: config.options ?? {},
       depth: 0,
       allowDefault: true,
+      operand: config.operand ?? false,
       cache: config.cache,
       lookUp: config.lookUp,
     },

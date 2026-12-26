@@ -46,12 +46,13 @@ interface OperationRewrite {
 }
 
 const rewriteNamedSpace = (operation: SpannedContentOperation<MemoryStreamBytes>, state: ColourState): OperationRewrite => {
+  // ISO 32000-1:2008, 8.6.8, Table 74: any other name, RGB and G among them, is one of a ColorSpace resource.
   const family = name(operation.operands[0]);
-  if (family === 'DeviceRGB' || family === 'RGB') {
+  if (family === 'DeviceRGB') {
     const stroke = operation.operator === 'CS';
     return { state: stroke ? { ...state, strokeRgb: true } : { ...state, fillRgb: true }, replacement: `/DeviceGray ${operation.operator}` };
   }
-  if (family === 'DeviceGray' || family === 'G') {
+  if (family === 'DeviceGray') {
     return { state: operation.operator === 'CS' ? { ...state, strokeRgb: false } : { ...state, fillRgb: false }, replacement: undefined };
   }
   throw new UnsupportedFeatureError('luminosity mask contains another colour space');

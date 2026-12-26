@@ -168,8 +168,9 @@ const GLYPH_OVERPRINT_NAMES = PAGE_OVERPRINT_NAMES;
 // ISO 32000-1:2008, 9.6.6.3: a Type 3 font's glyph names come from its Encoding alone, so its font descriptor is not read for them.
 const NO_DESCRIPTOR = { dictionary: undefined, symbolic: false, nonsymbolic: false, missingWidth: 0 } as const satisfies Descriptor;
 const NULL = { kind: 'null' } as const satisfies PdfDirectObject;
-const DEVICE_SPACES = new Set(['DeviceGray', 'G', 'DeviceCMYK', 'CMYK', 'Pattern', 'Lab']);
-const RGB_SPACES = new Set(['DeviceRGB', 'RGB']);
+// ISO 32000-1:2008, 8.6.8, Table 74, and 8.9.7, Table 94: the names that are no ColorSpace resource, in an operand of cs and CS and in an inline image, besides those of DeviceRGB, which reads DefaultRGB.
+const OPERAND_SPACES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceCMYK', 'Pattern']);
+const INLINE_SPACES: ReadonlySet<string> = new Set([...OPERAND_SPACES, 'G', 'CMYK']);
 
 const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
@@ -546,12 +547,25 @@ const fixedRead = (reads: Map<string, Read>, intern: Intern, kind: 'default-rgb'
   }
 };
 
+/** The read of the operand `name` of cs or CS. */
+const operandSpaceRead = (reads: Map<string, Read>, intern: Intern, name: Uint8Array): void => {
+  const text = latin1(name);
+  if (text === 'DeviceRGB' || text === 'RGB') {
+    // RGB names DeviceRGB where no resource defines it.
+    fixedRead(reads, intern, 'default-rgb');
+  }
+  if (text !== 'DeviceRGB' && !OPERAND_SPACES.has(text)) {
+    nameRead(reads, intern, 'space', name);
+  }
+};
+
+/** The reads of `value`, the colour space of an inline image. */
 const spaceRead = (reads: Map<string, Read>, intern: Intern, value: PdfDirectObject | undefined): void => {
   if (value?.kind === 'name') {
     const text = latin1(value.bytes);
-    if (RGB_SPACES.has(text)) {
+    if (text === 'DeviceRGB' || text === 'RGB') {
       fixedRead(reads, intern, 'default-rgb');
-    } else if (!DEVICE_SPACES.has(text)) {
+    } else if (!INLINE_SPACES.has(text)) {
       nameRead(reads, intern, 'space', value.bytes);
     }
   } else if (value?.kind === 'array') {
@@ -612,7 +626,7 @@ const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; max
       lookupAdd(lookups, intern, PROPERTIES, operands[1]);
     }
     if ((operator === 'cs' || operator === 'CS') && operand?.kind === 'name') {
-      spaceRead(reads, intern, operand);
+      operandSpaceRead(reads, intern, operand.bytes);
     } else if (operator === 'rg' || operator === 'RG') {
       fixedRead(reads, intern, 'default-rgb');
     } else if (operator === 'BI' && operation.inlineImage !== undefined) {
@@ -1348,6 +1362,8 @@ class PaintScan {
             resources: scope.entries,
             sourceRgbProfile: this.options.sourceRgbProfile,
             options: { iccGray: this.options.iccGray ?? 'convert' },
+            // An inline image gives a read only a name that abbreviates nothing, which resolves alike in either.
+            operand: true,
             cache: this.cache,
             lookUp: value => this.lookUp(value),
           },
