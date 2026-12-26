@@ -15,6 +15,7 @@
  * - `progressiveJpegEdit` appends a progressive JPEG and raises the catalog version of a PDF 1.2 file.
  * - `undrawnGradient` adds an ICCBased colour space and a gradient in it that nothing draws, and raises the catalog version of a PDF 1.2 file.
  * - `cmykPdfX` streams a PDF/X-4 save after CMYK conversion of fills, images, forms, transparency groups, a luminosity mask and axial shading.
+ * - `preparedBoxes` fully rewrites a page that sets a TrimBox and an ArtBox after `preparePdfX4Pages`.
  * - `cmykMesh` converts Coons patch shading to CMYK.
  * - `cffFont` embeds a CID-keyed CFF font as CIDFontType0C, with text shown and positioned glyphs that copy a glyph under a second CID.
  * - `refusedCffFont` embeds a CID-keyed CFF font whose shown glyph A draws past the largest double, so that its walk is refused and the program keeps its global subroutines whole.
@@ -22,4 +23,4 @@
  *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 16;
+export const OUTPUT_REVISION: number = 17;

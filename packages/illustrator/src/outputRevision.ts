@@ -11,7 +11,8 @@
  * `registration` paints a fill at 0.3 and a stroke at 1 in registration under a localized name, beside a spot fill and a raster that tints a process swatch.
  * `matrixRasters` places CMYK rasters by matrices upright, mirrored each way, turned a quarter each way, turned 30 degrees and skewed, and a spot raster turned 30 degrees.
  *
+ * `fullTintCompatibility17` places a spot raster without samples beside a curve that is highest at a whole number, in the native form of compatibility 17.
  * `linearGradient` attaches a diagonal gradient over a curved outline.
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 10;
+export const OUTPUT_REVISION: number = 11;

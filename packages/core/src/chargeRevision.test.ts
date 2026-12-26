@@ -329,6 +329,7 @@ const expectedInputs = {
   selectionDeepFontChainSource: 'fc87ad46b0b2b79da723b7ed656e7971b051b2d7b383427a401a737a07ae6ea0',
   clipGroupsSource: '651d692c6786d3af6176994f5b6ed005e3243a7031bdebc624e33a80cc64ee88',
   lostTextClipSource: 'd6da984ec9ac9a73ba727cdf7e6b6d67b1fccbaedc4d8fe4fc919774c9469b3d',
+  imageDefaultsSource: '735e0e0aee560573e1fc6da9ec9827e58af01a52230a59ed0f4d39f251424d79',
   paintGroupsSource: '2faed7479db7eb822dd93e3601a3be0a0281310b5dc97599a2f6ee4d8a9c9b1a',
   overprintSource: '5121d5d616ce19e44b95053800d225d623ec9937c06c79d3366882e85074b2b9',
   shadingOverprintSource: '15047ebaa543ae32cd57d57cbbca651d58b8af09d1906043c79edc3fc2fb1d49',
@@ -1975,6 +1976,15 @@ const textClipSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
 // A shown eight times at 20 points: its outline is read once and taken from the cache seven times, and each of the eight draws charges its 4 points.
 const repeatedGlyphSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf -10 Tc 2 6 Td (AAAAAAAA) Tj ET', trueTypeFontObjects(program));
+
+// An image drawn twice in DeviceCMYK under an indirect ColorSpace dictionary whose DefaultCMYK is an indirect ICCBased space.
+const imageDefaultsSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ColorSpace 11 0 R/XObject<</Im 10 0 R>>', '/Im Do /Im Do', [
+    { number: 10, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceCMYK', '\u0001\u0002\u0003\u0004') },
+    { number: 11, body: '<</DefaultCMYK 12 0 R>>' },
+    { number: 12, body: '[/ICCBased 13 0 R]' },
+    { number: 13, body: streamBody('/N 4', '') },
+  ]);
 
 // A rectangular clip, a string in render mode 7 with no font set, whose glyphs are not known, and an A under both.
 const lostTextClipSource = (): Uint8Array<ArrayBuffer> =>
@@ -4043,6 +4053,7 @@ const inputs = {
   selectionDeepFontChainSource: fontChainSource(84, 'deepest'),
   clipGroupsSource: clipGroupsSource(),
   lostTextClipSource: lostTextClipSource(),
+  imageDefaultsSource: imageDefaultsSource(),
   paintGroupsSource: paintGroupsSource(),
   overprintSource: overprintSource(),
   shadingOverprintSource: shadingOverprintSource(),
@@ -5050,6 +5061,17 @@ const chargeMeasurements = () => {
         };
       }),
     'walkGeometry.lostTextClip': () => charged(inputs.lostTextClipSource, document => walkGeometry(document, 0, () => undefined)),
+    // The Default spaces are read once for the two draws, though no parsed object is kept.
+    'walkGeometry.imageDefaults': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.imageDefaultsSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            walkGeometry(document, 0, () => undefined);
+          },
+        };
+      }),
     // Three fonts whose glyph A has an outline point no double holds, filled and clipping under glyphOutlines read: each glyph is unavailable, so that no use of an outline is charged its points.
     'walkGeometry.nonFiniteOutlines': () =>
       charged(inputs.nonFiniteOutlineSource, document => walkGeometry(document, 0, () => undefined, { glyphOutlines: 'read' })),
