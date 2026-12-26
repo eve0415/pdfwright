@@ -5,7 +5,7 @@ import type { Matrix3 } from '../icc/iccTags.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
 import { applyMatrix } from './lutPipeline.ts';
-import { D50 } from './pcs.ts';
+import { D50, xyzPoint } from './pcs.ts';
 import { invertMatrix3 } from './profilePipeline.ts';
 
 export interface CalRgbSource {
@@ -54,8 +54,6 @@ export const adapt = (value: ReadonlyArray<number>, from: Xyz): Array<number> =>
   );
 };
 
-const xyz = (values: ReadonlyArray<number>): Xyz => ({ x: values[0] ?? 0, y: values[1] ?? 0, z: values[2] ?? 0 });
-
 const calibration = (source: CalRgbSource | CalGraySource): Calibration => {
   // ISO 32000-1:2008, 8.6.5.2–8.6.5.3: gamma precedes the CalGray white-point scale or the CalRGB column-major matrix.
   if (source.kind === 'calGray') {
@@ -73,9 +71,9 @@ const calibration = (source: CalRgbSource | CalGraySource): Calibration => {
   const { matrix } = source;
   return {
     colorants: {
-      red: xyz(adapt([matrix[0], matrix[1], matrix[2]], source.whitePoint)),
-      green: xyz(adapt([matrix[3], matrix[4], matrix[5]], source.whitePoint)),
-      blue: xyz(adapt([matrix[6], matrix[7], matrix[8]], source.whitePoint)),
+      red: xyzPoint(adapt([matrix[0], matrix[1], matrix[2]], source.whitePoint)),
+      green: xyzPoint(adapt([matrix[3], matrix[4], matrix[5]], source.whitePoint)),
+      blue: xyzPoint(adapt([matrix[6], matrix[7], matrix[8]], source.whitePoint)),
     },
     trc: { red: { kind: 'gamma', gamma: source.gamma[0] }, green: { kind: 'gamma', gamma: source.gamma[1] }, blue: { kind: 'gamma', gamma: source.gamma[2] } },
   };
@@ -83,7 +81,7 @@ const calibration = (source: CalRgbSource | CalGraySource): Calibration => {
 
 export const calibratedProfile = (source: CalRgbSource | CalGraySource): IccProfile => {
   validWhite(source.whitePoint);
-  const white = xyz(adapt([source.whitePoint.x, source.whitePoint.y, source.whitePoint.z], source.whitePoint));
+  const white = xyzPoint(adapt([source.whitePoint.x, source.whitePoint.y, source.whitePoint.z], source.whitePoint));
   const { colorants, trc } = calibration(source);
   return {
     header: {

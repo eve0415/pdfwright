@@ -67,6 +67,9 @@ export const dottedReferenceKey = ({ objectNumber, generation }: PdfReference): 
 /** The key of an indirect object in a Map or Set, its object number and generation as `12 0`. */
 export const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 
+/** The reference a value is, or undefined for a value written directly or absent. */
+export const referenceOf = (value: PdfObject | undefined): PdfReference | undefined => (value?.kind === 'reference' ? value : undefined);
+
 /** `12 0 R`, as messages name an indirect object and as the subject of a warning about one. */
 export const referenceLabel = (reference: PdfReference): string => `${referenceKey(reference)} R`;
 

@@ -9,7 +9,7 @@ import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ParseError } from '../error/parseError.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner } from '../font/loadFont.ts';
-import { dictionaryOf, dottedReferenceKey, latin1 } from '../object/objectValues.ts';
+import { dictionaryOf, dottedReferenceKey, latin1, referenceOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
@@ -39,8 +39,6 @@ const APPEARANCES = [
 ] as const;
 
 const keyOf = (value: PdfDirectObject | undefined): string | undefined => (value?.kind === 'reference' ? dottedReferenceKey(value) : undefined);
-
-const referenceOf = (value: PdfDirectObject | undefined): PdfReference | undefined => (value?.kind === 'reference' ? value : undefined);
 
 /** The page entry a walk reached an object from. */
 export type WalkEntry = 'Resources' | 'Annots' | 'AcroForm';

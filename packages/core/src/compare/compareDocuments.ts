@@ -15,7 +15,7 @@ import { createInheritedCache, effectiveBoxes, inherited } from '../document/loa
 import { PAGE_BOXES } from '../document/pageTree.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { optionReader } from '../error/optionReader.ts';
+import { isList, optionReader } from '../error/optionReader.ts';
 import { LongNameKeys } from '../object/longNameKeys.ts';
 import { referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -56,8 +56,6 @@ const usable = (resources: PageResources): PdfDirectObject | undefined => (resou
 const reader = optionReader('compareDocuments', 'compare-options');
 // On Node 26, a difference in a value of its own with two summaries of 120 characters holds about 660 bytes, or 830 when the value is an indirect object, whose outcome the comparison keeps, and one reported again for a page that shares the value about 200. This many of the largest hold about 54 MB, which leaves room for the documents in the 128 MB of memory a Cloudflare Workers isolate has.
 const MAX_DIFFERENCES = 65_536;
-
-const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
 
 // The areas to compare. An unknown name is refused, since a comparison that left its area out would call documents that differ there equal.
 const areasOf = (include: unknown): ReadonlySet<DifferenceArea> => {

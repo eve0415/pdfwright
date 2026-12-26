@@ -82,6 +82,9 @@ export interface InstanceIdInput {
   readonly changes: Uint8Array;
 }
 
+/** An identifier of the form the library writes, to check values with before the save that derives the real one. */
+export const SAMPLE_ID = 'uuid:00000000-0000-0000-0000-000000000000';
+
 /**
  * An xmpMM:InstanceID, which XMP Part 1 Table 7 describes as "An identifier for a specific incarnation of a resource, updated each time a file is saved".
  * It is the MD5 of the DocumentID, the metadata date, the previous InstanceID and the digest of what the save writes, so two different saves of one document get different values and the same save gets the same one.

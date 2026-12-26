@@ -2,9 +2,10 @@ import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { GlyphCluster, PositionedGlyph } from './glyphRun.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { isList } from '../../error/optionReader.ts';
 import { checkClusterText } from '../fontFile/textUnits.ts';
 
-import { MAX_GLYPH_NUMBER, checkRunGlyphs, checkRunText, isList, validatePositionedGlyph } from './glyphRun.ts';
+import { MAX_GLYPH_NUMBER, checkRunGlyphs, checkRunText, validatePositionedGlyph } from './glyphRun.ts';
 
 /** Direction of one positioned run. */
 export type ShapingDirection = 'ltr' | 'rtl' | 'ttb' | 'btt';

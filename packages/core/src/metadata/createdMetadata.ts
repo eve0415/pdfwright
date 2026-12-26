@@ -11,7 +11,7 @@ import { PdfDictionaryEntries, pdfName } from '../object/pdfObject.ts';
 import { serializeNamed, serializeObject } from '../serialize/serializeObject.ts';
 
 import { refuseEscapeCharacter } from './documentInfo.ts';
-import { deriveInstanceId, resolveDocumentId } from './identifiers.ts';
+import { deriveInstanceId, resolveDocumentId, SAMPLE_ID } from './identifiers.ts';
 import { checkRepresentable, newPacket } from './xmp/writeXmp.ts';
 import { xmpDateString } from './xmp/xmpDate.ts';
 
@@ -70,9 +70,6 @@ const managedValues = (info: DocumentInfo, modified: string, { documentId, insta
   documentId,
   instanceId,
 });
-
-// Any identifiers of the written form serve to check the values; the real ones are derived when the document is saved.
-const SAMPLE_ID = 'uuid:00000000-0000-0000-0000-000000000000';
 
 /**
  * Checks, when a document is created, what its packet needs: throws ValidationError metadata-date-required without the date the packet takes its dates from, since no metadata date is read from a clock, and xmp-unrepresentable for a value XML 1.0 cannot carry.

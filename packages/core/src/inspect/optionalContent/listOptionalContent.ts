@@ -16,6 +16,7 @@ import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocument
 import { documentVersion } from '../../document/documentVersion.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { isList } from '../../error/optionReader.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { decodeTextString, utf8Marked } from '../../metadata/documentInfo.ts';
 import { nameOf, referenceKey } from '../../object/objectValues.ts';
@@ -155,8 +156,6 @@ const EMPTY: Catalog = { groups: [], order: undefined, complete: true, warnings:
 const NO_PAGES: ReadonlyArray<number> = Object.freeze([]);
 
 const ANNOTATION_MODES: ReadonlySet<unknown> = new Set(['printable', 'none', 'all']);
-
-const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
 
 // The pages to walk, ascending and distinct, all when absent; a value outside the type, as a caller without type checking can pass, is refused rather than iterated.
 const pagesOf = (parts: DocumentInternals, pages: unknown): ReadonlyArray<number> => {

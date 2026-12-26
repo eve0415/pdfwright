@@ -1,4 +1,5 @@
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { isList } from '../../error/optionReader.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { checkClusterText } from '../fontFile/textUnits.ts';
 
@@ -61,9 +62,6 @@ export const checkRunText = (bytes: number): void => {
     throw new ResourceLimitError('glyph-run-text', `a glyph run exceeds ${String(MAX_RUN_TEXT_BYTES)} bytes of source UTF-16`);
   }
 };
-
-/** Whether a value from a caller is an array, its items unknown rather than any. */
-export const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
 
 /** Checks a complete run before allocating CID or output buffers; all limits are fixed per call. */
 export const validateGlyphRun = (clusters: unknown, glyphCount: number): void => {

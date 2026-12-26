@@ -31,6 +31,7 @@ import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocument
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { isList } from '../../error/optionReader.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { holdWholeCallFonts } from '../../font/boundedFonts.ts';
@@ -748,8 +749,6 @@ const scanPage = (context: Scan, index: number, warnings: PageWarnings): PageCol
   scanResources(context, index, scan);
   return { page: index, colorants: scan.result(), complete: scan.complete, warnings: warnings.result() };
 };
-
-const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
 
 // The pages to scan, all when absent; a value outside the type, as a caller without type checking can pass, is refused rather than iterated.
 const pagesOf = (document: DocumentInternals, pages: unknown): Array<number> => {

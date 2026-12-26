@@ -16,11 +16,11 @@ import type { TrueTypeOutlines } from './trueTypeOutlines.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { unreadable } from '../../error/unreadable.ts';
+import { parsedOrError, unreadable } from '../../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { readDecodeInputs } from '../../filter/decodeStream.ts';
 import { decodedDataOrError } from '../../filter/readStream.ts';
-import { latin1, nameOf, referenceKey } from '../../object/objectValues.ts';
+import { latin1, nameOf, referenceKey, referenceOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { CharstringRefusalError } from '../cff/charstring.ts';
@@ -333,8 +333,6 @@ interface DescriptorEntries {
   readonly standardEncoding: boolean;
 }
 
-const referenceOf = (value: PdfDirectObject | undefined): PdfReference | undefined => (value?.kind === 'reference' ? value : undefined);
-
 const descriptorEntries = (source: FontSource, font: OutlineFont): DescriptorEntries => {
   const read = readDescriptorEntry(source, font.descriptor);
   const { dictionary, symbolic, nonsymbolic } = read;
@@ -446,18 +444,6 @@ const decodeProgram = (source: FontSource, location: Extract<ProgramLocation, { 
   }
   const bytes = data;
   return { program: programIn(bytes, () => unrecognised(source, location, bytes)), data: bytes };
-};
-
-// What `read` gives, or the ParseError it throws.
-const readOrDamage = <T>(read: () => T): T | ParseError => {
-  try {
-    return read();
-  } catch (error) {
-    if (error instanceof ParseError) {
-      return error;
-    }
-    throw error;
-  }
 };
 
 // The lookup of a cmap subtable as read: a damaged one maps nothing, so that selection goes on with the others.
@@ -627,14 +613,14 @@ export const fontOutlines = (
   // The cmap subtable lookups of a kept TrueType program, parsed and counted on the first call; `not-kept` when they do not fit the store.
   const lookupsOf = (kept: KeptProgram, tables: (tag: string) => Uint8Array | undefined): CmapLookups | Refusal => {
     if (kept.lookups === undefined) {
-      const cmap = readOrDamage(() => tables('cmap'));
+      const cmap = parsedOrError(() => tables('cmap'));
       // Set once the ranges of a subtable do not fit, after which none is read.
       let unkept: string | undefined;
       const subtable = (platform: number, encoding: number): CmapLookup | ParseError => {
         if (cmap === undefined || cmap instanceof ParseError || unkept !== undefined) {
           return undefined;
         }
-        const found = readOrDamage(() => findCmapSubtable(cmap, platform, encoding));
+        const found = parsedOrError(() => findCmapSubtable(cmap, platform, encoding));
         if (found === undefined || found instanceof ParseError) {
           return found;
         }
@@ -643,7 +629,7 @@ export const fontOutlines = (
           unkept = doesNotFit('the font program with its cmap subtable lookups', countOf(kept) + bytes, programs);
           return undefined;
         }
-        return readOrDamage(found.read);
+        return parsedOrError(found.read);
       };
       const windowsUnicode = subtable(3, 1);
       let unicode = windowsUnicode;

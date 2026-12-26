@@ -1,6 +1,7 @@
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { parsedOrError } from '../../error/unreadable.ts';
 
 import { positiveInteger } from './fontTables.ts';
 
@@ -327,18 +328,6 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
 // Each Script and LangSys table is checked and counted once, and a table that fails is refused by the calls that select it and by no other, so that a call is never refused over a table it does not read.
 // On the first call, whatever it selects, the distinct Script tables are counted in increasing offset order and then the distinct LangSys tables they name, in increasing offset order. A table that would take the sum past the length of GSUB is refused and not counted, so the table refused is the first in that order that the tables counted before it leave too few bytes for, whether or not it overlaps another itself, and which tables are refused does not depend on the order of the records or of the calls.
 
-// The table a reader returns, or the ParseError that refuses it.
-const verdict = <T>(reader: () => T): T | ParseError => {
-  try {
-    return reader();
-  } catch (error) {
-    if (error instanceof ParseError) {
-      return error;
-    }
-    throw error;
-  }
-};
-
 // Records the field that names the table at `offset`, keeping the lowest field of a table that several fields name, so that an error about such a table gives the lowest field whatever the order of the records. A table that one field names gives that field, which moves with its record.
 const nameTable = (named: Map<number, number>, offset: number, field: number): void => {
   const known = named.get(offset);
@@ -403,11 +392,11 @@ const readScripts = (read: GsubReader, scriptList: number): ScriptLayout => {
   for (const [table, at] of inOffsetOrder(scriptNamed)) {
     tables.set(
       table,
-      verdict(() => readScript(read, table, at, langSysNamed)),
+      parsedOrError(() => readScript(read, table, at, langSysNamed)),
     );
   }
   for (const [langSys, at] of inOffsetOrder(langSysNamed)) {
-    const refusal = verdict(() => {
+    const refusal = parsedOrError(() => {
       read.need(langSys, 6, 'LangSys table', at);
       read.structure(langSys, 6 + 2 * read.u16(langSys + 4), 'LangSys table', langSys + 4);
     });

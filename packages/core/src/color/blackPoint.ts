@@ -3,7 +3,7 @@ import type { RenderingIntent, Xyz } from '../icc/iccStructure.ts';
 import type { Lut8LabEncoding } from './pcs.ts';
 import type { PcsValue } from './profilePipeline.ts';
 
-import { D50, XYZ_SCALE, labToXyz, xyzToLab } from './pcs.ts';
+import { D50, XYZ_SCALE, labToXyz, xyzPoint, xyzToLab } from './pcs.ts';
 import { destinationEvaluator, intentIndex, labEvaluator } from './profilePipeline.ts';
 
 // ICC.1:2022, 6.3.3.2 Table 16 gives the perceptual reference black. LittleCMS 2.16 uses these rounded XYZ constants.
@@ -28,7 +28,6 @@ interface Measured {
 }
 
 const xyzArray = (point: Xyz): Array<number> => [point.x, point.y, point.z];
-const xyzPoint = (values: ReadonlyArray<number>): Xyz => ({ x: values[0] ?? 0, y: values[1] ?? 0, z: values[2] ?? 0 });
 const neutral = (lightness: number): Xyz => xyzPoint(labToXyz([lightness, 0, 0]));
 
 const axisRatio = (sourceBlack: number, destinationBlack: number, referenceWhite: number): number =>

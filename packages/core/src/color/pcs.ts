@@ -5,6 +5,9 @@ import type { Values } from './lutPipeline.ts';
 import { clipUnit } from '../number/clipUnit.ts';
 import { deterministicCbrt } from '../number/ieeeMath.ts';
 
+/** The three values of an XYZ colour by name. */
+export const xyzPoint = (values: Values): Xyz => ({ x: values[0] ?? 0, y: values[1] ?? 0, z: values[2] ?? 0 });
+
 export const D50: Xyz = { x: 0.9642, y: 1, z: 0.8249 };
 export const XYZ_SCALE: number = 1 + 32_767 / 32_768;
 const DELTA = 6 / 29;

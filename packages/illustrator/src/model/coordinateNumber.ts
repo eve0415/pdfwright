@@ -1,10 +1,14 @@
 import type { Coordinate } from './illustratorDocument.ts';
 import type { Length } from '@pdfwright/core';
 
-import { pt } from '@pdfwright/core';
+import { formatLength, formatNumber, pt } from '@pdfwright/core';
 
 /** A coordinate as an exact length: a number in points, or the length it already is. */
 export const coordinateLength = (value: Coordinate): Length => (typeof value === 'number' ? pt(value) : value);
+
+/** A coordinate or length as the page writes it at `fractionDigits`. */
+export const writtenNumber = (value: Coordinate, fractionDigits: number): number =>
+  Number(typeof value === 'number' ? formatNumber(value, fractionDigits) : formatLength(value, fractionDigits));
 
 const bitLength = (value: bigint): number => value.toString(2).length;
 
