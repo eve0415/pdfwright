@@ -118,9 +118,13 @@ export type PruneResources = (
 
 /**
  * Makes the pruning of the resource dictionaries of one placement, with `deref` resolving their values. It returns `resources` itself when the copy would drop and replace nothing, and otherwise a new dictionary whose pruned categories, and those holding a replaced entry, are new direct dictionaries in the source's order, a pruned category left empty or that is no dictionary being left out, since no name resolves in it.
- * Any number of resource dictionaries can name one category dictionary, so its entries are read, and charged, once, after which a pruned copy of it costs the names used rather than its size; a copy that keeps every entry charges them again.
+ * Any number of resource dictionaries can name one category dictionary, so its entries are read, and charged, once, after which a pruned copy of it costs the names used rather than its size.
+ * A category kept whole with entries replaced has one copy, charged for every entry, that all the resource dictionaries naming the source dictionary for it hold and that takes the entries replaced for any of them, so an entry of one category must have the same replacement in each; `share` is given that copy when a second one takes it, before the entries that one replaces are written in it.
  */
-export const resourcePruner = (deref: (value: PdfDirectObject) => PdfObject | undefined): PruneResources => {
+export const resourcePruner = (
+  deref: (value: PdfDirectObject) => PdfObject | undefined,
+  share: (category: PdfDictionaryEntries) => void = () => undefined,
+): PruneResources => {
   const indices = new Map<PdfDictionaryEntries, ReadonlyMap<string, CategoryEntry>>();
   const indexOf = (entries: PdfDictionaryEntries): ReadonlyMap<string, CategoryEntry> => {
     const known = indices.get(entries);
@@ -134,6 +138,27 @@ export const resourcePruner = (deref: (value: PdfDirectObject) => PdfObject | un
     });
     indices.set(entries, index);
     return index;
+  };
+  const wholes = new Map<PdfDictionaryEntries, Map<ResourceCategory, PdfDictionaryEntries>>();
+  const wholeCopy = (source: PdfDictionaryEntries, category: ResourceCategory, swaps: ReadonlyMap<string, PdfDirectObject>): PdfDictionaryEntries => {
+    const index = indexOf(source);
+    const copies = wholes.get(source) ?? new Map<ResourceCategory, PdfDictionaryEntries>();
+    wholes.set(source, copies);
+    let copy = copies.get(category);
+    if (copy === undefined) {
+      chargeItems(source.size);
+      copy = new PdfDictionaryEntries(source.entries());
+      copies.set(category, copy);
+    } else {
+      share(copy);
+    }
+    for (const [text, value] of swaps) {
+      const entry = index.get(text);
+      if (entry !== undefined) {
+        copy.set(entry.name, value);
+      }
+    }
+    return copy;
   };
   return (resources, used, pruning, replaced) => {
     const copy = new PdfDictionaryEntries();
@@ -151,13 +176,13 @@ export const resourcePruner = (deref: (value: PdfDirectObject) => PdfObject | un
         }
         continue;
       }
-      const index = indexOf(object.entries);
-      let texts: Iterable<string> = index.keys();
-      if (pruned) {
-        texts = new Set([...(used?.get(category) ?? NO_NAMES), ...(category === 'ColorSpace' ? DEFAULT_SPACES : NO_NAMES)]);
-      } else {
-        chargeItems(index.size);
+      if (!pruned && swaps !== undefined) {
+        changed = true;
+        copy.set(key, { kind: 'dictionary', entries: wholeCopy(object.entries, category, swaps) });
+        continue;
       }
+      const index = indexOf(object.entries);
+      const texts = new Set([...(used?.get(category) ?? NO_NAMES), ...(category === 'ColorSpace' ? DEFAULT_SPACES : NO_NAMES)]);
       const kept: Array<CategoryEntry> = [];
       for (const text of texts) {
         const entry = index.get(text);
@@ -168,7 +193,7 @@ export const resourcePruner = (deref: (value: PdfDirectObject) => PdfObject | un
         }
       }
       changed ||= kept.length < index.size;
-      if (kept.length > 0 || !pruned) {
+      if (kept.length > 0) {
         const entries = kept.sort((left, right) => left.position - right.position).map(({ name, value }) => [name, value] as const);
         copy.set(key, { kind: 'dictionary', entries: new PdfDictionaryEntries(entries) });
       }

@@ -148,6 +148,8 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
   };
   // The objects written for the values the pruned dictionaries hold more than once.
   const sharedObjects = new Map<Container, PdfReference>();
+  // What fills the shared objects whose values are not written yet, which is done apart from the values holding them, since one can hold itself and chains of them can be long.
+  const unfilled: Array<() => void> = [];
   // `kept`, a value of a pruned dictionary, written with the values of `copy` that stand where it keeps those of `original`: what it keeps as it is takes the copy's value, and a dictionary or array it makes anew is made anew of the copy's, as an object of its own where the pruned dictionaries hold it more than once.
   const translate = (kept: PdfDirectObject, original: PdfDirectObject | undefined, copy: PdfDirectObject | undefined): PdfDirectObject | undefined => {
     currentMeter().charge(VALUE_WEIGHT);
@@ -165,28 +167,44 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
       return copy;
     }
     let made: PdfDirectObject;
+    let fill: () => void;
     if (kept.kind === 'dictionary') {
       const entries = new PdfDictionaryEntries();
-      for (const [key, value] of kept.entries.entries()) {
-        const written = translate(value, from?.kind === 'dictionary' ? from.entries.get(key) : undefined, dictionaryOf(to)?.get(key));
-        if (written !== undefined) {
-          entries.set(key, written);
-        }
-      }
       made = { kind: 'dictionary', entries };
+      fill = () => {
+        for (const [key, value] of kept.entries.entries()) {
+          const written = translate(value, from?.kind === 'dictionary' ? from.entries.get(key) : undefined, dictionaryOf(to)?.get(key));
+          if (written !== undefined) {
+            entries.set(key, written);
+          }
+        }
+      };
     } else {
-      const items = to.kind === 'array' ? to.items : [];
-      made = {
-        kind: 'array',
-        items: kept.items.map((item, index) => translate(item, from?.kind === 'array' ? from.items[index] : undefined, items[index]) ?? { kind: 'null' }),
+      const copied = to.kind === 'array' ? to.items : [];
+      const items: Array<PdfDirectObject> = [];
+      made = { kind: 'array', items };
+      fill = () => {
+        for (const [index, item] of kept.items.entries()) {
+          items.push(translate(item, from?.kind === 'array' ? from.items[index] : undefined, copied[index]) ?? { kind: 'null' });
+        }
       };
     }
     if (!pruned.shared.has(container)) {
+      fill();
       return made;
     }
     const object = objectOf(made);
     sharedObjects.set(container, object);
+    unfilled.push(fill);
     return object;
+  };
+  // `translate` with every shared object it reaches filled.
+  const translated: typeof translate = (kept, original, copy) => {
+    const written = translate(kept, original, copy);
+    for (let fill = unfilled.pop(); fill !== undefined; fill = unfilled.pop()) {
+      fill();
+    }
+    return written;
   };
   // The names filtered streams add to the XObject dictionary that a resource dictionary keeps whole, by its reference, or to the XObject resources of one that prunes them or writes them directly, for which nothing else reads them.
   const addedForms = new Map<string, AddedForms>();
@@ -258,7 +276,7 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
     }
     const kept = dictionary === undefined ? undefined : (pruned.dictionaries.get(dictionary) ?? dictionary);
     // The Resources of fonts written directly can be an object written already.
-    const written = kept === undefined ? undefined : copyDeref(translate({ kind: 'dictionary', entries: kept }, original, copy), placedAt);
+    const written = kept === undefined ? undefined : copyDeref(translated({ kind: 'dictionary', entries: kept }, original, copy), placedAt);
     const entries = new PdfDictionaryEntries(dictionaryOf(written)?.entries());
     if (reader.forms !== undefined) {
       entries.set(XOBJECT, xObjectsFor(reader.forms, entries.get(XOBJECT)));

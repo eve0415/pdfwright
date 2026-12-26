@@ -1667,8 +1667,8 @@ const patternsOnOneDictionary = (count: number): Uint8Array =>
   ]);
 
 // A Type 3 font written directly, whose Resources, given or holding a property list its procedure does not use, change as they are pruned.
-const directFont = (resources = '<</Properties<</Dropped<</MCID 0>>>>>>'): string =>
-  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/Encoding<<>>/FirstChar 0/LastChar 0/Widths[0]/CharProcs<</P 9 0 R>>/Resources ${resources}>>`;
+const directFont = (resources = '<</Properties<</Dropped<</MCID 0>>>>>>', glyph = 9): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/Encoding<<>>/FirstChar 0/LastChar 0/Widths[0]/CharProcs<</P ${String(glyph)} 0 R>>/Resources ${resources}>>`;
 const procedure: TestObject = { number: 9, body: streamBody('', '0 0 d0') };
 // A page selecting `count` names of one graphics state of `entries` other entries that holds such a font.
 const namesOfOneState = (count: number, entries: number): Uint8Array =>
@@ -1677,6 +1677,21 @@ const namesOfOneState = (count: number, entries: number): Uint8Array =>
     { number: 7, body: `<</Font[${directFont()} 1]${names(entries, index => `E${String(100 + index)}`)}>>` },
     { number: 8, body: 'null' },
     procedure,
+  ]);
+// A tiling pattern, which is copied unfiltered.
+const tiling = (resources: string, content: string): string =>
+  streamBody(`/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources<<${resources}>>`, content);
+// A page painting `patterns` tiling patterns whose Resources name one Font dictionary of `entries` entries besides nine such fonts, /T100 on, each pattern selecting one of its own.
+const patternsOnOneFontDictionary = (patterns: number, entries: number): Uint8Array =>
+  makePdf(`/Contents 4 0 R/Resources<</Pattern${listing(patterns)}>>`, [
+    { number: 4, body: using(patterns, 'scn') },
+    {
+      number: 7,
+      body: `<<${Array.from({ length: 9 }, (_, index) => `/T${String(100 + index)}${directFont()}`).join('')}${names(entries, index => `K${String(100 + index)}`)}>>`,
+    },
+    { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    procedure,
+    ...Array.from({ length: patterns }, (_, index) => ({ number: 100 + index, body: tiling('/Font 7 0 R', `/T${String(100 + index)} 1 Tf`) })),
   ]);
 // A page drawing `forms` forms that each draw one of their own through one XObject dictionary of `entries` entries besides those, /D200 on, and name a graphics state they lack, so that their copies keep that dictionary whole.
 const formsOnOneXObjectDictionary = (forms: number, entries: number): Uint8Array =>
@@ -2096,9 +2111,24 @@ describe('placePage with an optional content selection', () => {
   it.each([
     ['name taken in an XObject dictionary once however many forms draw through it', sharedXObjects],
     ['entry of a graphics state copied for the font in it once however many names give it', namesOfOneState],
+    ['entry of a Font dictionary copied for the fonts in it once however many patterns name it', patternsOnOneFontDictionary],
     ['entry of an XObject dictionary copied for the forms drawn through it once however many forms name it', formsOnOneXObjectDictionary],
   ])('charges each %s', (_, source) => {
     expect(perEntry(source, 9)).toBe(perEntry(source, 1));
+  });
+
+  it('writes a Font dictionary that several patterns name once, with each font in it that one of them changes', () => {
+    const placed = drawn(loadDocument(patternsOnOneFontDictionary(3, 1)), NOTHING);
+    const categories = keysAt(placed, ['Pattern']).map(name => at(placed, ['Pattern', name, 'Resources', 'Font']));
+    const [first] = categories;
+    expect([first?.kind, categories]).toStrictEqual(['reference', [first, first, first]]);
+    const fonts = ['Pattern', 'F100', 'Resources', 'Font'];
+    const listed = Array.from({ length: 9 }, (_, index) => `T${String(100 + index)}`);
+    // T103 on are selected by no pattern, so they keep what they hold.
+    expect([keysAt(placed, fonts), listed.map(name => keysAt(placed, [...fonts, name, 'Resources']).length)]).toStrictEqual([
+      [...listed, 'K100'],
+      [0, 0, 0, 1, 1, 1, 1, 1, 1],
+    ]);
   });
 
   it('writes an XObject dictionary that several forms keep whole once, with the forms each of them draws', () => {
@@ -2118,6 +2148,42 @@ describe('placePage with an optional content selection', () => {
       ['PWLAYER0', 'PWLAYER1', 'PWLAYER2'],
       ['PWLAYER0', 'PWLAYER1', 'PWLAYER2'].map(name => `/Missing gs /${name} Do`),
     ]);
+  });
+
+  it('writes a Font dictionary that the Resources of a font in it name once, though it then holds itself', () => {
+    // The pattern selects A, whose procedure selects B through the same dictionary.
+    const placed = drawn(
+      loadDocument(
+        makePdf('/Contents 4 0 R/Resources<</Pattern<</P 6 0 R>>>>', [
+          { number: 4, body: streamBody('', '/P scn') },
+          { number: 6, body: tiling('/Font 7 0 R', '/A 1 Tf') },
+          { number: 7, body: `<</A${directFont('<</Font 7 0 R>>', 10)}/B${directFont()}>>` },
+          { number: 10, body: streamBody('', '0 0 d0 /B 1 Tf') },
+          procedure,
+        ]),
+      ),
+      NOTHING,
+    );
+    const fonts = ['Pattern', 'P', 'Resources', 'Font'];
+    const inner = [...fonts, 'A', 'Resources', 'Font'];
+    expect([at(placed, fonts)?.kind, at(placed, inner)]).toStrictEqual(['reference', at(placed, fonts)]);
+    expect([keysAt(placed, inner), keysAt(placed, [...inner, 'B', 'Resources'])]).toStrictEqual([['A', 'B'], []]);
+  });
+
+  it.each(['/P scn /Q scn', '/Q scn /P scn'])('counts the nesting of a font in a Font dictionary where each pattern holds it, painting %s', content => {
+    // P holds K at the third level of its Resources and Q through a font of its own, whose Resources nest three levels deeper, which puts the colour space array of K ten levels deep.
+    const source = makePdf('/Contents 4 0 R/Resources<</Pattern<</P 5 0 R/Q 6 0 R>>>>', [
+      { number: 4, body: streamBody('', content) },
+      { number: 5, body: tiling('/Font 7 0 R', '/K 1 Tf') },
+      { number: 6, body: tiling(`/Font<</T${directFont('<</Font 7 0 R>>', 10)}>>`, '/T 1 Tf') },
+      { number: 7, body: `<</K${directFont('<</ColorSpace<</C[/Indexed/DeviceRGB 0<000000>]>>/Properties<</Dropped<</MCID 0>>>>>>')}>>` },
+      { number: 10, body: streamBody('', '0 0 d0 /K 1 Tf') },
+      procedure,
+    ]);
+    const place = (maxNesting: number) => () => placePage(createDocument(), loadDocument(source, { maxNesting }), 0, NOTHING);
+    expect(place(10)).not.toThrow();
+    expect(place(9)).toThrow(ResourceLimitError);
+    expect(place(9)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 
   it.each([
