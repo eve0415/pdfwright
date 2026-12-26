@@ -37,6 +37,19 @@ describe('native work', () => {
     }
   });
 
+  it('gives the smaller of what can still be held and processed as its room, with the refusal of more', () => {
+    const work = new NativeWork({ ...unbounded, maxProcessedBytes: 100, maxHeldBytes: 90 });
+    work.hold(30);
+    work.charge(30);
+    const held = work.room();
+    work.charge(20);
+    const processed = work.room();
+    expect([held, processed].map(({ bytes, option, refusal }) => ({ bytes, option, reason: refusal().reason }))).toStrictEqual([
+      { bytes: 60, option: 'maxHeldBytes', reason: 'max-held-bytes' },
+      { bytes: 50, option: 'maxProcessedBytes', reason: 'max-processed-bytes' },
+    ]);
+  });
+
   it('asks to stop once each time the charges reach another 65,536 bytes', () => {
     const stop = vi.fn<() => void>();
     const work = new NativeWork({ ...unbounded, stop });

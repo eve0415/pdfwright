@@ -11,6 +11,13 @@ export interface NativeWorkLimits {
   readonly stop: (() => void) | undefined;
 }
 
+/** The most bytes a decoder may return, the read's option that sets that limit, and the refusal of a longer result. */
+export interface OutputLimit {
+  readonly bytes: number;
+  readonly option: 'maxHeldBytes' | 'maxNativeBytes' | 'maxProcessedBytes';
+  readonly refusal: () => ResourceLimitError;
+}
+
 /** Counts what decompressing and parsing the native data processes and holds, against limits of its own beside those of each call on the loaded document (CWE-400, CWE-770). */
 export class NativeWork {
   private readonly limits: NativeWorkLimits;
@@ -27,10 +34,7 @@ export class NativeWork {
   charge(bytes: number): void {
     this.processed += bytes;
     if (this.processed > this.limits.maxProcessedBytes) {
-      throw new ResourceLimitError(
-        'max-processed-bytes',
-        `reading the native data processes more than maxProcessedBytes (${String(this.limits.maxProcessedBytes)} bytes)`,
-      );
+      throw this.processedError();
     }
     if (this.processed >= this.nextStop) {
       this.nextStop = this.processed - (this.processed % STOP_POLL_BYTES) + STOP_POLL_BYTES;
@@ -41,8 +45,28 @@ export class NativeWork {
   /** Refuses `bytes` that would not fit beside what is held, without counting them, for memory the read gives back at once. */
   checkRoom(bytes: number): void {
     if (this.held + bytes > this.limits.maxHeldBytes) {
-      throw new ResourceLimitError('max-held-bytes', `reading the native data holds more than maxHeldBytes (${String(this.limits.maxHeldBytes)} bytes)`);
+      throw this.heldError();
     }
+  }
+
+  /** The most bytes that can still be both processed and held, with the option that sets it and the refusal of more. */
+  room(): OutputLimit {
+    const processed = this.limits.maxProcessedBytes - this.processed;
+    const held = this.limits.maxHeldBytes - this.held;
+    return held <= processed
+      ? { bytes: held, option: 'maxHeldBytes', refusal: () => this.heldError() }
+      : { bytes: processed, option: 'maxProcessedBytes', refusal: () => this.processedError() };
+  }
+
+  private processedError(): ResourceLimitError {
+    return new ResourceLimitError(
+      'max-processed-bytes',
+      `reading the native data processes more than maxProcessedBytes (${String(this.limits.maxProcessedBytes)} bytes)`,
+    );
+  }
+
+  private heldError(): ResourceLimitError {
+    return new ResourceLimitError('max-held-bytes', `reading the native data holds more than maxHeldBytes (${String(this.limits.maxHeldBytes)} bytes)`);
   }
 
   /** Counts `bytes` about to be allocated and kept. */

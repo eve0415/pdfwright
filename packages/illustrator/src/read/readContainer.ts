@@ -1,3 +1,4 @@
+import type { OutputLimit } from './nativeWork.ts';
 import type { Length, LoadOptions, LoadedDocument, PdfDictionaryEntries, PdfObject, StreamBytes } from '@pdfwright/core';
 
 import {
@@ -24,7 +25,7 @@ import { contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from '../
 import { IllustratorContainerError } from './illustratorContainerError.ts';
 import { NativeWork } from './nativeWork.ts';
 
-/** Decodes one complete Zstandard frame (RFC 8878, 3.1.1) and returns its decompressed content. `maxOutputBytes` is the read's `maxNativeBytes`: a longer result is refused, so a decoder that can stop at it, or throw, need not allocate more. */
+/** Decodes one complete Zstandard frame (RFC 8878, 3.1.1) and returns its decompressed content. `maxOutputBytes` is the longest result the read accepts: `maxNativeBytes`, or what `maxHeldBytes` or `maxProcessedBytes` leaves room for where that is less. A longer result is refused, so a decoder that can stop at it, or throw, need not allocate more. */
 export type ZstandardDecompressor = (frame: Uint8Array, maxOutputBytes: number) => Uint8Array;
 
 /** The compression the native payload's wrapper names; Zstandard reports the frame header's descriptor bytes. */
@@ -264,7 +265,14 @@ const declaredContentSize = (payload: Uint8Array): bigint => {
 const nativeLimitError = (maxNativeBytes: number): ResourceLimitError =>
   new IllustratorResourceLimitError('max-native-bytes', `Illustrator native data exceeds maxNativeBytes (${String(maxNativeBytes)} bytes)`);
 
-const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, { zstandard, maxNativeBytes, work }: PayloadReader): Decoded => {
+// The longest native data the read accepts: maxNativeBytes, or less where the read's other limits leave less room.
+const outputLimit = ({ maxNativeBytes, work }: PayloadReader): OutputLimit => {
+  const room = work.room();
+  return room.bytes < maxNativeBytes ? room : { bytes: maxNativeBytes, option: 'maxNativeBytes', refusal: () => nativeLimitError(maxNativeBytes) };
+};
+
+const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, reader: PayloadReader): Decoded => {
+  const { zstandard, maxNativeBytes, work } = reader;
   if (zstandard === undefined) {
     throw new IllustratorUnsupportedFeatureError(
       'Illustrator native data is compressed with Zstandard, which options.zstandard must decode',
@@ -288,22 +296,28 @@ const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, { zstanda
   if (declared > BigInt(maxNativeBytes)) {
     throw nativeLimitError(maxNativeBytes);
   }
+  const limit = outputLimit(reader);
   // What the frames declare is counted before the decoder allocates it, and the rest once it is known.
   const expected = Number(declared);
   work.hold(expected);
   work.charge(expected);
   let native: unknown;
   try {
-    native = zstandard(frame, maxNativeBytes);
+    native = zstandard(frame, limit.bytes);
   } catch (error: unknown) {
-    throw new IllustratorParseError('could not decode Illustrator native Zstandard data', frameOffset, 'native-zstandard', { cause: error });
+    throw new IllustratorParseError(
+      `could not decode Illustrator native Zstandard data into at most ${String(limit.bytes)} bytes, as ${limit.option} allows`,
+      frameOffset,
+      'native-zstandard',
+      { cause: error },
+    );
   }
   if (!isUint8Array(native)) {
     throw new InvalidArgumentError('zstandard must return a Uint8Array');
   }
   // A frame need not declare its size, and a decoder need not heed the limit it is given.
-  if (native.length > maxNativeBytes) {
-    throw nativeLimitError(maxNativeBytes);
+  if (native.length > limit.bytes) {
+    throw limit.refusal();
   }
   if (contentSize !== undefined && BigInt(native.length) !== contentSize) {
     throw new IllustratorParseError('Zstandard decoder output length differs from the frame content size', frameOffset, 'native-zstandard');
@@ -333,31 +347,25 @@ const wrapperOffset = (joined: Uint8Array, blockLengths: ReadonlyArray<number>):
   throw new UnsupportedFeatureError('Illustrator native data has an unsupported compression wrapper');
 };
 
-// inflateZlib doubles its buffer from 256 bytes as the output fills it, and copies the output out of it at the end, so the two together take at most twice the buffer. It reports the output just before each multiple of 65,536 bytes, and a stored block can add as much again before the next report.
-const inflateRoom = (inflatedBytes: number): number => {
-  let buffer = 256;
-  while (buffer < inflatedBytes + 131_072) {
-    buffer *= 2;
-  }
-  return 2 * buffer;
-};
-
+// The inflater's buffers are held as it reserves them, which leaves the returned data held.
 const inflateNative = (data: Uint8Array, { maxNativeBytes, work }: PayloadReader): Uint8Array => {
   let charged = 0;
-  let held = 0;
   const { data: native } = inflateZlib(data, {
     maxOutputBytes: maxNativeBytes,
     onOutput: inflatedBytes => {
-      const room = Math.min(inflateRoom(inflatedBytes), 4 * maxNativeBytes);
-      work.hold(room - held);
-      held = room;
       work.charge(inflatedBytes - charged);
       charged = inflatedBytes;
     },
+    memory: {
+      reserve: bytes => {
+        work.hold(bytes);
+      },
+      release: bytes => {
+        work.release(bytes);
+      },
+    },
   });
   work.charge(native.length - charged);
-  work.release(held);
-  work.hold(native.length);
   return native;
 };
 
@@ -494,6 +502,7 @@ export const readIllustratorContainer = (
   const joined = join(blocks);
   const offset = wrapperOffset(joined, blockLengths);
   // The returned header owns its bytes even when the unfiltered block is a view of the PDF.
+  work.hold(offset);
   const privateDataHeader = offset === 0 ? undefined : joined.slice(0, offset);
   const { native, compression } = decodeWrapped(joined, offset, { zstandard, maxNativeBytes, work });
   work.release(joined.length);

@@ -882,6 +882,92 @@ describe('maxNativeBytes', () => {
   });
 });
 
+const pdfOf = (...stored: ReadonlyArray<Uint8Array>): Uint8Array =>
+  illustratorShapedPdf({ streams: stored.map((bytes, index) => ({ key: `AIPrivateData${String(index + 1)}`, stored: bytes })) });
+
+// The native data is far longer than its compressed form, so that decompressing it needs more than any call on the document.
+describe('limits on decompressing the native data', () => {
+  const size = 100_000;
+  const content = new Uint8Array(size);
+  const undeclared = zstandardWrapped(encodeZstandardFrame(content));
+  const zlib = zlibWrapped(content);
+  const declared = zstandardWrapped(rawZstandardFrame(content, 0xa0));
+
+  // The joined blocks are held throughout. inflateZlib grows its buffer to 131,072 bytes and copies the data out of it, and a Zstandard decoder gives back the data alone.
+  it.each([
+    { name: 'zlib data', stored: zlib, peak: zlib.length + 131_072 + size },
+    { name: 'a Zstandard frame that declares its size', stored: declared, peak: declared.length + size },
+    { name: 'a Zstandard frame that declares no size', stored: undeclared, peak: undeclared.length + size },
+  ])('holds the blocks and buffers of $name and then the native data alone', ({ stored, peak }) => {
+    const pdf = pdfOf(stored);
+    const read = (maxHeldBytes: number) => () => readIllustratorContainer(pdf, decodeZstandard, undefined, { maxHeldBytes });
+    const { native: decompressed, work } = read(peak)();
+    expect(decompressed).toStrictEqual(content);
+    expect(work.room()).toMatchObject({ bytes: peak - size, option: 'maxHeldBytes' });
+    expect(read(peak - 1)).toThrow(ResourceLimitError);
+    expect(read(peak - 1)).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+  });
+
+  it('holds the text header it returns beside the native data', () => {
+    const header = privateDataTextHeader();
+    const { work } = readIllustratorContainer(pdfOf(header, zlib), undefined, undefined, { maxHeldBytes: 1_000_000 });
+    expect(work.room()).toMatchObject({ bytes: 1_000_000 - header.length - size });
+  });
+
+  it.each([
+    { name: 'zlib data', stored: zlib },
+    { name: 'a Zstandard frame that declares its size', stored: declared },
+    { name: 'a Zstandard frame that declares no size', stored: undeclared },
+  ])('counts each byte of $name once as processed', ({ stored }) => {
+    const { work } = readIllustratorContainer(pdfOf(stored), decodeZstandard, undefined, { maxProcessedBytes: 1_000_000 });
+    expect(work.room()).toMatchObject({ bytes: 1_000_000 - size, option: 'maxProcessedBytes' });
+  });
+
+  it.each([
+    { name: 'maxNativeBytes', load: { maxHeldBytes: 1_000_000 }, maxNativeBytes: size, refusal: { illustratorReason: 'max-native-bytes' } },
+    { name: 'maxHeldBytes', load: { maxHeldBytes: undeclared.length + size }, maxNativeBytes: 1_000_000, refusal: { reason: 'max-held-bytes' } },
+    { name: 'maxProcessedBytes', load: { maxProcessedBytes: size }, maxNativeBytes: 1_000_000, refusal: { reason: 'max-processed-bytes' } },
+  ])('gives the decoder what $name leaves room for and names it when the decoder throws or returns more', ({ name, load, maxNativeBytes, refusal }) => {
+    const limits: Array<number> = [];
+    const read = (extra: number, failure?: Error) => () =>
+      readIllustratorContainer(
+        pdfOf(undeclared),
+        (_, maxOutputBytes) => {
+          limits.push(maxOutputBytes);
+          if (failure !== undefined) {
+            throw failure;
+          }
+          return new Uint8Array(maxOutputBytes + extra);
+        },
+        maxNativeBytes,
+        load,
+      );
+    expect(read(0)().native).toStrictEqual(content);
+    expect(read(1)).toThrow(ResourceLimitError);
+    expect(read(1)).toThrow(expect.objectContaining(refusal));
+    const cause = new Error('too long');
+    const error = thrown(read(0, cause));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ illustratorReason: 'native-zstandard', cause });
+    expect(error?.message).toContain(name);
+    expect(limits).toStrictEqual([size, size, size, size]);
+  });
+
+  it('gives the decoder the room there was before the declared size was held', () => {
+    const limits: Array<number> = [];
+    readIllustratorContainer(
+      pdfOf(declared),
+      (frame, maxOutputBytes) => {
+        limits.push(maxOutputBytes);
+        return decodeZstandard(frame);
+      },
+      undefined,
+      { maxHeldBytes: declared.length + size + 1 },
+    );
+    expect(limits).toStrictEqual([size + 1]);
+  });
+});
+
 const withMetadata = (size: number): Uint8Array =>
   illustratorShapedPdf({ streams: [block, { key: 'AIMetaData', stored: deflateZlib(new Uint8Array(size)), filter: 'FlateDecode' }] });
 
