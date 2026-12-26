@@ -8,7 +8,7 @@ const commentLines = (text: string): Array<string> =>
     return match?.[1] === undefined ? [] : [match[1].trim()];
   });
 
-/** The notices in the comments of a source module that its built module lacks, in their source order; a build keeps only legal comments, such as those that start with an exclamation mark. */
+/** The notices in the comments of a source module that its built module lacks, in their source order; the build drops ordinary line and block comments, so a notice is written in a block comment that starts with an exclamation mark. */
 export const missingNotices = (source: string, built: string): Array<string> => {
   const kept = new Set(commentLines(built));
   return commentLines(source).filter(line => NOTICE.test(line) && !kept.has(line));
