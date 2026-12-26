@@ -37,6 +37,7 @@ import { jpxColorFamily } from './jpxColor.ts';
 import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
 import { iccBasedRgb } from './profileObjects.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
 export interface ImageConversionReport {
   readonly converted: number;
@@ -134,7 +135,6 @@ const BITS = pdfName('BitsPerComponent').bytes;
 const WIDTH = pdfName('Width').bytes;
 const HEIGHT = pdfName('Height').bytes;
 const COLOR_TRANSFORM = pdfName('ColorTransform').bytes;
-const MAX_IMAGE_WORKING_BYTES = 4 * 1024 * 1024;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
@@ -381,7 +381,7 @@ const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageG
     warn: () => undefined,
     readOn: () => false,
     // ISO 32000-1:2008, 7.4.4.3, Table 8: a predictor's rows come from its own parameters, so they need not be the image's.
-    maxPredictorRowBytes: Math.max(size, MAX_IMAGE_WORKING_BYTES),
+    maxPredictorRowBytes: Math.max(size, CONVERSION_WORKING_BYTES),
   })[Symbol.iterator]();
   let length = 0;
   const pull = (): IteratorResult<Uint8Array> => {
@@ -530,7 +530,7 @@ const transcodeJpegImage = (
     return invalid('JPEG image BitsPerComponent must be 8');
   }
   // ISO 32000-1:2008, 7.4.8, Table 13: DecodeParms ColorTransform applies only when Adobe APP14 does not override it.
-  const maxRowBytes = Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES);
+  const maxRowBytes = Math.min(scan.internals.maxDecodedBytes, CONVERSION_WORKING_BYTES);
   const colorTransform = jpegColorTransform(scan, image);
   const { maxDecodedBytes } = scan.internals;
   const read = { image: geometry, declared: 3 * geometry.width * geometry.height, encoded: image.data };
@@ -590,7 +590,7 @@ const planUntaggedJpx = (scan: ImageScan, target: { reference: PdfReference; ima
   if (scan.seen.has(reference.objectNumber)) {
     return;
   }
-  const family = jpxColorFamily(image.data, Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES));
+  const family = jpxColorFamily(image.data, Math.min(scan.internals.maxDecodedBytes, CONVERSION_WORKING_BYTES));
   if (family === undefined) {
     throw new UnsupportedFeatureError('JPX image has no classifiable colour space', 'jpx-color-space');
   }
@@ -626,8 +626,8 @@ const planCompressedRgb = (
     scan.plans.push({ kind: 'converted', reference: input.reference, image: input.image, ...transcodeJpegImage(scan, input) });
     return;
   }
-  if (input.space.kind === 'rgb' && input.space.source.kind === 'icc' && input.space.source.profile.bytes.length > MAX_IMAGE_WORKING_BYTES) {
-    throw new ResourceLimitError('image-working-bytes', `RGB image profile exceeds the in-memory ceiling (${String(MAX_IMAGE_WORKING_BYTES)} bytes)`);
+  if (input.space.kind === 'rgb' && input.space.source.kind === 'icc' && input.space.source.profile.bytes.length > CONVERSION_WORKING_BYTES) {
+    throw new ResourceLimitError('image-working-bytes', `RGB image profile exceeds the in-memory ceiling (${String(CONVERSION_WORKING_BYTES)} bytes)`);
   }
   const explicitColorSpace =
     deref(scan, input.color)?.kind === 'name' && input.space.kind === 'rgb' && input.space.source.kind === 'calRGB'

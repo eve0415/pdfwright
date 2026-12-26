@@ -4,6 +4,10 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { validateMeshBits } from './meshBits.ts';
 
+/** The refusal of a mesh whose conversion would hold more than `maxBytes`. */
+export const meshCeilingExceeded = (maxBytes: number): ResourceLimitError =>
+  new ResourceLimitError('mesh-working-bytes', `converted mesh exceeds the in-memory ceiling (${String(maxBytes)} bytes)`);
+
 export class MeshBitWriter {
   private readonly bytes = new ByteWriter();
   /** The bits of the byte begun, `used` of them, from its high-order bit down. */
@@ -40,7 +44,7 @@ export class MeshBitWriter {
   finish(maxBytes: number): Uint8Array {
     this.alignByte();
     if (this.bytes.length > maxBytes) {
-      throw new ResourceLimitError('mesh-working-bytes', `converted mesh exceeds the in-memory ceiling (${String(maxBytes)} bytes)`);
+      throw meshCeilingExceeded(maxBytes);
     }
     return this.bytes.toUint8Array();
   }

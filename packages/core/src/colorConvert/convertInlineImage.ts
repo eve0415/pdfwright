@@ -33,6 +33,7 @@ import { convertedIndexedSpace } from './indexedSpace.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
 import { inlineEntries } from './inlineImageEntries.ts';
 import { spaceKey } from './sourceSpace.ts';
+import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
 export interface ConvertedInlineImage {
   /** The inline image that takes its place, or undefined for one that moves to an image XObject, which the caller names and draws. */
@@ -150,7 +151,7 @@ const transcodeCompressedInline = (config: InlineConfig, entries: InlineEntries,
   if (bits !== 8) {
     return invalid('inline JPEG BitsPerComponent must be 8');
   }
-  const maxRowBytes = Math.min(internals.maxDecodedBytes, 4 * 1024 * 1024);
+  const maxRowBytes = Math.min(internals.maxDecodedBytes, CONVERSION_WORKING_BYTES);
   const colorTransform = inlineColorTransform(entries);
   // ISO 32000-1:2008, 7.4.8, Table 13: APP14 overrides an inline image's DecodeParms ColorTransform.
   const { maxDecodedBytes } = internals;
@@ -277,7 +278,7 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
     return compressedImage(config, entries, { filters, compressed, space, device });
   }
   const channels = space.kind === 'rgb' ? 3 : 1;
-  const ceiling = Math.min(internals.maxDecodedBytes, 4 * 1024 * 1024);
+  const ceiling = Math.min(internals.maxDecodedBytes, CONVERSION_WORKING_BYTES);
   const { width, height, bits, inputRow, outputBits } = geometry(entries, channels, ceiling);
   // An inline image is converted once, here, and charged at its declared size before it is decoded.
   chargeImage({}, inputRow * height);

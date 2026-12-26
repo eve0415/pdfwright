@@ -33,6 +33,7 @@ import { convertedBackground, convertedShadingFunction } from './shadingFunction
 import { planShadingSpace } from './shadingSpace.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 import { sampledFunctions, writeCmykFunction } from './stitchCmykFunction.ts';
+import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
 export interface MeshConversionReport {
   readonly meshes: number;
@@ -90,7 +91,6 @@ const BACKGROUND = pdfName('Background').bytes;
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const FUNCTION = pdfName('Function').bytes;
-const MAX_MESH_WORKING_BYTES = 4 * 1024 * 1024;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
@@ -223,7 +223,7 @@ const encodedMesh = (config: { scan: MeshScan; shading: PdfStream; type: 4 | 5 |
   if (typeof data === 'string') {
     return invalid(`mesh stream cannot be decoded: ${data}`);
   }
-  const maxBytes = Math.min(internals.maxDecodedBytes, MAX_MESH_WORKING_BYTES);
+  const maxBytes = Math.min(internals.maxDecodedBytes, CONVERSION_WORKING_BYTES);
   const parameters = meshParameters({ internals, shading, type, channels, transform, maxBytes });
   const verticesPerRow = type === 5 ? integer(internals, shading.dictionary.get(VERTICES_PER_ROW), 'VerticesPerRow') : undefined;
   if (channels === 3) {
