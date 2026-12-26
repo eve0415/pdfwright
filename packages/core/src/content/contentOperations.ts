@@ -25,6 +25,18 @@ export const CONTENT_VALUE_LIMIT: ValueLimit = { max: MAX_CONTENT_OPERANDS, reas
 /** The default for `maxOperations` of the content interpreter and of `readContentOperations`. */
 export const MAX_OPERATIONS = 10_000_000;
 
+// A caller's shouldStop is asked after this many executed operations.
+export const STOP_POLL_OPERATIONS = 256;
+
+// Content execution uses JavaScript call frames for nested forms, patterns, glyphs and masks, so the content streams drawn inside one another are limited.
+export const MAX_CONTENT_DEPTH = 64;
+
+// Saved graphics states and marked-content snapshots otherwise grow without an operator or byte limit.
+export const MAX_STATE_DEPTH = 64;
+
+/** The path construction operators (ISO 32000-1:2008, 8.5.2, Table 59). */
+export const PATH_CONSTRUCTION: ReadonlySet<string> = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
+
 const DEFAULT_MAX_NESTING = 256;
 
 /**
