@@ -15,7 +15,7 @@ import { createInheritedCache } from '../../document/loadedPage.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
-import { markBeforeColour, patternMark } from '../paints/paintMark.ts';
+import { isType3Text, markBeforeColour, ownSpaceCount, patternMark, PendingType3Text, useOf } from '../paints/paintMark.ts';
 
 /** How the pages are walked: the annotations whose appearances are walked, the interpreter limits of each page, and the CMaps text is split with. */
 export interface PageWalkSettings {
@@ -50,8 +50,8 @@ class PageUse {
   readonly painted = new Set<string>();
   unlayered = false;
   complete = true;
-  // A Type 3 text paint in a colour, whose glyph procedure's paints follow; one no procedure follows paints as walkPaints reports it.
-  private pending: PaintEvent | undefined = undefined;
+  // One no procedure follows paints as walkPaints reports it.
+  private readonly type3 = new PendingType3Text();
   // Whether the open marked-content sequences name a group, by the interpreter's array of them, which it shares between paints until a sequence opens or closes.
   private readonly markedLayered = new WeakMap<ReadonlyArray<MarkedContent>, boolean>();
   // The lists of groups `groupsOf` gave that are merged into `named` and `painted` already on this page.
@@ -90,8 +90,7 @@ class PageUse {
   }
 
   paint(event: PaintEvent): void {
-    // A paint inside the glyph procedure of the pending paint, nested deeper, shows that the procedure ran; any other means it did not.
-    if (this.pending !== undefined && event.context.sources.length <= this.pending.context.sources.length) {
+    if (this.type3.endsAt(event.context.sources.length)) {
       this.flush();
     }
     // ISO 32000-1:2008, 8.5.4: a clipping path paints nothing.
@@ -99,10 +98,8 @@ class PageUse {
       return;
     }
     // 9.6.5, Table 113: a Type 3 glyph is painted by its procedure, whose paints follow.
-    if (event.kind === 'text' && event.state.font?.selection.isType3 === true) {
-      if (event.colorSpaces.length > 0) {
-        this.pending = event;
-      }
+    if (isType3Text(event)) {
+      this.type3.wait(event);
       return;
     }
     if (this.marks(event)) {
@@ -111,9 +108,7 @@ class PageUse {
   }
 
   drawn(paint: number): void {
-    if (this.pending?.sequence === paint) {
-      this.pending = undefined;
-    }
+    this.type3.drawn(paint);
   }
 
   finish(): void {
@@ -121,8 +116,7 @@ class PageUse {
   }
 
   private flush(): void {
-    const { pending } = this;
-    this.pending = undefined;
+    const pending = this.type3.take();
     if (pending !== undefined) {
       const reason = markBeforeColour(pending, 0);
       if (reason === undefined || reason === 'undescribed') {
@@ -133,15 +127,12 @@ class PageUse {
 
   // Whether one of the event's own colour spaces leaves a mark, as walkPaints judges it before resolving a colour: a tiling pattern's paint leaves none of its own, since its cell's paints follow, and an empty pattern leaves none.
   private marks(event: PaintEvent): boolean {
-    let own = 0;
-    while (own < event.spaceOf.length && event.spaceOf[own] === own) {
-      own++;
-    }
-    for (let owner = 0; owner < Math.max(own, 1); owner++) {
-      const shapeOnly = event.kind === 'image' || event.kind === 'inline-image' || event.kind === 'shading';
-      // Table 113: a d1 glyph's paints in the current colour take the fill colour of the text.
-      const use = event.context.colour === 'd1-glyph' && !shapeOnly ? event.state.fill : event.colorSpaces[owner];
-      const pattern = shapeOnly || use === undefined || colorSpaceFamily(this.read, use.space) !== 'Pattern' ? undefined : patternMark(this.read, use);
+    // Images and shadings have colours of their own, never a pattern.
+    const ownColours = event.kind === 'image' || event.kind === 'inline-image' || event.kind === 'shading';
+    const owners = ownSpaceCount(event);
+    for (let owner = 0; owner < owners; owner++) {
+      const use = useOf(event, owner);
+      const pattern = ownColours || use === undefined || colorSpaceFamily(this.read, use.space) !== 'Pattern' ? undefined : patternMark(this.read, use);
       if (pattern === 'cells') {
         continue;
       }

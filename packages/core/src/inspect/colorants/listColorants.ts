@@ -42,9 +42,9 @@ import { HeldBytes } from '../../operation/heldBytes.ts';
 import { chargeItems } from '../../operation/itemWork.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { walkResources } from '../../resourceGraph/walkResources.ts';
-import { invisibleAlpha } from '../paints/paintMark.ts';
+import { invisibleAlpha, isType3Text, paintsInTextColour } from '../paints/paintMark.ts';
 
-import { colorSpaceColorants } from './colorSpaceColorants.ts';
+import { colorSpaceColorants, separationKind } from './colorSpaceColorants.ts';
 
 const RESOURCES = pdfName('Resources').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
@@ -160,11 +160,6 @@ const DECLARED_ORDER: ReadonlyArray<DeclaredOnlyReason> = [
   'nchannel-colorants',
   'separation-info',
 ];
-
-const PROCESS_NAMES = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
-
-// The paint kinds that paint in the current colour rather than in a colour space of their own.
-const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke', 'fill-stroke', 'clip', 'text', 'image-mask', 'inline-image-mask']);
 
 interface Use {
   readonly name: Uint8Array;
@@ -374,11 +369,12 @@ class PageScan {
   paint(event: PaintEvent): void {
     const place = placeOf(event.context, event.hidden);
     // ISO 32000-1:2008, Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape", which the text event before it paints in the colour of the text; an image or shading there names its own colour space.
-    if (event.context.colour === 'd1-glyph' && CURRENT_COLOUR.has(event.kind)) {
+    if (paintsInTextColour(event)) {
       return;
     }
     const painters = contextPainters(event.context);
-    if (event.kind === 'text' && event.state.font?.selection.isType3 === true) {
+    const type3Text = isType3Text(event);
+    if (type3Text) {
       painters.push('type3-glyph');
     }
     // Text, and the painting a Type 3 glyph procedure does for its glyph, is invisible where its alpha leaves no mark.
@@ -412,7 +408,7 @@ class PageScan {
         });
       };
       // 8.7.3.3 paints an uncoloured cell's shape in the base colour, and Table 113 a d1 glyph's shape in the colour of the text, so that colour marks the page only where the cell or procedure paints; what it paints is known once it has run.
-      const shaped = (event.kind === 'text' && event.state.font?.selection.isType3 === true) || (owner !== index && this.isTiling(event.colorSpaces[owner]));
+      const shaped = type3Text || (owner !== index && this.isTiling(event.colorSpaces[owner]));
       if (place.length === 0 && shaped) {
         const key = `${String(event.sequence)} ${String(owner)}`;
         const waiting = this.shaped.get(key) ?? [];
@@ -529,14 +525,7 @@ class PageScan {
     if (colorant?.kind === 'name' || colorant?.kind === 'string') {
       // Any number of pages can refer to one name (CWE-770).
       currentMeter().charge(colorant.bytes.length);
-      const text = latin1(colorant.bytes);
-      let kind: ColorantKind = PROCESS_NAMES.has(text) ? 'process' : 'spot';
-      if (text === 'All') {
-        kind = 'all';
-      } else if (text === 'None') {
-        kind = 'none';
-      }
-      this.use(colorant.bytes, kind, true).declared.add('separation-info');
+      this.use(colorant.bytes, separationKind(latin1(colorant.bytes)), true).declared.add('separation-info');
     }
     this.each(objects.deref(info.get(COLOR_SPACE)), 'separation-info', use => {
       use.declared.add('separation-info');

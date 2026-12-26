@@ -24,12 +24,9 @@ import { ownedCopy } from '../../object/publicObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
 import { currentMeter, pollStop } from '../../operation/operation.ts';
 
-import { PaintGlyphOutlines } from './paintGlyphOutlines.ts';
+import { DEFAULT_MAX_PATH_POINTS, PaintGlyphOutlines } from './paintGlyphOutlines.ts';
 
 const CALL = 'createGlyphOutlineReader';
-
-// The default for `maxPathPoints`, walkGeometry's.
-const MAX_PATH_POINTS = 16_777_216;
 
 // A font addresses at most 65,536 glyphs: CIDs 0 to 65,535 (ISO 32000-1:2008, Annex C, Table C.1), and an OpenType program's maxp.numGlyphs is a uint16.
 const MAX_CODES = 65_536;
@@ -93,7 +90,7 @@ const readOptions = (options: GlyphOutlineReaderOptions | undefined): GlyphOutli
   // A caller without type checking can pass anything.
   const given: unknown = options;
   if (given === undefined) {
-    return { maxPathPoints: MAX_PATH_POINTS };
+    return { maxPathPoints: DEFAULT_MAX_PATH_POINTS };
   }
   if (typeof given !== 'object' || given === null || options === undefined) {
     throw new InvalidArgumentError(`${CALL}: options ${shownValue(given)} is not an object`);
@@ -113,7 +110,7 @@ const readOptions = (options: GlyphOutlineReaderOptions | undefined): GlyphOutli
   ) {
     throw new InvalidArgumentError(`${CALL}: cmapProvider ${shownValue(cmapProvider)} is not an object with a cmap function`);
   }
-  const maxPathPoints: unknown = options.maxPathPoints ?? MAX_PATH_POINTS;
+  const maxPathPoints: unknown = options.maxPathPoints ?? DEFAULT_MAX_PATH_POINTS;
   if (!nonNegativeSafeInteger(maxPathPoints)) {
     throw new InvalidArgumentError(`${CALL}: maxPathPoints ${shownValue(maxPathPoints)} is not a non-negative safe integer`);
   }
