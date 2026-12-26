@@ -420,6 +420,25 @@ describe('pdfx structural checker', () => {
       ]);
     });
 
+    it.each<[string, Fields, 'not-checked' | 'violation']>([
+      ['valid', [], 'not-checked'],
+      ['without OutputConditionIdentifier', [['OutputConditionIdentifier', undefined]], 'violation'],
+    ])('does not pass a file with a second GTS_PDFX intent when the first is %s', (_, overrides, entriesStatus) => {
+      const document = withIntents(document => [pdfxIntent(document, overrides), pdfxIntent(document, [['OutputConditionIdentifier', undefined]])]);
+      expect(['X4-OI-PRESENT', 'X4-OI-ENTRIES', 'X4-OI-PROFILE'].map(rule => statuses(document)[rule])).toStrictEqual([
+        'not-checked',
+        entriesStatus,
+        'not-checked',
+      ]);
+    });
+
+    it('counts a GTS_PDFX intent that OutputIntents lists twice as one', () => {
+      const document = raw();
+      const intent = document.object(pdfDictionary(entries(pdfxIntent(document))));
+      setCatalogEntry(document, 'OutputIntents', pdfArray([intent, intent]));
+      expect(['X4-OI-PRESENT', 'X4-OI-ENTRIES', 'X4-OI-PROFILE'].map(rule => statuses(document)[rule])).toStrictEqual(['passed', 'passed', 'passed']);
+    });
+
     it('reports no GTS_PDFX intent when only another subtype is present', () => {
       const document = withIntents(document => [pdfxIntent(document, [['S', pdfName('GTS_PDFA1')]])]);
       expect(statusOf(document, 'X4-OI-PRESENT')).toBe('violation');

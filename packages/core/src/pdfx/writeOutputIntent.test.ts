@@ -94,6 +94,19 @@ const outputIntent = (document: LoadedDocument, subtype: string, bytes: Uint8Arr
   return { intentReference: document.object(pdfDictionary(entries)), profileReference };
 };
 
+/** An intent of the caller's profile for the given condition, with its own profile stream. */
+const conditionIntent = (document: LoadedDocument, subtype: string, identifier: string) => {
+  const intent = outputIntent(document, subtype, profile);
+  const entries = new PdfDictionaryEntries([
+    [pdfName('S').bytes, pdfName(subtype)],
+    [pdfName('OutputConditionIdentifier').bytes, pdfTextString(identifier)],
+    [pdfName('Info').bytes, pdfTextString(`${identifier} as stored`)],
+    [pdfName('DestOutputProfile').bytes, intent.profileReference],
+  ]);
+  document.set(intent.intentReference, pdfDictionary(entries));
+  return intent;
+};
+
 const withIntent = (bytes: Uint8Array) => {
   const document = loadDocument(base().bytes);
   const { intentReference, profileReference } = outputIntent(document, 'GTS_PDFA1', bytes);
@@ -813,6 +826,45 @@ describe('gts pdfx output intent', () => {
       [archive.intentReference, archive.profileReference, print.intentReference, print.profileReference].map(reference => document.get(reference)),
     ).toStrictEqual([{ kind: 'null' }, { kind: 'null' }, { kind: 'null' }, { kind: 'null' }]);
     expect(subtypesOf(document)).toStrictEqual(['GTS_PDFX']);
+  });
+
+  it.each<[string, string, 'first' | 'second']>([
+    ['names the first', 'FOGRA39', 'first'],
+    ['names the second', 'FOGRA51', 'second'],
+    ['names neither', 'FOGRA28', 'first'],
+  ])('leaves one GTS_PDFX intent of two for the same profile when the call %s condition', (_, identifier, updated) => {
+    const document = loadDocument(base().bytes);
+    const first = conditionIntent(document, 'GTS_PDFX', 'FOGRA39');
+    const archive = conditionIntent(document, 'GTS_PDFA1', 'FOGRA39');
+    const second = conditionIntent(document, 'GTS_PDFX', 'FOGRA51');
+    setCatalogEntry(document, 'OutputIntents', pdfArray([first.intentReference, archive.intentReference, second.intentReference, first.intentReference]));
+    const result = writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: identifier });
+    const [kept, dropped] = updated === 'first' ? [first, second] : [second, first];
+    expect([result, document.catalog().get(pdfName('OutputIntents').bytes)]).toStrictEqual([
+      { action: 'replaced', removedSubtypes: updated === 'first' ? ['GTS_PDFX'] : ['GTS_PDFX', 'GTS_PDFX'], profile: kept.profileReference },
+      pdfArray([kept.intentReference, archive.intentReference]),
+    ]);
+    expect(['OutputConditionIdentifier', 'Info'].map(name => textOf(intentOf(document), name))).toStrictEqual([
+      identifier,
+      identifier === 'FOGRA28' ? 'FOGRA28' : `${identifier} as stored`,
+    ]);
+    expect([dropped.intentReference, dropped.profileReference, archive.profileReference].map(reference => document.get(reference).kind)).toStrictEqual([
+      'null',
+      'null',
+      'stream',
+    ]);
+  });
+
+  it('lists the intent it updates once, and removes nothing, when OutputIntents lists it twice', () => {
+    const document = loadDocument(base().bytes);
+    const { intentReference, profileReference } = conditionIntent(document, 'GTS_PDFX', 'FOGRA39');
+    setCatalogEntry(document, 'OutputIntents', pdfArray([intentReference, intentReference]));
+    const result = writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });
+    expect([result, document.catalog().get(pdfName('OutputIntents').bytes), textOf(intentOf(document), 'Info')]).toStrictEqual([
+      { action: 'updated', removedSubtypes: [], profile: profileReference },
+      pdfArray([intentReference]),
+      'FOGRA39 as stored',
+    ]);
   });
 
   it('keeps a replaced intent profile that a page colour space still uses', () => {
