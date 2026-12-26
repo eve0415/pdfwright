@@ -1,4 +1,3 @@
-import type { ResourceLimitReason } from '../error/resourceLimitError.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
@@ -9,8 +8,9 @@ import type { AttemptLog, LoadLog } from './loadLog.ts';
 import type { StoreContext } from './objectStore.ts';
 
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { passesObjectLimit } from '../error/objectLimit.ts';
 import { ParseError } from '../error/parseError.ts';
-import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { refuseEncryption } from '../xref/encryption.ts';
@@ -126,25 +126,12 @@ const firstObjectIsLinearization = (store: ObjectStore): boolean => {
   return value?.kind === 'dictionary' && value.entries.has(LINEARIZED);
 };
 
-// The limits on one object, and on the object stream that holds the Length of a stream, which the read of another object need not pass; a budget, a stop or a bound on what the load holds ends the load.
-const OBJECT_LIMITS: ReadonlySet<ResourceLimitReason> = new Set([
-  'max-nesting',
-  'max-object-values',
-  'max-token-bytes',
-  'max-object-bytes',
-  'max-decoded-bytes',
-  'max-object-stream-members',
-]);
-
 const linearized = (store: ObjectStore): boolean => {
   try {
     return firstObjectIsLinearization(store);
   } catch (error: unknown) {
-    // The probe reads one object nothing may refer to; one there that is damaged or passes a limit on what one object holds is not the linearization dictionary, and it is refused if something reads it.
-    if (
-      (error instanceof ParseError && !(error instanceof GenerationMismatchError)) ||
-      (error instanceof ResourceLimitError && OBJECT_LIMITS.has(error.reason))
-    ) {
+    // The probe reads one object nothing may refer to; one there that cannot be read or passes a limit on one object is not the linearization dictionary, and it is refused if something reads it.
+    if ((unreadable(error) && !(error instanceof GenerationMismatchError)) || passesObjectLimit(error)) {
       return false;
     }
     throw error;
