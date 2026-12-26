@@ -343,6 +343,54 @@ describe('the lenient charstring walk', () => {
       path([MOVE, CUBIC, CLOSE], [0, 0, 1, 2, 4, 6, 9, 12]),
       0,
     ],
+    [
+      'an hmoveto and a vmoveto with an argument to spare, by their last one',
+      [...charstring(250, 0, 0, 'rmoveto', 99, -5), 22, ...charstring(98, 7), 4, ...charstring(100, -50, 'rlineto', 'endchar')],
+      ONE_LINE_PATH,
+      250,
+    ],
+    [
+      'an hhcurveto of 4n + 2 arguments, by the last four',
+      [...charstring(0, 0, 'rmoveto', 98, 99, 1, 2, 3, 4), 27, 14],
+      path([MOVE, CUBIC, CLOSE], [0, 0, 1, 0, 3, 3, 7, 3]),
+      0,
+    ],
+    [
+      // The first of the five it uses, 5, moves the first control point across the curve.
+      'a vvcurveto of 4n + 3 arguments, by the last five',
+      [...charstring(0, 0, 'rmoveto', 98, 99, 5, 1, 2, 3, 4), 26, 14],
+      path([MOVE, CUBIC, CLOSE], [0, 0, 5, 1, 7, 4, 7, 8]),
+      0,
+    ],
+    [
+      'an rcurveline of 6n + 3 arguments, by all but the last',
+      [...charstring(0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 7, 8, 97), 24, 14],
+      path([MOVE, CUBIC, LINE, CLOSE], [0, 0, 1, 2, 4, 6, 9, 12, 16, 20]),
+      0,
+    ],
+    [
+      'an hflex of eight arguments, by the first seven',
+      [...charstring(0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 7, 97), 12, 34, 14],
+      path([MOVE, CUBIC, CUBIC, CLOSE], [0, 0, 1, 0, 3, 3, 7, 3, 12, 3, 18, 0, 25, 0]),
+      0,
+    ],
+    [
+      // hstem (1), then rlineto, hlineto (6), rrcurveto, hhcurveto (27) and hvcurveto (31).
+      'nothing for a stem hint, line or curve operator with too few arguments for one stem, line or curve',
+      [
+        ...charstring(250),
+        1,
+        ...charstring(-5, 7, 'rmoveto', 'rlineto'),
+        6,
+        ...charstring(1, 2, 3, 4, 5, 'rrcurveto', 1, 2, 3),
+        27,
+        ...charstring(1, 2, 3),
+        31,
+        ...charstring(100, -50, 'rlineto', 'endchar'),
+      ],
+      ONE_LINE_PATH,
+      250,
+    ],
   ] as const)('draws %s', (_, data, expected, advance) => {
     const cff = outlinesOf({ glyphs: [NOTDEF, { advance, data }] });
     expect(cff.outline(1)).toStrictEqual({ path: expected, advance, matrix: [0.001, 0, 0, 0.001, 0, 0] });
