@@ -4,6 +4,7 @@ import type { TestObject } from '@pdfwright/core/testing';
 
 import {
   CHARGE_REVISION,
+  InvalidArgumentError,
   ParseError,
   PdfDictionaryEntries,
   ResourceLimitError,
@@ -5350,6 +5351,15 @@ const chargeMeasurements = () => {
       const budget = createBudget([document]);
       budget.run(() => convertToCmyk(document, conversionOptions));
       return budget.imageBytes.spent;
+    },
+    // An option the call refuses by itself is refused before the call reads the document or its profiles.
+    'convertToCmyk.invalidScanSteps': () => {
+      const document = loadDocument(paints);
+      const budget = createBudget([document]);
+      budget.run(() => {
+        expect(() => convertToCmyk(document, { ...conversionOptions, maxCarrierScanSteps: -1 })).toThrow(InvalidArgumentError);
+      });
+      return budget.processedBytes.spent;
     },
     // A save of a converted image generates it to write the file, which also derives the identifier, and again for each read of the result.
     'save.convertedImage': () => convertedSave(inputs.convertedImageSource, {}, []),

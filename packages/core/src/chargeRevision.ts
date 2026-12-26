@@ -103,5 +103,6 @@
  * The revision also covers the array entries the `listOptionalContent` page walks charge against `optional-content-entries`, which no processed-byte figure sees; its entry-limit test pins the walk's entries, with the groups of each distinct list merged into the groups a page names and into those it paints once for each page, at the group and page counts that land them on 1,000,000.
  * They include `renderPage` of a curve 9 points wide with miter joins that turns almost on the spot, whose vertices inside the curve connect as a round join connects them, each adding the points of its arc to the outline.
  * They include `renderPage` of a curve 9 points wide with miter joins that turns gently, whose outline is offset along each side and whose vertices inside the curve connect there as a round join connects them.
+ * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  */
-export const CHARGE_REVISION: number = 94;
+export const CHARGE_REVISION: number = 95;
