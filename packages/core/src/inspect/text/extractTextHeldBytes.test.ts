@@ -117,6 +117,18 @@ const type3Page = (prefix: string): Uint8Array =>
   });
 const type3 = type3Page('');
 
+// A page showing A, AA and A in three marked-content sequences that name one property list, whose ActualText is a string of `length` characters (ISO 32000-1:2008, 14.9.4).
+const sharedSpans = (length: number): Uint8Array =>
+  textPdfBytes({
+    pages: [
+      {
+        content: `BT /F1 10 Tf 1 1 Td ${['A', 'AA', 'A'].map(text => `/Span /P BDC (${text}) Tj EMC`).join(' ')} ET`,
+        resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>/Properties<</P 120 0 R>>',
+      },
+    ],
+    objects: [{ number: 120, body: `<</ActualText(${'x'.repeat(length)})>>` }],
+  });
+
 // `bytes` as a RandomAccessSource, which the document reads in pages on demand.
 const randomAccess = (bytes: Uint8Array): RandomAccessSource => ({
   byteLength: bytes.length,
@@ -287,6 +299,14 @@ describe('extractText under a held-bytes ledger with a bound', () => {
         'The dropped fonts kept': [0, 0],
       },
     });
+  });
+
+  it('counts the text spans share once, with each span and each glyph it lists', () => {
+    // Beside three spans of 256 bytes, the four glyphs they list at 20, the four records at 613 and a list of one sequence for each span at 120, the string of 1,000 characters takes 6,000 bytes while it is decoded for the first span and 2,000 after.
+    // At the peak the first span's text is decoding with the first record taken, or every span is kept, whichever is more.
+    const { holders: held } = holders(sharedSpans(1000));
+    expect(held['The glyph records']).toStrictEqual([613 + 6000, 0]);
+    expect(holders(sharedSpans(200)).holders['The glyph records']).toStrictEqual([3 * 256 + 4 * 20 + 4 * 613 + 3 * 120 + 400, 0]);
   });
 
   it('counts a Type 3 glyph left out because its place is not finite as one waiting for its procedure', () => {

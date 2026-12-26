@@ -90,6 +90,27 @@ const versionInObjectStream = (content: string): Uint8Array =>
     },
   ]).bytes;
 
+// What extracting a page charges that shows A in `sequences` sequences with the tag, which name one property list whose ActualText is a string of `length` characters.
+const chargedNaming = (tag: string, sequences: number, length: number): number => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          content: `BT /F1 10 Tf ${Array.from({ length: sequences }, () => `/${tag} /P BDC (A) Tj EMC`).join(' ')} ET`,
+          resources: `${FONT_RESOURCES}/Properties<</P 120 0 R>>`,
+        },
+      ],
+      objects: [...FONTS, { number: 120, body: `<</ActualText(${'x'.repeat(length)})>>` }],
+    }),
+  );
+  const budget = createBudget([document]);
+  budget.run(() => extractText(document, 0));
+  return budget.processedBytes.spent;
+};
+
+// What extracting that page charges more for an ActualText 800 characters longer.
+const chargedForLongerText = (tag: string, sequences: number): number => chargedNaming(tag, sequences, 1000) - chargedNaming(tag, sequences, 200);
+
 const round = (values: ReadonlyArray<number>): Array<number> => values.map(value => Math.round(value * 1e6) / 1e6 + 0);
 
 const origins = (shown: ReadonlyArray<PageGlyph>): Array<Array<number>> => shown.map(glyph => round(glyph.origin));
@@ -927,6 +948,12 @@ describe('text extraction', () => {
       // 14.9.4: ActualText is a text string.
       const text = spans(`BT /F1 10 Tf /Span <</ActualText ${value}>> BDC (A) Tj EMC ET`, FONT_RESOURCES, [{ number: 140, body: '(AB)' }]);
       expect([text.actualText, text.complete]).toStrictEqual([expected, true]);
+    });
+
+    it('charges a string that several sequences name through one property list once, at its length', () => {
+      // A Q sequence reads the property list and not its ActualText, so what it charges for a longer string is the parse of the list alone.
+      const parsed = chargedForLongerText('Q', 1);
+      expect([chargedForLongerText('Span', 1), chargedForLongerText('Span', 3)]).toStrictEqual([parsed + 800, parsed + 800]);
     });
 
     it('lists no span inside which no glyph is shown', () => {
