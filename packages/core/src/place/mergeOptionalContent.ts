@@ -22,6 +22,7 @@ import { currentMeter } from '../operation/operation.ts';
 
 import { groupValue } from './groupValue.ts';
 import { layerArray, layerArrayLength } from './layerArray.ts';
+import { chargedNameText, oncePerObject } from './oncePerObject.ts';
 import { placementHostOf } from './placementHost.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
@@ -171,11 +172,18 @@ const checkSourceStates = (read: Read, defaults: PdfDictionaryEntries | undefine
 
 const applies = (group: ReadonlyArray<string>, configured: Intent): boolean => configured === 'all' || group.some(intent => configured.has(intent));
 
-// ISO 32000-1:2008, 8.11.2.3 and Table 98: a group is considered only when its intent matches the configuration's.
-const groupIntents = (read: Read, entries: PdfDictionaryEntries): Array<string> => {
-  const value = read(entries.get(INTENT));
-  const name = nameOf(value);
-  return name === undefined ? (value?.kind === 'array' ? items(read, value, refuse).flatMap(item => nameOf(read(item)) ?? []) : ['View']) : [name];
+// ISO 32000-1:2008, 8.11.2.3 and Table 98: a group is considered only when its intent matches the configuration's. The reader holds the text of each name object once, however many groups or configurations name it.
+const intentReader = (read: Read): ((entries: PdfDictionaryEntries) => Array<string>) => {
+  const textOf = oncePerObject(read, chargedNameText);
+  return entries => {
+    const intent = entries.get(INTENT);
+    const name = textOf(intent);
+    if (name !== undefined) {
+      return [name];
+    }
+    const value = read(intent);
+    return value?.kind === 'array' ? items(read, value, refuse).flatMap(item => textOf(item) ?? []) : ['View'];
+  };
 };
 
 const signature = (event: Name, categories: ReadonlyArray<Name>): string =>
@@ -309,12 +317,13 @@ const targetIndex = (objects: FormCatalogObjects, catalog: PdfDictionaryEntries,
     conflict('the target default configuration has an unknown optional content base state');
   }
   const intents: Array<Intent> = [config?.intents ?? view];
+  const intentsOf = intentReader(read);
   const alternates = items(read, properties?.get(CONFIGS), targetFailure).map(value => {
     const entries = dictionaryOf(read(value));
     if (entries === undefined || repeatsKeys(entries)) {
       return targetFailure();
     }
-    const names = groupIntents(read, entries);
+    const names = intentsOf(entries);
     intents.push(names.includes('All') ? 'all' : new Set(names));
     return entries;
   });
@@ -610,6 +619,15 @@ export const prepareOptionalContent = (
   const sourceVersion = (): number => Math.max(versionNumber(page.source.structure.headerVersion), versionNumber(nameOf(read(catalog?.get(VERSION))) ?? ''));
   // A document placing itself reads the catalog Version only to decode a name marked as UTF-8, the only text strings the version changes (ISO 32000-2:2020, 7.9.2.2), as readTextString does.
   let version = rules === undefined ? undefined : sourceVersion();
+  // A name object that many groups share is decoded, and its text held, once.
+  const nameTextOf = oncePerObject(read, object => {
+    if (object?.kind !== 'string') {
+      return '';
+    }
+    currentMeter().charge(object.bytes.length);
+    return decodeTextString(object.bytes, utf8Marked(object.bytes) ? (version ??= sourceVersion()) : 0).text;
+  });
+  const intentsOf = intentReader(read);
   const known = placementHostOf(target)?.optionalGroups;
   const reported: Array<PlacedOptionalContent['reported'][number]> = [];
   for (const { reference, label, id, state } of reached.sort((left, right) => left.order - right.order)) {
@@ -619,11 +637,10 @@ export const prepareOptionalContent = (
       return refuse();
     }
     copied.set(label, id);
-    const intents = groupIntents(read, entries);
+    const intents = intentsOf(entries);
     const effective = applies(intents, config?.intents ?? view);
     hidden += Number(effective && state === 'off');
-    const labelValue = read(entries.get(NAME));
-    const name = labelValue?.kind === 'string' ? decodeTextString(labelValue.bytes, utf8Marked(labelValue.bytes) ? (version ??= sourceVersion()) : 0).text : '';
+    const name = nameTextOf(entries.get(NAME));
     const { objectNumber, generation } = reference;
     reported.push({ id, source: { kind: 'reference', objectNumber, generation }, name, state, added: !own && known?.has(id) !== true });
     if (own) {

@@ -99,6 +99,7 @@ describe('font writer reachability', () => {
               'groupValue.ts',
               'layerArray.ts',
               'mergeOptionalContent.ts',
+              'oncePerObject.ts',
               'placePage.ts',
               'placementHost.ts',
               'resourceNames.ts',

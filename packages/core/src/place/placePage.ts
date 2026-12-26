@@ -42,6 +42,7 @@ import { currentMeter, withinBudget } from '../operation/operation.ts';
 import { preparePageCopy } from './copyPage.ts';
 import { layerFilterBudget } from './filterLayers.ts';
 import { listedGroups, prepareOptionalContent, registerOptionalContent } from './mergeOptionalContent.ts';
+import { chargedNameText, oncePerObject } from './oncePerObject.ts';
 import { placementHostFor, placementHostOf } from './placementHost.ts';
 import { placeSelection } from './selectedLayers.ts';
 
@@ -539,17 +540,26 @@ const outputIntents = (page: PageCopy, catalog: PdfDictionaryEntries | undefined
     return [];
   }
   const version = Math.max(versionNumber(structure.headerVersion), versionNumber(nameOf(objects.deref(catalog?.get(key('Version')))) ?? ''));
-  const result: Array<OutputIntents[number]> = [];
-  for (const item of array.items) {
-    currentMeter().charge(VALUE_WEIGHT);
-    const intent = dictionaryOf(objects.deref(item));
-    const subtype = nameOf(objects.deref(intent?.get(S)));
-    const identifier = objects.deref(intent?.get(key('OutputConditionIdentifier')));
-    if (subtype !== undefined && identifier?.kind === 'string') {
-      result.push({ subtype, outputConditionIdentifier: decodeTextString(identifier.bytes, version).text });
+  // An array can list one intent many times, and many intents can share the objects that hold their text.
+  const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => objects.deref(value);
+  const subtypeOf = oncePerObject(deref, chargedNameText);
+  const identifierOf = oncePerObject(deref, object => {
+    if (object?.kind !== 'string') {
+      return undefined;
     }
-  }
-  return result;
+    currentMeter().charge(object.bytes.length);
+    return decodeTextString(object.bytes, version).text;
+  });
+  const intentOf = oncePerObject(deref, (object): OutputIntents => {
+    const intent = dictionaryOf(object);
+    const subtype = subtypeOf(intent?.get(S));
+    const outputConditionIdentifier = identifierOf(intent?.get(key('OutputConditionIdentifier')));
+    return subtype === undefined || outputConditionIdentifier === undefined ? [] : [{ subtype, outputConditionIdentifier }];
+  });
+  return array.items.flatMap(item => {
+    currentMeter().charge(VALUE_WEIGHT);
+    return intentOf(item);
+  });
 };
 
 const printableAnnotations = (page: PageCopy): number => {

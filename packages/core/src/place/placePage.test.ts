@@ -1483,6 +1483,55 @@ const sharing = (category: string, entry: string, member: string, holders: numbe
     { number: 8, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/AAAAAA+F>>' },
   ]);
 
+// Sources whose text a placement reports: the identifier of one output intent `count` times over, of `count` intents that share one object, the subtype they share, the name `count` groups share and the intent name they share.
+const numbered = (count: number, body: string): ReadonlyArray<TestObject> => Array.from({ length: count }, (_, index) => ({ number: 100 + index, body }));
+const sharedGroups = (count: number, body: string, shared: string): Uint8Array =>
+  makePdf(
+    `/Resources<</Properties<<${Array.from({ length: count }, (_, index) => `/G${String(index)} ${String(100 + index)} 0 R`).join('')}>>>>`,
+    [{ number: 7, body: shared }, ...numbered(count, body)],
+    `/OCProperties<</OCGs${intentList(count)}/D<<>>>>`,
+  );
+const sharedTexts: ReadonlyArray<readonly [string, number, (count: number, text: string) => Uint8Array]> = [
+  ['an output intent', 2, (count, text) => makePdf('', [outputIntent(7, text)], `/OutputIntents[${'7 0 R '.repeat(count)}]`)],
+  [
+    'an output condition identifier',
+    2,
+    (count, text) =>
+      makePdf(
+        '',
+        [{ number: 7, body: `(${text})` }, ...numbered(count, '<</S/GTS_PDFX/OutputConditionIdentifier 7 0 R>>')],
+        `/OutputIntents${intentList(count)}`,
+      ),
+  ],
+  [
+    'an output intent subtype',
+    2,
+    (count, text) =>
+      makePdf('', [{ number: 7, body: `/${text}` }, ...numbered(count, '<</S 7 0 R/OutputConditionIdentifier(C)>>')], `/OutputIntents${intentList(count)}`),
+  ],
+  ['a group name', 1, (count, text) => sharedGroups(count, '<</Type/OCG/Name 7 0 R>>', `(${text})`)],
+  ['a group intent', 1, (count, text) => sharedGroups(count, '<</Type/OCG/Name(A)/Intent[/View 7 0 R]>>', `/${text}`)],
+];
+
+describe('placePage reports text many objects share', () => {
+  // Parsing charges each byte of an object the copy leaves out, and decoding charges each byte of a string or name once more.
+  it.each(sharedTexts)('charges the bytes of %s once however often it is named', (_, charges, source) => {
+    const counted = (count: number): number => probe(source(count, 'x'.repeat(1100))).structureBytes - probe(source(count, 'x'.repeat(100))).structureBytes;
+    expect([counted(1), counted(9)]).toStrictEqual([1000 * charges, 1000 * charges]);
+  });
+
+  it('reports each output intent an array lists again with its text', () => {
+    const source = makePdf(
+      '',
+      [outputIntent(7, 'FOGRA39'), outputIntent(8, 'FOGRA51'), { number: 9, body: '<</S/GTS_PDFX>>' }],
+      '/OutputIntents[7 0 R 8 0 R 9 0 R 7 0 R]',
+    );
+    expect(placeFresh(source).placement.outputIntents).toStrictEqual(
+      ['FOGRA39', 'FOGRA51', 'FOGRA39'].map(outputConditionIdentifier => ({ subtype: 'GTS_PDFX', outputConditionIdentifier })),
+    );
+  });
+});
+
 describe('placePage reads an array many resources share', () => {
   it.each([
     ['BM', 'ExtGState', '<</BM 7 0 R>>', '<</XM 7 0 R>>', '/Normal'],
