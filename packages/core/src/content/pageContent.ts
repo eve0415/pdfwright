@@ -1,6 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
-import type { PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { HeldAccount } from '../operation/heldBytes.ts';
 import type { InspectWarning, InspectWarningReason } from './inspectWarning.ts';
@@ -41,58 +41,65 @@ const pageLimitError = (maxDecodedBytes: number): ResourceLimitError =>
   new ResourceLimitError('max-decoded-bytes', `the content of a page decodes to more than maxDecodedBytes (${String(maxDecodedBytes)} bytes)`);
 
 /**
- * Decodes the streams of a page's Contents entry, a stream or an array of streams (ISO 32000-1:2008, 7.7.3.3, Table 30), in order.
+ * Decodes the content streams that items of a Contents array name, in order.
  * An item that cannot be read, is not a stream or cannot be decoded is left out and reported, and the items after it are still read (7.8.2); a null item, or a reference to a missing object, is skipped without a report (7.3.10).
  * Together the streams are held under the document's maxDecodedBytes, past which ResourceLimitError is thrown.
  */
-export const pageContent = (document: DocumentInternals, page: PageEntry): PageContent => {
+export const decodeContentItems = (document: DocumentInternals, items: ReadonlyArray<PdfDirectObject | undefined>): PageContent => {
   const problems: Array<ContentProblem> = [];
   const streams: Array<StreamBytes> = [];
   const indexes: Array<number> = [];
+  let total = 0;
+  for (const [index, item] of items.entries()) {
+    let stream;
+    try {
+      stream = document.objects.deref(item);
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      // 7.8.2: the page's content is the concatenation of its streams, so one that cannot be read leaves the others to be read.
+      problems.push(problem(`${label(index)} cannot be read: ${error.message}`, error.reason));
+      continue;
+    }
+    // 7.3.10: a reference to a missing object is a reference to null, which contributes no content.
+    if (stream === undefined || stream.kind === 'null') {
+      continue;
+    }
+    if (stream.kind !== 'stream') {
+      problems.push({ detail: `${label(index)} cannot be read: ${label(index)} is not a stream` });
+      continue;
+    }
+    const data = decodedBytesOrError(document, stream);
+    if (unreadable(data)) {
+      problems.push(problem(`${label(index)} cannot be read: ${data.message}`, data.reason));
+      continue;
+    }
+    total += data.byteLength;
+    if (total > document.maxDecodedBytes) {
+      throw pageLimitError(document.maxDecodedBytes);
+    }
+    streams.push(data);
+    indexes.push(index);
+  }
+  return { streams, indexes, problems };
+};
+
+/** Decodes the streams of a page's Contents entry, a stream or an array of streams (ISO 32000-1:2008, 7.7.3.3, Table 30), as decodeContentItems decodes them. */
+export const pageContent = (document: DocumentInternals, page: PageEntry): PageContent => {
+  let items: ReadonlyArray<PdfDirectObject | undefined>;
   try {
     const dictionary = document.objects.resolve(page.reference.objectNumber, page.reference.generation);
-    const contents = dictionary.kind === 'dictionary' ? document.objects.deref(dictionary.entries.get(CONTENTS)) : undefined;
-    const items = contents?.kind === 'array' ? contents.items : [dictionary.kind === 'dictionary' ? dictionary.entries.get(CONTENTS) : undefined];
-    let total = 0;
-    for (const [index, item] of items.entries()) {
-      let stream;
-      try {
-        stream = document.objects.deref(item);
-      } catch (error: unknown) {
-        if (!unreadable(error)) {
-          throw error;
-        }
-        // 7.8.2: the page's content is the concatenation of its streams, so one that cannot be read leaves the others to be read.
-        problems.push(problem(`${label(index)} cannot be read: ${error.message}`, error.reason));
-        continue;
-      }
-      // 7.3.10: a reference to a missing object is a reference to null, which contributes no content.
-      if (stream === undefined || stream.kind === 'null') {
-        continue;
-      }
-      if (stream.kind !== 'stream') {
-        problems.push({ detail: `${label(index)} cannot be read: ${label(index)} is not a stream` });
-        continue;
-      }
-      const data = decodedBytesOrError(document, stream);
-      if (unreadable(data)) {
-        problems.push(problem(`${label(index)} cannot be read: ${data.message}`, data.reason));
-        continue;
-      }
-      total += data.byteLength;
-      if (total > document.maxDecodedBytes) {
-        throw pageLimitError(document.maxDecodedBytes);
-      }
-      streams.push(data);
-      indexes.push(index);
-    }
+    const entry = dictionary.kind === 'dictionary' ? dictionary.entries.get(CONTENTS) : undefined;
+    const contents = document.objects.deref(entry);
+    items = contents?.kind === 'array' ? contents.items : [entry];
   } catch (error: unknown) {
     if (!unreadable(error)) {
       throw error;
     }
-    problems.push(problem(`the page's Contents cannot be read: ${error.message}`, error.reason));
+    return { streams: [], indexes: [], problems: [problem(`the page's Contents cannot be read: ${error.message}`, error.reason)] };
   }
-  return { streams, indexes, problems };
+  return decodeContentItems(document, items);
 };
 
 /** A page's content streams decoded into arrays of the caller's own, with why any item of its Contents was left out. */

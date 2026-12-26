@@ -1,5 +1,6 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentBuilder } from './contentBuilder.ts';
+import type { Isolation } from './contentScope.ts';
 import type { DocumentHandles } from './documentHandles.ts';
 import type { EditedObjects } from './editedObjects.ts';
 import type { FontNumbers, FontObjects, FontRecord } from './fontRecord.ts';
@@ -44,6 +45,8 @@ export interface ContentContext extends ResourceContext {
   readonly fractionDigits: number;
   /** Set when appended content uses a PDF 1.4 transparency feature, so that saving can raise the version. */
   readonly features: ContentFeatures;
+  /** The operators that isolate the content the given items of a page's Contents array name from content after it. */
+  readonly isolation: (items: ReadonlyArray<PdfDirectObject>) => Isolation;
   readonly updateCatalog: (update: FormCatalogEdit) => void;
   /** The unit count, object numbers and subset tag each written font's objects were last built with. */
   readonly fontBuilds: Map<FontRecord, { readonly units: number; readonly numbers: FontNumbers; readonly tag: string | undefined }>;
@@ -51,7 +54,7 @@ export interface ContentContext extends ResourceContext {
 
 export interface AppendRequest {
   readonly content: Uint8Array | ((content: ContentBuilder) => void);
-  /** Wraps the existing content in q and Q so the new content starts in the default graphics state; default true. */
+  /** Ends every scope the existing content leaves open, inside q and Q, so the new content starts in the default graphics state; default true. */
   readonly isolate: boolean;
 }
 
@@ -349,14 +352,14 @@ const formObjects = (objects: ContentContext['objects'], placed: ResourceNumbers
   },
 });
 
-// Content drawn with the content builder, with resource names that the page does not use yet.
+// Content drawn with the content builder, with resource names that the page does not use yet; `write` then writes the objects it uses and adds them to the page's resources.
 const built = (
   context: ContentContext,
   page: PageEntry,
   render: (content: ContentBuilder) => void,
   isolate: boolean,
   catalogEdits: Set<FormCatalogEdit>,
-): Uint8Array => {
+): { readonly data: Uint8Array; readonly write: () => void } => {
   const taken = new Map<ResourceCategory, Set<string>>();
   const takenIn = (category: ResourceCategory): Set<string> => {
     let names = taken.get(category);
@@ -389,15 +392,17 @@ const built = (
   render(session.content);
   refuseUndone(context.handles.records, record);
   const data = isolateContent(session.finish().data);
-  // ISO 32000-1:2008, 8.4.5, Table 58: CA, ca, BM and SMask are "(Optional; PDF 1.4)".
-  for (const { options } of record.graphicsStates.values()) {
-    if (options.fillAlpha !== undefined || options.strokeAlpha !== undefined || options.blendMode !== undefined || options.softMask !== undefined) {
-      context.features.transparency = true;
+  const write = (): void => {
+    // ISO 32000-1:2008, 8.4.5, Table 58: CA, ca, BM and SMask are "(Optional; PDF 1.4)".
+    for (const { options } of record.graphicsStates.values()) {
+      if (options.fillAlpha !== undefined || options.strokeAlpha !== undefined || options.blendMode !== undefined || options.softMask !== undefined) {
+        context.features.transparency = true;
+      }
     }
-  }
-  place(context, record, formObjects(context.objects, context.placed, catalogEdits));
-  addPageResources(context, page, additions(resourceDictionary(record, context.placed)));
-  return data;
+    place(context, record, formObjects(context.objects, context.placed, catalogEdits));
+    addPageResources(context, page, additions(resourceDictionary(record, context.placed)));
+  };
+  return { data, write };
 };
 
 const contentStream = (context: ContentContext, data: Uint8Array, compress: boolean): PdfReference => {
@@ -408,6 +413,10 @@ const contentStream = (context: ContentContext, data: Uint8Array, compress: bool
   const dictionary = new PdfDictionaryEntries([[pdfName('Filter').bytes, pdfName('FlateDecode')]]);
   return context.objects.add({ kind: 'stream', dictionary, data: deflateZlib(data) });
 };
+
+// The few operators of a stream that isolates content are written as they are; content that leaves very many scopes open needs as many operators, which compress to almost nothing.
+const operatorStream = (context: ContentContext, operators: string): PdfReference =>
+  contentStream(context, new TextEncoder().encode(operators), operators.length > 256);
 
 const existingContents = (context: ContentContext, page: PageEntry): Array<PdfDirectObject> => {
   const contents = pageEntries(context, page).get(CONTENTS);
@@ -432,8 +441,9 @@ const existingContents = (context: ContentContext, page: PageEntry): Array<PdfDi
 export const appendPageContent = (context: ContentContext, page: PageEntry, request: AppendRequest): void => {
   const catalogEdits = new Set<FormCatalogEdit>();
   let data: Uint8Array;
+  let write: (() => void) | undefined;
   if (typeof request.content === 'function') {
-    data = built(context, page, request.content, request.isolate, catalogEdits);
+    ({ data, write } = built(context, page, request.content, request.isolate, catalogEdits));
   } else {
     // One copy, so the bytes written are the bytes checked; set reads indexed bytes and never calls the content's own iterator.
     const { length } = request.content;
@@ -444,7 +454,10 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
     data.set(request.content);
     checkRawContent(data, request.isolate);
   }
+  // Read before anything the content uses is written, so that a page whose content is refused has cost no walk of the other pages' resources.
   const existing = existingContents(context, page);
+  const isolation = request.isolate && existing.length > 0 ? context.isolation(existing) : undefined;
+  write?.();
   const appended = existing.length > 0 && !request.isolate ? allocate(Uint8Array, data.length + 1, 'the appended content') : data;
   if (appended !== data) {
     appended[0] = 0x0a;
@@ -452,9 +465,7 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
   }
   const added = contentStream(context, appended, true);
   const streams =
-    request.isolate && existing.length > 0
-      ? [contentStream(context, Uint8Array.of(0x71, 0x0a), false), ...existing, contentStream(context, Uint8Array.of(0x0a, 0x51, 0x0a), false), added]
-      : [...existing, added];
+    isolation === undefined ? [...existing, added] : [operatorStream(context, isolation.before), ...existing, operatorStream(context, isolation.after), added];
   const entries = pageEntries(context, page);
   const [single] = streams;
   entries.set(CONTENTS, streams.length === 1 && single !== undefined ? single : pdfArray(streams));

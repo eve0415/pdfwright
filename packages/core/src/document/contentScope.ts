@@ -1,3 +1,12 @@
+import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { DocumentInternals } from './documentInternals.ts';
+
+import { readTransientContent } from '../content/contentOperations.ts';
+import { decodeContentItems } from '../content/pageContent.ts';
+import { unreadable } from '../error/unreadable.ts';
+import { ValidationError } from '../error/validationError.ts';
+import { pollStop } from '../operation/operation.ts';
+
 // ISO 32000-1:2008, 8.5.2, Table 59 lists the path construction operators, and 8.5.3.1, Table 60 the path-painting ones, each of which ends the path; W and W* do not end it (8.5.4).
 const CONSTRUCTS_PATH: ReadonlySet<string> = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
 const ENDS_PATH: ReadonlySet<string> = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'n']);
@@ -78,3 +87,63 @@ export class ContentScope {
     return this.openSaves > 0 ? 'a graphics state save' : undefined;
   }
 }
+
+// ISO 32000-1:2008, Annex C, Table C.1 limits graphics state nesting to 28 levels, which the content builder keeps to as well.
+const MAX_SAVES = 28;
+
+// Reading charges nothing as it runs, so it asks a caller's shouldStop once in this many operations, as the content interpreter does.
+const STOP_POLL_OPERATIONS = 256;
+
+/** The operators that stand before and after a page's content so that what follows starts in the graphics state the page starts with. */
+export interface Isolation {
+  readonly before: string;
+  readonly after: string;
+}
+
+const unchecked = (detail: string): ValidationError =>
+  new ValidationError(
+    `the page's content cannot be isolated from content appended after it: ${detail}; append with isolate: false to follow it as it is`,
+    'page-content-unchecked',
+  );
+
+/**
+ * The isolation of the content that items of a page's Contents array name (ISO 32000-1:2008, 8.4.2): one q and Q, a q more for each Q the content has no q for, which that Q takes in place of the first, and the operators that end the path, text object, marked-content sequences and saves the content leaves open.
+ * Throws ValidationError with reason `page-content-unchecked` when an item cannot be read, or when the content needs more saves before it than Table C.1 allows.
+ */
+export const isolationOf = (document: DocumentInternals, items: ReadonlyArray<PdfDirectObject>): Isolation => {
+  const { streams, problems } = decodeContentItems(document, items);
+  const [problem] = problems;
+  if (problem !== undefined) {
+    throw unchecked(problem.detail);
+  }
+  const scope = new ContentScope();
+  let operations = 0;
+  try {
+    // The bytes read are charged as they are decoded, and reading them once is work in proportion.
+    for (const { operator } of readTransientContent(streams, document.maxNesting)) {
+      scope.follow(operator);
+      if (++operations % STOP_POLL_OPERATIONS === 0) {
+        pollStop();
+      }
+    }
+  } catch (error: unknown) {
+    if (!unreadable(error)) {
+      throw error;
+    }
+    throw unchecked(error.message);
+  }
+  const saves = 1 + scope.unmatchedRestores;
+  if (saves > MAX_SAVES) {
+    throw unchecked(`it restores the graphics state ${String(scope.unmatchedRestores)} times more than it saves it`);
+  }
+  const { pathOpen, textOpen, marksInText, openMarks, openSaves } = scope;
+  const ends = [
+    pathOpen ? 'n\n' : '',
+    'EMC\n'.repeat(marksInText),
+    textOpen ? 'ET\n' : '',
+    'EMC\n'.repeat(openMarks - marksInText),
+    'Q\n'.repeat(1 + openSaves),
+  ];
+  // The content's last stream may end without white space.
+  return { before: 'q\n'.repeat(saves), after: `\n${ends.join('')}` };
+};

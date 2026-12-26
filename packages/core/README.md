@@ -1780,6 +1780,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `reserved-colorant` — The special colorant All or None is disallowed by the colorant policy.
 - `invisible-overprint` — The selected overprint settings make a mark invisible.
 - `raw-content-unchecked` — The raw content cannot be checked for invisible overprint, ends a scope it did not begin, or leaves a graphics state save, marked-content sequence, text object or unpainted path open.
+- `page-content-unchecked` — The content a page already has cannot be read, or restores the graphics state too many times more than it saves it, so content appended after it cannot be given the graphics state the page starts with.
 - `font-embedding-restricted` — The font's embedding permissions do not allow the requested embedding.
 - `glyph-missing` — Text includes a character the font does not map to a glyph, or an unpaired surrogate.
 - `text-object` — A text or graphics operation violates the current text or path scope.

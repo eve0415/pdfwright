@@ -75,6 +75,7 @@ import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
 import { defaultMaxRecoveredObjects } from '../xref/recover.ts';
 
 import { materializeFonts } from './appendContent.ts';
+import { isolationOf } from './contentScope.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { internalsOf, registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
@@ -758,6 +759,7 @@ class LoadedPdf implements LoadedDocument {
         placed: this.placed,
         fractionDigits: DEFAULT_FRACTION_DIGITS,
         features: this.features,
+        isolation: items => isolationOf(this.internals, items),
         updateCatalog: this.updateCatalog,
         fontBuilds: this.fontBuilds,
       },
