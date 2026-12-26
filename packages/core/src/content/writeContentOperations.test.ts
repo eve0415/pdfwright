@@ -58,7 +58,7 @@ const gray = (width: number): Array<PdfDirectObject> => [name('W'), integer(widt
 // A space of a name the ColorSpace resources give can have 1 to 4 components, so these images measure to four lengths past the data they hold (ISO 32000-1:2008, 8.9.7).
 const resourceSpace = (width: number): Array<PdfDirectObject> => [...gray(width).slice(0, -1), name('Foo')];
 // Sixteen images, each measured to end past its data: fifteen at byte 6 of the last operation and the first at its end, then 100 bytes of another operation, so that each image is written in 36 bytes.
-// The last operation shows `spaces` spaces and EI, spaces + 9 bytes, and only a comment of as many bytes keeps the first image: the search starts at 8 bytes and makes 8 × (spaces + 9 + 16) checks of the 16 positions, one for each position and length.
+// The last operation shows `spaces` spaces and EI, spaces + 9 bytes, and only a comment of as many bytes keeps the first image: the search starts at 8 bytes, counts 16 checks for each length, one for each position, and tries no further length once it has counted 8 × (spaces + 9 + 16).
 const crowded = (spaces: number): Array<WrittenContentOperation> => [
   ...Array.from({ length: 16 }, (_, index) => image([], gray((16 - index) * 36 - 32 + 100 + (index === 0 ? spaces + 9 : 6)), '')),
   operation('Tj', literal('x'.repeat(94))),
