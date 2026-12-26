@@ -423,6 +423,29 @@ describe('icc profile tags', () => {
     expect(profile.warnings).toStrictEqual([{ code: 'tag-unreadable', offset: (tagOffset(profile.bytes, tag) ?? 0) + at, tag }]);
   });
 
+  // ICC.1:2022, 8.3 to 8.5: a transform reads the TRC tags of one kind, so the other kind's tags are informational.
+  it.each([
+    { colorSpace: 'GRAY', tag: 'gTRC' },
+    { colorSpace: 'RGB ', tag: 'kTRC' },
+    { colorSpace: 'CMYK', tag: 'kTRC' },
+  ])('reads the rest of a $colorSpace profile whose $tag tag is malformed and warns', ({ colorSpace, tag }) => {
+    const curves: ReadonlyArray<readonly [string, Uint8Array]> = [
+      ['rTRC', gammaCurveTag(2.5)],
+      ['gTRC', gammaCurveTag(2)],
+      ['bTRC', gammaCurveTag(1.5)],
+      ['kTRC', gammaCurveTag(3)],
+    ];
+    const bytes = profileWith(
+      colorSpace,
+      'XYZ ',
+      curves.map(([name, data]) => [name, name === tag ? xyzTag([1, 1, 1]) : data]),
+    );
+    const profile = parseIccProfile(bytes);
+    expect(profile.trc).toBeDefined();
+    expect(profile.trc).toStrictEqual(parseIccProfile(profileWith(colorSpace, 'XYZ ', curves)).trc);
+    expect(profile.warnings).toStrictEqual([{ code: 'tag-unreadable', offset: tagOffset(bytes, tag), tag }]);
+  });
+
   it('still refuses a malformed media white point, which the absolute intent reads', () => {
     const bytes = tagged([['wtpt', new TextEncoder().encode('text\0\0\0\0a longer text\0')]]);
     expect(failure(bytes)).toStrictEqual({ reason: 'tag-type-mismatch', offset: tagOffset(bytes, 'wtpt'), tag: undefined });

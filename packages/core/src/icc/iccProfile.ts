@@ -14,7 +14,7 @@ import { colorSpaceChannels, parseBorrowedIccStructure, parseIccStructure } from
 import { readCurve, readSf32, readXyz } from './iccTags.ts';
 import { readIccText } from './iccText.ts';
 
-/** Parsed ICC header, optional colour tags, profile bytes, identity, and warnings; `parseIccProfile` accepts at most 24 MiB by default and reports malformed tags with InvalidProfileError under ICC.1:2022, 7.2–7.3, except `desc`, `cprt`, `bkpt` and `chad`, which no colour transform reads: a malformed one is undefined with a `tag-unreadable` warning. */
+/** Parsed ICC header, optional colour tags, profile bytes, identity, and warnings; `parseIccProfile` accepts at most 24 MiB by default and reports malformed tags with InvalidProfileError under ICC.1:2022, 7.2–7.3, except those no colour transform reads: `desc`, `cprt`, `bkpt` and `chad`, `kTRC` in a profile whose data is not Gray, and `rTRC`, `gTRC` and `bTRC` in one whose data is. A malformed one of these adds a `tag-unreadable` warning, and the value it would give is undefined. */
 export interface IccProfile<Buffer extends ArrayBufferLike = ArrayBufferLike> {
   readonly header: IccHeader<Buffer | ArrayBuffer>;
   readonly description: string | undefined;
@@ -141,8 +141,12 @@ const parseProfile = <Buffer extends ArrayBufferLike>(
     return result;
   };
   const trc = (): IccProfile<Buffer>['trc'] => {
-    // ICC.1:2022, 8.3 to 8.5: a monochrome profile converts through its grayTRC tag and a three-component matrix-based one through its red, green and blue TRC tags, so the other kind's tags are not read.
-    if (structure.header.colorSpace === 'Gray') {
+    // ICC.1:2022, 8.3 to 8.5: a monochrome profile converts through its grayTRC tag and a three-component matrix-based one through its red, green and blue TRC tags, so the other kind's tags are only checked.
+    const gray = structure.header.colorSpace === 'Gray';
+    for (const name of gray ? ['rTRC', 'gTRC', 'bTRC'] : ['kTRC']) {
+      informational(name, () => curve(name));
+    }
+    if (gray) {
       const grayTrc = curve('kTRC');
       return grayTrc === undefined ? undefined : { gray: grayTrc };
     }
@@ -168,7 +172,7 @@ const parseProfile = <Buffer extends ArrayBufferLike>(
   };
 };
 
-/** Refuses a profile parsed with a malformed informational tag, for a use that needs a conforming profile rather than only its colour transforms. */
+/** Refuses a profile parsed with a malformed tag that no colour transform reads, for a use that needs a conforming profile rather than only its colour transforms. */
 export const refuseUnreadableTags = (profile: IccProfile): void => {
   const unreadable = profile.warnings.find(warning => warning.code === 'tag-unreadable');
   if (unreadable !== undefined) {
