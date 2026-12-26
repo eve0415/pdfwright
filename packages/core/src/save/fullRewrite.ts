@@ -18,7 +18,7 @@ import { createMd5 } from '../hash/md5.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { currentMeter, currentSourceReads, operationBudgets, withBudgets } from '../operation/operation.ts';
-import { STREAM_END } from '../serialize/serializeObject.ts';
+import { STREAM_END, STREAM_START } from '../serialize/serializeObject.ts';
 import { hasDataAfter, locateStartxref, locatedEofEnd } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
 
@@ -513,7 +513,6 @@ export class FullRewriter {
       dictionary.set(key, value);
     }
     const header = String(xrefNumber) + ' 0 obj\n';
-    const streamStart = '\nstream\n';
     const streamEnd = STREAM_END + '\nendobj';
     // A derived identifier is hexadecimal and has a fixed length, so a placeholder of that length lays out the stream before the identifier is derived.
     const { fileIdentifier } = this.input;
@@ -528,7 +527,7 @@ export class FullRewriter {
     if (generate) {
       const footer = new ByteWriter();
       writeFooter(footer, offset);
-      const length = offset + header.length + bytes.length + streamStart.length + data.length + streamEnd.length + footer.length;
+      const length = offset + header.length + bytes.length + STREAM_START.length + data.length + streamEnd.length + footer.length;
       const cutoff = Math.floor(length / 3);
       if (xrefNumber > cutoff) {
         return {
@@ -550,7 +549,7 @@ export class FullRewriter {
     }
     this.emitter.writer.writeAscii(header);
     this.emitter.writer.writeBytes(bytes);
-    this.emitter.writer.writeAscii(streamStart);
+    this.emitter.writer.writeAscii(STREAM_START);
     this.emitter.data(data);
     this.emitter.writer.writeAscii(streamEnd);
     return offset;

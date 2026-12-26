@@ -7,6 +7,7 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { chargeImage } from '../operation/operation.ts';
+import { STREAM_END, STREAM_START } from '../serialize/serializeObject.ts';
 
 import { mergeSerialize } from './mergeSerialize.ts';
 
@@ -49,10 +50,10 @@ export const writeProducedStream = (
   dictionary.set(LENGTH, pdfReference(input.stream.lengthNumber, 0));
   const writer = new ByteWriter();
   mergeSerialize(writer, { kind: 'dictionary', entries: dictionary }, input.context);
-  writer.writeAscii('\nstream\n');
+  writer.writeAscii(STREAM_START);
   emitter.view(writer.toUint8Array());
   const length = emitter.produced(input.stream.produce, input.measured);
-  emitter.writer.writeAscii('\nendstream');
+  emitter.writer.writeAscii(STREAM_END);
   return length;
 };
 

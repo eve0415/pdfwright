@@ -338,17 +338,19 @@ const writeDirectObject = (writer: ByteWriter, object: PdfDirectObject, options:
   writeDirectWith(writer, object, { kind: 'checked', options }, new ValueWalk(subject, DEFAULT_WALK_LIMITS));
 };
 
-/** Writes a stream's dictionary, with Length set to the length of its data, and the keyword stream with its end-of-line marker; the data and `STREAM_END` follow. */
+/** What follows a stream's dictionary: the keyword stream and an end-of-line marker (ISO 32000-1:2008, 7.3.8.1 permits LF after stream). */
+export const STREAM_START = '\nstream\n';
+
+/** What follows a stream's data: an end-of-line marker, which 7.3.8.1 recommends, and the keyword endstream. */
+export const STREAM_END = '\nendstream';
+
+/** Writes a stream's dictionary, with Length set to the length of its data, and `STREAM_START`; the data and `STREAM_END` follow. */
 export const writeStreamHead = (writer: ByteWriter, object: Extract<PdfObject, { kind: 'stream' }>, options: SerializeOptions, subject = 'the value'): void => {
   const entries = new PdfDictionaryEntries(object.dictionary.entries());
   entries.set(pdfName('Length').bytes, pdfInteger(object.data.byteLength));
   writeDirectObject(writer, { kind: 'dictionary', entries }, options, subject);
-  // ISO 32000-1:2008, 7.3.8.1 permits LF after stream and recommends an EOL after data before endstream.
-  writer.writeAscii('\nstream\n');
+  writer.writeAscii(STREAM_START);
 };
-
-/** What follows a stream's data: an end-of-line marker and the keyword endstream. */
-export const STREAM_END = '\nendstream';
 
 /** Writes an object; `subject` names it in the message of an error its value causes, such as `object 12 0`. */
 export const writePdfObject = (writer: ByteWriter, object: PdfObject, options: SerializeOptions, subject = 'the value'): void => {

@@ -13,7 +13,7 @@ import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_WALK_LIMITS } from '../object/valueWalk.ts';
 import { isRegular } from '../parse/characterClass.ts';
-import { STREAM_END, needsSpace, writeName, writePdfObject } from '../serialize/serializeObject.ts';
+import { STREAM_END, STREAM_START, needsSpace, writeName, writePdfObject } from '../serialize/serializeObject.ts';
 
 import { PdfEmitter } from './emitter.ts';
 import { originalValue } from './originalValue.ts';
@@ -187,13 +187,13 @@ class MergeWriter {
   }
 }
 
-// Writes a stream's dictionary against its original, with Length set to the length of its data, and the keyword stream with its end-of-line marker.
+// Writes a stream's dictionary against its original, with Length set to the length of its data, and `STREAM_START`.
 const mergeStreamHead = (writer: ByteWriter, value: Extract<PdfObject, { kind: 'stream' }>, context: MergeContext): void => {
   const entries = parsedDictionaryEntries([...value.dictionary.entries()]);
   // Table 5, Length: "The number of bytes from the beginning of the line following the keyword stream to the last byte just before the keyword endstream".
   entries.set(LENGTH, pdfInteger(value.data.byteLength));
   new MergeWriter(writer, context).value({ kind: 'dictionary', entries }, context.original);
-  writer.writeAscii('\nstream\n');
+  writer.writeAscii(STREAM_START);
 };
 
 /** Serializes `value` against its original (ISO 32000-1:2008, 7.3.8.1: a stream's dictionary is followed by the keyword stream, its data and endstream). */
