@@ -76,7 +76,7 @@ export type DifferenceArea = 'pages' | 'boxes' | 'content' | 'resources' | 'font
 export interface CompareOptions {
   /** The areas to compare; all by default. A page's Resources that cannot be parsed is reported as `undecodable` only when `resources`, `fonts`, `pieceInfo` or `lastModified`, the areas that use it, is included, and the resources of that page are then not compared, while its fonts are compared as if it had none. */
   readonly include?: ReadonlyArray<DifferenceArea>;
-  /** The most differences to collect, 262,144 by default, past which the comparison throws ResourceLimitError with reason `max-differences`. A value other than a positive safe integer throws InvalidArgumentError with reason `compare-options`. */
+  /** The most differences to collect, 65,536 by default, past which the comparison throws ResourceLimitError with reason `max-differences`. A value other than a positive safe integer throws InvalidArgumentError with reason `compare-options`. */
   readonly maxDifferences?: number;
 }
 

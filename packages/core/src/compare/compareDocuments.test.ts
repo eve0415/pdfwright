@@ -429,6 +429,29 @@ describe('document comparison: results and areas', () => {
     expect(() => compare(2)).toThrow(expect.objectContaining({ reason: 'max-differences' }));
   });
 
+  // Each of 256 pages leads to one array of 256 numbers, which all differ.
+  it('collects 65,536 differences by default and refuses one more', () => {
+    const pages = Array.from({ length: 256 }, (_, page) => 10 + page);
+    const holding = (first: number, info: string) =>
+      loadDocument(
+        buildPdf([
+          {
+            xref: 'classic',
+            objects: [
+              catalog,
+              { number: 2, body: `<</Type/Pages/Kids[${pages.map(page => `${String(page)} 0 R`).join(' ')}]/Count 256/MediaBox[0 0 100 100]>>` },
+              { number: 3, body: `[${Array.from({ length: 256 }, (_, index) => String(first + index)).join(' ')}]` },
+              { number: 4, body: `<</Title(${info})>>` },
+              ...pages.map(number => ({ number, body: '<</Type/Page/Parent 2 0 R/Foo 3 0 R>>' })),
+            ],
+            trailer: '/Root 1 0 R/Info 4 0 R',
+          },
+        ]).bytes,
+      );
+    expect(compareDocuments(holding(0, 'a'), holding(1000, 'a')).differences).toHaveLength(65_536);
+    expect(() => compareDocuments(holding(0, 'a'), holding(1000, 'b'))).toThrow(expect.objectContaining({ reason: 'max-differences' }));
+  });
+
   it.each([0, 1.5, Number.NaN])('refuses a maxDifferences of %s', maxDifferences => {
     const source = loadDocument(twoPages);
     expect(() => compareDocuments(source, source, { maxDifferences })).toThrow(

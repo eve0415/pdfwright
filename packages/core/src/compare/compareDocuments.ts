@@ -52,8 +52,8 @@ type PageResources = PdfDirectObject | undefined | typeof UNREADABLE;
 const usable = (resources: PageResources): PdfDirectObject | undefined => (resources === UNREADABLE ? undefined : resources);
 
 const reader = optionReader('compareDocuments', 'compare-options');
-// Holds about 64 MB of differences, which fits the 128 MB of memory a Cloudflare Workers isolate has.
-const MAX_DIFFERENCES = 262_144;
+// On Node 26, a difference in a value of its own with two summaries of 120 characters holds about 660 bytes, or 830 when the value is an indirect object, whose outcome the comparison keeps, and one reported again for a page that shares the value about 200. This many of the largest hold about 54 MB, which leaves room for the documents in the 128 MB of memory a Cloudflare Workers isolate has.
+const MAX_DIFFERENCES = 65_536;
 
 interface Sides {
   readonly a: DocumentInternals;
