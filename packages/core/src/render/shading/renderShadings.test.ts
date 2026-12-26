@@ -119,6 +119,33 @@ describe('axial and radial shadings', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
+  it.each([
+    { through: 'the default matrix', coords: '3.8 30 1.3 9.8 30 7.3', matrix: '', touch: 30 },
+    { through: 'the default matrix, touching at a pixel centre', coords: '3.8 30.5 1.3 9.8 30.5 7.3', matrix: '', touch: 30.5 },
+    // 0.1 × 10 and 0.1 × 25 round, and shading space starts at the point where the circles touch, so the point's own size does not bound its rounding.
+    { through: 'matrices that round', coords: '1.3 0 1.3 7.3 0 7.3', matrix: '.1 0 0 .1 0 0 cm 10 0 0 10 25 305 cm ', touch: 30.5 },
+  ])('leaves the line touching circles all touch unpainted but where they touch it, through $through', ({ coords, matrix, touch }) => {
+    // Circles from radius 1.3 to 7.3 whose leftmost points are all (2.5, touch), so that the pixel centres of column 2 lie on the line they touch.
+    const page = drawn(32, 60, '/Shading<</Sh 10 0 R>>', `${matrix}/Sh sh`, [
+      { number: 10, body: `<</ShadingType 3/ColorSpace/DeviceRGB/Coords[${coords}]/Extend[true true]/Function ${linear('1 0 0', '0 0 1')}>>` },
+    ]);
+    expect(pixels(page)).toStrictEqual(
+      expectedPixels(32, 60, (x, y) => {
+        // In halves of a point, whole numbers: a circle of radius r passes through (px, py) from the point where they touch when px² + py² = 2 r px, r = 1.3 + 6 s.
+        const px = 2 * x - 5;
+        const py = 2 * y - 2 * touch;
+        if (px < 0 || (px === 0 && py !== 0)) {
+          return WHITE;
+        }
+        // Every circle passes through the point where they touch, which takes the larger s (ISO 32000-1:2008, 8.7.4.5.4).
+        const s = px === 0 ? 1 : ((px * px + py * py) / (4 * px) - 1.3) / 6;
+        const t = lineSample(Math.min(1, Math.max(0, s)));
+        return [byte(1 - t), 0, byte(t), 255];
+      }),
+    );
+    expect(page.warnings).toStrictEqual([]);
+  });
+
   it('takes the larger root whose circle is drawn, the smaller where the larger circle has a negative radius', () => {
     // From centre (8, 2) radius 4 to centre (4, 2) radius 1, both ends extended: r(s) = 4 − 3 s is negative past s = 4 / 3, so a point whose larger root lies there takes its smaller one.
     const page = drawn(16, 4, '/Shading<</Sh 10 0 R>>', '/Sh sh', [
