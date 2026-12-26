@@ -757,6 +757,33 @@ describe('forms drawn from converted pages', () => {
     expect(forms[0]).not.toBe(forms[1]);
   });
 
+  // ISO 32000-1:2008, 7.8.3: a form without Resources looks M up on each page, and only an image mask paints with the colour that overprint mode 1 applies to (8.6.7 and 8.9.6.2).
+  it.each([
+    ['an ExtGState the form selects', '', '/GS gs 1 0 0 rg /M Do'],
+    ['the state the form starts in', '/GS gs ', '1 0 0 rg /M Do'],
+  ])('converts a form without Resources apart for a page whose M is an image mask and one whose M is an image, under %s', (_, before, content) => {
+    const pages = ['6', '7'].map(image => ({
+      resources: `/ExtGState<</GS 8 0 R>>/XObject<</Fm 5 0 R/M ${image} 0 R>>`,
+      content: `${before}/Fm Do`,
+    }));
+    const document = loadDocument(
+      documentBytes(pages, [
+        { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', content) },
+        { number: 6, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/BitsPerComponent 1/ImageMask true', 'A') },
+        { number: 7, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/BitsPerComponent 1/ColorSpace/DeviceGray', 'A') },
+        { number: 8, body: '<</OP true/op true/OPM 1>>' },
+      ]),
+    );
+    expect(convertToCmyk(document, cmykOptions).forms).toStrictEqual({ forms: 2, clones: 1 });
+    const forms = [0, 1].map(page => {
+      const xobjects = resolved(document, document.page(page).resources().get(pdfName('XObject').bytes));
+      const form = xobjects?.kind === 'dictionary' ? xobjects.entries.get(pdfName('Fm').bytes) : undefined;
+      return form?.kind === 'reference' ? streamText(document, form.objectNumber) : undefined;
+    });
+    const painted = content.replace('1 0 0 rg', `${pageCmyk('rg', '1 0 0')}k`);
+    expect(forms).toStrictEqual([painted.replace('/M Do', '/PWOPM0 gs\n/M Do\n/PWOPM1 gs'), painted]);
+  });
+
   // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space.
   it('converts a page and a form that each paint an inline image mask, which stays as it is', () => {
     const mask = 'BI /W 8 /H 1 /IM true /BPC 1 ID \u000F EI';

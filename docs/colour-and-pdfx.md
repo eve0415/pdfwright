@@ -170,7 +170,7 @@ With the `document` intent:
 Content is read once for each start state and set of resource values that convert it differently. Repeated work costs these steps:
 
 - Reading a stream again costs its encoded and decoded length and the bytes of samples its inline images decode.
-- Reaching it again costs a step and one for each resource name it reads.
+- Reaching it again costs a step and one for each resource name it reads, among them, where it can paint in overprint mode 1, the names its `Do` operators select, since an image mask is converted there as a path is.
 - Resolving such a name again in another resource dictionary costs a step for each colour space it reaches and the bytes of their colorant names and lookup data.
 - Searching there for the free overprint state or image names costs a step for each pair of state names or each XObject entry it examines.
 - Looking up again in another resource dictionary the objects that content without Resources of its own names costs a step for each name it looks up and each tiling pattern without Resources it paints.

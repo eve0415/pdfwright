@@ -16,6 +16,7 @@ import { copiedBytes } from '../error/allocation.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { DEFAULT_FRACTION_DIGITS, formatNumber } from '../number/formatNumber.ts';
+import { nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
 
@@ -187,6 +188,8 @@ const EXT_G_STATE = pdfName('ExtGState').bytes;
 const RENDERING_INTENT = pdfName('RI').bytes;
 const XOBJECT = pdfName('XObject').bytes;
 const FONT = pdfName('Font').bytes;
+const SUBTYPE = pdfName('Subtype').bytes;
+const IMAGE_MASK = pdfName('ImageMask').bytes;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-operator');
@@ -479,6 +482,17 @@ const isImageMask = (operation: SpannedContentOperation<MemoryStreamBytes>): boo
   return false;
 };
 
+/** Whether the XObject that `name` names in `resources` is an image mask, which paints with the nonstroking colour (ISO 32000-1:2008, 8.9.6.2). */
+export const drawsImageMask = (lookUp: LookUp, resources: PdfDictionaryEntries, name: ContentOperand | undefined): boolean => {
+  const category = lookUp(resources.get(XOBJECT));
+  const image = category?.kind === 'dictionary' && name?.kind === 'name' ? lookUp(category.entries.get(name.bytes)) : undefined;
+  if (image?.kind !== 'stream' || !nameEquals(lookUp(image.dictionary.get(SUBTYPE)), 'Image')) {
+    return false;
+  }
+  const mask = lookUp(image.dictionary.get(IMAGE_MASK));
+  return mask?.kind === 'boolean' && mask.value;
+};
+
 const objectOperation = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
   const { operator } = operation;
   if (operator === 'Do') {
@@ -549,13 +563,22 @@ const paintWith = (context: RewriteContext, channel: 'fill' | 'stroke'): void =>
   }
 };
 
-// A path paints with the colours it fills and strokes with and an image mask with the nonstroking colour (ISO 32000-1:2008, 8.9.6.2); what an XObject or text paints with depends on what it paints, which a reader of the uses decides from the colours its Do or text-showing operator records.
-const recordPatternPaint = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
+/** The current colours that a path-painting operator or an inline image mask, which paints with the nonstroking colour (ISO 32000-1:2008, 8.9.6.2), paints with. */
+const paintedColors = (operation: SpannedContentOperation<MemoryStreamBytes>): InheritedPaint => {
   const { operator } = operation;
-  if (FILL_PATH.has(operator) || BOTH_PATH.has(operator) || (operator === 'BI' && isImageMask(operation))) {
+  return {
+    fill: FILL_PATH.has(operator) || BOTH_PATH.has(operator) || (operator === 'BI' && isImageMask(operation)),
+    stroke: STROKE_PATH.has(operator) || BOTH_PATH.has(operator),
+  };
+};
+
+// What an XObject or text paints with depends on what it paints, which a reader of the uses decides from the colours its Do or text-showing operator records.
+const recordPatternPaint = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
+  const { fill, stroke } = paintedColors(operation);
+  if (fill) {
     paintWith(context, 'fill');
   }
-  if (STROKE_PATH.has(operator) || BOTH_PATH.has(operator)) {
+  if (stroke) {
     paintWith(context, 'stroke');
   }
 };
@@ -634,13 +657,16 @@ const recordPaint = (context: RewriteContext, operation: SpannedContentOperation
     context.pathStart = undefined;
     return;
   }
-  const fill = FILL_PATH.has(operator) || BOTH_PATH.has(operator);
-  const stroke = STROKE_PATH.has(operator) || BOTH_PATH.has(operator);
+  const { fill, stroke } = paintedColors(operation);
   if (fill || stroke) {
     if (needsNeutralisation(context, fill, stroke)) {
       neutralise(context, context.pathStart ?? operation.start, operation.end);
     }
     context.pathStart = undefined;
+    return;
+  }
+  if (operator === 'Do' && needsNeutralisation(context, true, false) && drawsImageMask(context.lookUp, context.resources, operation.operands[0])) {
+    neutralise(context, operation.start, operation.end);
     return;
   }
   if (TEXT_SHOW.has(operator) && needsNeutralisation(context, TEXT_FILL.has(context.state.textRenderMode), TEXT_STROKE.has(context.state.textRenderMode))) {
