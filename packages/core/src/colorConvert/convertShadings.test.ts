@@ -1,12 +1,17 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { createColorTransform } from '../color/createColorTransform.ts';
+import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
+import { decodedData } from '../filter/readStream.ts';
+import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -21,8 +26,8 @@ const shading = (entries: string): string => `<</ShadingType 1/ColorSpace/Device
 // Three direct shadings of one function: two alike, and one whose Domain is another.
 const SHADINGS = `<</Shading<</A${shading('')}/B${shading('/BBox[0 0 1 1]')}/C${shading('/Domain[0 0.5 0 0.5]')}>>>>`;
 
-const pages = (count: number, resources: string, content = '/A sh /B sh /C sh'): LoadedDocument => {
-  const numbers = Array.from({ length: count }, (_, index) => 6 + index);
+const pages = (count: number, resources: string, content = '/A sh /B sh /C sh', objects: ReadonlyArray<TestObject> = []): LoadedDocument => {
+  const numbers = Array.from({ length: count }, (_, index) => 20 + index);
   return loadDocument(
     buildPdf([
       {
@@ -33,6 +38,7 @@ const pages = (count: number, resources: string, content = '/A sh /B sh /C sh'):
           { number: 3, body: SHADINGS },
           { number: 4, body: streamBody('', content) },
           { number: 5, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]', '{ 2 copy mul }') },
+          ...objects,
           ...numbers.map(number => ({ number, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources ${resources}>>` })),
         ],
         trailer: '/Root 1 0 R',
@@ -60,6 +66,69 @@ const chargedPages = (count: number, resources: string): number => {
     return currentMeter().used;
   });
 };
+
+// The CMYK that the function written for a shading in DeviceRGB gives, at five evenly spaced inputs, with the samples it holds and the reported approximations.
+const convertedStops = (functionValue: string, objects: ReadonlyArray<TestObject>) => {
+  const document = pages(1, `<</Shading<</A<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function ${functionValue}>>>>>>`, '/A sh', objects);
+  const { approximations } = inOperation(() => convertShadings(document, OPTIONS));
+  const written = functionOf(document, 0, 'A');
+  const internals = internalsOf(document);
+  const evaluate = createPdfFunction(written ?? pdfName('none'), value => {
+    const object = value.kind === 'reference' ? document.get(value) : value;
+    const data = object.kind === 'stream' && internals !== undefined ? inOperation(() => decodedData(internals, object)) : undefined;
+    return object.kind === 'stream' && data !== undefined && typeof data !== 'string' ? { kind: 'stream', dictionary: object.dictionary, data } : object;
+  });
+  return { stops: [0, 0.25, 0.5, 0.75, 1].map(input => evaluate([input])), approximations };
+};
+
+const samples = (stops: ReadonlyArray<number>): string => String.fromCodePoint(...stops.map(value => value * 255));
+
+describe('the stops of a gradient', () => {
+  const transform = createColorTransform({ kind: 'icc', profile: OPTIONS.sourceRgbProfile }, OPTIONS.outputProfile, {
+    intent: 'relativeColorimetric',
+    blackPointCompensation: true,
+  });
+  const colors = [
+    [1, 1, 1],
+    [1, 0, 0],
+    [1, 1, 1],
+    [0, 0, 1],
+    [1, 1, 1],
+  ];
+  const sampledStops = (channels: ReadonlyArray<number>): string =>
+    streamBody(
+      `/FunctionType 0/Domain[0 1]/Range[${'0 1 '.repeat(channels.length)}]/Size[5]/BitsPerSample 8`,
+      samples(colors.flatMap(color => channels.map(channel => color[channel] ?? 0))),
+    );
+  // At x from 0 to 1 this gives the same stops: 4x - 1 up to one half, and 4x - 3 past it, is the distance from the coloured stop.
+  const distance = 'dup .5 lt { 4 mul 1 sub } { 4 mul 3 sub } ifelse abs';
+  const program = `{ dup .5 lt { ${distance} 1 exch dup } { ${distance} dup 1 } ifelse }`;
+
+  // White, red, white, blue and white: the middle is the mean of the ends, so one midpoint shows nothing of what lies between.
+  it.each([
+    { name: 'a sampled function', value: '6 0 R', objects: [{ number: 6, body: sampledStops([0, 1, 2]) }] },
+    {
+      name: 'an array of sampled functions',
+      value: '[6 0 R 7 0 R 8 0 R]',
+      objects: [0, 1, 2].map(channel => ({ number: 6 + channel, body: sampledStops([channel]) })),
+    },
+    { name: 'a calculator function', value: '6 0 R', objects: [{ number: 6, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]', program) }] },
+    {
+      name: 'a sampled subfunction of a stitching function',
+      value: '<</FunctionType 3/Domain[0 1]/Functions[6 0 R]/Bounds[]/Encode[0 1]>>',
+      objects: [{ number: 6, body: sampledStops([0, 1, 2]) }],
+    },
+  ])('are kept when $name gives them', ({ value, objects }) => {
+    const { stops, approximations } = convertedStops(value, objects);
+    const expected = colors.map(color => {
+      const output = new Float64Array(4);
+      transform.convert(Float64Array.from(color), output);
+      return output;
+    });
+    const errors = stops.map((stop, index) => Math.max(...stop.map((component, channel) => Math.abs(component - (expected[index]?.[channel] ?? Number.NaN)))));
+    expect([Math.max(...errors) < 0.01, approximations]).toStrictEqual([true, []]);
+  });
+});
 
 describe('the function of a shading that several pages and names reach', () => {
   // The passes before this one can give each page a copy of the Resources its file shares. The report counts the shadings of each resource dictionary once.

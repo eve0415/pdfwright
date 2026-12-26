@@ -26,9 +26,14 @@ export interface CmykFunctionConfig {
   readonly evaluationBytes: number;
   readonly destination: IccProfile;
   readonly grid?: number;
+  /** The samples that a function of one input is given at first, 256 by default, of at most 4096. */
   readonly minimumGrid?: number;
   readonly midpointTolerance?: number;
 }
+
+/** The samples that a function of one input is given at first where nothing asks for fewer or more. */
+export const DEFAULT_GRID = 256;
+const MAXIMUM_GRID = 4096;
 
 interface TintSamples {
   readonly grid: number;
@@ -82,10 +87,10 @@ const samples = (config: CmykFunctionConfig): TintSamples => {
     const grid = config.grid ?? 17;
     return { grid, values: gridValues(config, grid), maxDeltaE2000: 0 };
   }
-  for (let grid = config.minimumGrid ?? 256; ; grid *= 2) {
+  for (let grid = Math.min(config.minimumGrid ?? DEFAULT_GRID, MAXIMUM_GRID); ; grid = Math.min(grid * 2, MAXIMUM_GRID)) {
     const values = gridValues(config, grid);
     const maxDeltaE2000 = midpointError(config, values, grid);
-    if (maxDeltaE2000 <= (config.midpointTolerance ?? 0.1) || grid >= 4096) {
+    if (maxDeltaE2000 <= (config.midpointTolerance ?? 0.1) || grid >= MAXIMUM_GRID) {
       return { grid, values, maxDeltaE2000 };
     }
   }

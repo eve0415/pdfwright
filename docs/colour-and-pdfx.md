@@ -76,7 +76,7 @@ The group of an alpha mask in an RGB blending space is converted to DeviceCMYK, 
 
 `convertToCmyk` turns RGB shading meshes of Types 4–7 into DeviceCMYK Type 4 triangles, splitting a triangle into four while its colour error exceeds 0.5 ΔE2000, at most six levels deep. Shadings with triangles still above that error are listed in `meshes.approximations`, and the converted stream is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
 
-Axial and radial RGB shadings use sampled CMYK functions with 2–4096 samples per segment. Type 3 stitching functions retain their boundaries, and each segment is sampled until its midpoint error is at most 0.5 ΔE2000 or the sample cap is reached.
+Axial and radial RGB shadings use sampled CMYK functions with 2–4096 samples per segment. Type 3 stitching functions retain their boundaries. A segment starts with 2 samples when its function is exponential, with as many as the function has when it is sampled, and with 256 when it is a calculator or a further stitching function, and the samples are doubled until the error at the midpoints between them is at most 0.5 ΔE2000 or the sample cap is reached.
 
 When converting a one-colorant DeviceN space's alternate, a Type 3 stitching tint transform throws `UnsupportedFeatureError` with reason `device-n-stitching`. A stitching function takes one tint input, so using it for several DeviceN colorants throws `ValidationError` with reason `color-space`.
 

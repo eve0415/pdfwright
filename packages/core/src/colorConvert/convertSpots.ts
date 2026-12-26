@@ -29,7 +29,7 @@ import { functionSources } from './functionSource.ts';
 import { functionText } from './functionText.ts';
 import { CategoriesSeen, pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
-import { sampleCmykFunction } from './sampleCmykFunction.ts';
+import { DEFAULT_GRID, sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, sampledFunctions, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
@@ -153,6 +153,7 @@ const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'sepa
     evaluationBytes: original.evaluationBytes,
     destination: context.options.outputProfile,
     grid: 17,
+    minimumGrid: Math.max(DEFAULT_GRID, original.minimumGrid),
   });
 };
 

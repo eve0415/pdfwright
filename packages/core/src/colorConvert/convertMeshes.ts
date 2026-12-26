@@ -27,7 +27,7 @@ import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
 import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
-import { sampleCmykFunction } from './sampleCmykFunction.ts';
+import { DEFAULT_GRID, sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
@@ -207,6 +207,7 @@ const convertedMeshFunction = (
         return output;
       },
       evaluationBytes: fn.evaluationBytes,
+      minimumGrid: Math.max(DEFAULT_GRID, fn.minimumGrid),
       destination: scan.options.outputProfile,
     });
   const original = scan.internals.objects.deref(value);
