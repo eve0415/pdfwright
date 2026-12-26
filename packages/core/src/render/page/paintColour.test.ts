@@ -16,7 +16,15 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { gammaCurveTag, iccProfileBytes, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright, xyzTag } from '../../testing/iccProfileBytes.ts';
+import {
+  gammaCurveTag,
+  iccProfileBytes,
+  lut16Tag,
+  parametricCurveTag,
+  rgbProfileWithCurve,
+  withMalformedCopyright,
+  xyzTag,
+} from '../../testing/iccProfileBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -305,6 +313,15 @@ describe('profiles that a transform reads only in part', () => {
     const page = drawnIn(both, fill, 1);
     expect([ink(page), page.warnings]).toStrictEqual([ink(drawnIn(grayWith([]), fill, 1)), []]);
   });
+});
+
+// ICC.1:2022, 10.10: lut16Type writes L* 100 as FF00h and a* and b* 0 as 8000h, so each ink takes 15,000 off a lightness that is L* 100 for no ink and about L* 31 for full ink.
+it('draws full ink of a CMY profile as black and no ink as white', () => {
+  const corners = Array.from({ length: 8 }, (_, bits) => [0xff_00 - 15_000 * ((bits & 1) + ((bits >> 1) & 1) + (bits >> 2)), 0x80_00, 0x80_00]).flat();
+  const profile = iccProfileBytes({ profileClass: 'prtr', colorSpace: 'CMY ', pcs: 'Lab ', tags: [['A2B0', lut16Tag(3, 3, corners)]] });
+  const page = drawnIn(profile, '/B cs 1 1 1 sc 0 0 4 3 re f 0 0 0 sc 1 1 1 1 re f');
+  const gray = drawnIn(profile, '0 g 0 0 4 3 re f 1 g 1 1 1 1 re f');
+  expect([ink(page), page.warnings]).toStrictEqual([ink(gray), []]);
 });
 
 describe('colour warnings with a reason', () => {
