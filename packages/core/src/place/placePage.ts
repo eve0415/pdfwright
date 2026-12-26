@@ -44,7 +44,7 @@ import { currentMeter, withinBudget } from '../operation/operation.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { preparePageCopy } from './copyPage.ts';
-import { layerFilterBudget } from './filterLayers.ts';
+import { layerFilterBudget } from './layerPlan.ts';
 import { listedGroups, prepareOptionalContent, registerOptionalContent } from './mergeOptionalContent.ts';
 import { chargedNameText, oncePerObject } from './oncePerObject.ts';
 import { copiedValue, placementHostFor, placementHostOf } from './placementHost.ts';

@@ -2,7 +2,8 @@ import type { Membership, SelectedGroups } from '../content/optionalContent.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PageCopy } from './copyPage.ts';
-import type { Container, FilteredContent, FormVariant, LayerFilterBudget } from './filterLayers.ts';
+import type { FilteredContent, FormVariant, LayerFilterBudget } from './layerPlan.ts';
+import type { Container } from './layerResources.ts';
 import type { CopiedObject } from './placementHost.ts';
 
 import { MAX_EXPRESSION_DEPTH, OptionalContent } from '../content/optionalContent.ts';
@@ -16,7 +17,9 @@ import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter } from '../operation/operation.ts';
 
-import { containerOf, filterLayers, LayerPlan, layerResources } from './filterLayers.ts';
+import { filterLayers } from './filterLayers.ts';
+import { LayerPlan } from './layerPlan.ts';
+import { containerOf, layerResources } from './layerResources.ts';
 import { copiedValue } from './placementHost.ts';
 
 const TYPE = pdfName('Type').bytes;
