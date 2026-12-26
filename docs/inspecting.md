@@ -362,7 +362,8 @@ The README example accepts the first page of a proof only when it matches the na
 ### Which glyphs are compared
 
 By default the glyphs compared are those that paint (or are empty Type 3 glyphs, which count as missing where they stand for text) and are not covered, not entirely hidden, not clipped out and not under a clip whose shape is unknown, and whose box's centre lies inside the CropBox clipped to the MediaBox (ISO 32000-1:2008, 14.11.2).
-A visible glyph left out only because its clip is unknown, as in a tiling pattern's cell or under a clip made of text, may still print, so it leaves the result `unverified` (`clip-unknown`), unless it is ignored white space.
+A visible glyph whose clip is unknown, as in a tiling pattern's cell or under a clip made of text, may still print, so it leaves the result `unverified` (`clip-unknown`), unless it is ignored white space.
+A later opaque rectangle or the CropBox that hides such a glyph takes it out of that list, except in a tiling pattern's cell, directly or in a form the cell draws, because the cell is painted again at other places.
 `select` replaces that choice, `clip-unknown` included, and `order` reads them in another layout.
 
 ### Folds

@@ -556,6 +556,25 @@ describe('text matching', () => {
         objects: [patternCell(body), form],
       });
       const unverified = ['unverified', '山', [{ kind: 'clip-unknown', glyphs: [1] }]];
+      /** Draws code 1, then a form that shows codes 2 and 3 at x under a clip that code 1 in render mode 7 makes. */
+      const formUnderTextClip = (x: number, after = ''): Proof => ({
+        texts: ['山', '中', ' '],
+        content: `${line(1)} /X Do ${after}`,
+        resources: '/XObject<</X 128 0 R>>',
+        objects: [
+          {
+            number: 128,
+            body: streamBody(
+              '/Type/XObject/Subtype/Form/BBox[0 0 2000 800]/Resources<</Font<</T 105 0 R>>>>',
+              `BT /T 100 Tf 7 Tr 100 200 Td ${show(1)} ET 0 Tr ${cellText(`${String(x)} 200`)}`,
+            ),
+          },
+        ],
+      });
+      const nested: TestObject = {
+        number: 129,
+        body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 2000 800]/Resources<</XObject<</X 128 0 R>>>>', '/X Do'),
+      };
 
       it.each<[string, Proof]>([
         ['in a tiling pattern cell', watermarked(cellText('100 200'))],
@@ -570,6 +589,17 @@ describe('text matching', () => {
         // The first glyph after 山 is the invisible one that makes the clip.
         expect(summaryOf(underTextClip(100), '山')).toStrictEqual(['unverified', '山', [{ kind: 'clip-unknown', glyphs: [2] }]]);
         expect([statusOf(underTextClip(100, '1 g 90 180 90 90 re f'), '山'), statusOf(underTextClip(700), '山')]).toStrictEqual(['match', 'match']);
+      });
+
+      it('leaves a match beside a glyph of a form on the page that a later rectangle or the CropBox hides', () => {
+        expect(summaryOf(formUnderTextClip(100), '山')).toStrictEqual(['unverified', '山', [{ kind: 'clip-unknown', glyphs: [2] }]]);
+        expect([statusOf(formUnderTextClip(100, '1 g 90 150 200 200 re f'), '山'), statusOf(formUnderTextClip(700), '山')]).toStrictEqual(['match', 'match']);
+      });
+
+      it('leaves a match unverified beside a glyph of a form nested in a form a cell draws', () => {
+        const proof = watermarked('/Y Do');
+        const cell = streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 2000 800]/XStep 600/YStep 800/Resources<</XObject<</Y 129 0 R>>>>', '/Y Do');
+        expect(summaryOf({ ...proof, objects: [{ number: 127, body: cell }, form, nested] }, '山')).toStrictEqual(unverified);
       });
 
       it('lists a glyph without text, and a space when white space is compared', () => {

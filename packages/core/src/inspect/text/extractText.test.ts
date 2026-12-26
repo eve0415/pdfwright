@@ -360,7 +360,7 @@ describe('text extraction', () => {
       body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 500 500]/Matrix[1 0 0 1 50 60]/Resources<<${FONT_RESOURCES}>>`, 'BT /F1 10 Tf (A) Tj ET'),
     };
     const glyph = one(extract({ content: '/X Do', resources: '/XObject<</X 120 0 R>>' }, [form]).glyphs);
-    expect([round(glyph.origin), glyph.source]).toStrictEqual([[50, 60], { kind: 'form', reference: pdfReference(120, 0) }]);
+    expect([round(glyph.origin), glyph.source]).toStrictEqual([[50, 60], { kind: 'form', reference: pdfReference(120, 0), inPattern: false }]);
   });
 
   it('reads annotation appearances only when asked, under the appearance matrix', () => {
@@ -515,8 +515,8 @@ describe('text extraction', () => {
     const annotated = extract({ content: '', entries: '/Annots[122 0 R]' }, [form, appearance, annotation], { annotations: 'printable' });
     const masked = extract({ content: '/M gs', resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 125 0 R>>>>>>' }, [form, mask]);
     expect([...annotated.glyphs, ...masked.glyphs].map(glyph => glyph.source)).toStrictEqual([
-      { kind: 'form', reference: pdfReference(120, 0) },
-      { kind: 'form', reference: pdfReference(120, 0) },
+      { kind: 'form', reference: pdfReference(120, 0), inPattern: false },
+      { kind: 'form', reference: pdfReference(120, 0), inPattern: false },
     ]);
   });
 

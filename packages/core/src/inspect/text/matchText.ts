@@ -91,7 +91,7 @@ export type TextDifference =
   | { readonly kind: 'partly-hidden'; readonly glyphs: ReadonlyArray<number> }
   /**
    * The visible glyphs the default selection leaves out because the clip they are painted under is unknown (`PageGlyph.clip`), such as those of a tiling pattern's cell or under a clip made of text: they may print beside the compared text.
-   * A glyph that is only white space is left out of the list when `whitespace` is `ignore`, and so is one that later opaque rectangles or the CropBox hide wherever its clip lies, unless it is shown in a tiling pattern's cell or a form, which a cell can draw, since the cell is painted again at places the page's text does not give.
+   * A glyph that is only white space is left out of the list when `whitespace` is `ignore`, and so is one that later opaque rectangles or the CropBox hide wherever its clip lies, unless it is shown in a tiling pattern's cell, directly or in a form the cell draws, since the cell is painted again at places the page's text does not give.
    */
   | { readonly kind: 'clip-unknown'; readonly glyphs: ReadonlyArray<number> };
 
@@ -215,8 +215,10 @@ const defaultSelection = (page: PageText): ((glyph: PageGlyph) => boolean) => {
 
 const onlyWhiteSpace = (text: string): boolean => /^\p{White_Space}*$/u.test(text);
 
-// The visible glyphs the default selection leaves out for their unknown clip alone, other than white space when it is ignored.
-// ISO 32000-1:2008, 8.7.3.1: a tiling pattern's cell is replicated over the area painted, so the place of a glyph in it, which a form it draws can show, says nothing about where it prints.
+// ISO 32000-1:2008, 8.7.3.1: a tiling pattern's cell is replicated over the area painted, so the place of a glyph in it says nothing about where it prints.
+const inPatternCell = ({ source }: PageGlyph): boolean => source.kind === 'pattern' || (source.kind === 'form' && source.inPattern);
+
+// The visible glyphs of unknown clip that may print, other than white space when it is ignored: those whose place shows them, and those of a tiling pattern's cell wherever they lie.
 const clipUnknown = (page: PageText, whitespace: 'ignore' | 'exact'): Array<TextDifference> => {
   const shown = shownInPlace(page);
   // By text, which the glyphs of one code share, so that a long one is read once.
@@ -229,10 +231,7 @@ const clipUnknown = (page: PageText, whitespace: 'ignore' | 'exact'): Array<Text
     blank.set(text, known);
     return known;
   };
-  const glyphs = page.glyphs.filter(
-    glyph =>
-      glyph.visible && glyph.clip === 'unknown' && (glyph.source.kind === 'pattern' || glyph.source.kind === 'form' || shown(glyph)) && !ignored(glyph.text),
-  );
+  const glyphs = page.glyphs.filter(glyph => glyph.visible && glyph.clip === 'unknown' && (inPatternCell(glyph) || shown(glyph)) && !ignored(glyph.text));
   return glyphs.length === 0 ? [] : [{ kind: 'clip-unknown', glyphs: glyphs.map(glyph => glyph.index) }];
 };
 

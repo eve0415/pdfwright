@@ -40,10 +40,10 @@ import { ActualTextSpans } from './textUnits.ts';
 
 const MCID = pdfName('MCID').bytes;
 
-/** The content stream a glyph was shown in: the page's own content, a form XObject, a tiling pattern's cell, an annotation's appearance, or a soft mask's transparency group. */
+/** The content stream a glyph was shown in: the page's own content, a form XObject, a tiling pattern's cell, an annotation's appearance, or a soft mask's transparency group. A form's `inPattern` says whether a tiling pattern's cell draws the form, directly or through other forms, so that the form's glyphs are painted again with each cell (ISO 32000-1:2008, 8.7.3.1). */
 export type GlyphSource =
   | { readonly kind: 'page' }
-  | { readonly kind: 'form'; readonly reference: PdfReference | undefined }
+  | { readonly kind: 'form'; readonly reference: PdfReference | undefined; readonly inPattern: boolean }
   | { readonly kind: 'pattern'; readonly reference: PdfReference | undefined }
   | { readonly kind: 'annotation'; readonly index: number }
   | { readonly kind: 'soft-mask'; readonly group: PdfReference | undefined };
@@ -243,11 +243,11 @@ const recordHeldBytes = (code: Uint8Array, texts: ReadonlyArray<string | null>, 
   return bytes;
 };
 
-// The innermost content stream other than the page's own.
-const sourceOf = (sources: ReadonlyArray<ContentSource>): GlyphSource => {
+// The innermost content stream other than the page's own; `inPattern` says whether a tiling pattern's cell is among the sources.
+const sourceOf = (sources: ReadonlyArray<ContentSource>, inPattern: boolean): GlyphSource => {
   for (const source of sources.toReversed()) {
     if (source.kind === 'form') {
-      return { kind: 'form', reference: source.reference };
+      return { kind: 'form', reference: source.reference, inPattern };
     }
     if (source.kind === 'tiling-pattern') {
       return { kind: 'pattern', reference: source.reference };
@@ -645,11 +645,11 @@ class TextCollector {
     if (shown === undefined || (contributes && !shown.contributed)) {
       this.shownFonts.set(font.key, shownFont(this.shownMarks, font, contributes));
     }
-    const source = sourceOf(event.context.sources);
     const markedContent = event.markedContent.map(({ tag, properties }) => ({ tag: this.tag(tag), mcid: mcidOf(this.document, properties) }));
     const { unsplit } = event;
     // ISO 32000-1:2008, 8.7.3.1: "Painting with the pattern replicates the cell at fixed horizontal and vertical intervals to fill an area"; the area is not tracked, so where the cell's glyphs land is unknown.
     const inPattern = event.context.sources.some(({ kind }) => kind === 'tiling-pattern');
+    const source = sourceOf(event.context.sources, inPattern);
     // Indexed as the event's glyphs are, so a glyph left out holds its place.
     const pending: Array<{ index: number; state: GraphicsState; visibility: Visibility } | undefined> = [];
     // What `held` took for the entries pending from the previous text-show event, which this event's replace once it is done.
