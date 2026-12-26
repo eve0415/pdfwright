@@ -1,5 +1,5 @@
 {
-  "revision": 103,
+  "revision": 104,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -189,6 +189,8 @@
     "convertToCmyk.maskImageBytes": 36,
     "convertToCmyk.matteImageBytes": 48,
     "convertToCmyk.imageBytes": 6,
+    "convertToCmyk.chainedImage": 476960,
+    "convertToCmyk.inlineNames": 415620,
     "convertToCmyk.invalidScanSteps": 0,
     "save.undrawnGradient": 2016,
     "save.convertedImage": 7734,
