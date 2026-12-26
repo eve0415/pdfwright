@@ -37,7 +37,6 @@ import type { RefusedNativeKind, SkipLog, SkippedNativeContent, UnsupportedNativ
 import type { Length, PdfDate } from '@pdfwright/core';
 
 import { InvalidArgumentError, ParseError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
-import { allocateBytes } from '@pdfwright/core/codec';
 
 import { IllustratorParseError } from '../error/illustratorParseError.ts';
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
@@ -1524,11 +1523,8 @@ const matrixWithoutArea = (matrix: RasterMatrix, size: { readonly width: number;
   }
 };
 
-const copyPlane = (plane: Uint8Array): Uint8Array<ArrayBuffer> => {
-  const copy = allocateBytes(plane.length, 'a raster plane');
-  copy.set(plane);
-  return copy;
-};
+// A view of the native data as a plain array, whatever subclass of Uint8Array the Zstandard decoder returned.
+const planeView = (plane: Uint8Array): Uint8Array => new Uint8Array(plane.buffer, plane.byteOffset, plane.length);
 
 const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> | Unholdable => {
   const transparency = used(state, 'transparency', cursor.at()).value;
@@ -1645,10 +1641,7 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   if (unholdable !== undefined) {
     return unholdable;
   }
-  // The planes are views of the native data until the raster is kept.
-  const planes = data.color.length + (data.alpha?.length ?? 0);
-  cursor.work.charge(planes);
-  holdItem(state, planes);
+  // The planes are views of the native data, which the read already holds, so only an inverted one is counted.
   const base = {
     kind: 'raster',
     ...objectState(transparency),
@@ -1656,13 +1649,20 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
     width,
     height,
     ...placement,
-    ...(data.alpha === undefined ? null : { alpha: copyPlane(data.alpha) }),
+    ...(data.alpha === undefined ? null : { alpha: planeView(data.alpha) }),
   } as const;
   if (!tinted) {
-    return { ...base, color: { space: gray ? 'gray' : 'cmyk', samples: copyPlane(data.color) } };
+    return { ...base, color: { space: gray ? 'gray' : 'cmyk', samples: planeView(data.color) } };
   }
   // Files saved by Illustrator at compatibility 17 store a one-component raster of kind 2 as 255 less the Separation samples the page draws, which are ink amounts (ISO 32000-1:2008, 8.6.6.4, NOTE 5); by default this package writes a spot raster as kind 3 with the page's samples.
-  const samples = matrix[9] === '2' ? invertedSamples(data.color) : copyPlane(data.color);
+  let samples: Uint8Array;
+  if (matrix[9] === '2') {
+    cursor.work.charge(data.color.length);
+    holdItem(state, data.color.length);
+    samples = invertedSamples(data.color);
+  } else {
+    samples = planeView(data.color);
+  }
   if (swatch !== undefined) {
     return { ...base, color: { space: 'process', swatch, samples, samplesAre: 'ink' } };
   }

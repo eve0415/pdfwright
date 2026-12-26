@@ -34,7 +34,7 @@ export interface ReadIllustratorPdfOptions {
 
 /** What `readIllustratorPdf` recovers from the first page's Illustrator page-piece data. */
 export interface IllustratorPdfContents {
-  /** The layer artwork in model coordinates, measured from the first artboard's lower-left corner wherever the native copy puts it, with every artboard in page order, with artwork defaults materialized and every number at the native copy's precision; optional names remain absent when not needed, a spot carries `nameBytes` only for a page colorant that is not its name in UTF-8, and negative zero is read as zero. Linear ramps start on the dominant axis. Gradients carry their resolved names. Neutral object transparency and missing alpha planes stay absent. */
+  /** The layer artwork in model coordinates, measured from the first artboard's lower-left corner wherever the native copy puts it, with every artboard in page order, with artwork defaults materialized and every number at the native copy's precision; optional names remain absent when not needed, a spot carries `nameBytes` only for a page colorant that is not its name in UTF-8, and negative zero is read as zero. Linear ramps start on the dominant axis. Gradients carry their resolved names. Neutral object transparency and missing alpha planes stay absent. The samples and alpha plane of a raster are views of `native`, except the samples of a one-component raster of kind 2, which are inverted into an array of their own: writing to a view writes to `native`, and keeping `document` keeps the whole of `native` in memory. Copy a plane with `slice` to keep it alone. */
   readonly document: IllustratorDocument<Uint8Array>;
   /** The native content left out of `document` because the model cannot hold it, one entry per kind, ordered by first offset; empty when nothing was left out, as for this package's output. */
   readonly skipped: ReadonlyArray<SkippedNativeContent>;
@@ -42,7 +42,7 @@ export interface IllustratorPdfContents {
   readonly nativeOrigin: NativeOrigin | undefined;
   /** The native header comments through `%%EndComments`, keyed by the text before the first colon, with values as written, so bounding boxes stay in native coordinates. */
   readonly header: ReadonlyMap<string, string>;
-  /** The decompressed native data. */
+  /** The decompressed native data, which raster planes of `document` are views of. */
   readonly native: Uint8Array;
   /** The bytes of the page's and the Illustrator page-piece dictionary's `/LastModified` strings. */
   readonly lastModified: { readonly page: Uint8Array; readonly application: Uint8Array };

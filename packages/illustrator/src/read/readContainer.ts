@@ -25,7 +25,7 @@ import { contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from '../
 import { IllustratorContainerError } from './illustratorContainerError.ts';
 import { NativeWork } from './nativeWork.ts';
 
-/** Decodes one complete Zstandard frame (RFC 8878, 3.1.1) and returns its decompressed content. `maxOutputBytes` is the longest result the read accepts: `maxNativeBytes`, or what `maxHeldBytes` or `maxProcessedBytes` leaves room for where that is less. A longer result is refused, so a decoder that can stop at it, or throw, need not allocate more. */
+/** Decodes one complete Zstandard frame (RFC 8878, 3.1.1) and returns its decompressed content. `maxOutputBytes` is the longest result the read accepts: `maxNativeBytes`, or what `maxHeldBytes` or `maxProcessedBytes` leaves room for where that is less. A longer result is refused, so a decoder that can stop at it, or throw, need not allocate more. The read keeps the returned array, as `native` and as the raster planes that are views of it, so the decoder must not write to it again. */
 export type ZstandardDecompressor = (frame: Uint8Array, maxOutputBytes: number) => Uint8Array;
 
 /** The compression the native payload's wrapper names; Zstandard reports the frame header's descriptor bytes. */
