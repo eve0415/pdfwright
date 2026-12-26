@@ -37,7 +37,7 @@ export interface IndirectObjectContext extends LexContext, FileParseLimits {
   /** An index of the whole source's endstream keywords and runs of white space, for finding where a stream whose Length does not hold ends and reusing what earlier searches kept. */
   readonly endstreams: EndstreamIndex;
   /**
-   * The source the window was taken from. Stream data is then taken from it rather than from the window, as a view of the segment that holds it or as one copy when it spans segments.
+   * The source the window was taken from. Stream data is taken from it rather than from the window: a view of the segment that holds it, views of each segment it spans, or, for a source read on demand, the range itself, read when a reader asks for it.
    * With a Length that holds, the bytes after the data are read from the source at their own offset, each once however the segments split them, so that no window has to hold the data or the white space after it.
    */
   readonly source: ByteSource;
