@@ -276,6 +276,37 @@ describe('indirect object parser', () => {
     expect(texts.map(text => parse(text).object.source.clean)).toStrictEqual([false, false, false, false]);
   });
 
+  // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read a stream whatever follows its endstream.
+  it.each(['window', 'source', 'indexed', 'window-indexed'] as const)('reading from the %s, reads a stream with anything where endobj belongs', reading => {
+    const values = ['<</Length 3>>stream\nabc\nendstream', '<<>>stream\nabc\nendstream'];
+    const read = (value: string, after: string) => {
+      const { object, warnings } = parseCollecting(new ByteSource(encode(`%head\n\n1 0 obj ${value}${after}`)), reading);
+      const start = '%head\n\n1 0 obj '.length + value.length;
+      return [
+        object.value.kind,
+        object.source.objectEnd - start,
+        object.source.clean,
+        warnings.filter(({ code }) => code === 'missing-endobj').map(({ offset = 0, objectNumber }) => [offset - start, objectNumber]),
+      ];
+    };
+    for (const value of values) {
+      expect([' endxxx\n', '\n>>\nendobj', '\n12 endobj', '\n2 0 obj', '\n(abc', '\n'].map(after => read(value, after))).toStrictEqual(
+        Array.from({ length: 6 }, () => ['stream', 0, false, [[1, 1]]]),
+      );
+      // The object ends with the keyword, so that a scan goes on from the header that follows it.
+      expect(read(value, '\nendobj5 0 obj')).toStrictEqual(['stream', 7, false, [[1, 1]]]);
+    }
+  });
+
+  it('reads an integer whose endobj runs into the next object', () => {
+    const { object, warnings } = parse('1 0 obj 5 endobj2 0 obj');
+    expect([object.value, object.source.objectEnd, warnings.map(({ code, offset }) => [code, offset])]).toStrictEqual([
+      { kind: 'integer', value: 5 },
+      16,
+      [['missing-endobj', 10]],
+    ]);
+  });
+
   // ParseError carries no reason for PDF syntax, so the words that name the failing construct stand in for one.
   it.each([
     ['a header without the keyword obj', '1 0 5', 0, /header/],
@@ -284,6 +315,7 @@ describe('indirect object parser', () => {
     ['a negative generation', '1 -1 obj 5 endobj', 0, /header/],
     ['a stream after something other than a dictionary', '1 0 obj [1] stream\nx endstream endobj', 12, /dictionary/],
     ['stray content before endobj', '1 0 obj 5 6 endobj', 10, /endobj/],
+    ['stray content after a dictionary', '1 0 obj <</A 1>> 6 endobj', 17, /endobj/],
     ['stream data with no endstream', '1 0 obj <<>> stream\nabc', 20, /endstream/],
   ] as const)('rejects %s at its offset', (_, text, offset, words) => {
     expect(() => parse(text)).toThrow(ParseError);

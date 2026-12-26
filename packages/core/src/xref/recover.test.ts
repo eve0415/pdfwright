@@ -201,6 +201,12 @@ describe('cross-reference reconstruction', () => {
     expect([rootOf(reconstruction), reconstruction.catalogs, reconstruction.ambiguous, reconstruction.objects]).toStrictEqual([['1 R'], [1], [], 2]);
   });
 
+  // Poppler 25.03 and qpdf 12.2 find object 2 in such a file too.
+  it('finds an object whose header the endobj before it runs into', () => {
+    const { reconstruction } = reconstruct(`%PDF-1.4\n1 0 obj\n${streamBody('', 'abc')}\nendobj2 0 obj (b) endobj\nxendob3 0 obj (c) endobj\n`);
+    expect([located(reconstruction).map(([number]) => number), [...reconstruction.unreadable]]).toStrictEqual([[1, 2], []]);
+  });
+
   it('does not mistake bytes inside stream data for objects', () => {
     const text = `%PDF-1.4\n1 0 obj\n${streamBody('', '5 0 obj (inside) endobj trailer <</Root 5 0 R>>')}\nendobj\n`;
     const { reconstruction } = reconstruct(text);
@@ -209,7 +215,8 @@ describe('cross-reference reconstruction', () => {
 
   it('bounds searched bytes when streams lack their own endstream', () => {
     for (const count of [128, 256, 512]) {
-      const fragments = Array.from({ length: count }, (_, index) => `${String(index + 1)} 0 obj<<>>stream\neeee\n`);
+      // An object number no file can have is passed over once its stream is read, so the scan goes on into the stream and each one is searched for its end.
+      const fragments = Array.from({ length: count }, (_, index) => `${String(2_147_483_648 + index)} 0 obj<<>>stream\neeee\n`);
       const bytes = new CountedBytes(latin1Bytes(`%PDF-1.7\n${fragments.join('')}endstream X\n`));
       const reconstruction = reconstructIndex(new ByteSource(bytes), {
         warn: () => {
@@ -224,7 +231,7 @@ describe('cross-reference reconstruction', () => {
         maxObjectStreamMembers: 100,
         maxRecoveredObjects: defaultMaxRecoveredObjects(0),
       });
-      expect(reconstruction.unreadable).toHaveLength(count);
+      expect(located(reconstruction)).toStrictEqual([]);
       expect(bytes.searchedBytes).toBeLessThanOrEqual(8 * bytes.length);
     }
   });

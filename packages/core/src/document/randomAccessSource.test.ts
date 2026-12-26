@@ -520,29 +520,33 @@ describe('loading from a random-access source', () => {
   });
 
   // A parse across pages lexes no further than one byte past the processed bytes left, so a long or unterminated string is refused at that byte rather than read to its end (CWE-770).
-  it.each(['in a dictionary', 'after endstream', 'after endstream, unterminated'] as const)(
-    'refuses a literal string %s that runs across pages, reading no page past the one that holds the byte one past the processed bytes left',
-    shape => {
-      const reads: Array<readonly [number, number]> = [];
-      const start = latin1Text(objectFile(literals[shape])).indexOf('4 0 obj');
-      const refusal = refusedBy(readUnder(literals[shape], 13_000, reads));
-      expect([refusal instanceof ResourceLimitError, refusal?.reason]).toStrictEqual([true, 'max-processed-bytes']);
-      expect([reads.every(([offset, length]) => length <= PAGE && offset <= start + 13_000), reads]).toStrictEqual([
-        true,
-        [
-          [PAGE, PAGE],
-          [2 * PAGE, PAGE],
-          [3 * PAGE, PAGE],
-        ],
-      ]);
-    },
-  );
+  it('refuses a literal string in a dictionary that runs across pages, reading no page past the one that holds the byte one past the processed bytes left', () => {
+    const reads: Array<readonly [number, number]> = [];
+    const start = latin1Text(objectFile(literals['in a dictionary'])).indexOf('4 0 obj');
+    const refusal = refusedBy(readUnder(literals['in a dictionary'], 13_000, reads));
+    expect([refusal instanceof ResourceLimitError, refusal?.reason]).toStrictEqual([true, 'max-processed-bytes']);
+    expect([reads.every(([offset, length]) => length <= PAGE && offset <= start + 13_000), reads]).toStrictEqual([
+      true,
+      [
+        [PAGE, PAGE],
+        [2 * PAGE, PAGE],
+        [3 * PAGE, PAGE],
+      ],
+    ]);
+  });
 
-  it.each([
-    // A string where endobj belongs is damage, which the read reports once the parse that finds it is charged.
-    ['in a dictionary', 20_414, 'dictionary'],
-    ['after endstream', 20_415, 'ParseError'],
-  ] as const)(
+  // A stream is whole once its endstream is found, so what stands where endobj belongs is damage the read passes over, not a token it reads.
+  it.each(['after endstream', 'after endstream, unterminated'] as const)('reads a stream without reading a literal string %s', shape => {
+    const reads: Array<readonly [number, number]> = [];
+    // The one read is of the data.
+    expect([outcomeOf(readUnder(literals[shape], 13_000, reads)), reads]).toStrictEqual([
+      'stream',
+      [[latin1Text(objectFile(literals[shape])).indexOf('hello'), 5]],
+    ]);
+    expect(readCharge(literals[shape])).toBe(413);
+  });
+
+  it.each([['in a dictionary', 20_414, 'dictionary']] as const)(
     'reads a literal string %s across pages under the %i processed bytes the same file in one array charges, and refuses it with one byte fewer',
     (shape, charged, read) => {
       expect([readCharge(literals[shape]), outcomeOf(readUnder(literals[shape], charged)), outcomeOf(readUnder(literals[shape], charged - 1))]).toStrictEqual([

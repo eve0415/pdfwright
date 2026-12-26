@@ -1037,6 +1037,42 @@ describe('loading large cross-reference stream dictionaries', () => {
   });
 });
 
+// The content streams of the first page, and the graphics state its resources name G.
+const firstPage = (loaded: LoadedDocument) => {
+  const page = loaded.page(0);
+  const state = page.resources().get(pdfName('ExtGState').bytes);
+  const reference = state?.kind === 'dictionary' ? state.entries.get(pdfName('G').bytes) : undefined;
+  return [page.contentStreams().streams.map(({ data }) => latin1Text(data)), reference?.kind === 'reference' ? written(loaded.get(reference)) : undefined];
+};
+
+// Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 draw the content of a page of either file.
+describe.each([
+  ['whose endobj is misspelled', (text: string): string => text.replace('endstream\nendobj', 'endstream\nendxxx')],
+  ['whose endobj runs into the next object', (text: string): string => text.replace('endstream\nendobj\n', 'endstream\nendobj')],
+])('a content stream %s', (_, damage) => {
+  it('is read and kept in a full save', () => {
+    const { text } = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          catalog,
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</ExtGState<</G 5 0 R>>>>/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('', '1 0 0 rg 0 0 5 5 re f') },
+          { number: 5, body: '<</Type/ExtGState/LW 3>>' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const document = loadDocument(latin1Bytes(damage(text)));
+    const saved = loadDocument(document.save({ mode: 'full' }).toBytes());
+    const whole = [['1 0 0 rg 0 0 5 5 re f'], '<</Type/ExtGState/LW 3>>'];
+    expect([firstPage(document), firstPage(saved)]).toStrictEqual([whole, whole]);
+    expect(document.warnings.map(({ code }) => code)).toContain('missing-endobj');
+    expect(saved.warnings).toStrictEqual([]);
+  });
+});
+
 describe('documents that require a full rewrite', () => {
   it('rewrites in auto mode and refuses an incremental save once an edit requires a full rewrite', () => {
     const document = loadDocument(base.bytes);

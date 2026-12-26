@@ -11,7 +11,7 @@ import type { FileParseLimits } from './parseObject.ts';
 import { ParseError } from '../error/parseError.ts';
 import { byteRange } from '../object/spanView.ts';
 
-import { isWhitespace } from './characterClass.ts';
+import { isRegular, isWhitespace } from './characterClass.ts';
 import { Lexer } from './lexer.ts';
 import { chargeLexer, fileValueLimit, parseObject } from './parseObject.ts';
 
@@ -259,38 +259,67 @@ const startsNextStructure = (lexer: Lexer, token: Token): boolean => {
   return generation.kind === 'integer' && isKeyword(keyword, 'obj');
 };
 
-// ISO 32000-1:2008, 7.3.10: endobj closes the object; the end of the object, local to the lexer's window, is returned.
+const NO_ENDOBJ = { code: 'missing-endobj', detail: 'the object has no endobj keyword' } as const;
+const ENDOBJ_RUNS_ON = { code: 'missing-endobj', detail: 'the endobj keyword runs into the characters after it' } as const;
+
+type EndobjWarning = typeof NO_ENDOBJ | typeof ENDOBJ_RUNS_ON;
+
+// The end of the endobj that starts at `offset`, which is reported when a regular character follows it, as in `endobj5 0 obj`; undefined when none starts there.
+const endobjEnd = (byteAt: (offset: number) => number | undefined, offset: number, warn: (warning: EndobjWarning) => void): number | undefined => {
+  if (!ENDOBJ.every((byte, index) => byteAt(offset + index) === byte)) {
+    return undefined;
+  }
+  const end = offset + ENDOBJ.length;
+  const next = byteAt(end);
+  if (next !== undefined && isRegular(next)) {
+    warn(ENDOBJ_RUNS_ON);
+  }
+  return end;
+};
+
+// ISO 32000-1:2008, 7.3.10: endobj closes the object; the end of a stream whose endstream ends at `endstreamEnd` and is followed, after white space and comments, by the byte at `offset`.
+// The stream is whole once its endstream is found, so, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do, it is taken with a warning whatever stands where endobj belongs.
+const streamObjectEnd = (
+  byteAt: (offset: number) => number | undefined,
+  { endstreamEnd, offset }: { readonly endstreamEnd: number; readonly offset: number },
+  warn: (warning: EndobjWarning) => void,
+  meter: WorkBudget,
+): number => {
+  const end = endobjEnd(byteAt, offset, warn);
+  if (end === undefined) {
+    warn(NO_ENDOBJ);
+    return endstreamEnd;
+  }
+  meter.charge(ENDOBJ.length);
+  return end;
+};
+
+const windowByte =
+  (lexer: Lexer) =>
+  (offset: number): number | undefined =>
+    lexer.atEnd(offset) ? undefined : lexer.byte(offset);
+
+// As streamObjectEnd, for an object that is no stream, its end local to the lexer's window. Readers differ on such a value before another token: Ghostscript 10.05.1 takes the last one before endobj, and MuPDF 1.25.1 and Poppler 25.03 the first.
 const closeObject = (lexer: Lexer, valueEnd: number): number => {
   const closing = lexer.peek();
-  if (isKeyword(closing, 'endobj')) {
-    return lexer.next().end;
+  const warn = (warning: EndobjWarning): void => {
+    lexer.warn(warning, closing.start);
+  };
+  const end = endobjEnd(windowByte(lexer), closing.start, warn);
+  if (end !== undefined) {
+    return end;
   }
-  if (startsNextStructure(lexer, closing)) {
-    lexer.warn({ code: 'missing-endobj', detail: 'the object has no endobj keyword' }, closing.start);
-    return valueEnd;
+  if (!startsNextStructure(lexer, closing)) {
+    throw new ParseError('expected endobj', lexer.base + closing.start);
   }
-  throw new ParseError('expected endobj', lexer.base + closing.start);
+  warn(NO_ENDOBJ);
+  return valueEnd;
 };
 
 interface Ending {
   readonly endstreamEnd: number;
   readonly objectEnd: number;
 }
-
-// A token read from the source, with its offsets in the source.
-type SourceToken = Pick<Token, 'kind'> & { readonly keyword: string | undefined; readonly start: number; readonly end: number };
-
-// Reads the token at `offset`, which white space and comments do not precede, from the source, charging each byte of it once however many segments it crosses.
-const tokenAt = (source: ByteSource, offset: number, context: LexContext, meter: WorkBudget): SourceToken =>
-  source.parseAt(offset, context, meter, (bytes, local, readContext, readMeter) => {
-    const lexer = new Lexer(bytes, local, readContext);
-    try {
-      const token = lexer.next();
-      return { kind: token.kind, keyword: token.kind === 'keyword' ? token.keyword : undefined, start: lexer.base + token.start, end: lexer.base + token.end };
-    } finally {
-      chargeLexer(readMeter, lexer);
-    }
-  });
 
 // The end of the white space and comments from `offset` on, each byte of which is read once and charged once.
 const blankEnd = (source: ByteSource, offset: number, meter: WorkBudget): number => {
@@ -345,22 +374,14 @@ const endingAfter = (
     }
     return endstreams.commentEnd(offset, meter).end;
   };
-  // ISO 32000-1:2008, 7.3.10: endobj closes the object, and a missing one is repaired where the next structure starts.
-  const closing = tokenAt(source, blank(endstreamEnd), context, meter);
-  if (closing.kind === 'keyword' && closing.keyword === 'endobj') {
-    return { endstreamEnd, objectEnd: closing.end };
-  }
-  let next = closing.kind === 'eof' || (closing.kind === 'keyword' && ['xref', 'trailer', 'startxref'].includes(closing.keyword ?? ''));
-  if (closing.kind === 'integer') {
-    const generation = tokenAt(source, blank(closing.end), context, meter);
-    const obj = tokenAt(source, blank(generation.end), context, meter);
-    next = generation.kind === 'integer' && obj.kind === 'keyword' && obj.keyword === 'obj';
-  }
-  if (!next) {
-    throw new ParseError('expected endobj', closing.start);
-  }
-  context.warn({ code: 'missing-endobj', detail: 'the object has no endobj keyword', offset: closing.start });
-  return { endstreamEnd, objectEnd: endstreamEnd };
+  const offset = blank(endstreamEnd);
+  const warn = (warning: EndobjWarning): void => {
+    context.warn({ ...warning, offset });
+  };
+  // The segment that holds the offset is taken once, since each read of a byte of a page the cache has no room for reads that page again.
+  const { bytes, base } = source.window(offset);
+  const byteAt = (at: number): number | undefined => (at < base + bytes.length ? bytes[at - base] : source.byteAt(at));
+  return { endstreamEnd, objectEnd: streamObjectEnd(byteAt, { endstreamEnd, offset }, warn, meter) };
 };
 
 // The object number once its header is read, for warnings, and whether any warning was reported.
@@ -402,6 +423,7 @@ const parseFrom = (
   const direct = parseObject(lexer, context.maxNesting, fileValueLimit(context));
   let value: PdfObject = direct;
   let valueEnd = lexer.position;
+  let objectEnd: number;
   let stream: FileSource['stream'];
   const afterValue = lexer.peek();
   const { base } = lexer;
@@ -462,9 +484,16 @@ const parseFrom = (
     value = { kind: 'stream', dictionary: direct.entries, data };
     stream = { dictionaryEnd: base + valueEnd, dataStart: base + extent.dataStart, dataEnd: base + extent.dataEnd };
     lexer.seek(extent.endstreamEnd);
+    lexer.skipWhitespace();
+    const offset = lexer.position;
+    const warn = (warning: EndobjWarning): void => {
+      lexer.warn(warning, offset);
+    };
     valueEnd = extent.endstreamEnd;
+    objectEnd = streamObjectEnd(windowByte(lexer), { endstreamEnd: valueEnd, offset }, warn, meter);
+  } else {
+    objectEnd = closeObject(lexer, valueEnd);
   }
-  const objectEnd = closeObject(lexer, valueEnd);
   const extent = {
     kind: 'file',
     objectStart: base + objectStart,

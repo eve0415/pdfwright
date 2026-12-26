@@ -2082,6 +2082,34 @@ describe('how the source writes an object', () => {
     expect(answers).toStrictEqual([expected, expected]);
   });
 
+  it('reads a stream with anything where endobj belongs, and an integer whose endobj runs into the next object, as regular, kept parsed or not', () => {
+    const answers = [0, 1_048_576].map(parsedObjectCacheBytes => {
+      const pdf = buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Length 3>>\nstream\nabc\nendstream' },
+            { number: 2, body: '22' },
+            { number: 3, body: '23' },
+          ],
+        },
+      ]);
+      const bytes = latin1Bytes(pdf.text.replace('endstream\nendobj', 'endstream\nendxxx').replace('22\nendobj\n', '22\nendobj3'));
+      const { store, warnings } = storeFrom(bytes, lastSection(pdf.sections), { parsedObjectCacheBytes });
+      const kinds = [1, 2].map(number => store.resolve(number, 0).kind);
+      return [kinds, [1, 2].map(number => store.spelling(number).regular), warnings.map(warning => [warning.code, warning.objectNumber])];
+    });
+    const expected = [
+      ['stream', 'integer'],
+      [true, true],
+      [
+        ['missing-endobj', 1],
+        ['missing-endobj', 2],
+      ],
+    ];
+    expect(answers).toStrictEqual([expected, expected]);
+  });
+
   // Ghostscript 10.05.1 looks in the body of the file for an object the cross-reference data has no entry for; Ghostscript, MuPDF 1.25.1 and Poppler 25.03 read a free object as null.
   it('reads an object number the cross-reference data has no entry for as not regular, and a free one as regular', () => {
     const pdf = buildPdf([{ xref: 'classic', objects: [{ number: 1, body: '(x)' }] }]);
