@@ -22,8 +22,8 @@ import { contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from '../
 
 import { IllustratorContainerError } from './illustratorContainerError.ts';
 
-/** Decodes one complete Zstandard frame (RFC 8878, 3.1.1) and returns its decompressed content. */
-export type ZstandardDecompressor = (frame: Uint8Array) => Uint8Array;
+/** Decodes one complete Zstandard frame (RFC 8878, 3.1.1) and returns its decompressed content. `maxOutputBytes` is the read's `maxNativeBytes`: a longer result is refused, so a decoder that can stop at it, or throw, need not allocate more. */
+export type ZstandardDecompressor = (frame: Uint8Array, maxOutputBytes: number) => Uint8Array;
 
 /** The compression the native payload's wrapper names; Zstandard reports the frame header's descriptor bytes. */
 export type NativePayloadCompression =
@@ -179,28 +179,73 @@ interface Decoded {
   readonly compression: NativePayloadCompression;
 }
 
-const singleFrameContentSize = (frame: Uint8Array, descriptor: number, headerEnd: number, frameOffset: number): bigint | undefined => {
+interface FrameHeader {
+  /** Where the content size field starts and how many bytes it has, 0 for a frame that declares none. */
+  readonly sizeStart: number;
+  readonly sizeBytes: number;
+  readonly checksumBytes: 0 | 4;
+}
+
+// RFC 8878, 3.1.1.1.1: bit 5 of the Frame_Header_Descriptor is the Single_Segment_flag, and a single-segment frame has no Window_Descriptor.
+const isSingleSegment = (descriptor: number): boolean => (descriptor & 32) !== 0;
+
+const frameHeaderAt = (payload: Uint8Array, start: number): FrameHeader | undefined => {
+  const descriptor = payload[start + 4];
   // RFC 8878, 3.1.1 and 3.1.2: only the ordinary frame magic is followed by this header layout.
-  if (frame[0] !== 0x28 || frame[1] !== 0xb5 || frame[2] !== 0x2f || frame[3] !== 0xfd) {
-    return undefined;
-  }
-  const sizeBytes = contentSizeFieldSize(descriptor);
-  if (sizeBytes === 0) {
+  if (descriptor === undefined || payload[start] !== 0x28 || payload[start + 1] !== 0xb5 || payload[start + 2] !== 0x2f || payload[start + 3] !== 0xfd) {
     return undefined;
   }
   // RFC 8878, 3.1.1.1.3: the dictionary ID occupies 0, 1, 2 or 4 bytes before the content size.
   const dictionaryFlag = descriptor & 3;
   const dictionaryBytes = dictionaryFlag === 0 ? 0 : 2 ** (dictionaryFlag - 1);
-  const sizeStart = headerEnd + dictionaryBytes;
-  const contentSize = readFrameContentSize(frame, sizeStart, sizeBytes);
+  return {
+    sizeStart: start + (isSingleSegment(descriptor) ? 5 : 6) + dictionaryBytes,
+    sizeBytes: contentSizeFieldSize(descriptor),
+    checksumBytes: (descriptor & 4) === 0 ? 0 : 4,
+  };
+};
+
+const singleFrameContentSize = (frame: Uint8Array, frameOffset: number): bigint | undefined => {
+  const header = frameHeaderAt(frame, 0);
+  if (header === undefined || header.sizeBytes === 0) {
+    return undefined;
+  }
+  const contentSize = readFrameContentSize(frame, header.sizeStart, header.sizeBytes);
   if (contentSize === undefined) {
     throw new ParseError('Zstandard frame header is truncated', frameOffset + frame.length);
   }
   // RFC 8878, 3.1.1: the last block and optional four-byte checksum must end the payload for this size to describe the whole output.
-  const blockEnd = walkFrameBlocks(frame, sizeStart + sizeBytes);
-  const checksumBytes = (descriptor & 4) === 0 ? 0 : 4;
-  return typeof blockEnd === 'number' && blockEnd + checksumBytes === frame.length ? contentSize : undefined;
+  const blockEnd = walkFrameBlocks(frame, header.sizeStart + header.sizeBytes);
+  return typeof blockEnd === 'number' && blockEnd + header.checksumBytes === frame.length ? contentSize : undefined;
 };
+
+// The content sizes the payload's frames declare together, up to the first frame whose end cannot be found: what a decoder may allocate before it decodes a block. A frame that declares none counts as 0.
+const declaredContentSize = (payload: Uint8Array): bigint => {
+  let total = 0n;
+  let start = 0;
+  while (start < payload.length) {
+    // RFC 8878, 3.1.2: a skippable frame's magic, 0x184D2A50 to 0x184D2A5F, is followed by the size of what it holds, and decodes to nothing.
+    if (((payload[start] ?? 0) & 0xf0) === 0x50 && payload[start + 1] === 0x2a && payload[start + 2] === 0x4d && payload[start + 3] === 0x18) {
+      const [a = 0, b = 0, c = 0, d = 0] = payload.subarray(start + 4, start + 8);
+      start += 8 + a + b * 256 + c * 65_536 + d * 16_777_216;
+      continue;
+    }
+    const header = frameHeaderAt(payload, start);
+    if (header === undefined) {
+      break;
+    }
+    total += readFrameContentSize(payload, header.sizeStart, header.sizeBytes) ?? 0n;
+    const end = walkFrameBlocks(payload, header.sizeStart + header.sizeBytes);
+    if (typeof end !== 'number') {
+      break;
+    }
+    start = end + header.checksumBytes;
+  }
+  return total;
+};
+
+const nativeLimitError = (maxNativeBytes: number): ResourceLimitError =>
+  new IllustratorResourceLimitError('max-native-bytes', `Illustrator native data exceeds maxNativeBytes (${String(maxNativeBytes)} bytes)`);
 
 const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, zstandard: ZstandardDecompressor | undefined, maxNativeBytes: number): Decoded => {
   if (zstandard === undefined) {
@@ -216,25 +261,27 @@ const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, zstandard
   if (frameHeaderDescriptor === undefined) {
     throw new ParseError('Zstandard frame header is truncated', frameOffset + frame.length);
   }
-  // RFC 8878, 3.1.1.1.1: bit 5 of the Frame_Header_Descriptor is the Single_Segment_flag, and a single-segment frame has no Window_Descriptor.
-  const singleSegment = Math.floor(frameHeaderDescriptor / 32) % 2 === 1;
+  const singleSegment = isSingleSegment(frameHeaderDescriptor);
   // RFC 8878, 3.1.1.1.2: without the Single_Segment_flag, a Window_Descriptor byte follows the Frame_Header_Descriptor.
   if (!singleSegment && windowDescriptor === undefined) {
     throw new ParseError('Zstandard frame header is truncated', frameOffset + frame.length);
   }
-  const contentSize = singleFrameContentSize(frame, frameHeaderDescriptor, singleSegment ? 5 : 6, frameOffset);
+  const contentSize = singleFrameContentSize(frame, frameOffset);
+  if (declaredContentSize(frame) > BigInt(maxNativeBytes)) {
+    throw nativeLimitError(maxNativeBytes);
+  }
   let native: unknown;
   try {
-    native = zstandard(frame);
+    native = zstandard(frame, maxNativeBytes);
   } catch (error: unknown) {
     throw new IllustratorParseError('could not decode Illustrator native Zstandard data', frameOffset, 'native-zstandard', { cause: error });
   }
   if (!isUint8Array(native)) {
     throw new InvalidArgumentError('zstandard must return a Uint8Array');
   }
-  // The caller's decoder cannot be bounded from here, so its output is measured after it returns.
+  // A frame need not declare its size, and a decoder need not heed the limit it is given.
   if (native.length > maxNativeBytes) {
-    throw new IllustratorResourceLimitError('max-native-bytes', `Illustrator native data exceeds maxNativeBytes (${String(maxNativeBytes)} bytes)`);
+    throw nativeLimitError(maxNativeBytes);
   }
   if (contentSize !== undefined && BigInt(native.length) !== contentSize) {
     throw new IllustratorParseError('Zstandard decoder output length differs from the frame content size', frameOffset, 'native-zstandard');
@@ -275,7 +322,7 @@ const decodeWrapped = (joined: Uint8Array, offset: number, zstandard: ZstandardD
     }
     // The inflater's own cap is maxNativeBytes here, so its refusal reports the reader's limit.
     if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
-      throw new IllustratorResourceLimitError('max-native-bytes', `Illustrator native data exceeds maxNativeBytes (${String(maxNativeBytes)} bytes)`);
+      throw nativeLimitError(maxNativeBytes);
     }
     throw error;
   }

@@ -3,10 +3,10 @@ import type { LoadedDocument, PdfDictionaryEntries, PdfObject, PdfReference } fr
 import { contiguousStreamBytes, InvalidArgumentError, createDocument, loadDocument, pdfDate, pdfName, pt, rect } from '@pdfwright/core';
 import { createFlateRunEncoder, inflateZlib } from '@pdfwright/core/codec';
 import * as fc from 'fast-check';
-import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { readIllustratorContainer } from '../read/readContainer.ts';
+import { decodeZstandard } from '../testing/decodeZstandard.ts';
 import { encodeRawFrame } from '../zstd/frame.ts';
 
 import { attachCompatibility17Data, attachPrivateData } from './privateData.ts';
@@ -247,7 +247,7 @@ describe('properties', () => {
           lastModified: date,
           options: { compression: 'zstandard-raw-blocks' },
         });
-        const read = readIllustratorContainer(document.save().toBytes(), decompress);
+        const read = readIllustratorContainer(document.save().toBytes(), decodeZstandard);
         // RFC 8878, 3.1.1 and 3.1.1.2: a six-byte frame header, then a three-byte header per 131,072-byte raw block.
         const wrappedLength = wrapper.length + 6 + 3 * Math.max(1, Math.ceil(length / 131_072)) + length;
         const fullBlocks = Math.floor((wrappedLength - 1) / 65_536);

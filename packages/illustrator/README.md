@@ -208,7 +208,7 @@ interface ReadIllustratorPdfOptions {
 
 type UnsupportedNativeContent = 'skip' | 'refuse';
 
-type ZstandardDecompressor = (frame: Uint8Array) => Uint8Array;
+type ZstandardDecompressor = (frame: Uint8Array, maxOutputBytes: number) => Uint8Array;
 
 interface IllustratorPdfContents {
   readonly document: IllustratorDocument<Uint8Array>;
@@ -249,18 +249,40 @@ type NativePayloadCompression =
   | { readonly kind: 'zlib' };
 ```
 
-A file in the form of compatibility 17 holds zlib data and needs no `zstandard`; without one, Zstandard data raises `IllustratorUnsupportedFeatureError` with reason `zstandard-decoder`. The caller supplies the Zstandard decoder, as the caller may supply the encoder through the `compression` option of `writeIllustratorPdf`. The package's own encoder writes only raw literals and predefined FSE sequence tables, so it contains none of the Huffman literal decoding and compressed FSE table decoding that a general decoder needs for frames written by Illustrator or by any other encoder, and writing one would add a second, much larger codec to a package whose runtime dependency is `@pdfwright/core` alone. Any function that decodes one complete frame (RFC 8878, 3.1.1) will do; the `decompress` function of the `fzstd` package is one:
+A file in the form of compatibility 17 holds zlib data and needs no `zstandard`; without one, Zstandard data raises `IllustratorUnsupportedFeatureError` with reason `zstandard-decoder`. The caller supplies the Zstandard decoder, as the caller may supply the encoder through the `compression` option of `writeIllustratorPdf`. The package's own encoder writes only raw literals and predefined FSE sequence tables, so it contains none of the Huffman literal decoding and compressed FSE table decoding that a general decoder needs for frames written by Illustrator or by any other encoder, and writing one would add a second, much larger codec to a package whose runtime dependency is `@pdfwright/core` alone. Any function that decodes one complete frame (RFC 8878, 3.1.1) will do. It is given the frame and `maxNativeBytes`, the longest result the reader accepts. The `Decompress` class of the `fzstd` package runs in every runtime and hands over one block at a time, so a decoder made from it can stop at that length:
 
 ```ts
 import { readIllustratorPdf } from '@pdfwright/illustrator';
-import { decompress } from 'fzstd';
+import { Decompress } from 'fzstd';
 
-const contents = readIllustratorPdf(pdfBytes, { zstandard: decompress });
+const zstandard = (frame: Uint8Array, maxOutputBytes: number): Uint8Array => {
+  const blocks: Array<Uint8Array> = [];
+  let length = 0;
+  const decoder = new Decompress(block => {
+    length += block.length;
+    if (length > maxOutputBytes) {
+      throw new RangeError(`the frame holds more than ${maxOutputBytes} bytes`);
+    }
+    blocks.push(block);
+  });
+  decoder.push(frame, true);
+  const output = new Uint8Array(length);
+  let offset = 0;
+  for (const block of blocks) {
+    output.set(block, offset);
+    offset += block.length;
+  }
+  return output;
+};
+
+const contents = readIllustratorPdf(pdfBytes, { zstandard });
 contents.document.layers.map(layer => layer.name);
 contents.header.get('%AI3_Cropmarks');
 ```
 
-The decoder receives the frame that follows the 20-byte `%AI24_ZStandard_Data` wrapper. A `%AI12_CompressedData` payload is zlib data, which `@pdfwright/core` inflates without calling the decoder; this package writes that wrapper only with `compatibility: 'illustrator-17'`. `maxNativeBytes` caps the decompressed native data and defaults to 256 MiB: a zlib payload stops inflating at the cap, while a Zstandard payload is measured after the decoder returns, so a caller that needs to bound the decoder's memory bounds the decoder itself. It also caps the private-data blocks before they are joined, at `maxNativeBytes` plus 1 MiB in total: the allowance covers the wrapper, the framing of incompressible native data (under 0.01 % of its size) and the text header of block 1. Unfiltered blocks count their stored bytes, as do blocks that only pass through Identity Crypt. Filtered blocks count the output of every filter and predictor, including intermediate data and PNG row tags. Each stage can produce only what remains of the total. A block that crosses the limit stops the read before any later block is read. `AIMetaData` has a separate allowance of the same size, so the blocks and metadata together can use at most twice the limit.
+On Node, `(frame, maxOutputBytes) => zstdDecompressSync(frame, { maxOutputLength: maxOutputBytes })` with `node:zlib` does the same. A one-shot decoder that takes no limit, such as `frame => decompress(frame)` with `fzstd`, works too, but allocates whatever a frame that declares no content size holds.
+
+The decoder receives the frame that follows the 20-byte `%AI24_ZStandard_Data` wrapper. A `%AI12_CompressedData` payload is zlib data, which `@pdfwright/core` inflates without calling the decoder; this package writes that wrapper only with `compatibility: 'illustrator-17'`. `maxNativeBytes` caps the decompressed native data and defaults to 256 MiB: a zlib payload stops inflating at the cap, and a Zstandard payload whose frames declare more than the cap together (RFC 8878, 3.1.1.1.4) is refused before the decoder is called. Any other Zstandard payload is measured after the decoder returns, so only the decoder can stop at the cap it is given. It also caps the private-data blocks before they are joined, at `maxNativeBytes` plus 1 MiB in total: the allowance covers the wrapper, the framing of incompressible native data (under 0.01 % of its size) and the text header of block 1. Unfiltered blocks count their stored bytes, as do blocks that only pass through Identity Crypt. Filtered blocks count the output of every filter and predictor, including intermediate data and PNG row tags. Each stage can produce only what remains of the total. A block that crosses the limit stops the read before any later block is read. `AIMetaData` has a separate allowance of the same size, so the blocks and metadata together can use at most twice the limit.
 
 Private-data streams support indirect Length and Filter entries, filter chains, Flate and LZW with predictors, ASCIIHex, ASCII85, RunLength and Identity Crypt. Core document limits apply to the PDF reads and filter decoding.
 
@@ -310,8 +332,6 @@ Other grammar raises one of the errors below, among it native data without `%%En
 | `ResourceLimitError`        | `IllustratorResourceLimitError` with reason `max-native-bytes` reports a native payload larger than `options.maxNativeBytes` or private-data blocks that exceed their shared limit of `options.maxNativeBytes` plus 1 MiB. The same reason applies if `AIMetaData` exceeds its separate limit. Reason `max-processed-bytes` reports exhaustion of core's budget for one PDF operation, including raw stream bytes, filter output and PDF syntax. The budget is `options.maxProcessedBytes`, or by default the larger of 1 GiB and 64 times the PDF's size. Reason `max-held-bytes` reports an operation that would hold more than `options.maxHeldBytes`, and reason `stopped` an `options.shouldStop` that returned true. Other [core PDF parsing limits](../core/README.md#document-parsing-limits) retain their reasons, including `max-decoded-bytes` for object streams and `stream-resolution-depth` for nested resolution. Reading the page colorants for a spot name, as described under the model rules, raises what `listColorants` raises at its default options, within the document's limits above. `IllustratorResourceLimitError` with reason `native-group-depth` reports native or recovered groups and clipping groups nested deeper than 128 levels. `IllustratorResourceLimitError` with reason `native-artboard-count` reports more than 1000 artboards. Reason `allocation-failed` reports joined private-data blocks within those limits that the engine cannot allocate, with the engine's `RangeError` as `cause` and the bytes asked for as `length`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 When clipping group opacity adds a level that exceeds the limit, `offset` gives the first line of the offending group in the native data.
-
-An error the decoder itself throws reaches the caller unchanged.
 
 ### Skipped content
 

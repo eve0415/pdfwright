@@ -22,10 +22,10 @@ import {
   rect,
 } from '@pdfwright/core';
 import { deflateZlib } from '@pdfwright/core/codec';
-import { decompress } from 'fzstd';
 import { assert, describe, expect, it } from 'vitest';
 
 import { writeNative } from '../native/writeNative.ts';
+import { decodeZstandard } from '../testing/decodeZstandard.ts';
 import { illustratorShapedPdf, privateDataBlocks, privateDataTextHeader, splitBlocks, zlibWrapped, zstandardWrapped } from '../testing/illustratorShapedPdf.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
 import { artboardEntry, savedNative, savedPath, withArtboards } from '../testing/nativeBuilder.ts';
@@ -88,7 +88,7 @@ const model: IllustratorDocument = {
   title: 'Sheet (front)',
 };
 const pathOnly: IllustratorDocument = { ...model, layers: [{ name: 'Die', items: [die] }] };
-const options: ReadIllustratorPdfOptions = { zstandard: decompress };
+const options: ReadIllustratorPdfOptions = { zstandard: decodeZstandard };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -163,7 +163,7 @@ describe('reading package output', () => {
     const recording: ReadIllustratorPdfOptions = {
       zstandard: frame => {
         frames.push(frame);
-        return decompress(frame);
+        return decodeZstandard(frame);
       },
     };
     readIllustratorPdf(writeIllustratorPdf(pathOnly), recording);
@@ -398,7 +398,7 @@ describe('refusals', () => {
   });
 
   it('refuses a Zstandard decoder that is not a function', () => {
-    const wrong: ReadIllustratorPdfOptions = { zstandard: decompress };
+    const wrong: ReadIllustratorPdfOptions = { zstandard: decodeZstandard };
     Object.defineProperty(wrong, 'zstandard', { value: 'fzstd' });
     const pdf = writeIllustratorPdf(pathOnly);
     expect(() => readIllustratorPdf(pdf, wrong)).toThrow(InvalidArgumentError);
@@ -427,7 +427,7 @@ describe('refusals', () => {
   });
 
   it('refuses a decoder that returns something other than bytes', () => {
-    const wrong: ReadIllustratorPdfOptions = { zstandard: decompress };
+    const wrong: ReadIllustratorPdfOptions = { zstandard: decodeZstandard };
     Object.defineProperty(wrong, 'zstandard', { value: () => [1, 2, 3] });
     const pdf = writeIllustratorPdf(pathOnly);
     expect(() => readIllustratorPdf(pdf, wrong)).toThrow(InvalidArgumentError);
@@ -537,7 +537,7 @@ describe('pages of several artboards', () => {
   );
   const read = (pageBoxes: ReadonlyArray<string>): (() => IllustratorDocument['artboards']) => {
     const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(native) }], pageBoxes });
-    return () => readIllustratorPdf(pdf, { zstandard: decompress }).document.artboards;
+    return () => readIllustratorPdf(pdf, { zstandard: decodeZstandard }).document.artboards;
   };
 
   // The limit is inclusive: a page exactly 0.005 point wider than its artboard matches, also far from the origin, where subtracting the two edges in binary floating point would lose the difference.
@@ -597,7 +597,7 @@ describe('pages of several artboards', () => {
       streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(far) }],
       pageBoxes: ['/MediaBox[0 0 100 70]', `/MediaBox[0 0 ${String(page)} 40]`],
     });
-    const outcome = thrown(() => readIllustratorPdf(pdf, { zstandard: decompress }));
+    const outcome = thrown(() => readIllustratorPdf(pdf, { zstandard: decodeZstandard }));
     expect(outcome === undefined).toBe(reads);
   });
 
@@ -608,7 +608,7 @@ describe('pages of several artboards', () => {
     { case: 'a page with a malformed UserUnit', pages: ['/MediaBox[0 0 100 70]/UserUnit(x)'] },
   ])('reads one artboard whatever the pages are, with $case', ({ pages }) => {
     const single = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(savedNative([[]], date)) }], pageBoxes: pages });
-    expect(readIllustratorPdf(single, { zstandard: decompress }).document.artboards).toStrictEqual([{ x: 0, y: 0, width: 100, height: 70 }]);
+    expect(readIllustratorPdf(single, { zstandard: decodeZstandard }).document.artboards).toStrictEqual([{ x: 0, y: 0, width: 100, height: 70 }]);
   });
 
   // ISO 32000-1:2008, 14.11.2: a TrimBox beyond the MediaBox is reduced to their intersection, here 50 × 30.

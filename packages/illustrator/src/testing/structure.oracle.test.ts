@@ -8,7 +8,6 @@ import path from 'node:path';
 import { env, stdout } from 'node:process';
 
 import { loadDocument, mm, pdfDate, pdfName } from '@pdfwright/core';
-import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { readIllustratorExportManifest } from '../../../../scripts/illustratorExports.ts';
@@ -16,6 +15,7 @@ import { readIllustratorPdf as readPublicIllustratorPdf } from '../index.ts';
 import { tokenizeNative } from '../read/nativeTokenizer.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
+import { decodeZstandard } from './decodeZstandard.ts';
 import { endCommentsLength } from './endComments.ts';
 import { artboardManualCheckModel, openPathManualCheckModel, strokeManualCheckModel } from './manualCheckModel.ts';
 import { normalizeModel } from './normalizeModel.ts';
@@ -277,7 +277,7 @@ describe('local Illustrator structure comparison', () => {
 
   it.skipIf(exportsDirectory === undefined).each(samples)('$file reads through the public reader', async sample => {
     const bytes = await localSource(sample.file);
-    const read = readPublicIllustratorPdf(bytes, { zstandard: decompress });
+    const read = readPublicIllustratorPdf(bytes, { zstandard: decodeZstandard });
     expect(read.nativeOrigin).toBe('artboard-bottom-left');
     expect(read.compression).toStrictEqual({ kind: 'zstandard', frameHeaderDescriptor: 0, windowDescriptor: 0x58 });
     expect(read.blockLengths).toStrictEqual([...Array.from({ length: sample.blocks - 1 }, () => 65_536), sample.lastLength]);
