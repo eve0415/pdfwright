@@ -48,7 +48,7 @@ The same clause gives 65,535 as the maximum generation number. A full rewrite of
 
 ### Page box validation
 
-`save({ fractionDigits })` validates changed page boxes using the coordinates it will write. It throws `ValidationError` if a changed box has zero area or extends outside MediaBox. Unchanged input boxes are preserved without validation. When an edit changes the MediaBox and an unchanged box that lay inside the source's MediaBox extends beyond the new one, the save keeps that box and reports `page-box-outside-media-box` in the save result's `warnings`, naming the page's object.
+`save({ fractionDigits })` validates changed page boxes using the coordinates it will write. It throws `ValidationError` if a changed box has zero area or extends outside MediaBox. Unchanged input boxes are preserved without validation. When an edit changes the MediaBox and an unchanged box that lay inside the source's MediaBox extends beyond the new one, the save keeps that box and reports `page-box-outside-media-box` in the save result's `warnings`, naming the page's object. It does the same for a CropBox that the page comes to inherit when its own is removed.
 
 ### Deleting objects
 
