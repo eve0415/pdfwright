@@ -15,6 +15,7 @@ import type {
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
+import { cubicAt, turningPoints } from '../model/rampExtent.ts';
 import { matrixCorners } from '../model/rasterMatrix.ts';
 
 export interface Bounds {
@@ -44,28 +45,6 @@ const union = (left: Bounds | undefined, right: Bounds): Bounds =>
         maxY: Math.max(left.maxY, right.maxY),
       };
 
-// A cubic Bézier curve lies within the convex hull of its control points, so the value is clamped to their range, which rounding near a double root at an end could otherwise leave.
-const cubic = ([p0, p1, p2, p3]: readonly [number, number, number, number], t: number): number => {
-  const reverse = 1 - t;
-  const value = reverse ** 3 * p0 + 3 * reverse ** 2 * t * p1 + 3 * reverse * t ** 2 * p2 + t ** 3 * p3;
-  return Math.min(Math.max(p0, p1, p2, p3), Math.max(Math.min(p0, p1, p2, p3), value));
-};
-
-// Solves the derivative 3a t² + 2b t + c = 0 in the form that never subtracts nearly equal terms: q = −(b + sgn(b) √(b² − 3ac)), with roots q / 3a and c / q.
-// A raised quadratic has a = 0 in exact arithmetic but a rounding residual in floating point that grows with the coordinates, so no fixed threshold on a can tell the cases apart; with this form the residual sends q / 3a far outside (0, 1) and c / q stays the quadratic's own extremum.
-const extrema = ([p0, p1, p2, p3]: readonly [number, number, number, number]): Array<number> => {
-  const a = -p0 + 3 * p1 - 3 * p2 + p3;
-  const b = 3 * p0 - 6 * p1 + 3 * p2;
-  const c = -3 * p0 + 3 * p1;
-  const discriminant = b * b - 3 * a * c;
-  if (discriminant < 0) {
-    return [];
-  }
-  const q = -(b + (b < 0 ? -1 : 1) * Math.sqrt(discriminant));
-  // A zero a or q makes its quotient infinite or NaN, which the range test drops.
-  return [q / (3 * a), c / q].filter(t => t > 0 && t < 1);
-};
-
 const subpathBounds = (subpath: Subpath): Bounds => {
   let [x, y] = xy(subpath.start);
   let bounds: Bounds = { minX: x, minY: y, maxX: x, maxY: y };
@@ -74,15 +53,15 @@ const subpathBounds = (subpath: Subpath): Bounds => {
     if (segment.kind === 'curve') {
       const [controlX1, controlY1] = xy(segment.control1);
       const [controlX2, controlY2] = xy(segment.control2);
-      const curveX: readonly [number, number, number, number] = [x, controlX1, controlX2, nextX];
-      const curveY: readonly [number, number, number, number] = [y, controlY1, controlY2, nextY];
+      const curveX = [x, controlX1, controlX2, nextX] as const;
+      const curveY = [y, controlY1, controlY2, nextY] as const;
       // Each extremum widens only its own axis: the other coordinate there already lies within that axis's range, and evaluating it would only add rounding error.
       // The point (x, y) that starts the segment is already within the bounds, so pairing an extremum with its x or y moves no other side.
-      for (const t of extrema(curveX)) {
-        bounds = includePoint(bounds, cubic(curveX, t), y);
+      for (const t of turningPoints(...curveX)) {
+        bounds = includePoint(bounds, cubicAt(...curveX, t), y);
       }
-      for (const t of extrema(curveY)) {
-        bounds = includePoint(bounds, x, cubic(curveY, t));
+      for (const t of turningPoints(...curveY)) {
+        bounds = includePoint(bounds, x, cubicAt(...curveY, t));
       }
     }
     bounds = includePoint(bounds, nextX, nextY);
