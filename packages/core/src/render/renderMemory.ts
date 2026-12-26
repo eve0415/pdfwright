@@ -47,12 +47,12 @@ export class RenderMemory {
     this.held = held;
   }
 
-  /** Bytes reserved and not yet released, by callbacks and by reservations alike. */
+  /** Bytes reserved and not yet released, by callbacks and by reservations alike. Read by tests alone. */
   get usedBytes(): number {
     return this.used;
   }
 
-  /** The most bytes reserved at once so far. */
+  /** The most bytes reserved at once so far. Read by tests alone. */
   get peakBytes(): number {
     return this.peak;
   }

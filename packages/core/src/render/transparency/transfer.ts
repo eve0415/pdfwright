@@ -106,7 +106,7 @@ export class TransferTables {
     this.held.to(0);
   }
 
-  /** The entries kept by reference or counted, which leave out the refusals of direct functions. */
+  /** The entries kept by reference or counted, which leave out the refusals of direct functions. Read by tests alone. */
   get size(): number {
     return this.tables.size;
   }

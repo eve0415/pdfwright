@@ -108,7 +108,7 @@ export class SoftMasks {
     this.memory = memory;
   }
 
-  /** The masks held. */
+  /** The masks held. Read by tests alone. */
   get size(): number {
     return this.byBegin.size;
   }
