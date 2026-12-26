@@ -253,6 +253,31 @@ describe('mesh shadings', () => {
     expect([pixels(page), page.warnings]).toStrictEqual([expectedPixels(12, 4, rectangle), []]);
   });
 
+  it("paints a mesh shading pattern and its Background inside the shading's BBox only", () => {
+    // ISO 32000-1:2008, 8.7.4.5.1, Table 78: nothing outside BBox is painted, and Background is painted where a pattern's shading is not. One triangle from (0, 0) red to (16, 0) green to (0, 4) blue under a BBox from (2, 1) to (12, 3), so that the box cuts the mesh on every side and holds points beyond its long edge.
+    const shading = mesh(
+      '/ShadingType 4/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1 0 1 0 1]/BBox[2 1 12 3]/Background[1 1 0]',
+      [
+        [0, 0, 0, 255, 0, 0],
+        [0, 16, 0, 0, 255, 0],
+        [0, 0, 4, 0, 0, 255],
+      ],
+    );
+    const page = drawn(16, 4, '/Pattern<</P 10 0 R>>', '/Pattern cs /P scn 0 0 16 4 re f', [
+      { number: 10, body: '<</PatternType 2/Shading 11 0 R>>' },
+      { number: 11, body: shading },
+    ]);
+    expect([pixels(page), page.warnings]).toStrictEqual([
+      expectedPixels(16, 4, (x, y) => {
+        if (x < 2 || x > 12 || y < 1 || y > 3) {
+          return WHITE;
+        }
+        return x / 16 + y / 4 > 1 ? [255, 255, 0, 255] : [level(255 * (1 - x / 16 - y / 4)), level((255 * x) / 16), level((255 * y) / 4), 255];
+      }),
+      [],
+    ]);
+  });
+
   it('draws a lattice-form mesh as two triangles for each cell of two rows', () => {
     const page = drawn(16, 4, '/Shading<</Sh 10 0 R>>', '/Sh sh', [
       {
