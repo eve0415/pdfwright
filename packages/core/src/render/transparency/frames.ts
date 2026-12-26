@@ -12,22 +12,7 @@ import type { SoftMasks } from './softMasks.ts';
 import { allocate, allocateBytes } from '../../error/allocation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import {
-  blendBandIn,
-  blendColoursIn,
-  blendKnockoutIn,
-  blendLayer,
-  compositeArea,
-  compositeBand,
-  compositeBandIn,
-  compositeColours,
-  compositeColoursIn,
-  compositeKnockout,
-  compositeKnockoutIn,
-  compositeLayer,
-  compositeNonIsolated,
-  underlayBackdrop,
-} from '../composite.ts';
+import { compositeArea, compositeBand, compositeColours, compositeKnockout, compositeLayer, compositeNonIsolated, underlayBackdrop } from '../composite.ts';
 import { bufferLimitName } from '../page/renderWarnings.ts';
 import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, intersectBounds, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES } from '../path.ts';
 
@@ -161,9 +146,16 @@ const union = (a: Bounds | undefined, b: Bounds): Bounds =>
     ? b
     : { left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) };
 
+// One paint's compositing kernel, over the buffer, mask and blending it is routed to.
+type Kernel = (raster: Raster, mask?: CoverageMask, blending?: Blending) => void;
+
+// What a paint is composited under beside its mask: nothing for Normal into a buffer that keeps no group alpha, which the kernels composite as plain source-over.
+const blendingOf = (mode: BlendMode, groupAlpha: Float32Array | undefined): Blending | undefined =>
+  mode === 'Normal' && groupAlpha === undefined ? undefined : { mode, groupAlpha };
+
 /**
  * The stack of frames of one renderPage call, the page's buffer at the bottom: every begin event pushes one entry and its end event pops it, and every paint is composited through `target` into the innermost frame that has a buffer.
- * `target` keeps the page's width and height, since every frame is in page coordinates, and its `box` is the innermost buffer's, outside which nothing is written: a band is cut to it, and to the mask's box where the mask is 0 outside, before a kernel sees it. Into the page's own buffer, with no mask, it composites as compositeBand, compositeKnockout and compositeColours composite into the page.
+ * `target` keeps the page's width and height, since every frame is in page coordinates, and its `box` is the innermost buffer's, outside which nothing is written: a band is cut to it, and to the mask's box where the mask is 0 outside, before a kernel sees it. Into the page's own buffer a Normal paint with no mask is composited as plain source-over.
  * `folded` is the product of the clamped alphas of the groups drawn directly since the innermost buffer, multiplied outermost first from 1, as the content interpreter multiplies a group's alpha into the alpha of the groups enclosing it, so that where no frame has a buffer a paint's alpha is the interpreter's `paintAlpha`.
  * `paintMask` is the coverage mask the paint being composited is multiplied by, undefined for none; each pixel of a band it applies to is charged as one composited before it is composited.
  * A buffer and its record are reserved on the render memory before the buffer is allocated and released when its entry is popped or `release` is called, so the frames hold no more than the memory grants; the stack is no deeper than the content streams nest.
@@ -209,8 +201,8 @@ export class Frames {
       mask: undefined,
       build: undefined,
     };
-    this.target = this.targetOf(rgba, width, height, true);
-    this.unmasked = this.targetOf(rgba, width, height, false);
+    this.target = this.targetOf(width, height, true);
+    this.unmasked = this.targetOf(width, height, false);
   }
 
   /** The pixels the innermost buffer frame holds. */
@@ -428,14 +420,11 @@ export class Frames {
     if (frame.blendMode !== 'Normal') {
       this.charges.blended(pixels);
     }
-    const blending: Blending = { mode: frame.blendMode, groupAlpha: parent.groupAlpha };
     if (frame.groupAlpha !== undefined) {
       this.charges.cells(pixels);
-      compositeNonIsolated(parent.raster, frame.raster, frame.groupAlpha, area, frame.alpha, mask, blending);
-    } else if (frame.blendMode !== 'Normal' || parent.groupAlpha !== undefined) {
-      blendLayer(parent.raster, frame.raster, area, frame.alpha, mask, blending);
+      compositeNonIsolated(parent.raster, frame.raster, frame.groupAlpha, area, frame.alpha, mask, { mode: frame.blendMode, groupAlpha: parent.groupAlpha });
     } else {
-      compositeLayer(parent.raster, frame.raster, area, frame.alpha, mask);
+      compositeLayer(parent.raster, frame.raster, area, frame.alpha, mask, blendingOf(frame.blendMode, parent.groupAlpha));
     }
     parent.dirty = union(parent.dirty, area);
   }
@@ -504,16 +493,11 @@ export class Frames {
     this.masks.keep(build.begin, { bytes, box, outside: build.outside });
   }
 
-  private targetOf(rgba: Uint8ClampedArray, width: number, height: number, masked: boolean): CompositeTarget {
+  private targetOf(width: number, height: number, masked: boolean): CompositeTarget {
     const boxOf = (): Bounds => this.box;
     const partialPageOf = (): Bounds | undefined => ((this.levels.at(-1)?.masking ?? false) ? this.pageBox : undefined);
-    const route = (
-      band: Bounds,
-      onPage: () => void,
-      inFrame: (raster: Raster, mask: CoverageMask | undefined) => void,
-      blended: (raster: Raster, mask: CoverageMask | undefined, blending: Blending) => void,
-    ): void => {
-      this.route(masked ? this.paintMask : undefined, band, onPage, inFrame, blended);
+    const route = (band: Bounds, paint: Kernel): void => {
+      this.route(masked ? this.paintMask : undefined, band, paint);
     };
     return {
       width,
@@ -525,63 +509,29 @@ export class Frames {
         return partialPageOf();
       },
       composite: (band, coverage, colour) => {
-        route(
-          band,
-          () => {
-            compositeBand(rgba, width, band, coverage, colour);
-          },
-          (raster, mask) => {
-            compositeBandIn(raster, band, coverage, colour, mask);
-          },
-          (raster, mask, blending) => {
-            blendBandIn(raster, band, coverage, colour, mask, blending);
-          },
-        );
+        route(band, (raster, mask, blending) => {
+          compositeBand(raster, band, coverage, colour, mask, blending);
+        });
       },
       knockout: (fill, stroke) => {
-        const band = union(fill.band, stroke.band);
-        route(
-          band,
-          () => {
-            compositeKnockout(rgba, width, fill, stroke);
-          },
-          (raster, mask) => {
-            compositeKnockoutIn(raster, fill, stroke, mask);
-          },
-          (raster, mask, blending) => {
-            blendKnockoutIn(raster, fill, stroke, mask, blending);
-          },
-        );
+        route(union(fill.band, stroke.band), (raster, mask, blending) => {
+          compositeKnockout(raster, fill, stroke, mask, blending);
+        });
       },
       compositeColours: (band, coverage, colours, alpha) => {
-        route(
-          band,
-          () => {
-            compositeColours(rgba, width, band, coverage, colours, alpha);
-          },
-          (raster, mask) => {
-            compositeColoursIn(raster, band, coverage, colours, alpha, mask);
-          },
-          (raster, mask, blending) => {
-            blendColoursIn(raster, band, coverage, colours, alpha, mask, blending);
-          },
-        );
+        route(band, (raster, mask, blending) => {
+          compositeColours(raster, band, coverage, colours, alpha, mask, blending);
+        });
       },
     };
   }
 
-  // Composites one band: into the page through the page kernels when the page is the innermost buffer, no mask applies and the paint is Normal, else into the innermost buffer over the band cut to its box, and to the mask's box where the mask is 0 outside it, extending the buffer's dirty area.
-  // A paint under a blend mode other than Normal is blended with the buffer, which is first made to hold its backdrop, each pixel charged once more as composited; a Normal paint into a buffer that keeps a group alpha is composited through the blending kernels too, which keep it.
-  private route(
-    mask: CoverageMask | undefined,
-    band: Bounds,
-    onPage: () => void,
-    inFrame: (raster: Raster, mask: CoverageMask | undefined) => void,
-    blended: (raster: Raster, mask: CoverageMask | undefined, blending: Blending) => void,
-  ): void {
+  // Composites one band: whole into the page when the page is the innermost buffer, no mask applies and the paint is Normal, else into the innermost buffer over the band cut to its box, and to the mask's box where the mask is 0 outside it, extending the buffer's dirty area.
+  // A paint under a blend mode other than Normal is blended with the buffer, which is first made to hold its backdrop, each pixel charged once more as composited; a Normal paint into a buffer that keeps a group alpha keeps it too.
+  private route(mask: CoverageMask | undefined, band: Bounds, paint: Kernel): void {
     const { frame, paintBlend } = this;
     if (frame.kind === 'page' && mask === undefined && paintBlend === 'Normal') {
-      onPage();
+      paint(frame.raster);
       return;
     }
     const area = compositeArea(frame.raster.box, band, mask);
@@ -596,11 +546,7 @@ export class Frames {
       this.readyBackdrop();
       this.charges.blended(pixels);
     }
-    if (paintBlend === 'Normal' && frame.groupAlpha === undefined) {
-      inFrame(frame.raster, mask);
-    } else {
-      blended(frame.raster, mask, { mode: paintBlend, groupAlpha: frame.groupAlpha });
-    }
+    paint(frame.raster, mask, blendingOf(paintBlend, frame.groupAlpha));
     frame.dirty = union(frame.dirty, area);
   }
 }

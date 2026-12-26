@@ -30,8 +30,9 @@ it('pins the RGBA bytes of a filled cubic, a clipped dashed stroke and a round d
   const memory = new RenderMemory();
   const coverage = new Uint8Array(56);
   const rgba = new Uint8ClampedArray(224);
+  const page = { rgba, box: band };
   scanCoverage(flattenPath(path), band, coverage, memory, 'accumulate');
-  compositeBand(rgba, 8, band, coverage, [47, 111, 211, 255]);
+  compositeBand(page, band, coverage, [47, 111, 211, 255]);
   const filled = await digest(rgba);
 
   const line: FlatPath = {
@@ -57,14 +58,15 @@ it('pins the RGBA bytes of a filled cubic, a clipped dashed stroke and a round d
   const stroke = strokePath(line, { width: 2, dash: [1.5, 2.5], phase: 0.5 });
   scanCoverage(stroke, band, coverage, memory, stroke.coverageMode);
   clipCoverage({ rect, mask }, band, coverage, 'clipped');
-  compositeBand(rgba, 8, band, coverage, [239, 103, 29, 187]);
+  compositeBand(page, band, coverage, [239, 103, 29, 187]);
   const clippedStroke = await digest(rgba);
 
   const centre = { x: 1, y: 1 };
   const dot: FlatPath = { fillRule: 'nonzero', subpaths: [{ start: centre, points: [], closed: true }] };
   const round = strokePath(dot, { width: 2, cap: 'round' });
   scanCoverage(round, band, coverage, memory, round.coverageMode);
-  compositeBand(rgba.fill(0), 8, band, coverage, [47, 111, 211, 255]);
+  rgba.fill(0);
+  compositeBand(page, band, coverage, [47, 111, 211, 255]);
   expect([filled, clippedStroke, await digest(rgba)]).toStrictEqual([
     '2ae133dd062a93c047b4dd06e7de89fe33b295e215e2f6ad873ffe618436a072',
     '50aa7658d1aceff691c14bd873b3bb41d24c09258f61c77161b438af4436160a',

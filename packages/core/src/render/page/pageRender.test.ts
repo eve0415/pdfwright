@@ -60,7 +60,8 @@ describe('geometry', () => {
     [
       'a coverage that does not match its band',
       () => {
-        compositeBand(new Uint8ClampedArray(16), 2, { left: 0, top: 0, right: 2, bottom: 2 }, new Uint8Array(3), [0, 0, 0, 255]);
+        const box = { left: 0, top: 0, right: 2, bottom: 2 };
+        compositeBand({ rgba: new Uint8ClampedArray(16), box }, box, new Uint8Array(3), [0, 0, 0, 255]);
       },
     ],
     ['a RangeError from elsewhere', () => 'x'.repeat(-1)],

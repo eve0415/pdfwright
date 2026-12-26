@@ -98,7 +98,8 @@ it('pins the RGBA bytes of a tight arc and a sharp corner with round caps', asyn
   const hashes = await Promise.all(
     scenes.map(async coverage => {
       const rgba = new Uint8ClampedArray(coverage.length * 4);
-      compositeBand(rgba, coverage.length, { left: 0, top: 0, right: coverage.length, bottom: 1 }, coverage, [47, 111, 211, 255]);
+      const box = { left: 0, top: 0, right: coverage.length, bottom: 1 };
+      compositeBand({ rgba, box }, box, coverage, [47, 111, 211, 255]);
       const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', rgba));
       return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
     }),
