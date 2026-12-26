@@ -1299,18 +1299,19 @@ export class PageDrawer {
     return pattern.flat;
   }
 
+  // A part in a shading or tiling pattern drawn flat (`flat`), any other part as it is.
+  private flatPart(part: Part | undefined, where: string): Part | undefined {
+    const pattern = part === undefined ? undefined : patternOf(part);
+    return part === undefined || pattern === undefined ? part : { colour: this.flat(pattern, where), alpha: part.alpha };
+  }
+
   // The fill and stroke of one paint, each part in a shading or tiling pattern drawn flat (`flat`) while the paths of a d1 glyph are united under a soft mask, since the union is composited through the mask once, in one colour (GlyphUnion).
   private united(fill: Part | undefined, stroke: Part | undefined): readonly [Part | undefined, Part | undefined] {
     if (!this.glyphs.open) {
       return [fill, stroke];
     }
-    const flatPart = (part: Part | undefined): Part | undefined => {
-      const pattern = part === undefined ? undefined : patternOf(part);
-      return part === undefined || pattern === undefined
-        ? part
-        : { colour: this.flat(pattern, "it paints a Type 3 glyph's paths united under a soft mask"), alpha: part.alpha };
-    };
-    return [flatPart(fill), flatPart(stroke)];
+    const where = "it paints a Type 3 glyph's paths united under a soft mask";
+    return [this.flatPart(fill, where), this.flatPart(stroke, where)];
   }
 
   // The fill and stroke of one paint, a part in a shading or tiling pattern drawn flat (`flat`) when the paint both fills and strokes, since the two are composited as one object (ISO 32000-1:2008, 11.7.4.4), each in one colour.
@@ -1318,11 +1319,7 @@ export class PageDrawer {
     if (fill === undefined || stroke === undefined) {
       return [fill, stroke];
     }
-    const flatPart = (part: Part): Part => {
-      const pattern = patternOf(part);
-      return pattern === undefined ? part : { colour: this.flat(pattern, where), alpha: part.alpha };
-    };
-    return [flatPart(fill), flatPart(stroke)];
+    return [this.flatPart(fill, where), this.flatPart(stroke, where)];
   }
 
   // The filling and stroking parts of a paint, each its colour and its alpha from 0 to 255, or undefined where the paint does not fill or stroke or the space paints nothing.
@@ -1355,7 +1352,7 @@ export class PageDrawer {
     // The cell the content interpreter draws after a stroke is that of its stroke space, not of the text's fill, so a stroke in a tiling pattern is drawn flat.
     return {
       fill,
-      stroke: stroke?.tiling === undefined ? stroke : { colour: this.flat(stroke.tiling, "it strokes a Type 3 glyph's paths"), alpha: stroke.alpha },
+      stroke: stroke?.tiling === undefined ? stroke : this.flatPart(stroke, "it strokes a Type 3 glyph's paths"),
       leftOut: strokeColour === 'omitted',
     };
   }
