@@ -9,7 +9,7 @@ import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB2014.icc?icc-bytes';
 import syntheticCmykBytes from '../../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
 import { pdfDate } from '../date/pdfDate.ts';
-import { internalsOf } from '../document/documentInternals.ts';
+import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -1527,6 +1527,30 @@ describe('luminosity soft masks', () => {
     expect(onPage.error).toBeInstanceOf(InvalidArgumentError);
     expect(error).toBeInstanceOf(InvalidArgumentError);
     expect(error).toMatchObject({ code: 'invalid-argument', reason: undefined });
+  });
+
+  // Each image counts its rows times its row bytes against maxImageBytes: 3 bytes for a pixel of an RGB image, and 1 for one of a gray soft mask.
+  it.each([
+    { name: 'an RGB image', objects: [maskGroup('/XObject<</Im 9 0 R>>', '/Im Do'), maskImage], declared: 3, reached: 'converted' },
+    {
+      name: 'an inline RGB image',
+      objects: [maskGroup('', `BI/W 1/H 2/BPC 8/CS/RGB ID ${String.fromCodePoint(255, 0, 0, 0, 255, 0)} EI`)],
+      declared: 6,
+      reached: 'converted',
+    },
+    { name: 'an RGB image and its preblended soft mask', objects: softMasked('/Matte[1 0 0]'), declared: 4, reached: 'UnsupportedFeatureError undefined' },
+  ])('counts $name that an RGB luminosity mask draws against maxImageBytes', ({ objects, declared, reached }) => {
+    const profiles = { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) };
+    const outcome = (maxImageBytes: number): string => {
+      try {
+        const document = loadDocument(documentBytes([maskPage], objects), { maxImageBytes });
+        withDocumentOperation(document, () => convertTransparencyGroupsRaw(document, profiles));
+        return 'converted';
+      } catch (error: unknown) {
+        return error instanceof ResourceLimitError || error instanceof UnsupportedFeatureError ? `${error.name} ${String(error.reason)}` : String(error);
+      }
+    };
+    expect([outcome(declared), outcome(declared - 1)]).toStrictEqual([reached, 'ResourceLimitError max-image-bytes']);
   });
 
   const alphaPage = { resources: '/ExtGState<</GS<</SMask<</S/Alpha/G 6 0 R>>>>>>', content: '/GS gs 0 0 10 10 re f' };

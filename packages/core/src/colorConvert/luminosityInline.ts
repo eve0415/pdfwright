@@ -11,7 +11,7 @@ import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { currentMeter } from '../operation/operation.ts';
+import { chargeImage, currentMeter } from '../operation/operation.ts';
 
 import { imageByteRows, readImageSample } from './imageRows.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
@@ -131,6 +131,8 @@ export const grayInlineImage = (
   if (!Number.isSafeInteger((inputRowBytes + outputRowBytes) * height) || (inputRowBytes + outputRowBytes) * height > maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'luminosity inline image exceeds maxDecodedBytes');
   }
+  // Counted before it is decoded, as convertInlineImage counts it.
+  chargeImage({}, inputRowBytes * height);
   const filter = entries.get('F') ?? entries.get('Filter');
   const parms = entries.get('DP') ?? entries.get('DecodeParms');
   const dictionary = new PdfDictionaryEntries();

@@ -28,6 +28,7 @@ import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
+import { chargeImage } from '../operation/operation.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { stencilRow } from './convertImages.ts';
@@ -288,8 +289,10 @@ const preblendedSoftMask = (scan: MaskScan, image: PdfStream, size: { width: num
       }
     }
   }
+  const declared = Math.ceil((size.width * bits) / 8) * size.height;
+  chargeImage({}, declared);
   const data = decodedBytes(scan.internals, softMask);
-  if (typeof data === 'string' || data.byteLength !== Math.ceil((size.width * bits) / 8) * size.height) {
+  if (typeof data === 'string' || data.byteLength !== declared) {
     throw new ValidationError('luminosity image soft-mask sample count is invalid', 'color-space');
   }
   return true;
@@ -320,6 +323,8 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
   if (!Number.isSafeInteger(heldRowBytes * height) || heldRowBytes * height > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'luminosity image exceeds maxDecodedBytes');
   }
+  // Counted before it is decoded, as the image pass counts the images it converts.
+  chargeImage({}, inputRowBytes * height);
   const data = decodedBytes(scan.internals, image);
   if (typeof data === 'string') {
     throw new ValidationError(`luminosity image cannot be decoded: ${data}`, 'color-space');
