@@ -375,6 +375,11 @@ describe('splitByFont', () => {
     ]);
   });
 
+  it('stays in the font of a cluster that holds a default-ignorable character and a visible one', () => {
+    // Only the second font covers the whole cluster, and B is in both fonts.
+    expect(splitByFont('A\u2060\u0301B', [plain, joiner], { marks: 'place' })).toStrictEqual([{ font: 1, text: 'A\u2060\u0301B' }]);
+  });
+
   it('looks each distinct character up in each font once, however often the text repeats it', () => {
     let lookups = 0;
     const fonts = Array.from({ length: 40 }, (_, index) =>
