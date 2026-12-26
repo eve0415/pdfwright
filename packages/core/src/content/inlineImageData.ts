@@ -242,9 +242,15 @@ export class InlineImageEnds {
     return position >= start && byteAt(bytes, position) === 0x7e;
   }
 
+  // Whether the white space from `start` to the EI at `ei` is what a writer puts between the data and EI, one or two characters such as a line feed or a carriage return and a line feed, and not NUL, which is a sample of 0.
+  private separates(start: number, ei: number): boolean {
+    const { bytes } = this;
+    return ei - start <= 2 && byteAt(bytes, start) !== 0 && byteAt(bytes, ei - 1) !== 0;
+  }
+
   /**
    * Where the data that starts at `start` ends when it has one of `lengths`, ascending, and EI follows it: after white space for the first length that has it so, or else directly; undefined when EI follows none.
-   * Samples of 0 are white space too, so of the lengths that lead to the same EI the longest is the one that leaves out the fewest of them.
+   * Samples of 0 are white space too, so of the lengths that lead to the same EI the longest is the one that leaves out the fewest of them; one that ends right at the EI leaves out none, unless all it adds to the length before it is a separator.
    */
   measured(start: number, lengths: ReadonlyArray<number>): FoundEnd | undefined {
     const { bytes } = this;
@@ -254,11 +260,13 @@ export class InlineImageEnds {
     let passed = 0;
     for (const length of lengths) {
       const end = start + length;
-      if (end >= (spaced?.ei ?? bytes.length)) {
+      if (end > (spaced?.ei ?? bytes.length - 1)) {
         break;
       }
       if (spaced !== undefined) {
-        spaced = { end, ei: spaced.ei };
+        if (end < spaced.ei || !this.separates(spaced.end, end)) {
+          spaced = { end, ei: spaced.ei };
+        }
       } else if (end >= passed) {
         const ei = this.eiAfter(end);
         passed = this.whitespace.end(end);

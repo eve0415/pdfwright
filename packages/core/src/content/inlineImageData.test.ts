@@ -193,6 +193,21 @@ describe('inline image data', () => {
     expect(read(`ID\n${samples}\nEI Q`, [...gray(width, 1, 8).slice(0, 6), pdfName('CS'), space])).toStrictEqual([samples, ' Q']);
   });
 
+  // The bytes of black samples are white space, so the length for fewer components ends among them before the same EI.
+  it.each([
+    ['3 components whose samples end in 0 right before EI', 2, 'A\u0000\u0000\u0000\u0000\u0000', ''],
+    ['3 components whose samples are all 0', 4, '\u0000'.repeat(12), ''],
+    ['4 components whose last sample is 0 right before EI', 1, 'ABC\u0000', ''],
+    ['4 components whose last 2 samples are 0 right before EI', 1, 'AB\u0000\u0000', ''],
+    ['3 components whose samples end in spaces right before EI', 4, `A${' '.repeat(11)}`, ''],
+    // A pixel and the separator together have the length for more components.
+    ['1 component before a line feed', 1, 'A', '\n'],
+    ['1 component of 2 pixels before a carriage return and a line feed', 2, 'AB', '\r\n'],
+    ['3 components of 0 before a line feed', 1, '\u0000\u0000\u0000', '\n'],
+  ] as const)('measures the data of a named space of %s', (_, width, samples, separator) => {
+    expect(read(`ID\n${samples}${separator}EI Q`, image(width, 1, 8, 'R0'))).toStrictEqual([samples, ' Q']);
+  });
+
   it('scans for EI where the data in a named space has the length of 5 components', () => {
     expect(read(`ID\nA EI ${'B'.repeat(10)}\nEI Q`, image(3, 1, 8, 'R0'))).toStrictEqual(['A', ` ${'B'.repeat(10)}\nEI Q`]);
   });
