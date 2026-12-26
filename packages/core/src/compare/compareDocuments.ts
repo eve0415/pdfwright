@@ -4,14 +4,16 @@ import type { BoxName, EffectiveBoxes } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { Unreadable } from './attributes.ts';
+import type { Differences } from './differenceList.ts';
 import type { DuplicateKey } from './duplicateKeys.ts';
-import type { CompareOptions, DifferenceArea, DocumentComparison, FontIdentity, PdfDifference, ValuePath } from './pdfDifference.ts';
+import type { CompareOptions, DifferenceArea, DocumentComparison, FontIdentity, ValuePath } from './pdfDifference.ts';
 import type { GraphContext } from './valueGraph.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes, inherited } from '../document/loadedPage.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { withOperation } from '../operation/operation.ts';
 
@@ -24,12 +26,14 @@ import {
   formOwners,
   pageDictionary,
 } from './attributes.ts';
+import { DifferenceList } from './differenceList.ts';
 import { DocumentFonts } from './documentFonts.ts';
 import { duplicateKeys, reportDuplicates, trailerDuplicateKeys, withinEntry } from './duplicateKeys.ts';
 import { fontSet } from './fontSet.ts';
 import { comparePageContent } from './pageContent.ts';
 import { comparePieceInfo } from './pieceInfo.ts';
 import { ValueGraph, graphContext } from './valueGraph.ts';
+import { withPath, withWhere } from './valuePlace.ts';
 
 const AREAS: ReadonlyArray<DifferenceArea> = [
   'pages',
@@ -52,6 +56,10 @@ const UNREADABLE = Symbol('unreadable');
 type PageResources = PdfDirectObject | undefined | typeof UNREADABLE;
 const usable = (resources: PageResources): PdfDirectObject | undefined => (resources === UNREADABLE ? undefined : resources);
 
+const reader = optionReader('compareDocuments', 'compare-options');
+// Holds about 64 MB of differences, which fits the 128 MB of memory a Cloudflare Workers isolate has.
+const MAX_DIFFERENCES = 262_144;
+
 interface Sides {
   readonly a: DocumentInternals;
   readonly b: DocumentInternals;
@@ -69,7 +77,7 @@ const sameNumbers = (left: ReadonlyArray<number>, right: ReadonlyArray<number>):
   left.length === right.length && left.every((value, index) => value === right[index]);
 
 // ISO 32000-1:2008, 7.7.3.3, Table 30 and 7.7.3.4: the five boxes with inheritance and defaults, and the inheritable Rotate and non-inheritable UserUnit.
-const compareBoxes = (page: number, [left, right]: readonly [EffectiveBoxes, EffectiveBoxes], differences: Array<PdfDifference>): void => {
+const compareBoxes = (page: number, [left, right]: readonly [EffectiveBoxes, EffectiveBoxes], differences: Differences): void => {
   for (const box of BOXES) {
     const a = left[box];
     const b = right[box];
@@ -89,7 +97,7 @@ const compareBoxes = (page: number, [left, right]: readonly [EffectiveBoxes, Eff
 const compareFonts = (
   page: number | 'document',
   [left, right]: readonly [ReadonlyMap<string, FontIdentity>, ReadonlyMap<string, FontIdentity>],
-  differences: Array<PdfDifference>,
+  differences: Differences,
 ): void => {
   const added = [...right].flatMap(([key, font]) => (left.has(key) ? [] : [font]));
   const removed = [...left].flatMap(([key, font]) => (right.has(key) ? [] : [font]));
@@ -101,13 +109,15 @@ const compareFonts = (
 class Comparison {
   private readonly sides: GraphContext;
   private readonly include: ReadonlySet<DifferenceArea>;
-  readonly differences: Array<PdfDifference> = [];
-  private readonly pieces: Array<PdfDifference> = [];
+  readonly differences: DifferenceList;
+  private readonly pieces: DifferenceList;
   private readonly fonts = { a: new Map<string, FontIdentity>(), b: new Map<string, FontIdentity>() };
   private readonly documentFonts: { readonly a: DocumentFonts; readonly b: DocumentFonts };
   private readonly inheritance = { a: createInheritedCache(), b: createInheritedCache() };
 
-  constructor(sides: Sides, include: ReadonlySet<DifferenceArea>) {
+  constructor(sides: Sides, include: ReadonlySet<DifferenceArea>, maxDifferences: number) {
+    this.differences = new DifferenceList(maxDifferences);
+    this.pieces = new DifferenceList(maxDifferences);
     this.sides = graphContext(sides.a, sides.b);
     this.documentFonts = { a: new DocumentFonts(sides.a, this.sides.texts.a), b: new DocumentFonts(sides.b, this.sides.texts.b) };
     this.include = include;
@@ -168,14 +178,14 @@ class Comparison {
     }
     const { differences } = this;
     new ValueGraph(this.sides, {
-      mismatch: ({ path, a, b }) => {
-        differences.push({ kind: 'page-resources', page, path, a, b });
+      mismatch: ({ place, a, b }) => {
+        differences.push(withPath({ kind: 'page-resources', page, a, b }, place));
       },
-      undecodable: (where, document, reason) => {
-        differences.push({ kind: 'undecodable', where: ['page', page, ...where], document, reason });
+      undecodable: (place, document, reason) => {
+        differences.push(withWhere({ kind: 'undecodable', document, reason }, ['page', page], place));
       },
-      duplicateKey: (where, key, document) => {
-        differences.push({ kind: 'ambiguous-duplicate-key', where: ['page', page, ...where], key, document });
+      duplicateKey: (place, key, document) => {
+        differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key, document }, ['page', page], place));
       },
     }).compare(resourcesA, resourcesB, ['Resources']);
   }
@@ -274,7 +284,7 @@ class Comparison {
       };
       comparePieceInfo(sides, catalog, this.pieces);
     }
-    for (const difference of this.pieces) {
+    for (const difference of this.pieces.items) {
       const area = difference.kind === 'last-modified' ? 'lastModified' : 'pieceInfo';
       if (difference.kind === 'undecodable' || include.has(area)) {
         differences.push(difference);
@@ -295,6 +305,7 @@ class Comparison {
  * Both documents are read under one processed-bytes budget, the smaller of their two maxProcessedBytes, and one source-read budget, the smaller of their two maxSourceReadBytes.
  */
 export const compareDocuments = (a: LoadedDocument, b: LoadedDocument, options: CompareOptions = {}): DocumentComparison => {
+  const maxDifferences = reader.positive('maxDifferences', options.maxDifferences) ?? MAX_DIFFERENCES;
   const sides: Sides = { a: internals(a, 'a'), b: internals(b, 'b') };
   const limits = {
     maxProcessedBytes: Math.min(sides.a.maxProcessedBytes, sides.b.maxProcessedBytes),
@@ -305,13 +316,12 @@ export const compareDocuments = (a: LoadedDocument, b: LoadedDocument, options: 
   return withOperation([a, b], limits, () => {
     sides.a.materializeFonts();
     sides.b.materializeFonts();
-    return compareSides(sides, options);
+    return compareSides(sides, new Set(options.include ?? AREAS), maxDifferences);
   });
 };
 
-const compareSides = (sides: Sides, options: CompareOptions): DocumentComparison => {
-  const include = new Set(options.include ?? AREAS);
-  const comparison = new Comparison(sides, include);
+const compareSides = (sides: Sides, include: ReadonlySet<DifferenceArea>, maxDifferences: number): DocumentComparison => {
+  const comparison = new Comparison(sides, include, maxDifferences);
   const pagesA = sides.a.pages;
   const pagesB = sides.b.pages;
   if (include.has('pages') && pagesA.length !== pagesB.length) {
@@ -325,5 +335,6 @@ const compareSides = (sides: Sides, options: CompareOptions): DocumentComparison
     }
   }
   comparison.document();
-  return { equal: comparison.differences.length === 0, differences: comparison.differences };
+  const { items } = comparison.differences;
+  return { equal: items.length === 0, differences: items };
 };

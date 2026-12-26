@@ -414,6 +414,20 @@ describe('document comparison: results and areas', () => {
     ]);
   });
 
+  it('collects as many differences as maxDifferences allows and refuses one more', () => {
+    const changed = loadDocument(onePage('/A 1/B 2/C 3'));
+    const compare = (maxDifferences: number) => compareDocuments(loadDocument(onePage('')), changed, { maxDifferences }).differences.length;
+    expect(compare(3)).toBe(3);
+    expect(() => compare(2)).toThrow(expect.objectContaining({ reason: 'max-differences' }));
+  });
+
+  it.each([0, 1.5, Number.NaN])('refuses a maxDifferences of %s', maxDifferences => {
+    const source = loadDocument(twoPages);
+    expect(() => compareDocuments(source, source, { maxDifferences })).toThrow(
+      expect.objectContaining({ name: 'InvalidArgumentError', reason: 'compare-options', argument: 'options.maxDifferences' }),
+    );
+  });
+
   it('compares no page beyond the shorter page count', () => {
     const extra = pdf([
       { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 600 800]/Resources<<>>>>' },

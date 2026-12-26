@@ -4,7 +4,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { ByteView, LocatedSpan } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ContentTokenReader } from './contentTokens.ts';
-import type { PdfDifference } from './pdfDifference.ts';
+import type { Differences } from './differenceList.ts';
 import type { ResolvedTexts } from './resolvedText.ts';
 
 import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.ts';
@@ -312,7 +312,7 @@ const sameStored = (sides: Pick<PageSides, 'a' | 'b' | 'texts'>, [left, right]: 
 const readReferences = (
   page: number,
   [document, entry, side]: readonly [DocumentInternals, PageEntry, Side],
-  differences: Array<PdfDifference>,
+  differences: Differences,
 ): Array<PdfDirectObject> | undefined => {
   try {
     return contentReferences(document, entry);
@@ -382,7 +382,7 @@ const reportOperations = (
   page: number,
   sequences: readonly [ContentSequence, ContentSequence],
   [nestingA, nestingB]: readonly [number, number],
-  differences: Array<PdfDifference>,
+  differences: Differences,
 ): void => {
   const viewA = contentView(sequences[0]);
   const viewB = contentView(sequences[1]);
@@ -449,7 +449,7 @@ const reportOperations = (
 /**
  * Compares the content of one page, however it is split across streams or compressed: by stored bytes under the same filters, then by decoded bytes, then operation by operation.
  */
-export const comparePageContent = (page: number, sides: PageSides, differences: Array<PdfDifference>): void => {
+export const comparePageContent = (page: number, sides: PageSides, differences: Differences): void => {
   const left = readReferences(page, [sides.a, sides.pageA, 'a'], differences);
   const right = readReferences(page, [sides.b, sides.pageB, 'b'], differences);
   if (left === undefined || right === undefined) {

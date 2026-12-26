@@ -1,7 +1,8 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
-import type { PdfDifference, PieceOwner, ValuePath } from './pdfDifference.ts';
+import type { Differences } from './differenceList.ts';
+import type { PieceOwner, ValuePath } from './pdfDifference.ts';
 import type { GraphContext } from './valueGraph.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
@@ -11,6 +12,7 @@ import { originalValue } from '../save/originalValue.ts';
 
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
 import { ValueGraph } from './valueGraph.ts';
+import { withPath, withWhere } from './valuePlace.ts';
 
 const PIECE_INFO = pdfName('PieceInfo').bytes;
 const LAST_MODIFIED = pdfName('LastModified').bytes;
@@ -86,19 +88,19 @@ const directSource = (document: DocumentInternals, reference: PdfReference | und
  * Compares page-piece data (ISO 32000-1:2008, 14.5) three ways: as a value graph, stream by stream by stored bytes, and, where PieceInfo is a direct object, by its source bytes.
  * The LastModified dates of the owner and of each data dictionary compare by bytes, since "modification dates shall be compared only for equality and not for sequential ordering" (14.5).
  */
-export const comparePieceInfo = (sides: GraphContext, owner: Owner, differences: Array<PdfDifference>): void => {
+export const comparePieceInfo = (sides: GraphContext, owner: Owner, differences: Differences): void => {
   const pieceA = owner.a?.get(PIECE_INFO);
   const pieceB = owner.b?.get(PIECE_INFO);
   const path: ValuePath = [PIECE_INFO_NAME];
   const report = (aspect: 'value' | 'stream-bytes'): ConstructorParameters<typeof ValueGraph>[1] => ({
-    mismatch: mismatch => {
-      differences.push({ kind: 'piece-info', owner: owner.owner, aspect, ...mismatch });
+    mismatch: ({ place, a, b }) => {
+      differences.push(withPath({ kind: 'piece-info', owner: owner.owner, aspect, a, b }, place));
     },
-    undecodable: (where, document, reason) => {
-      differences.push({ kind: 'undecodable', where: [...ownerPath(owner.owner), ...where], document, reason });
+    undecodable: (place, document, reason) => {
+      differences.push(withWhere({ kind: 'undecodable', document, reason }, ownerPath(owner.owner), place));
     },
-    duplicateKey: (where, key, document) => {
-      differences.push({ kind: 'ambiguous-duplicate-key', where: [...ownerPath(owner.owner), ...where], key, document });
+    duplicateKey: (place, key, document) => {
+      differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key, document }, ownerPath(owner.owner), place));
     },
   });
   const where = ownerPath(owner.owner);

@@ -2,16 +2,19 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { Differences } from './differenceList.ts';
 import type { DuplicateKey } from './duplicateKeys.ts';
-import type { PdfDifference, ValuePath, ValueSummary } from './pdfDifference.ts';
+import type { ValuePath, ValueSummary } from './pdfDifference.ts';
 import type { Owner } from './pieceInfo.ts';
 import type { GraphContext } from './valueGraph.ts';
+import type { Place } from './valuePlace.ts';
 
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { duplicateKeys, reportDuplicates } from './duplicateKeys.ts';
 import { ValueGraph } from './valueGraph.ts';
+import { withPath, withWhere } from './valuePlace.ts';
 
 interface Sides {
   readonly a: DocumentInternals;
@@ -75,22 +78,22 @@ interface Summaries {
 }
 
 interface GraphOutput {
-  readonly differences: Array<PdfDifference>;
+  readonly differences: Differences;
   /** Where the compared values are, which undecodable differences start with. */
   readonly within: ValuePath;
-  readonly push: (path: ValuePath, summaries: Summaries) => void;
+  readonly push: (place: Place, summaries: Summaries) => void;
 }
 
 const graph = (sides: GraphContext, { differences, within, push }: GraphOutput): ValueGraph =>
   new ValueGraph(sides, {
-    mismatch: ({ path, a, b }) => {
-      push(path, { a, b });
+    mismatch: ({ place, a, b }) => {
+      push(place, { a, b });
     },
-    undecodable: (where, document, reason) => {
-      differences.push({ kind: 'undecodable', where: [...within, ...where], document, reason });
+    undecodable: (place, document, reason) => {
+      differences.push(withWhere({ kind: 'undecodable', document, reason }, within, place));
     },
-    duplicateKey: (where, key, document) => {
-      differences.push({ kind: 'ambiguous-duplicate-key', where: [...within, ...where], key, document });
+    duplicateKey: (place, key, document) => {
+      differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key, document }, within, place));
     },
   });
 
@@ -98,23 +101,23 @@ const graph = (sides: GraphContext, { differences, within, push }: GraphOutput):
 export const comparePageAttributes = (
   sides: GraphContext,
   pages: { readonly page: number; readonly a: PageEntry; readonly b: PageEntry },
-  differences: Array<PdfDifference>,
+  differences: Differences,
 ): void => {
   const left = pageDictionary(sides.a, pages.a);
   const right = pageDictionary(sides.b, pages.b);
   if (left === undefined || right === undefined) {
     return;
   }
-  const push = (path: ValuePath, { a, b }: Summaries): void => {
-    differences.push({ kind: 'page-attribute', page: pages.page, path, a, b });
+  const push = (place: Place, { a, b }: Summaries): void => {
+    differences.push(withPath({ kind: 'page-attribute', page: pages.page, a, b }, place));
   };
   graph(sides, { differences, within: ['page', pages.page], push }).entries({ left, right, path: [], skip: PAGE_COMPARED_ELSEWHERE });
 };
 
 /** Compares the catalog, apart from the page tree and page-piece data, and the document information dictionary (ISO 32000-1:2008, 7.7.2 and 14.3.3). */
-export const compareDocumentAttributes = (sides: GraphContext, differences: Array<PdfDifference>): void => {
-  const push = (path: ValuePath, { a, b }: Summaries): void => {
-    differences.push({ kind: 'document-attribute', path, a, b });
+export const compareDocumentAttributes = (sides: GraphContext, differences: Differences): void => {
+  const push = (place: Place, { a, b }: Summaries): void => {
+    differences.push(withPath({ kind: 'document-attribute', a, b }, place));
   };
   const left = catalogDictionary(sides.a);
   const right = catalogDictionary(sides.b);
@@ -132,7 +135,7 @@ export const compareDocumentAttributes = (sides: GraphContext, differences: Arra
 export const compareDuplicateKeys = (
   sides: Sides,
   objects: { readonly where: ValuePath; readonly a: PdfReference | undefined; readonly b: PdfReference | undefined },
-  differences: Array<PdfDifference>,
+  differences: Differences,
 ): void => {
   const left = objects.a === undefined ? new Map<string, DuplicateKey>() : duplicateKeys(sides.a, objects.a.objectNumber);
   const right = objects.b === undefined ? new Map<string, DuplicateKey>() : duplicateKeys(sides.b, objects.b.objectNumber);

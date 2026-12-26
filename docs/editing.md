@@ -129,6 +129,8 @@ Embedding a font, drawing a progressive JPEG and creating an ICCBased colour spa
 
 `compareDocuments` reports what differs between two documents by page count, page box, content, resources, fonts, page and document attributes and page-piece data, never by object number. Its `include` option selects those areas. A page's `Resources` that cannot be parsed is reported only when `include` names `resources`, `fonts`, `pieceInfo` or `lastModified`, the areas that use it.
 
+The `path` and `where` of a difference are getters that spell the path as a new array at each read, so a caller that reads one more than once keeps the array it got. `maxDifferences`, 262,144 by default, bounds the differences one call collects, past which it throws `ResourceLimitError` with reason `max-differences`; pages that share an object each report a difference within it.
+
 Page comparison reads spans directly and treats the division between content streams as white space, inserting a line feed that also ends comments. When differing content needs lexing, the content reader's limits apply: 16,384 pending operands and 16,384 values in one operand, with `ResourceLimitError` past either limit.
 
 ## Memory

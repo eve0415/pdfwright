@@ -15,7 +15,7 @@ const catalog = (extra: string): TestObject => ({ number: 1, body: `<</Type/Cata
 
 const pdf = (objects: ReadonlyArray<TestObject>): Uint8Array => buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }]).bytes;
 
-const outline = (items: number, lastTitle: string): Uint8Array => {
+const outline = (items: number, titleOf: (index: number) => string): Uint8Array => {
   const objects: Array<TestObject> = [
     catalog('/Outlines 4 0 R'),
     { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 10 10]/Resources<<>>>>' },
@@ -24,11 +24,16 @@ const outline = (items: number, lastTitle: string): Uint8Array => {
   ];
   for (let index = 0; index < items; index++) {
     const links = [index > 0 ? `/Prev ${String(9 + index)} 0 R` : '', index < items - 1 ? `/Next ${String(11 + index)} 0 R` : ''].join('');
-    const title = index === items - 1 ? lastTitle : `item ${String(index)}`;
-    objects.push({ number: 10 + index, body: `<</Title(${title})/Parent 4 0 R/Dest[3 0 R/Fit]${links}>>` });
+    objects.push({ number: 10 + index, body: `<</Title(${titleOf(index)})/Parent 4 0 R/Dest[3 0 R/Fit]${links}>>` });
   }
   return pdf(objects);
 };
+
+// 10,000 outline items, the last with the given title.
+const outlineEnding = (last: string): LoadedDocument => loadDocument(outline(10_000, index => (index === 9999 ? last : `item ${String(index)}`)));
+
+// Three outline items, whose titles start with the given text.
+const outlineOf = (prefix: string): LoadedDocument => loadDocument(outline(3, index => `${prefix}${String(index)}`));
 
 const sharedResources = (font: string): Uint8Array =>
   pdf([
@@ -102,11 +107,25 @@ const produced = (data: string): LoadedDocument => {
 
 describe('value graph comparison', () => {
   it('follows reference chains far deeper than a call stack allows', () => {
-    const one = loadDocument(outline(10_000, 'last'));
-    const two = loadDocument(outline(10_000, 'changed'));
+    const [one, two] = [outlineEnding('last'), outlineEnding('changed')];
     const { differences } = compareDocuments(one, two, { include: ['documentAttributes'] });
     expect(differences).toMatchObject([{ kind: 'document-attribute', a: { text: '(last)' }, b: { text: '(changed)' } }]);
     expect(differences[0]).toHaveProperty('path.length', 10_003);
+  });
+
+  // n differences along one chain have paths of n²/2 keys together, so a difference spells its path only when it is read.
+  it('spells the path of a difference far along a chain at each read', () => {
+    const { differences } = compareDocuments(outlineOf('a'), outlineOf('b'), { include: ['documentAttributes'] });
+    const paths = differences.map(difference => (difference.kind === 'document-attribute' ? [difference.path, difference.path] : []));
+    const items = ['Root', 'Outlines', 'First'];
+    expect(paths).toStrictEqual(
+      [
+        [...items, 'Title'],
+        [...items, 'Next', 'Title'],
+        [...items, 'Next', 'Next', 'Title'],
+      ].map(path => [path, path]),
+    );
+    expect(paths.map(([first, second]) => first === second)).toStrictEqual([false, false, false]);
   });
 
   it('reports a change to a shared object on every page that reaches it', () => {

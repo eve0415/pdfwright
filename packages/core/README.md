@@ -1519,6 +1519,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `max-coverage-records` — Glyph IDs or range records in one Coverage table of a lookup that a font's vert feature names, bounded by maxCoverageRecords.
 - `max-decode-steps` — Steps spent reading a JPEG's headers or decoding its scans, bounded by maxDecodeSteps.
 - `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes.
+- `max-differences` — Differences collected by one `compareDocuments` call, bounded by maxDifferences.
 - `max-filter-output-bytes` — Combined output of a stream's filters and predictors, bounded by maxFilterOutputBytes.
 - `max-font-bytes` — Bytes of a font file's tables after unwrapping, bounded by maxFontBytes.
 - `max-font-faces` — Fonts in a font collection's header, bounded by maxFontFaces.
@@ -1585,7 +1586,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 
 Why an argument was refused, for the refusals reported by `InvalidArgumentError.reason`.
 
-`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page`, `png-options`, `decoded-png`, `resample-rows`, `resample-options`, `color-kind`, `optional-content-group-options` and `graphics-state-options` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
+`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page`, `png-options`, `decoded-png`, `resample-rows`, `resample-options`, `compare-options`, `color-kind`, `optional-content-group-options` and `graphics-state-options` refusals carry it. So does the refusal of a `headerValidation` other than `'all'` and `'on-read'` in `loadDocument`'s options, which has no reason.
 
 - `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
 - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
@@ -1658,6 +1659,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `decoded-png` — `pngToRgba8` was given a PNG whose `width` or `height` is not a non-negative safe integer, which `argument` names, or whose width × height × 4 bytes pass 2^53 − 1, with `argument` `png`.
 - `resample-rows` — `resampleRows` or `subsampleRows` was given rows that are not iterable, or a row that is not a `Uint8Array` of the row size its options give; `argument` is `rows`.
 - `resample-options` — `resampleRows` or `subsampleRows` was given options that are not an object, an option outside its domain, or a target larger than the source on either axis, which `argument` names.
+- `compare-options` — `compareDocuments` was given a `maxDifferences` that is not a positive safe integer, which `argument` names.
 - `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.
 - `content-operation` — `writeContentOperations` was given an operation whose bytes would read back as different operations or past a limit of `readContentOperations` that no option raises: an operator that is not one keyword, `R` after two operands written as integers, an `invalid` operand that is not one invalid token, an inline image on an operator other than BI, an `ID` operation after a BI without one, a name longer than the reader's token cap, too many operands or values, or, from a caller without type checking, bytes that are not a Uint8Array, an integer, real, boolean or reference whose fields are of another JavaScript type, or a value of no operand kind.
 - `inline-image-data` — `writeContentOperations` was given an inline image whose data `readContentOperations` would end elsewhere once written.

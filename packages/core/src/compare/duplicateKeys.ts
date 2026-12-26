@@ -1,7 +1,8 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { SourceNode } from '../parse/parseObject.ts';
-import type { PdfDifference, ValuePath } from './pdfDifference.ts';
+import type { Differences } from './differenceList.ts';
+import type { ValuePath } from './pdfDifference.ts';
 
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { annotateOriginal, originalValue } from '../save/originalValue.ts';
@@ -98,7 +99,7 @@ export const duplicatesOf = (document: DocumentInternals, value: PdfDirectObject
 export const reportDuplicates = (
   where: ValuePath,
   [left, right]: readonly [ReadonlyMap<string, DuplicateKey>, ReadonlyMap<string, DuplicateKey>],
-  differences: Array<PdfDifference>,
+  differences: Differences,
 ): void => {
   for (const [place, duplicate] of left) {
     if (!right.has(place)) {
