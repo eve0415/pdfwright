@@ -990,7 +990,7 @@ describe('forms drawn from converted pages', () => {
         ),
       );
       convertToCmyk(document, cmykOptions);
-      return resources.map((_, page) => renderPage(document, page).rgba);
+      return resources.map((_, page) => renderPage(document, page, { size: { kind: 'resolution', pixelsPerInch: 72 } }).rgba);
     };
     const pages = (['DeviceGray 1', 'DeviceRGB 1', 'DeviceRGB 2.2'] as const).map(each => {
       const [device, gamma] = each.split(' ');
