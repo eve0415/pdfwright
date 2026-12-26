@@ -476,20 +476,23 @@ const directGray = (context: RewriteContext, operation: SpannedContentOperation<
   return formatted(converted, operation.operator === 'G' ? 'K' : 'k');
 };
 
-const inlineResourceName = (context: RewriteContext): string => {
-  if (context.inlineNames !== undefined) {
-    // Names that earlier images of this content took are below the last one, so the first free index past both the images converted so far and that name is the one the search below finds.
-    return `PWIM${String(context.inlineNames(Math.max(context.inlineImages, context.lastImageName + 1)))}`;
-  }
-  const category = deref(context, context.resources.get(XOBJECT));
-  const entries = category?.kind === 'dictionary' ? category.entries : undefined;
-  for (let index = context.inlineImages; ; index++) {
-    const name = `PWIM${String(index)}`;
-    if (entries?.has(pdfName(name).bytes) === true || context.newInlineImages.some(image => image.name === name)) {
-      continue;
+// Asks the XObject category for one name at a time, for a caller that keeps no index of it.
+const probedNames =
+  (context: RewriteContext): InlineNames =>
+  start => {
+    const category = deref(context, context.resources.get(XOBJECT));
+    const entries = category?.kind === 'dictionary' ? category.entries : undefined;
+    let index = start;
+    while (entries?.has(pdfName(`PWIM${String(index)}`).bytes) === true) {
+      index++;
     }
-    return name;
-  }
+    return index;
+  };
+
+// Names that earlier images of this content took are no later than the last one, so the search starts past it, and each name the category holds is passed over once.
+const inlineResourceName = (context: RewriteContext): string => {
+  const free = context.inlineNames ?? probedNames(context);
+  return `PWIM${String(free(Math.max(context.inlineImages, context.lastImageName + 1)))}`;
 };
 
 const updateGraphicsState = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
@@ -814,7 +817,7 @@ interface ContextConfig {
   readonly patternSpace?: PdfName | undefined;
   /** Skip images that the page rewrite converts separately. */
   readonly skipInlineImages?: boolean;
-  /** Finds the names of the image XObjects that inline images move to without searching the XObject category; it searches when absent. */
+  /** Finds the names of the image XObjects that inline images move to in an index of the XObject category; without it, the category is asked for one name at a time. */
   readonly inlineNames?: InlineNames | undefined;
   readonly initialState?: ColorEntryState | undefined;
   /** Looks up the objects that content names; the document's own lookup when absent. */
