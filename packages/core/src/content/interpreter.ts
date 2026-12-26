@@ -1490,7 +1490,7 @@ class Interpreter {
   private readonly maxDrawnPathSegments: number | undefined;
   private clipPathBytes = 0;
   private clipByteMarks: Array<number> = [];
-  // The points of those nodes, glyphs counted as three each, and the points when each state was saved, beside clipMarks; and what kept.clips takes for a caller's copy of each node and of each point.
+  // The points of those nodes, glyphs counted as CLIP_COPY_GLYPH_POINTS each, and the points when each state was saved, beside clipMarks; and what kept.clips takes for a caller's copy of each node and of each point.
   private clipPoints = 0;
   private clipPointMarks: Array<number> = [];
   private readonly clipCopyNodeBytes: number;
@@ -1521,7 +1521,6 @@ class Interpreter {
   private complete = true;
   private operations = 0;
   private sequence = 0;
-  // The paints of the running glyph procedure of page text, counted for its GlyphDrawnEvent.
   // The paints of each running tiling cell and glyph procedure, innermost last, each counting the paints of those inside it too.
   private counters: Array<PaintCount> = [];
   // The transfer function the ExtGState of a shading pattern the paint being made uses sets, the first when several do; patterns are read before the paint's event and run no content until after it.
