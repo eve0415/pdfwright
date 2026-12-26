@@ -19,6 +19,7 @@ import { ParseError, ResourceLimitError, UnsupportedFeatureError, createPdfFunct
 import { allocateBytes } from '@pdfwright/core/codec';
 
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
+import { coordinateNumber } from '../model/coordinateNumber.ts';
 
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
 
@@ -292,7 +293,7 @@ const resolve = (document: LoadedDocument, value: ReadonlyPdfDirectObject | unde
   value?.kind === 'reference' ? document.read(value, { streamData: 'omit' }) : value;
 
 const numberOf = (value: ReadonlyPdfObjectWithoutData | undefined): number | undefined =>
-  value?.kind === 'integer' ? value.value : value?.kind === 'real' && typeof value.value === 'number' ? value.value : undefined;
+  value?.kind === 'integer' || value?.kind === 'real' ? coordinateNumber(value.value) : undefined;
 
 const nameOf = (value: ReadonlyPdfObjectWithoutData | undefined): string | undefined => (value?.kind === 'name' ? text(value.bytes) : undefined);
 
