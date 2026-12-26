@@ -327,10 +327,29 @@ describe('sampled functions', () => {
     expect([0, 1, 1.5, 2, 3].map(input => evaluate([input]))).toStrictEqual([[64 / 255], [64 / 255], [128 / 255], [192 / 255], [192 / 255]]);
   });
 
-  it('builds eight inputs and rejects nine', () => {
-    expect(createPdfFunction(sampledInputs(8))(Array.from({ length: 8 }, () => 0.5))).toStrictEqual([1]);
-    expect(() => createPdfFunction(sampledInputs(9))).toThrow(ParseError);
-    expect(() => createPdfFunction(sampledInputs(9))).toThrow(/invalid sampled/);
+  // ISO 32000-1:2008, 7.10.2 sets no limit on the inputs; 40 inputs of one sample each lie between no two samples.
+  it.each([8, 9, 40])('reads the one sample of a table of %i inputs', count => {
+    expect(createPdfFunction(sampledInputs(count))(Array.from({ length: count }, () => 0.5))).toStrictEqual([1]);
+  });
+
+  // The sample at each corner of the 12 inputs is the sum of 1 + 3i over the inputs i at their upper end, so that interpolating gives the sum of each input times 1 + 3i.
+  it('interpolates 12 inputs, charging for the samples of the axes on which the input lies between two', () => {
+    const weights = Array.from({ length: 12 }, (_, index) => 1 + 3 * index);
+    const samples = Uint8Array.from({ length: 2 ** 12 }, (_, corner) => weights.reduce((sum, weight, axis) => sum + ((corner >> axis) & 1) * weight, 0));
+    const evaluated = (tints: ReadonlyArray<number>): readonly [ReadonlyArray<number>, number] =>
+      withOperation([], { maxProcessedBytes: 1_000_000, maxImageBytes: 0 }, () => {
+        const evaluate = createPdfFunction(sampledFunction({ Domain: numbers(weights.flatMap(() => [0, 1])), Size: numbers(weights.map(() => 2)) }, samples));
+        const before = currentMeter().used;
+        return [evaluate(tints), currentMeter().used - before];
+      });
+    const corner = [1, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 1];
+    const between = [0.5, 0, 1, 0.25, 0, 0, 0, 0, 0.75, 0, 0, 1];
+    const total = (tints: ReadonlyArray<number>): number => tints.reduce((sum, tint, axis) => sum + tint * (weights[axis] ?? 0), 0);
+    // One sample of 8 bits, and 2^3 samples of 8 bits weighed on three axes, at 3 bytes for each bit and axis.
+    expect([evaluated(corner), evaluated(between)]).toStrictEqual([
+      [[total(corner) / 255], 3 * 8],
+      [[total(between) / 255], 3 * 2 ** 3 * (8 + 3)],
+    ]);
   });
 
   it('builds a sample table of 16,777,216 values and rejects one more', () => {

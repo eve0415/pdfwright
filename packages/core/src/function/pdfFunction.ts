@@ -91,6 +91,12 @@ interface FunctionEntries {
   readonly optionalArray: (name: string, fallback: Array<number>) => Array<number>;
 }
 
+/** The most inputs a sampled function can have for one evaluation to be charged beforehand for all 2^m samples of its m inputs (`evaluationCost`); one of more inputs, whose 2^m can be millions, charges as it is evaluated for the samples that evaluation weighs. */
+export const PRECHARGED_INPUTS = 8;
+
+/** The processed bytes each of the samples an output interpolates charges for each of its bits and of the inputs it is weighed by. */
+export const SAMPLE_BYTES = 3;
+
 const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { domain: Array<number>; range: Array<number> }): Evaluate => {
   // ISO 32000-1:2008, 7.10.2 and Table 39: samples are a high-bit-first continuous stream, with the first input varying fastest.
   const { entry, array, optionalArray } = entries;
@@ -105,7 +111,7 @@ const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { d
   if (order === 3) {
     throw new UnsupportedFeatureError('cubic sampled functions are unsupported');
   }
-  if (sizes.length !== limits.domain.length / 2 || sizes.length > 8 || ![1, 2, 4, 8, 12, 16, 24, 32].includes(bits)) {
+  if (sizes.length !== limits.domain.length / 2 || ![1, 2, 4, 8, 12, 16, 24, 32].includes(bits)) {
     throw new ParseError('invalid sampled function dimensions', 0);
   }
   const outputs = limits.range.length / 2;
@@ -139,27 +145,39 @@ const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { d
     return value;
   };
   return input => {
-    const positions = sizes.map((size, axis) => {
+    // The sample at or below the input on every axis, and the axes on which the input lies between two samples: only their upper samples have a weight, so that 2^between samples are read, not 2^m. Their product of sizes, and so 2^between, is within the table's limit.
+    let origin = 0;
+    let stride = 1;
+    const between: Array<{ readonly stride: number; readonly weight: number }> = [];
+    for (const [axis, size] of sizes.entries()) {
       const base = axis * 2;
       const source: [number, number] = [limits.domain[base] ?? 0, limits.domain[base + 1] ?? 0];
       const target: [number, number] = [encode[base] ?? 0, encode[base + 1] ?? 0];
-      return clip(interpolate(clip(input[axis] ?? 0, source[0], source[1]), source, target), 0, size - 1);
-    });
+      const position = clip(interpolate(clip(input[axis] ?? 0, source[0], source[1]), source, target), 0, size - 1);
+      const floor = Math.floor(position);
+      origin += floor * stride;
+      if (position > floor) {
+        between.push({ stride, weight: position - floor });
+      }
+      stride *= size;
+    }
+    const corners = 2 ** between.length;
+    if (sizes.length > PRECHARGED_INPUTS) {
+      optionalCurrentMeter()?.charge(SAMPLE_BYTES * outputs * corners * (bits + between.length));
+    }
     const result: Array<number> = [];
     for (let channel = 0; channel < outputs; channel++) {
       let weighted = 0;
-      for (let corner = 0; corner < 2 ** sizes.length; corner++) {
-        let offset = 0;
-        let stride = 1;
+      for (let corner = 0; corner < corners; corner++) {
+        let offset = origin;
         let weight = 1;
-        for (let axis = 0; axis < sizes.length; axis++) {
-          const position = positions[axis] ?? 0;
-          const floor = Math.floor(position);
-          const upper = Math.min(floor + 1, (sizes[axis] ?? 1) - 1);
-          const high = Math.floor(corner / 2 ** axis) % 2 === 1;
-          offset += (high ? upper : floor) * stride;
-          stride *= sizes[axis] ?? 1;
-          weight *= high ? position - floor : 1 - (position - floor);
+        for (const [bit, axis] of between.entries()) {
+          if (((corner >> bit) & 1) === 1) {
+            offset += axis.stride;
+            weight *= axis.weight;
+          } else {
+            weight *= 1 - axis.weight;
+          }
         }
         weighted += sample(offset * outputs + channel) * weight;
       }

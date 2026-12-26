@@ -415,14 +415,15 @@ The walk also keeps what `gs` read of up to 4,096 indirect ExtGStates per page, 
 
 ### Tint transform charges
 
-Each evaluation of a tint transform counts against the processed bytes of the call before it runs, as much as the work it can do: 192 bytes, plus the following for its function.
+Each evaluation of a tint transform counts against the processed bytes of the call before it runs, as much as the work it can do, except for the samples of a function of more than eight inputs, which count as it reads them: 192 bytes, plus the following for its function.
 
-| Function                       | Adds                                                                                                                                                                       |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| a sampled function of m inputs | 64 and 3 × 2^m × (BitsPerSample + m) for each output                                                                                                                       |
-| an exponential function        | 96 for each output                                                                                                                                                         |
-| a stitching function           | 16, five for each of its subfunctions and 16 for each output of its `Range`, plus the charge of the costliest of its subfunctions                                          |
-| a calculator function          | three for each byte of its program, 16 for each of its inputs and outputs, 256 for each `roll`, 24 for each `and`, `or` and `xor` and 8 for each arithmetic operator in it |
+| Function                                 | Adds                                                                                                                                                                       |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a sampled function of m inputs, up to 8  | 64 and 3 × 2^m × (BitsPerSample + m) for each output                                                                                                                       |
+| a sampled function of more than 8 inputs | 64 for each output and 3 for each input, and as it runs 3 × 2^k × (BitsPerSample + k) for each output, k being the inputs that lie between two samples                     |
+| an exponential function                  | 96 for each output                                                                                                                                                         |
+| a stitching function                     | 16, five for each of its subfunctions and 16 for each output of its `Range`, plus the charge of the costliest of its subfunctions                                          |
+| a calculator function                    | three for each byte of its program, 16 for each of its inputs and outputs, 256 for each `roll`, 24 for each `and`, `or` and `xor` and 8 for each arithmetic operator in it |
 
 Further charges:
 
