@@ -1,9 +1,9 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { HeldCount } from '../error/heldCount.ts';
 import type { Bounded, BoundedFunction } from '../function/boundedFunction.ts';
-import type { CalculatorWord } from '../function/calculatorFunction.ts';
-import type { FunctionResolver, PdfFunction } from '../function/pdfFunction.ts';
-import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { Counted } from '../function/functionCost.ts';
+import type { PdfFunction } from '../function/pdfFunction.ts';
+import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ObjectReader } from './defaultColorSpace.ts';
 
 import { HeldMirror, TakenCount } from '../error/heldCount.ts';
@@ -11,11 +11,9 @@ import { ParseError } from '../error/parseError.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { boundedReal, createBoundedFunctionReader } from '../function/boundedFunction.ts';
-import { readCalculatorProgram } from '../function/calculatorFunction.ts';
-import { pdfFunctionReader, PRECHARGED_INPUTS, SAMPLE_BYTES } from '../function/pdfFunction.ts';
-import { numberOf } from '../object/objectValues.ts';
-import { forEachEntry } from '../object/pdfDictionaryEntries.ts';
-import { pdfName } from '../object/pdfObject.ts';
+import { countedObject, FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../function/functionCost.ts';
+import { functionReads } from '../function/functionReads.ts';
+import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { colorSpaceFamily, componentCount, componentRanges } from './defaultColorSpace.ts';
@@ -32,7 +30,7 @@ interface Evaluation {
   readonly bounded: ReadonlyArray<Bounded> | undefined;
 }
 
-/** A built tint transform, the same on bounds, the bytes each evaluation charges to the operation (`evaluationCost`), the bytes it is counted as holding (`KEPT_BUILT_BYTES`), its evaluations so far by their tints and the numbers they hold, and the last tints it was asked for with their evaluation. */
+/** A built tint transform, the same on bounds, the bytes each evaluation charges to the operation (`functionEvaluationCost`), the bytes it is counted as holding (`KEPT_BUILT_BYTES`), its evaluations so far by their tints and the numbers they hold, and the last tints it was asked for with their evaluation. */
 interface Built {
   readonly evaluate: PdfFunction;
   readonly bounded: BoundedFunction;
@@ -48,61 +46,11 @@ interface Slot {
   built: Built | undefined | 'dropped';
 }
 
-/** What an object a transform read is counted as holding (`countedObject`), and the values in it. */
-export interface Counted {
-  readonly bytes: number;
-  readonly values: number;
-}
-
-const FUNCTION_TYPE = pdfName('FunctionType').bytes;
+// The bytes the built transforms one instance keeps are counted as holding in all, the one used last counted inside it but kept whatever its count, as a multiple of the document's `maxDecodedBytes`, so that the transforms of about four of the largest tables a stream may decode stay kept together; and what each transform is counted as holding besides its functions, the objects they read (`countedObject`, `functionEvaluationCost`) and the decoded data of each stream, which counts once.
+const KEPT_DECODED_LIMITS = 4;
+const KEPT_BUILT_BYTES = 4096;
 // How far apart, as a part of a component's range, renderers may compute a component that is reported.
 const NEAR = 2 ** -12;
-const SIZE = pdfName('Size').bytes;
-const RANGE = pdfName('Range').bytes;
-const BITS_PER_SAMPLE = pdfName('BitsPerSample').bytes;
-const C0 = pdfName('C0').bytes;
-const FUNCTIONS = pdfName('Functions').bytes;
-const DOMAIN = pdfName('Domain').bytes;
-// The processed bytes an evaluation charges, measured to follow the time it takes whatever the functions' types: for the work of an evaluation besides its functions; for an evaluation that fails, which builds an error; for each output of a sampled function, which it also reads on bounds, and each of the 2^m samples it interpolates for it and each bit and input of each; for each output of an exponential function; for a stitching function, for each of its subfunctions, whose Bounds it searches on bounds too, and for each output of its Range, which it clips and checks on bounds; for each byte of a calculator program, for each of its inputs and outputs, which it clips and copies, and for each operator in it that does more than one step of arithmetic.
-export const EVALUATION_BYTES = 192;
-export const FAILED_EVALUATION_BYTES = 512;
-const SAMPLED_OUTPUT_BYTES = 64;
-const EXPONENTIAL_OUTPUT_BYTES = 96;
-const STITCHING_BYTES = 16;
-const SUBFUNCTION_BYTES = 5;
-const STITCHING_RANGE_BYTES = 16;
-const PROGRAM_BYTES = 3;
-const PROGRAM_VALUE_BYTES = 16;
-// roll moves up to the 100 values a stack holds; and, or and xor on integers run a loop over 32 bits; an arithmetic operator computes its result and its bounds, each rounded.
-const OPERATOR_BYTES: ReadonlyMap<string, number> = new Map([
-  ['roll', 256],
-  ['and', 24],
-  ['or', 24],
-  ['xor', 24],
-  ...[
-    'abs',
-    'add',
-    'atan',
-    'ceiling',
-    'cos',
-    'cvi',
-    'cvr',
-    'div',
-    'exp',
-    'floor',
-    'idiv',
-    'ln',
-    'log',
-    'mod',
-    'mul',
-    'neg',
-    'round',
-    'sin',
-    'sqrt',
-    'sub',
-    'truncate',
-  ].map(word => [word, 8] as const),
-]);
 // The bytes each lookup of an evaluation charges for each tint: comparing it with the last tints, and spelling it in the key of the evaluations kept.
 const COMPARED_TINT_BYTES = 1;
 const KEYED_TINT_BYTES = 4;
@@ -112,106 +60,8 @@ const MAX_EVALUATION_NUMBERS = 65_536;
 // What a kept evaluation is counted at under a held-bytes ledger, beside EVALUATION_NUMBER_HELD_BYTES for each number it holds: 640 and 16, above the 741 bytes an evaluation of 13 numbers of a Separation space, 555 of 14 of a DeviceN space of two colorants and 1,218 of 44 of one of 32, at most, that 1,000 to 4,095 evaluations kept held on Node 26, measured as heap used plus ArrayBuffers after a forced collection.
 const EVALUATION_HELD_BYTES = 640;
 const EVALUATION_NUMBER_HELD_BYTES = 16;
-// The bytes the built transforms one instance keeps are counted as holding in all, the one used last counted inside it but kept whatever its count, as a multiple of the document's `maxDecodedBytes`, so that the transforms of about four of the largest tables a stream may decode stay kept together; and what each is counted as holding, measured to cover its heap, apart from arrays nested hundreds of levels deep, which hold up to about 1.3 times their count: for the transform, for each function object it reads, for each byte of a calculator program besides its data, which is held read into words twice, for the function and on bounds, and for each value of the objects it reads (`countedObject`); the decoded data of each stream it reads counts once.
-const KEPT_DECODED_LIMITS = 4;
-const KEPT_BUILT_BYTES = 4096;
-const KEPT_FUNCTION_BYTES = 3072;
-const KEPT_PROGRAM_BYTES = 23;
-const KEPT_VALUE_BYTES = 160;
-const KEPT_DICTIONARY_BYTES = 352;
-const KEPT_STRING_BYTES = 256;
-const KEPT_KEY_BYTES = 64;
-
-// What a transform is counted as holding for an object it read: KEPT_DICTIONARY_BYTES for each dictionary in it, a stream's included, KEPT_STRING_BYTES for each string, KEPT_VALUE_BYTES for each other value, the entries of its arrays included, KEPT_KEY_BYTES for each key of a dictionary, and one for each byte of its strings, names and keys; an indirect object it names counts where it is read, and a stream's data where it is decoded.
-export const countedObject = (object: PdfObject): Counted => {
-  let bytes = 0;
-  let values = 0;
-  const pending: Array<PdfObject> = [object];
-  for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
-    values++;
-    bytes += item.kind === 'dictionary' || item.kind === 'stream' ? KEPT_DICTIONARY_BYTES : item.kind === 'string' ? KEPT_STRING_BYTES : KEPT_VALUE_BYTES;
-    if (item.kind === 'string' || item.kind === 'name') {
-      bytes += item.bytes.byteLength;
-    } else if (item.kind === 'array') {
-      for (const entry of item.items) {
-        pending.push(entry);
-      }
-    } else if (item.kind === 'dictionary' || item.kind === 'stream') {
-      forEachEntry(item.kind === 'stream' ? item.dictionary : item.entries, (name, value) => {
-        bytes += KEPT_KEY_BYTES + name.byteLength;
-        pending.push(value);
-      });
-    }
-  }
-  return { bytes, values };
-};
-
 // The tints exactly, -0 apart from 0, since String gives each other number its own shortest round-trip spelling.
 const tintsKey = (tints: ReadonlyArray<number>): string => tints.map(tint => (Object.is(tint, -0) ? '-0' : String(tint))).join(' ');
-
-// The bytes a calculator program's operators charge beyond its length, each word counted as the program reads it, comments removed.
-const operatorCost = (words: ReadonlyArray<CalculatorWord>): number =>
-  words.reduce((sum, word) => sum + (typeof word === 'string' ? (OPERATOR_BYTES.get(word) ?? 0) : operatorCost(word.words)), 0);
-
-/**
- * The processed bytes one evaluation of a function that a function reader has built charges, besides EVALUATION_BYTES: each of the n outputs of a sampled function of m inputs and its 2^m × (BitsPerSample + m) sample bits and inputs (ISO 32000-1:2008, 7.10.2), or where m is past PRECHARGED_INPUTS each input, the evaluation itself charging for the samples it reads, each output of an exponential function, its C0 or one where C0 is absent or null (7.10.3), a stitching function, each of its subfunctions and each output of its Range plus its costliest subfunction, the one an evaluation evaluates (7.10.4, and 7.10.1, Table 38, for the Range that clips every function's outputs), and each byte, input and output and costly operator of a calculator program, `streams` giving each stream's decoded data (7.10.5).
- * Each object, and each Functions array however many stitching functions share it, is costed once, one processed byte for each object and each array entry walked, so that the walk is linear in the graph.
- * `kept` gains the bytes each function object and each calculator program are counted as holding (`KEPT_FUNCTION_BYTES`, `KEPT_PROGRAM_BYTES`).
- */
-export const evaluationCost = (
-  value: PdfObject,
-  resolve: FunctionResolver,
-  streams: WeakMap<PdfObject, Uint8Array>,
-  known: Map<PdfObject, number>,
-  kept: { bytes: number },
-): number => {
-  const object = value.kind === 'reference' ? resolve(value) : value;
-  const cached = known.get(object);
-  if (cached !== undefined) {
-    return cached;
-  }
-  currentMeter().charge(1);
-  kept.bytes += KEPT_FUNCTION_BYTES;
-  // 7.3.7: a null value, direct or through a reference, is an absent entry.
-  const entry = (dictionary: PdfDictionaryEntries | undefined, key: Uint8Array): PdfObject | undefined => {
-    const item = dictionary?.get(key);
-    const direct = item?.kind === 'reference' ? resolve(item) : item;
-    return direct?.kind === 'null' ? undefined : direct;
-  };
-  const dictionary = object.kind === 'stream' ? object.dictionary : object.kind === 'dictionary' ? object.entries : undefined;
-  const items = (key: Uint8Array): ReadonlyArray<PdfDirectObject> => {
-    const item = entry(dictionary, key);
-    return item?.kind === 'array' ? item.items : [];
-  };
-  let cost = 0;
-  const type = numberOf(entry(dictionary, FUNCTION_TYPE));
-  if (type === 0) {
-    const inputs = items(SIZE).length;
-    const outputs = items(RANGE).length / 2;
-    const samples = inputs > PRECHARGED_INPUTS ? 0 : 2 ** inputs * ((numberOf(entry(dictionary, BITS_PER_SAMPLE)) ?? 0) + inputs);
-    cost = outputs * (SAMPLED_OUTPUT_BYTES + SAMPLE_BYTES * samples) + (inputs > PRECHARGED_INPUTS ? SAMPLE_BYTES * inputs : 0);
-  } else if (type === 2) {
-    cost = EXPONENTIAL_OUTPUT_BYTES * (entry(dictionary, C0) === undefined ? 1 : items(C0).length);
-  } else if (type === 3) {
-    const functions = entry(dictionary, FUNCTIONS);
-    const subfunctions = functions?.kind === 'array' ? functions.items : [];
-    let costliest = functions === undefined ? 0 : known.get(functions);
-    if (costliest === undefined && functions !== undefined) {
-      currentMeter().charge(subfunctions.length);
-      costliest = subfunctions.reduce((most, item) => Math.max(most, evaluationCost(item, resolve, streams, known, kept)), 0);
-      known.set(functions, costliest);
-    }
-    cost = STITCHING_BYTES + SUBFUNCTION_BYTES * subfunctions.length + (STITCHING_RANGE_BYTES * items(RANGE).length) / 2 + (costliest ?? 0);
-  } else if (type === 4) {
-    const program = streams.get(object);
-    kept.bytes += KEPT_PROGRAM_BYTES * (program?.length ?? 0);
-    cost =
-      (program === undefined ? 0 : program.length * PROGRAM_BYTES + operatorCost(readCalculatorProgram(program))) +
-      PROGRAM_VALUE_BYTES * ((items(DOMAIN).length + items(RANGE).length) / 2);
-  }
-  known.set(object, cost);
-  return cost;
-};
 
 /**
  * Whether a component of an alternate colour is the one every renderer computes, within what the walk reports: its bounds lie within the component's range, so that no renderer clamps it, and either every arithmetic gives the same value, or every one gives a value strictly inside the range within NEAR × the range of the others, which differ by rounding only.
@@ -342,53 +192,38 @@ export class TintTransforms {
       return slot.built;
     }
     const { document } = this;
-    const streams = new WeakMap<PdfObject, Uint8Array>();
     // The decoded data of each stream read, and what the functions read are counted as holding besides.
     const held = { bytes: KEPT_BUILT_BYTES };
-    const resolved = new Map<string, PdfObject>();
     // Each buffer the decodes write, taken before it is allocated, and the decoded data, kept taken until the transform built is taken at what it counts, the data among it; a build that fails gives it all back.
     const taken = this.decodeHeld === undefined ? undefined : new TakenCount(this.decodeHeld);
-    // A stream that cannot be decoded is a function that cannot be read.
-    const decode = (value: PdfDirectObject): PdfObject => {
-      // A function object a renderer fails to read makes it refuse the whole function, as Ghostscript 10.05.1 does for a number of 256 characters or more.
-      if (value.kind === 'reference' && !document.objects.spelling(value.objectNumber).regular) {
-        throw new ParseError('an object of a tint transform is not regularly written', 0);
-      }
-      const object = document.objects.deref(value);
-      if (object?.kind !== 'stream') {
-        return object ?? { kind: 'null' };
-      }
-      const data = decodedData(document, object, taken);
-      if (typeof data === 'string') {
-        throw new ParseError(`a tint transform cannot be decoded: ${data}`, 0);
-      }
-      const decoded: PdfObject = { kind: 'stream', dictionary: object.dictionary, data };
-      streams.set(decoded, data);
-      held.bytes += data.byteLength;
-      return decoded;
-    };
     // Each object is read and decoded once, for the function and for its bounds.
-    const resolve: FunctionResolver = value => {
-      const key = value.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)}` : undefined;
-      const known = key === undefined ? undefined : resolved.get(key);
-      if (known !== undefined) {
-        return known;
-      }
-      const object = decode(value);
-      if (key !== undefined) {
-        resolved.set(key, object);
-      }
-      return object;
-    };
+    const { resolve, streams, referenced } = functionReads({
+      read: value => {
+        // A function object a renderer fails to read makes it refuse the whole function, as Ghostscript 10.05.1 does for a number of 256 characters or more.
+        if (value.kind === 'reference' && !document.objects.spelling(value.objectNumber).regular) {
+          throw new ParseError('an object of a tint transform is not regularly written', 0);
+        }
+        return document.objects.deref(value);
+      },
+      // A stream that cannot be decoded is a function that cannot be read.
+      decode: stream => {
+        const data = decodedData(document, stream, taken);
+        if (typeof data === 'string') {
+          throw new ParseError(`a tint transform cannot be decoded: ${data}`, 0);
+        }
+        held.bytes += data.byteLength;
+        return data;
+      },
+    });
     let built: Built | undefined;
     try {
       const evaluate = value === undefined ? undefined : pdfFunctionReader(resolve)(value);
       if (evaluate !== undefined && value !== undefined) {
         const bounded = createBoundedFunctionReader(resolve)(value);
-        const cost = EVALUATION_BYTES + evaluationCost(value, resolve, streams, new Map(), held);
+        const cost = functionEvaluationCost(value, resolve, streams, held);
         // The objects read, which the functions built hold, the function object of a direct transform among them.
         let values = 0;
-        for (const object of [...(value.kind === 'reference' ? [] : [value]), ...resolved.values()]) {
+        for (const object of [...(value.kind === 'reference' ? [] : [value]), ...referenced()]) {
           const counted = this.count(object);
           held.bytes += counted.bytes;
           values += counted.values;

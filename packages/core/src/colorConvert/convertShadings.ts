@@ -4,7 +4,6 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
-import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ShadingItems } from './categoryItems.ts';
 import type { ShadingIntents } from './paintScan.ts';
@@ -14,7 +13,6 @@ import type { ConvertedCmykFunction } from './stitchCmykFunction.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../filter/readStream.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal } from '../object/pdfObject.ts';
@@ -22,6 +20,7 @@ import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { CategoryItems, patternShading, shadingItems } from './categoryItems.ts';
 import { conversionTransform } from './conversionTransforms.ts';
+import { decodedFunctionObject } from './decodedFunctionObject.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { carrierScanBudget, scanShadingIntents, useKey } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
@@ -99,25 +98,7 @@ const arrayNumbers = (value: PdfDirectObject | undefined, expected: number): Arr
   return value.items.map(item => numeric(item));
 };
 
-const decodedFunction = (document: LoadedDocument, value: PdfObject): PdfObject => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  const object = value.kind === 'stream' ? value : internals.objects.deref(value);
-  if (object === undefined) {
-    return invalid('shading function is missing');
-  }
-  if (object.kind !== 'stream') {
-    return object;
-  }
-  const data = decodedData(internals, object);
-  if (typeof data === 'string') {
-    return invalid(`shading function cannot be decoded: ${data}`);
-  }
-  const decoded: PdfStream = { kind: 'stream', dictionary: object.dictionary, data };
-  return decoded;
-};
+const decodedFunction = (document: LoadedDocument, value: PdfObject): PdfObject => decodedFunctionObject(internalsOf(document), value, 'shading function');
 
 const functionReader = (document: LoadedDocument): PdfFunctionReader => pdfFunctionReader(item => decodedFunction(document, item));
 

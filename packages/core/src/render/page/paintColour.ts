@@ -4,7 +4,7 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
 import type { WorkMeter } from '../../error/workBudget.ts';
 import type { FontSource } from '../../font/fontValues.ts';
-import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
+import type { PdfFunction } from '../../function/pdfFunction.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { ColourConverter, NamedColorants, RenderColours, RenderSpace } from '../colour/renderColour.ts';
 import type { ShadeOptions, ShadingPlan } from '../shading/shadeBand.ts';
@@ -12,7 +12,6 @@ import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts
 import type { HoldingStream } from './warningSubject.ts';
 
 import { IDENTITY, multiply } from '../../content/matrix.ts';
-import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { allocate, allocateBytes } from '../../error/allocation.ts';
 import { HeldMirror } from '../../error/heldCount.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -20,11 +19,12 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { decodeStream } from '../../filter/decodeStream.ts';
+import { countedObject, FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../../function/functionCost.ts';
+import { functionReads } from '../../function/functionReads.ts';
 import { pdfFunctionReader } from '../../function/pdfFunction.ts';
 import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { functionEvaluationCost } from '../functionEvaluationCost.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
 import { GRID_SAMPLES, LINE_SAMPLES } from '../shading/shadeBand.ts';
 
@@ -245,12 +245,6 @@ export const meteredFunctionStream = (document: FontSource, object: PdfObject & 
 /** What building a function counts for a stream it decoded: an unfiltered stream its own length, and a filtered one every byte its filters wrote, the output of each filter in its chain and of each predictor, so that a chain whose middle output is larger than its last counts both, or the whole buffer its data is a view of where that is more, as where no filter wrote it. */
 export const functionStreamBytes = (filtered: boolean, { data, written }: DecodedStream): number =>
   filtered ? Math.max(written, data.buffer.byteLength) : data.byteLength;
-
-// How the functions of a shading are read: `resolve` counts an object each time it is read, `quiet` only the first time.
-interface FunctionReads {
-  readonly resolve: FunctionResolver;
-  readonly quiet: FunctionResolver;
-}
 
 // The subject of a pattern warning and the words that name the pattern in its detail.
 interface NamedPattern {
@@ -806,46 +800,26 @@ export class PaintColours {
       this.makeRoom(bytes);
     });
     // The function reader reads through `resolve` and finding the evaluation cost through `quiet`.
-    const readsFrom = (streams: WeakMap<PdfObject, Uint8Array>): FunctionReads => {
-      const read = new Map<string, { readonly object: PdfObject; readonly bytes: number }>();
-      const first = (item: PdfObject, key: string | undefined): PdfObject => {
+    const { resolve, quiet, streams } = functionReads({
+      read: item => {
         objects++;
-        const object = this.read(item);
-        if (object === undefined) {
-          throw new ParseError('a function object cannot be read', 0);
-        }
-        const bytes = key === undefined ? 0 : this.countOf(object);
+        return this.read(item);
+      },
+      first: (object, referenced) => {
+        const bytes = referenced ? this.countOf(object) : 0;
         held.bytes += bytes;
-        let result = object;
-        if (object.kind === 'stream') {
-          const decoded = meteredFunctionStream(this.document, object, this.maxBytes - held.bytes, this.maxBytes);
-          const { data } = decoded;
-          // An empty Filter array is filtered here: no filter writes its data, so it counts the whole buffer its data is a view of.
-          held.bytes += functionStreamBytes(this.read(object.dictionary.get(FILTER)) !== undefined, decoded);
-          result = { kind: 'stream', dictionary: object.dictionary, data };
-          streams.set(result, data);
-        }
-        if (key !== undefined) {
-          read.set(key, { object: result, bytes });
-        }
-        return result;
-      };
-      return {
-        resolve: item => {
-          const key = item.kind === 'reference' ? referenceSubject(item) : undefined;
-          const known = key === undefined ? undefined : read.get(key);
-          if (known === undefined) {
-            return first(item, key);
-          }
-          held.bytes += known.bytes;
-          return known.object;
-        },
-        quiet: item => {
-          const key = item.kind === 'reference' ? referenceSubject(item) : undefined;
-          return (key === undefined ? undefined : read.get(key)?.object) ?? first(item, key);
-        },
-      };
-    };
+        return bytes;
+      },
+      decode: stream => {
+        const decoded = meteredFunctionStream(this.document, stream, this.maxBytes - held.bytes, this.maxBytes);
+        // An empty Filter array is filtered here: no filter writes its data, so it counts the whole buffer its data is a view of.
+        held.bytes += functionStreamBytes(this.read(stream.dictionary.get(FILTER)) !== undefined, decoded);
+        return decoded.data;
+      },
+      again: bytes => {
+        held.bytes += bytes;
+      },
+    });
     try {
       const functions = this.read(entry);
       const array = functions?.kind === 'array';
@@ -853,8 +827,6 @@ export class PaintColours {
         held.bytes += this.countOf(functions);
       }
       // One reader builds every function of the array, so that the limits on function objects bound them together and an object two of them name is read and built once.
-      const streams = new WeakMap<PdfObject, Uint8Array>();
-      const { resolve, quiet } = readsFrom(streams);
       const reader = pdfFunctionReader(resolve);
       const built = (array ? functions.items : [entry]).map(item => ({ evaluate: reader(item), cost: functionEvaluationCost(item, quiet, streams, held) }));
       return { kind: 'built', functions: built, array, bytes: held.bytes };
