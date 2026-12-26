@@ -161,7 +161,8 @@ const ownerOrigin = (role: OwnerRole, reference: PdfReference | undefined): Reso
 class Walk {
   private readonly document: DocumentInternals;
   private readonly handlers: ResourceWalk;
-  private readonly seen = new Set<string>();
+  // The indirect fonts reported. Resource dictionaries are known by `records` instead, since one object can be named as both.
+  private readonly fonts = new Set<string>();
   private readonly resolved = new Map<string, PdfObject | undefined>();
   private readonly owners = new Map<string, string | undefined>();
   private readonly patternStates = new Set<string>();
@@ -299,19 +300,6 @@ class Walk {
     return this.unreadable;
   }
 
-  // An object with a reference is walked at most once, whatever it was reached as.
-  private once(value: PdfDirectObject | undefined): boolean {
-    const key = referenceKey(value);
-    if (key === undefined) {
-      return true;
-    }
-    if (this.seen.has(key)) {
-      return false;
-    }
-    this.seen.add(key);
-    return true;
-  }
-
   private origin(key: string, origin: ResourceOrigin): void {
     if (!this.records.has(key)) {
       const waiting = this.pending.get(key) ?? [];
@@ -333,7 +321,7 @@ class Walk {
       this.origin(key, origin);
       return;
     }
-    const dictionary = this.once(value) ? dictionaryOf(this.read(value)) : undefined;
+    const dictionary = dictionaryOf(this.read(value));
     this.records.set(
       key,
       dictionary === undefined
@@ -403,8 +391,12 @@ class Walk {
   }
 
   private fontVisit({ value, name, owner }: Extract<Visit, { kind: 'font' }>): void {
-    if (value === undefined || !this.once(value)) {
+    const key = referenceKey(value);
+    if (value === undefined || (key !== undefined && this.fonts.has(key))) {
       return;
+    }
+    if (key !== undefined) {
+      this.fonts.add(key);
     }
     const dictionary = dictionaryOf(this.read(value));
     if (dictionary === undefined) {
@@ -427,11 +419,11 @@ class Walk {
       this.visits.push({ kind: 'origin', key: this.pageKey, origin: { kind: 'type3', font, inheritsPageResources: true } });
       return;
     }
-    const key = this.resourcesKey(referenceKey(value), resources);
+    const resourcesKey = this.resourcesKey(key, resources);
     // The interpreter names direct fonts in a Type 3 font's direct resources after the Type 3 font itself.
     this.visits.push({
       kind: 'resources',
-      key,
+      key: resourcesKey,
       value: resources,
       origin: { kind: 'type3', font, inheritsPageResources: false },
       from: this.from,

@@ -250,6 +250,30 @@ describe('resource walks', () => {
     expect([reads(deref.mock.calls, 10), reads(deref.mock.calls, 20), originsOf(walked, 20)?.length]).toStrictEqual([1, 1, 4]);
   });
 
+  it.each([
+    ['the page, after a form that names the dictionary as its resources', '/Resources<</Font<</F 20 0 R>>/XObject<</X 10 0 R>>>>', []],
+    [
+      'an annotation, before the page is read',
+      '/Resources<</XObject<</X 10 0 R>>>>/Annots[11 0 R]',
+      [{ number: 11, body: '<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AP<</N 12 0 R>>>>' }, form(12, '<</Font<</F 20 0 R>>>>')],
+    ],
+  ])('reports a dictionary named both as a font and as resources in both roles, with the font named by %s', (_, page, objects) => {
+    const document = internals(page, [
+      form(10, '20 0 R'),
+      ...objects,
+      { number: 20, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/XObject<</X 13 0 R>>>>' },
+      form(13, '21 0 R'),
+      { number: 21, body: '<<>>' },
+    ]);
+    const walked = walk(document);
+    expect([walked.fonts, originsOf(walked, 20), originsOf(walked, 21), walked.unreadable]).toStrictEqual([
+      [reference(20)],
+      [{ kind: 'form', reference: reference(10) }],
+      [{ kind: 'form', reference: reference(13) }],
+      [],
+    ]);
+  });
+
   it('reports every form that shares one resource dictionary', () => {
     const document = internals('/Resources<</XObject<</X1 10 0 R/X2 12 0 R>>>>', [form(10, '20 0 R'), form(12, '20 0 R'), { number: 20, body: '<<>>' }]);
     const walked = walk(document);
