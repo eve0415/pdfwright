@@ -1,6 +1,7 @@
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
@@ -53,15 +54,7 @@ export const nearestSteps = (source: number, target: number): NearestSteps => {
   };
 };
 
-const refusedOption = (name: string, value: unknown, expected: string): InvalidArgumentError =>
-  new InvalidArgumentError(`subsampleRows: ${name} ${shownValue(value)} is not ${expected}`, 'resample-options', name === 'options' ? name : `options.${name}`);
-
-const positive = (name: string, value: unknown): number => {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
-    throw refusedOption(name, value, 'a positive safe integer');
-  }
-  return value;
-};
+const reader = optionReader('subsampleRows', 'resample-options');
 
 // Writes into `out` the samples of `row` the target columns take, packed as the source packs them, leaving the pad bits of a fresh row zero (ISO 32000-1:2008, 8.9.3).
 const pick = (row: Uint8Array, width: number, targetWidth: number, channels: number, bits: number, out: Uint8Array): void => {
@@ -114,22 +107,22 @@ export const subsampleRows = (rows: Iterable<Uint8Array>, options: SubsampleRows
   }
   const given: unknown = options;
   if (typeof given !== 'object' || given === null || Array.isArray(given)) {
-    throw refusedOption('options', given, 'an object');
+    throw reader.refused('options', given, 'an object');
   }
-  const width = positive('width', options.width);
-  const height = positive('height', options.height);
-  const channels = positive('channels', options.channels);
+  const width = reader.requiredPositive('width', options.width);
+  const height = reader.requiredPositive('height', options.height);
+  const channels = reader.requiredPositive('channels', options.channels);
   const bits: unknown = options.bitsPerComponent;
   if (bits !== 1 && bits !== 2 && bits !== 4 && bits !== 8 && bits !== 16) {
-    throw refusedOption('bitsPerComponent', bits, '1, 2, 4, 8 or 16');
+    throw reader.refused('bitsPerComponent', bits, '1, 2, 4, 8 or 16');
   }
-  const targetWidth = positive('targetWidth', options.targetWidth);
+  const targetWidth = reader.requiredPositive('targetWidth', options.targetWidth);
   if (targetWidth > width) {
-    throw refusedOption('targetWidth', targetWidth, `at most the width, ${String(width)}`);
+    throw reader.refused('targetWidth', targetWidth, `at most the width, ${String(width)}`);
   }
-  const targetHeight = positive('targetHeight', options.targetHeight);
+  const targetHeight = reader.requiredPositive('targetHeight', options.targetHeight);
   if (targetHeight > height) {
-    throw refusedOption('targetHeight', targetHeight, `at most the height, ${String(height)}`);
+    throw reader.refused('targetHeight', targetHeight, `at most the height, ${String(height)}`);
   }
   // The numerators pick divides stay below width × targetWidth, and with the target at most the source, these also bound the 4 × target that nearestSteps reaches: 4T ≤ T × T ≤ source × T for T ≥ 4, and 4T < 16 below.
   if (!Number.isSafeInteger(width * targetWidth) || !Number.isSafeInteger(height * targetHeight)) {
@@ -139,7 +132,7 @@ export const subsampleRows = (rows: Iterable<Uint8Array>, options: SubsampleRows
     );
   }
   if (!Number.isSafeInteger(width * channels * bits)) {
-    throw refusedOption('channels', channels, `a count whose rows of ${String(width)} samples hold a safe integer of bits`);
+    throw reader.refused('channels', channels, `a count whose rows of ${String(width)} samples hold a safe integer of bits`);
   }
   const bytes = rowBytes(width, channels, bits);
   const targetBytes = rowBytes(targetWidth, channels, bits);

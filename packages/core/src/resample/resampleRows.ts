@@ -3,6 +3,7 @@ import type { CellGrid } from './boxReducer.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
@@ -31,15 +32,7 @@ export interface ResampleRowsOptions {
 // A cell's sums reach width × height units of area, times the 255 of an opaque alpha, times the 255 of the largest code.
 const WHOLE_CELL = 255 * 255;
 
-const refusedOption = (name: string, value: unknown, expected: string): InvalidArgumentError =>
-  new InvalidArgumentError(`resampleRows: ${name} ${shownValue(value)} is not ${expected}`, 'resample-options', name === 'options' ? name : `options.${name}`);
-
-const positive = (name: string, value: unknown): number => {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
-    throw refusedOption(name, value, 'a positive safe integer');
-  }
-  return value;
-};
+const reader = optionReader('resampleRows', 'resample-options');
 
 /**
  * Reduces rows of samples onto `targetWidth` by `targetHeight` samples with box-filter weights, the reduction `renderPage` applies to an image before it converts its colours: each target sample is the mean of the source samples it covers, each weighted by the area it shares with the target sample and, with `alpha: 'last'`, by its alpha, so that a transparent sample adds no colour, rounded half up to an 8-bit code. The target's alpha is the area-weighted mean of the source's alpha. Each n-bit value is first taken to the nearest 8-bit code, floor((255 × c + h) / (2^n − 1)) with h = floor((2^n − 1) / 2), which is exact for 1, 2, 4 and 8 bits.
@@ -61,28 +54,28 @@ export const resampleRows = (rows: Iterable<Uint8Array>, options: ResampleRowsOp
   }
   const given: unknown = options;
   if (typeof given !== 'object' || given === null || Array.isArray(given)) {
-    throw refusedOption('options', given, 'an object');
+    throw reader.refused('options', given, 'an object');
   }
-  const width = positive('width', options.width);
-  const height = positive('height', options.height);
-  const components = positive('components', options.components);
+  const width = reader.requiredPositive('width', options.width);
+  const height = reader.requiredPositive('height', options.height);
+  const components = reader.requiredPositive('components', options.components);
   const bits: unknown = options.bitsPerComponent;
   if (bits !== 1 && bits !== 2 && bits !== 4 && bits !== 8 && bits !== 16) {
-    throw refusedOption('bitsPerComponent', bits, '1, 2, 4, 8 or 16');
+    throw reader.refused('bitsPerComponent', bits, '1, 2, 4, 8 or 16');
   }
   const alphaOption: unknown = options.alpha;
   if (alphaOption !== undefined && alphaOption !== 'none' && alphaOption !== 'last') {
-    throw refusedOption('alpha', alphaOption, "'none' or 'last'");
+    throw reader.refused('alpha', alphaOption, "'none' or 'last'");
   }
   const alpha = alphaOption === 'last';
   const channels = components + (alpha ? 1 : 0);
-  const targetWidth = positive('targetWidth', options.targetWidth);
+  const targetWidth = reader.requiredPositive('targetWidth', options.targetWidth);
   if (targetWidth > width) {
-    throw refusedOption('targetWidth', targetWidth, `at most the width, ${String(width)}`);
+    throw reader.refused('targetWidth', targetWidth, `at most the width, ${String(width)}`);
   }
-  const targetHeight = positive('targetHeight', options.targetHeight);
+  const targetHeight = reader.requiredPositive('targetHeight', options.targetHeight);
   if (targetHeight > height) {
-    throw refusedOption('targetHeight', targetHeight, `at most the height, ${String(height)}`);
+    throw reader.refused('targetHeight', targetHeight, `at most the height, ${String(height)}`);
   }
   // The weights BoxReducer sums: the constructor's counts along each axis, and a cell's sums, which reach width × height × 255 × 255 whatever the grid.
   if (!Number.isSafeInteger(width * height * WHOLE_CELL) || !Number.isSafeInteger(width * targetWidth) || !Number.isSafeInteger(height * targetHeight)) {
@@ -93,7 +86,7 @@ export const resampleRows = (rows: Iterable<Uint8Array>, options: ResampleRowsOp
   }
   // Past the weights check, a row of bits that is not a safe integer can only come of `components`.
   if (!Number.isSafeInteger(width * channels * bits)) {
-    throw refusedOption('components', components, `a count whose rows of ${String(width)} samples hold a safe integer of bits`);
+    throw reader.refused('components', components, `a count whose rows of ${String(width)} samples hold a safe integer of bits`);
   }
   const bytes = rowBytes(width, channels, bits);
   const grid: CellGrid = {
