@@ -1,5 +1,5 @@
 import type { StreamBytes } from '../object/publicObject.ts';
-import type { DecodedLzw } from './lzw.ts';
+import type { FilterOutput } from './boundedOutput.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -12,19 +12,19 @@ import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 import { atCuts, atEveryCut, cutPositions, outcome } from '../testing/streamCuts.ts';
 
-import { ascii85End, decodeAscii85 as decodeAscii85Into } from './ascii85.ts';
-import { asciiHexEnd, decodeAsciiHex as decodeAsciiHexInto } from './asciiHex.ts';
+import { decodeAscii85 as decodeAscii85Into } from './ascii85.ts';
+import { decodeAsciiHex as decodeAsciiHexInto } from './asciiHex.ts';
 import { BoundedOutput } from './boundedOutput.ts';
-import { decodeLzw as decodeLzwInto, decodeLzwWithEnd } from './lzw.ts';
-import { decodeRunLength as decodeRunLengthInto, runLengthEnd } from './runLength.ts';
+import { decodeLzw as decodeLzwInto } from './lzw.ts';
+import { decodeRunLength as decodeRunLengthInto } from './runLength.ts';
 
 const LIMIT = 1_048_576;
 
-const decodeAsciiHex = (data: Uint8Array, limit: number): Uint8Array => decodeAsciiHexInto(data, new BoundedOutput(limit, 'ASCIIHexDecode', undefined));
-const decodeAscii85 = (data: Uint8Array, limit: number): Uint8Array => decodeAscii85Into(data, new BoundedOutput(limit, 'ASCII85Decode', undefined));
-const decodeRunLength = (data: Uint8Array, limit: number): Uint8Array => decodeRunLengthInto(data, new BoundedOutput(limit, 'RunLengthDecode', undefined));
+const decodeAsciiHex = (data: Uint8Array, limit: number): Uint8Array => decodeAsciiHexInto(data, new BoundedOutput(limit, 'ASCIIHexDecode', undefined)).data;
+const decodeAscii85 = (data: Uint8Array, limit: number): Uint8Array => decodeAscii85Into(data, new BoundedOutput(limit, 'ASCII85Decode', undefined)).data;
+const decodeRunLength = (data: Uint8Array, limit: number): Uint8Array => decodeRunLengthInto(data, new BoundedOutput(limit, 'RunLengthDecode', undefined)).data;
 const decodeLzw = (data: Uint8Array, options: { readonly earlyChange: number; readonly maxOutputBytes: number }): Uint8Array =>
-  decodeLzwInto(data, { earlyChange: options.earlyChange, output: new BoundedOutput(options.maxOutputBytes, 'LZWDecode', undefined) });
+  decodeLzwInto(data, { earlyChange: options.earlyChange, output: new BoundedOutput(options.maxOutputBytes, 'LZWDecode', undefined) }).data;
 
 // ISO 32000-1:2008, 7.2.2, Table 1: NUL, HORIZONTAL TAB, LINE FEED, FORM FEED, CARRIAGE RETURN and SPACE.
 const WHITE_SPACE = ['\u0000', '\t', '\n', '\f', '\r', ' '] as const;
@@ -101,8 +101,8 @@ const lzwEncode = (data: Uint8Array, earlyChange: 0 | 1, clearWhenFull: boolean)
   return codes;
 };
 
-// A reference LZWDecode decoder (ISO 32000-1:2008, 7.4.4.2) that keeps each table entry as its own array and reads codes with division, written apart from decodeLzwWithEnd's flat tables; like it, it writes each code's bytes to the output at once, and its ParseError offset is the byte that ends the code.
-const referenceLzw = (data: Uint8Array, earlyChange: number, output: BoundedOutput): DecodedLzw => {
+// A reference LZWDecode decoder (ISO 32000-1:2008, 7.4.4.2) that keeps each table entry as its own array and reads codes with division, written apart from decodeLzw's flat tables; like it, it writes each code's bytes to the output at once, and its ParseError offset is the byte that ends the code.
+const referenceLzw = (data: Uint8Array, earlyChange: number, output: BoundedOutput): FilterOutput => {
   const early = earlyChange === 0 ? 0 : 1;
   const table: Array<Uint8Array> = Array.from({ length: 256 }, (_, byte) => Uint8Array.of(byte));
   table.push(new Uint8Array(), new Uint8Array());
@@ -148,7 +148,7 @@ const referenceLzw = (data: Uint8Array, earlyChange: number, output: BoundedOutp
 };
 
 // The outcome of an LZWDecode decoder writing to an output of `outputLimit` bytes under a processed-bytes meter of `meterLimit`, if any, and the bytes it wrote and left uncharged.
-const decodeLzwWith = (decode: (output: BoundedOutput) => DecodedLzw, outputLimit: number, meterLimit: number | undefined) => {
+const decodeLzwWith = (decode: (output: BoundedOutput) => FilterOutput, outputLimit: number, meterLimit: number | undefined) => {
   const output = new BoundedOutput(outputLimit, 'LZWDecode', meterLimit === undefined ? undefined : processedBytesBudget(meterLimit));
   return { result: outcome(() => decode(output)), written: output.length, uncharged: output.uncharged };
 };
@@ -444,16 +444,18 @@ describe('LZWDecode', () => {
 describe('where filtered data ends', () => {
   // ISO 32000-1:2008, 7.4.2 to 7.4.5: the end-of-data marker of each filter, and what follows it.
   it.each([
-    ['ASCIIHexDecode data at its >', asciiHexEnd, '41 42> EI', 6],
-    ['ASCIIHexDecode data with no >', asciiHexEnd, '41 42 EI', undefined],
-    ['ASCII85Decode data at its ~>', ascii85End, 'zz~> EI', 4],
-    ['ASCII85Decode data whose ~ no > follows', ascii85End, 'zz~ > EI', undefined],
-    ['ASCII85Decode data with no ~', ascii85End, 'zz EI', undefined],
-    ['RunLengthDecode data at its 128, stepping over a run that holds 128', runLengthEnd, '\u0001\u0080\u0080\u00ff\u0080\u0080 EI', 6],
-    ['RunLengthDecode data whose last run passes its end', runLengthEnd, '\u0005AB', undefined],
-    ['RunLengthDecode data with no 128', runLengthEnd, '\u0000A\u00ffB', undefined],
-  ] as const)('finds the end of %s', (_name, end, text, expected) => {
-    expect(end(latin1Bytes(text))).toBe(expected);
+    ['ASCIIHexDecode data at its >', decodeAsciiHexInto, '41 42> EI', 6],
+    ['ASCIIHexDecode data with no >', decodeAsciiHexInto, '41 42', undefined],
+    ['ASCII85Decode data at its ~>', decodeAscii85Into, 'zz~> EI', 4],
+    ['ASCII85Decode data whose ~ no > follows', decodeAscii85Into, 'zz~ > EI', undefined],
+    ['ASCII85Decode data with no ~', decodeAscii85Into, 'zz', undefined],
+    ['RunLengthDecode data at its 128, stepping over a run that holds 128', decodeRunLengthInto, '\u0001\u0080\u0080\u00ff\u0080\u0080 EI', 6],
+    ['RunLengthDecode data with no 128', decodeRunLengthInto, '\u0000A\u00ffB', undefined],
+  ] as const)('finds the end of %s, from one array and from every split of it', (_name, decoder, text, expected) => {
+    const bytes = latin1Bytes(text);
+    for (const input of [bytes, ...atEveryCut(bytes)]) {
+      expect(decoder(input, new BoundedOutput(LIMIT, 'the filter', undefined)).end).toBe(expected);
+    }
   });
 
   it('finds the end of LZWDecode data after the byte that holds the end of its EOD code, and none without one', () => {
@@ -475,7 +477,7 @@ describe('where filtered data ends', () => {
     ]);
     expect(
       [Uint8Array.of(...three, 0x20, 0x45), four, unended].map(data => {
-        const { data: decoded, end } = decodeLzwWithEnd(data, { earlyChange: 1, output: new BoundedOutput(LIMIT, 'LZWDecode', undefined) });
+        const { data: decoded, end } = decodeLzwInto(data, { earlyChange: 1, output: new BoundedOutput(LIMIT, 'LZWDecode', undefined) });
         return [new TextDecoder('latin1').decode(decoded), end];
       }),
     ).toStrictEqual([
@@ -560,7 +562,7 @@ describe('properties', () => {
     const budget = fc.option(fc.nat(16_000), { nil: undefined });
     await fc.assert(
       fc.property(fc.oneof(encoded, random), cutPositions, limit, budget, ({ data, earlyChange }, cuts, outputLimit, meterLimit) => {
-        expect(decodeLzwWith(output => decodeLzwWithEnd(atCuts(data, cuts), { earlyChange, output }), outputLimit, meterLimit)).toStrictEqual(
+        expect(decodeLzwWith(output => decodeLzwInto(atCuts(data, cuts), { earlyChange, output }), outputLimit, meterLimit)).toStrictEqual(
           decodeLzwWith(output => referenceLzw(data, earlyChange, output), outputLimit, meterLimit),
         );
       }),
@@ -579,7 +581,7 @@ const expectSpanLimits = <T>(read: (limit: number, budget?: number) => ReturnTyp
 };
 
 const readAsciiHexSpans = (data: StreamBytes, limit = LIMIT, budget?: number) =>
-  readSpans('ASCIIHexDecode', output => decodeAsciiHexInto(data, output), limit, budget);
+  readSpans('ASCIIHexDecode', output => decodeAsciiHexInto(data, output).data, limit, budget);
 
 describe('segmented AsciiHex', () => {
   it('preserves pairs, whitespace, EOD and an odd final digit at every cut', () => {
@@ -614,7 +616,7 @@ describe('segmented AsciiHex', () => {
 });
 
 const readAscii85Spans = (data: StreamBytes, limit = LIMIT, budget?: number) =>
-  readSpans('ASCII85Decode', output => decodeAscii85Into(data, output), limit, budget);
+  readSpans('ASCII85Decode', output => decodeAscii85Into(data, output).data, limit, budget);
 
 describe('segmented Ascii85', () => {
   it('preserves groups, z, a partial group and a split terminator at every cut', () => {
@@ -650,7 +652,7 @@ describe('segmented Ascii85', () => {
 });
 
 const readRunLengthSpans = (data: StreamBytes, limit = LIMIT, budget?: number) =>
-  readSpans('RunLengthDecode', output => decodeRunLengthInto(data, output), limit, budget);
+  readSpans('RunLengthDecode', output => decodeRunLengthInto(data, output).data, limit, budget);
 
 describe('segmented RunLength', () => {
   it('preserves literal and repeated runs and EOD at every cut', () => {
@@ -706,7 +708,7 @@ describe('segmented RunLength', () => {
 });
 
 const readLzwSpans = (data: StreamBytes, earlyChange: number, limit = LIMIT, budget?: number) =>
-  readSpans('LZWDecode', output => decodeLzwWithEnd(data, { earlyChange, output }), limit, budget);
+  readSpans('LZWDecode', output => decodeLzwInto(data, { earlyChange, output }), limit, budget);
 
 describe('segmented Lzw', () => {
   it.each([0, 1] as const)('preserves split codes and EOD with EarlyChange %i at every cut', earlyChange => {

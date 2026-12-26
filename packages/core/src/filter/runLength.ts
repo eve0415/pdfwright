@@ -1,64 +1,14 @@
-import type { ByteView } from '../object/spanView.ts';
-import type { SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../object/streamBytes.ts';
-import type { BoundedOutput } from './boundedOutput.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
+import type { BoundedOutput, FilterOutput } from './boundedOutput.ts';
 
-import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { truncatedInputError } from '../error/truncatedInput.ts';
 import { SpanCursor } from '../object/spanCursor.ts';
-import { byteAt } from '../object/spanView.ts';
-
-/** Where RunLengthDecode data ends: the offset after its EOD byte 128, found by stepping over the runs, or undefined where none comes (ISO 32000-1:2008, 7.4.5). */
-export const runLengthEnd = (data: ByteView): number | undefined => {
-  let position = 0;
-  while (position < data.length) {
-    const length = byteAt(data, position) ?? 128;
-    if (length === 128) {
-      return position + 1;
-    }
-    position += length < 128 ? length + 2 : 2;
-  }
-  return undefined;
-};
 
 /**
- * Decodes RunLengthDecode data into `output`, which refuses output past its limit; ParseError for a run the data ends inside.
+ * Decodes RunLengthDecode data into `output`, which refuses output past its limit; ParseError for a run the data ends inside. `end` is the offset after the EOD byte 128.
  * ISO 32000-1:2008, 7.4.5: a length byte of 0 to 127 copies the next length + 1 bytes, 129 to 255 repeats the next byte 257 - length times, and 128 marks EOD.
  */
-export const decodeRunLength = (data: StreamBytes, output: BoundedOutput): Uint8Array<ArrayBuffer> => {
-  if (isUint8Array(data)) {
-    return decodeRunLengthArray(data, output);
-  }
-  readRunLengthSpans(data, output);
-  return output.toUint8Array();
-};
-
-const decodeRunLengthArray = (data: Uint8Array, output: BoundedOutput): Uint8Array<ArrayBuffer> => {
-  let position = 0;
-  while (position < data.length) {
-    const length = data[position] ?? 128;
-    if (length === 128) {
-      break;
-    }
-    if (length < 128) {
-      if (position + 1 + length + 1 > data.length) {
-        throw truncatedInputError('RunLengthDecode data ends inside a literal run', position);
-      }
-      output.pushBytes(data.subarray(position + 1, position + 2 + length));
-      position += length + 2;
-    } else {
-      if (position + 1 >= data.length) {
-        throw truncatedInputError('RunLengthDecode data ends inside a repeated run', position);
-      }
-      const byte = data[position + 1] ?? 0;
-      output.pushRepeated(byte, 257 - length);
-      position += 2;
-    }
-  }
-  return output.toUint8Array();
-};
-
-// ISO 32000-1:2008, 7.4.5: a literal run is complete only when all of its data bytes are present.
-const readRunLengthSpans = (data: SegmentedStreamBytes | SourceStreamBytes, output: BoundedOutput): void => {
+export const decodeRunLength = (data: StreamBytes, output: BoundedOutput): FilterOutput => {
   const cursor = new SpanCursor(data);
   while (cursor.remaining > 0) {
     const base = cursor.position;
@@ -67,9 +17,10 @@ const readRunLengthSpans = (data: SegmentedStreamBytes | SourceStreamBytes, outp
     while (position < span.length) {
       const header = span[position++] ?? 128;
       if (header === 128) {
-        return;
+        return { data: output.toUint8Array(), end: base + position };
       }
       if (header < 128) {
+        // ISO 32000-1:2008, 7.4.5: a literal run is complete only when all of its data bytes are present.
         const length = header + 1;
         const end = position + length;
         if (end <= span.length) {
@@ -91,4 +42,5 @@ const readRunLengthSpans = (data: SegmentedStreamBytes | SourceStreamBytes, outp
       }
     }
   }
+  return { data: output.toUint8Array(), end: undefined };
 };

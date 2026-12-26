@@ -1,5 +1,5 @@
 {
-  "revision": 97,
+  "revision": 98,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -383,6 +383,7 @@
     "decodeStream.missingEndobj": 442,
     "get.compressedFromSpare": 264,
     "encodedStream.unknownFilter": 2084,
-    "glyphOutlineReader.narrowedDecode": 8920
+    "glyphOutlineReader.narrowedDecode": 8920,
+    "decodeStream.refusedPredictor": 1671
   }
 }

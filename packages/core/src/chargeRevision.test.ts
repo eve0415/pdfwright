@@ -73,6 +73,7 @@ const expectedInputs = {
   twoObjectStreamsSource: 'f3de15ed1191d56a09ce62e5a463f06f0696a3c2e98241b1e12aa6a6bae944d6',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
   unknownFilterSource: 'b454bf4a8ee3239cb575a848c48e6a4eda71e51651fe4726050f0b50cec94a10',
+  refusedPredictorSource: 'd812d9035f0af286070888c3df593eff7ac5c414f99cef7de62ce57aba84afa7',
   arrayFilterObjectStreamSource: '53e853232b0829b90ba843df90987243e1f6354d33ef818741971c28d9b380cf',
   arrayFilterFontSource: 'd5b38a810e76a2bc4ae283e5005b7ab98194ec805183398b4d305a444edec975',
   imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
@@ -1074,6 +1075,10 @@ const arrayFilterObjectStreamSource = (): Uint8Array<ArrayBuffer> =>
       ],
     },
   ]).bytes;
+
+// A FlateDecode stream whose TIFF predictor declares no colour component, which ISO 32000-1:2008, 7.4.4.3, Table 8 does not allow.
+const refusedPredictorSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [{ number: 10, body: flate('/DecodeParms<</Predictor 2/Colors 0>>', PAYLOAD) }]);
 
 // A Flate DeviceRGB image of 128 by 128 samples with a PNG predictor (ISO 32000-1:2008, 7.4.4.4), each row tagged None, whose rows, which decoding charges 98,432 bytes for, cost more to read than loading the file does.
 const imageRowsSource = (): Uint8Array<ArrayBuffer> =>
@@ -3824,6 +3829,7 @@ const inputs = {
   twoObjectStreamsSource: twoObjectStreamsSource(),
   filtersSource: filtersSource(),
   unknownFilterSource: unknownFilterSource(),
+  refusedPredictorSource: refusedPredictorSource(),
   arrayFilterObjectStreamSource: arrayFilterObjectStreamSource(),
   arrayFilterFontSource: arrayFilterFontSource(trueTypeProgram()),
   imageRowsSource: imageRowsSource(),
@@ -4903,6 +4909,18 @@ const chargeMeasurements = () => {
       ]),
     ),
     'contentStreams.unfiltered': () => charged(inputs.filtersSource, document => document.page(0).contentStreams()),
+    'decodeStream.refusedPredictor': () =>
+      charged(inputs.refusedPredictorSource, document => {
+        try {
+          document.decodeStream(pdfReference(10, 0));
+        } catch (error: unknown) {
+          if (error instanceof ParseError && error.reason === 'stream-filter') {
+            return;
+          }
+          throw error;
+        }
+        throw new Error('the predictor parameters must be refused');
+      }),
     'decodeStream.wrongLength': () => charged(inputs.wrongLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.blankRun': () => charged(inputs.blankRunSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.keywordBlanks': () => charged(inputs.keywordBlanksSource, document => document.decodeStream(pdfReference(4, 0))),

@@ -1,6 +1,7 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { StreamFilter } from '../../filter/decodeStream.ts';
-import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { Deref } from '../../filter/filterPlan.ts';
+import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
 
 import { ParseError } from '../../error/parseError.ts';
@@ -129,8 +130,6 @@ export interface ImageEntries extends Omit<ImageDescription, 'stream' | 'mask' |
 
 /** What reading an image's dictionary gives: its entries, or the first of its filters that cannot be decoded, judged before its grid is read, since an image behind one, such as JPXDecode, may omit what the rest of its dictionary would need (8.9.5, Table 89). */
 export type ImageRead = ImageEntries | { readonly kind: 'undecodable'; readonly filter: string };
-
-type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
 const derefOf =
   (document: DocumentInternals): Deref =>

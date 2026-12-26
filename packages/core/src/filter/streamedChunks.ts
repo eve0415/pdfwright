@@ -1,43 +1,35 @@
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
-import type { FlateWarning } from '../flate/inflate.ts';
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { StreamFilter } from './decodeStream.ts';
+import type { DecoderStep, Deref, PlannedFilter } from './filterPlan.ts';
 import type { PredictorParameters } from './predictor.ts';
 
 import { allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { truncatedInputError } from '../error/truncatedInput.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { updateAdler32 } from '../flate/adler32.ts';
 import { ChunkedInflateOutput } from '../flate/chunkedInflateOutput.ts';
 import { huffmanEntry } from '../flate/huffman.ts';
-import { decodeCompressedChunks, dynamicTrees, fixedTrees, inflateStreamChunksOnce } from '../flate/inflate.ts';
+import { checkZlibHeader, decodeCompressedChunks, inflateStreamChunksOnce, readBlockHeader, trailerFindings } from '../flate/inflate.ts';
 import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from '../flate/tables.ts';
-import { nameIs } from '../object/nameBytes.ts';
-import { pdfName } from '../object/pdfObject.ts';
-import { isSourceStreamBytes, streamSpans } from '../object/streamBytes.ts';
-import { isWhitespace } from '../parse/characterClass.ts';
+import { eachStreamSpan } from '../object/streamBytes.ts';
+import { hexValue, isWhitespace } from '../parse/characterClass.ts';
 
+import { finalAscii85Group, writeAscii85Group } from './ascii85.ts';
 import { MAX_FILTER_STAGES } from './decodeStream.ts';
-import { predictorRowBytes, undoPngBytes, undoTiffComponents, validatePredictor, wholeTiffComponents } from './predictor.ts';
-
-type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
-
-/** Where decoding counts the bytes it holds: `reserve` refuses bytes that do not fit before counting any of them, and `release` gives back bytes a reservation counted. */
-export interface ChunkMemory {
-  reserve(bytes: number): void;
-  release(bytes: number): void;
-}
+import { cryptError, flateWarning, integerParameter, planFilters, predictorParameters, unsupportedFilter } from './filterPlan.ts';
+import { LZW_EOD, LzwTable } from './lzw.ts';
+import { predictorRowBytes, undoPngBytes, undoTiffComponents, wholeTiffComponents } from './predictor.ts';
 
 /** What decoding a chain as a stream charges and reserves, and how its decode parameters are read. */
 export interface StreamedChunksOptions {
   /** Charged the byte length of each chunk a stage yields, before it yields it; the caller charges the encoded bytes. */
   readonly meter: WorkMeter;
   /** Where each stage's working bytes and the rows a predictor keeps are reserved while the chunks are read; returning the generator releases them. */
-  readonly memory: ChunkMemory;
+  readonly memory: HeldCount;
   /** Follows an indirect reference in a filter's decode parameters, one step. */
   readonly deref: Deref;
   /** Receives the FlateDecode trailer warnings decodeStream reports, of each stage that has read all of its input, in chain order when the chunks end, are returned or throw. */
@@ -218,7 +210,7 @@ interface PendingEnd {
 /** What a stage charges, reserves and reports to. */
 interface StageContext {
   readonly meter: WorkMeter;
-  readonly memory: ChunkMemory;
+  readonly memory: HeldCount;
   readonly maxPredictorRowBytes: number;
   readonly readOn: () => boolean;
   /** The warnings each stage has reported, one array for each stage in chain order, since the stages are made in that order, so that they go to `warn` in chain order whichever stage reaches the end of its input first. */
@@ -293,19 +285,6 @@ const stage = (
 };
 
 // ISO 32000-1:2008, 7.4.2: white space is ignored, > is EOD, any other character that is not a hexadecimal digit is an error, and an odd final digit is followed by a 0.
-const hexValue = (byte: number): number => {
-  if (byte >= 0x30 && byte <= 0x39) {
-    return byte - 0x30;
-  }
-  if (byte >= 0x41 && byte <= 0x46) {
-    return byte - 0x37;
-  }
-  if (byte >= 0x61 && byte <= 0x66) {
-    return byte - 0x57;
-  }
-  return -1;
-};
-
 const asciiHex = function* (source: ByteSource, writer: ChunkWriter): Generator<Uint8Array> {
   let high = -1;
   for (let byte = source.byte(); byte !== undefined && byte !== 0x3e; byte = source.byte()) {
@@ -331,14 +310,6 @@ const asciiHex = function* (source: ByteSource, writer: ChunkWriter): Generator<
   }
 };
 
-// The first `count` bytes of a group's value, most significant first.
-const GROUP_PLACES = [16_777_216, 65_536, 256, 1];
-const writeGroup = (writer: ChunkWriter, value: number, count: number): void => {
-  for (let index = 0; index < count; index++) {
-    writer.push(Math.floor(value / (GROUP_PLACES[index] ?? 1)) % 256);
-  }
-};
-
 // ISO 32000-1:2008, 7.4.3: ! through u carry base-85 digits, z stands for four zero bytes outside a group, ~ ends the data, white space is ignored, and no group, the padded final group included, exceeds 2^32 - 1.
 const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<Uint8Array> {
   let value = 0;
@@ -352,7 +323,7 @@ const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<U
       if (digits !== 0) {
         throw new ParseError('ASCII85Decode data holds z inside a group', source.consumed - 1, 'stream-data');
       }
-      writeGroup(writer, 0, 4);
+      writeAscii85Group(writer, 0, 4);
     } else {
       if (byte < 0x21 || byte > 0x75) {
         throw new ParseError('ASCII85Decode data holds a character outside ! to u', source.consumed - 1, 'stream-data');
@@ -363,7 +334,7 @@ const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<U
         if (value > 0xff_ff_ff_ff) {
           throw new ParseError('an ASCII85Decode group exceeds 2^32 - 1', source.consumed - 1, 'stream-data');
         }
-        writeGroup(writer, value, 4);
+        writeAscii85Group(writer, value, 4);
         value = 0;
         digits = 0;
       }
@@ -375,34 +346,11 @@ const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<U
   if (digits === 0) {
     return;
   }
-  // A final group with no ~ after it is a group the data ends inside; one that ~ closes is the encoder's.
-  const groupError = (message: string, offset: number): ParseError =>
-    byte === undefined ? truncatedInputError(message, offset) : new ParseError(message, offset, 'stream-data');
   // decodeStream gives the length of the whole input as the offset of an error in the final group, which the stream's own data is read on for; after another filter, the offset is the length read up to the end of data.
   if (source.ownData) {
     source.drain();
   }
-  if (byte === undefined) {
-    // An open group above 2^32 - 1 even when completed with !, the lowest digit, is corrupt whatever follows it.
-    let lowest = value;
-    for (let index = digits; index < 5; index++) {
-      lowest *= 85;
-    }
-    if (lowest > 0xff_ff_ff_ff) {
-      throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', source.consumed, 'stream-data');
-    }
-  }
-  if (digits === 1) {
-    throw groupError('the final ASCII85Decode group holds only one character', source.consumed);
-  }
-  // A final group of n + 1 characters stands for n bytes, padded with u, the highest digit.
-  for (let index = digits; index < 5; index++) {
-    value = value * 85 + 84;
-  }
-  if (value > 0xff_ff_ff_ff) {
-    throw groupError('the final ASCII85Decode group exceeds 2^32 - 1', source.consumed);
-  }
-  writeGroup(writer, value, digits - 1);
+  writeAscii85Group(writer, finalAscii85Group(value, digits, byte !== undefined, source.consumed), digits - 1);
 };
 
 // ISO 32000-1:2008, 7.4.5: a length byte of 0 to 127 copies the next length + 1 bytes, 129 to 255 repeats the next byte 257 - length times, and 128 is EOD; a literal run is written only once all of its bytes are present.
@@ -439,70 +387,24 @@ const runLength = function* (source: ByteSource, writer: ChunkWriter): Generator
   }
 };
 
-const CLEAR = 256;
-const EOD = 257;
-const LZW_CODES = 4096;
-
-/**
- * ISO 32000-1:2008, 7.4.4.2: codes of 9 to 12 bits, most significant bit first, 256 clears the table and 257 is EOD; with EarlyChange 1 (Table 8) the code length grows one code early.
- * Each table entry is the entry before it and one byte, so the table holds a prefix code, the appended byte, the first byte and the length of each of its 4,096 entries, and an entry is written backwards from them.
- */
+// ISO 32000-1:2008, 7.4.4.2: codes of 9 to 12 bits, most significant bit first, and 257 is EOD.
 const lzw = function* (source: ByteSource, writer: ChunkWriter, earlyChange: number): Generator<Uint8Array> {
-  const early = earlyChange === 0 ? 0 : 1;
-  const prefix = new Uint16Array(LZW_CODES);
-  const suffix = new Uint8Array(LZW_CODES);
-  const first = new Uint8Array(LZW_CODES);
-  const lengths = new Uint16Array(LZW_CODES);
-  for (let code = 0; code < 256; code++) {
-    suffix[code] = code;
-    first[code] = code;
-    lengths[code] = 1;
-  }
-  const entry = new Uint8Array(LZW_CODES);
-  let size = 258;
-  let width = 9;
+  const table = new LzwTable(earlyChange);
   let buffer = 0;
   let bits = 0;
-  let previous = -1;
   for (let byte = source.byte(); byte !== undefined; byte = source.byte()) {
     buffer = buffer * 256 + byte;
     bits += 8;
     // The buffer holds fewer than 12 + 8 bits, so integer shifts read it exactly.
-    while (bits >= width) {
-      const code = buffer >>> (bits - width);
-      bits -= width;
+    while (bits >= table.width) {
+      bits -= table.width;
+      const code = buffer >>> bits;
       buffer &= (1 << bits) - 1;
-      if (code === EOD) {
+      if (code === LZW_EOD) {
         return;
       }
-      if (code === CLEAR) {
-        size = 258;
-        width = 9;
-        previous = -1;
-        continue;
-      }
-      // A code one past the table is the one this step defines: the previous entry followed by its own first byte.
-      if (code > size || (code === size && previous < 0)) {
-        throw new ParseError('LZWDecode data holds a code that is not in the table', source.consumed - 1, 'stream-data');
-      }
-      if (previous >= 0 && size < LZW_CODES) {
-        prefix[size] = previous;
-        suffix[size] = first[code < size ? code : previous] ?? 0;
-        first[size] = first[previous] ?? 0;
-        lengths[size] = (lengths[previous] ?? 0) + 1;
-        size++;
-      }
-      const length = lengths[code] ?? 0;
-      let link = code;
-      for (let at = length - 1; at >= 0; at--) {
-        entry[at] = suffix[link] ?? 0;
-        link = prefix[link] ?? 0;
-      }
-      writer.write(entry, 0, length);
-      previous = code;
-      if (size + early >= 1 << width && width < 12) {
-        width++;
-      }
+      const length = table.read(code, source.consumed - 1);
+      writer.write(table.entry, 0, length);
       if (writer.pending) {
         yield* writer.ready();
       }
@@ -582,70 +484,41 @@ class SourceBits {
   }
 }
 
-const FLATE_WARNINGS = {
-  'trailing-data': 'flate-trailing-data',
-  'truncated-trailer': 'flate-truncated-trailer',
-  'checksum-mismatch': 'flate-checksum-mismatch',
-} as const;
-
-// The warning decodeStream reports for an inflater's trailer finding.
-const flateWarning = ({ code, offset }: FlateWarning): LoadWarning => ({
-  code: FLATE_WARNINGS[code],
-  detail: `FlateDecode data: ${code} at byte ${String(offset)}`,
-});
-
-// RFC 1950, 2.2: the four-byte Adler-32 of the inflated data, most significant byte first, follows the deflate blocks; decodeStream warns about a missing or wrong one and about bytes after it, in that order.
+// RFC 1950, 2.2: the four-byte Adler-32 of the inflated data, most significant byte first, follows the deflate blocks. It is read, and one byte past it, before trailerFindings judges it.
 const readTrailer = (reader: SourceBits, checksum: number, warnings: Array<LoadWarning>): void => {
   reader.alignByte();
   const offset = reader.bitPosition / 8 + 2;
   let expected = 0;
-  for (let index = 0; index < 4; index++) {
+  let following = 0;
+  for (; following < 4; following++) {
     const byte = reader.byte();
     if (byte === undefined) {
-      warnings.push(flateWarning({ code: 'truncated-trailer', offset }));
-      return;
+      break;
     }
     expected = expected * 256 + byte;
   }
-  if (expected !== checksum) {
-    warnings.push(flateWarning({ code: 'checksum-mismatch', offset }));
+  if (following === 4 && reader.byte() !== undefined) {
+    following++;
   }
-  if (reader.byte() !== undefined) {
-    warnings.push(flateWarning({ code: 'trailing-data', offset: offset + 4 }));
-  }
+  warnings.push(...trailerFindings(offset, following, () => expected === checksum).map(flateWarning));
 };
 
-// RFC 1950, 2.2 and RFC 1951, 3.2.3 to 3.2.7, for a FlateDecode stage that reads the chunks of the stage before it, with inflate.ts's block decoder and output; a failure yields what was inflated before it, as inflateStreamChunksOnce does.
+// RFC 1950, 2.2 and RFC 1951, 3.2.3 to 3.2.7, for a FlateDecode stage that reads the chunks of the stage before it, with inflate.ts's header reader, block decoder and output; a failure yields what was inflated before it, as inflateStreamChunksOnce does.
 const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>, stops: Pick<WorkMeter, 'poll'>): Generator<Uint8Array> {
   const cmf = source.byte();
   const flg = source.byte();
-  if (cmf === undefined || flg === undefined) {
-    throw truncatedInputError('truncated zlib header', source.consumed);
-  }
-  if ((cmf & 15) !== 8 || cmf >>> 4 > 7 || (cmf * 256 + flg) % 31 !== 0) {
-    throw new ParseError('invalid zlib header', 0, 'stream-data');
-  }
-  if ((flg & 0x20) !== 0) {
-    throw new UnsupportedFeatureError('preset dictionaries are unsupported');
-  }
+  checkZlibHeader(source.consumed, cmf ?? 0, flg ?? 0);
   const reader = new SourceBits(source, 2);
   const output = new ChunkedInflateOutput(Number.MAX_SAFE_INTEGER, stops);
   let checksum = 1;
   try {
-    let last = 0;
-    while (last === 0) {
-      last = reader.readBits(1);
-      const blockType = reader.readBits(2);
-      if (blockType === 0) {
-        // RFC 1951, 3.2.4: a stored block is byte-aligned, and LEN is checked against its complement NLEN; the bytes present are kept before a missing one is reported.
-        reader.alignByte();
-        const length = reader.readBits(16);
-        const complement = reader.readBits(16);
-        if (((length ^ complement) & 0xff_ff) !== 0xff_ff) {
-          throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8), 'stream-data');
-        }
+    let final = false;
+    while (!final) {
+      const block = readBlockHeader(reader, 'oversubscribed');
+      ({ final } = block);
+      if (block.type === 0) {
         // The bit buffer is empty after NLEN: it holds at most 16 bits after aligning, and filling it reads no byte past the bits a read needs.
-        let remaining = length;
+        let remaining = block.length;
         while (remaining > 0) {
           const bytes = source.take(Math.min(remaining, CHUNK));
           if (bytes.length === 0) {
@@ -658,13 +531,11 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>, sto
             yield chunk;
           }
         }
-      } else if (blockType === 1 || blockType === 2) {
-        for (const chunk of decodeCompressedChunks(reader, output, blockType === 1 ? fixedTrees() : dynamicTrees(reader, 'oversubscribed'))) {
+      } else {
+        for (const chunk of decodeCompressedChunks(reader, output, block.trees)) {
           checksum = updateAdler32(checksum, chunk);
           yield chunk;
         }
-      } else {
-        throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
       output.endBlock();
     }
@@ -672,13 +543,7 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>, sto
     if (error instanceof ResourceLimitError) {
       throw error;
     }
-    for (let chunk = output.take(); chunk !== undefined; chunk = output.take()) {
-      yield chunk;
-    }
-    const rest = output.finish();
-    if (rest.length > 0) {
-      yield rest;
-    }
+    yield* output.unyielded();
     throw error;
   }
   const rest = output.finish();
@@ -689,7 +554,7 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>, sto
   readTrailer(reader, checksum, warnings);
 };
 
-const reserveRows = (memory: ChunkMemory, bytes: number): void => {
+const reserveRows = (memory: HeldCount, bytes: number): void => {
   if (!Number.isSafeInteger(bytes)) {
     throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
   }
@@ -714,10 +579,10 @@ const rowBufferPeak = (size: number): number => {
 /** A row buffer that grows towards `size` only as far as the bytes read need, reserving against `memory` what it holds, the old buffer included while it is copied. */
 class RowBuffer {
   bytes: Uint8Array = EMPTY;
-  private readonly memory: ChunkMemory;
+  private readonly memory: HeldCount;
   private readonly size: number;
 
-  constructor(memory: ChunkMemory, size: number) {
+  constructor(memory: HeldCount, size: number) {
     this.memory = memory;
     this.size = size;
   }
@@ -746,7 +611,7 @@ class RowBuffer {
  * Each byte is undone in place in the tagged row as it arrives, from the bytes before it and the row above, and written, so that the work done is proportional to the bytes read, however long the row; a partial last row is undone as far as it goes, as decodeStream's predictor does, and a tag is checked as soon as it arrives, even when no byte follows it.
  * The tagged row grows as its bytes arrive and the row above is kept from the end of the first whole row, so that a long row of which only part arrives holds only that part.
  */
-const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: ChunkMemory): Generator<Uint8Array> {
+const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: HeldCount): Generator<Uint8Array> {
   const size = predictorRowBytes(parameters);
   const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
   const taggedRow = new RowBuffer(memory, size + 1);
@@ -797,7 +662,7 @@ const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: 
 };
 
 // ISO 32000-1:2008, 7.4.4.4, NOTE 1: TIFF Predictor 2 predicts each colour component from the same component of the sample to its left. Each component is undone as its last bit arrives and written, so that the work done is proportional to the bytes read, however long the row; a partial last row is undone as far as its whole components go, as decodeStream's predictor does, and the bytes of a row grow as they arrive.
-const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: ChunkMemory): Generator<Uint8Array> {
+const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: HeldCount): Generator<Uint8Array> {
   const { colors, bitsPerComponent: bits } = parameters;
   const size = predictorRowBytes(parameters);
   const buffer = new RowBuffer(memory, size);
@@ -836,9 +701,8 @@ const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters:
   }
 };
 
-// ISO 32000-1:2008, 7.4.4.4, Table 10: predictor 2 is TIFF and 10 or more PNG; decodeStream checks the parameters of any other predictor after decoding the filter's data, and the predictor's stage checks them before it reads any of that data, as a filter refused for its parameters reads none of its input.
+// ISO 32000-1:2008, 7.4.4.4, Table 10: predictor 2 is TIFF and 10 or more PNG.
 const predicted = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, context: StageContext): Generator<Uint8Array> {
-  validatePredictor(parameters);
   const size = predictorRowBytes(parameters);
   if (size > context.maxPredictorRowBytes) {
     throw new ResourceLimitError(
@@ -849,102 +713,11 @@ const predicted = function* (source: ByteSource, writer: ChunkWriter, parameters
   yield* parameters.predictor === 2 ? tiffRows(source, writer, parameters, context.memory) : pngRows(source, writer, parameters, context.memory);
 };
 
-// The decode parameters each filter reads, in the order it reads them: ISO 32000-1:2008, 7.4.4.3, Table 8 for FlateDecode and LZWDecode, and 7.4.10, Table 14 for Crypt; decodeStream reads the same.
-const PREDICTOR_KEYS = ['Predictor', 'Colors', 'BitsPerComponent', 'Columns'];
-const DECODER_KEYS: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
-  ['FlateDecode', PREDICTOR_KEYS],
-  ['LZWDecode', ['EarlyChange', ...PREDICTOR_KEYS]],
-  ['ASCIIHexDecode', []],
-  ['ASCII85Decode', []],
-  ['RunLengthDecode', []],
-  ['Crypt', ['Name']],
-]);
-
-type DecoderValues = ReadonlyMap<string, PdfObject | undefined>;
-
-interface PlannedFilter {
-  readonly name: string;
-  readonly values: DecoderValues;
-}
-
-// ISO 32000-1:2008, 7.4.10, Table 14: Name defaults to Identity, and 7.6.5, Table 26: Identity passes the data through unchanged; 7.3.9: a null value is the same as omitting the entry.
-const cryptFilter = (name: PdfObject | undefined): 'identity' | 'other' | 'not-a-name' => {
-  if (name === undefined || name.kind === 'null') {
-    return 'identity';
-  }
-  if (name.kind !== 'name') {
-    return 'not-a-name';
-  }
-  return nameIs(name.bytes, 'Identity') ? 'identity' : 'other';
-};
-
-const integerOrAbsent = (value: PdfObject | undefined): boolean => value === undefined || value.kind === 'null' || value.kind === 'integer';
-
-/**
- * Reads through `deref`, in chain order and before any filter runs, the decode parameters each filter reads, stopping after the first filter decodeStream refuses: a Crypt filter after the first (ISO 32000-1:2008, 7.4.10), an unknown filter, a decode parameter that is not an integer, or a Crypt filter that needs decryption.
- */
-const planFilters = (filters: ReadonlyArray<StreamFilter>, deref: Deref): ReadonlyArray<PlannedFilter | ParseError> => {
-  const planned: Array<PlannedFilter | ParseError> = [];
-  for (const [index, { name, parameters }] of filters.entries()) {
-    if (name === 'Crypt' && index !== 0) {
-      planned.push(new ParseError('the Crypt filter is not the first filter', 0, 'stream-filter'));
-      break;
-    }
-    const keys = DECODER_KEYS.get(name);
-    const values: DecoderValues = new Map((keys ?? []).map(key => [key, deref(parameters?.get(pdfName(key).bytes))]));
-    planned.push({ name, values });
-    const refused = name === 'Crypt' ? cryptFilter(values.get('Name')) !== 'identity' : [...values.values()].some(value => !integerOrAbsent(value));
-    if (keys === undefined || refused) {
-      break;
-    }
-  }
-  return planned;
-};
-
-const integerParameter = (values: DecoderValues, key: string, fallback: number): number => {
-  const value = values.get(key);
-  if (!integerOrAbsent(value)) {
-    throw new ParseError(`the decode parameter ${key} is not an integer`, 0, 'stream-filter');
-  }
-  return value?.kind === 'integer' ? value.value : fallback;
-};
-
-// ISO 32000-1:2008, 7.4.4.3, Table 8: Predictor defaults to 1, Colors to 1, BitsPerComponent to 8 and Columns to 1.
-const predictorParameters = (values: DecoderValues): PredictorParameters => ({
-  predictor: integerParameter(values, 'Predictor', 1),
-  colors: integerParameter(values, 'Colors', 1),
-  bitsPerComponent: integerParameter(values, 'BitsPerComponent', 8),
-  columns: integerParameter(values, 'Columns', 1),
-});
-
-const cryptError = (values: DecoderValues): Error | undefined => {
-  const filter = cryptFilter(values.get('Name'));
-  if (filter === 'not-a-name') {
-    return new ParseError('the Crypt filter Name is not a name', 0, 'stream-filter');
-  }
-  // Every other crypt filter needs the document's security handler.
-  return filter === 'other' ? new UnsupportedFeatureError('the Crypt filter needs decryption, which pdfwright does not perform', 'crypt-filter') : undefined;
-};
-
 /** The input of the next stage: the stream's encoded data, or the chunks the stage before it yields. */
 type StageInput = { readonly kind: 'raw'; readonly data: StreamBytes } | { readonly kind: 'chunks'; readonly chunks: Generator<Uint8Array> };
 
-// The stream's own data, a span at a time; data still in a source read in pages is read a page at a time as the next stage asks for it.
-const rawChunks = function* (data: StreamBytes): Generator<Uint8Array> {
-  if (isSourceStreamBytes(data)) {
-    for (let index = 0; index < data.spanCount; index++) {
-      yield data.span(index);
-    }
-    return;
-  }
-  for (const span of streamSpans(data)) {
-    if (span.length > 0) {
-      yield span;
-    }
-  }
-};
-
-const sourceOf = (input: StageInput): ByteSource => (input.kind === 'raw' ? new ByteSource(rawChunks(input.data), true) : new ByteSource(input.chunks, false));
+const sourceOf = (input: StageInput): ByteSource =>
+  input.kind === 'raw' ? new ByteSource(eachStreamSpan(input.data), true) : new ByteSource(input.chunks, false);
 
 // A stage that throws `error` before reading its input.
 const refused = (input: StageInput, error: Error, context: StageContext): StageInput => {
@@ -963,18 +736,14 @@ interface LzwFlateSettings {
   readonly parameters: PredictorParameters;
 }
 
-/** A FlateDecode or LZWDecode filter's EarlyChange and predictor, read in decodeStream's order, which checks a PNG predictor's parameters before decoding the filter's data and any other predictor's after. */
-const lzwFlateSettings = (step: PlannedFilter): LzwFlateSettings => {
+/** A FlateDecode or LZWDecode filter's EarlyChange and predictor, read in decodeStream's order. */
+const lzwFlateSettings = (step: DecoderStep): LzwFlateSettings => {
   const earlyChange = step.name === 'LZWDecode' ? integerParameter(step.values, 'EarlyChange', 1) : 1;
-  const parameters = predictorParameters(step.values);
-  if (parameters.predictor >= 10) {
-    validatePredictor(parameters);
-  }
-  return { earlyChange, parameters };
+  return { earlyChange, parameters: predictorParameters(step.values) };
 };
 
 // The stream's own data inflated by inflate.ts, which reports the trailer findings once the last chunk is yielded.
-const rawInflate = function* (data: StreamBytes, step: PlannedFilter, warnings: Array<LoadWarning>, stops: Pick<WorkMeter, 'poll'>): Generator<Uint8Array> {
+const rawInflate = function* (data: StreamBytes, step: DecoderStep, warnings: Array<LoadWarning>, stops: Pick<WorkMeter, 'poll'>): Generator<Uint8Array> {
   lzwFlateSettings(step);
   // The stage charges each chunk, so the inflate only runs the meter's stop checks.
   yield* inflateStreamChunksOnce(data, {
@@ -987,7 +756,7 @@ const rawInflate = function* (data: StreamBytes, step: PlannedFilter, warnings: 
   });
 };
 
-const decoderStage = (step: PlannedFilter, input: StageInput, context: StageContext): StageInput => {
+const decoderStage = (step: DecoderStep, input: StageInput, context: StageContext): StageInput => {
   const chunks = (reserved: number, decode: (source: ByteSource, writer: ChunkWriter, warnings: Array<LoadWarning>) => Iterable<Uint8Array>): StageInput => {
     const source = sourceOf(input);
     return { kind: 'chunks', chunks: stage(source, context, reserved, (writer, warnings) => decode(source, writer, warnings)) };
@@ -1028,13 +797,13 @@ const decoderStage = (step: PlannedFilter, input: StageInput, context: StageCont
       };
     }
     default: {
-      return refused(input, new UnsupportedFeatureError(`the ${step.name} filter is not supported for decoding`, 'stream-filter'), context);
+      return refused(input, unsupportedFilter(step.name), context);
     }
   }
 };
 
 // The chain planned as streamedChunks decodes it, refused with ResourceLimitError `render-filter-stages` when more than MAX_FILTER_STAGES of its filters decode.
-const plannedChain = (filters: ReadonlyArray<StreamFilter>, deref: Deref): ReadonlyArray<PlannedFilter | ParseError> => {
+const plannedChain = (filters: ReadonlyArray<StreamFilter>, deref: Deref): ReadonlyArray<PlannedFilter> => {
   const planned = planFilters(filters, deref);
   if (planned.filter(step => step instanceof ParseError || step.name !== 'Crypt').length > MAX_FILTER_STAGES) {
     throw new ResourceLimitError('render-filter-stages', `A stream decoded as chunks passes through more than ${String(MAX_FILTER_STAGES)} filters.`);
@@ -1060,7 +829,6 @@ export const checkedPredictors = (filters: ReadonlyArray<StreamFilter>, deref: D
     } else if (step.name === 'FlateDecode' || step.name === 'LZWDecode') {
       const { parameters } = lzwFlateSettings(step);
       if (parameters.predictor !== 1) {
-        validatePredictor(parameters);
         predictors.push(parameters);
       }
     }
@@ -1135,7 +903,7 @@ export const streamedChunks = function* (data: StreamBytes, filters: ReadonlyArr
     input = decoderStage(step, input, context);
   }
   try {
-    yield* input.kind === 'raw' ? rawChunks(input.data) : input.chunks;
+    yield* input.kind === 'raw' ? eachStreamSpan(input.data) : input.chunks;
     // A read-on reads the inputs of the stages that ended before them, the one nearest the last filter first, and reports each stage's warnings once its input has ended.
     if (options.readOn()) {
       for (let pending = context.pending.at(-1); pending !== undefined; pending = context.pending.at(-1)) {

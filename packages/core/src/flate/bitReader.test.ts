@@ -3,14 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { ParseError } from '../error/parseError.ts';
 import { SpanCursor } from '../object/spanCursor.ts';
 
-import { BitReader, SpanBitReader } from './bitReader.ts';
+import { BitReader } from './bitReader.ts';
 import { Huffman } from './huffman.ts';
 
 const readers = [
   { name: 'contiguous', create: (data: Uint8Array) => new BitReader(data) },
   {
     name: 'spans',
-    create: (data: Uint8Array) => new SpanBitReader(new SpanCursor({ byteLength: data.length, spans: [data.subarray(0, 1), data.subarray(1)] })),
+    create: (data: Uint8Array) => new BitReader(new SpanCursor({ byteLength: data.length, spans: [data.subarray(0, 1), data.subarray(1)] })),
   },
 ];
 
@@ -204,7 +204,7 @@ it.each([3, 4, 5])('reads across a span cut at byte %i near a bit buffer refill'
   const padded = Uint8Array.of(0, 0x37, 0xc4, 0x5b, 0x8a, 0x19, 0xe3, 0x45, 0x72, 0);
   const bytes = padded.subarray(1, 9);
   const cursor = new SpanCursor({ byteLength: bytes.length, spans: [bytes.subarray(0, cut), bytes.subarray(cut)] });
-  const reader = new SpanBitReader(cursor);
+  const reader = new BitReader(cursor);
   expect([reader.readBits(16), cursor.position]).toStrictEqual([0xc4_37, cut]);
   expect([reader.readBits(16), reader.bitPosition, cursor.position]).toStrictEqual([0x8a_5b, 32, cut]);
   expect([reader.peekBits(16), reader.bitPosition]).toStrictEqual([0xe3_19, 32]);

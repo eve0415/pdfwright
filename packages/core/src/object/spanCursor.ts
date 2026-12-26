@@ -1,10 +1,11 @@
-import type { SegmentedStreamBytes, SourceStreamBytes } from './streamBytes.ts';
+import type { SourceStreamBytes, StreamBytes } from './streamBytes.ts';
 
 import { checkByteLength } from '../bytes/fixedBytes.ts';
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 
 import { isSourceStreamBytes } from './streamBytes.ts';
 
-/** A forward cursor over spans, with offsets relative to the whole stream; data still in a source read in pages is read a page at a time as the cursor reaches it, holding at most the span it reads and the one after it. */
+/** A forward cursor over the spans of stream data, or over one array, with offsets relative to the whole stream; data still in a source read in pages is read a page at a time as the cursor reaches it, holding at most the span it reads and the one after it. */
 export class SpanCursor {
   private readonly spans: ReadonlyArray<Uint8Array>;
   private readonly source: SourceStreamBytes | undefined;
@@ -17,8 +18,8 @@ export class SpanCursor {
   private span: Uint8Array | undefined;
   private spanLength = 0;
 
-  constructor(data: SegmentedStreamBytes | SourceStreamBytes) {
-    this.spans = isSourceStreamBytes(data) ? [] : data.spans;
+  constructor(data: StreamBytes) {
+    this.spans = isUint8Array(data) ? [data] : isSourceStreamBytes(data) ? [] : data.spans;
     this.source = isSourceStreamBytes(data) ? data : undefined;
     this.length = data.byteLength;
     this.nextSpan();
