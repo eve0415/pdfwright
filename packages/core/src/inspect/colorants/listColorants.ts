@@ -1,3 +1,4 @@
+import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type {
   ColorSelectEvent,
@@ -19,7 +20,7 @@ import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } f
 
 import { compareBytes } from '../../bytes/compareBytes.ts';
 import { hexText } from '../../bytes/hexText.ts';
-import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
+import { colorSpaceFamily, DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
 import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { inspectWarning, MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
 import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
@@ -198,11 +199,6 @@ interface SpaceUses {
 // A family name names no colorants, and the content gives a new one for each device colour it sets.
 const NO_USES: SpaceUses = { uses: [], applied: new Set() };
 
-const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
-  const family = space?.kind === 'array' ? space.items[0] : space;
-  return family?.kind === 'name' && latin1(family.bytes) === 'Pattern';
-};
-
 const OPERATION: Readonly<Record<Exclude<PaintEvent['kind'], 'fill-stroke' | 'clip'>, PaintedBy>> = {
   fill: 'fill',
   stroke: 'stroke',
@@ -245,7 +241,8 @@ class PageScan {
   /** The components of each colour space read, the colorants the operations in it mark. */
   private readonly spaces = new Map<PdfObject, SpaceUses>();
   private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap() };
-  private readonly defaults = new DefaultColorSpaces(value => this.read(value));
+  private readonly readValue: ObjectReader = value => this.read(value);
+  private readonly defaults = new DefaultColorSpaces(this.readValue);
   readonly warnings: PageWarnings;
   // The marks of paints whose colour an uncoloured tiling cell or a d1 glyph procedure shapes, by the paint's sequence and its own space, until the cell or procedure has run.
   private readonly shaped = new Map<string, Array<{ readonly space: PdfObject | undefined; readonly paint: () => void }>>();
@@ -387,7 +384,7 @@ class PageScan {
         });
         continue;
       }
-      if (isPatternSpace(space)) {
+      if (colorSpaceFamily(this.readValue, space.space) === 'Pattern') {
         continue;
       }
       const owner = event.spaceOf[index] ?? index;

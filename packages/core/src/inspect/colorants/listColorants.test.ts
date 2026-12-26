@@ -361,6 +361,20 @@ describe('colorants in patterns', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, 7.3.10: an indirect object may be used wherever an object of its type may. Pattern C is coloured, so that the base Blue is only selected, and U is not.
+  it.each(['/Pattern', '190 0 R'])('reports a coloured pattern in a Pattern space whose family is written %s by the paints of its cell', family => {
+    const objects = [
+      ...SHADINGS,
+      { number: 190, body: '/Pattern' },
+      { number: 163, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>', '0 0 1 1 re f') },
+    ];
+    const fixture = { resources: '/Pattern<</C 163 0 R/U 162 0 R>>', spaces: `/PU[${family} ${separation('Blue')}]`, objects };
+    expect([colorants('/PU cs /C scn 0 0 10 10 re f', fixture)[0], colorants('/PU cs 1 /U scn 0 0 10 10 re f', fixture)[0]]).toStrictEqual([
+      'Blue spot p= s=colour-space-only d=resources',
+      'Blue spot p=fill,pattern s= d=',
+    ]);
+  });
+
   it('reports the base of an uncoloured pattern that only clips as clip-only', () => {
     expect(colorants('/PU cs 1 /U scn 0 0 10 10 re W n', { resources, spaces: `/PU[/Pattern ${separation('Blue')}]`, objects: SHADINGS })[0]).toBe(
       'Blue spot p= s=clip-only d=resources',

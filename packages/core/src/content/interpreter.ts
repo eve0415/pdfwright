@@ -35,7 +35,7 @@ import { drawFont } from '../font/drawFont.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { dictionaryOf, latin1, numberOf, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameEquals, numberOf, numbersOf } from '../object/objectValues.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
@@ -1246,11 +1246,6 @@ const VALUE_RULES: ReadonlyMap<string, (values: ReadonlyArray<PdfDirectObject>) 
 
 const COLOUR_OPERATORS: ReadonlySet<string> = new Set(['CS', 'cs', 'SC', 'SCN', 'sc', 'scn', 'G', 'g', 'RG', 'rg', 'K', 'k']);
 
-const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
-  const family = space?.kind === 'array' ? space.items[0] : space;
-  return family?.kind === 'name' && family.bytes.length === PATTERN.length && latin1(family.bytes) === 'Pattern';
-};
-
 /** Whether optional content hides content: `true` in a reading every renderer shares, `contested` only in readings renderers differ on, `false` not at all. */
 type Hiding = boolean | 'contested';
 
@@ -2089,7 +2084,7 @@ class Interpreter {
     const numbers = named ? values.slice(0, -1) : values;
     const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : this.quietly(value));
     let space = current.space;
-    if (isPatternSpace(current)) {
+    if (this.isPatternSpace(current)) {
       if (!named || operator === 'sc' || operator === 'SC') {
         return 'a Pattern space set by SC or sc, or without a pattern name';
       }
@@ -2341,6 +2336,11 @@ class Interpreter {
     }
   }
 
+  // Whether a use is in a Pattern space, whose family name can be an indirect object (ISO 32000-1:2008, 7.3.10); one that cannot be read was reported when the space was set.
+  private isPatternSpace({ space }: ColorSpaceUse): boolean {
+    return nameEquals(space?.kind === 'array' ? this.quietly(space.items[0]) : space, 'Pattern');
+  }
+
   private paintWith(
     kind: PaintKind,
     first: ColorSpaceUse | undefined,
@@ -2350,7 +2350,7 @@ class Interpreter {
     shape?: DrawShape,
     font?: FontModel,
   ): void {
-    if (first !== undefined && (isPatternSpace(first) || (second !== undefined && isPatternSpace(second)))) {
+    if (first !== undefined && (this.isPatternSpace(first) || (second !== undefined && this.isPatternSpace(second)))) {
       this.paintWithPatterns(kind, second === undefined ? [first] : [first, second], step, hidden, shape, font);
       return;
     }
@@ -2390,7 +2390,7 @@ class Interpreter {
     const overprints: Array<OverprintReading | undefined> = [];
     for (const [index, use] of uses.entries()) {
       const queued = cells.length;
-      const painted = isPatternSpace(use)
+      const painted = this.isPatternSpace(use)
         ? this.pattern(step, { use, cells, overprints, group: this.cellGroup(kind, index), hidden, space: index, alpha: ownAlpha(kind, this.state, index) })
         : undefined;
       if (painted !== undefined) {

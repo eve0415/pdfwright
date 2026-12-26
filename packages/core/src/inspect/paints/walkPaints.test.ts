@@ -1108,20 +1108,26 @@ describe('overprint', () => {
 });
 
 describe('patterns and Type 3 glyphs', () => {
-  it('reports whether each tiling pattern in the paint sources is coloured', () => {
-    // ISO 32000-1:2008, 8.7.3.3: PaintType 1 sets colours in its cell, while PaintType 2 takes the colour of the paint that draws it.
-    const cell = '/PatternType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>';
-    const objects = [
-      { number: 100, body: streamBody(`${cell}/PaintType 1`, `0.25 g ${FILL}`) },
-      { number: 101, body: streamBody(`${cell}/PaintType 2`, FILL) },
-    ];
-    const resources = '/ColorSpace<</Base[/Pattern/DeviceGray]>>/Pattern<</C 100 0 R/U 101 0 R>>';
-    const { paints } = walk({ content: `/Pattern cs /C scn ${FILL} /Base cs 0.75 /U scn ${FILL}`, resources }, objects);
-    expect(paints.map(paint => [describePaint(paint), paint.sources])).toStrictEqual([
-      ['fill DeviceGray 0.25', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 100, coloured: true }]],
-      ['fill DeviceGray 0.75', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 101, coloured: false }]],
-    ]);
-  });
+  // ISO 32000-1:2008, 7.3.10: an indirect object may be used wherever an object of its type may, the family name of a colour space included.
+  it.each(['/Pattern', '102 0 R'])(
+    'reports whether each tiling pattern in the paint sources is coloured, in Pattern spaces whose family is written %s',
+    family => {
+      // ISO 32000-1:2008, 8.7.3.3: PaintType 1 sets colours in its cell, while PaintType 2 takes the colour of the paint that draws it.
+      const cell = '/PatternType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>';
+      const objects = [
+        { number: 100, body: streamBody(`${cell}/PaintType 1`, `0.25 g ${FILL}`) },
+        { number: 101, body: streamBody(`${cell}/PaintType 2`, FILL) },
+        { number: 102, body: '/Pattern' },
+      ];
+      const resources = `/ColorSpace<</Coloured[${family}]/Base[${family}/DeviceGray]>>/Pattern<</C 100 0 R/U 101 0 R>>`;
+      const { paints, walk: result } = walk({ content: `/Coloured cs /C scn ${FILL} /Base cs 0.75 /U scn ${FILL}`, resources }, objects);
+      expect([result.complete, result.warnings]).toStrictEqual([true, []]);
+      expect(paints.map(paint => [describePaint(paint), paint.sources])).toStrictEqual([
+        ['fill DeviceGray 0.25', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 100, coloured: true }]],
+        ['fill DeviceGray 0.75', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 101, coloured: false }]],
+      ]);
+    },
+  );
 
   it('reports a transfer function on the paint that draws a tiling cell', () => {
     // ISO 32000-1:2008, 11.6.7: the tiling cell is implicitly enclosed in a group drawn with the paint's graphics state.
