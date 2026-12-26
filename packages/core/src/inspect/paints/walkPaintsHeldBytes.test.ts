@@ -73,30 +73,36 @@ const drawn = (states: number): Uint8Array =>
     objects: [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '') }],
   });
 
-// A page that fills in 6 Indexed spaces, S0 to S5, each a member of an object stream of its own beside a string of 100,000 bytes, so that each stream is decoded again to read how its space is written. Each counts 100,491 bytes: its header, the two members, 64 bytes for each and 320 for the stream. The one read last is still held for the operation, and is not decoded again.
-const packed: Uint8Array = buildPdf([
-  {
-    xref: 'stream',
-    trailer: '/Root 1 0 R',
-    objects: [
-      { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-      {
-        number: 3,
-        body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents 4 0 R/Resources<</ColorSpace<<${[0, 1, 2, 3, 4, 5].map(at => `/S${String(at)} 1${String(at)} 0 R`).join('')}>>>>>>`,
-      },
-      { number: 4, body: streamBody('', [0, 1, 2, 3, 4, 5].map(at => `/S${String(at)} cs 0 0 1 1 re f`).join(' ')) },
-    ],
-    objectStreams: [0, 1, 2, 3, 4, 5].map(at => ({
-      number: 20 + at,
-      encoding: 'flate',
-      members: [
-        { number: 10 + at, body: `[/Indexed/DeviceGray 0<${String(at)}0>]` },
-        { number: 30 + at, body: `(${'a'.repeat(100_000)})` },
+// A page that fills in 6 Indexed spaces, S0 to S5, each a member of an object stream of its own beside a string of 100,000 bytes, so that each stream is decoded again to read how its space is written, with `dictionary` added to the dictionary of the first stream. Each counts 100,491 bytes: its 100,043 of data, 64 for each of its two members and 320 for the stream. The one read last is still held for the operation, and is not decoded again.
+const packedWith = (dictionary: string): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'stream',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents 4 0 R/Resources<</ColorSpace<<${[0, 1, 2, 3, 4, 5].map(at => `/S${String(at)} 1${String(at)} 0 R`).join('')}>>>>>>`,
+        },
+        { number: 4, body: streamBody('', [0, 1, 2, 3, 4, 5].map(at => `/S${String(at)} cs 0 0 1 1 re f`).join(' ')) },
       ],
-    })),
-  },
-]).bytes;
+      objectStreams: [0, 1, 2, 3, 4, 5].map(at => ({
+        number: 20 + at,
+        encoding: 'flate',
+        ...(at === 0 ? { dictionary } : null),
+        members: [
+          { number: 10 + at, body: `[/Indexed/DeviceGray 0<${String(at)}0>]` },
+          { number: 30 + at, body: `(${'a'.repeat(100_000)})` },
+        ],
+      })),
+    },
+  ]).bytes;
+const packed = packedWith('');
+// The bytes of data of one of those streams, and what its decoder takes at its peak, as it copies the data out of a buffer that grew to 131,072 bytes by doubling.
+const PACKED_DATA = 100_043;
+const PACKED_DECODE = 131_072 + PACKED_DATA;
 
 // A page whose font and colour space are missing from its resources, so that the walk warns.
 const damaged = textPdfBytes({ pages: [{ content: 'BT /F2 10 Tf 1 1 Td (a) Tj ET /Missing cs 0.5 scn 0 0 1 1 re f', resources: '/Font<</F2 999 0 R>>' }] });
@@ -177,12 +183,13 @@ const extract = (document: ReturnType<typeof loadDocument>): void => {
 
 const heldBy = (holder: string): readonly [boolean, string, string] => [true, 'max-held-bytes', holder];
 
-// What walking the first page of `bytes`, loaded with no parsed object kept, under `maxHeldBytes` throws, as `refusal` gives it, with the processed bytes the call charged.
+// What walking the first page of `bytes`, loaded with no parsed object kept, or under `load`, under `maxHeldBytes` throws, as `refusal` gives it, with the processed bytes the call charged.
 const chargedRefusal = (
   bytes: Uint8Array,
   maxHeldBytes: number,
+  load: LoadOptions = UNCACHED,
 ): { readonly refusal: readonly [boolean, string, string | undefined] | undefined; readonly processed: number } => {
-  const document = loadDocument(bytes, UNCACHED);
+  const document = loadDocument(bytes, load);
   const budget = createBudget([document]);
   try {
     budget.run(() => walkPaints(document, 0, () => undefined, { maxHeldBytes }));
@@ -333,12 +340,60 @@ describe('walkPaints maxHeldBytes', () => {
       const count = held.accounts.find(({ holder }) => holder === 'The object streams read again');
       return count === undefined ? undefined : [count.peakBytes, count.rawBytes];
     };
-    expect([again(2 ** 40), again(250_000), again(110_000)]).toStrictEqual([
-      [5 * 100_491, 0],
-      [2 * 100_491, 0],
-      [100_491, 0],
+    // Beside what each of the four streams read before counts, or one or none of them where the bound has no room for more with the 1,872 bytes other holders take.
+    expect([again(2 ** 40), again(340_000), again(1872 + PACKED_DECODE)]).toStrictEqual([
+      [4 * 100_491 + PACKED_DECODE, 0],
+      [100_491 + PACKED_DECODE, 0],
+      [PACKED_DECODE, 0],
     ]);
-    expect(refusal(packed, { maxHeldBytes: 100_000 }, load)).toStrictEqual(heldBy('The object streams read again'));
+  });
+
+  it('refuses an object stream it reads again before its decoder has written all of it', () => {
+    const load = { ...UNCACHED, maxPinnedObjectStreamBytes: 0 };
+    // One byte short of the buffer of 131,072 bytes beside the 65,536 it replaces, the data is written and charged up to the run of 258 bytes that would pass 65,536; one byte short of the peak, the stream is refused only as its data is copied out.
+    const early = chargedRefusal(packed, 1872 + 131_072 + 65_536 - 1, load);
+    const late = chargedRefusal(packed, 1872 + PACKED_DECODE - 1, load);
+    const refused = heldBy('The object streams read again');
+    expect([early.refusal, late.refusal, late.processed - early.processed]).toStrictEqual([refused, refused, PACKED_DATA - 65_316]);
+  });
+
+  it('gives back what it took for an object stream it cannot read again', () => {
+    // The first stream declares three members and its header gives two.
+    const damagedStream = packedWith('/N 3');
+    const load = { ...UNCACHED, maxPinnedObjectStreamBytes: 0 };
+    const held = new HeldBytes(LARGE);
+    expect(walked(damagedStream, {}, held, load)).toStrictEqual(walked(damagedStream, {}, undefined, load));
+    const count = held.accounts.find(({ holder }) => holder === 'The object streams read again');
+    // Of the five streams decoded again, the first keeps nothing.
+    expect([held.usedBytes, count?.peakBytes, count?.rawBytes]).toStrictEqual([0, 3 * 100_491 + PACKED_DECODE, 0]);
+  });
+
+  it('counts the object stream it decodes to read how the function of a tint transform is written', () => {
+    const tint: Uint8Array = buildPdf([
+      {
+        xref: 'stream',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents 4 0 R/Resources<</ColorSpace<</S 5 0 R>>>>>>' },
+          { number: 4, body: streamBody('', '/S cs 0.3 scn 0 0 1 1 re f') },
+          { number: 5, body: '[/Separation/Spot/DeviceCMYK 10 0 R]' },
+        ],
+        objectStreams: [
+          {
+            number: 20,
+            encoding: 'flate',
+            members: [
+              { number: 10, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0.5 0 0]/N 1>>' },
+              { number: 30, body: `(${'a'.repeat(100_000)})` },
+            ],
+          },
+        ],
+      },
+    ]).bytes;
+    // The 100,077 bytes of the stream's data, as its decoder copies them out of a buffer of 131,072 bytes.
+    expect(holders(tint).holders['The object streams read again']).toStrictEqual([131_072 + 100_077, 0]);
   });
 
   it('takes the smaller of its own bound and the document cap LoadOptions.maxHeldBytes sets', () => {

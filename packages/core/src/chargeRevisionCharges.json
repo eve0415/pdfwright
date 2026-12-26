@@ -1,5 +1,5 @@
 {
-  "revision": 133,
+  "revision": 134,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -424,7 +424,7 @@
     "extractText.capHeight": 5861,
     "compareDocuments.sharedObjects": 53780,
     "compareDocuments.storedBytesAgain": 67843,
-    "compareDocuments.filtersAndEncodings": 58294,
+    "compareDocuments.filtersAndEncodings": 58297,
     "checkPdfX4.sharedAppearancesWithoutCache": 52143,
     "readMetadata.xmpPacket": 7719,
     "readMetadata.packetHeadersInOneObject": 674,
@@ -465,6 +465,8 @@
     "convertToCmyk.defaultShadings": 546831,
     "convertToCmyk.calibratedMask": 417367,
     "renderPage.fullJpegSoftMask": 14153,
-    "placePage.selectionAlternates": 31508
+    "placePage.selectionAlternates": 31508,
+    "walkPaints.tintsInObjectStreams": 52949,
+    "compareDocuments.contentAgain": 81719
   }
 }

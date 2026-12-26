@@ -129,6 +129,7 @@ const expectedInputs = {
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
   sharedColorantsSource: 'bc5559975c912ee32a15de1f962925397bc04c9b9c2a680b69642985fefb645f',
   colorantNamesSource: '5cea6e98efd2ebbc2ac103e71a6bcb643398b9e23aef480050e62ecc1b6944aa',
+  tintsInObjectStreamsSource: '0f960f4520498e5c7ac2e35e81db7903c66b7d21d3789b514a5dfe0f883ddfd1',
   interleavedObjectStreamsSource: '01bd42562eebaf25063cb33ac242fc40956e54b604466eac23920cf99060f64b',
   longNamesSource: 'dffadf002ce19ebf684fc35c42758bd255b22ab9e62e28ae75a062eb38064512',
   namesPastSharedSource: '7b0a91715f12b6f0e37293e7b2fc428c8ff07146f12862f8f87472baf19dc3b4',
@@ -147,6 +148,8 @@ const expectedInputs = {
   compareSharedSourceB: '3565855dae02056dc82e8c569616391c1c4acf327d3ae50f048cd8e3c16f15cc',
   compareAgainSourceA: 'caab83e6cea5b9004fc6c1536757c9ac09284bb1eb42fdeefc9220a476f8451d',
   compareAgainSourceB: '8201c988afc2a3b7d916dc3b17032e80f7ca6a8dd8ad418661fd7c5b10709b1f',
+  comparePairedSourceA: 'a51ecd024f0236ba038b30d1e846ecaf18a3c8b7ea0e2165a5335311e0b26f23',
+  comparePairedSourceB: '4d58b47bd6257347370c7238980bcfeaa69a5b2aef7658d019efd4956103f5d9',
   compareEncodedSourceA: 'a42c8a616a662d66c4c283e7cc222eade2bfe8ba1cc96b9a66acba7685914c50',
   compareEncodedSourceB: 'ebdac799b74fe6aa63533d0c92a74b5940a6bc1ec7b8bbec23aac5873b3dca63',
   inlineSource: 'd4757a30f01bf14a6fbc5dc9fac85c3ec65a73733f91b651017bd75ccb33c958',
@@ -2632,6 +2635,36 @@ const compareAgainSource = (second: boolean): Uint8Array<ArrayBuffer> => {
   ]).bytes;
 };
 
+// Three pages of content of the same bytes in both files. The Contents of the first two pair each of six streams of 1,000 bytes with each of the other file's, which hex-encodes those of its second page, and the third repeats one stream of 1,000 bytes, or half as often one of 2,000.
+const comparePairedSource = (second: boolean): Uint8Array<ArrayBuffer> => {
+  const paired = (from: number): string =>
+    Array.from({ length: 36 }, (_, place) => from + (second ? Math.floor(place / 6) : place % 6))
+      .map(number => `${String(number)} 0 R`)
+      .join(' ');
+  const numbers = [0, 1, 2, 3, 4, 5];
+  const thousand = 'q Q '.repeat(250);
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/MediaBox[0 0 100 100]>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/Contents[${paired(10)}]>>` },
+        { number: 4, body: `<</Type/Page/Parent 2 0 R/Contents[${paired(second ? 20 : 10)}]>>` },
+        { number: 5, body: `<</Type/Page/Parent 2 0 R/Contents[${(second ? '6 0 R ' : '10 0 R ').repeat(second ? 15 : 30)}]>>` },
+        ...numbers.map(at => ({ number: 10 + at, body: streamBody('', thousand) })),
+        ...(second
+          ? [
+              { number: 6, body: streamBody('', thousand + thousand) },
+              ...numbers.map(at => ({ number: 20 + at, body: streamBody('/Filter/ASCIIHexDecode', `${latin1Bytes(thousand).toHex()}>`) })),
+            ]
+          : []),
+      ],
+    },
+  ]).bytes;
+};
+
 // A page whose content stream names a filter with parameters, whose font's encoding names one glyph of 2,000 bytes eight times through a reference to a reference, and whose image is behind a DCTDecode filter with parameters and, ahead of it, ASCIIHexDecode data written as given.
 const compareEncodedSource = (hex: string): Uint8Array<ArrayBuffer> =>
   buildPdf([
@@ -2734,6 +2767,30 @@ const interleavedObjectStreamsSource = (): Uint8Array<ArrayBuffer> =>
           { number: 12 + at, body: '[/Indexed/DeviceGray 0<80>]' },
           { number: 30 + at, body: `(${'a'.repeat(50_000)})` },
         ],
+      })),
+    },
+  ]).bytes;
+
+// A page that fills in four Separation spaces, whose functions, objects 10 to 13, are held in turn by two Flate object streams.
+const tintsInObjectStreamsSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'stream',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents 4 0 R/Resources<</ColorSpace<</A 5 0 R/B 6 0 R/C 7 0 R/D 8 0 R>>>>>>',
+        },
+        { number: 4, body: streamBody('', ['A', 'B', 'C', 'D'].map(name => `/${name} cs 0.3 scn ${FILL}`).join(' ')) },
+        ...[0, 1, 2, 3].map(at => ({ number: 5 + at, body: `[/Separation/Spot/DeviceGray 1${String(at)} 0 R]` })),
+      ],
+      objectStreams: [0, 1].map(at => ({
+        number: 20 + at,
+        encoding: 'flate',
+        members: [10, 12].map(number => ({ number: number + at, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' })),
       })),
     },
   ]).bytes;
@@ -5028,6 +5085,7 @@ const inputs = {
   sharedColorantsSource: sharedColorantsSource(),
   colorantNamesSource: colorantNamesSource(),
   interleavedObjectStreamsSource: interleavedObjectStreamsSource(),
+  tintsInObjectStreamsSource: tintsInObjectStreamsSource(),
   longNamesSource: longNamesSource(),
   namesPastSharedSource: namesPastSharedSource(),
   longNamesPastBoundSource: longNamesPastBoundSource(),
@@ -5063,6 +5121,8 @@ const inputs = {
   compareSharedSourceB: compareSharedSource(7),
   compareAgainSourceA: compareAgainSource(false),
   compareAgainSourceB: compareAgainSource(true),
+  comparePairedSourceA: comparePairedSource(false),
+  comparePairedSourceB: comparePairedSource(true),
   compareEncodedSourceA: compareEncodedSource('616263>'),
   compareEncodedSourceB: compareEncodedSource('61 6263>'),
   pngRows: Uint8Array.from(pngRows),
@@ -6433,7 +6493,18 @@ const chargeMeasurements = () => {
         return {
           documents: [document],
           call: () => {
-            walkPaints(document, 0, () => undefined, { maxHeldBytes: 70_000 });
+            walkPaints(document, 0, () => undefined, { maxHeldBytes: 120_000 });
+          },
+        };
+      }),
+    // The read of how each function is written finds its object stream decoded for the first function it holds, where the document keeps neither.
+    'walkPaints.tintsInObjectStreams': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.tintsInObjectStreamsSource, { parsedObjectCacheBytes: 0, maxPinnedObjectStreamBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            walkPaints(document, 0, () => undefined);
           },
         };
       }),
@@ -7066,6 +7137,18 @@ const chargeMeasurements = () => {
           documents: [a, b],
           call: () => {
             compareDocuments(a, b);
+          },
+        };
+      }),
+    // Of the 36,000 bytes the first page compares as stored, those past the length of both files are charged; of the 36,000 the second compares decoded, those past 24,000, and of the 30,000 the third compares, those past 6,000.
+    'compareDocuments.contentAgain': () =>
+      chargedOn(() => {
+        const a = loadDocument(inputs.comparePairedSourceA);
+        const b = loadDocument(inputs.comparePairedSourceB);
+        return {
+          documents: [a, b],
+          call: () => {
+            expect(compareDocuments(a, b, { include: ['content'] }).equal, 'All of the content must be compared.').toBe(true);
           },
         };
       }),

@@ -1,4 +1,5 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { DecodedStreams } from '../document/objectStore.ts';
 import type { HeldCount } from '../error/heldCount.ts';
 import type { Bounded, BoundedFunction } from '../function/boundedFunction.ts';
 import type { Counted } from '../function/functionCost.ts';
@@ -99,17 +100,27 @@ export class TintTransforms {
   private readonly heldCount: HeldMirror;
   // The `held` the instance was given, through which each build takes the buffers its decodes write until the transform it built is taken at what it counts.
   private readonly decodeHeld: HeldCount | undefined;
+  // Where the reads of how the functions' objects are written keep the object streams they decode, given by the call or for each read alone.
+  private readonly streams: DecodedStreams | undefined;
 
   /**
    * Given `held`, the instance takes through it what the transforms it keeps are counted as holding (`keptBytes`), with EVALUATION_HELD_BYTES for each evaluation kept and EVALUATION_NUMBER_HELD_BYTES for each number the evaluations hold, before it keeps a transform or an evaluation, gives back what it drops, and gives back the rest at `releaseHeld` (CWE-770). While it builds a transform it takes through it each buffer the decode of a stream the transform reads writes, before it is allocated, as decodedData takes them, and keeps the decoded data taken until it takes the transform, which counts the data, in its place, so that a stream past the room left is refused before its bytes are; a build that fails gives back what it took. The transforms are taken at what they count, which 300 distinct transforms of Type 2, calculator, sampled and stitching functions, some with arrays of 1,000 numbers or 300 dictionaries they do not use, held at most 0.84 times of on Node 26, measured as heap used plus ArrayBuffers after a forced collection.
+   * Given `streams`, which the call counts itself, it keeps there the object streams it decodes to read how a function's objects are written, for the call's other reads of how objects are written.
    */
-  constructor(document: DocumentInternals, read: ObjectReader, maxKeptBytes: number = KEPT_DECODED_LIMITS * document.maxDecodedBytes, held?: HeldCount) {
+  constructor(
+    document: DocumentInternals,
+    read: ObjectReader,
+    maxKeptBytes: number = KEPT_DECODED_LIMITS * document.maxDecodedBytes,
+    held?: HeldCount,
+    streams?: DecodedStreams,
+  ) {
     this.document = document;
     this.read = read;
     this.maxKeptBytes = maxKeptBytes;
     this.revision = document.objects.objectRevision;
     this.heldCount = new HeldMirror(held);
     this.decodeHeld = held;
+    this.streams = streams;
   }
 
   /** Gives back what the instance took through `held`, when the call ends. */
@@ -200,7 +211,7 @@ export class TintTransforms {
     const { resolve, streams, referenced } = functionReads({
       read: value => {
         // A function object a renderer fails to read makes it refuse the whole function, as Ghostscript 10.05.1 does for a number of 256 characters or more.
-        if (value.kind === 'reference' && !document.objects.spelling(value.objectNumber).regular) {
+        if (value.kind === 'reference' && !document.objects.spelling(value.objectNumber, this.streams).regular) {
           throw new ParseError('an object of a tint transform is not regularly written', 0);
         }
         return document.objects.deref(value);

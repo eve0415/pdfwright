@@ -376,7 +376,7 @@ const programDigests = (document: DocumentInternals): ((program: PdfReference) =
 };
 
 // 9.6.4: "different subsets in the same PDF file shall have different tags". Only the streams of a tag that names two or more are read.
-const reportReusedTags = (document: DocumentInternals, built: ReadonlyArray<Built>): void => {
+const reportReusedTags = (document: DocumentInternals, built: ReadonlyArray<Built>, held: HeldCount | undefined): void => {
   const programs = new Map<string, Map<string, PdfReference>>();
   for (const { entry, program } of built) {
     if (entry.subset.state !== 'subset' || program === undefined) {
@@ -395,7 +395,10 @@ const reportReusedTags = (document: DocumentInternals, built: ReadonlyArray<Buil
   }
   for (const { entry, program, problems } of built) {
     if (entry.subset.state === 'subset' && program !== undefined && reused.has(entry.subset.tag)) {
-      problems.push({ code: 'subset-tag-reused', detail: `other fonts with the tag ${entry.subset.tag} embed different programs` });
+      const problem: FontProblem = { code: 'subset-tag-reused', detail: `other fonts with the tag ${entry.subset.tag} embed different programs` };
+      // The entry was counted before this problem of it was known.
+      held?.reserve(problemHeldBytes(problem));
+      problems.push(problem);
     }
   }
 };
@@ -448,7 +451,7 @@ class UnreadableEntries {
       this.#omitted++;
       return;
     }
-    this.#held?.reserve(UNREADABLE_HELD_BYTES + 2 * reason.length);
+    this.#held?.reserve(unreadableHeldBytes(reason));
     this.#entries.push({ page, reason });
     if (reasons === undefined) {
       this.#reasons.set(page, new Set([reason]));
@@ -459,11 +462,9 @@ class UnreadableEntries {
 
   result(): FontInventory['unreadable'] {
     if (this.#omitted > 0) {
-      this.#entries.push({
-        page: -1,
-        reason: `${String(this.#omitted)} further unreadable entries were not kept past the first ${String(MAX_UNREADABLE)}`,
-        omitted: this.#omitted,
-      });
+      const reason = `${String(this.#omitted)} further unreadable entries were not kept past the first ${String(MAX_UNREADABLE)}`;
+      this.#held?.reserve(unreadableHeldBytes(reason));
+      this.#entries.push({ page: -1, reason, omitted: this.#omitted });
     }
     return this.#entries;
   }
@@ -475,8 +476,12 @@ const ENTRY_HELD_BYTES = 768;
 // What each problem of an entry counts beside its detail, two bytes for each UTF-16 code unit.
 const PROBLEM_HELD_BYTES = 96;
 
+const problemHeldBytes = ({ detail }: FontProblem): number => PROBLEM_HELD_BYTES + 2 * detail.length;
+
 // What an entry of `unreadable` counts beside its reason, with the set entry that finds a repeat.
 const UNREADABLE_HELD_BYTES = 256;
+
+const unreadableHeldBytes = (reason: string): number => UNREADABLE_HELD_BYTES + 2 * reason.length;
 
 // What a page index of an entry's `pages` or `shownOn` counts, an array growing by half its length at most.
 const PAGE_INDEX_HELD_BYTES = 16;
@@ -494,15 +499,15 @@ const encodingArrays = (encoding: FontEncodingSummary): ReadonlyArray<Uint8Array
   return encoding.kind === 'differences' ? [encoding.base] : [];
 };
 
-// What an entry counts as it is kept: ENTRY_HELD_BYTES, BYTES_OBJECT_BYTES and its length for each byte array it holds, shared with the document or not, two for each UTF-16 code unit of its key and of the reason its encoding cannot be read, and its problems.
+// What an entry counts as it is kept: ENTRY_HELD_BYTES, BYTES_OBJECT_BYTES and its length for each byte array it holds, shared with the document or not, two for each UTF-16 code unit of its key and of the reason its encoding cannot be read, and its problems known by then.
 const entryHeldBytes = ({ key, name, subtypeBytes, embedding, descendant, encoding, problems }: FontEntry): number => {
   let bytes = ENTRY_HELD_BYTES + 2 * key.length + (encoding.kind === 'unreadable' ? 2 * encoding.reason.length : 0);
   const fileSubtype = embedding.state === 'embedded' ? embedding.fileSubtype : undefined;
   for (const array of [name, subtypeBytes, fileSubtype, descendant?.registry, descendant?.ordering, ...encodingArrays(encoding)]) {
     bytes += array === undefined ? 0 : BYTES_OBJECT_BYTES + array.length;
   }
-  for (const { detail } of problems) {
-    bytes += PROBLEM_HELD_BYTES + 2 * detail.length;
+  for (const problem of problems) {
+    bytes += problemHeldBytes(problem);
   }
   return bytes;
 };
@@ -623,7 +628,7 @@ const walkPage = (listing: Listing, index: number, page: PageEntry): void => {
   const { document, problems } = listing;
   const { found, dictionary, problem } = resourcesOf(listing, page);
   if (problem !== undefined) {
-    listing.held?.inventory.reserve(UNREADABLE_HELD_BYTES + 2 * problem.length);
+    listing.held?.inventory.reserve(unreadableHeldBytes(problem));
     listing.resourcesProblems[index] = problem;
     problems.add(index, problem);
   }
@@ -795,7 +800,7 @@ const listPages = (parts: DocumentInternals, options: ListFontsOptions, limits: 
       }
     }
     const built = [...listing.found.values()];
-    reportReusedTags(parts, built);
+    reportReusedTags(parts, built, inventory);
     return { fonts: built.map(({ entry }) => entry).toSorted(order), unreadable: listing.problems.result() };
   } finally {
     releaseFonts?.();

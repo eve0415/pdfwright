@@ -6,7 +6,9 @@ import type { DocumentComparison, PdfDifference } from './pdfDifference.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
+import { hexText } from '../bytes/hexText.ts';
 import { MAX_CONTENT_OPERANDS, readContentOperations } from '../content/contentOperations.ts';
+import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
@@ -94,6 +96,50 @@ const storedComparisons = (times: number): number => {
   expect(compareDocuments(a, b, { include: ['content'] })).toStrictEqual({ equal: true, differences: [] });
   return vi.mocked(sameStreamBytes).mock.calls.length;
 };
+
+// The bytes comparing the content of two documents charges, after checking that it finds no difference.
+const chargedEqual = (a: LoadedDocument, b: LoadedDocument): number => {
+  const limits = { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER };
+  const [result, used] = withOperation([a, b], limits, () => [compareDocuments(a, b, { include: ['content'] }), currentMeter().used] as const);
+  expect(result).toStrictEqual({ equal: true, differences: [] });
+  return used;
+};
+
+// Two documents of eight like content streams of 2,000 bytes, the second's hex-encoded where `encoded`, whose Contents pair each stream of one with every stream of the other, or, of the same length, with one alone.
+const PAIRED_BYTES = 2000;
+const paired = (encoded: boolean, every: boolean): readonly [LoadedDocument, LoadedDocument] => {
+  const data = 'q Q '.repeat(PAIRED_BYTES / 4);
+  const digits = hexText(latin1Bytes(data));
+  const numbers = Array.from({ length: 8 }, (_, at) => at + 1);
+  const sharing = (inOrder: boolean, hex: boolean): LoadedDocument =>
+    document(
+      `[${numbers.flatMap(row => numbers.map(column => `1${String(inOrder ? column : row)} 0 R`)).join(' ')}]`,
+      numbers.map(number => ({ number: 10 + number, body: hex ? streamBody('/Filter/ASCIIHexDecode', `${digits}>`) : streamBody('', data) })),
+    );
+  return [sharing(true, false), sharing(!every, encoded)];
+};
+
+// Three pages that share their first content stream and have a second of their own.
+const sharingContent = (): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/MediaBox[0 0 100 100]/Resources<<>>>>' },
+          ...[3, 4, 5].map(number => ({ number, body: `<</Type/Page/Parent 2 0 R/Contents[6 0 R ${String(number + 4)} 0 R]>>` })),
+          { number: 6, body: streamBody('', 'q Q') },
+          ...[7, 8, 9].map(number => ({ number, body: streamBody('', `${String(number)} w`) })),
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+
+// A page whose content is one stream repeated.
+const repeatedContent = (data: string, times: number): LoadedDocument =>
+  page(`/Contents[${'4 0 R '.repeat(times)}]`, [{ number: 4, body: streamBody('', data) }], { maxProcessedBytes: 500_000 });
 
 describe('page content comparison', () => {
   it('compares a stream with non-stream content without resolving unrelated stream entries', () => {
@@ -470,6 +516,35 @@ describe('page content comparison', () => {
     expect([storedComparisons(2), storedComparisons(6)]).toStrictEqual([1, 1]);
   });
 
+  it('compares the stored bytes of a content stream that pages share once', () => {
+    const [a, b] = [sharingContent(), sharingContent()];
+    vi.mocked(sameStreamBytes).mockClear();
+    expect(compareDocuments(a, b, { include: ['content'] })).toStrictEqual({ equal: true, differences: [] });
+    // The shared stream, and each page's own.
+    expect(vi.mocked(sameStreamBytes)).toHaveBeenCalledTimes(4);
+  });
+
+  it('charges the stored bytes of content streams compared past the length of both files', () => {
+    const [once, every] = [paired(false, false), paired(false, true)];
+    const files = every.reduce((sum, loaded) => sum + (internalsOf(loaded)?.objects.store.source.length ?? 0), 0);
+    expect(files).toBeGreaterThan(16 * PAIRED_BYTES);
+    expect(chargedEqual(...every) - chargedEqual(...once)).toBe(64 * PAIRED_BYTES - files);
+  });
+
+  it('charges the decoded bytes of content streams compared past twice those of the streams decoded', () => {
+    // Of the 128,000 bytes that pairing every stream with every other compares, 64,000 are free, as the 16,000 of pairing each with one are.
+    expect(chargedEqual(...paired(true, true)) - chargedEqual(...paired(true, false))).toBe(64 * PAIRED_BYTES - 2 * 2 * 8 * PAIRED_BYTES);
+  });
+
+  it('charges the bytes compared across divisions of repeated streams that differ', () => {
+    // Both contents are 1,000,000 bytes, one a stream of 1,000 repeated and one a stream of 2,000, divided after white space.
+    const [thousand, twoThousand] = ['q Q '.repeat(250), 'q Q '.repeat(500)];
+    expect(compareDocuments(repeatedContent(thousand, 100), repeatedContent(twoThousand, 50), { include: ['content'] }).equal).toBe(true);
+    expect(() => compareDocuments(repeatedContent(thousand, 1000), repeatedContent(twoThousand, 500), { include: ['content'] })).toThrow(
+      expect.objectContaining({ reason: 'max-processed-bytes' }),
+    );
+  });
+
   it('reads the content of each document within the maxNesting of that document', () => {
     const [deep, limited] = [stream('[[[[[1]]]]] Tj', { maxNesting: 8 }), stream('[[[[[1]]]]] TJ', { maxNesting: 4 })];
     expect(() => compareDocuments(deep, limited)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
@@ -519,8 +594,6 @@ const operation: fc.Arbitrary<Operation> = fc.record({
   operands: fc.array(operand, { maxLength: 3 }),
   operator: fc.constantFrom('m', 'l', 'S', 'g', 'Tj', 'BDC', 're', 'cm', 'w'),
 });
-
-const hexText = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
 // One spelling of an operand: the plain one, or a respelled one that has the same value.
 const spell = (value: Operand, respelled: boolean): ReadonlyArray<string> => {

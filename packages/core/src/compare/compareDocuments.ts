@@ -1,6 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { BoxName, EffectiveBoxes } from '../document/loadedPage.ts';
+import type { BoxName, EffectiveBoxes, InheritedCache } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { Differences } from './differenceList.ts';
@@ -28,6 +28,7 @@ import { fontSet } from './fontSet.ts';
 import { FormPieces } from './formPieces.ts';
 import { comparePageContent } from './pageContent.ts';
 import { pieceDifference, PieceInfos } from './pieceInfo.ts';
+import { untilEdited } from './untilEdited.ts';
 import { ValueGraph, graphContext } from './valueGraph.ts';
 import { findingDifference, rootPlace, withPath } from './valuePlace.ts';
 
@@ -123,6 +124,8 @@ const compareFonts = (
   }
 };
 
+const noDuplicatesYet = (): Map<string, DuplicateKeys> => new Map();
+
 class Comparison {
   private readonly sides: GraphContext;
   private readonly include: ReadonlySet<DifferenceArea>;
@@ -131,8 +134,8 @@ class Comparison {
   private readonly formPieces: FormPieces;
   private readonly fonts = { a: new Map<string, FontIdentity>(), b: new Map<string, FontIdentity>() };
   private readonly documentFonts: { readonly a: DocumentFonts; readonly b: DocumentFonts };
-  private readonly duplicatesWithin = { a: new Map<string, DuplicateKeys>(), b: new Map<string, DuplicateKeys>() };
-  private readonly inheritance = { a: createInheritedCache(), b: createInheritedCache() };
+  private readonly duplicatesWithin: Readonly<Record<'a' | 'b', () => Map<string, DuplicateKeys>>>;
+  private readonly inheritance: Readonly<Record<'a' | 'b', () => InheritedCache>>;
 
   constructor(sides: Sides, include: ReadonlySet<DifferenceArea>, maxDifferences: number) {
     this.differences = new DifferenceList(maxDifferences);
@@ -140,6 +143,8 @@ class Comparison {
     const { storedBytes } = this.sides;
     this.documentFonts = { a: new DocumentFonts(sides.a, storedBytes), b: new DocumentFonts(sides.b, storedBytes) };
     this.include = include;
+    this.duplicatesWithin = { a: untilEdited([sides.a.objects], noDuplicatesYet), b: untilEdited([sides.b.objects], noDuplicatesYet) };
+    this.inheritance = { a: untilEdited([sides.a.objects], createInheritedCache), b: untilEdited([sides.b.objects], createInheritedCache) };
     this.pieces = new PieceInfos(this.sides, include);
     this.formPieces = new FormPieces(this.sides, this.pieces, difference => {
       this.differences.hold(difference);
@@ -167,7 +172,7 @@ class Comparison {
 
   private pageResources(side: 'a' | 'b', page: number, entry: PageEntry): PageResources {
     const read = this.read(side, ['page', page, 'Resources'], () => ({
-      value: inherited(this.sides[side].objects, entry, { key: RESOURCES, cache: this.inheritance[side] })?.value,
+      value: inherited(this.sides[side].objects, entry, { key: RESOURCES, cache: this.inheritance[side]() })?.value,
     }));
     return read === undefined ? UNREADABLE : read.value;
   }
@@ -175,11 +180,11 @@ class Comparison {
   // The duplicate keys within an attribute the page inherits, in the ancestor that holds it, worked out once for all the pages under that ancestor.
   private holderDuplicates(side: 'a' | 'b', entry: PageEntry, key: string): DuplicateKeys {
     try {
-      const from = inherited(this.sides[side].objects, entry, { key: pdfName(key).bytes, cache: this.inheritance[side] })?.from;
+      const from = inherited(this.sides[side].objects, entry, { key: pdfName(key).bytes, cache: this.inheritance[side]() })?.from;
       if (from === undefined) {
         return NO_DUPLICATES;
       }
-      const held = this.duplicatesWithin[side];
+      const held = this.duplicatesWithin[side]();
       const name = `${referenceKey(from)} ${key}`;
       let duplicates = held.get(name);
       if (duplicates === undefined) {
@@ -205,8 +210,8 @@ class Comparison {
   }
 
   private boxes(page: number, [entryA, entryB]: readonly [PageEntry, PageEntry]): void {
-    const boxesA = this.read('a', ['page', page], () => effectiveBoxes(this.sides.a.objects, entryA, this.inheritance.a));
-    const boxesB = this.read('b', ['page', page], () => effectiveBoxes(this.sides.b.objects, entryB, this.inheritance.b));
+    const boxesA = this.read('a', ['page', page], () => effectiveBoxes(this.sides.a.objects, entryA, this.inheritance.a()));
+    const boxesB = this.read('b', ['page', page], () => effectiveBoxes(this.sides.b.objects, entryB, this.inheritance.b()));
     if (boxesA !== undefined && boxesB !== undefined) {
       compareBoxes(page, [boxesA, boxesB], this.differences);
     }
