@@ -602,6 +602,7 @@ describe('the items of Filter and DecodeParms', () => {
     });
     return { result, follows, used: meter.used };
   };
+
   const refused = outcome(() => {
     throw new ResourceLimitError('render-filter-stages', '');
   });
@@ -612,6 +613,28 @@ describe('the items of Filter and DecodeParms', () => {
     expect(reading(read, runs(34, 0))).toStrictEqual({ result: refused, follows: 0, used: data });
     // Filter is read first, so its 2 items are followed and charged before DecodeParms is refused.
     expect(reading(read, runs(2, 34))).toStrictEqual({ result: refused, follows: 2, used: data + 2 * 128 });
+  });
+
+  // An array of 2 numbers and a dictionary of 1, 5 values with the dictionary's own 2, which two filters share, and another of one value.
+  it('are followed by parameter dictionaries that a result copies once each, charged 128 for each value in them', () => {
+    const shared = dictionary([
+      ['Predictor', pdfInteger(1)],
+      ['Private', pdfArray([pdfInteger(1), dictionary([['K', pdfInteger(2)]])])],
+    ]);
+    const input = stream(Uint8Array.of(128), [
+      ['Filter', pdfArray(['DCT', 'Fl', 'LZW'].map(name => pdfName(name)))],
+      ['DecodeParms', pdfArray([shared, shared, dictionary([['EarlyChange', pdfInteger(0)]])])],
+    ]);
+    const meter = unlimited();
+    const filters = readStreamFilters(input, deref, meter);
+    expect(meter.used).toBe(6 * 128 + (5 + 1) * 128);
+    expect(filters.map(({ parameters }) => parameters?.size)).toStrictEqual([2, 2, 1]);
+    expect([filters[0]?.parameters === filters[1]?.parameters, shared.kind === 'dictionary' && filters[0]?.parameters === shared.entries]).toStrictEqual([
+      true,
+      false,
+    ]);
+    const short = processedBytesBudget(6 * 128 + 5 * 128);
+    expect(() => readStreamFilters(input, deref, short)).toThrow(exhausted);
   });
 
   it('are not charged when Filter is a name and DecodeParms a dictionary', () => {

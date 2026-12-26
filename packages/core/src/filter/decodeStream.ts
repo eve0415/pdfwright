@@ -13,7 +13,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { InflateOutput, inflateStreamInto } from '../flate/inflate.ts';
-import { cloneDictionary } from '../object/cloneObject.ts';
+import { copyDictionaryWith } from '../object/cloneObject.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -27,6 +27,7 @@ import {
   isSourceStreamBytes,
   streamSpans,
 } from '../object/streamBytes.ts';
+import { DEFAULT_COPY_LIMITS, ValueWalk } from '../object/valueWalk.ts';
 
 import { decodeAscii85 } from './ascii85.ts';
 import { decodeAsciiHex } from './asciiHex.ts';
@@ -182,8 +183,18 @@ const filterStep = ({ filter, parameters }: FilterLink, index?: number, spell: S
 // ISO 32000-1:2008, 7.4.1, Table 6: filters that encode a sampled image.
 const IMAGE_FILTERS: ReadonlySet<string> = new Set(['DCTDecode', 'JPXDecode', 'CCITTFaxDecode', 'JBIG2Decode']);
 
-/** The filters with a copy of each parameter dictionary, one copy for the filters that share a dictionary, for a caller of the library to own. */
-export const copyFilters = (filters: ReadonlyArray<StreamFilter>): ReadonlyArray<StreamFilter> => {
+// CWE-770: any number of streams can name one parameter dictionary, and each copy of it reads every value in it again, so each is charged as an item read again is: those of the dictionary itself before they are copied, and those nested in them, which only the copy finds, after it.
+const copyParameters = (parameters: PdfDictionaryEntries, meter: ItemMeter): PdfDictionaryEntries => {
+  const { size } = parameters;
+  meter.charge(size * VALUE_WEIGHT);
+  const walk = new ValueWalk('the decode parameters', DEFAULT_COPY_LIMITS);
+  const copy = copyDictionaryWith(parameters, walk);
+  meter.charge(Math.max(0, walk.values - size) * VALUE_WEIGHT);
+  return copy;
+};
+
+/** The filters with a copy of each parameter dictionary, one copy for the filters that share a dictionary, for a caller of the library to own. Each value copied is charged VALUE_WEIGHT to `meter`. */
+export const copyFilters = (filters: ReadonlyArray<StreamFilter>, meter: Pick<WorkMeter, 'charge'>): ReadonlyArray<StreamFilter> => {
   const copies = new Map<PdfDictionaryEntries, PdfDictionaryEntries>();
   return filters.map(step => {
     const { name, parameters } = step;
@@ -192,7 +203,7 @@ export const copyFilters = (filters: ReadonlyArray<StreamFilter>): ReadonlyArray
     }
     let copy = copies.get(parameters);
     if (copy === undefined) {
-      copy = cloneDictionary(parameters);
+      copy = copyParameters(parameters, meter);
       copies.set(parameters, copy);
     }
     return { name, parameters: copy };
@@ -213,16 +224,20 @@ export const readStreamFilterChain = (stream: PdfStream, deref: Deref, spell: (b
   filterChain(stream, deref, spell, undefined);
 
 /**
- * Reads the stream's filter names and parameter dictionaries, without following values that a decoder would use.
+ * Reads the stream's filter names and parameter dictionaries, each the stream's own rather than a copy, without following values that a decoder would use.
  * A Filter or DecodeParms array of more than MAX_FILTER_ENTRIES items throws ResourceLimitError `render-filter-stages` before its items are read. Each item is charged VALUE_WEIGHT to `meter`, and a name that names no filter, which is given whole, its bytes.
  */
-export const readStreamFilters = (stream: PdfStream, deref: Deref, meter: Pick<WorkMeter, 'charge'>): ReadonlyArray<StreamFilter> => {
+export const borrowStreamFilters = (stream: PdfStream, deref: Deref, meter: Pick<WorkMeter, 'charge'>): ReadonlyArray<StreamFilter> => {
   const spell: Spell = bytes => {
     meter.charge(bytes.length);
     return latin1(bytes);
   };
-  return copyFilters(filterChain(stream, deref, spell, meter));
+  return filterChain(stream, deref, spell, meter);
 };
+
+/** Reads what `borrowStreamFilters` does, with a copy of each parameter dictionary for a caller of the library to own, whose values are charged as `copyFilters` charges them. */
+export const readStreamFilters = (stream: PdfStream, deref: Deref, meter: Pick<WorkMeter, 'charge'>): ReadonlyArray<StreamFilter> =>
+  copyFilters(borrowStreamFilters(stream, deref, meter), meter);
 
 const resolveDecoderValues = (chain: ReadonlyArray<FilterLink>, deref: Deref): ReadonlyArray<PlannedFilter> =>
   planFilters(

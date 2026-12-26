@@ -285,6 +285,25 @@ describe('loaded stream decoding', () => {
     ]);
   });
 
+  // Every stream of a file can name one parameter dictionary, which each result that holds it copies.
+  it('charges a copy of an indirect parameter dictionary for each of its values each time a result holds one, and a read of rows nothing', () => {
+    const image = '/Type/XObject/Subtype/Image/Width 4/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/RunLengthDecode/DecodeParms 6 0 R';
+    const spent = (entries: number, read: (document: ReturnType<typeof load>) => object): number => {
+      const parameters = Array.from({ length: entries }, (_, index) => `/K${String(index)} 0`).join('');
+      const document = loadDocument(fixture(streamBody(image, latin1Text(runLength)), [{ number: 6, body: `<<${parameters}>>` }]).bytes);
+      const budget = createBudget([document]);
+      budget.run(() => read(document));
+      const first = budget.processedBytes.spent;
+      budget.run(() => read(document));
+      return budget.processedBytes.spent - first;
+    };
+    const reads = [
+      (document: ReturnType<typeof load>) => document.encodedStream(reference),
+      (document: ReturnType<typeof load>) => [...document.imageRows(reference)],
+    ];
+    expect(reads.map(read => spent(512, read) - spent(0, read))).toStrictEqual([512 * 128, 0]);
+  });
+
   it('reports the operation limit when its remaining bytes tie the filter allowance', () => {
     const rows = new Uint8Array(16_384).fill(1);
     const data = deflateZlib(rows);
