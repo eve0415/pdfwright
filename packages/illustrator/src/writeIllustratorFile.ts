@@ -124,7 +124,7 @@ export const saveIllustratorFile = (model: IllustratorDocument, options: WriteIl
   const native = { ...nativeOptions(options), planes };
   const { lastModified } = model;
   if (compatibility === 'illustrator-17') {
-    attachCompatibility17Data(document, pages, { native: writeNativeRuns(model, native, prepared), lastModified });
+    attachCompatibility17Data(document, pages, { native: writeNativeRuns(model, { ...native, compatibility }, prepared), lastModified });
   } else {
     attachPrivateData(document, pages, { native: writeNative(model, native, prepared), lastModified, options: { compression: compression ?? 'zstandard' } });
   }

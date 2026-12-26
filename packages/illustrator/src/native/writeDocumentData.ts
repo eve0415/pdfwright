@@ -28,13 +28,13 @@ const bleedSides = (
 };
 
 /**
- * Writes the minimal document-data dictionary with one entry for each artboard in the artboard array and optional bleed keys.
+ * Writes the minimal document-data dictionary with one entry for each artboard in the artboard array and optional bleed keys, and returns the writer offset at which each artboard's identifier stands.
  *
  * Every entry is written by the rule of the one-artboard dictionary recorded from Illustrator 30.8.2 saves: its corners as `PositionPoint1` and `PositionPoint2` in native coordinates, measured from the first artboard under either native origin; its name, or `Artboard n` as a default name; its `RulerOrigin`; and its `ArtboardUUID`. Only the first is selected.
  *
  * `RulerOrigin` is the artboard's upper-left corner on the canvas, whose y increases downward: the first artboard's is placed by its size, and each later one's lies as far from it as the artboards' corners lie from each other, as in a save of three artboards by Illustrator 31.0.1.
  */
-export const writeDocumentData = (writer: NativeWriter, document: IllustratorDocument, options: DocumentDataOptions): void => {
+export const writeDocumentData = (writer: NativeWriter, document: IllustratorDocument, options: DocumentDataOptions): ReadonlyArray<number> => {
   if (options.artboardUuids.length !== document.artboards.length) {
     throw mismatch();
   }
@@ -52,6 +52,7 @@ export const writeDocumentData = (writer: NativeWriter, document: IllustratorDoc
   data.open('Dictionary');
   data.int('AIDocumentCanvasSize', 16_383);
   data.open('Array');
+  const uuidOffsets: Array<number> = [];
   for (const [index, artboard] of document.artboards.entries()) {
     const x = number(artboard.x ?? 0);
     const y = number(artboard.y ?? 0);
@@ -77,7 +78,7 @@ export const writeDocumentData = (writer: NativeWriter, document: IllustratorDoc
     if (uuid === undefined) {
       throw mismatch();
     }
-    data.asciiString('ArtboardUUID', uuid);
+    uuidOffsets.push(data.asciiString('ArtboardUUID', uuid));
     data.close('');
   }
   data.close('ArtboardArray');
@@ -92,4 +93,5 @@ export const writeDocumentData = (writer: NativeWriter, document: IllustratorDoc
   data.closeRecorded();
   data.close();
   writer.line('%AI9_EndDocumentData');
+  return uuidOffsets;
 };

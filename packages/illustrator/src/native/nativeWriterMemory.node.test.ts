@@ -7,7 +7,7 @@ import { prepareDocument } from '../model/prepareDocument.ts';
 
 import { createNativeWriter } from './nativeWriter.ts';
 import { writeLayer } from './writeLayer.ts';
-import { writeNativeRuns } from './writeNative.ts';
+import { writeNative, writeNativeRuns } from './writeNative.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';
 
@@ -119,5 +119,38 @@ describe('native writer memory', () => {
     expect(runs.runs.length).toBeGreaterThan(0);
     expect(text).toBeGreaterThan(6_000_000);
     expect(largest).toBeLessThanOrEqual(4 * text);
+  });
+
+  it('holds no second array of the layers’ bytes while it writes the form of PDFs saved with editing capabilities', () => {
+    const side = 2000;
+    const samples = new Uint8Array(side * side * 4);
+    let sampling = false;
+    let baseline = 0;
+    const held: Array<number> = [];
+    const document: IllustratorDocument = {
+      artboards: [{ width: 600, height: 400 }],
+      layers: [
+        {
+          name: 'Art',
+          items: [{ kind: 'raster', width: side, height: side, bounds: { x: 0, y: 0, width: 100, height: 100 }, color: { space: 'cmyk', samples } }],
+        },
+      ],
+      lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 0, minute: 0, second: 0, offset: 'Z' }),
+      // The header reads the title after the layers are written and before the one array of the copy is made.
+      get title(): string {
+        if (sampling) {
+          held.push(heldBytes() - baseline);
+        }
+        return 'Raster';
+      },
+    };
+    const prepared = prepareDocument(document);
+    baseline = heldBytes();
+    sampling = true;
+    const { bytes } = writeNative(document, {}, prepared);
+    sampling = false;
+    expect(bytes.length).toBeGreaterThan(samples.length);
+    expect(held).not.toStrictEqual([]);
+    expect(Math.max(...held)).toBeLessThan(samples.length / 2);
   });
 });
