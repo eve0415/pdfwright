@@ -4,15 +4,14 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { DocumentInternals } from './documentInternals.ts';
 
-import { readTransientContent } from '../content/contentOperations.ts';
+import { PATH_CONSTRUCTION, readTransientContent, STOP_POLL_OPERATIONS } from '../content/contentOperations.ts';
 import { decodeContentItems } from '../content/pageContent.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pollStop } from '../operation/operation.ts';
 
-// ISO 32000-1:2008, 8.5.2, Table 59 lists the path construction operators, and 8.5.3.1, Table 60 the path-painting ones, each of which ends the path; W and W* do not end it (8.5.4).
-const CONSTRUCTS_PATH: ReadonlySet<string> = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
+// ISO 32000-1:2008, 8.5.3.1, Table 60 lists the path-painting operators, each of which ends the path; W and W* do not end it (8.5.4).
 const ENDS_PATH: ReadonlySet<string> = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'n']);
 
 /** What the operators of content leave open for whatever follows them in the same page: saved graphics states (ISO 32000-1:2008, 8.4.2), marked-content sequences (14.6), a text object (9.4.1), a path (8.5.2) and an inline image (8.9.7). */
@@ -39,7 +38,7 @@ export class ContentScope {
       }
       return true;
     }
-    if (CONSTRUCTS_PATH.has(operator)) {
+    if (PATH_CONSTRUCTION.has(operator)) {
       this.pathOpen = true;
       return true;
     }
@@ -110,9 +109,6 @@ export class ContentScope {
 // ISO 32000-1:2008, Annex C, Table C.1 limits graphics state nesting to 28 levels, which the content builder keeps to as well.
 const MAX_SAVES = 28;
 
-// Reading charges nothing as it runs, so it asks a caller's shouldStop once in this many operations, as the content interpreter does.
-const STOP_POLL_OPERATIONS = 256;
-
 /** The operators that stand before and after a page's content so that what follows starts in the graphics state the page starts with. */
 export interface Isolation {
   readonly before: string;
@@ -146,6 +142,7 @@ export const isolationOf = (document: DocumentInternals, items: ReadonlyArray<Pd
     // The bytes read are charged as they are decoded, and reading them once is work in proportion.
     for (const operation of readTransientContent(streams, document.maxNesting)) {
       scope.follow(operation);
+      // Reading charges nothing as it runs, so it asks a caller's shouldStop as often as the content interpreter does.
       if (++operations % STOP_POLL_OPERATIONS === 0) {
         pollStop();
       }
