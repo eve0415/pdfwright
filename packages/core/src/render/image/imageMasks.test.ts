@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { decodeJpeg } from '../../jpeg/decodeJpeg.ts';
 import { gammaCurveTag, iccProfileBytes } from '../../testing/iccProfileBytes.ts';
 import { CLEAR, imageObject, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
-import { AC_EOB, DC_CATEGORIES, dcJpeg, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
+import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, dht, dqt, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
 
 // Every page here is drawn at 72 pixels per inch on a transparent background, so that one point is one pixel and a pixel an image covers whole holds the colour drawn with the alpha drawn: source alpha 255 × 255 × a / 255 over nothing composites to alpha a and the colour itself.
 
@@ -719,6 +719,43 @@ describe('a JPEG with a Matte drawn reduced eightfold', () => {
       ],
     });
     expect([...jpeg.rgba]).not.toStrictEqual([...unmatted.rgba]);
+  });
+});
+
+// An 8 by 8 image over one pixel, whose one cell spans all of its samples.
+const drawOnePixel = (filter: string, data: Uint8Array, entries: string) =>
+  renderImagePage({
+    width: 1,
+    height: 1,
+    content: '/Im1 Do',
+    objects: [imageObject(100, `/Width 8/Height 8/BitsPerComponent 8${filter}${entries}`, data)],
+  });
+
+describe('a JPEG whose samples a colour key or a lookup reads, drawn reduced eightfold', () => {
+  // One block of 8 by 8 grey samples, DC 0 and 1,020 at the first horizontal frequency, so that each row falls from 255 to 0 with a mean of about 128, which no sample is near.
+  const JPEG = jpeg(
+    [
+      dqt(0, [8, 4, ...Array.from({ length: 62 }, () => 1)]),
+      DC_CATEGORIES,
+      // The code 0 for a coefficient of 8 bits after no zeros, and 10 for the end of the block.
+      dht(0x10, [1, 1], [0x08, 0x00]),
+      sof({ height: 8, width: 8, components: [[1, 0x11, 0]] }),
+      sos([[1, 0x00]]),
+    ],
+    entropyBytes(`${dcBits(0)}0${'1'.repeat(8)}10`),
+  );
+  const samples = Uint8Array.from([...decodeJpeg(JPEG).rows()].flatMap(row => [...row]));
+  // Red below 100, green from 100 to 160 and blue above.
+  const lookup = Array.from({ length: 256 }, (_, index) => (index < 100 ? 'ff0000' : index <= 160 ? '00ff00' : '0000ff')).join('');
+
+  it.each([
+    // The three brightest columns of the eight, 255, 255 and 229, are keyed out, and the mean of the other five is 57.
+    { read: 'a colour key', entries: '/ColorSpace/DeviceGray/Mask[200 255]', rgba: [57, 57, 57, 159] },
+    // Four columns select blue and four red, and none green, which the mean would select.
+    { read: 'an Indexed lookup', entries: `/ColorSpace[/Indexed/DeviceRGB 255<${lookup}>]`, rgba: [128, 0, 128, 255] },
+  ])('reads each sample by $read, as the same samples with no filter are read, rather than the mean of a block', ({ entries, rgba }) => {
+    const page = drawOnePixel('/Filter/DCTDecode', JPEG, entries);
+    expect([[...page.rgba], [...drawOnePixel('', samples, entries).rgba], page.warnings]).toStrictEqual([rgba, rgba, []]);
   });
 });
 

@@ -669,7 +669,9 @@ const drawCovered = (
   const { description, space, channels, mask } = plan;
   // A Matte is removed only beside a mask read row by row with the image (11.6.5.3), so an image whose soft mask of its size has one is not decoded at an eighth of its size, which would part their rows.
   const matted = mask?.matte !== undefined && mask.image.width === description.width && mask.image.height === description.height;
-  const source = open(page, description.stream, fromDevice, description.width, description.height, channels, description.bitsPerComponent, !matted);
+  // A colour key is compared with the raw samples (8.9.6.4) and an index selects its colour alone (8.6.6.3), so neither takes the mean of a block, which an eighth of the size gives.
+  const eighthAllowed = !matted && plan.colourKey === undefined && space?.readsIndices !== true;
+  const source = open(page, description.stream, fromDevice, description.width, description.height, channels, description.bitsPerComponent, eighthAllowed);
   if (source.kind === 'undecodable') {
     return refuse({ kind: 'placeholder', warning: 'image-not-drawn', why: `its ${source.filter} filter is not decoded`, reason: undefined });
   }
