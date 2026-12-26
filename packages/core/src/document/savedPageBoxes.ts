@@ -5,6 +5,7 @@ import type { BoxName, InheritedCache, ObjectResolver } from './loadedPage.ts';
 import type { ObjectStore } from './objectStore.ts';
 import type { PageEntry, TreeNode } from './pageTree.ts';
 
+import { passesObjectLimit } from '../error/objectLimit.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -109,20 +110,24 @@ const sameBox = (store: ObjectStore, value: PdfDirectObject | undefined, edited:
   );
 };
 
-const unchangedBox = (store: ObjectStore, edited: ObjectResolver, entry: BoxEntry): boolean =>
-  sameBox(store, ownBox(store, entry.owner, entry.name), edited, entry);
-
-// The rectangle a box is read as, or undefined for one that is absent or that no reader can read.
-const readable = (resolver: ObjectResolver, entry: BoxEntry | undefined): PageRectangle | undefined => {
+// What `read` gives, or undefined where an object it reads cannot be read or passes a limit on one object, as the source's box that an edit replaces may.
+const tolerated = <Value>(read: () => Value): Value | undefined => {
   try {
-    return entry === undefined ? undefined : readPageRectangle(resolver, entry.value, `the ${entry.name}`);
+    return read();
   } catch (error: unknown) {
-    if (unreadable(error)) {
+    if (unreadable(error) || passesObjectLimit(error)) {
       return undefined;
     }
     throw error;
   }
 };
+
+// Whether the page or node that gives a box has it in the source as well. A box the source holds but no reader can read is not the same as any; where the edited document still names it, the read of the changed box refuses the save.
+const unchangedBox = (store: ObjectStore, edited: ObjectResolver, entry: BoxEntry): boolean =>
+  tolerated(() => sameBox(store, ownBox(store, entry.owner, entry.name), edited, entry)) ?? false;
+
+const rectangleOf = (resolver: ObjectResolver, entry: BoxEntry | undefined): PageRectangle | undefined =>
+  entry === undefined ? undefined : readPageRectangle(resolver, entry.value, `the ${entry.name}`);
 
 const inside = (box: PageRectangle, media: PageRectangle): boolean => box[0] >= media[0] && box[1] >= media[1] && box[2] <= media[2] && box[3] <= media[3];
 
@@ -164,13 +169,15 @@ export const validateSavedPageBoxes = (store: ObjectStore, pages: ReadonlyArray<
     if (page.directBoxes && !touched) {
       continue;
     }
-    // The source's MediaBox rectangle, when an edit changed the MediaBox the page has, by its value or, where the page inherits it, by the node that gives it.
+    // The source's MediaBox rectangle, when an edit changed the MediaBox the page has, by its value or, where the page inherits it, by the node that gives it; none where the source's cannot be read.
     const media = boxEntry(edited, page, { name: 'MediaBox', cache: editedCache });
     let earlier: PageRectangle | undefined;
     const inherits = touched && media?.owner.objectNumber !== page.reference.objectNumber;
     if (media !== undefined && (inherits || !unchangedBox(store, edited, media))) {
-      const source = boxEntry(store, page, { name: 'MediaBox', cache: sourceCache });
-      earlier = source === undefined || sameBox(store, source.value, edited, media) ? undefined : readable(store, source);
+      earlier = tolerated(() => {
+        const source = boxEntry(store, page, { name: 'MediaBox', cache: sourceCache });
+        return source === undefined || sameBox(store, source.value, edited, media) ? undefined : rectangleOf(store, source);
+      });
     }
     const left: Array<BoxName> = [];
     for (const name of ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'] as const) {
@@ -179,8 +186,8 @@ export const validateSavedPageBoxes = (store: ObjectStore, pages: ReadonlyArray<
         continue;
       }
       if (unchangedBox(store, edited, entry)) {
-        const box = earlier === undefined || name === 'MediaBox' ? undefined : readable(edited, entry);
-        const now = box === undefined ? undefined : readable(resolver, boxEntry(resolver, page, { name: 'MediaBox', cache }));
+        const box = earlier === undefined || name === 'MediaBox' ? undefined : tolerated(() => rectangleOf(edited, entry));
+        const now = box === undefined ? undefined : tolerated(() => rectangleOf(resolver, boxEntry(resolver, page, { name: 'MediaBox', cache })));
         if (earlier !== undefined && box !== undefined && now !== undefined && inside(box, earlier) && !inside(box, now)) {
           left.push(name);
         }

@@ -484,3 +484,47 @@ describe('properties', () => {
     );
   });
 });
+
+describe('a box the source gives no reader can read', () => {
+  // Object 6 is the source's MediaBox of every page or of page 4, or its TrimBox; a full rewrite reads every object, so only an update leaves it as it is.
+  it.each([
+    { damage: 'does not parse', six: '[0 0 ) 5' },
+    { damage: 'is named with another generation', six: '[0 0 100 100]', generation: 1 },
+    { damage: 'nests deeper than maxNesting', six: `${'['.repeat(300)}${']'.repeat(300)}` },
+  ])('saves without a warning a page whose box, own or inherited, is replaced where the object of the source $damage', ({ six, generation = 0 }) => {
+    const named = `6 ${String(generation)} R`;
+    const small = rect(pt(0), pt(0), pt(40), pt(30));
+    const inherited = threePages({ node: `/MediaBox ${named}`, page: '/TrimBox[0 0 60 60]', six }).document;
+    for (const index of [0, 1, 2]) {
+      inherited.page(index).setBox('MediaBox', small);
+    }
+    const own = threePages({ second: `/TrimBox[0 0 60 60]/MediaBox ${named}`, page: '', node: '/MediaBox[0 0 50 50]', six }).document;
+    own.page(1).setBox('MediaBox', small);
+    const removed = threePages({ second: `/TrimBox[0 0 60 60]/MediaBox ${named}`, page: '', node: '/MediaBox[0 0 50 50]', six }).document;
+    removed.page(1).setBox('MediaBox', undefined);
+    const trim = threePages({ second: `/TrimBox ${named}`, six }).document;
+    trim.page(1).setBox('TrimBox', small);
+    const saves = [inherited, own, removed, trim].map(document => {
+      const saved = document.save({ mode: 'incremental' });
+      const page = loadDocument(saved.toBytes()).page(1);
+      return [saved.warnings, page.box('MediaBox').rect, page.box('TrimBox').rect];
+    });
+    expect(saves).toStrictEqual([
+      [[], [0, 0, 40, 30], [0, 0, 60, 60]],
+      [[], [0, 0, 40, 30], [0, 0, 60, 60]],
+      [[], [0, 0, 50, 50], [0, 0, 60, 60]],
+      [[], [0, 0, 100, 100], [0, 0, 40, 30]],
+    ]);
+  });
+
+  it('refuses a page whose MediaBox an edit has name an object that does not parse', () => {
+    const { document } = threePages({ second: '/TrimBox[0 0 60 60]', six: '[0 0 ) 5' });
+    const page = document.get(pdfReference(4, 0));
+    if (page.kind !== 'dictionary') {
+      throw new TypeError('expected a page dictionary');
+    }
+    page.entries.set(pdfName('MediaBox').bytes, pdfReference(6, 0));
+    document.set(pdfReference(4, 0), page);
+    expect(() => document.save({ mode: 'incremental' })).toThrow(ParseError);
+  });
+});
