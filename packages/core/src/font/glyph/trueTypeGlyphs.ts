@@ -60,10 +60,15 @@ const glyphByUnicodeName = (unicode: CmapLookup, name: string | undefined): numb
 };
 
 // The glyph a glyph name selects (9.6.6.4): through the Adobe Glyph List and the (3, 1) subtable when the program has one, else through Mac OS Roman and the (1, 0) subtable, and then through the post names.
+// A name with an underscore, such as `Q_alt`, has no entry in the list either, but the Adobe Glyph List Specification maps its components to text: the post names, which hold the exact name, go before the character that text gives.
 const glyphByName = (input: SimpleTrueTypeInput): number | undefined => {
   const name = nameOfCode(input);
   if (name === undefined) {
     return undefined;
+  }
+  const posted = name.includes('_') ? input.postNames()?.get(name) : undefined;
+  if (posted !== undefined) {
+    return posted;
   }
   let glyph: number | undefined;
   if (input.windowsUnicode !== undefined) {

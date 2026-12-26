@@ -10,6 +10,7 @@ import { assert, expect, it } from 'vitest';
 import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
 import { largeCidPage } from '../font/testing/largeCidPage.ts';
 import { nonFiniteOutlinePage } from '../font/testing/nonFiniteOutlinePage.ts';
+import { postNamedGlyphPage } from '../font/testing/postNamedGlyphPage.ts';
 import { cmapTable, format4 } from '../font/trueType/cmapTableFixture.ts';
 import { findTable } from '../font/trueType/sfnt.ts';
 import { gammaCurveTag, iccProfileBytes, lut16Tag, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
@@ -76,6 +77,7 @@ const expectedInputs = {
   damagedStreams: '65a5d32fee1ec1667ec072c9c433fb02dac9e15951e3e83925af6bc5c6e102dd',
   irregularFonts: '4e546e427631b58c63b5640b3aa8e7a39d7a7f73ac338adf99fd0b66a0432df9',
   partlyReadFonts: '0bca2a73f501f9f9bbbb03c21166c16ba2736a9909d85c13b6bd8441a50554cb',
+  postNamedGlyph: '5941f8237fc1494a2233deefd500fac5704a97abed7b5798919c8d2d0f87a679',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -1174,6 +1176,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     damagedStreams: damagedStreams(),
     irregularFonts: irregularFonts(),
     partlyReadFonts: partlyReadFonts(),
+    postNamedGlyph: postNamedGlyphPage(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');

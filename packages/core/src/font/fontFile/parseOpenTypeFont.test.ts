@@ -281,6 +281,7 @@ describe('TrueType font handles', () => {
     expect(Array.from({ length: 6 }, (_, glyph) => parseOpenTypeFont(FONT).advanceWidth(glyph))).toStrictEqual([1000, 1200, 900, 500, 1700, 1300]);
     for (const glyph of [-1, 5, 1.5, Number.NaN]) {
       expect(() => font.advanceWidth(glyph)).toThrow(InvalidArgumentError);
+      expect(() => font.advanceWidth(glyph)).toThrow(expect.objectContaining({ reason: 'glyph-id' }));
     }
   });
 
