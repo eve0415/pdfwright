@@ -649,8 +649,7 @@ describe('paints decided as their colour space is resolved', () => {
     ['an image, whose data is not read', placed('I', 1), ['image-damaged (111 0 R)']],
     ['a shading', '/Sh sh', []],
     ['an uncoloured tiling pattern', '/P cs 1 /T scn 1 1 3 4 re f', []],
-    // The content interpreter draws no cell for a Pattern space whose family name is an indirect object, so the pattern is drawn in its flat colour.
-    ['an uncoloured tiling pattern in a Pattern space whose family is an indirect object', '/Q cs 1 /T scn 1 1 3 4 re f', ['pattern-approximated (113 0 R)']],
+    ['an uncoloured tiling pattern in a Pattern space whose family is an indirect object', '/Q cs 1 /T scn 1 1 3 4 re f', []],
     ['a shading pattern', '/Pattern cs /H scn 1 1 3 4 re f', []],
   ] as const)('leaves out %s, raising none of its own warnings', (_paint, paint, warned) => {
     const unset = outcome({ content: `${GROUND} ${paint}`, resources, objects: indirect });
@@ -659,6 +658,14 @@ describe('paints decided as their colour space is resolved', () => {
     expect(outcome({ content: `${GROUND} ${paint}`, resources, objects: indirect }, ['Spot'])).toStrictEqual(
       outcome({ content: GROUND, resources, objects: indirect }),
     );
+  });
+
+  // ISO 32000-1:2008, 7.3.10: an indirect object may be used wherever an object of its type may.
+  it('draws the cell of a tiling pattern in a Pattern space whose family is an indirect object', () => {
+    const [direct, named] = [`${COLOUR_SPACES}/Q[/Pattern 100 0 R]`, `${COLOUR_SPACES}/Q[103 0 R 100 0 R]`].map(spaces =>
+      outcome({ content: `${GROUND} /Q cs 1 /T scn 1 1 3 4 re f`, resources: `/ColorSpace<<${spaces}>>/Pattern<</T 113 0 R>>`, objects: indirect }),
+    );
+    expect(named).toStrictEqual(direct);
   });
 
   // The kinds of the warnings `paint`, under a soft mask with no group, which cannot be applied, raises with Spot named.

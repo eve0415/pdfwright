@@ -214,8 +214,8 @@ describe('listColorants maxHeldBytes', () => {
     const bounded = listed(readAgain, { maxHeldBytes: 62_000 });
     expect(bounded.pages).toStrictEqual(unbounded.pages);
     expect(names(unbounded)).toStrictEqual([['Glyph fill,type3-glyph'], ['Glyph fill,type3-glyph']]);
-    // The 50,400 bytes the font counts, charged as the array drops it, and the 1,089 loading it again charges.
-    expect(bounded.processed - unbounded.processed).toBe(51_489);
+    // The 50,400 bytes the font counts, charged as the array drops it, the 1,089 loading it again charges, and the 1,943 of reading the tint transform again, whose parsed object was dropped before the font.
+    expect(bounded.processed - unbounded.processed).toBe(53_432);
   });
 
   it('drops the font read least recently, not the one loaded first', () => {

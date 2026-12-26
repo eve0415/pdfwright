@@ -266,6 +266,11 @@ const CASES: ReadonlyArray<Case> = [
     objects: type3('1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f'),
   },
   {
+    name: 'a d0 glyph filled at fill alpha 0 in a mode that strokes',
+    page: { content: 'BT /T3 60 Tf 20 20 Td 1 0 0 rg 1 0 0 RG 1 Tr /A gs (a) Tj ET', resources: '/Font<</T3 20 0 R>>/ExtGState<</A<</ca 0/CA 1>>>>' },
+    objects: type3('1000 0 d0 0 0 1000 1000 re f'),
+  },
+  {
     name: 'an Indexed index past hival into a white entry',
     page: { content: `/I cs 2 sc ${AREA} f`, resources: '/ColorSpace<</I[/Indexed/DeviceRGB 1<000000FFFFFF>]>>' },
   },
@@ -592,6 +597,7 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, RendererResult
   ['a Pattern space with no pattern', true, false, false, false],
   // Poppler paints the glyph at the fill alpha.
   ['a d1 glyph stroked at fill alpha 0', false, true, true, false],
+  ['a d0 glyph filled at fill alpha 0 in a mode that strokes', true, false, false, false],
   // 8.6.6.3 adjusts the index to hival, as Ghostscript and MuPDF paint it; Poppler paints black.
   ['an Indexed index past hival into a white entry', false, false, false, true],
   ['a clipping path only', true, false, false, false],

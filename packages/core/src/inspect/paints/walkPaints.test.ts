@@ -18,7 +18,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { MAX_FONT_CACHE_BYTES } from '../../font/boundedFonts.ts';
 import { pt } from '../../length/length.ts';
-import { pdfDictionary, pdfReference } from '../../object/pdfObject.ts';
+import { pdfDictionary, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { currentMeter, withOperation } from '../../operation/operation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -301,6 +301,28 @@ describe('paints that leave no mark', () => {
   ])('reports a paint %s', (_name, content, expected) => {
     const resources = `${PROPERTIES}/ExtGState<</Clear<</ca 0>>/Below<</ca -1>>>>/ColorSpace<</None[/Separation/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]>>`;
     expect(described({ content, resources })).toStrictEqual([expected]);
+  });
+
+  // Renderers paint a d1 glyph at the fill alpha in modes 0 and 4, and Ghostscript 10.05.1 or MuPDF 1.25.1 at the stroke alpha in each of the others; all of them paint a d0 glyph's own operators at their own alpha.
+  it.each([
+    ['ca 0 in mode 0', '/ca 0', 0, ['fill none alpha', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill none alpha']],
+    ['ca 0 in mode 1', '/ca 0', 1, ['fill DeviceRGB 1 0 0', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill unknown colour-unresolved']],
+    ['ca 0 in mode 4', '/ca 0', 4, ['fill none alpha', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill none alpha']],
+    ['ca 0 in mode 7', '/ca 0', 7, ['fill DeviceRGB 1 0 0', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill unknown colour-unresolved']],
+    ['CA 0 in mode 1', '/CA 0', 1, ['fill DeviceRGB 1 0 0', 'fill DeviceRGB 1 0 0', 'stroke none alpha', 'text-fill unknown colour-unresolved']],
+    ['ca 0 and CA 0 in mode 1', '/ca 0/CA 0', 1, ['fill none alpha', 'fill none alpha', 'stroke none alpha', 'text-fill none alpha']],
+  ])('reports a d1 glyph, a d0 glyph that fills and strokes and a glyph without a procedure at %s', (_, state, mode, expected) => {
+    const font = TYPE3('/a 101 0 R/b 102 0 R');
+    const objects = [
+      { ...font, body: font.body.replace('/a/b]', '/a/b/c]').replace('/LastChar 98/Widths[1000 1000]', '/LastChar 99/Widths[1000 1000 1000]') },
+      { number: 101, body: streamBody('', `1000 0 0 0 750 750 d1 ${FILL}`) },
+      { number: 102, body: streamBody('', `1000 0 d0 ${FILL.replace(' f', ' B')}`) },
+    ];
+    const page = {
+      content: `/State gs BT /T3 10 Tf ${String(mode)} Tr 1 0 0 rg 1 0 0 RG (abc) Tj ET`,
+      resources: `/Font<</T3 100 0 R>>/ExtGState<</State<<${state}>>>>`,
+    };
+    expect(described(page, objects)).toStrictEqual(expected);
   });
 
   // Ghostscript 10.05.1 ignores VE and an annotation's OC when printing, MuPDF 1.25.1 VE, the AllOn policy and null OCGs entries, and Poppler 25.03 reads an unknown policy otherwise; all three hide content that a group, or a membership dictionary whose OCGs array lists only groups under AnyOn, AnyOff or AllOff, hides.
@@ -1108,20 +1130,26 @@ describe('overprint', () => {
 });
 
 describe('patterns and Type 3 glyphs', () => {
-  it('reports whether each tiling pattern in the paint sources is coloured', () => {
-    // ISO 32000-1:2008, 8.7.3.3: PaintType 1 sets colours in its cell, while PaintType 2 takes the colour of the paint that draws it.
-    const cell = '/PatternType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>';
-    const objects = [
-      { number: 100, body: streamBody(`${cell}/PaintType 1`, `0.25 g ${FILL}`) },
-      { number: 101, body: streamBody(`${cell}/PaintType 2`, FILL) },
-    ];
-    const resources = '/ColorSpace<</Base[/Pattern/DeviceGray]>>/Pattern<</C 100 0 R/U 101 0 R>>';
-    const { paints } = walk({ content: `/Pattern cs /C scn ${FILL} /Base cs 0.75 /U scn ${FILL}`, resources }, objects);
-    expect(paints.map(paint => [describePaint(paint), paint.sources])).toStrictEqual([
-      ['fill DeviceGray 0.25', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 100, coloured: true }]],
-      ['fill DeviceGray 0.75', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 101, coloured: false }]],
-    ]);
-  });
+  // ISO 32000-1:2008, 7.3.10: an indirect object may be used wherever an object of its type may, the family name of a colour space included.
+  it.each(['/Pattern', '102 0 R'])(
+    'reports whether each tiling pattern in the paint sources is coloured, in Pattern spaces whose family is written %s',
+    family => {
+      // ISO 32000-1:2008, 8.7.3.3: PaintType 1 sets colours in its cell, while PaintType 2 takes the colour of the paint that draws it.
+      const cell = '/PatternType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>';
+      const objects = [
+        { number: 100, body: streamBody(`${cell}/PaintType 1`, `0.25 g ${FILL}`) },
+        { number: 101, body: streamBody(`${cell}/PaintType 2`, FILL) },
+        { number: 102, body: '/Pattern' },
+      ];
+      const resources = `/ColorSpace<</Coloured[${family}]/Base[${family}/DeviceGray]>>/Pattern<</C 100 0 R/U 101 0 R>>`;
+      const { paints, walk: result } = walk({ content: `/Coloured cs /C scn ${FILL} /Base cs 0.75 /U scn ${FILL}`, resources }, objects);
+      expect([result.complete, result.warnings]).toStrictEqual([true, []]);
+      expect(paints.map(paint => [describePaint(paint), paint.sources])).toStrictEqual([
+        ['fill DeviceGray 0.25', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 100, coloured: true }]],
+        ['fill DeviceGray 0.75', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 101, coloured: false }]],
+      ]);
+    },
+  );
 
   it('reports a transfer function on the paint that draws a tiling cell', () => {
     // ISO 32000-1:2008, 11.6.7: the tiling cell is implicitly enclosed in a group drawn with the paint's graphics state.
@@ -1175,6 +1203,44 @@ describe('patterns and Type 3 glyphs', () => {
     ]);
   });
 
+  // The fill is in the DeviceN space [/Gold/#ff#01] whose second name is not UTF-8, at 1 0.5; the stroke in the space given, written apart from it.
+  it.each([
+    ['the same names and tints', '[/DeviceN[/Gold/#ff#01]/DeviceGray 102 0 R]', '1 0.5', 'colour'],
+    ['another name that is not UTF-8', '[/DeviceN[/Gold/#ff#02]/DeviceGray 102 0 R]', '1 0.5', 'type3-stroke-colour'],
+    ['the names in another order', '[/DeviceN[/#ff#01/Gold]/DeviceGray 102 0 R]', '1 0.5', 'type3-stroke-colour'],
+    ['another tint', '[/DeviceN[/Gold/#ff#01]/DeviceGray 102 0 R]', '1 0.25', 'type3-stroke-colour'],
+    ['one name fewer', '[/DeviceN[/Gold]/DeviceGray 103 0 R]', '1', 'type3-stroke-colour'],
+    ['another family', '[/Separation/Gold/DeviceGray 103 0 R]', '1', 'type3-stroke-colour'],
+  ])('compares the stroke colour of a d1 glyph with the fill colour by %s', (_, stroke, tints, expected) => {
+    const program = { number: 102, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{ pop }') };
+    const single = { number: 103, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ }') };
+    const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', `1000 0 0 0 750 750 d1 ${FILL}`) }, program, single];
+    const resources = `/Font<</T3 100 0 R>>/ColorSpace<</F[/DeviceN[/Gold/#ff#01]/DeviceGray 102 0 R]/S${stroke}>>`;
+    const { paints } = walk({ content: `BT /T3 10 Tf 2 Tr /F cs 1 0.5 scn /S CS ${tints} SCN (a) Tj ET`, resources }, objects);
+    expect(paints.map(paint => (paint.mark === 'unknown' ? paint.unknownBecause : paint.mark))).toStrictEqual([expected]);
+  });
+
+  it('compares the stroke and fill colours of d1 glyphs once for all their paints', () => {
+    // Spaces F and S name 60 components alike; the padding gives every procedure one length, so that only its paints differ.
+    const names = Array.from({ length: 60 }, (_, index) => `/C${String(index + 10)}`).join('');
+    const space = `[/DeviceN[${names}]/DeviceGray 102 0 R]`;
+    const spent = (paints: number, mode: number): number => {
+      const objects = [
+        TYPE3('/a 101 0 R'),
+        { number: 101, body: streamBody('', `1000 0 0 0 750 750 d1 ${'0 0 1 1 re f '.repeat(paints)}`.padEnd(200)) },
+        { number: 102, body: streamBody(`/FunctionType 4/Domain[${'0 1 '.repeat(60)}]/Range[0 1]`, `{ ${'pop '.repeat(59)}}`) },
+      ];
+      const page = {
+        content: `BT /T3 10 Tf ${String(mode)} Tr /F cs /S CS (a) Tj (a) Tj ET`,
+        resources: `/Font<</T3 100 0 R>>/ColorSpace<</F ${space}/S ${space}>>`,
+      };
+      return resolved(textPdfBytes({ pages: [page], objects })).spent;
+    };
+    expect([spent(10, 2), spent(10, 0)]).toStrictEqual([spent(1, 2), spent(1, 0)]);
+    // Render mode 2 also reads the stroke's space, selects its colour and compares the colours, 7,680 bytes each for 60 components, looks 60 tints up and compares the 180 bytes of the names and, at 128 bytes, the component of the alternate colours.
+    expect(spent(1, 2) - spent(1, 0)).toBe(3 * 7680 + 60 + 180 + 128);
+  });
+
   it('reports the paints of a glyph procedure that begins with neither d0 nor d1 as unknown', () => {
     // Table 112: the procedure's "first operator" is "either d0 or d1"; renderers paint such a glyph in differing colours.
     const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1 g 1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f') }];
@@ -1182,7 +1248,7 @@ describe('patterns and Type 3 glyphs', () => {
   });
 
   it("counts a tiling cell's own alpha, whatever the paint's", () => {
-    // 11.6.7 composites the cell at the paint's alpha, which MuPDF 1.25.1 does not do.
+    // 11.6.7 composites the cell at the paint's alpha, but MuPDF 1.25.1 and Poppler 25.03 draw a pattern stroked at a stroke alpha of 0.
     const pattern: TestObject = {
       number: 100,
       body: streamBody(
@@ -1735,10 +1801,10 @@ const walked = (document: LoadedDocument): void => {
 };
 
 describe('the work of the inspections that do not walk paints', () => {
-  // The charges and warnings of these inspections when the walk reads no object again: nothing of the walk's checks runs for them, whatever the cache holds.
+  // The charges and warnings of these inspections before the walk read objects again, with the entries of each ColorSpace dictionary, the names and the definitions listColorants now charges: nothing of the walk's checks runs for them, whatever the cache holds.
   it.each([
-    [0, [37_174, 3], [24_361, 4], [39_705, 4]],
-    [4096, [23_774, 1], [9516, 1], [25_002, 1]],
+    [0, [39_868, 3], [24_361, 4], [39_705, 4]],
+    [4096, [26_468, 1], [9516, 1], [25_002, 1]],
   ])('charges and warns as before with a cache of %d bytes', (cache, colorants, text, fonts) => {
     expect([
       charged(cache, document => {
@@ -1966,6 +2032,45 @@ describe('colours selected again', () => {
   it('resolves the same components again in another family', () => {
     const page = { content: `/DeviceGray cs 0.5 0.5 0.5 sc ${FILL} 0.5 0.5 0.5 rg ${FILL}` };
     expect(resolved(textPdfBytes({ pages: [page] })).paints).toStrictEqual(['fill unknown colour-unresolved', 'fill DeviceRGB 0.5 0.5 0.5']);
+  });
+
+  // CWE-770: a page of a few bytes can select a colour again, and any number of components can refer to one name. Each cs charges the 8 bytes of every initial tint.
+  it.each([
+    ['32 components', 32, 8 * 32],
+    ['33 components, charging each of them', 33, (8 + 128) * 33],
+  ])('selects a colour again in a DeviceN space of %s without reading the names again', (_, count, charge) => {
+    // What a page that selects and paints in the space `selections` times charges, each component named by object 101, a name of `length` bytes. The padding gives every content one length.
+    const spent = (selections: number, length: number): number => {
+      const objects = [
+        { number: 100, body: `[/DeviceN[${'101 0 R '.repeat(count)}]/DeviceGray 102 0 R]` },
+        { number: 101, body: `/${'n'.repeat(length)}` },
+        { number: 102, body: '<</FunctionType 4>>' },
+      ];
+      const content = '/N cs 0 0 1 1 re f '.repeat(selections).padEnd(100);
+      return resolved(textPdfBytes({ pages: [{ content, resources: '/ColorSpace<</N 100 0 R>>' }], objects })).spent;
+    };
+    expect([spent(2, 100) - spent(1, 100), spent(3, 100) - spent(2, 100)]).toStrictEqual([charge, charge]);
+    // 200 more bytes in the name, charged as object 101 is parsed, for each component that names it, and as its spelling is read when the walk ends.
+    expect(spent(1, 300) - spent(1, 100)).toBe(200 * (count + 2));
+  });
+
+  it.each([
+    ['a Separation space', '/Separation 120 0 R', '1', 'Separation(Gold) 1', 'Separation(Silver) 1'],
+    ['a DeviceN space', '/DeviceN[/Foil 120 0 R]', '1 0', 'DeviceN(Foil,Gold) 1 0', 'DeviceN(Foil,Silver) 1 0'],
+  ])('reads the names of %s again after a callback edits one, while the space object stays the same', (_, named, tints, before, after) => {
+    const page = {
+      content: `/S cs ${tints} scn ${FILL} ${tints} scn ${FILL} /S cs ${tints} scn ${FILL}`,
+      resources: `/ColorSpace<</S[${named}/DeviceGray 102 0 R]>>`,
+    };
+    // The tint transform cannot be read, so a paint gives its colour in the space alone.
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 102, body: '<</FunctionType 4>>' },
+      { number: 120, body: '/Gold' },
+    ];
+    const { paints } = resolved(textPdfBytes({ pages: [page], objects }), {}, (_paint, document) => {
+      document.set(pdfReference(120, 0), pdfName('Silver'));
+    });
+    expect(paints).toStrictEqual([before, after, after].map(colour => `fill unknown colour-unresolved [${colour}]`));
   });
 
   it('resolves a colour again after a callback repairs its tint transform', () => {

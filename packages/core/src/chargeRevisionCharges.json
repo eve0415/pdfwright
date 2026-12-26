@@ -1,5 +1,5 @@
 {
-  "revision": 112,
+  "revision": 113,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -148,7 +148,7 @@
     "extractText.largeCollectionCid": 5318,
     "extractText.pagedStringSourceReadBytes": 40022,
     "extractText.predefinedOrdering": 4625,
-    "listColorants.paints": 21149,
+    "listColorants.paints": 33316,
     "listColorants.keptFonts": 128721924,
     "listColorants.sharedCMapProblems": 655966,
     "listColorants.heldCidToGidRefusal": 125275,
@@ -391,7 +391,7 @@
     "convertToCmyk.sharedCategories": 445301,
     "save.unusedTableEntries": 163536,
     "renderPage.malformedCopyright": 2341,
-    "walkPaints.deviceNColorants": 9130,
+    "walkPaints.deviceNColorants": 9770,
     "walkPaints.sharedFunctionArrays": 6477,
     "walkPaints.manyTints": 14619,
     "extractText.narrowedClips": 30147,
@@ -409,6 +409,9 @@
     "addResource.everyPage": 4691,
     "appendContent.repeatedState": 11948,
     "box.afterRefusal": 895,
-    "save.toleratedForm": 26031
+    "save.toleratedForm": 26031,
+    "walkPaints.colorantNames": 82329,
+    "walkPaints.heldObjectStreams": 284387,
+    "listColorants.sharedColorants": 31247
   }
 }

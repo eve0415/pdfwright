@@ -186,12 +186,13 @@ describe('painted colorants', () => {
   const GOLD_ONLY_SELECTED = 'Gold spot p= s=colour-space-only d=resources';
   const SILVER_ONLY_SELECTED = 'Silver spot p= s=colour-space-only d=resources';
 
-  // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape", which is painted in the colour of the text, its fill colour at the fill alpha in every render mode but 3 (9.3.6); a d0 glyph's own operators paint it. Each row gives the colorants under ca 0 CA 1, then under ca 1 CA 0.
+  // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape", which is painted in the colour of the text, its fill colour in every render mode but 3 (9.3.6), at the fill alpha, though Ghostscript 10.05.1 and MuPDF 1.25.1 paint it at the stroke alpha in mode 1; a d0 glyph's own operators paint it. Each row gives the colorants under ca 0 CA 1 in modes 0 and 1, then under ca 1 CA 0 in either mode.
   it.each([
     [
       'a d1 glyph that fills',
       '1000 0 0 0 750 750 d1 0 0 750 750 re f',
       ['Gold spot p= s=invisible-text d=resources', SILVER_ONLY_SELECTED],
+      ['Gold spot p=text,type3-glyph s= d=', SILVER_ONLY_SELECTED],
       ['Gold spot p=text,type3-glyph s= d=', SILVER_ONLY_SELECTED],
     ],
     [
@@ -199,10 +200,12 @@ describe('painted colorants', () => {
       '1000 0 0 0 750 750 d1 100 w 100 100 500 500 re S',
       ['Gold spot p= s=invisible-text d=resources', SILVER_ONLY_SELECTED],
       ['Gold spot p=text,type3-glyph s= d=', SILVER_ONLY_SELECTED],
+      ['Gold spot p=text,type3-glyph s= d=', SILVER_ONLY_SELECTED],
     ],
     [
       'a d0 glyph that fills',
       '1000 0 d0 0 0 750 750 re f',
+      ['Gold spot p= s=invisible-text d=resources', SILVER_ONLY_SELECTED],
       ['Gold spot p= s=invisible-text d=resources', SILVER_ONLY_SELECTED],
       ['Gold spot p=fill,type3-glyph s= d=', SILVER_ONLY_SELECTED],
     ],
@@ -210,15 +213,17 @@ describe('painted colorants', () => {
       'a d0 glyph that strokes',
       '1000 0 d0 100 w 100 100 500 500 re S',
       [GOLD_ONLY_SELECTED, 'Silver spot p=stroke,type3-glyph s= d='],
+      [GOLD_ONLY_SELECTED, 'Silver spot p=stroke,type3-glyph s= d='],
       [GOLD_ONLY_SELECTED, 'Silver spot p= s=invisible-text d=resources'],
     ],
     [
       'a glyph whose procedure declares neither d0 nor d1 and strokes',
       '100 w 100 100 500 500 re S',
       [GOLD_ONLY_SELECTED, 'Silver spot p=stroke,type3-glyph s= d='],
+      [GOLD_ONLY_SELECTED, 'Silver spot p=stroke,type3-glyph s= d='],
       [GOLD_ONLY_SELECTED, 'Silver spot p= s=invisible-text d=resources'],
     ],
-  ])('counts what %s paints at the alpha of the operator that paints it, in render modes 0 and 1', (_, procedure, noFill, noStroke) => {
+  ])('counts what %s paints at the alpha renderers paint it at, in render modes 0 and 1', (_, procedure, noFill, noFillStroked, noStroke) => {
     const objects: Array<TestObject> = [
       { number: 110, body: type3Font(SPACES) },
       { number: 111, body: streamBody('', procedure) },
@@ -226,7 +231,7 @@ describe('painted colorants', () => {
     const resources = '/Font<</T3 110 0 R>>/ExtGState<</NoFill<</ca 0/CA 1>>/NoStroke<</ca 1/CA 0>>>>';
     const lines = (state: string, mode: number): Array<string> =>
       colorants(`/${state} gs BT /T3 12 Tf ${String(mode)} Tr /CS1 cs 1 scn /CS2 CS 1 SCN (a) Tj ET`, { resources, objects });
-    expect([lines('NoFill', 0), lines('NoFill', 1), lines('NoStroke', 0), lines('NoStroke', 1)]).toStrictEqual([noFill, noFill, noStroke, noStroke]);
+    expect([lines('NoFill', 0), lines('NoFill', 1), lines('NoStroke', 0), lines('NoStroke', 1)]).toStrictEqual([noFill, noFillStroked, noStroke, noStroke]);
   });
 
   it('counts a shading a d1 glyph paints in its own colour space', () => {
@@ -361,6 +366,20 @@ describe('colorants in patterns', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, 7.3.10: an indirect object may be used wherever an object of its type may. Pattern C is coloured, so that the base Blue is only selected, and U is not.
+  it.each(['/Pattern', '190 0 R'])('reports a coloured pattern in a Pattern space whose family is written %s by the paints of its cell', family => {
+    const objects = [
+      ...SHADINGS,
+      { number: 190, body: '/Pattern' },
+      { number: 163, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>', '0 0 1 1 re f') },
+    ];
+    const fixture = { resources: '/Pattern<</C 163 0 R/U 162 0 R>>', spaces: `/PU[${family} ${separation('Blue')}]`, objects };
+    expect([colorants('/PU cs /C scn 0 0 10 10 re f', fixture)[0], colorants('/PU cs 1 /U scn 0 0 10 10 re f', fixture)[0]]).toStrictEqual([
+      'Blue spot p= s=colour-space-only d=resources',
+      'Blue spot p=fill,pattern s= d=',
+    ]);
+  });
+
   it('reports the base of an uncoloured pattern that only clips as clip-only', () => {
     expect(colorants('/PU cs 1 /U scn 0 0 10 10 re W n', { resources, spaces: `/PU[/Pattern ${separation('Blue')}]`, objects: SHADINGS })[0]).toBe(
       'Blue spot p= s=clip-only d=resources',
@@ -392,14 +411,16 @@ describe('colorants in patterns', () => {
 
 describe('selected colorants', () => {
   it('reports a selection without a painting operator, invisible text and a path that only clips', () => {
-    const alpha = '/ExtGState<</Clear<</ca 0>>>>';
+    const alpha = '/ExtGState<</Clear<</ca 0>>/Negative<</ca -1>>>>';
     expect([
       colorants('/CS1 cs'),
       colorants('BT /F1 12 Tf 3 Tr /CS1 cs 1 scn (a) Tj ET'),
       colorants('/Clear gs BT /F1 12 Tf /CS1 cs 1 scn (a) Tj ET', { resources: alpha }),
+      colorants('/Negative gs BT /F1 12 Tf /CS1 cs 1 scn (a) Tj ET', { resources: alpha }),
       colorants('/CS1 cs 0 0 10 10 re W n'),
     ]).toStrictEqual([
       ['Gold spot p= s=colour-space-only d=resources', 'Silver spot p= s= d=resources'],
+      ['Gold spot p= s=invisible-text d=resources', 'Silver spot p= s= d=resources'],
       ['Gold spot p= s=invisible-text d=resources', 'Silver spot p= s= d=resources'],
       ['Gold spot p= s=invisible-text d=resources', 'Silver spot p= s= d=resources'],
       ['Gold spot p= s=clip-only d=resources', 'Silver spot p= s= d=resources'],
@@ -806,6 +827,124 @@ describe('the Colorants entries a page reads', () => {
     const once = entryResolutions(128, 'component');
     // The entry is read at least once for each of the 128 selections, so the counter sees the reads.
     expect([once.limited, once.resolutions >= 128, entryResolutions(128, 'components')]).toStrictEqual([false, true, once]);
+  });
+});
+
+// The numbers from 0 to `count` - 1.
+const upTo = (count: number): ReadonlyArray<number> => [...Array.from({ length: count }).keys()];
+
+// 40 references to the object after `number`.
+const fortyToNext = (number: number): string => `${String(number + 1)} 0 R `.repeat(40);
+
+// A page of as many Separation spaces as asked, S0, S1 and so on, whose tint transforms are written as `tint` gives them.
+const spotPage = (count: number, tint: (index: number) => string): TestPage => ({
+  resources: `/ColorSpace<<${upTo(count)
+    .map(index => `/S${String(index)}[/Separation/S${String(index)}/DeviceCMYK ${tint(index)}]`)
+    .join('')}>>`,
+});
+
+// A ColorSpace dictionary of 50 colour spaces written alike.
+const fiftySpaces = (space: string): string =>
+  `<<${upTo(50)
+    .map(index => `/S${String(index)}${space}`)
+    .join('')}>>`;
+
+// How many colorants each page lists, or that the call was refused at `maxProcessedBytes`.
+const countsWithin = (maxProcessedBytes: number, pages: ReadonlyArray<TestPage>, objects: ReadonlyArray<TestObject>): Array<number> | 'refused' => {
+  try {
+    return pagesOf(pages, objects, { maxProcessedBytes }).map(page => page.colorants.length);
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError && error.reason === 'max-processed-bytes') {
+      return 'refused';
+    }
+    throw error;
+  }
+};
+
+// CWE-770: comparing definitions reads what a tint transform refers to, which any number of spaces and references can share.
+describe('the work of reading shared colour spaces', () => {
+  it('reads an object once in a call, however many spaces, references and pages share it', () => {
+    // A stitching function whose Functions refer 40 times to an array that refers 40 times to the next, five deep: 40^5 paths through 6 objects.
+    const fanned: ReadonlyArray<TestObject> = [
+      { number: 200, body: `<</FunctionType 3/Functions[${fortyToNext(200)}]>>` },
+      ...[201, 202, 203, 204].map(number => ({ number, body: `[${fortyToNext(number)}]` })),
+      { number: 205, body: '[1 2 3]' },
+    ];
+    // 100,000 bytes of samples that 100 spaces of each of 3 pages share.
+    const sampled: ReadonlyArray<TestObject> = [{ number: 200, body: streamBody('/FunctionType 0/Domain[0 1]', 'a'.repeat(100_000)) }];
+    const [one, hundred] = [1, 100].map(count => upTo(3).map(() => spotPage(count, () => '200 0 R')));
+    expect(countsWithin(100_000, one ?? [], fanned)).toStrictEqual([1, 1, 1]);
+    expect(countsWithin(1_000_000, hundred ?? [], sampled)).toStrictEqual([100, 100, 100]);
+  });
+
+  it('charges the bytes of a string for each value that refers to it', () => {
+    // Each space's tint transform is a dictionary of its own that refers to one string of 100,000 bytes.
+    const string: ReadonlyArray<TestObject> = [{ number: 200, body: `(${'a'.repeat(100_000)})` }];
+    const pages = [spotPage(30, index => `<</N ${String(index)}/C0 200 0 R>>`)];
+    expect([countsWithin(4_000_000, pages, string), countsWithin(3_000_000, pages, string)]).toStrictEqual([[30], 'refused']);
+  });
+
+  // 30 pages or spaces share 1,000 names or entries, each read at 128 bytes: 3,840,000 bytes.
+  it.each([
+    ['a ColorSpace dictionary, for each page that lists it', '200 0 R', 1000],
+    ['the names of a DeviceN space', `<</N[/DeviceN 201 0 R/DeviceCMYK ${TINT}]>>`, 1000],
+    ['the process components of an NChannel space', `<</N[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Subtype/NChannel/Process<</Components 201 0 R>>>>]>>`, 1],
+    ['a Colorants dictionary', `<</N[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Colorants 200 0 R>>]>>`, 1001],
+  ])('charges %s', (_, spaces, listed) => {
+    const names = upTo(1000).map(index => `/C${String(index)}`);
+    const objects = [
+      { number: 200, body: `<<${names.map(name => `${name}[/Separation${name}/DeviceCMYK ${TINT}]`).join('')}>>` },
+      { number: 201, body: `[${names.join('')}]` },
+    ];
+    const pages = upTo(30).map(() => ({ resources: `/ColorSpace ${spaces}` }));
+    expect([countsWithin(100_000_000, pages, objects), countsWithin(3_800_000, pages, objects)]).toStrictEqual([pages.map(() => listed), 'refused']);
+  });
+
+  // One name of 40,000 bytes that 50 items, spaces or pages share: 2,000,000 bytes, where everything else a case charges is under 500,000.
+  it.each([
+    ['the names of a DeviceN space', { spaces: `<</N[/DeviceN 201 0 R/DeviceCMYK ${TINT}]>>`, pages: 1, listed: 1 }],
+    [
+      'the process components of an NChannel space',
+      { spaces: `<</N[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Subtype/NChannel/Process<</Components 201 0 R>>>>]>>`, pages: 1, listed: 1 },
+    ],
+    ['the colorants of Separation spaces', { spaces: fiftySpaces(`[/Separation 200 0 R/DeviceCMYK ${TINT}]`), pages: 1, listed: 1 }],
+    ['the family names of their alternate spaces', { spaces: fiftySpaces(`[/Separation/Gold 202 0 R ${TINT}]`), pages: 1, listed: 1 }],
+    [
+      'the keys of a Colorants dictionary each page reads',
+      { spaces: `<</N[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Colorants 203 0 R>>]>>`, pages: 50, listed: 2 },
+    ],
+    ['the SeparationInfo of each page', { spaces: '<<>>', pages: 50, listed: 1 }],
+  ])('charges the bytes of a shared name for %s', (_, { spaces, pages: count, listed }) => {
+    const name = `/${'n'.repeat(40_000)}`;
+    const objects = [
+      { number: 200, body: name },
+      { number: 201, body: `[${'200 0 R '.repeat(50)}]` },
+      { number: 202, body: '[200 0 R]' },
+      { number: 203, body: `<<${name}[/Separation/Foil/DeviceCMYK ${TINT}]>>` },
+    ];
+    const entries = spaces === '<<>>' ? '/SeparationInfo<</DeviceColorant 200 0 R>>' : '';
+    const pages = upTo(count).map(() => ({ resources: `/ColorSpace ${spaces}`, entries }));
+    expect([countsWithin(100_000_000, pages, objects), countsWithin(2_000_000, pages, objects)]).toStrictEqual([pages.map(() => listed), 'refused']);
+  });
+});
+
+// What listing the colorants of a page with this content charges, padded to 6,000 bytes so that contents differ only in what they do. Its space N is a DeviceN space of 1,000 components.
+const thousandCost = (content: string): number => {
+  const names = upTo(1000).map(index => `/C${String(index)}`);
+  const resources = `/ColorSpace<</N[/DeviceN[${names.join('')}]/DeviceCMYK ${TINT}]>>`;
+  const document = loadDocument(textPdfBytes({ pages: [{ content: content.padEnd(6000), resources }] }));
+  const budget = createBudget([document], { maxProcessedBytes: 100_000_000 });
+  budget.run(() => listColorants(document));
+  return budget.processedBytes.spent;
+};
+
+describe('the marks of a page that paints in one space again and again', () => {
+  it('charges the components once for each way the page uses the space, not for each paint', () => {
+    const [none, one, many, both] = ['', '0 0 1 1 re f', '0 0 1 1 re f '.repeat(400), '/N CS 0 0 1 1 re f 0 0 1 1 re S 0 0 1 1 re f 0 0 1 1 re S'].map(paints =>
+      thousandCost(`/N cs ${paints}`),
+    );
+    // The first fill also charges the one name it reads to tell that the space paints something, and CS the 8 bytes of each initial tint.
+    expect([one, many, both].map(cost => (cost ?? 0) - (none ?? 0))).toStrictEqual([128_128, 128_128, 256_128 + 8000]);
   });
 });
 
@@ -1455,6 +1594,32 @@ const wideWidthsCharge = (): number => {
 };
 
 describe('the fonts a document selects', () => {
+  it('reads text in a predefined CMap the cmapProvider supplies, without the warnings that it is not available', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 200, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/90ms-RKSJ-H/DescendantFonts[201 0 R]>>' },
+      { number: 201, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 0>>/DW 1000>>' },
+    ];
+    const page = {
+      content: 'BT /T 10 Tf /S cs 1 scn <8E52> Tj ET',
+      resources: `/Font<</T 200 0 R>>/ColorSpace<</S ${separation('Gold')}>>`,
+    };
+    const cmaps = new Map([
+      ['90ms-RKSJ-H', 'begincmap 1 begincodespacerange <8140> <9FFC> endcodespacerange 1 begincidchar <8E52> 2115 endcidchar endcmap'],
+      ['Adobe-Japan1-UCS2', 'begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0843> <5C71> endbfchar endcmap'],
+    ]);
+    const cmapProvider = {
+      cmap: (name: string): Uint8Array | undefined => {
+        const text = cmaps.get(name);
+        return text === undefined ? undefined : latin1Bytes(text);
+      },
+    };
+    const [without, supplied] = [{}, { cmapProvider }].map(options =>
+      pagesOf([page], objects, options).map(({ colorants: uses, warnings }) => [uses.map(use => describeUse(use)), warnings.map(warning => warning.code)]),
+    );
+    const listed = ['Gold spot p=text s= d='];
+    expect([without, supplied]).toStrictEqual([[[listed, ['cmap-unavailable', 'cmap-unavailable']]], [[listed, []]]]);
+  });
+
   it('keeps every font it reads for the whole call, however much the fonts count, so that a font a later page selects again is not loaded again', () => {
     expect([manyValuesCharge(1), manyValuesCharge(2)]).toStrictEqual([128_721_078, 245_746_142]);
   });

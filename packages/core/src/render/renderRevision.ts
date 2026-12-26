@@ -42,6 +42,7 @@
  * - `tilingPatterns` fills a path through a coloured tiling pattern under a rotating Matrix whose BBox is wider than its steps, strokes a line through an uncoloured one whose steps are not whole pixels, and fills a rectangle at ca 0.6 under Multiply through a coloured pattern whose cell fills with another.
  * - `tintFunctions` fills bars through the tint transforms of a DeviceN space of nine colorants, a sampled function between the samples of two axes, and of three Separation spaces: a sampled function of Order 3 between two samples, a calculator function that leaves its input under its outputs, and an exponential function whose Range names an object the file does not hold.
  * - `inlineImageEnds` paints a bar after each of five inline images whose data ends at an EI no white space precedes or holds one among its samples: gray samples, ASCII base-85 text, Indexed samples whose space is an array, samples in a space the resources name, and an image that writes its width twice.
+ * - `indirectPatternFamily` fills a rectangle through an uncoloured tiling pattern in a Pattern space whose family name is an indirect object.
  * - `providedSymbol` shows five glyphs of Symbol, which embeds no program and has no Encoding, from a CFF program fontProvider gives, selected by the names the Symbol encoding of ISO 32000-1:2008, Annex D.5 gives their codes rather than through the program's own built-in encoding.
  * - `nonFiniteOutlines` fills A in three CFF fonts, whose outline has a point no double holds in each, from a charstring whose lines add up past it, a FontMatrix and a seac accent offset, and then clips with each A in render mode 7 and fills the page, so that each glyph is drawn as the box of a font that cannot be drawn.
  * - `damagedStreams` draws a form followed by another keyword in place of endobj, a form whose endobj runs into the header of the next object, and the form that header begins.
@@ -52,4 +53,4 @@
  *
  * Raise this revision whenever identical input and options produce different pixels, PNG bytes or resampled codes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 39;
+export const RENDER_REVISION: number = 40;

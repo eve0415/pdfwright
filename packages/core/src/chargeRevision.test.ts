@@ -100,6 +100,9 @@ const expectedInputs = {
   correctedAcrossBlanksSource: 'ca3a330e58659123a6ccd9ec65c53b83ddd1fc3b8453d1b6b75f4c830f9e8472',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
+  sharedColorantsSource: 'bc5559975c912ee32a15de1f962925397bc04c9b9c2a680b69642985fefb645f',
+  colorantNamesSource: '5cea6e98efd2ebbc2ac103e71a6bcb643398b9e23aef480050e62ecc1b6944aa',
+  interleavedObjectStreamsSource: '01bd42562eebaf25063cb33ac242fc40956e54b604466eac23920cf99060f64b',
   longNamesSource: 'dffadf002ce19ebf684fc35c42758bd255b22ab9e62e28ae75a062eb38064512',
   namesPastSharedSource: '7b0a91715f12b6f0e37293e7b2fc428c8ff07146f12862f8f87472baf19dc3b4',
   longNamesPastBoundSource: '1b45c32dcb9fa0ac6d0c9501a24c50bf17f6e1971f4a13bb04d654c8c77c6103',
@@ -2048,6 +2051,79 @@ const tintsSource = (): Uint8Array<ArrayBuffer> =>
       { number: 11, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.1 0.1 0.1 0.3]/N 1>>' },
     ],
   );
+
+// Two pages that share a ColorSpace dictionary: A and B, Separation spaces of one stitching tint transform that names one Type 2 function twice, which holds a string; C, a Separation space of a sampled tint transform; and D, an NChannel DeviceN space whose names, process components and Colorants are indirect. The first page fills twice and strokes once in D, and the SeparationInfo of the second names a colorant.
+const sharedColorantsSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2/MediaBox[0 0 100 100]/Resources<</ColorSpace 10 0 R>>>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', `/D cs ${FILL} ${FILL} /D CS 0 0 m 9 9 l S`) },
+        { number: 5, body: '<</Type/Page/Parent 2 0 R/SeparationInfo<</DeviceColorant/Proof>>>>' },
+        {
+          number: 10,
+          body: '<</A[/Separation/Gold/DeviceCMYK 20 0 R]/B[/Separation/Silver/DeviceCMYK 20 0 R]/C[/Separation/Bronze/DeviceGray 22 0 R]/D[/DeviceN 30 0 R/DeviceGray 22 0 R<</Subtype/NChannel/Process<</Components 31 0 R>>/Colorants 32 0 R>>]>>',
+        },
+        { number: 20, body: '<</FunctionType 3/Domain[0 1]/Functions[21 0 R 21 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>' },
+        { number: 21, body: `<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.2 0.8 0.1]/N 1/Note(${'n'.repeat(1000)})>>` },
+        { number: 22, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[2000]/BitsPerSample 8', 's'.repeat(2000)) },
+        { number: 30, body: '[/Key/Varnish/White]' },
+        { number: 31, body: '[/Key/Other]' },
+        { number: 32, body: '<</Varnish[/Separation/Varnish/DeviceCMYK 20 0 R]/Foil[/Separation/Foil/DeviceGray 22 0 R]>>' },
+      ],
+    },
+  ]).bytes;
+
+// A page that selects twice a DeviceN space N of 33 components, each named by one indirect name, shows a glyph of a d1 Type 3 font that paints twice, filled in N and stroked in M, a space written apart from N with the same names, fills in a Separation space of that name, and fills with a coloured tiling pattern in a Pattern space whose family name is indirect.
+const colorantNamesSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(
+    '/ColorSpace<</N[/DeviceN 10 0 R/DeviceGray 12 0 R]/M[/DeviceN 10 0 R/DeviceGray 12 0 R]/S[/Separation 11 0 R/DeviceGray 13 0 R]/P[14 0 R]>>/Pattern<</C 15 0 R>>/Font<</T 16 0 R>>',
+    `/N cs ${FILL} /N cs ${FILL} BT /T 10 Tf 2 Tr /M CS (a) Tj ET /S cs ${FILL} /P cs /C scn ${FILL}`,
+    [
+      { number: 10, body: `[${'11 0 R '.repeat(33)}]` },
+      { number: 11, body: `/${'n'.repeat(100)}` },
+      { number: 12, body: streamBody(`/FunctionType 4/Domain[${'0 1 '.repeat(33)}]/Range[0 1]`, `{ ${'pop '.repeat(32)}}`) },
+      { number: 13, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ }') },
+      { number: 14, body: '/Pattern' },
+      { number: 15, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 2 2]/XStep 2/YStep 2/Resources<<>>', '0.5 g 0 0 1 1 re f') },
+      {
+        number: 16,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 17 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<<>>>>',
+      },
+      { number: 17, body: streamBody('', '1000 0 0 0 750 750 d1 0 0 400 400 re f 400 400 300 300 re f') },
+    ],
+  );
+
+// A page that fills in four Indexed spaces, objects 10 to 13, held in turn by two Flate object streams that each also hold a string of 50,000 bytes.
+const interleavedObjectStreamsSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'stream',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents 4 0 R/Resources<</ColorSpace<</A 10 0 R/B 11 0 R/C 12 0 R/D 13 0 R>>>>>>',
+        },
+        { number: 4, body: streamBody('', ['A', 'B', 'C', 'D'].map(name => `/${name} cs ${FILL}`).join(' ')) },
+      ],
+      objectStreams: [0, 1].map(at => ({
+        number: 20 + at,
+        encoding: 'flate',
+        members: [
+          { number: 10 + at, body: '[/Indexed/DeviceGray 0<40>]' },
+          { number: 12 + at, body: '[/Indexed/DeviceGray 0<80>]' },
+          { number: 30 + at, body: `(${'a'.repeat(50_000)})` },
+        ],
+      })),
+    },
+  ]).bytes;
 
 // 20 draws of the form Fm in the colour space resource `name`, at tint 0.7.
 const longNameDraws = (name: string): string => Array.from({ length: 20 }, () => `/${name} cs 0.7 sc /Fm Do`).join(' ');
@@ -4198,6 +4274,9 @@ const inputs = {
   correctedAcrossBlanksSource: correctedAcrossBlanksSource(),
   paddedLengthSource: paddedLengthSource(),
   tintsSource: tintsSource(),
+  sharedColorantsSource: sharedColorantsSource(),
+  colorantNamesSource: colorantNamesSource(),
+  interleavedObjectStreamsSource: interleavedObjectStreamsSource(),
   longNamesSource: longNamesSource(),
   namesPastSharedSource: namesPastSharedSource(),
   longNamesPastBoundSource: longNamesPastBoundSource(),
@@ -5557,6 +5636,18 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    'walkPaints.colorantNames': () => charged(inputs.colorantNamesSource, document => walkPaints(document, 0, () => undefined)),
+    // Under a maxHeldBytes that holds one of the two object streams, the check of how objects are written decodes each stream again for each of its spaces.
+    'walkPaints.heldObjectStreams': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.interleavedObjectStreamsSource, { parsedObjectCacheBytes: 0, maxPinnedObjectStreamBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            walkPaints(document, 0, () => undefined, { maxHeldBytes: 70_000 });
+          },
+        };
+      }),
     'walkPaints.stitchingRange': () => charged(inputs.rangeSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.deviceNColorants': () => charged(inputs.deviceNColorantsSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.sharedFunctionArrays': () => charged(inputs.sharedFunctionArraysSource, document => walkPaints(document, 0, () => undefined)),
@@ -5747,6 +5838,7 @@ const chargeMeasurements = () => {
       }),
     'listColorants.paints': () => charged(paints, document => listColorants(document)),
     'listColorants.sharedCategories': () => charged(inputs.sharedCategoriesSource, document => listColorants(document)),
+    'listColorants.sharedColorants': () => charged(inputs.sharedColorantsSource, document => listColorants(document)),
     'listColorants.keptFonts': () => charged(inputs.reloadedFontSource, document => listColorants(document)),
     'listColorants.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listColorants(document)),
     // The page of heldCidToGidSource under a maxHeldBytes of 113,706, one short of the 657 bytes listColorants holds before the map with no parsed object kept and the 113,050 its decoder's buffer of 65,536 bytes beside the 32,768 it replaces counts at 1.15 times: refused growing that buffer, charged the 32,768 bytes it wrote.

@@ -250,7 +250,7 @@ A paint leaves a mark as `walkPaints` judges it before resolving a colour, so no
 - A path fill or stroke (8.5.3), a shading (8.7.4.2), an inline or XObject image or image mask (8.9), and text in render modes 0 to 2 and 4 to 6 leave a mark, and so does text in a Type 3 font in mode 7, since only mode 3 affects text in a Type 3 font (9.3.6, Table 106).
 - A path that only clips (`W n`), an empty `BDC EMC`, text in mode 3, other text in mode 7, a paint in a soft mask's group and a paint in a Pattern space with no pattern chosen leave none, and a tiling pattern's paint is judged by the paints of its cell.
 - Text in a Type 3 font is judged by the paints of its glyph procedure; a glyph whose procedure is missing counts as painted, as `walkPaints` reports it, and an annotation without an appearance to walk paints nothing.
-- A path or text at alpha 0 leaves no mark (11.3.3). An image or image mask leaves one at any alpha of its own, unless a transparency group it is in is drawn at alpha 0, since Ghostscript 10.05.1 draws a downsampled image whatever its own alpha, and a paint in a Type 3 glyph procedure leaves none only when both `ca` and `CA` are 0, since a renderer may paint the glyph with either.
+- A path or text at alpha 0 leaves no mark (11.3.3). An image or image mask leaves one at any alpha of its own, unless a transparency group it is in is drawn at alpha 0, since Ghostscript 10.05.1 draws a downsampled image whatever its own alpha, and a paint in the current colour in a `d1` Type 3 glyph procedure is painted at `ca`, but in every render mode but 0 and 4 leaves none only when both `ca` and `CA` are 0, since Ghostscript 10.05.1 or MuPDF 1.25.1 paints the glyph at `CA` there.
 - An object at alpha 0 in a knockout group still replaces what is below it in the group (11.4.6.3), which `paintedOn` does not report.
 
 Under a membership dictionary with policy `AnyOff` or `AllOff`, or a visibility expression with `Not`, the paint shows when the group is off, so a page in `paintedOn` means that the group takes part in the paint's visibility, not that turning the group on keeps the paint.
@@ -339,7 +339,7 @@ No mode matches one that hides some of it and draws the rest, as Ghostscript doe
 
 ### CMaps
 
-`extractText`'s `cmapProvider` option supplies predefined CMaps.
+`extractText`'s `cmapProvider` option supplies predefined CMaps, as that of `listFonts`, `listColorants`, `listOptionalContent` and `walkPaints` does.
 The name it is asked for is read from the document and is untrusted: a font's Encoding, a CMap's `usecmap` operator or `UseCMap` entry, or the registry and ordering of a CIDSystemInfo can give any name, so a provider that uses it as a path, a key or a lookup validates it first.
 A CMap the provider returns keeps at most 512 UTF-16 code units of each destination too, with no warning of its own, so a glyph's `encodingText` from a UCS2 CMap with a longer destination is cut as a ToUnicode destination is; where it is the CMap that a ToUnicode CMap's `usecmap` operator or `UseCMap` entry names, the font's `to-unicode-unreadable` warning counts its cut destinations.
 Identity-H and Identity-V are built in, and without a provider a string in another CMap of ISO 32000-1 Table 118 has `reason: 'predefined-cmap-unavailable'`.

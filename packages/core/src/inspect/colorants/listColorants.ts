@@ -1,3 +1,4 @@
+import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type {
   ColorSelectEvent,
@@ -13,15 +14,16 @@ import type { OptionalContentSelection } from '../../content/optionalContent.ts'
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { Found, InheritedCache } from '../../document/loadedPage.ts';
+import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
 import { compareBytes } from '../../bytes/compareBytes.ts';
-import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
+import { colorSpaceFamily, DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
 import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { inspectWarning, MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
-import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
+import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
 import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
@@ -38,7 +40,9 @@ import { dictionaryOf, latin1, numberOf, referenceKey } from '../../object/objec
 import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
 import { chargeItems } from '../../operation/itemWork.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { walkResources } from '../../resourceGraph/walkResources.ts';
+import { invisibleAlpha } from '../paints/paintMark.ts';
 
 import { colorSpaceColorants } from './colorSpaceColorants.ts';
 
@@ -54,7 +58,7 @@ const DEVICE_COLORANT = pdfName('DeviceColorant').bytes;
 /** How a painting operation reached a colorant: the operation, and whether it happened in a pattern, a Type 3 glyph procedure or a printable annotation appearance. */
 export type PaintedBy = 'fill' | 'stroke' | 'text' | 'image' | 'image-mask' | 'inline-image' | 'shading' | 'pattern' | 'type3-glyph' | 'annotation';
 
-/** Executed content that set the colorant's space as the current colour space without a visible mark: no later painting operator, or only painting that optional content hides, text in render mode 3 or at alpha 0, text in render mode 7 in a font other than Type 3, or a path that only clips. */
+/** Executed content that set the colorant's space as the current colour space without a visible mark: no later painting operator, or only painting that optional content hides, text in render mode 3 or at an alpha of 0 or less, which for a `d1` Type 3 glyph is the fill alpha and, in every render mode but 0 and 4, the stroke alpha too, since Ghostscript 10.05.1 or MuPDF 1.25.1 paints it at that, text in render mode 7 in a font other than Type 3, or a path that only clips. */
 export type SelectedBy = 'colour-space-only' | 'invisible-text' | 'clip-only';
 
 /**
@@ -108,13 +112,15 @@ export interface PageColorants {
 export interface ListColorantsOptions {
   /** 0-based indexes of the pages to inspect; all pages when absent. */
   readonly pages?: ReadonlyArray<number>;
+  /** Supplies predefined CMaps other than Identity-H and Identity-V for splitting text into glyphs; without one, a font that names such a CMap gives a `cmap-unavailable` warning. */
+  readonly cmapProvider?: CMapProvider;
   /** The content operations a page may execute, counting each operator and counting a form's operators each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 10,000,000, also when `null`. */
   readonly maxOperations?: number;
   /** The decoded content bytes a page may lex, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
   readonly maxContentBytes?: number;
   /**
    * The bytes the whole call may process, over every page it inspects rather than for each page, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
-   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
+   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a `cmapProvider`, is inside the cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
    */
   readonly maxProcessedBytes?: number;
   /**
@@ -189,10 +195,14 @@ const placeOf = ({ sources }: PaintContext, hidden: boolean): Place => {
   return outer?.kind === 'annotation' && !outer.printable ? ['annotation-not-printed', ...hiding] : hiding;
 };
 
-const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
-  const family = space?.kind === 'array' ? space.items[0] : space;
-  return family?.kind === 'name' && latin1(family.bytes) === 'Pattern';
-};
+/** The components of a colour space, and the marks applied to all of them, by the key `each` was given for each. */
+interface SpaceUses {
+  readonly uses: ReadonlyArray<Use>;
+  readonly applied: Set<string>;
+}
+
+// A family name names no colorants, and the content gives a new one for each device colour it sets.
+const NO_USES: SpaceUses = { uses: [], applied: new Set() };
 
 const OPERATION: Readonly<Record<Exclude<PaintEvent['kind'], 'fill-stroke' | 'clip'>, PaintedBy>> = {
   fill: 'fill',
@@ -234,11 +244,12 @@ class PageScan {
   private readonly document: DocumentInternals;
   private readonly uses = new Map<string, Use>();
   /** The components of each colour space read, the colorants the operations in it mark. */
-  private readonly spaces = new Map<PdfObject, ReadonlyArray<SpaceColorant>>();
+  private readonly spaces = new Map<PdfObject, SpaceUses>();
   /** The indirect category dictionaries of resources read, each with the category it was read as. */
   private readonly categories = new Set<string>();
   private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap(), names: new LongNameKeys() };
-  private readonly defaults = new DefaultColorSpaces(value => this.read(value));
+  private readonly readValue: ObjectReader = value => this.read(value);
+  private readonly defaults = new DefaultColorSpaces(this.readValue);
   readonly warnings: PageWarnings;
   // The marks of paints whose colour an uncoloured tiling cell or a d1 glyph procedure shapes, by the paint's sequence and its own space, until the cell or procedure has run.
   private readonly shaped = new Map<string, Array<{ readonly space: PdfObject | undefined; readonly paint: () => void }>>();
@@ -270,9 +281,9 @@ class PageScan {
     }
   }
 
-  private colorantsOf(space: PdfObject | undefined): ReadonlyArray<SpaceColorant> {
-    if (space === undefined) {
-      return [];
+  private usesOf(space: PdfObject | undefined): SpaceUses {
+    if (space === undefined || space.kind === 'name') {
+      return NO_USES;
     }
     const known = this.spaces.get(space);
     if (known !== undefined) {
@@ -292,16 +303,18 @@ class PageScan {
       this.warn(inspectWarning('colorspace-unreadable', `a colour space cannot be read: ${error.message}`, error.reason), true);
     }
     // Colorants a DeviceN space's Colorants dictionary only lists are declared as such once, when the space is first read, whatever the operation.
-    const components: Array<SpaceColorant> = [];
+    const uses: Array<Use> = [];
     for (const colorant of colorants) {
+      const use = this.colorant(colorant);
       if (colorant.component) {
-        components.push(colorant);
+        uses.push(use);
       } else {
-        this.colorant(colorant).declared.add('nchannel-colorants');
+        use.declared.add('nchannel-colorants');
       }
     }
-    this.spaces.set(space, components);
-    return components;
+    const read: SpaceUses = { uses, applied: new Set() };
+    this.spaces.set(space, read);
+    return read;
   }
 
   private colorant({ name, kind, alternate }: SpaceColorant): Use {
@@ -326,20 +339,26 @@ class PageScan {
     return use;
   }
 
-  // Applies a mark to each component of a space.
-  each(space: PdfObject | undefined, mark: (use: Use) => void): void {
-    for (const colorant of this.colorantsOf(space)) {
-      mark(this.colorant(colorant));
+  // Applies a mark to each component of a space, once for each `key`, which names what the mark sets: a mark only sets what stays set, so applying it again for every paint in the space would change nothing.
+  private each(space: PdfObject | undefined, key: string, mark: (use: Use) => void): void {
+    const { uses, applied } = this.usesOf(space);
+    if (uses.length === 0 || applied.has(key)) {
+      return;
+    }
+    applied.add(key);
+    chargeItems(uses.length);
+    for (const use of uses) {
+      mark(use);
     }
   }
 
-  // Where a paint or selection does not count for the page, its colorants are declared for each reason.
-  private placed(place: Place, space: PdfObject | undefined, mark: (use: Use) => void): void {
+  // Where a paint or selection does not count for the page, its colorants are declared for each reason; elsewhere `mark` is applied, whose `key` is as `each` takes it.
+  private placed(place: Place, space: PdfObject | undefined, key: string, mark: (use: Use) => void): void {
     if (place.length === 0) {
-      this.each(space, mark);
+      this.each(space, key, mark);
       return;
     }
-    this.each(space, use => {
+    this.each(space, `placed ${place.join(' ')}`, use => {
       for (const reason of place) {
         use.declared.add(reason);
       }
@@ -362,23 +381,23 @@ class PageScan {
     if (event.kind === 'text' && event.state.font?.selection.isType3 === true) {
       painters.push('type3-glyph');
     }
-    // Text, and the painting a Type 3 glyph procedure does for its glyph, marks nothing at alpha 0.
+    // Text, and the painting a Type 3 glyph procedure does for its glyph, is invisible where its alpha leaves no mark.
     const glyph = event.kind === 'text' || event.context.sources.some(source => source.kind === 'type3-glyph');
     for (const [index, space] of event.colorSpaces.entries()) {
       // A path that only clips paints nothing; the base of a Pattern space it was built in is read with the space.
       if (event.kind === 'clip') {
-        this.placed(place, this.paintedSpace(space.space, event.resources), use => {
+        this.placed(place, this.paintedSpace(space.space, event.resources), 'clip-only', use => {
           use.selected.add('clip-only');
         });
         continue;
       }
-      if (isPatternSpace(space)) {
+      if (colorSpaceFamily(this.readValue, space.space) === 'Pattern') {
         continue;
       }
       const owner = event.spaceOf[index] ?? index;
       const operation = operationAt(event, owner);
-      if (glyph && paintAlpha(event, owner) === 0) {
-        this.placed(place, this.paintedSpace(space.space, event.resources), use => {
+      if (glyph && invisibleAlpha(event, owner, event.state.group.alpha)) {
+        this.placed(place, this.paintedSpace(space.space, event.resources), 'invisible-text', use => {
           use.selected.add('invisible-text');
         });
         continue;
@@ -386,7 +405,7 @@ class PageScan {
       const by: Array<PaintedBy> = owner === index ? [operation, ...painters] : [operation, 'pattern', ...painters];
       const painted = this.paintedSpace(space.space, event.resources);
       const paint = (): void => {
-        this.placed(place, painted, use => {
+        this.placed(place, painted, `painted ${by.join(' ')}`, use => {
           for (const painter of by) {
             use.painted.add(painter);
           }
@@ -412,7 +431,7 @@ class PageScan {
     this.shaped.delete(key);
     for (const { space, paint } of waiting) {
       if (event.paints > 0 && event.visiblePaints === 0) {
-        this.placed(['hidden-optional-content'], space, () => undefined);
+        this.placed(['hidden-optional-content'], space, '', () => undefined);
       } else {
         paint();
       }
@@ -434,12 +453,12 @@ class PageScan {
         use.declared.add(colour);
       }
     };
-    this.placed(place, event.use.space, mark);
+    this.placed(place, event.use.space, `set ${colour}`, mark);
     // A shading pattern chosen where colours are ignored names its shading's space (8.7.4.1).
     const pattern = dictionaryOf(event.use.pattern?.value);
     if (colour !== 'used' && numberOf(this.read(pattern?.get(PATTERN_TYPE))) === 2) {
       const shading = dictionaryOf(this.read(pattern?.get(SHADING)));
-      this.placed(place, this.read(shading?.get(COLOR_SPACE)), mark);
+      this.placed(place, this.read(shading?.get(COLOR_SPACE)), `set ${colour}`, mark);
     }
   }
 
@@ -450,7 +469,7 @@ class PageScan {
       return;
     }
     const reason: SelectedBy = mode === 3 ? 'invisible-text' : 'clip-only';
-    this.placed(placeOf(event.context, event.hidden), event.state.fill.space, use => {
+    this.placed(placeOf(event.context, event.hidden), event.state.fill.space, reason, use => {
       use.selected.add(reason);
     });
   }
@@ -478,7 +497,7 @@ class PageScan {
       });
     };
     const declare = (space: PdfObject | undefined): void => {
-      this.each(space, use => {
+      this.each(space, 'resources', use => {
         use.inResources = true;
       });
     };
@@ -508,6 +527,8 @@ class PageScan {
     }
     const colorant = objects.deref(info.get(DEVICE_COLORANT));
     if (colorant?.kind === 'name' || colorant?.kind === 'string') {
+      // Any number of pages can refer to one name (CWE-770).
+      currentMeter().charge(colorant.bytes.length);
       const text = latin1(colorant.bytes);
       let kind: ColorantKind = PROCESS_NAMES.has(text) ? 'process' : 'spot';
       if (text === 'All') {
@@ -517,7 +538,7 @@ class PageScan {
       }
       this.use(colorant.bytes, kind, true).declared.add('separation-info');
     }
-    this.each(objects.deref(info.get(COLOR_SPACE)), use => {
+    this.each(objects.deref(info.get(COLOR_SPACE)), 'separation-info', use => {
       use.declared.add('separation-info');
     });
   }
@@ -689,7 +710,7 @@ export const listColorantsHeld = (document: LoadedDocument, options: ListColoran
       const holding = held.limited ? held : undefined;
       const release = holding === undefined ? undefined : holdDocument(parts, holding);
       try {
-        return scanPages(parts, pages, { limits, mode }, holding);
+        return scanPages(parts, pages, { limits, mode, cmapProvider: options.cmapProvider }, holding);
       } finally {
         release?.();
       }
@@ -702,10 +723,14 @@ export const listColorantsHeld = (document: LoadedDocument, options: ListColoran
 const scanPages = (
   parts: DocumentInternals,
   pages: ReadonlyArray<number>,
-  { limits, mode }: { readonly limits: InterpreterLimits; readonly mode: ReturnType<typeof optionalContentMode> },
+  {
+    limits,
+    mode,
+    cmapProvider,
+  }: { readonly limits: InterpreterLimits; readonly mode: ReturnType<typeof optionalContentMode>; readonly cmapProvider: CMapProvider | undefined },
   holding: HeldBytes | undefined,
 ): ReadonlyArray<PageColorants> => {
-  const fonts = new FontCache(parts, undefined, 'whole-call');
+  const fonts = new FontCache(parts, cmapProvider, 'whole-call');
   const releaseFonts =
     holding === undefined
       ? undefined

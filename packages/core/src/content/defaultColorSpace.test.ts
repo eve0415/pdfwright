@@ -9,10 +9,10 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { serializeValue } from '../serialize/serializeObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
-import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';
 
-import { componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes } from './defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes } from './defaultColorSpace.ts';
 
 // Object 100 is a page resource dictionary whose ColorSpace entry names spaces S0 to S9 and the defaults for DeviceGray and DeviceRGB, not DeviceCMYK.
 const SPACES: ReadonlyArray<TestObject> = [
@@ -128,6 +128,17 @@ describe('default colour spaces', () => {
       expect(defaults.painted(indexed, resources)).not.toBe(indexed);
     }),
   );
+});
+
+describe('colour space families', () => {
+  it('gives every family of ISO 32000-1:2008, 8.6.3, Table 62, written as a name or first in an array, and none for a longer name', () => {
+    const families = ['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'CalGray', 'CalRGB', 'Lab', 'ICCBased', 'Indexed', 'Pattern', 'Separation', 'DeviceN'];
+    const names = [...families, 'SeparationX', 'n'.repeat(1000)].map((family): PdfObject => ({ kind: 'name', bytes: latin1Bytes(family) }));
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? names[value.objectNumber - 1] : value);
+    const known = [...families, undefined, undefined];
+    expect(names.map(name => colorSpaceFamily(read, name))).toStrictEqual(known);
+    expect(names.map((_, index) => colorSpaceFamily(read, pdfArray([pdfReference(index + 1, 0)])))).toStrictEqual(known);
+  });
 });
 
 describe('component ranges', () => {

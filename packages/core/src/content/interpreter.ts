@@ -1238,11 +1238,6 @@ const VALUE_RULES: ReadonlyMap<string, (values: ReadonlyArray<PdfDirectObject>) 
 
 const COLOUR_OPERATORS: ReadonlySet<string> = new Set(['CS', 'cs', 'SC', 'SCN', 'sc', 'scn', 'G', 'g', 'RG', 'rg', 'K', 'k']);
 
-const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
-  const family = space?.kind === 'array' ? space.items[0] : space;
-  return family?.kind === 'name' && family.bytes.length === PATTERN.length && latin1(family.bytes) === 'Pattern';
-};
-
 /** Whether optional content hides content: `true` in a reading every renderer shares, `contested` only in readings renderers differ on, `false` not at all. */
 type Hiding = boolean | 'contested';
 
@@ -2122,7 +2117,7 @@ class Interpreter {
     const numbers = named ? values.slice(0, -1) : values;
     const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : this.quietly(value));
     let space = current.space;
-    if (isPatternSpace(current)) {
+    if (this.isPatternSpace(current)) {
       if (!named || operator === 'sc' || operator === 'SC') {
         return 'a Pattern space set by SC or sc, or without a pattern name';
       }
@@ -2377,6 +2372,11 @@ class Interpreter {
     }
   }
 
+  // Whether a use is in a Pattern space, whose family name can be an indirect object (ISO 32000-1:2008, 7.3.10); one that cannot be read was reported when the space was set.
+  private isPatternSpace({ space }: ColorSpaceUse): boolean {
+    return nameEquals(space?.kind === 'array' ? this.quietly(space.items[0]) : space, 'Pattern');
+  }
+
   private paintWith(
     kind: PaintKind,
     first: ColorSpaceUse | undefined,
@@ -2386,7 +2386,7 @@ class Interpreter {
     shape?: DrawShape,
     font?: FontModel,
   ): void {
-    if (first !== undefined && (isPatternSpace(first) || (second !== undefined && isPatternSpace(second)))) {
+    if (first !== undefined && (this.isPatternSpace(first) || (second !== undefined && this.isPatternSpace(second)))) {
       this.paintWithPatterns(kind, second === undefined ? [first] : [first, second], step, hidden, shape, font);
       return;
     }
@@ -2426,7 +2426,7 @@ class Interpreter {
     const overprints: Array<OverprintReading | undefined> = [];
     for (const [index, use] of uses.entries()) {
       const queued = cells.length;
-      const painted = isPatternSpace(use)
+      const painted = this.isPatternSpace(use)
         ? this.pattern(step, {
             use,
             cells,
@@ -4283,17 +4283,16 @@ class Interpreter {
   // A colour that paints over what is below: not a pattern, whose cells may leave gaps, and not only None colorants, since 8.6.6.4 says "The special colorant name None shall not produce any visible output" and 8.6.6.5 that a None component "shall never be painted"; an Indexed space paints in its base (8.6.6.3).
   private opaque(space: PdfObject | undefined, depth = 0): boolean {
     if (space?.kind === 'name') {
-      return space.bytes.length !== PATTERN.length || latin1(space.bytes) !== 'Pattern';
+      return !nameEquals(space, 'Pattern');
     }
     if (space?.kind !== 'array' || depth > 2) {
       return false;
     }
     const [family, second] = space.items;
-    const familyName = family?.kind === 'name' ? latin1(family.bytes) : undefined;
-    if (familyName === 'Separation') {
+    if (nameEquals(family, 'Separation')) {
       return !nameEquals(this.deref(second), 'None');
     }
-    if (familyName === 'DeviceN') {
+    if (nameEquals(family, 'DeviceN')) {
       const names = this.deref(second);
       if (names?.kind !== 'array') {
         return true;
@@ -4305,10 +4304,10 @@ class Interpreter {
         }),
       );
     }
-    if (familyName === 'Indexed') {
+    if (nameEquals(family, 'Indexed')) {
       return this.opaque(this.deref(second), depth + 1);
     }
-    return familyName !== undefined && familyName !== 'Pattern';
+    return family?.kind === 'name' && !nameEquals(family, 'Pattern');
   }
 
   // 11.7.4.5, Table 149: whether an overprinting fill still paints every process colorant, and so hides what they showed. In overprint mode 1 a DeviceCMYK component of 0 leaves its colorant (8.6.7); renderers read an ICCBased space of four components in the same way or not, and an Indexed space gives no component here, so both count as leaving one unless every component is known to be above 0. Ghostscript 10.05.1 reads a component below 0, which 8.6.8, Table 74, does not allow, as 0.

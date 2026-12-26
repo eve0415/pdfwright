@@ -19,8 +19,8 @@ import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { HeldAccount } from '../../operation/heldBytes.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
-import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 
+import { sameBytes } from '../../bytes/compareBytes.ts';
 import { colorSpaceFamily, componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
 import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
@@ -56,6 +56,7 @@ import { colorantText } from '../colorantName.ts';
 
 import { KeptResolutions } from './keptResolutions.ts';
 import { markBeforeColour, patternMark } from './paintMark.ts';
+import { SpellingStreams } from './spellingStreams.ts';
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const MAX_GLYPHS = 1_000_000;
@@ -95,7 +96,7 @@ export interface WalkPaintsOptions {
   readonly forms?: 'every-draw' | 'once-per-state';
   /**
    * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs counts what it holds of its own in the enclosing call's bound too, and a bounded call made from `visit` or a `cmapProvider` counts what it holds of its own in this call's bound, which bounds it even without a bound of its own; what the document holds is counted once, in the outermost call (CWE-770).
-   * It counts the number of each object the walk reads, at 80 bytes, kept to check how each is written once the walk ends; with `forms: 'once-per-state'`, each key of a form's state and each description keys share that the walk keeps, at 144 bytes beside two for each UTF-16 code unit, up to the 4,096 states and 1,048,576 characters above, and each resource name of more than 64 bytes kept for a read of content in the same way; the tint transforms kept, as the walk counts what they read and decode for its bound on them, and each stream a transform decodes as it decodes, each buffer before it is allocated, with 640 bytes for each evaluation kept and 16 for each number the evaluations hold; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups and a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The paints go to `visit` and are not kept. The figures are deterministic, not the heap.
+   * It counts the number of each object the walk reads, at 80 bytes, kept to check how each is written once the walk ends, and the object streams that check decodes again, the least recently read dropped for another; with `forms: 'once-per-state'`, each key of a form's state and each description keys share that the walk keeps, at 144 bytes beside two for each UTF-16 code unit, up to the 4,096 states and 1,048,576 characters above, and each resource name of more than 64 bytes kept for a read of content in the same way; the tint transforms kept, as the walk counts what they read and decode for its bound on them, and each stream a transform decodes as it decodes, each buffer before it is allocated, with 640 bytes for each evaluation kept and 16 for each number the evaluations hold; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups and a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The paints go to `visit` and are not kept. The figures are deterministic, not the heap.
    * When a reservation does not fit, the document's caches first drop what they keep, least recently used first, to be read and charged again when next needed; a reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder, which every tolerant reader lets through (`mustPropagate`).
    */
   readonly maxHeldBytes?: number;
@@ -224,7 +225,7 @@ export interface PaintMarkedContent {
  * Why a paint leaves no mark.
  *
  * - `optional-content` — Optional content hides it (ISO 32000-1:2008, 8.11.3.1).
- * - `alpha` — Its alpha constant multiplied by that of its groups is 0. In a Type 3 glyph procedure both alpha constants must be 0 because a renderer may paint the glyph with either. For an image or image mask, only the groups' alpha counts because Ghostscript 10.05.1 draws a downsampled image or image mask at any value of its own alpha.
+ * - `alpha` — Its alpha constant multiplied by that of its groups is 0 or less. For a `d1` Type 3 glyph that constant is the fill alpha, and in every render mode but 0 and 4 both alpha constants must be 0 because Ghostscript 10.05.1 or MuPDF 1.25.1 paints the glyph with the stroke alpha there. For an image or image mask, only the groups' alpha counts because Ghostscript 10.05.1 draws a downsampled image or image mask at any value of its own alpha.
  * - `soft-mask-group` — It is in the group of a soft mask, whose paints make the mask (11.6.5.2).
  * - `empty-pattern` — It paints in a Pattern space with no pattern chosen, whose initial colour "causes nothing to be painted" (8.6.8, Table 74).
  */
@@ -345,15 +346,48 @@ const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke
 
 type ResourceChain = PaintEvent['resourceChain'];
 
-const sameColour = (left: PaintColour | undefined, right: PaintColour | undefined): boolean =>
-  left === right ||
-  (left !== undefined &&
-    right !== undefined &&
-    JSON.stringify(left.space) === JSON.stringify(right.space) &&
-    left.components.length === right.components.length &&
+// A colour space as paints carry it, and the ranges of its components, flattened as `componentRanges` gives them.
+interface ReadSpace {
+  readonly described: PaintColorSpace;
+  readonly ranges: ReadonlyArray<number>;
+}
+
+// The name bytes behind each Separation and DeviceN space described, which its `colorantBytes` copies at each read.
+const nameBytesOf = new WeakMap<PaintColorSpace, ReadonlyArray<Uint8Array>>();
+
+const sameNames = (left: ReadonlyArray<Uint8Array>, right: ReadonlyArray<Uint8Array>): boolean =>
+  left.length === right.length &&
+  left.every((name, index) => {
+    const other = right[index];
+    if (other?.length !== name.length) {
+      return false;
+    }
+    currentMeter().charge(name.length);
+    return sameBytes(name, other);
+  });
+
+const sameSpace = (left: PaintColorSpace, right: PaintColorSpace): boolean => {
+  if (left.family === 'ICCBased' && right.family === 'ICCBased') {
+    return left.components === right.components;
+  }
+  return left === right || (left.family === right.family && sameNames(nameBytesOf.get(left) ?? [], nameBytesOf.get(right) ?? []));
+};
+
+// The components and names are charged as they are compared (CWE-770).
+const sameColour = (left: PaintColour | undefined, right: PaintColour | undefined): boolean => {
+  if (left === undefined || right === undefined || left === right) {
+    return left === right;
+  }
+  if (left.components.length !== right.components.length || left.substituted !== right.substituted) {
+    return false;
+  }
+  chargeItems(left.components.length);
+  return (
     left.components.every((value, index) => value === right.components[index]) &&
-    left.substituted === right.substituted &&
-    sameColour(left.alternate, right.alternate));
+    sameSpace(left.space, right.space) &&
+    sameColour(left.alternate, right.alternate)
+  );
+};
 
 const freezeSource = (source: ContentSource): PaintSource => {
   switch (source.kind) {
@@ -443,6 +477,7 @@ class PaintWalker<G extends object, E extends object> {
   private readonly defaults: DefaultColorSpaces;
   private readonly palettes: IndexedPalettes;
   private readonly tints: TintTransforms;
+  private readonly streams: SpellingStreams;
   // The counts the extension made, given back when the call ends.
   private readonly accounts: Array<HeldAccount> = [];
   private readonly visit: (item: (PagePaint & G) | E) => InterpretControl;
@@ -468,13 +503,15 @@ class PaintWalker<G extends object, E extends object> {
   private readonly kept = new KeptResolutions<PdfObject, ResourceChain, Outcome>(MAX_KEPT_RESOLUTIONS);
   // The object revision the kept resolutions were made at; an edit can change what a kept resolution read without a counted read, such as a tint transform's function, so an edit drops them.
   private keptRevision = 0;
+  // What was read of each Separation and DeviceN space, and the object revision it was read at.
+  private spaces = new WeakMap<PdfObject, ReadSpace>();
+  private spacesRevision = 0;
   // The indirect objects the walk has read, each of which the parsed-object cache may have dropped and a later read parses again.
   private indirectReads = 0;
-  // The DeviceN spaces described, by their arrays of names, where no name is a reference.
-  private readonly deviceNs = new WeakMap<PdfObject, PaintColorSpace>();
   private readonly blended = new WeakMap<Outcome, Outcome>();
   private readonly transferred = new WeakMap<Outcome, Outcome>();
   private readonly contested = new WeakMap<Outcome, Outcome>();
+  private readonly comparedColours = new WeakMap<PaintColour, WeakMap<PaintColour, boolean>>();
   // With `PaintExtension.fullTints`, the colour at tint 1.0 that goes with each colour `colourIn` resolved in a Separation space, the alternate the space's tint transform gives at 1.0, and with each alternate colour resolved beside one, the alternate space's colour at 1.0.
   private readonly fullTintOf: WeakMap<PaintColour, PaintColour | undefined> | undefined;
   // The alternate colour at tint 1.0 of each Separation space object under each resource chain, dropped at an edit, which can change the tint transform a kept one read.
@@ -518,6 +555,7 @@ class PaintWalker<G extends object, E extends object> {
     this.defaults = new DefaultColorSpaces(this.read);
     this.palettes = new IndexedPalettes(parts, this.read);
     this.tints = new TintTransforms(parts, this.read, undefined, holding?.account('The tint transforms'));
+    this.streams = new SpellingStreams(holding);
     // A callback without type checking can return anything; only `stop` stops.
     this.visit = item => (visit(item) === 'stop' ? 'stop' : undefined);
     this.extension = extension.start({
@@ -545,6 +583,7 @@ class PaintWalker<G extends object, E extends object> {
   /** Gives back what the walker took through its counts, when the call ends. */
   releaseHeld(): void {
     this.tints.releaseHeld();
+    this.streams.releaseHeld();
     for (const account of this.accounts) {
       account.release(account.rawBytes);
     }
@@ -718,6 +757,41 @@ class PaintWalker<G extends object, E extends object> {
     return this.unplaced(sources) ? 'that of the paint drawing its tiling pattern' : 'the current transformation matrix';
   }
 
+  // The colour space a colour of `count` components is given in and their ranges, or undefined for a space of another count. What is read of a Separation or DeviceN space is kept for the space object until an edit, so that selecting a colour in it again reads none of its names again.
+  private readSpace(space: PdfObject | undefined, count: number): ReadSpace | undefined {
+    if (this.spacesRevision !== this.objects.objectRevision) {
+      this.spacesRevision = this.objects.objectRevision;
+      this.spaces = new WeakMap();
+    }
+    const known = space === undefined ? undefined : this.spaces.get(space);
+    if (known !== undefined) {
+      return known.ranges.length === count * 2 ? known : undefined;
+    }
+    // Compared first, so that what follows reads as many names or ranges as the colour has components.
+    if (componentCount(this.read, space) !== count) {
+      return undefined;
+    }
+    const described = this.describe(space);
+    const ranges = componentRanges(this.read, space);
+    if (described === undefined || ranges === undefined) {
+      return undefined;
+    }
+    const read: ReadSpace = { described, ranges };
+    if (space !== undefined && (described.family === 'Separation' || described.family === 'DeviceN')) {
+      this.spaces.set(space, read);
+    }
+    return read;
+  }
+
+  // A colorant name of a colour space. A direct one was charged as its space was parsed, but any number of spaces and items can refer to an indirect one (CWE-770), whose bytes are charged as they are decoded.
+  private colorantName(value: PdfDirectObject | undefined): PdfObject | undefined {
+    const name = this.read(value);
+    if (value?.kind === 'reference' && name?.kind === 'name') {
+      currentMeter().charge(name.bytes.length);
+    }
+    return name;
+  }
+
   // The colour space a colour is given in, or undefined for one the walk does not describe.
   private describe(space: PdfObject | undefined): PaintColorSpace | undefined {
     const family = colorSpaceFamily(this.read, space);
@@ -728,49 +802,52 @@ class PaintWalker<G extends object, E extends object> {
     if (device !== undefined) {
       return Object.freeze({ family: device });
     }
-    const parameter = space?.kind === 'array' ? this.read(space.items[1]) : undefined;
+    const second = space?.kind === 'array' ? space.items[1] : undefined;
     if (family === 'ICCBased') {
       const components = componentCount(this.read, space);
       return components === undefined ? undefined : Object.freeze({ family, components });
     }
     if (family === 'Separation') {
-      if (parameter?.kind !== 'name') {
+      const name = this.colorantName(second);
+      if (name?.kind !== 'name') {
         return undefined;
       }
-      const { bytes } = parameter;
-      return Object.freeze({
+      const { bytes } = name;
+      const space: PaintColorSpace = Object.freeze({
         family,
         colorant: colorantText(bytes),
         get colorantBytes(): Uint8Array {
           return copiedBytes(bytes, 'the bytes of a colorant name');
         },
       });
+      nameBytesOf.set(space, [bytes]);
+      return space;
     }
-    return family === 'DeviceN' && parameter?.kind === 'array' ? this.describeDeviceN(parameter) : undefined;
-  }
-
-  // A DeviceN space with the colorants of a names array, which many colours, and spaces, can name: made once for an array of names written directly, and read again, and charged again, for one that holds a reference, whose object an edit can change.
-  private describeDeviceN(array: PdfObject & { readonly kind: 'array' }): PaintColorSpace | undefined {
-    const known = this.deviceNs.get(array);
-    if (known !== undefined) {
-      return known;
+    if (family === 'DeviceN') {
+      const array = this.read(second);
+      if (array?.kind !== 'array') {
+        return undefined;
+      }
+      // Any number of spaces can refer to one array of names (CWE-770).
+      chargeItems(array.items.length);
+      const names = array.items.map(item => this.colorantName(item));
+      if (names.length === 0 || !names.every(name => name?.kind === 'name')) {
+        return undefined;
+      }
+      const space: PaintColorSpace = Object.freeze({
+        family,
+        colorants: Object.freeze(names.map(({ bytes }) => colorantText(bytes))),
+        get colorantBytes(): ReadonlyArray<Uint8Array> {
+          return names.map(({ bytes }) => copiedBytes(bytes, 'the bytes of a colorant name'));
+        },
+      });
+      nameBytesOf.set(
+        space,
+        names.map(({ bytes }) => bytes),
+      );
+      return space;
     }
-    chargeItems(array.items.length);
-    const names = array.items.map(item => this.read(item));
-    if (names.length === 0 || !names.every(name => name?.kind === 'name')) {
-      return undefined;
-    }
-    const described: PaintColorSpace = Object.freeze({
-      family: 'DeviceN',
-      colorants: Object.freeze(names.map(({ bytes }) => colorantText(bytes))),
-      get colorantBytes(): ReadonlyArray<Uint8Array> {
-        return names.map(({ bytes }) => copiedBytes(bytes, 'the bytes of a colorant name'));
-      },
-    });
-    if (array.items.every(item => item.kind === 'name')) {
-      this.deviceNs.set(array, described);
-    }
-    return described;
+    return undefined;
   }
 
   // A colour in a space that is not Indexed or Pattern: a device space replaced by its Default space, components clamped to the space's ranges, and a spot space's alternate colour; `alternate` is set for the alternate space itself, which 8.6.6.4 says "may be any device or CIE-based colour space but may not be another special colour space".
@@ -793,15 +870,11 @@ class PaintWalker<G extends object, E extends object> {
           const category = dictionaryOf(this.read(resources?.get(COLOR_SPACE)));
           return category !== undefined && repeatsKeys(category);
         }));
-    // Compared first, so that what follows reads as many names or ranges as the colour has components.
-    if (componentCount(this.read, space) !== components.length) {
+    const read = this.readSpace(space, components.length);
+    if (read === undefined) {
       return UNRESOLVED;
     }
-    const described = this.describe(space);
-    const ranges = componentRanges(this.read, space);
-    if (described === undefined || ranges === undefined) {
-      return UNRESOLVED;
-    }
+    const { described, ranges } = read;
     const clamp = (values: ReadonlyArray<number>): ReadonlyArray<number> =>
       Object.freeze(values.map((value, index) => Math.min(Math.max(value, ranges[index * 2] ?? 0), ranges[index * 2 + 1] ?? 1)));
     const clamped = clamp(components);
@@ -877,15 +950,18 @@ class PaintWalker<G extends object, E extends object> {
   }
 
   // The outcome of a use, kept by its value for the walk, so that a colour operator that selects a colour again in the same space and resources resolves nothing again.
-  // Only a resolution that read no indirect object and charged nothing is kept, so that it gives what resolving again would: a read of an indirect object can parse it again, charging and warning, once the parsed-object cache has dropped it, and a tint lookup charges each time. A use in a Pattern space with a pattern, in an Indexed space whose lookup is a stream, or of more than MAX_KEYED_COMPONENTS components, is not kept, nor any past the first MAX_KEPT_RESOLUTIONS.
+  // Only a resolution that read no indirect object and charged nothing is kept, so that it gives what resolving again would: a read of an indirect object can parse it again, charging and warning, once the parsed-object cache has dropped it, and a tint lookup charges each time. A use in a Pattern space with a pattern, in an Indexed space whose lookup is a stream, or of more than MAX_KEYED_COMPONENTS components, whose components are charged at each selection instead, is not kept, nor any past the first MAX_KEPT_RESOLUTIONS.
   private resolveByValue(use: ColorSpaceUse, chain: ResourceChain): Outcome | typeof CELLS {
     // An Indexed lookup held in a stream can be an array that an edit set and the caller changes during the walk without another edit, which the palette reads at each selection without a counted read (see `WalkPaintsOptions.forms`).
     const streamLookup = use.space?.kind === 'array' && use.space.items[3]?.kind === 'reference' && colorSpaceFamily(this.read, use.space) === 'Indexed';
+    if (use.components.length > MAX_KEYED_COMPONENTS) {
+      chargeItems(use.components.length);
+    }
     if (use.pattern !== undefined || use.components.length > MAX_KEYED_COMPONENTS || streamLookup) {
       return this.resolveUse(use, chain);
     }
     // A family name is the same space however often the content spells it. The reference a space was read from is one `colourIn` hands the tint transforms while no edit has changed it.
-    const space = use.space?.kind === 'name' ? latin1(use.space.bytes) : use.space;
+    const space = use.space?.kind === 'name' ? (colorSpaceFamily(this.read, use.space) ?? use.space) : use.space;
     const live =
       use.reference !== undefined && use.revision === this.objects.objectRevision
         ? `${String(use.reference.objectNumber)} ${String(use.reference.generation)}`
@@ -1109,6 +1185,21 @@ class PaintWalker<G extends object, E extends object> {
     return outcome;
   }
 
+  // Whether two colours are the same, compared once however many paints of a run of text share them.
+  private sameColours(left: PaintColour, right: PaintColour): boolean {
+    let byRight = this.comparedColours.get(left);
+    let same = byRight?.get(right);
+    if (same === undefined) {
+      same = sameColour(left, right);
+      if (byRight === undefined) {
+        byRight = new WeakMap();
+        this.comparedColours.set(left, byRight);
+      }
+      byRight.set(right, same);
+    }
+    return same;
+  }
+
   // The colour space use an event's own space at `owner` paints in: a d1 glyph procedure's paints in the current colour are in the fill colour of the text (Table 113).
   private useOf(event: PaintEvent, owner: number): ColorSpaceUse | undefined {
     return event.context.colour === 'd1-glyph' && CURRENT_COLOUR.has(event.kind) ? event.state.fill : event.colorSpaces[owner];
@@ -1217,7 +1308,7 @@ class PaintWalker<G extends object, E extends object> {
         const stroked = this.outcomeOf(event, operation, owner, event.state.stroke);
         if (stroked?.mark !== 'colour') {
           outcome = UNRESOLVED;
-        } else if (!sameColour(stroked.colour, outcome.colour)) {
+        } else if (!this.sameColours(stroked.colour, outcome.colour)) {
           outcome = TYPE3_STROKE_COLOUR;
         }
       }
@@ -1301,9 +1392,8 @@ class PaintWalker<G extends object, E extends object> {
     if (this.irregularContent !== undefined) {
       this.ambiguous(`${this.irregularContent} is a number of more than ${String(REGULAR_NUMBER_LENGTH)} characters or a name that renderers read differently`);
     }
-    const decoded = new Map<number, DecodedObjectStream>();
     const numbers = [...objects].toSorted((left, right) => left - right);
-    const spellings = numbers.map(objectNumber => this.objects.spelling(objectNumber, decoded));
+    const spellings = numbers.map(objectNumber => this.objects.spelling(objectNumber, this.streams));
     const irregular = numbers.filter((_, index) => spellings[index]?.regular === false);
     if (irregular.length > 0) {
       const listed = irregular.slice(0, 8).join(', ');
