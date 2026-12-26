@@ -26,7 +26,7 @@ import { optionReader } from '../../error/optionReader.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { holdWholeCallFonts } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
-import { BYTES_OBJECT_BYTES } from '../../font/loadFont.ts';
+import { BYTES_OBJECT_BYTES } from '../../font/modelBytes.ts';
 import { STANDARD_14 } from '../../font/standard14.ts';
 import { streamMd5 } from '../../hash/streamMd5.ts';
 import { dictionaryOf, latin1, numberOf, referenceKey } from '../../object/objectValues.ts';

@@ -19,10 +19,10 @@ import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { MAX_FONT_CACHE_BYTES } from './boundedFonts.ts';
+import { MAX_CACHED_CODES } from './compositeModel.ts';
 import { MAX_DROPPED_RECORD_BYTES } from './droppedFontRecords.ts';
 import { FontCache } from './fontCache.ts';
 import { fontDictionaryForm } from './fontValueComparison.ts';
-import { MAX_CACHED_CODES } from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
 // heldBytes after collections that each run in a later task, as in `collect`: in the task that ran the work, two collections sometimes still counted the 3.4 MB of W entries a call had just released, or about 25 MB that a test before had released.

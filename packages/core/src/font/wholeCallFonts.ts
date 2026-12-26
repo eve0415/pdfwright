@@ -7,7 +7,7 @@ import type { FontDiagnostics } from './fontCache.ts';
 import type { FontDropListener, SharedLoadContext } from './fontKeeping.ts';
 import type { FontModel } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
-import type { Residency } from './loadFont.ts';
+import type { Residency } from './loadContext.ts';
 
 import { TakenCount } from '../error/heldCount.ts';
 import { currentMeter } from '../operation/operation.ts';

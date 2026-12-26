@@ -45,7 +45,7 @@ interface FontKeeping {
  *
  * With `least-recently-used` retention (BoundedFonts) the cache keeps models up to MAX_FONT_CACHE_BYTES counted bytes, and at most its largest model more, dropping the least recently read first; a read of a kept font makes it the most recent.
  * With `whole-call` retention (WholeCallFonts) it drops nothing unless the count `holdIn` attached asks it to, so it records no object a model read and reads no font again after an edit except one dropped, and walks no model's dictionaries for a count unless a count is attached.
- * What a model counts, and the bytes it holds for each byte counted, are with loadFont's constants.
+ * What a model counts, and the bytes it holds for each byte counted, are with the constants of modelBytes.ts.
  *
  * An indirect font is read as the document holds it at the selection, and a direct font as the resources its content stream's scope resolved hold it: the page's, resolved at the start of the call, a form's at its Do, and a Type 3 glyph's from the Type 3 model drawing it.
  * With `least-recently-used` retention, a read after an edit loads the font again, with a new identity, when the edit changed an object its model read or, for a font written directly, its value differs from the one the model was read from; otherwise it gives the kept model.
