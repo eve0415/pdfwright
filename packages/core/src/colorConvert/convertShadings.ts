@@ -1,4 +1,3 @@
-import type { ColorTransform } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
@@ -6,7 +5,6 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { ShadingItems } from './categoryItems.ts';
 import type { SpotSpaces } from './convertSpots.ts';
-import type { FunctionSource, FunctionSources } from './functionSource.ts';
 import type { PageResources } from './pageResources.ts';
 import type { ShadingIntents } from './paintScan.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
@@ -18,23 +16,23 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { latin1 } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfArray, pdfDictionary, pdfName, pdfReal } from '../object/pdfObject.ts';
+import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
 import { CategoryItems, patternShading, shadingItems } from './categoryItems.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { spotSpaces } from './convertSpots.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
-import { functionSources } from './functionSource.ts';
 import { functionText } from './functionText.ts';
 import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { shadingIntents, useKey } from './paintScan.ts';
 import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
-import { DEFAULT_TOLERANCE, sampleCmykFunction } from './sampleCmykFunction.ts';
+import { DEFAULT_TOLERANCE } from './sampleCmykFunction.ts';
+import { convertedBackground, convertedShadingFunction } from './shadingFunction.ts';
 import { planShadingSpace } from './shadingSpace.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
-import { isStitchingFunction, sampledFunctions, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
+import { sampledFunctions, writeCmykFunction } from './stitchCmykFunction.ts';
 
 /** The shadings converted, those written directly in a resource dictionary counted once however many pages share it and paint them with the same intents. */
 export interface ShadingConversionReport {
@@ -119,99 +117,16 @@ const invalid = (detail: string): never => {
 
 const documentInternals = (document: LoadedDocument): DocumentInternals => internalsOf(document) ?? invalid('document internals are unavailable');
 
-const arrayNumbers = (document: LoadedDocument, value: PdfDirectObject | undefined, expected: number): Array<number> =>
-  numbersIn(documentInternals(document), value, expected) ?? invalid(`shading numeric array does not hold ${String(expected)} numbers`);
-
 const intentOf = ({ options, intent }: ShadingContext): RenderingIntent =>
   options.intent === undefined || options.intent === 'document' ? (intent ?? 'relativeColorimetric') : options.intent;
-
-const backgroundFor = (
-  document: LoadedDocument,
-  value: PdfDirectObject | undefined,
-  config: { readonly channels: number; readonly transform: ColorTransform },
-): PdfDirectObject | undefined => {
-  const { channels, transform } = config;
-  if (value === undefined) {
-    return undefined;
-  }
-  const input = arrayNumbers(document, value, channels);
-  const output = new Float64Array(4);
-  transform.convert(Float64Array.from(input), output);
-  return pdfArray([...output].map(component => pdfReal(component)));
-};
-
-const composed =
-  ({ evaluate }: FunctionSource, transform: ColorTransform) =>
-  (input: ReadonlyArray<number>): Float64Array => {
-    const output = new Float64Array(4);
-    transform.convert(Float64Array.from(evaluate(input)), output);
-    return output;
-  };
-
-const stitchedShading = (
-  context: ShadingContext,
-  source: PdfObject,
-  config: { read: FunctionSources; transform: ColorTransform; key: string },
-): ConvertedCmykFunction =>
-  stitchCmykFunction(context.document, source, { children: context.children, key: config.key }, child => {
-    if (child.kind !== 'dictionary' && child.kind !== 'stream') {
-      return invalid('stitching subfunction is invalid');
-    }
-    const { read, transform } = config;
-    const fn = read(child);
-    const { domain, evaluationBytes } = fn;
-    if (domain.length !== 2) {
-      return invalid('stitching subfunction must take one input');
-    }
-    return sampleCmykFunction({
-      dimensions: 1,
-      domain,
-      evaluate: composed(fn, transform),
-      evaluationBytes,
-      destination: context.options.outputProfile,
-      lut8LabEncoding: context.options.lut8LabEncoding,
-      minimumGrid: fn.minimumGrid(domain),
-      midpointTolerance: SHADING_TOLERANCE,
-    });
-  });
-
-const sampledShading = (config: {
-  context: ShadingContext;
-  value: PdfDirectObject;
-  transform: ColorTransform;
-  channels: number;
-  dimensions: number;
-  domain: ReadonlyArray<number>;
-  /** Text that two transforms share exactly when they are one. */
-  key: string;
-}): ConvertedCmykFunction => {
-  const { context, value, transform, channels, dimensions, domain, key } = config;
-  const internals = documentInternals(context.document);
-  const read = functionSources(internals, 'shading function');
-  const sourceFunction = internals.objects.deref(value);
-  if (dimensions === 1 && sourceFunction !== undefined && isStitchingFunction(internals, sourceFunction)) {
-    return stitchedShading(context, sourceFunction, { read, transform, key });
-  }
-  const fn = read(value, channels);
-  return sampleCmykFunction({
-    dimensions,
-    domain,
-    evaluate: composed(fn, transform),
-    evaluationBytes: fn.evaluationBytes,
-    destination: context.options.outputProfile,
-    lut8LabEncoding: context.options.lut8LabEncoding,
-    grid: 65,
-    minimumGrid: fn.minimumGrid(domain),
-    midpointTolerance: SHADING_TOLERANCE,
-  });
-};
 
 const planShading = (
   context: ShadingContext,
   reference: PdfReference | undefined,
   shading: Extract<PdfObject, { kind: 'dictionary' }>,
 ): ShadingPlan | undefined => {
-  const type = integerIn(documentInternals(context.document), shading.entries.get(SHADING_TYPE));
+  const internals = documentInternals(context.document);
+  const type = integerIn(internals, shading.entries.get(SHADING_TYPE));
   if (type === undefined || type < 1 || type > 3) {
     return undefined;
   }
@@ -234,7 +149,7 @@ const planShading = (
   const domain =
     shading.entries.get(DOMAIN) === undefined
       ? Array.from({ length: dimensions }, () => [0, 1]).flat()
-      : arrayNumbers(context.document, shading.entries.get(DOMAIN), dimensions * 2);
+      : (numbersIn(internals, shading.entries.get(DOMAIN), dimensions * 2) ?? invalid(`shading Domain does not hold ${String(dimensions * 2)} numbers`));
   const functionValue = shading.entries.get(FUNCTION);
   if (functionValue === undefined) {
     return invalid('function shading has no Function');
@@ -246,8 +161,18 @@ const planShading = (
   let planned = context.functions.get(key);
   if (planned === undefined) {
     planned = {
-      converted: sampledShading({ context, value: functionValue, transform, channels, dimensions, domain, key: conversion }),
-      discarded: discardedFunctionObjects(documentInternals(context.document), functionValue),
+      converted: convertedShadingFunction(context, internals, {
+        value: functionValue,
+        what: 'shading',
+        channels,
+        transform,
+        dimensions,
+        domain,
+        key: conversion,
+        tolerance: SHADING_TOLERANCE,
+        leastGrid: 2,
+      }),
+      discarded: discardedFunctionObjects(internals, functionValue),
     };
     context.functions.set(key, planned);
   }
@@ -255,7 +180,7 @@ const planShading = (
     reference,
     shading,
     conversion: planned,
-    background: backgroundFor(context.document, shading.entries.get(BACKGROUND), { channels, transform }),
+    background: convertedBackground(internals, shading.entries.get(BACKGROUND), { what: 'shading', channels, transform }),
   };
 };
 

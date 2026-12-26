@@ -1,3 +1,6 @@
+import type { ColorTransform } from '../color/createColorTransform.ts';
+import type { MeshSubdivisionOptions, SubdividedMesh } from './meshSubdivision.ts';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
@@ -9,6 +12,7 @@ import { parseIccProfile } from '../icc/iccProfile.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { inOperation } from '../testing/inOperation.ts';
 
+import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
 
@@ -125,5 +129,166 @@ describe('mesh subdivision', () => {
       }),
     );
     expect(refined.triangles).toBe(triangles);
+  });
+});
+
+/** Gives the components of an RGB colour as cyan, magenta and yellow, which interpolate as it does, so that no triangle is split for its colour. */
+const COMPONENTS: Pick<ColorTransform, 'convert'> = {
+  convert: (input, output) => {
+    output.set([input[0] ?? 0, input[1] ?? 0, input[2] ?? 0, 0]);
+  },
+};
+
+const subdivided = (data: Uint8Array, options: Partial<MeshSubdivisionOptions> & Pick<MeshSubdivisionOptions, 'type'>): SubdividedMesh =>
+  inOperation(() =>
+    subdivideMesh(data, {
+      coordinateBits: 8,
+      componentBits: 8,
+      flagBits: 8,
+      decode: [0, 255, 0, 255, 0, 1, 0, 1, 0, 1],
+      transform: COMPONENTS,
+      destination,
+      lut8LabEncoding: undefined,
+      maxBytes: 4 * 1024 * 1024,
+      ...options,
+    }),
+  );
+
+interface WrittenVertex {
+  readonly x: number;
+  readonly y: number;
+  readonly color: ReadonlyArray<number>;
+}
+
+/** The triangles of a refined mesh, whose vertices each hold a flag of 8 bits, two coordinates of 16 and four components of 8, with the components as they were read from 8 bits. */
+const triangles = ({ data }: SubdividedMesh): ReadonlyArray<ReadonlyArray<WrittenVertex>> => {
+  const reader = new MeshBitReader(data);
+  const vertices: Array<WrittenVertex> = [];
+  while (reader.remainingBits > 0) {
+    reader.read(8);
+    vertices.push({ x: reader.read(16), y: reader.read(16), color: [reader.read(8), reader.read(8), reader.read(8), reader.read(8)] });
+  }
+  return Array.from({ length: vertices.length / 3 }, (_, index) => vertices.slice(index * 3, index * 3 + 3));
+};
+
+const meshVertex = (x: number, y: number, color: ReadonlyArray<number>): ReadonlyArray<number> => [0, x, y, ...color];
+const flatTriangle = (color: ReadonlyArray<number>): ReadonlyArray<number> =>
+  [[0, 0] as const, [200, 0] as const, [0, 200] as const].flatMap(([x, y]) => meshVertex(x, y, color));
+
+// ISO 32000-1:2008, 8.7.4.5.5 to 8.7.4.5.8: the triangles and patches of a mesh are painted in the order of its data, the later over the earlier.
+describe('the order of the triangles of a refined mesh', () => {
+  it('is that of the triangles they come from', () => {
+    const split = [...meshVertex(0, 0, [255, 0, 0]), ...meshVertex(200, 0, [0, 255, 0]), ...meshVertex(0, 200, [0, 0, 255])];
+    const colors = [
+      [255, 0, 0],
+      [0, 255, 0],
+    ] as const;
+    const mesh = triangles(subdivided(Uint8Array.from([...flatTriangle(colors[0]), ...split, ...flatTriangle(colors[1])]), { type: 4, transform }));
+    const written = colors.map(color => triangles(subdivided(Uint8Array.from(flatTriangle(color)), { type: 4, transform }))[0]);
+    expect(mesh.length).toBeGreaterThan(3);
+    expect([mesh[0], mesh.at(-1)]).toStrictEqual(written);
+    expect(mesh.slice(1, -1)).not.toContainEqual(written[0]);
+  });
+
+  it('paints the part of a folded patch with the larger v, and then the larger u, last', () => {
+    // 8.7.4.5.7: of the points of a patch that share a place, the one with the largest v is painted, and of those the one with the largest u. The sides along which v grows go out to x = 200 and come back.
+    const points = [0, 0, 200, 40, 200, 80, 0, 120, 20, 150, 20, 180, 0, 255, 200, 220, 200, 200, 0, 160, 10, 60, 10, 30];
+    // Red is v and green is u: the four corners are those at (u, v) = (0, 0), (0, 1), (1, 1) and (1, 0).
+    const colors = [0, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 0];
+    const quads = triangles(subdivided(Uint8Array.from([0, ...points, ...colors]), { type: 6 })).flatMap((triangle, index) =>
+      index % 2 === 0 ? [triangle[0]?.color.slice(0, 2) ?? []] : [],
+    );
+    expect(quads.length).toBeGreaterThan(16);
+    expect(quads).toStrictEqual(quads.toSorted(([v = 0, u = 0], [otherV = 0, otherU = 0]) => v - otherV || u - otherU));
+  });
+});
+
+// ISO 32000-1:2008, 8.7.4.5.7: the sides of a patch are Bézier curves in the shading's own coordinates, which cm or a pattern's Matrix can scale to any size.
+describe('the shape of a curved patch', () => {
+  const curved = (size: number): SubdividedMesh => subdivided(patch(90, WHITE), { type: 6, decode: [0, size, 0, size, 0, 1, 0, 1, 0, 1] });
+  // Two sides that each reach across the patch and back.
+  const pinched = Uint8Array.from(
+    [[0], [0, 0, 255, 85, 255, 170, 0, 255], [85, 255, 170, 255, 255, 255], [0, 170, 0, 85, 255, 0], [170, 0, 85, 0], WHITE].flat(),
+  );
+  const pinchedAt = (size: number): SubdividedMesh => subdivided(pinched, { type: 6, decode: [0, size, 0, size, 0, 1, 0, 1, 0, 1] });
+
+  // Powers of two, by which scaling rounds nothing.
+  it.each([
+    [1, 64],
+    [16_384, 131_072],
+  ])('is followed as closely in coordinates up to %d as up to %d', (small, large) => {
+    const mesh = curved(small);
+    expect(mesh.triangles).toBeGreaterThan(32);
+    expect(mesh).toStrictEqual(curved(large));
+  });
+
+  // The points of each side from the lower left corner on, of which the first of a side is the last of the one before.
+  const sides = [
+    { name: 'sides that are an S', points: [26, 77, 52, 111, 0, 145, 26, 179, 94, 255, 162, 103, 230, 179, 210, 145, 250, 111, 230, 77, 162, 1, 94, 153] },
+    {
+      name: 'straight sides that run past both corners',
+      points: [50, 50, 50, 10, 50, 250, 50, 210, 10, 210, 250, 210, 210, 210, 210, 250, 210, 10, 210, 50, 250, 50, 10, 50],
+    },
+  ];
+
+  it.each(sides)('is followed along $name, whose middles are those of straight lines between the corners', ({ points }) => {
+    const mesh = subdivided(Uint8Array.from([0, ...points, ...WHITE]), { type: 6 });
+    const written = triangles(mesh).flat();
+    // The curves of the sides at a quarter and at three quarters, in the 16-bit fields that hold 257 times an 8-bit one.
+    const places = [0, 6, 12, 18].flatMap(first =>
+      [0.25, 0.75].map(t => {
+        const at = (axis: number): number => {
+          const [p0 = 0, p1 = 0, p2 = 0, p3 = 0] = [0, 2, 4, 6].map(index => points[(first + index + axis) % 24] ?? 0);
+          return Math.round(257 * ((1 - t) ** 3 * p0 + 3 * t * (1 - t) ** 2 * p1 + 3 * t * t * (1 - t) * p2 + t ** 3 * p3));
+        };
+        return { x: at(0), y: at(1) };
+      }),
+    );
+    expect(places.filter(place => !written.some(({ x, y }) => x === place.x && y === place.y))).toStrictEqual([]);
+    expect(mesh.cappedTriangles).toBe(0);
+  });
+
+  // 8.7.4.5.8: a tensor-product patch gives its four inner control points, which can pull it over a straight side while its middle stays.
+  it('is followed where the inside of a patch reaches over its straight sides', () => {
+    const square = [50, 50, 50, 100, 50, 150, 50, 200, 100, 200, 150, 200, 200, 200, 200, 150, 200, 100, 200, 50, 150, 50, 100, 50];
+    const reach = (inner: ReadonlyArray<number>): ReadonlyArray<number> => {
+      const places = triangles(subdivided(Uint8Array.from([0, ...square, ...inner, ...WHITE]), { type: 7 })).flatMap(triangle => triangle.map(({ x }) => x));
+      return [Math.min(...places) / 257, Math.max(...places) / 257];
+    };
+    expect(reach([100, 100, 100, 150, 150, 150, 150, 100])).toStrictEqual([50, 200]);
+    const [left, right] = reach([0, 100, 0, 150, 250, 150, 250, 100]);
+    // At v = 1/2, x is 50 + 150u - 225u(1 - u)² + 225u²(1 - u), which is least, 48.13, near u = 0.08.
+    expect([left, right]).toStrictEqual([expect.closeTo(48.13, 0), expect.closeTo(201.87, 0)]);
+  });
+
+  // The two triangles between the corners of a quadrilateral whose last corner points inwards cover the notch there.
+  it('is followed into the notch of a patch with straight sides and an inward corner', () => {
+    // The corners are (0, 0), (0, 240), (78, 72) and (240, 0).
+    const notched = [0, 0, 0, 80, 0, 160, 0, 240, 26, 184, 52, 128, 78, 72, 132, 48, 186, 24, 240, 0, 160, 0, 80, 0];
+    const mesh = subdivided(Uint8Array.from([0, ...notched, ...WHITE]), { type: 6 });
+    const covers = (at: number): boolean =>
+      triangles(mesh).some(([a, b, c]) => {
+        if (a === undefined || b === undefined || c === undefined) {
+          return false;
+        }
+        const place = { x: 257 * at, y: 257 * at };
+        const side = (p: WrittenVertex, q: WrittenVertex): number => Math.sign((q.x - p.x) * (place.y - p.y) - (q.y - p.y) * (place.x - p.x));
+        return Math.abs(side(a, b) + side(b, c) + side(c, a)) === 3;
+      });
+    // Where u is v, x is 240u - 162u² and y is 240u - 168u², so the surface folds at about (87, 86), past its last corner.
+    expect([10.1, 70.1, 84.1, 90.1, 110.1].map(at => covers(at))).toStrictEqual([true, true, true, false, false]);
+    expect(mesh.cappedTriangles).toBe(0);
+  });
+
+  it('is two triangles where control points off the thirds of straight sides stay between the corners', () => {
+    const square = [0, 0, 0, 0, 0, 255, 0, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255, 0, 255, 0, 255, 0, 0, 0];
+    expect(subdivided(Uint8Array.from([0, ...square, ...WHITE]), { type: 6 })).toMatchObject({ triangles: 2, cappedTriangles: 0 });
+  });
+
+  it('counts the triangles that are still off it at the deepest split as capped', () => {
+    const [near, far] = [pinchedAt(100), pinchedAt(10_000)];
+    expect(near.cappedTriangles).toBe(0);
+    expect(far.cappedTriangles).toBeGreaterThan(0);
+    expect(far.cappedTriangles).toBeLessThan(far.triangles);
   });
 });

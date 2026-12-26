@@ -378,18 +378,19 @@ const setIntent = (context: RewriteContext, name: Uint8Array, position: number):
 
 const selectedSpace = (context: RewriteContext, stroke: boolean): SourceSpace => (stroke ? context.state.stroke : context.state.fill);
 
-const sourceFor = (context: RewriteContext, value: PdfDirectObject): SourceSpace =>
+const sourceFor = (context: RewriteContext, value: PdfDirectObject, operand = false): SourceSpace =>
   resolveSourceSpace(context.document, value, {
     resources: context.resources,
     sourceRgbProfile: context.options.sourceRgbProfile,
     options: { iccGray: context.options.iccGray ?? 'convert' },
+    operand,
     cache: context.cache,
     lookUp: context.cache === undefined ? undefined : context.lookUp,
   });
 
 const setColorSpace = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
   const stroke = operation.operator === 'CS';
-  const space = sourceFor(context, { kind: 'name', bytes: nameBytes(operation.operands[0]) });
+  const space = sourceFor(context, { kind: 'name', bytes: nameBytes(operation.operands[0]) }, true);
   setSpace(context, stroke, space);
   if (space.kind === 'rgb' || space.kind === 'gray') {
     // ISO 32000-1:2008, 8.6.8 Table 74: CS/cs also sets the space's initial colour.

@@ -22,7 +22,7 @@
  * - `cmykPdfX` streams a PDF/X-4 save after CMYK conversion of fills, images, forms, transparency groups, a luminosity mask and axial shading.
  * - `cmykMesh` converts Coons patch shading to CMYK.
  * - `cmykProfiles` converts to CMYK fills in a CalRGB space whose (1, 1, 1) is not its white, in an ICCBased space whose profile has a malformed copyright tag and a parametric curve that takes a power of a negative base, and in a Separation space whose type 4 tint transform truncates a base-10 logarithm.
- * - `cmykMeshTolerance` converts a Coons patch one of whose curves lies as far from its chord as an undivided patch may, 0.1 units, so that its triangles depend on how that distance is rounded.
+ * - `cmykMeshTolerance` converts a Coons patch one of whose curves lies as far from its chord as an undivided patch may, a thousandth of the larger side of the box of its points, so that its triangles depend on how that distance is rounded.
  * - `cmykShared` converts a page to CMYK that names one DeviceN space twice, whose forms and appearances take the same new Resources, and whose inline image names a ColorSpace resource, with a second page that shares its Resources, in which a Separation space and a shading are written directly.
  * - `cffFont` embeds a CID-keyed CFF font as CIDFontType0C, with text shown and positioned glyphs that copy a glyph under a second CID.
  * - `refusedCffFont` embeds a CID-keyed CFF font whose shown glyph A draws past the largest double, so that its walk is refused and the program keeps its global subroutines whole.
@@ -30,4 +30,4 @@
  *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 31;
+export const OUTPUT_REVISION: number = 32;

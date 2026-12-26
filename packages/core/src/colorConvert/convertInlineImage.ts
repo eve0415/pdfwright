@@ -2,6 +2,7 @@ import type { InlineImage } from '../content/contentOperations.ts';
 import type { InlineImageParameters } from '../content/inlineImageParameters.ts';
 import type { StreamProducer } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
@@ -44,7 +45,8 @@ export interface ConvertedInlineImage {
   readonly decodedBytes?: number;
   /** Whether the samples come from a JPEG whose colour transform was assumed. */
   readonly ambiguousTransform?: boolean;
-  readonly keptProfile?: Uint8Array;
+  /** The profile that tags the image XObject of a compressed image that is kept. */
+  readonly keptProfile?: IccProfile;
   readonly keptFilter?: PdfDirectObject | undefined;
   readonly keptDecodeParms?: PdfDirectObject | undefined;
   readonly produce?: StreamProducer;
@@ -328,7 +330,7 @@ const compressedImage = (
     bits,
     data: image.data,
     asXObject: true,
-    keptProfile: space.source.profile.bytes,
+    keptProfile: space.source.profile,
     keptFilter,
     keptDecodeParms: values.get('DecodeParms'),
   };

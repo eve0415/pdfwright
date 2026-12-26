@@ -23,8 +23,10 @@ const component = (operand: ContentOperand | undefined): number => {
   throw new ValidationError('luminosity colour component is not numeric', 'color-operator');
 };
 
-// ISO 32000-1:2008, 10.3.2: DeviceRGB to gray uses 0.3 R + 0.59 G + 0.11 B.
-export const deviceRgbLuminosity = (values: ReadonlyArray<number>): number => 0.3 * (values[0] ?? 0) + 0.59 * (values[1] ?? 0) + 0.11 * (values[2] ?? 0);
+const clipped = (component = 0): number => Math.min(1, Math.max(0, component));
+
+/** The gray of a DeviceRGB colour, 0.3 R + 0.59 G + 0.11 B (ISO 32000-1:2008, 10.3.2), each component of which is first clipped to its range of 0 to 1, because content, a function or a Decode array can give any number. */
+export const deviceRgbLuminosity = ([red, green, blue]: ReadonlyArray<number>): number => 0.3 * clipped(red) + 0.59 * clipped(green) + 0.11 * clipped(blue);
 
 const rgb = (operands: ReadonlyArray<ContentOperand>): Array<number> => {
   if (operands.length !== 3) {
@@ -33,25 +35,34 @@ const rgb = (operands: ReadonlyArray<ContentOperand>): Array<number> => {
   return operands.map(operand => component(operand));
 };
 
-const name = (operand: ContentOperand | undefined): string => {
-  if (operand?.kind !== 'name') {
-    throw new ValidationError('luminosity colour space is not a name', 'color-operator');
-  }
-  return new TextDecoder('latin1').decode(operand.bytes);
-};
+interface LuminosityConfig {
+  /** The device space that the operand `name` of cs or CS selects in the resources of the content, or undefined for any other space. */
+  readonly deviceSpace: (name: Uint8Array) => 'DeviceRGB' | 'DeviceGray' | undefined;
+  readonly gray: (values: ReadonlyArray<number>) => number;
+  /** The inline image that replaces one, or null for one that stays as it is. */
+  readonly inline: (image: InlineImage<MemoryStreamBytes>) => Uint8Array | null;
+}
 
 interface OperationRewrite {
   readonly state: ColourState;
   readonly replacement: string | Uint8Array | undefined;
 }
 
-const rewriteNamedSpace = (operation: SpannedContentOperation<MemoryStreamBytes>, state: ColourState): OperationRewrite => {
-  const family = name(operation.operands[0]);
-  if (family === 'DeviceRGB' || family === 'RGB') {
+const rewriteNamedSpace = (
+  operation: SpannedContentOperation<MemoryStreamBytes>,
+  state: ColourState,
+  deviceSpace: LuminosityConfig['deviceSpace'],
+): OperationRewrite => {
+  const [operand] = operation.operands;
+  if (operand?.kind !== 'name') {
+    throw new ValidationError('luminosity colour space is not a name', 'color-operator');
+  }
+  const space = deviceSpace(operand.bytes);
+  if (space === 'DeviceRGB') {
     const stroke = operation.operator === 'CS';
     return { state: stroke ? { ...state, strokeRgb: true } : { ...state, fillRgb: true }, replacement: `/DeviceGray ${operation.operator}` };
   }
-  if (family === 'DeviceGray' || family === 'G') {
+  if (space === 'DeviceGray') {
     return { state: operation.operator === 'CS' ? { ...state, strokeRgb: false } : { ...state, fillRgb: false }, replacement: undefined };
   }
   throw new UnsupportedFeatureError('luminosity mask contains another colour space');
@@ -71,23 +82,15 @@ const rewriteSample = (
   };
 };
 
-const rewriteInline = (
-  operation: SpannedContentOperation<MemoryStreamBytes>,
-  state: ColourState,
-  convert: ((image: InlineImage<MemoryStreamBytes>) => Uint8Array | null) | undefined,
-): OperationRewrite => {
-  if (operation.inlineImage === undefined || convert === undefined) {
+const rewriteInline = (operation: SpannedContentOperation<MemoryStreamBytes>, state: ColourState, convert: LuminosityConfig['inline']): OperationRewrite => {
+  if (operation.inlineImage === undefined) {
     throw new UnsupportedFeatureError('luminosity mask contains unsupported inline content');
   }
   const replacement = convert(operation.inlineImage);
   return { state, replacement: replacement ?? undefined };
 };
 
-const rewriteOperation = (
-  operation: SpannedContentOperation<MemoryStreamBytes>,
-  state: ColourState,
-  config: { gray: (values: ReadonlyArray<number>) => number; inline?: ((image: InlineImage<MemoryStreamBytes>) => Uint8Array | null) | undefined },
-): OperationRewrite => {
+const rewriteOperation = (operation: SpannedContentOperation<MemoryStreamBytes>, state: ColourState, config: LuminosityConfig): OperationRewrite => {
   const { operator } = operation;
   const rgbToGray = config.gray;
   if (operator === 'rg' || operator === 'RG') {
@@ -102,7 +105,7 @@ const rewriteOperation = (
     return { state: operator === 'G' ? { ...state, strokeRgb: false } : { ...state, fillRgb: false }, replacement: undefined };
   }
   if (operator === 'cs' || operator === 'CS') {
-    return rewriteNamedSpace(operation, state);
+    return rewriteNamedSpace(operation, state, config.deviceSpace);
   }
   if (operator === 'sc' || operator === 'scn' || operator === 'SC' || operator === 'SCN') {
     return rewriteSample(operation, state, rgbToGray);
@@ -117,11 +120,7 @@ const rewriteOperation = (
 };
 
 /** Rewrites a DeviceRGB luminosity group's colour operators to DeviceGray without changing its geometry. */
-export const rewriteDeviceRgbLuminosity = <Data extends MemoryStreamBytes>(
-  bytes: Data,
-  rgbToGray: (values: ReadonlyArray<number>) => number = deviceRgbLuminosity,
-  inline?: (image: InlineImage<MemoryStreamBytes>) => Uint8Array | null,
-): Data | Uint8Array => {
+export const rewriteDeviceRgbLuminosity = <Data extends MemoryStreamBytes>(bytes: Data, config: LuminosityConfig): Data | Uint8Array => {
   let state: ColourState = { fillRgb: false, strokeRgb: false };
   const stack: Array<ColourState> = [];
   const edits: Array<{ start: number; end: number; replacement: string | Uint8Array }> = [];
@@ -138,7 +137,7 @@ export const rewriteDeviceRgbLuminosity = <Data extends MemoryStreamBytes>(
       state = restored;
       continue;
     }
-    const rewritten = rewriteOperation(operation, state, { gray: rgbToGray, inline });
+    const rewritten = rewriteOperation(operation, state, config);
     ({ state } = rewritten);
     if (rewritten.replacement !== undefined) {
       edits.push({ start: operation.start, end: operation.end, replacement: rewritten.replacement });

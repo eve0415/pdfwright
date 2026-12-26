@@ -77,6 +77,8 @@ const expectedInputs = {
   matteSource: 'c6cc966fec570d5e23b88cc3742a36d64bffac69b506bb987b378e5300828307',
   sharedConversionSource: '6afcd800f5cf8bc253d3c14d62a62f6336f59a836f7f244195a54582af409205',
   conversionFunctionsSource: '9c29278a5eb8e9db97ea9c0a5b49f7132c15bd1bdb31f9594190a53dbf86f3d9',
+  smallMeshSource: '3c2edc6e94b54ed2c630d9172ec68f2566fbfe74061d3aa398b83ad59f5a97ba',
+  returningMeshSource: '11988746677b1ff2b26d3951a6d173295f8d0b3c692488247f490a1b6cf492dc',
   sharedShadingsSource: 'aef92df1baabd7ab793e8e8c2196b815c51ad8ba7d3f79d92078ef5875e343cd',
   inlineLzwAppearancesSource: 'fefb54981be20157cfe88ccec15d0312c1c1a6da8db0e6ee9772b4e533afb646',
   sharedAppearancesSource: '0698a62769272bfabca49984de8597782a7a09bc80c7f2ce2f9019631d4543cd',
@@ -458,6 +460,26 @@ const conversionFunctionsSource = (): Uint8Array<ArrayBuffer> => {
     ],
   );
 };
+
+// Coons patches in one colour, each given by its twelve points, in coordinates of 0 to 1 that cm scales to the page.
+const patchMeshPage = (patches: ReadonlyArray<ReadonlyArray<number>>): Uint8Array<ArrayBuffer> => {
+  const colors = Array.from({ length: 12 }, () => 255);
+  const mesh = '/ShadingType 6/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 1 0 1 0 1 0 1 0 1]';
+  return onePage('/Shading<</S 5 0 R>>', '100 0 0 100 0 0 cm /S sh', [
+    { number: 5, body: streamBody(mesh, String.fromCodePoint(...patches.flatMap(points => [0, ...points, ...colors]))) },
+  ]);
+};
+
+// A patch whose first side bulges.
+const smallMeshSource = (): Uint8Array<ArrayBuffer> =>
+  patchMeshPage([[100, 100, 10, 133, 10, 166, 100, 199, 133, 199, 166, 199, 199, 199, 199, 166, 199, 133, 199, 100, 166, 100, 133, 100]]);
+
+// A patch whose four sides are an S and one with straight sides and an inward corner.
+const returningMeshSource = (): Uint8Array<ArrayBuffer> =>
+  patchMeshPage([
+    [26, 77, 52, 111, 0, 145, 26, 179, 94, 255, 162, 103, 230, 179, 210, 145, 250, 111, 230, 77, 162, 1, 94, 153],
+    [0, 0, 0, 80, 0, 160, 0, 240, 26, 184, 52, 128, 78, 72, 132, 48, 186, 24, 240, 0, 160, 0, 80, 0],
+  ]);
 
 // A page and a form whose Resources name one Shading and one Pattern category, which hold a shading directly and in a shading pattern, both of one function.
 const sharedShadingsSource = (): Uint8Array<ArrayBuffer> => {
@@ -4724,6 +4746,8 @@ const inputs = {
   sharedPagesSource: sharedPagesSource(),
   matteSource: sharedPagesSource('/Matte[0 0 0]'),
   conversionFunctionsSource: conversionFunctionsSource(),
+  smallMeshSource: smallMeshSource(),
+  returningMeshSource: returningMeshSource(),
   sharedShadingsSource: sharedShadingsSource(),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
   sharedAppearancesSource: sharedAppearancesSource(),
@@ -6465,6 +6489,10 @@ const chargeMeasurements = () => {
     'convertToCmyk.shared': () => charged(inputs.sharedConversionSource, document => convertToCmyk(document, conversionOptions)),
     // The functions and meshes of a page, in which each function is sampled once however often it is named.
     'convertToCmyk.functions': () => charged(inputs.conversionFunctionsSource, document => convertToCmyk(document, conversionOptions)),
+    // A curved patch in small coordinates, which is divided for its shape as one in large coordinates is.
+    'convertToCmyk.smallMesh': () => charged(inputs.smallMeshSource, document => convertToCmyk(document, conversionOptions)),
+    // Patches that the two triangles between their corners meet at the middles of the sides alone, or cover beside an inward corner.
+    'convertToCmyk.returningMesh': () => charged(inputs.returningMeshSource, document => convertToCmyk(document, conversionOptions)),
     // A Shading and a Pattern category that a page and a form name, whose entries are gone through again for the form.
     'convertToCmyk.sharedShadings': () => charged(inputs.sharedShadingsSource, document => convertToCmyk(document, conversionOptions)),
     // Pages that share Resources, categories and appearances, under a luminosity mask whose group and form are copied with gray images.
