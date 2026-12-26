@@ -64,7 +64,7 @@ export interface DocumentOptions {
   colorantPolicy?: { asciiOnly?: boolean };
   /** Information dictionary values for the new PDF. */
   info?: DocumentInfo;
-  /** Info writes an agreeing XMP packet by default; { xmp: false } opts out. An XMP packet requires info.modificationDate. { packet } writes a packet of the caller's in its place, for a document without info: with it, InvalidArgumentError, since the two could disagree. */
+  /** Info writes an agreeing XMP packet by default; { documentId } or { instanceId } gives it an identifier, and { xmp: false } opts out. An XMP packet requires info.modificationDate. { packet } writes a packet of the caller's in its place, for a document without info: with it, InvalidArgumentError, since the two could disagree. */
   metadata?: CreatedMetadataOptions | SuppliedMetadata | { xmp: false };
 }
 
@@ -280,12 +280,12 @@ const documentVersion = (value: unknown): PdfVersion => {
 /** Creates a new PDF document with pages and resources supplied by the caller. */
 export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
   const version = documentVersion(options.version);
-  const metadata = options.metadata ?? (options.info === undefined ? undefined : ({ xmp: true } as const));
+  const metadata = options.metadata ?? (options.info === undefined ? undefined : ({} satisfies CreatedMetadataOptions));
   if (metadata !== undefined && 'packet' in metadata) {
     if (options.info !== undefined) {
       throw new InvalidArgumentError('a supplied XMP packet is for a document without info', undefined, 'options.metadata');
     }
-  } else if (metadata?.xmp === true) {
+  } else if (metadata !== undefined && metadata.xmp !== false) {
     validateCreatedMetadata(options.info, metadata);
   }
   const pages: Array<PageRecord> = [];
@@ -564,7 +564,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
         catalog.set(pdfName('Metadata').bytes, pdfReference(packetNumber, 0));
         objects.push({ objectNumber: packetNumber, generation: 0, value: packetStream(metadata.packet) });
       }
-      if (metadata === undefined || 'packet' in metadata || !metadata.xmp || info === undefined) {
+      if (metadata === undefined || 'packet' in metadata || metadata.xmp === false || info === undefined) {
         return writeDocument(objects, trailer, { version, fractionDigits, fileIdentifier: options.fileIdentifier, objectStreams });
       }
       catalog.set(pdfName('Metadata').bytes, pdfReference(packetNumber, 0));

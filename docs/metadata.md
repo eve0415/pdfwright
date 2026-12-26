@@ -219,11 +219,11 @@ A rewrite unpacks any object stream that holds a changed object.
 
 ## Metadata for a created document
 
-`createDocument({ info })` writes an agreeing XMP packet by default. It requires `info.modificationDate` (`ValidationError` `metadata-date-required`) and derives the DocumentID from the first file identifier unless `metadata.documentId` gives one.
+`createDocument({ info })` writes an agreeing XMP packet by default. It requires `info.modificationDate` (`ValidationError` `metadata-date-required`) and derives the DocumentID from the first file identifier unless `metadata: { documentId }` gives one.
 
-Pass `metadata.instanceId` to set the InstanceID, or `metadata: { xmp: false }` to write Info without XMP.
+Pass `metadata: { instanceId }` to set the InstanceID, or `metadata: { xmp: false }` to write Info without XMP.
 
-`metadata: { packet }` writes a complete XMP packet of the caller's, for properties of a namespace of its own. Its bytes, one array or spans, are written as given, unfiltered and unchecked, and `info` beside it throws `InvalidArgumentError`, since the two could disagree.
+`metadata: { packet }` writes a complete XMP packet of the caller's, for properties of a namespace of its own. Its bytes, one array or spans, are written as given, unfiltered and unchecked, and `info` beside it throws `InvalidArgumentError`, since the two could disagree. `writeIllustratorPdf` of `@pdfwright/illustrator` takes the packet in a `metadata` option of the same shape.
 
 ## Example
 
