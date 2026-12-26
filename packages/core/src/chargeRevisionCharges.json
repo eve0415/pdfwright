@@ -1,5 +1,5 @@
 {
-  "revision": 97,
+  "revision": 98,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -200,6 +200,7 @@
     "compareDocuments.pages": 6490,
     "compareDocuments.sharedObjects": 51476,
     "compareDocuments.storedBytesAgain": 67587,
+    "compareDocuments.filtersAndEncodings": 54240,
     "readTextString.indirectVersion": 147,
     "listOptionalContent.groupsAndOrder": 4803,
     "listOptionalContent.pages": 11018,
