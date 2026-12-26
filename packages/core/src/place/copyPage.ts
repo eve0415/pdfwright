@@ -414,7 +414,6 @@ interface Closure {
   readonly roles: Array<CopyRole>;
   readonly values: Array<PdfObject>;
   readonly changes: Array<ObjectChange | undefined>;
-  // The span of the data of a stream read unchanged from the file, as offsets in the source.
   // How each stream's data is copied.
   readonly data: Array<StreamData | undefined>;
   readonly bytes: Array<number>;
