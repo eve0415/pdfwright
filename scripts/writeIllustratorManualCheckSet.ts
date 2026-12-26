@@ -37,32 +37,6 @@ import { readIllustratorContainer } from '../packages/illustrator/src/testing/re
 import { writeIllustratorPdf } from '../packages/illustrator/src/writeIllustratorPdf.ts';
 import { encodeZstandardFrame } from '../packages/illustrator/src/zstd/frame.ts';
 
-const FILENAMES = [
-  '01-standard.pdf',
-  '02-content-size.pdf',
-  '04-raw-blocks.pdf',
-  '05-top-left.pdf',
-  '06-unequal-dates.pdf',
-  '07-locked.pdf',
-  '08-compound.pdf',
-  '09-stroke-styles.pdf',
-  '10-open-paths.pdf',
-  '11-artboards.pdf',
-  '12-process-raster.pdf',
-  '13-compatibility-17.ai',
-  '14-compatibility-17-spots.ai',
-  '15-placed-artwork.pdf',
-  '16-outlined-text.pdf',
-  '17-attached-page.ai',
-  '18-non-printing-layer.ai',
-  '19-blend-modes.pdf',
-  '20-registration.pdf',
-  '21-matrix-rasters.pdf',
-  '22-gradients.ai',
-  '23-radial.ai',
-  '24-objects.ai',
-  '25-artboards-17.ai',
-] as const;
 const CHECKLIST = `# Illustrator 30.8.2 manual check
 
 Every file must open with the artboard in view. For each file, record the initial artboard view and zoom, the result and zoom of View → Fit Artboard in Window, and whether \`app.activeDocument.geometricBounds\` and \`app.activeDocument.artboards.getActiveArtboardIndex()\` return values. Inspect the Layers panel, the Design raster's soft ellipse and horizontal alpha ramp, the White and Primer raster edges, and the Cut, White, Primer and ＣＵＴ spot swatches. Record any warning or changed appearance.
@@ -281,43 +255,35 @@ export const writeManualCheckSet = async (directory: string): Promise<ReadonlyAr
   const changed = loadDocument(standard);
   changed.page(0).setLastModified(pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 1, second: 0, offset: 'Z' }));
   const unequal = changed.save({ mode: 'incremental' }).toBytes();
-  const outputs = [
-    standard,
-    contentSize,
-    rawBlocks,
-    topLeft,
-    unequal,
-    writeIllustratorPdf(lockedManualCheckModel()),
-    writeIllustratorPdf(compoundManualCheckModel()),
-    writeIllustratorPdf(strokeManualCheckModel()),
-    writeIllustratorPdf(openPathManualCheckModel()),
-    writeIllustratorPdf(artboardManualCheckModel()),
-    writeIllustratorPdf(processRasterManualCheckModel()),
-    writeIllustratorPdf(processRasterManualCheckModel(), { compatibility: 'illustrator-17' }),
-    writeIllustratorPdf(model, { compatibility: 'illustrator-17' }),
-    writeIllustratorPdf(placedArtworkManualCheckModel()),
-    writeIllustratorPdf(outlinedTextManualCheckModel()),
-    attachedPage(attachedPageManualCheckModel()),
-    nonPrintingLayerPage(nonPrintingLayerManualCheckModel()),
-    blendModesPdf(),
-    writeIllustratorPdf(registrationManualCheckModel()),
-    writeIllustratorPdf(matrixRasterManualCheckModel()),
-    referencePage(gradientManualCheckModel()),
-    referencePage(radialManualCheckModel()),
-    referencePage(objectManualCheckModel()),
-    writeIllustratorPdf(artboardManualCheckModel(), { compatibility: 'illustrator-17' }),
-  ];
-  await Promise.all(
-    FILENAMES.map(async (filename, index) => {
-      const bytes = outputs[index];
-      if (bytes === undefined) {
-        throw new Error('manual-check output is missing');
-      }
-      await writeFile(path.join(destination, filename), bytes);
-    }),
-  );
+  const files = [
+    ['01-standard.pdf', standard],
+    ['02-content-size.pdf', contentSize],
+    ['04-raw-blocks.pdf', rawBlocks],
+    ['05-top-left.pdf', topLeft],
+    ['06-unequal-dates.pdf', unequal],
+    ['07-locked.pdf', writeIllustratorPdf(lockedManualCheckModel())],
+    ['08-compound.pdf', writeIllustratorPdf(compoundManualCheckModel())],
+    ['09-stroke-styles.pdf', writeIllustratorPdf(strokeManualCheckModel())],
+    ['10-open-paths.pdf', writeIllustratorPdf(openPathManualCheckModel())],
+    ['11-artboards.pdf', writeIllustratorPdf(artboardManualCheckModel())],
+    ['12-process-raster.pdf', writeIllustratorPdf(processRasterManualCheckModel())],
+    ['13-compatibility-17.ai', writeIllustratorPdf(processRasterManualCheckModel(), { compatibility: 'illustrator-17' })],
+    ['14-compatibility-17-spots.ai', writeIllustratorPdf(model, { compatibility: 'illustrator-17' })],
+    ['15-placed-artwork.pdf', writeIllustratorPdf(placedArtworkManualCheckModel())],
+    ['16-outlined-text.pdf', writeIllustratorPdf(outlinedTextManualCheckModel())],
+    ['17-attached-page.ai', attachedPage(attachedPageManualCheckModel())],
+    ['18-non-printing-layer.ai', nonPrintingLayerPage(nonPrintingLayerManualCheckModel())],
+    ['19-blend-modes.pdf', blendModesPdf()],
+    ['20-registration.pdf', writeIllustratorPdf(registrationManualCheckModel())],
+    ['21-matrix-rasters.pdf', writeIllustratorPdf(matrixRasterManualCheckModel())],
+    ['22-gradients.ai', referencePage(gradientManualCheckModel())],
+    ['23-radial.ai', referencePage(radialManualCheckModel())],
+    ['24-objects.ai', referencePage(objectManualCheckModel())],
+    ['25-artboards-17.ai', writeIllustratorPdf(artboardManualCheckModel(), { compatibility: 'illustrator-17' })],
+  ] as const satisfies Array<readonly [string, Uint8Array]>;
+  await Promise.all(files.map(async ([filename, bytes]) => writeFile(path.join(destination, filename), bytes)));
   await writeFile(path.join(destination, 'CHECKLIST.md'), CHECKLIST);
-  return FILENAMES;
+  return files.map(([filename]) => filename);
 };
 
 const indirectIllustrator = (bytes: Uint8Array): Uint8Array => {
@@ -340,18 +306,6 @@ const indirectIllustrator = (bytes: Uint8Array): Uint8Array => {
   loaded.set(page.reference, pageObject);
   return loaded.save({ mode: 'full' }).toBytes();
 };
-
-const diagnosticNames = [
-  'diagnostic-01-plugin-groups.pdf',
-  'diagnostic-02-art-styles.pdf',
-  'diagnostic-03-art-style-list.pdf',
-  'diagnostic-04-symbol-list.pdf',
-  'diagnostic-05-registration.pdf',
-  'diagnostic-06-text-document.pdf',
-  'diagnostic-07-document-data.pdf',
-  'diagnostic-08-creator.pdf',
-  'diagnostic-09-indirect-dictionary.pdf',
-] as const;
 
 /** Writes cumulative local-only transplants from a supplied Illustrator export. */
 export const writeDiagnosticLadder = async (directory: string, relativeExport: string): Promise<ReadonlyArray<string>> => {
@@ -380,23 +334,23 @@ export const writeDiagnosticLadder = async (directory: string, relativeExport: s
     nonPrinting.push(block);
     search = source.indexOf(block, search) + block.length;
   }
-  const outputs: Array<Uint8Array> = [];
+  const outputs: Array<readonly [string, Uint8Array]> = [];
   let current: Buffer = base;
-  const add = (next: Buffer): void => {
+  const add = (filename: string, next: Buffer): void => {
     current = next;
-    outputs.push(makePdf(model, nativeData(current), { compression: 'zstandard' }));
+    outputs.push([filename, makePdf(model, nativeData(current), { compression: 'zstandard' })]);
   };
   const [plugins, artStyles, styleList, symbolList] = nonPrinting;
   if (plugins === undefined || artStyles === undefined || styleList === undefined || symbolList === undefined) {
     throw new Error('diagnostic Setup blocks are missing');
   }
-  add(insertBefore(current, '%AI5_BeginPalette\r', plugins));
-  add(insertBefore(current, '%AI5_BeginPalette\r', artStyles));
-  add(insertBefore(current, '%AI9_BeginDocumentData\r', styleList));
-  add(insertBefore(current, '%AI9_BeginDocumentData\r', symbolList));
+  add('diagnostic-01-plugin-groups.pdf', insertBefore(current, '%AI5_BeginPalette\r', plugins));
+  add('diagnostic-02-art-styles.pdf', insertBefore(current, '%AI5_BeginPalette\r', artStyles));
+  add('diagnostic-03-art-style-list.pdf', insertBefore(current, '%AI9_BeginDocumentData\r', styleList));
+  add('diagnostic-04-symbol-list.pdf', insertBefore(current, '%AI9_BeginDocumentData\r', symbolList));
   const registration = blockThrough(source, ['1 1 1 1 (', 'Pc\r'], requireIndex(source, '%AI5_BeginPalette\r'));
   const registrationComment = blockThrough(source, ['%%CMYKProcessColor:', '\r']);
-  add(insertAfter(insertBefore(current, '%AI3_Cropmarks:', registrationComment), '0 0 Pb\r', registration));
+  add('diagnostic-05-registration.pdf', insertAfter(insertBefore(current, '%AI3_Cropmarks:', registrationComment), '0 0 Pb\r', registration));
   const textDocument = blockThrough(source, ['%AI11_BeginTextDocument\r', '%AI11_EndTextDocument\r']);
   const artboard = firstArtboard(model);
   const rulerX = Math.floor(8191.5 - coordinate(artboard.width) / 2);
@@ -409,32 +363,24 @@ export const writeDiagnosticLadder = async (directory: string, relativeExport: s
   const revisedText = Buffer.from(
     textDocumentString.replace(/\d+(?:\.\d+)? \d+(?:\.\d+)? \/RulerOrigin ,/u, `${formatNativeNumber(rulerX)} ${formatNativeNumber(rulerY)} /RulerOrigin ,`),
   );
-  add(insertBefore(current, '%%EndSetup\r', revisedText));
+  add('diagnostic-06-text-document.pdf', insertBefore(current, '%%EndSetup\r', revisedText));
   const sourceData = blockThrough(source, ['%AI9_BeginDocumentData\r', '%AI9_EndDocumentData\r']);
   const generatedData = blockThrough(base, ['%AI9_BeginDocumentData\r', '%AI9_EndDocumentData\r']);
   const arrayEnd = requireIndex(base, '%_; (ArtboardArray) ,\r') + Buffer.byteLength('%_; (ArtboardArray) ,\r');
   const recorded = requireIndex(base, '%_; /Recorded ,\r', arrayEnd);
   const bleed = base.subarray(arrayEnd, recorded);
   const revisedData = replaceOnce(sourceData, artboardSpan(sourceData), Buffer.concat([artboardSpan(base), bleed]));
-  add(replaceOnce(current, generatedData, revisedData));
+  add('diagnostic-07-document-data.pdf', replaceOnce(current, generatedData, revisedData));
   const creator = blockThrough(source, ['%%Creator:', '\r']);
-  add(replaceOnce(current, marker('%%Creator: @pdfwright/illustrator\r'), creator));
+  add('diagnostic-08-creator.pdf', replaceOnce(current, marker('%%Creator: @pdfwright/illustrator\r'), creator));
   const direct = makePdf(model, nativeData(current), { compression: 'zstandard' });
-  outputs.push(indirectIllustrator(direct));
-  await Promise.all(
-    diagnosticNames.map(async (filename, index) => {
-      const bytes = outputs[index];
-      if (bytes === undefined) {
-        throw new Error('diagnostic output is missing');
-      }
-      await writeFile(path.join(destination, filename), bytes);
-    }),
-  );
+  outputs.push(['diagnostic-09-indirect-dictionary.pdf', indirectIllustrator(direct)]);
+  await Promise.all(outputs.map(async ([filename, bytes]) => writeFile(path.join(destination, filename), bytes)));
   await writeFile(
     path.join(destination, 'DIAGNOSTICS.md'),
     '# Illustrator diagnostic variants\n\nEach file adds the named structure to the preceding variant. The first file that restores editable layers identifies the added structure.\n',
   );
-  return diagnosticNames;
+  return outputs.map(([filename]) => filename);
 };
 
 const [, invokedFile, destination, flag, exportFile] = process.argv;
