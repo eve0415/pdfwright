@@ -283,7 +283,7 @@ export const resolve = (document: LoadedDocument, value: ReadonlyPdfDirectObject
   value?.kind === 'reference' ? document.read(value, { streamData: 'omit' }) : value;
 
 /** The number a value holds, undefined for another value. */
-export const numberOf = (value: ReadonlyPdfObjectWithoutData | undefined): number | undefined =>
+const numberOf = (value: ReadonlyPdfObjectWithoutData | undefined): number | undefined =>
   value?.kind === 'integer' || value?.kind === 'real' ? coordinateNumber(value.value) : undefined;
 
 /** The name a value holds, undefined for another value. */

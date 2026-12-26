@@ -165,7 +165,7 @@ export type RefusedConstruct =
  *
  * - `icc-profile-dropped`: a colour, or an image's samples, in a four-component ICCBased space, an Indexed space over one, or DeviceCMYK where a four-component ICCBased DefaultCMYK replaces it (8.6.5.6), written as the process colour of its components without the profile (ISO 32000-1:2008, 8.6.5.5).
  * - `icc-overprint-assumed`: one of those colours that overprints under mode 1 with a component of 0, which the written DeviceCMYK paint leaves on the plates below. The source leaves it too in a reader that converts the profile's space implicitly to its CMYK device, because the profile is the press's (8.6.5.7, 8.6.7), and in any other the source paints every plate and knocks out what lies below.
- * - `blending-space-dropped`: a process colour, or an image's samples in one, that the source composites in a colour space other than DeviceCMYK and a four-component ICCBased one, the CS of an isolated transparency group around the paint or of the page's group (11.4.7; 11.6.6, Table 147), so that its plates are converted there, as 100 % black in a DeviceRGB group is to four inks; the items keep its own components, composited in DeviceCMYK. A spot colour is not converted (11.7.3).
+ * - `blending-space-dropped`: a process colour, or an image's samples in one, that the source composites in a colour space other than DeviceCMYK, a four-component ICCBased one among them, the CS of an isolated transparency group around the paint or of the page's group (11.4.7; 11.6.6, Table 147), so that its plates are converted there, as 100 % black in a DeviceRGB group is to four inks; the items keep its own components, composited in DeviceCMYK. A spot colour is not converted (11.7.3).
  * - `tint-transform-linearized`: a Separation colour written as a spot whose alternate is linear in the tint from no ink to the alternate at tint 1.0, as the writer writes every spot, where a component of the alternate the paint's tint transform gives differs from the tint times that component at tint 1.0 by more than half a unit in the last decimal place `DEFAULT_FRACTION_DIGITS` keeps (8.6.6.4); for a Separation image, where that holds at the tint any code of its samples decodes to (8.9.5.2).
  */
 export type Approximation = 'icc-profile-dropped' | 'icc-overprint-assumed' | 'blending-space-dropped' | 'tint-transform-linearized';
@@ -691,7 +691,7 @@ class PageReader {
       : SPOT_IDENTITY;
   }
 
-  // The approximations made in a colour, with that of a process colour whose transparency groups or page composite it in another space than CMYK; a spot keeps its own plate there (ISO 32000-1:2008, 11.7.3).
+  // The approximations made in a colour, with that of a process colour whose transparency groups or page composite it in another space than DeviceCMYK; a spot keeps its own plate there (ISO 32000-1:2008, 11.7.3).
   private blended(kind: 'process' | 'spot', approximations: ReadonlyArray<Approximation>, { transparencyGroups }: GeometryPaint): ReadonlyArray<Approximation> {
     return kind === 'process' && this.blending.convertsIn(transparencyGroups) ? [...approximations, 'blending-space-dropped'] : approximations;
   }

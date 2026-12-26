@@ -961,7 +961,9 @@ describe('convertPageToItems', () => {
       { case: 'a DeviceCMYK page group given as an array', page: '/CS[/DeviceCMYK]', form: undefined, count: 0 },
       { case: 'a DeviceRGB page group given as an array', page: '/CS[/DeviceRGB]', form: undefined, count: 1 },
       { case: 'a page group without CS', page: '/I true', form: undefined, count: 0 },
-      { case: 'an ICCBased page group of four components', page: '/CS 7 0 R', form: undefined, count: 0 },
+      // Its profile's colours are converted to the press's, unless the profile is the press's, which four components do not show (8.6.5.7, 11.7.5.3).
+      { case: 'an ICCBased page group of four components', page: '/CS 7 0 R', form: undefined, count: 1 },
+      { case: 'an isolated ICCBased group of four components', page: undefined, form: '/I true/CS 7 0 R', count: 1 },
       { case: 'an ICCBased page group of three components', page: '/CS 8 0 R', form: undefined, count: 1 },
       { case: 'an isolated DeviceRGB group', page: undefined, form: '/I true/CS/DeviceRGB', count: 1 },
       { case: 'an isolated CalRGB group', page: '/CS/DeviceCMYK', form: '/I true/CS[/CalRGB<</WhitePoint[1 1 1]>>]', count: 1 },
