@@ -42,6 +42,14 @@ export interface InflateOptions {
   maxOutputBytes?: number;
 }
 
+/** Told of the buffers an inflate allocates, in bytes. */
+export interface InflateMemory {
+  /** Called with the size of a buffer just before it is allocated; an error it throws ends the inflate and reaches the caller unchanged. */
+  readonly reserve: (bytes: number) => void;
+  /** Called with the size of a buffer once it is dropped. */
+  readonly release: (bytes: number) => void;
+}
+
 /** The options of `inflateZlib`. */
 export interface InflateZlibOptions extends InflateOptions {
   /**
@@ -49,6 +57,11 @@ export interface InflateZlibOptions extends InflateOptions {
    * An error it throws ends the inflate and reaches the caller unchanged.
    */
   onOutput?: (inflatedBytes: number) => void;
+  /**
+   * Told of each buffer of the output, so that a caller can bound the memory the inflate takes: one of 256 bytes, then one of twice the size each time the output fills it, each released once it is copied into the next, and at the end the array returned.
+   * When the inflate returns, that array alone is still reserved, and when it throws, no buffer of the growing output is.
+   */
+  memory?: InflateMemory;
 }
 
 export interface ChunkedInflateOptions extends InflateOptions {
@@ -589,9 +602,13 @@ export const inflateZlib = (data: Uint8Array, options?: InflateZlibOptions): Inf
             onOutput(output.length);
           },
         ]);
-  const output = new InflateOutput(maxOutputBytes(options), meter);
-  const { data: inflated, warnings } = inflateZlibInto(data, output);
-  return { data: inflated, warnings };
+  const output = new InflateOutput(maxOutputBytes(options), meter, options?.memory);
+  try {
+    const { data: inflated, warnings } = inflateZlibInto(data, output);
+    return { data: inflated, warnings };
+  } finally {
+    output.release();
+  }
 };
 
 /** Decodes one compressed block into `output`, yielding each full chunk it holds after a symbol is decoded. */

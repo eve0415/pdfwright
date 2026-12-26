@@ -465,6 +465,32 @@ describe('zlib inflation', () => {
     ).toThrow(stop);
   });
 
+  it('reserves each buffer before it allocates it, releases it once copied, and leaves the returned array reserved', () => {
+    const bytes = literals(1000);
+    const calls: Array<number> = [];
+    let held = 0;
+    const memory = (limit: number) => ({
+      reserve: (count: number): void => {
+        if (held + count > limit) {
+          throw new ResourceLimitError('max-held-bytes', 'full');
+        }
+        held += count;
+        calls.push(count);
+      },
+      release: (count: number): void => {
+        held -= count;
+        calls.push(-count);
+      },
+    });
+    expect(inflateZlib(literalStream(bytes), { memory: memory(2024) }).data).toStrictEqual(bytes);
+    // Doubled from 256 to 1024 bytes, each with the buffer before it, then the 1000 bytes returned beside the last of them.
+    expect(calls).toStrictEqual([256, 512, -256, 1024, -512, 1000, -1024]);
+    expect(held).toBe(1000);
+    held = 0;
+    expect(() => inflateZlib(literalStream(bytes), { memory: memory(2023) })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+    expect(held).toBe(0);
+  });
+
   it('decodes raw deflate and warns about bytes after the checksum', () => {
     const data = new TextEncoder().encode('hello hello hello');
     const compressed = compressFflate(data);
