@@ -18,9 +18,8 @@ import { createMd5 } from '../hash/md5.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { currentMeter, currentSourceReads, operationBudgets, withBudgets } from '../operation/operation.ts';
-import { isWhitespace } from '../parse/characterClass.ts';
 import { STREAM_END } from '../serialize/serializeObject.ts';
-import { locateStartxref, locatedEofEnd } from '../xref/locate.ts';
+import { hasDataAfter, locateStartxref, locatedEofEnd } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
 
 import { PdfEmitter } from './emitter.ts';
@@ -72,16 +71,6 @@ const typeOf = (value: PdfObject): string => {
   }
   const type = entries?.get(TYPE);
   return type?.kind === 'name' ? new TextDecoder('latin1').decode(type.bytes) : '';
-};
-
-// Whether every byte of `chunks` is white space, reading them only up to the first byte that is not.
-const blank = (chunks: Iterable<Uint8Array>): boolean => {
-  for (const chunk of chunks) {
-    if (chunk.some(byte => !isWhitespace(byte))) {
-      return false;
-    }
-  }
-  return true;
 };
 
 const ignore = (): void => {
@@ -177,7 +166,7 @@ export class FullRewriter {
     const { source } = this.input.store;
     const startxref = locateStartxref(source, this.input.store.parseLimits);
     const eof = startxref === undefined ? undefined : locatedEofEnd(source, startxref.keyword);
-    const trailing = eof !== undefined && !blank(source.chunks(eof, source.length));
+    const trailing = eof !== undefined && hasDataAfter(source, eof);
     if (this.input.structure.headerOffset > 0 || trailing) {
       this.warn({
         code: 'junk-dropped',
