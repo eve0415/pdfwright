@@ -180,6 +180,7 @@ describe('white overprint guard', () => {
       expect(() => {
         fillBox(content);
       }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+      content.clip('nonzero');
     });
   });
 

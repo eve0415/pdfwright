@@ -167,7 +167,7 @@ export interface PathBuilder {
   arc: (...shape: [cx: ContentNumber, cy: ContentNumber, r: ContentNumber, startAngle: number, sweepAngle: number]) => PathBuilder;
 }
 
-/** Writes page or form graphics operators, including paths, colour, images, and groups; invalid numeric or paint states raise ValidationError, including reason `invisible-overprint`, under ISO 32000-1:2008, 8.4–8.7. Between building a path and painting or clipping it, only `path` may be used, as Figure 9 of 8.2 allows; any other operation throws ValidationError with reason `text-object`, or `optional-content-scope` for `optionalContent`, and writes nothing. */
+/** Writes page or form graphics operators, including paths, colour, images, and groups; invalid numeric or paint states raise ValidationError, including reason `invisible-overprint`, under ISO 32000-1:2008, 8.4–8.7. Between building a path and painting or clipping it, only `path` may be used, as Figure 9 of 8.2 allows; any other operation throws ValidationError with reason `text-object`, or `optional-content-scope` for `optionalContent`, and writes nothing. A callback that returns with a path neither painted nor clipped is refused with reason `text-object`, as one that leaves a save without its restore is refused. */
 export interface ContentBuilder {
   save: () => void;
   restore: () => void;
@@ -938,6 +938,10 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     content,
     finish: (): FinishedContent => {
       ensureWhole();
+      // ISO 32000-1:2008, 8.4.1, Tables 52 and 53: the path is no part of the graphics state, so the Q written after this content would leave it to the next paint.
+      if (pathOpen) {
+        throw new ValidationError('a path was neither painted nor clipped; paint it, or clip with it, before the callback returns', 'text-object');
+      }
       if (depth !== 0) {
         throw new ValidationError('graphics state save and restore must be balanced');
       }

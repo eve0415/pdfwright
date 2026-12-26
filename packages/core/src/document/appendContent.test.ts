@@ -521,6 +521,7 @@ const drawImage =
 const placeGroup = (document: LoadedDocument): void => {
   const group = document.group({ bbox: rect(pt(0), pt(0), pt(1), pt(1)) }, builder => {
     builder.path(path => path.rect(0, 0, 1, 1));
+    builder.fill('nonzero');
   });
   document.page(0).appendContent(builder => {
     builder.group(group, [1, 0, 0, 1, 0, 0]);
@@ -542,6 +543,18 @@ describe('raw content checks', () => {
     ['a save left open without isolation', 'q 2 w', false, unchecked],
     ['one restore too few', 'q q Q', true, unchecked],
     ['two balanced saves', 'q q Q Q', true, 'accepted'],
+    ['a path neither painted nor clipped', '0 0 20 20 re', true, unchecked],
+    ['a path neither painted nor clipped without isolation', '0 0 20 20 re', false, unchecked],
+    ['a clip whose path is not ended', '0 0 20 20 re W', true, unchecked],
+    ['a path ended without painting', '0 0 20 20 re n', true, 'accepted'],
+    ['a text object left open', 'BT', true, unchecked],
+    ['a text object begun in another', 'BT BT ET', true, unchecked],
+    ['an ET with no text object', 'ET', true, unchecked],
+    ['a whole text object', 'BT ET', true, 'accepted'],
+    ['a marked-content sequence left open', '/A BMC', true, unchecked],
+    ['one marked-content sequence of two left open', '/A BMC /B <</MCID 0>> BDC EMC', true, unchecked],
+    ['an EMC with no sequence', 'EMC', true, unchecked],
+    ['nested marked-content sequences', '/A BMC /B <</MCID 0>> BDC EMC EMC', true, 'accepted'],
     ['an unterminated string', '(unterminated', true, unchecked],
     ['arrays nested past the parse limit', '['.repeat(300), true, unchecked],
     ['a line width without isolation', '1 w', false, 'accepted'],
@@ -703,6 +716,7 @@ describe('appending built content', () => {
     const document = load(page('/Resources<<>>'));
     const group = document.group({ bbox: rect(pt(0), pt(0), pt(1), pt(1)) }, builder => {
       builder.path(path => path.rect(0, 0, 1, 1));
+      builder.fill('nonzero');
     });
     for (let round = 0; round < 2; round++) {
       document.page(0).appendContent(builder => {
@@ -718,6 +732,7 @@ describe('appending built content', () => {
     const box = rect(pt(0), pt(0), pt(1), pt(1));
     const inner = document.group({ bbox: box }, builder => {
       builder.path(path => path.rect(0, 0, 1, 1));
+      builder.fill('nonzero');
     });
     const outer = document.group({ bbox: box }, builder => {
       builder.group(inner, [1, 0, 0, 1, 0, 0]);

@@ -24,6 +24,7 @@ import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObj
 import { isRegular } from '../parse/characterClass.ts';
 
 import { createContentBuilder, isolateContent } from './contentBuilder.ts';
+import { ContentScope } from './contentScope.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { addPageResources, takenNames } from './pageResources.ts';
@@ -77,28 +78,25 @@ const EXISTING = {
 } as const satisfies Record<RegisteredResource['kind'], ResourceCategory>;
 const PAINT = new Set(['f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'sh', 'BI', 'Tj', 'TJ', "'", '"']);
 
-// Raw content has no builder state. A resource graphics state or an inherited state can make a white paint invisible, so those paths need the builder instead.
+// Raw content has no builder state, so what it leaves open would take in, or be ended by, whatever is appended after it: a path is not part of the graphics state (ISO 32000-1:2008, 8.4.1), so not even a later Q drops it. A resource graphics state or an inherited state can make a white paint invisible, so those paths need the builder instead.
 const checkRawContent = (data: Uint8Array, isolate: boolean): void => {
-  let depth = 0;
+  const scope = new ContentScope();
   try {
     for (const operation of readContentByteSpans(data, 256)) {
       const { operator, operands } = operation;
       if (checkOperands(operator, operands).kind !== 'known' || operator === 'gs' || operator === 'Do' || operator === 'sh') {
         throw new ValidationError(`raw content operator ${operator} cannot be checked for invisible overprint`, 'raw-content-unchecked');
       }
-      if (operator === 'q') {
-        depth++;
-      }
-      if (operator === 'Q' && --depth < 0) {
-        throw new ValidationError('raw content leaves its graphics state scope', 'raw-content-unchecked');
+      if (!scope.follow(operator)) {
+        throw new ValidationError(`raw content operator ${operator} has nothing of the content's own to act on`, 'raw-content-unchecked');
       }
       if (!isolate && PAINT.has(operator)) {
         throw new ValidationError(`raw content paint ${operator} can inherit overprint settings`, 'raw-content-unchecked');
       }
     }
-    // ISO 32000-1:2008, 8.4.2: q and Q occur in balanced pairs; an open q would take the Q of a later isolated append as its own.
-    if (depth !== 0) {
-      throw new ValidationError('raw content leaves a graphics state save open', 'raw-content-unchecked');
+    const { leftOpen } = scope;
+    if (leftOpen !== undefined) {
+      throw new ValidationError(`raw content leaves ${leftOpen} open`, 'raw-content-unchecked');
     }
   } catch (error: unknown) {
     if (error instanceof ParseError || error instanceof ResourceLimitError) {

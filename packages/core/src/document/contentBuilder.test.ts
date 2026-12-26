@@ -13,7 +13,7 @@ import { heldContiguousBytes } from '../object/streamBytes.ts';
 
 import { cmyk, gray, rgb } from './color.ts';
 import { createContentBuilder } from './contentBuilder.ts';
-import { entry, objectText, pageResource, reload } from './inspectSaved.ts';
+import { entry, objectText, pageContent, pageResource, reload } from './inspectSaved.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
@@ -601,6 +601,42 @@ describe('content builder', () => {
     ).toBe(expected);
   });
 
+  // ISO 32000-1:2008, 8.4.1, Tables 52 and 53: the path is no part of the graphics state, so no Q after the content drops it, and the next paint on the page would draw it too.
+  it.each<[string, (path: PathBuilder) => PathBuilder]>([
+    ['a rectangle', path => path.rect(10, 10, 20, 20)],
+    ['a move alone', path => path.moveTo(1, 1)],
+    ['a circle', path => path.circle(5, 5, 5)],
+  ])('refuses a page draw, a group and appended content that leave %s neither painted nor clipped', (_, draw) => {
+    const document = createDocument();
+    const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) });
+    const leave = (content: ContentBuilder): void => {
+      content.path(draw);
+    };
+    const refused: unknown = expect.objectContaining({ constructor: ValidationError, reason: 'text-object' });
+    expect(() => {
+      page.draw(leave);
+    }).toThrow(refused);
+    expect(() => document.group({ bbox: rect(pt(0), pt(0), pt(9), pt(9)) }, leave)).toThrow(refused);
+    page.draw(content => {
+      content.path(path => path.rect(60, 60, 20, 20));
+      content.fill('nonzero');
+    });
+    const loaded = reload(document.save());
+    expect(() => {
+      loaded.page(0).appendContent(leave);
+    }).toThrow(refused);
+    expect(pageContent(reload(loaded.save()), 0)).toBe('q\n60 60 20 20 re\nf\nQ\n');
+  });
+
+  it.each(['fill', 'stroke', 'fillAndStroke', 'clip'] as const)('ends a path with %s', operation => {
+    expect(
+      outcome(content => {
+        content.path(path => path.rect(0, 0, 5, 5));
+        content[operation]('nonzero');
+      }),
+    ).toBe(`0 0 5 5 re\n${{ fill: 'f\n', stroke: 'S\n', fillAndStroke: 'B\n', clip: 'W\nn\n' }[operation]}`);
+  });
+
   it('refuses a retained path builder after finish', () => {
     const { content, finish } = createContentBuilder(5);
     let retained: PathBuilder | undefined;
@@ -608,7 +644,8 @@ describe('content builder', () => {
       retained = path;
       return path.moveTo(0, 0);
     });
-    expect(ascii(finish().data)).toBe('0 0 m\n');
+    content.stroke();
+    expect(ascii(finish().data)).toBe('0 0 m\nS\n');
     expect(() => retained?.moveTo(1, 1)).toThrow(ValidationError);
   });
 
@@ -773,7 +810,8 @@ describe('properties', () => {
 const written = (draw: (path: PathBuilder) => PathBuilder, fractionDigits = 5): string => {
   const { content, finish } = createContentBuilder(fractionDigits);
   content.path(draw);
-  return ascii(finish().data);
+  content.fill('nonzero');
+  return ascii(finish().data).replace(/f\n$/u, '');
 };
 
 // The error a draw throws, and what the builder holds after it.
@@ -782,6 +820,7 @@ const refusal = (draw: (path: PathBuilder) => PathBuilder): { error: unknown; da
   let error: unknown;
   try {
     content.path(draw);
+    content.fill('nonzero');
   } catch (error_: unknown) {
     error = error_;
   }
