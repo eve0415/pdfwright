@@ -21,12 +21,14 @@ const page = (pieceInfo = '<</Illustrator 9 0 R>>', extra = '', resources = '<<>
   body: `<</Type/Page/Parent 2 0 R/PieceInfo${pieceInfo}${lastModified}/MediaBox[0 0 612 792]/Resources${resources}${extra}>>`,
 });
 
+const privateData = "<</LastModified(D:20070624192720-05'00')/Private 10 0 R>>";
+
 const objects = (overrides: ReadonlyArray<TestObject> = [], catalog = ''): Array<TestObject> => {
   const base: Array<TestObject> = [
     { number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalog}>>` },
     { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
     page(),
-    { number: 9, body: "<</LastModified(D:20070624192720-05'00')/Private 10 0 R>>" },
+    { number: 9, body: privateData },
     { number: 10, body: streamBody('', 'AIPrivateData1 %%EndData') },
     { number: 11, body: '<</Title(Plate)>>' },
   ];
@@ -134,6 +136,11 @@ describe('page-piece data, LastModified and attribute comparison', () => {
         b: { text: '<< /Illustrator 9 0 R >>' },
       },
     ]);
+  });
+
+  it('reports only the source bytes of a direct PieceInfo whose data has another object number', () => {
+    const renumbered = load(objects([page('<</Illustrator 12 0 R>>'), { number: 9, body: 'null' }, { number: 12, body: privateData }]));
+    expect(places(compareDocuments(source, renumbered).differences)).toStrictEqual([['piece-info:source-bytes', 'PieceInfo']]);
   });
 
   it('reports LastModified changes on the page and in data dictionaries', () => {

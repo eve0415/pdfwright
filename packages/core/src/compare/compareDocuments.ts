@@ -327,7 +327,8 @@ class Comparison {
 }
 
 /**
- * Compares two loaded documents by what they show and carry, never by object numbers: page count, boxes, content, resources, fonts, page-piece data and the remaining page and document entries.
+ * Compares two loaded documents by what they show and carry, not by object numbers: page count, boxes, content, resources, fonts, page-piece data and the remaining page and document entries.
+ * A PieceInfo written directly in its owner is also compared by its source bytes, which hold the object numbers it refers to, so one that only renumbering or respacing changed is a `piece-info` difference of aspect `source-bytes`.
  * Page content is read across spans, with a line feed between distinct streams so their division acts as white space. Differing content, of a page or of a form, tiling pattern or Type 3 glyph procedure, is lexed with the content reader's limits of 16,384 pending operands and 16,384 values in one operand; exceeding either throws ResourceLimitError.
  * Each difference means the documents differ there; a caller decides which kinds an edit was allowed to produce.
  * Both documents are read under one processed-bytes budget, the smaller of their two maxProcessedBytes, and one source-read budget, the smaller of their two maxSourceReadBytes.
