@@ -894,7 +894,7 @@ const decodeSteps = (limit: number, used: number): WorkBudget => {
 // The steps reading the headers may take before the frame header is read, and the steps every default limit adds to the frame's own.
 const BASE_DECODE_STEPS = 65_536;
 
-// The default maxDecodeSteps: steps per coefficient of the padded component grids, and the base. A sequential frame needs 2 per coefficient and its entropy-coded bytes. A progressive frame visits each coefficient at most 14 times and dequantizes it once, 15 steps; its entropy-coded bytes and restart markers grow with scans × blocks, and in 500 scans of one coefficient each, restarted after every block, a block takes at most 11 steps in a first scan (its position, a 16-bit code and up to 11 magnitude bits in seven stuffed bytes, the restart marker and the restart) and 9 in a refinement, so 64 first scans and 436 refinements take about 74 per coefficient with dequantization.
+// The default maxDecodeSteps: steps per coefficient of the padded component grids, and the base. DecodeJpegOptions.maxDecodeSteps documents what a frame can take against it.
 const defaultDecodeSteps = (frame: Frame, progressive: boolean): number =>
   (progressive ? 96 : 16) * 64 * paddedGrids(frame).reduce((sum, grid) => sum + grid.columns * grid.rows, 0) + BASE_DECODE_STEPS;
 
