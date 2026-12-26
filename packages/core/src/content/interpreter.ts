@@ -35,16 +35,17 @@ import { drawFont } from '../font/drawFont.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { dictionaryOf, latin1, numberOf, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameEquals, numberOf, numbersOf } from '../object/objectValues.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
+import { chargeItems, operationMemo } from '../operation/itemWork.ts';
 import { currentMeter, pollStop, withCredit } from '../operation/operation.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
 import { directValues, MAX_OPERATIONS, readContentByteSpans, readTransientContent } from './contentOperations.ts';
-import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges } from './defaultColorSpace.ts';
 import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
@@ -148,6 +149,9 @@ export const DRAWN_CLIP_PATHS = 8192;
  * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, with 200,000 nodes kept against the same content keeping none: 560, 576 and 608 bytes a node for paths of one, two and four points, which is 544 beside the 16 charged for each point. A text clip holds about 240 bytes beside CLIP_GLYPH_HEAP_BYTES for each glyph, against this and CLIP_GLYPH_BYTES for each glyph.
  */
 export const CLIP_PATH_BYTES = 544;
+
+// The processed bytes each tint of the initial colour of a DeviceN space is charged: the 8-byte number cs or CS makes for it (8.6.8, Table 74).
+const TINT_BYTES = 8;
 
 const ISOLATED = pdfName('I').bytes;
 const KNOCKOUT = pdfName('K').bytes;
@@ -1047,6 +1051,12 @@ const allowedDash = (items: ReadonlyArray<PdfDirectObject>, read: (value: PdfDir
   return valid && nonzero;
 };
 
+// 11.3.5: the blend mode a name gives, undefined for anything else.
+const blendModeOf = (value: PdfObject | undefined): string | undefined => {
+  const name = value?.kind === 'name' ? latin1(value.bytes) : undefined;
+  return name !== undefined && BLEND_MODES.has(name) ? name : undefined;
+};
+
 // 8.4.3: the operators that set the line parameters.
 const LINE_OPERATORS: ReadonlySet<string> = new Set(['w', 'J', 'j', 'M', 'd']);
 
@@ -1081,7 +1091,8 @@ const enterGroup = (state: GraphicsState): GraphicsState => ({
   softMask: undefined,
 });
 
-const isNone = (value: PdfObject | undefined): boolean => value?.kind === 'name' && latin1(value.bytes) === 'None';
+// Whether every colorant of a DeviceN space is None, by its array of names, which every fill in the space asks.
+const paintsNone = operationMemo<boolean>(() => 0);
 
 const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)}.${String(reference.generation)}`;
 
@@ -1126,7 +1137,12 @@ const validDash = (value: PdfObject | undefined, read: (value: PdfDirectObject |
   if (value?.kind !== 'array') {
     return false;
   }
+  // An entry is read at each gs that selects a dictionary not kept, however long the entry or its dash array is.
+  chargeItems(value.items.length);
   const [lengths, phase] = value.items.map(read);
+  if (lengths?.kind === 'array') {
+    chargeItems(lengths.items.length);
+  }
   const allowed = lengths?.kind === 'array' && allowedDash(lengths.items, read);
   return allowed && value.items.length === 2 && numberOf(phase) !== undefined;
 };
@@ -1150,8 +1166,11 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
     [
       'Font',
       (value, read) => {
-        const [font, size, ...rest] = value?.kind === 'array' ? value.items : [];
-        return rest.length === 0 && dictionaryOf(read(font)) !== undefined && isNumber(read(size));
+        if (value?.kind !== 'array' || value.items.length > 2) {
+          return false;
+        }
+        const [font, size] = value.items;
+        return dictionaryOf(read(font)) !== undefined && isNumber(read(size));
       },
     ],
     ['BG', value => value !== undefined && value.kind !== 'null'],
@@ -1174,7 +1193,7 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
     ],
     ['HT', value => value !== undefined && value.kind !== 'null' && (value.kind !== 'name' || isNamed(value, ['Default']))],
     ['SMask', value => value?.kind !== 'name' || isNamed(value, ['None'])],
-    ['BM', value => value?.kind === 'array' || (value?.kind === 'name' && BLEND_MODES.has(latin1(value.bytes)))],
+    ['BM', value => value?.kind === 'array' || blendModeOf(value) !== undefined],
   ]);
 
 // Ghostscript 10.05.1 and MuPDF 1.25.1 read a real of 2^31 or more in magnitude otherwise than its value, -2147483648.0 among them.
@@ -2098,11 +2117,11 @@ class Interpreter {
     } else if (named || numbers.some(value => value.kind === 'name')) {
       return 'a name operand outside a Pattern space';
     }
-    const ranges = componentRanges(read, space);
+    // The ranges are made only for as many operands as the space has components, so that they cost no more than the operands.
+    const ranges = componentCount(read, space) === numbers.length ? componentRanges(read, space) : undefined;
     const indexed = colorSpaceFamily(read, space) === 'Indexed';
     const accepted =
       ranges !== undefined &&
-      ranges.length === numbers.length * 2 &&
       numbers.every((value, index) => {
         const number = numberOf(value);
         return number !== undefined && number >= (ranges[index * 2] ?? 0) && number <= (ranges[index * 2 + 1] ?? 0) && (!indexed || value.kind === 'integer');
@@ -2571,9 +2590,11 @@ class Interpreter {
     }
   }
 
-  private numbers(value: PdfDirectObject | undefined): Array<number> | undefined {
+  // The numbers of an array of `length` items, as many as the format gives it; an array of another length is refused with its items unread, so that a stream or space used again and again costs no more for a long one.
+  private numbers(value: PdfDirectObject | undefined, length: number): Array<number> | undefined {
     try {
-      return numbersOf(this.document, value);
+      const array = this.document.objects.deref(value);
+      return array?.kind === 'array' && array.items.length === length ? numbersOf(this.document, array) : undefined;
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
@@ -2593,17 +2614,16 @@ class Interpreter {
   }
 
   private matrixOf(value: PdfDirectObject | undefined): Matrix | undefined {
-    const numbers = this.numbers(value);
-    const [a, b, c, d, e, f, ...rest] = numbers ?? [];
-    if (a === undefined || b === undefined || c === undefined || d === undefined || e === undefined || f === undefined || rest.length > 0) {
+    const [a, b, c, d, e, f] = this.numbers(value, 6) ?? [];
+    if (a === undefined || b === undefined || c === undefined || d === undefined || e === undefined || f === undefined) {
       return undefined;
     }
     return [a, b, c, d, e, f];
   }
 
   private rectangleOf(value: PdfDirectObject | undefined): readonly [number, number, number, number] | undefined {
-    const [x1, y1, x2, y2, ...rest] = this.numbers(value) ?? [];
-    if (x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined || rest.length > 0) {
+    const [x1, y1, x2, y2] = this.numbers(value, 4) ?? [];
+    if (x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined) {
       return undefined;
     }
     // 7.9.5: a rectangle gives "a pair of diagonally opposite corners", which readers normalise.
@@ -3463,8 +3483,15 @@ class Interpreter {
     const fillAlpha = numberOf(this.deref(parameters.get(FILL_ALPHA)));
     const strokeAlpha = numberOf(this.deref(parameters.get(STROKE_ALPHA)));
     const blend = this.deref(parameters.get(BLEND_MODE));
-    const names = blend?.kind === 'array' ? blend.items.map(item => this.deref(item)) : [blend];
-    const known = names.map(name => (name?.kind === 'name' ? latin1(name.bytes) : '')).find(name => BLEND_MODES.has(name));
+    let known = blendModeOf(blend);
+    // 11.6.3: a reader uses "the first blend mode in the array that it recognizes".
+    for (const item of blend?.kind === 'array' ? blend.items : []) {
+      chargeItems(1);
+      known = blendModeOf(this.deref(item));
+      if (known !== undefined) {
+        break;
+      }
+    }
     const unnamedBlend = blend !== undefined && known === undefined && blend.kind !== 'array';
     this.blendAmbiguity(step, unnamedBlend);
     const recognised = blend === undefined ? undefined : (known ?? 'Normal');
@@ -3966,15 +3993,15 @@ class Interpreter {
     const parameter = space?.kind === 'array' ? this.deref(space.items[1]) : undefined;
     if (name === 'DeviceN') {
       if (parameter?.kind === 'array') {
+        currentMeter().charge(parameter.items.length * TINT_BYTES);
         return this.stateOperands.replace(previous, parameter.items.length, () => parameter.items.map(() => 1));
       }
       this.stateOperands.release(previous);
       return [];
     }
     const dictionary = dictionaryOf(parameter);
-    const range = this.numbers(dictionary?.get(RANGE));
     if (name === 'Lab') {
-      const [aMinimum = 0, aMaximum = 0, bMinimum = 0, bMaximum = 0] = range?.length === 4 ? range : LAB_RANGE;
+      const [aMinimum = 0, aMaximum = 0, bMinimum = 0, bMaximum = 0] = this.numbers(dictionary?.get(RANGE), 4) ?? LAB_RANGE;
       return this.stateOperands.replace(previous, 3, () => [0, clampedZero(aMinimum, aMaximum), clampedZero(bMinimum, bMaximum)]);
     }
     const count = numberOf(this.deref(dictionary?.get(COMPONENT_COUNT)));
@@ -3982,7 +4009,7 @@ class Interpreter {
       this.stateOperands.release(previous);
       return [];
     }
-    const bounds = range?.length === count * 2 ? range : undefined;
+    const bounds = this.numbers(dictionary?.get(RANGE), count * 2);
     return this.stateOperands.replace(previous, count, () =>
       Array.from({ length: count }, (_, index) => clampedZero(bounds?.[index * 2] ?? 0, bounds?.[index * 2 + 1] ?? 1)),
     );
@@ -4359,11 +4386,19 @@ class Interpreter {
     const [family, second] = space.items;
     const familyName = family?.kind === 'name' ? latin1(family.bytes) : undefined;
     if (familyName === 'Separation') {
-      return !isNone(this.deref(second));
+      return !nameEquals(this.deref(second), 'None');
     }
     if (familyName === 'DeviceN') {
       const names = this.deref(second);
-      return !(names?.kind === 'array' && names.items.every(name => isNone(this.deref(name))));
+      if (names?.kind !== 'array') {
+        return true;
+      }
+      return !paintsNone(names, this.document.objects, () =>
+        names.items.every(name => {
+          chargeItems(1);
+          return nameEquals(this.deref(name), 'None');
+        }),
+      );
     }
     if (familyName === 'Indexed') {
       return this.opaque(this.deref(second), depth + 1);
@@ -4650,8 +4685,8 @@ class Interpreter {
     if (colorSpaceFamily(read, space) === 'Pattern') {
       return { kind: 'pattern' };
     }
-    const ranges = componentRanges(read, space);
-    return ranges === undefined ? { kind: 'unknown' } : { kind: 'components', count: ranges.length / 2 };
+    const count = componentCount(read, space);
+    return count === undefined ? { kind: 'unknown' } : { kind: 'components', count };
   }
 
   private inlineImage(step: Step, image: InlineImage<MemoryStreamBytes>): void {

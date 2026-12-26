@@ -41,9 +41,10 @@ export const colorSpaceFamily = (read: ObjectReader, space: PdfObject | undefine
 const parameter = (read: ObjectReader, space: PdfObject | undefined, index: number): PdfObject | undefined =>
   space?.kind === 'array' ? read(space.items[index]) : undefined;
 
-const numbers = (read: ObjectReader, value: PdfObject | undefined): Array<number> | undefined => {
+// The numbers of an array of `length` items; an array of another length is refused with its items unread.
+const numbers = (read: ObjectReader, value: PdfObject | undefined, length: number): Array<number> | undefined => {
   const array = read(value);
-  if (array?.kind !== 'array') {
+  if (array?.kind !== 'array' || array.items.length !== length) {
     return undefined;
   }
   const values = array.items.map(item => numberOf(read(item)));
@@ -68,8 +69,7 @@ export const componentRanges = (read: ObjectReader, space: PdfObject | undefined
     return names?.kind === 'array' && names.items.length > 0 ? names.items.flatMap(() => [0, 1]) : undefined;
   }
   if (family === 'Lab') {
-    const range = numbers(read, dictionaryOf(parameter(read, space, 1))?.get(RANGE));
-    return [0, 100, ...(range?.length === 4 ? range : LAB_RANGE)];
+    return [0, 100, ...(numbers(read, dictionaryOf(parameter(read, space, 1))?.get(RANGE), 4) ?? LAB_RANGE)];
   }
   if (family === 'ICCBased') {
     const stream = parameter(read, space, 1);
@@ -78,8 +78,7 @@ export const componentRanges = (read: ObjectReader, space: PdfObject | undefined
     if (components !== 1 && components !== 3 && components !== 4) {
       return undefined;
     }
-    const range = numbers(read, dictionary?.get(RANGE));
-    return range?.length === components * 2 ? range : Array.from({ length: components * 2 }, (_, index) => index % 2);
+    return numbers(read, dictionary?.get(RANGE), components * 2) ?? Array.from({ length: components * 2 }, (_, index) => index % 2);
   }
   if (family === 'Indexed') {
     const hival = numberOf(parameter(read, space, 2));
