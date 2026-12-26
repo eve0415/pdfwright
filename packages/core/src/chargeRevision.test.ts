@@ -72,6 +72,7 @@ const expectedInputs = {
   objectsSource: 'e05826ff53b352e2d6e708927aecb951407f58419712a409532ab4c8bfe511bc',
   twoObjectStreamsSource: 'f3de15ed1191d56a09ce62e5a463f06f0696a3c2e98241b1e12aa6a6bae944d6',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
+  unknownFilterSource: 'b454bf4a8ee3239cb575a848c48e6a4eda71e51651fe4726050f0b50cec94a10',
   imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
   unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
   failedPredictorImageSource: 'affcd243299719ab46cb07cfa4b9ca6b9d4e1b7a6fe26104869df14ad2f5dc5d',
@@ -1042,6 +1043,10 @@ const filtersSource = (): Uint8Array<ArrayBuffer> =>
     // ISO 32000-1:2008, 7.4.10: the Identity crypt filter passes the data through unchanged.
     { number: FILTERS.crypt, body: streamBody('/Filter[/Crypt/FlateDecode]/DecodeParms[<</Name/Identity>>null]', latin1Text(deflateZlib(PAYLOAD))) },
   ]);
+
+// A stream whose Filter and DecodeParms are arrays of two items, the second filter's name of 40 bytes naming none.
+const unknownFilterSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [{ number: 10, body: streamBody(`/Filter[/ASCIIHexDecode/${'Unknown'.padEnd(40, 'x')}]/DecodeParms[null null]`, '00>') }]);
 
 // A Flate DeviceRGB image of 128 by 128 samples with a PNG predictor (ISO 32000-1:2008, 7.4.4.4), each row tagged None, whose rows, which decoding charges 98,432 bytes for, cost more to read than loading the file does.
 const imageRowsSource = (): Uint8Array<ArrayBuffer> =>
@@ -3777,6 +3782,7 @@ const inputs = {
   objectsSource: objectsSource(),
   twoObjectStreamsSource: twoObjectStreamsSource(),
   filtersSource: filtersSource(),
+  unknownFilterSource: unknownFilterSource(),
   imageRowsSource: imageRowsSource(),
   unfilteredImageRowsSource: unfilteredImageRowsSource(),
   failedPredictorImageSource: failedPredictorImageSource(),
@@ -4805,6 +4811,7 @@ const chargeMeasurements = () => {
       }),
     'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
+    'encodedStream.unknownFilter': () => charged(inputs.unknownFilterSource, document => document.encodedStream(pdfReference(10, 0))),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
     'decodeStream.pagedReadRefused': refusedPagedRead,
     'decodeStream.pagedReadSpent': spentDuringPagedRead,
