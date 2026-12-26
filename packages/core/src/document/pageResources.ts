@@ -9,7 +9,7 @@ import { cloneDirect } from '../object/cloneObject.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
-import { ancestorsOf } from './pageTree.ts';
+import { ancestorsOf, nodeEntries, pageDictionary, referenceLabel } from './pageTree.ts';
 
 export interface ResourceObjects extends ObjectResolver {
   get: (reference: PdfReference) => PdfObject;
@@ -35,26 +35,16 @@ const DEFAULT_PREFIXES: Readonly<Record<ResourceCategory, string>> = {
   Properties: 'Pr',
 };
 
-const label = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
-
-const dictionaryOf = (objects: ObjectResolver, reference: PdfReference): PdfDictionaryEntries => {
-  const value = objects.resolve(reference.objectNumber, reference.generation);
-  if (value.kind !== 'dictionary') {
-    throw new ParseError(`object ${label(reference)} is not a dictionary`, 0);
-  }
-  return value.entries;
-};
-
 // The Resources value that applies to a page: its own, or the nearest ancestor's (7.7.3.4), with where it was found.
 const resourcesEntry = (objects: ObjectResolver, entry: PageEntry): { value: PdfDirectObject; inherited: boolean } | undefined => {
   // A reference to a missing object reads as null (7.3.10), which is the same as an absent entry (7.3.7).
   const present = (value: PdfDirectObject | undefined): value is PdfDirectObject => value !== undefined && objects.deref(value)?.kind !== 'null';
-  const own = dictionaryOf(objects, entry.reference).get(RESOURCES);
+  const own = nodeEntries(objects, entry.reference).get(RESOURCES);
   if (present(own)) {
     return { value: own, inherited: false };
   }
   for (const ancestor of ancestorsOf(entry)) {
-    const value = dictionaryOf(objects, ancestor).get(RESOURCES);
+    const value = nodeEntries(objects, ancestor).get(RESOURCES);
     if (present(value)) {
       return { value, inherited: true };
     }
@@ -81,7 +71,7 @@ const asDictionary = (objects: ObjectResolver, value: PdfDirectObject | undefine
   copyEntries(dictionaryValue(objects, value, what));
 
 const resourcesDictionary = (objects: ObjectResolver, page: PageEntry, found: { value: PdfDirectObject } | undefined): PdfDictionaryEntries =>
-  dictionaryValue(objects, found?.value, `the Resources of page ${label(page.reference)}`);
+  dictionaryValue(objects, found?.value, `the Resources of page ${referenceLabel(page.reference)}`);
 
 const freeName = (taken: PdfDictionaryEntries, prefix: string): Uint8Array<ArrayBuffer> => {
   for (let ordinal = 1; ; ordinal++) {
@@ -103,15 +93,8 @@ interface Target {
 const pageResourcesTarget = (context: ResourceContext, page: PageEntry): Target => {
   const { objects } = context;
   const found = resourcesEntry(objects, page);
-  const pageEntries = (): PdfDictionaryEntries => {
-    const value = objects.get(page.reference);
-    if (value.kind !== 'dictionary') {
-      throw new ParseError(`page ${label(page.reference)} is not a dictionary`, 0);
-    }
-    return value.entries;
-  };
   const setOnPage = (value: PdfDirectObject): void => {
-    const entries = pageEntries();
+    const entries = pageDictionary(objects, page.reference);
     entries.set(RESOURCES, value);
     objects.set(page.reference, { kind: 'dictionary', entries });
   };
@@ -158,7 +141,7 @@ export const addPageResources = (context: ResourceContext, page: PageEntry, addi
   for (const category of new Set(additions.map(addition => addition.category))) {
     const categoryKey = pdfName(category).bytes;
     const current = resources.entries.get(categoryKey);
-    const entries = asDictionary(objects, current, `the ${category} resources of page ${label(page.reference)}`);
+    const entries = asDictionary(objects, current, `the ${category} resources of page ${referenceLabel(page.reference)}`);
     const missing = additions.filter(({ category: given, name, found = false }) => given === category && !(found && entries.has(name)));
     if (missing.length === 0) {
       continue;
@@ -184,7 +167,7 @@ export const addPageResources = (context: ResourceContext, page: PageEntry, addi
 export const takenNames = (context: ResourceContext, page: PageEntry, category: ResourceCategory): PdfDictionaryEntries => {
   // Refused here as when adding, so that a caller refuses before writing any object the resource needs.
   const resources = resourcesDictionary(context.objects, page, resourcesEntry(context.objects, page));
-  return asDictionary(context.objects, resources.get(pdfName(category).bytes), `the ${category} resources of page ${label(page.reference)}`);
+  return asDictionary(context.objects, resources.get(pdfName(category).bytes), `the ${category} resources of page ${referenceLabel(page.reference)}`);
 };
 
 /** Adds a resource under a name unused in its category and returns the name's bytes. */

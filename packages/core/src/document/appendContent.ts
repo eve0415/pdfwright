@@ -31,6 +31,7 @@ import { ContentScope } from './contentScope.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { addPageResources, takenNames } from './pageResources.ts';
+import { pageDictionary, referenceLabel } from './pageTree.ts';
 import {
   colorSpaceValue,
   createContentHooks,
@@ -131,8 +132,6 @@ const checkRawContent = (data: Uint8Array, isolate: boolean): void => {
   }
 };
 
-const label = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
-
 const latin1 = (bytes: Uint8Array): string => {
   let text = '';
   for (const byte of bytes) {
@@ -141,17 +140,9 @@ const latin1 = (bytes: Uint8Array): string => {
   return text;
 };
 
-const pageEntries = (context: ContentContext, page: PageEntry): PdfDictionaryEntries => {
-  const value = context.objects.get(page.reference);
-  if (value.kind !== 'dictionary') {
-    throw new ParseError(`page ${label(page.reference)} is not a dictionary`, 0);
-  }
-  return value.entries;
-};
-
 // ISO 32000-1:2008, 11.4.7: the page group's colour space is the blending space; without one, writer policy assumes DeviceCMYK, the space of print devices.
 const blendingSpace = (context: ContentContext, page: PageEntry): BlendingSpace => {
-  const group = context.objects.deref(pageEntries(context, page).get(GROUP));
+  const group = context.objects.deref(pageDictionary(context.objects, page.reference).get(GROUP));
   const space = group?.kind === 'dictionary' ? context.objects.deref(group.entries.get(CS)) : undefined;
   const name = space?.kind === 'name' ? latin1(space.bytes) : '';
   return name === 'DeviceRGB' || name === 'DeviceGray' ? name : 'DeviceCMYK';
@@ -471,7 +462,7 @@ const operatorStream = (context: ContentContext, operators: string): PdfReferenc
   contentStream(context, new TextEncoder().encode(operators), operators.length > 256);
 
 const existingContents = (context: ContentContext, page: PageEntry): Array<PdfDirectObject> => {
-  const contents = pageEntries(context, page).get(CONTENTS);
+  const contents = pageDictionary(context.objects, page.reference).get(CONTENTS);
   if (contents === undefined) {
     return [];
   }
@@ -483,7 +474,7 @@ const existingContents = (context: ContentContext, page: PageEntry): Array<PdfDi
   if (contents.kind === 'array') {
     return [...contents.items];
   }
-  throw new ParseError(`the Contents of page ${label(page.reference)} is neither a stream nor an array`, 0);
+  throw new ParseError(`the Contents of page ${referenceLabel(page.reference)} is neither a stream nor an array`, 0);
 };
 
 const settledStream = (context: ContentContext, item: PdfDirectObject): SettledStream => {
@@ -551,7 +542,7 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
   const before =
     isolation === undefined ? existing : [...settled, operatorStream(context, isolation.before), ...following, operatorStream(context, isolation.after)];
   const streams = [...before, added];
-  const entries = pageEntries(context, page);
+  const entries = pageDictionary(context.objects, page.reference);
   const [single] = streams;
   entries.set(CONTENTS, streams.length === 1 && single !== undefined ? single : pdfArray(streams));
   context.objects.set(page.reference, { kind: 'dictionary', entries });
