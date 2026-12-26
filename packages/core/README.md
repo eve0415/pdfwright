@@ -354,24 +354,25 @@ const png = decodePng(bytes, { maxDecodedBytes: 64 * 1024 * 1024 });
 const rgba = pngToRgba8(png);
 ```
 
-`decodePng(data: Uint8Array, options?: DecodePngOptions): DecodedPng` decodes every colour type and bit depth of PNG (W3C PNG Third Edition, which ISO/IEC 15948 standardises), PLTE and tRNS, and Adam7 interlacing. It verifies every chunk's CRC and the image data's Adler-32 check value, enforces the chunk-ordering rules for the chunks it reads, and inflates with this package's own inflater.
+`decodePng(data: Uint8Array, options?: DecodePngOptions): DecodedPng` decodes every colour type and bit depth of PNG (W3C PNG Third Edition, which ISO/IEC 15948 standardises), PLTE and tRNS, and Adam7 interlacing. It verifies the CRC of every critical chunk and the image data's Adler-32 check value, enforces the ordering rules for critical chunks, and inflates with this package's own inflater.
 
 - `samples` holds one element per sample: rows top to bottom, pixels left to right, the channels of a pixel adjacent (grey; grey, alpha; red, green, blue; or red, green, blue, alpha). Bit depths 1 to 8 give a `Uint8Array` of unscaled values from 0 to 2^depth − 1, and bit depth 16 gives a `Uint16Array`. Indexed-colour images hold palette indices, every one of which is checked against `PLTE`. The layout is the same for interlaced files.
 - `colorType` (`'gray' | 'rgb' | 'indexed' | 'gray-alpha' | 'rgba'`), `bitDepth`, `channels` and `interlaced` describe the header.
 - `palette` (RGB byte triples), `paletteAlpha` (an indexed image's `tRNS` table, which may be shorter than the palette) and `transparentColor` (a grey or truecolour image's `tRNS` key, in stored sample values) describe transparency.
 - `iccProfile` (`{ name, profile }`, the inflated `iCCP` profile as bytes), `srgbIntent` (the `sRGB` rendering intent), `gamma` (the `gAMA` value as stored, gamma × 100,000) and `chromaticities` (the eight `cHRM` values as stored, × 100,000) are passed through as data and never applied.
+- `warnings` lists the damage that leaves the samples whole, which libpng passes over with a warning too, at most the first 100, each as `{ code, chunk, offset, detail }`. An ancillary chunk that is malformed, repeated, out of place (PNG Third Edition, 5.6) or whose CRC does not match is left out, with the code `chunk-ignored`: the image is returned as if the file did not hold it, so an image that loses its `tRNS` is opaque. Bytes after the zlib datastream of the image data or of an `iCCP` profile give `trailing-data`. A caller that needs the profile or the transparency can refuse a file whose `warnings` name `iCCP` or `tRNS`.
 
 `pngToRgba8(png: DecodedPng): Uint8Array` converts a decoded PNG to 8-bit RGBA with straight (unassociated) alpha, four bytes per pixel. 1-, 2- and 4-bit samples are scaled exactly (× 255, × 85, × 17), 16-bit samples are reduced to their high byte (`v >> 8`, which can differ by one from the rounding PNG Third Edition, 13.12 describes), palette entries and `tRNS` supply colour and alpha, and a colour key is matched at the stored sample depth. Before it allocates anything, it throws `InvalidArgumentError` with reason `'decoded-png'` for a `width` or `height` that is not a non-negative safe integer, with `argument` `png.width` or `png.height`, and for a width × height × 4 byte count past 2^53 − 1, with `argument` `png`; an output array the engine cannot allocate throws `ResourceLimitError` with reason `'allocation-failed'`.
 
-An unknown ancillary chunk and bytes after `IEND` are ignored.
+An unknown ancillary chunk and bytes after `IEND` are ignored without a warning.
 
 ### Errors and limits
 
 | Condition                                                                    | Error                     | Reason                                                                                                   |
 | ---------------------------------------------------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------- |
 | The file ends early                                                          | `ParseError`              | `'image-truncated'`                                                                                      |
-| A PNG chunk CRC does not match                                               | `ParseError`              | `'image-crc-mismatch'`                                                                                   |
-| A zlib Adler-32 check value in a PNG does not match                          | `ParseError`              | `'image-checksum-mismatch'`                                                                              |
+| The CRC of a critical PNG chunk does not match                               | `ParseError`              | `'image-crc-mismatch'`                                                                                   |
+| The Adler-32 check value of a PNG's image data does not match                | `ParseError`              | `'image-checksum-mismatch'`                                                                              |
 | Any other malformed structure, value or chunk order                          | `ParseError`              | `'image-invalid'`                                                                                        |
 | Lossless, arithmetic-coded, 12-bit, hierarchical or other JPEG process       | `UnsupportedFeatureError` | `'jpeg-lossless'`, `'jpeg-arithmetic'`, `'jpeg-12-bit'`, `'jpeg-process'`                                |
 | A JPEG frame of 2 or more than 4 components                                  | `UnsupportedFeatureError` | `'jpeg-components'`                                                                                      |

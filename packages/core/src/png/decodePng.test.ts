@@ -234,6 +234,7 @@ describe('decoding PNG datastreams', () => {
 
   it('reports no colour or transparency data a file does not carry', () => {
     const plain = decodePng(encodeTestPng(image(2, 8, { width: 2, height: 2 })));
+    expect(plain.warnings).toStrictEqual([]);
     const absent = [plain.iccProfile, plain.srgbIntent, plain.gamma, plain.chromaticities, plain.palette, plain.paletteAlpha, plain.transparentColor];
     expect(absent.filter(value => value !== undefined)).toStrictEqual([]);
   });
@@ -244,11 +245,10 @@ describe('decoding PNG datastreams', () => {
     expect([...decodePng(Uint8Array.from([...png, 0, 1, 2])).samples]).toStrictEqual(source.samples);
   });
 
-  it('refuses CRC mismatches in critical and ancillary chunks and a damaged signature', () => {
-    const png = encodeTestPng({ ...image(0, 8, { width: 2, height: 2 }), before: [pngChunk('gAMA', uint32Bytes(45_455))] });
-    // Byte 29 is the first byte of the IHDR CRC; byte 41 is the first byte of the gAMA data.
+  it('refuses a CRC mismatch in a critical chunk and a damaged signature', () => {
+    const png = encodeTestPng(image(0, 8, { width: 2, height: 2 }));
+    // Byte 29 is the first byte of the IHDR CRC.
     expect(decodeReason(flipped(png, 29))).toBe('image-crc-mismatch');
-    expect(decodeReason(flipped(png, 41))).toBe('image-crc-mismatch');
     expect(decodeReason(flipped(png, 1))).toBe('image-invalid');
   });
 
@@ -265,7 +265,6 @@ describe('decoding PNG datastreams', () => {
     }
     expect(streamReason(source, short)).toBe('image-truncated');
     expect(streamReason(source, long)).toBe('image-invalid');
-    expect(streamReason(source, Uint8Array.from([...stream, 0]))).toBe('image-invalid');
   });
 
   it.each([
@@ -274,12 +273,6 @@ describe('decoding PNG datastreams', () => {
     ['an indexed image without PLTE', { ...image(3, 4, { width: 2, height: 1 }), before: [] }],
     ['PLTE in a grey image', { ...image(0, 8, { width: 1, height: 1 }), before: [pngChunk('PLTE', palette(1))] }],
     ['a PLTE larger than the bit depth indexes', { ...image(3, 1, { width: 1, height: 1 }), before: [pngChunk('PLTE', palette(3))] }],
-    ['tRNS in an image with alpha', { ...image(6, 8, { width: 1, height: 1 }), before: [pngChunk('tRNS', [0, 0, 0, 0, 0, 0])] }],
-    ['a tRNS longer than PLTE', { ...image(3, 8, { width: 1, height: 1 }), samples: [0], before: [pngChunk('PLTE', palette(1)), pngChunk('tRNS', [0, 0])] }],
-    ['gAMA after PLTE', { ...image(3, 8, { width: 1, height: 1 }), samples: [0], before: [pngChunk('PLTE', palette(1)), pngChunk('gAMA', [0, 0, 0, 1])] }],
-    ['a repeated sRGB', { ...image(0, 8, { width: 1, height: 1 }), before: [pngChunk('sRGB', [0]), pngChunk('sRGB', [0])] }],
-    ['an undefined sRGB intent', { ...image(0, 8, { width: 1, height: 1 }), before: [pngChunk('sRGB', [4])] }],
-    ['an iCCP with no name', { ...image(0, 8, { width: 1, height: 1 }), before: [pngChunk('iCCP', [0, 0, ...deflateZlib(srgbV4Bytes)])] }],
     ['a second IHDR', { ...image(0, 8, { width: 1, height: 1 }), before: [pngChunk('IHDR', [0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0])] }],
     ['bit depth 16 on an indexed image', { ...image(0, 8, { width: 1, height: 1 }), colorType: 3, bitDepth: 16 }],
     ['bit depth 4 on a truecolour image', { ...image(2, 8, { width: 1, height: 1 }), bitDepth: 4 }],
@@ -384,16 +377,6 @@ describe('decoding PNG structure', () => {
     expect(parseFailure(png)).toStrictEqual(['image-invalid', SIGNATURE.length + pngChunk('IHDR', headerData({ colorType: 4 })).length]);
   });
 
-  it.each([
-    ['gAMA', uint32Bytes(45_455)],
-    ['cHRM', [31_270, 32_900, 64_000, 33_000, 30_000, 60_000, 15_000, 6000].flatMap(uint32Bytes)],
-  ] as const)('refuses a second %s chunk', (type, data) => {
-    // PNG Third Edition, 5.6: gAMA and cHRM may each occur at most once.
-    const chunk = pngChunk(type, data);
-    const png = encodeTestPng({ ...GRAY_PIXEL, before: [chunk, chunk] });
-    expect(parseFailure(png)).toStrictEqual(['image-invalid', SIGNATURE.length + pngChunk('IHDR', headerData({})).length + chunk.length]);
-  });
-
   it('reads a printable Latin-1 iCCP profile name', () => {
     // PNG Third Edition, 11.3.2.3: the name is in Latin-1 and may include bytes from 0xA1 to 0xFF.
     const png = encodeTestPng({ ...RGB_PIXEL, before: [profileChunk([0x63, 0x61, 0x66, 0xe9])] });
@@ -441,48 +424,8 @@ describe('decoding PNG structure', () => {
       'a 2-bit index past a 3-entry PLTE',
       encodeTestPng({ width: 4, height: 1, colorType: 3, bitDepth: 2, samples: [0, 1, 2, 3], before: [pngChunk('PLTE', palette(3))] }),
     ],
-    // PNG Third Edition, 11.3.1.1: tRNS is two bytes for grey, six for truecolour, absent with alpha, at most once, and after PLTE for indexed-colour.
-    ['a grey tRNS of 1 byte', encodeTestPng({ ...GRAY_PIXEL, before: [pngChunk('tRNS', [0])] })],
-    ['a truecolour tRNS of 4 bytes', encodeTestPng({ ...RGB_PIXEL, before: [pngChunk('tRNS', [0, 0, 0, 0])] })],
-    ['tRNS in a grey image with alpha', encodeTestPng({ ...image(4, 8, { width: 1, height: 1 }), before: [pngChunk('tRNS', [0, 0])] })],
-    ['a repeated tRNS', encodeTestPng({ ...GRAY_PIXEL, before: [pngChunk('tRNS', [0, 0]), pngChunk('tRNS', [0, 0])] })],
-    ['an indexed tRNS before PLTE', encodeTestPng({ ...image(3, 1, { width: 1, height: 1 }), before: [pngChunk('tRNS', [0]), pngChunk('PLTE', palette(2))] })],
-    // PNG Third Edition, 5.6: tRNS follows PLTE whatever the colour type, so a truecolour tRNS may not precede a suggested palette.
-    ['a truecolour tRNS before PLTE', encodeTestPng({ ...RGB_PIXEL, before: [pngChunk('tRNS', [0, 1, 0, 2, 0, 3]), pngChunk('PLTE', palette(1))] })],
-    // PNG Third Edition, 11.3.2.1, 11.3.2.2 and 11.3.2.5: cHRM is 32 bytes, gAMA 4 and sRGB 1, and none follows IDAT.
-    ['a gAMA of 3 bytes', encodeTestPng({ ...GRAY_PIXEL, before: [pngChunk('gAMA', [0, 0, 1])] })],
-    [
-      'a cHRM of 31 bytes',
-      encodeTestPng({
-        ...GRAY_PIXEL,
-        before: [
-          pngChunk(
-            'cHRM',
-            Array.from({ length: 31 }, () => 1),
-          ),
-        ],
-      }),
-    ],
-    ['an sRGB of 2 bytes', encodeTestPng({ ...GRAY_PIXEL, before: [pngChunk('sRGB', [0, 0])] })],
-    ['a gAMA after IDAT', beforeIend(encodeTestPng(GRAY_PIXEL), pngChunk('gAMA', uint32Bytes(45_455)))],
-    // PNG Third Edition, 11.3.2.3: iCCP appears once, with a 1 to 79 byte name, a null separator, compression method 0 and a valid zlib datastream.
-    ['a repeated iCCP', encodeTestPng({ ...GRAY_PIXEL, before: [profileChunk(asciiBytes('a')), profileChunk(asciiBytes('b'))] })],
-    ['an iCCP name of 80 bytes', encodeTestPng({ ...GRAY_PIXEL, before: [profileChunk(asciiBytes('n'.repeat(80)))] })],
-    ['iCCP compression method 1', encodeTestPng({ ...GRAY_PIXEL, before: [profileChunk(asciiBytes('p'), 1)] })],
-    // 0x07 opens a final deflate block of the reserved type 3 (RFC 1951, 3.2.3).
-    [
-      'an iCCP with a corrupt zlib stream',
-      encodeTestPng({ ...GRAY_PIXEL, before: [profileChunk(asciiBytes('p'), 0, Uint8Array.of(0x78, 0x9c, 0x07, 0, 0, 0, 0))] }),
-    ],
   ])('refuses %s', (_, png) => {
     expect(decodeReason(png)).toBe('image-invalid');
-  });
-
-  it('refuses an iCCP profile whose Adler-32 does not match', () => {
-    const stream = deflateZlib(srgbV4Bytes);
-    expect(decodeReason(encodeTestPng({ ...GRAY_PIXEL, before: [profileChunk(asciiBytes('p'), 0, flipped(stream, stream.length - 1))] }))).toBe(
-      'image-checksum-mismatch',
-    );
   });
 
   it('accepts an iCCP name of 79 bytes', () => {
@@ -539,6 +482,106 @@ describe('decoding PNG structure', () => {
   });
 });
 
+// The first chunk after the signature and IHDR.
+const FIRST = SIGNATURE.length + pngChunk('IHDR', headerData({})).length;
+const GAMMA = pngChunk('gAMA', uint32Bytes(45_455));
+const CHROMATICITIES = pngChunk(
+  'cHRM',
+  Array.from({ length: 32 }, (_, index) => index),
+);
+
+describe('PNG files with whole samples and a damaged ancillary chunk', () => {
+  // PNG Third Edition, 11.3.1.1: tRNS is two bytes for grey, six for truecolour, absent with alpha, at most as long as PLTE and after it (5.6).
+  // PNG Third Edition, 11.3.2.1, 11.3.2.2 and 11.3.2.5: cHRM is 32 bytes, gAMA 4 and sRGB 1, and each appears at most once, before PLTE and IDAT (5.6).
+  // PNG Third Edition, 11.3.2.3: iCCP holds a 1 to 79 byte name, a null separator, compression method 0 and a zlib datastream.
+  const PLTE_1 = pngChunk('PLTE', palette(1));
+  const ONE_COLOUR = { ...image(3, 8, { width: 1, height: 1 }), samples: [0] };
+  it.each<{ readonly name: string; readonly source: TestPng; readonly chunk: Uint8Array; readonly first?: Uint8Array; readonly last?: Uint8Array }>([
+    { name: 'a tRNS of 1 byte in a grey image', source: GRAY_PIXEL, chunk: pngChunk('tRNS', [0]) },
+    { name: 'a tRNS of 4 bytes in a truecolour image', source: RGB_PIXEL, chunk: pngChunk('tRNS', [0, 0, 0, 0]) },
+    { name: 'a tRNS in a grey image with alpha', source: image(4, 8, { width: 1, height: 1 }), chunk: pngChunk('tRNS', [0, 0]) },
+    { name: 'a tRNS in a truecolour image with alpha', source: image(6, 8, { width: 1, height: 1 }), chunk: pngChunk('tRNS', [0, 0, 0, 0, 0, 0]) },
+    { name: 'a tRNS longer than PLTE', source: ONE_COLOUR, first: PLTE_1, chunk: pngChunk('tRNS', [0, 0]) },
+    { name: 'a tRNS before PLTE in an indexed image', source: ONE_COLOUR, chunk: pngChunk('tRNS', [0]), last: PLTE_1 },
+    { name: 'a tRNS before a suggested PLTE', source: RGB_PIXEL, chunk: pngChunk('tRNS', [0, 1, 0, 2, 0, 3]), last: PLTE_1 },
+    { name: 'a gAMA after PLTE', source: ONE_COLOUR, first: PLTE_1, chunk: GAMMA },
+    { name: 'a gAMA of 3 bytes', source: GRAY_PIXEL, chunk: pngChunk('gAMA', [0, 0, 1]) },
+    { name: 'a cHRM of 31 bytes', source: GRAY_PIXEL, chunk: pngChunk('cHRM', CHROMATICITIES.subarray(8, 39)) },
+    { name: 'an sRGB of 2 bytes', source: GRAY_PIXEL, chunk: pngChunk('sRGB', [0, 0]) },
+    { name: 'an sRGB of an undefined intent', source: GRAY_PIXEL, chunk: pngChunk('sRGB', [4]) },
+    { name: 'an iCCP with no name', source: GRAY_PIXEL, chunk: profileChunk([]) },
+    { name: 'an iCCP with a name of 80 bytes', source: GRAY_PIXEL, chunk: profileChunk(asciiBytes('n'.repeat(80))) },
+    { name: 'an iCCP of compression method 1', source: GRAY_PIXEL, chunk: profileChunk(asciiBytes('p'), 1) },
+    // 0x07 opens a final deflate block of the reserved type 3 (RFC 1951, 3.2.3).
+    { name: 'an iCCP with a corrupt zlib stream', source: GRAY_PIXEL, chunk: profileChunk(asciiBytes('p'), 0, Uint8Array.of(0x78, 0x9c, 0x07, 0, 0, 0, 0)) },
+    {
+      name: 'an iCCP whose Adler-32 does not match',
+      source: GRAY_PIXEL,
+      chunk: profileChunk(asciiBytes('p'), 0, flipped(deflateZlib(srgbV4Bytes), deflateZlib(srgbV4Bytes).length - 1)),
+    },
+    { name: 'a gAMA whose CRC does not match', source: GRAY_PIXEL, chunk: flipped(GAMMA, 11) },
+    { name: 'an unknown ancillary chunk whose CRC does not match', source: GRAY_PIXEL, chunk: flipped(pngChunk('tEXt', [97, 0, 98]), 9) },
+  ])('ignores $name, with a warning that names it', ({ source, chunk, first, last }) => {
+    const before = [first, chunk, last].filter(part => part !== undefined);
+    const decoded = decodePng(encodeTestPng({ ...source, before }));
+    const whole = decodePng(encodeTestPng({ ...source, before: [first, last].filter(part => part !== undefined) }));
+    const type = String.fromCodePoint(...chunk.subarray(4, 8));
+    const detail: unknown = expect.any(String);
+    expect(decoded).toStrictEqual({ ...whole, warnings: [{ code: 'chunk-ignored', chunk: type, offset: FIRST + (first?.length ?? 0), detail }] });
+    expect(whole.warnings).toStrictEqual([]);
+  });
+
+  it.each([
+    ['tRNS', pngChunk('tRNS', [0, 13]), pngChunk('tRNS', [0, 14])],
+    ['gAMA', GAMMA, pngChunk('gAMA', uint32Bytes(1))],
+    ['cHRM', CHROMATICITIES, pngChunk('cHRM', new Uint8Array(32))],
+    ['sRGB', pngChunk('sRGB', [1]), pngChunk('sRGB', [2])],
+    ['iCCP', profileChunk(asciiBytes('a')), profileChunk(asciiBytes('b'))],
+  ])('keeps the first %s of two', (type, one, other) => {
+    const decoded = decodePng(encodeTestPng({ ...GRAY_PIXEL, before: [one, other] }));
+    const detail: unknown = expect.any(String);
+    expect(decoded).toStrictEqual({
+      ...decodePng(encodeTestPng({ ...GRAY_PIXEL, before: [one] })),
+      warnings: [{ code: 'chunk-ignored', chunk: type, offset: FIRST + one.length, detail }],
+    });
+  });
+
+  it('reads no second iCCP after a damaged one, which it inflates only once', () => {
+    const damaged = profileChunk(asciiBytes('a'), 1);
+    const decoded = decodePng(encodeTestPng({ ...GRAY_PIXEL, before: [damaged, profileChunk(asciiBytes('b'))] }));
+    expect([decoded.iccProfile, decoded.warnings.map(({ offset }) => offset)]).toStrictEqual([undefined, [FIRST, FIRST + damaged.length]]);
+  });
+
+  it('ignores a gAMA after IDAT', () => {
+    const png = encodeTestPng(GRAY_PIXEL);
+    const decoded = decodePng(beforeIend(png, GAMMA));
+    const detail: unknown = expect.any(String);
+    expect(decoded).toStrictEqual({ ...decodePng(png), warnings: [{ code: 'chunk-ignored', chunk: 'gAMA', offset: png.length - 12, detail }] });
+  });
+
+  it('returns image data and a profile with bytes after their zlib datastreams, with a warning for each', () => {
+    const icc = profileChunk(asciiBytes('p'), 0, concat(deflateZlib(srgbV4Bytes), [0]));
+    const decoded = decodePng(encodeTestPng({ ...GRAY_PIXEL, before: [icc], stream: concat(deflateZlib(filteredImageData(GRAY_PIXEL)), [0]) }));
+    const detail: unknown = expect.any(String);
+    expect([decoded.samples, decoded.iccProfile, decoded.warnings]).toStrictEqual([
+      Uint8Array.from(GRAY_PIXEL.samples),
+      { name: 'p', profile: srgbV4Bytes },
+      [
+        { code: 'trailing-data', chunk: 'iCCP', offset: FIRST, detail },
+        { code: 'trailing-data', chunk: 'IDAT', offset: FIRST + icc.length, detail },
+      ],
+    ]);
+  });
+
+  it('keeps the first 100 warnings', () => {
+    const bad = pngChunk('gAMA', [0]);
+    const offsets = (count: number): Array<number> =>
+      decodePng(encodeTestPng({ ...GRAY_PIXEL, before: Array.from({ length: count }, () => bad) })).warnings.map(({ offset }) => offset);
+    const first = Array.from({ length: 100 }, (_, index) => FIRST + index * bad.length);
+    expect([offsets(99), offsets(100), offsets(101)]).toStrictEqual([first.slice(0, 99), first, first]);
+  });
+});
+
 // A hand-built truecolour value whose channel count is too small for its colour type, which decodePng never returns.
 const truecolor = (channels: 1 | 2, samples: Array<number>): DecodedPng => ({
   width: 2,
@@ -555,6 +598,7 @@ const truecolor = (channels: 1 | 2, samples: Array<number>): DecodedPng => ({
   srgbIntent: undefined,
   gamma: undefined,
   chromaticities: undefined,
+  warnings: [],
 });
 
 // 2^24 × 2^24 pixels of four bytes each, 2^50 bytes, past the memory any engine maps for one array (ECMA-262 16th edition (ES2025), 6.2.9.1).
@@ -790,18 +834,35 @@ describe('properties', () => {
     );
   });
 
-  it('refuses a change to any byte of a chunk’s type, data or CRC by CRC, or by type when it stops being a letter', async () => {
+  it('refuses a change to any byte of a critical chunk’s type, data or CRC by CRC, or by type when it stops being a letter', async () => {
     await fc.assert(
       fc.property(smallImages, fc.nat(), fc.nat(), fc.integer({ min: 1, max: 255 }), (source, chunk, position, delta) => {
         const png = encodeTestPng(source);
-        const fields = chunkFields(png);
+        const fields = chunkFields(png).filter(({ start }) => (png[start] ?? 0) < 97);
         const field = fields[chunk % fields.length] ?? { start: 8, end: 9 };
         const offset = field.start + (position % (field.end - field.start));
         const changed = Uint8Array.from(png);
         changed[offset] = ((png[offset] ?? 0) + delta) % 256;
         // PNG Third Edition, 5.3 and 5.5: the type is four ASCII letters, and the CRC covers the type and the data.
-        const expected = offset < field.start + 4 && !isLetter(changed[offset] ?? 0) ? 'image-invalid' : 'image-crc-mismatch';
-        expect(decodeReason(changed)).toBe(expected);
+        const letter = isLetter(changed[offset] ?? 0);
+        const expected = offset < field.start + 4 && !letter ? 'image-invalid' : 'image-crc-mismatch';
+        // A lowercase first letter makes the chunk ancillary (5.4), so it is passed over, and the file is refused for the critical chunk it then lacks.
+        const lacking = offset === field.start && letter && (changed[offset] ?? 0) >= 97;
+        expect(decodeReason(changed)).toBeOneOf(lacking ? ['image-invalid', 'image-truncated'] : [expected]);
+      }),
+    );
+  });
+
+  it('returns the samples with a warning after a change to any byte of an ancillary chunk’s data or CRC', async () => {
+    await fc.assert(
+      fc.property(smallImages, fc.nat(), fc.integer({ min: 1, max: 255 }), (source, position, delta) => {
+        const png = encodeTestPng({ ...source, before: [GAMMA, ...(source.before ?? [])] });
+        // The four bytes of the gAMA chunk's data and the four of its CRC follow its length and type.
+        const offset = FIRST + 8 + (position % 8);
+        png[offset] = ((png[offset] ?? 0) + delta) % 256;
+        const decoded = decodePng(png);
+        const { code, chunk, offset: at } = decoded.warnings[0] ?? {};
+        expect([[...decoded.samples], code, chunk, at]).toStrictEqual([source.samples, 'chunk-ignored', 'gAMA', FIRST]);
       }),
     );
   });
@@ -878,6 +939,7 @@ describe('properties', () => {
           srgbIntent: undefined,
           gamma: undefined,
           chromaticities: undefined,
+          warnings: [],
         };
         const to8 = (value: number): number => (bitDepth === 16 ? value >> 8 : (value * 255) / (2 ** bitDepth - 1));
         const expected: Array<number> = [];

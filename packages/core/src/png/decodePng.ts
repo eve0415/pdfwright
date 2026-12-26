@@ -38,6 +38,21 @@ export interface PngIccProfile<Backing extends ArrayBufferLike = ArrayBufferLike
   readonly profile: Uint8Array<Backing>;
 }
 
+/**
+ * Something damaged in a PNG that leaves its samples whole, which `decodePng` passed over, as libpng does with a warning:
+ * - `chunk-ignored`: an ancillary chunk that is malformed, repeated, out of place (PNG Third Edition, 5.6) or whose CRC does not match, so the image is returned as if the file did not hold it;
+ * - `trailing-data`: bytes after the zlib datastream of the image data or of an iCCP profile, which is returned.
+ */
+export interface PngWarning {
+  readonly code: 'chunk-ignored' | 'trailing-data';
+  /** The chunk's four-letter type; `IDAT` for the image data. */
+  readonly chunk: string;
+  /** The offset of the chunk in the file; of the first IDAT chunk for the image data. */
+  readonly offset: number;
+  /** What is wrong with it, for a person. */
+  readonly detail: string;
+}
+
 /** A decoded PNG: its header, its samples, and the colour chunks it carries, passed through as data. */
 export interface DecodedPng<Backing extends ArrayBufferLike = ArrayBufferLike> {
   readonly width: number;
@@ -64,6 +79,8 @@ export interface DecodedPng<Backing extends ArrayBufferLike = ArrayBufferLike> {
   /** A `gAMA` chunk's value as stored: the image gamma times 100,000 (PNG Third Edition, 11.3.2.2). */
   readonly gamma: number | undefined;
   readonly chromaticities: PngChromaticities | undefined;
+  /** What was passed over, in the order it was found, at most the first 100. A caller that needs a chunk, such as the profile or the transparency, looks here before it takes the chunk as absent. */
+  readonly warnings: ReadonlyArray<PngWarning>;
 }
 
 /** Limits for `decodePng`. */
@@ -118,7 +135,18 @@ interface Chunk {
   readonly type: string;
   readonly data: Uint8Array;
   readonly offset: number;
+  /** Whether its CRC matches, which only an ancillary chunk may fail to. */
+  readonly intact: boolean;
 }
+
+// A file can hold a damaged chunk for every 12 of its bytes, so the warnings kept are bounded.
+const MAX_WARNINGS = 100;
+
+const warn = (warnings: Array<PngWarning>, warning: PngWarning): void => {
+  if (warnings.length < MAX_WARNINGS) {
+    warnings.push(warning);
+  }
+};
 
 interface Pass {
   readonly x: number;
@@ -139,6 +167,8 @@ const uint32 = (data: Uint8Array, offset: number): number =>
 
 const isLetter = (byte: number): boolean => (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122);
 
+const isAncillary = (type: string): boolean => (type.codePointAt(0) ?? 0) >= 97;
+
 // PNG Third Edition, 5.3: each chunk is a four-byte length of at most 2^31 − 1, a four-letter type, the data, and a CRC over type and data.
 const readChunk = (data: Uint8Array, offset: number): Chunk => {
   if (offset + 8 > data.length) {
@@ -156,11 +186,14 @@ const readChunk = (data: Uint8Array, offset: number): Chunk => {
   if (end + 4 > data.length) {
     return fail(offset, 'chunk is truncated', 'image-truncated');
   }
+  const type = String.fromCodePoint(...typeBytes);
   // PNG Third Edition, 5.5: the CRC covers the chunk type and data fields, not the length.
-  if (crc32(data.subarray(offset + 4, end)) !== uint32(data, end)) {
+  const intact = crc32(data.subarray(offset + 4, end)) === uint32(data, end);
+  // PNG Third Edition, 5.4: a lowercase first letter marks an ancillary chunk, which the image is whole without.
+  if (!intact && !isAncillary(type)) {
     return fail(end, 'chunk CRC does not match', 'image-crc-mismatch');
   }
-  return { type: String.fromCodePoint(...typeBytes), data: data.subarray(offset + 8, end), offset };
+  return { type, data: data.subarray(offset + 8, end), offset, intact };
 };
 
 // PNG Third Edition, 11.2.1: width and height are 1 to 2^31 − 1; compression, filter and interlace methods are 0, 0 and 0 or 1.
@@ -194,8 +227,10 @@ const inflateChecked = (input: {
   readonly limit: number;
   readonly offset: number;
   readonly what: string;
+  /** Told of bytes after the datastream, which leave what it holds whole. */
+  readonly onTrailingData: (detail: string) => void;
 }): Uint8Array<ArrayBuffer> => {
-  const { stream, limit, offset, what } = input;
+  const { stream, limit, offset, what, onTrailingData } = input;
   const inflated = ((): ReturnType<typeof inflateZlib> => {
     try {
       return inflateZlib(stream, { maxOutputBytes: limit });
@@ -217,14 +252,17 @@ const inflateChecked = (input: {
     if (warning.code === 'truncated-trailer') {
       fail(offset, `${what} check value is truncated`, 'image-truncated');
     }
-    fail(offset, `data follows the ${what} zlib datastream`);
+    onTrailingData(`data follows the ${what} zlib datastream`);
   }
   return inflated.data;
 };
 
-const inflateImageData = (stream: Uint8Array, expected: number, offset: number): Uint8Array => {
+const inflateImageData = (stream: Uint8Array, expected: number, offset: number, warnings: Array<PngWarning>): Uint8Array => {
+  const onTrailingData = (detail: string): void => {
+    warn(warnings, { code: 'trailing-data', chunk: 'IDAT', offset, detail });
+  };
   try {
-    return inflateChecked({ stream, limit: expected, offset, what: 'image data' });
+    return inflateChecked({ stream, limit: expected, offset, what: 'image data', onTrailingData });
   } catch (error: unknown) {
     // The caller has checked `expected` against maxDecodedBytes, so reaching it here means the datastream holds more data than the header declares.
     if (error instanceof ResourceLimitError) {
@@ -357,7 +395,7 @@ const readTransparency = (chunk: Chunk, header: Header, palette: Uint8Array | un
   return fail(offset, 'tRNS appears in an image with an alpha channel');
 };
 
-const readIcc = (chunk: Chunk, maxBytes: number): PngIccProfile<ArrayBuffer> => {
+const readIcc = (chunk: Chunk, maxBytes: number, warnings: Array<PngWarning>): PngIccProfile<ArrayBuffer> => {
   // PNG Third Edition, 11.3.2.3: a 1-79 byte Latin-1 profile name, a null separator, compression method 0, and a zlib datastream.
   const { data, offset } = chunk;
   const separator = data.indexOf(0);
@@ -368,7 +406,10 @@ const readIcc = (chunk: Chunk, maxBytes: number): PngIccProfile<ArrayBuffer> => 
     return fail(offset, 'iCCP compression method is not 0');
   }
   const name = String.fromCodePoint(...data.subarray(0, separator));
-  return { name, profile: inflateChecked({ stream: data.subarray(separator + 2), limit: maxBytes, offset, what: 'iCCP profile' }) };
+  const onTrailingData = (detail: string): void => {
+    warn(warnings, { code: 'trailing-data', chunk: chunk.type, offset, detail });
+  };
+  return { name, profile: inflateChecked({ stream: data.subarray(separator + 2), limit: maxBytes, offset, what: 'iCCP profile', onTrailingData }) };
 };
 
 const readChromaticities = (chunk: Chunk): PngChromaticities => {
@@ -395,27 +436,31 @@ interface Ancillary {
   srgbIntent: PngRenderingIntent | undefined;
   gamma: number | undefined;
   chromaticities: PngChromaticities | undefined;
+  /** The offset of each colour chunk's first appearance, whether or not it could be read. */
+  readonly seen: Map<string, number>;
+  readonly warnings: Array<PngWarning>;
 }
 
 // PNG Third Edition, 5.6: cHRM, gAMA, iCCP and sRGB precede PLTE and IDAT; tRNS follows PLTE and precedes IDAT; each appears at most once.
-const readColorChunk = (chunk: Chunk, state: Ancillary, context: { readonly header: Header; readonly maxBytes: number }): void => {
+const readColorChunk = (chunk: Chunk, state: Ancillary, context: { readonly header: Header; readonly maxBytes: number; readonly afterIdat: boolean }): void => {
   const { type, data, offset } = chunk;
-  const once = (value: unknown): void => {
-    if (value !== undefined) {
-      fail(offset, `${type} appears more than once`);
-    }
-  };
+  // A damaged chunk counts as the one its type may have, so that a file of many damaged profiles inflates one.
+  if (state.seen.has(type)) {
+    fail(offset, `${type} appears more than once`);
+  }
+  state.seen.set(type, offset);
+  if (context.afterIdat) {
+    fail(offset, `${type} follows IDAT`);
+  }
   if (type !== 'tRNS' && state.palette !== undefined) {
     fail(offset, `${type} follows PLTE`);
   }
   switch (type) {
     case 'tRNS': {
-      once(state.transparency);
       state.transparency = readTransparency(chunk, context.header, state.palette);
       break;
     }
     case 'gAMA': {
-      once(state.gamma);
       if (data.length !== 4) {
         fail(offset, 'gAMA length is not 4');
       }
@@ -423,18 +468,15 @@ const readColorChunk = (chunk: Chunk, state: Ancillary, context: { readonly head
       break;
     }
     case 'cHRM': {
-      once(state.chromaticities);
       state.chromaticities = readChromaticities(chunk);
       break;
     }
     case 'sRGB': {
-      once(state.srgbIntent);
       state.srgbIntent = readIntent(chunk);
       break;
     }
     default: {
-      once(state.iccProfile);
-      state.iccProfile = readIcc(chunk, context.maxBytes);
+      state.iccProfile = readIcc(chunk, context.maxBytes, state.warnings);
     }
   }
 };
@@ -458,7 +500,10 @@ const readDatastream = (data: Uint8Array, header: Header, context: { readonly st
     srgbIntent: undefined,
     gamma: undefined,
     chromaticities: undefined,
+    seen: new Map(),
+    warnings: [],
   };
+  const { warnings } = state;
   let idat: 'before' | 'inside' | 'after' = 'before';
   let firstIdat = 0;
   let endOfIdat = 0;
@@ -468,7 +513,9 @@ const readDatastream = (data: Uint8Array, header: Header, context: { readonly st
     if (idat === 'inside' && chunk.type !== 'IDAT') {
       idat = 'after';
     }
-    if (chunk.type === 'IDAT') {
+    if (!chunk.intact) {
+      warn(warnings, { code: 'chunk-ignored', chunk: chunk.type, offset: chunk.offset, detail: 'chunk CRC does not match' });
+    } else if (chunk.type === 'IDAT') {
       if (idat === 'after') {
         fail(chunk.offset, 'IDAT chunks are not consecutive');
       }
@@ -484,17 +531,23 @@ const readDatastream = (data: Uint8Array, header: Header, context: { readonly st
       if (state.palette !== undefined || idat !== 'before') {
         fail(chunk.offset, 'PLTE is repeated or follows IDAT');
       }
-      // PNG Third Edition, 5.6: tRNS follows PLTE in every colour type that may carry both.
+      // PNG Third Edition, 5.6: tRNS follows PLTE in every colour type that may carry both, so one read before it is out of place.
       if (state.transparency !== undefined) {
-        fail(chunk.offset, 'PLTE follows tRNS');
+        state.transparency = undefined;
+        warn(warnings, { code: 'chunk-ignored', chunk: 'tRNS', offset: state.seen.get('tRNS') ?? 0, detail: 'tRNS precedes PLTE' });
       }
       state.palette = readPalette(chunk, header);
     } else if (COLOR_CHUNKS.has(chunk.type)) {
-      if (idat !== 'before') {
-        fail(chunk.offset, `${chunk.type} follows IDAT`);
+      try {
+        readColorChunk(chunk, state, { header, maxBytes: context.maxBytes, afterIdat: idat !== 'before' });
+      } catch (error: unknown) {
+        // The colour chunks are ancillary, and the samples do not depend on them (PNG Third Edition, 5.4).
+        if (!(error instanceof ParseError)) {
+          throw error;
+        }
+        warn(warnings, { code: 'chunk-ignored', chunk: chunk.type, offset: chunk.offset, detail: error.message });
       }
-      readColorChunk(chunk, state, { header, maxBytes: context.maxBytes });
-    } else if ((chunk.type.codePointAt(0) ?? 0) < 97) {
+    } else if (!isAncillary(chunk.type)) {
       // PNG Third Edition, 5.4: a chunk whose first letter is upper case is critical, and an unknown critical chunk cannot be safely ignored.
       throw new UnsupportedFeatureError(`PNG critical chunk ${chunk.type} is unsupported`, 'png-critical-chunk');
     }
@@ -557,7 +610,7 @@ const decodeSamples = (input: {
     throw new ResourceLimitError('max-decoded-bytes', `PNG image data exceeds maxDecodedBytes (${String(maxBytes)} bytes)`);
   }
   // PNG Third Edition, 10.2: the contents of all the IDAT chunks, concatenated, make up one zlib datastream.
-  const filtered = inflateImageData(joinImageData(data, datastream), filteredLength, datastream.firstIdat);
+  const filtered = inflateImageData(joinImageData(data, datastream), filteredLength, datastream.firstIdat, datastream.state.warnings);
   if (filtered.length !== filteredLength) {
     fail(datastream.firstIdat, 'image data is shorter than the header declares', 'image-truncated');
   }
@@ -572,7 +625,7 @@ const decodeSamples = (input: {
 
 /**
  * Decodes a PNG datastream (PNG Third Edition, W3C, which ISO/IEC 15948 standardises): every colour type and bit depth, PLTE and tRNS, Adam7 interlacing, CRC and Adler-32 verification, and the iCCP, sRGB, gAMA and cHRM chunks.
- * Malformed files throw ParseError with an `image-*` reason; an unknown critical chunk throws UnsupportedFeatureError with reason `png-critical-chunk`; an image past `maxDecodedBytes` throws ResourceLimitError; unknown ancillary chunks and bytes after IEND are ignored.
+ * An ancillary chunk that is damaged or out of place and bytes after a zlib datastream leave the samples whole, so they are passed over and listed in `warnings`. Files malformed otherwise throw ParseError with an `image-*` reason; an unknown critical chunk throws UnsupportedFeatureError with reason `png-critical-chunk`; an image past `maxDecodedBytes` throws ResourceLimitError; unknown ancillary chunks and bytes after IEND are ignored.
  * An array within `maxDecodedBytes` that the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`.
  */
 export const decodePng = (data: Uint8Array, options: DecodePngOptions = {}): DecodedPng<ArrayBuffer> => {
@@ -606,6 +659,7 @@ export const decodePng = (data: Uint8Array, options: DecodePngOptions = {}): Dec
     srgbIntent: state.srgbIntent,
     gamma: state.gamma,
     chromaticities: state.chromaticities,
+    warnings: state.warnings,
   };
 };
 

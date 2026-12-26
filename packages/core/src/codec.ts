@@ -14,4 +14,13 @@ export { decodeJpeg } from './jpeg/decodeJpeg.ts';
 export type { DecodeJpegOptions, DecodedJpeg } from './jpeg/decodeJpeg.ts';
 export type { ExifOrientation } from './jpeg/jpegMetadata.ts';
 export { decodePng, pngToRgba8 } from './png/decodePng.ts';
-export type { DecodePngOptions, DecodedPng, PngBitDepth, PngChromaticities, PngColorType, PngIccProfile, PngRenderingIntent } from './png/decodePng.ts';
+export type {
+  DecodePngOptions,
+  DecodedPng,
+  PngBitDepth,
+  PngChromaticities,
+  PngColorType,
+  PngIccProfile,
+  PngRenderingIntent,
+  PngWarning,
+} from './png/decodePng.ts';
