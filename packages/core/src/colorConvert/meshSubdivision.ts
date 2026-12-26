@@ -385,16 +385,76 @@ const shapeTolerance = (meshPatches: ReadonlyArray<Patch>): number => {
   return extent === 0 ? Infinity : Math.max(Math.min(0.1, extent / 1000), extent / 10_000);
 };
 
-type LabOf = (cmyk: ReadonlyArray<number>) => ReadonlyArray<number>;
+/** Takes points to coordinates in which those it is made from spread by one in every direction, so that distances there do not depend on how cm or the Matrix of a pattern stretches or slants the coordinates it takes them from (ISO 32000-1:2008, 8.7.4.5.1). */
+type Evening = (place: Point) => Point;
 
-interface SkewOptions {
-  readonly lab: LabOf;
-  /** Whether a part of a patch is split for colours that its shape alone takes too far, or only counted as still off. */
-  readonly splitsSkewed: boolean;
+/** The most, in such coordinates, that two places may be apart to count as one: about a thousandth of the extent of the points in the direction from one to the other. */
+const EVENED_TOLERANCE = 1 / 250;
+
+interface Spread {
+  readonly mean: Point;
+  /** The variances of x and y and their covariance. */
+  readonly xx: number;
+  readonly xy: number;
+  readonly yy: number;
 }
 
+const spreadOf = (points: ReadonlyArray<Point>): Spread => {
+  const average = (value: (place: Point) => number): number => points.reduce((sum, place) => sum + value(place), 0) / points.length;
+  const mean = { x: average(({ x }) => x), y: average(({ y }) => y) };
+  return {
+    mean,
+    xx: average(({ x }) => (x - mean.x) * (x - mean.x)),
+    xy: average(({ x, y }) => (x - mean.x) * (y - mean.y)),
+    yy: average(({ y }) => (y - mean.y) * (y - mean.y)),
+  };
+};
+
+/** The evening of points with the spread `spread`, or undefined for points in a line, which take no area at any scale. */
+const evening = ({ mean, xx, xy, yy }: Spread): Evening | undefined => {
+  const slant = xx === 0 ? 0 : xy / xx;
+  const rest = yy - slant * xy;
+  // What rounding leaves of points in a line is no spread.
+  if (xx === 0 || rest <= 1e-12 * yy) {
+    return undefined;
+  }
+  const [across, along] = [Math.sqrt(xx), Math.sqrt(rest)];
+  return ({ x, y }) => ({ x: (x - mean.x) / across, y: (y - mean.y - slant * (x - mean.x)) / along });
+};
+
+const evenedSurface = ([a, b, c, d]: Surface, evened: Evening): Surface => {
+  const curve = ([p, q, r, s]: Curve): Curve => [evened(p), evened(q), evened(r), evened(s)];
+  return [curve(a), curve(b), curve(c), curve(d)];
+};
+
+/** How the shapes of the patches of a mesh are measured. */
+interface ShapeMeasure {
+  readonly tolerance: number;
+  /** For a mesh so narrow in some direction that `tolerance` is much of its extent there, the coordinates in which its patches are measured too. */
+  readonly evened: Evening | undefined;
+}
+
+const shapeMeasure = (meshPatches: ReadonlyArray<Patch>): ShapeMeasure => {
+  const tolerance = shapeTolerance(meshPatches);
+  const spread = spreadOf(meshPatches.flatMap(({ points }) => points));
+  // The variance in the direction in which it is least.
+  const least = (spread.xx + spread.yy) / 2 - vectorLength((spread.xx - spread.yy) / 2, spread.xy);
+  return { tolerance, evened: Math.sqrt(Math.max(0, least)) * EVENED_TOLERANCE < tolerance ? evening(spread) : undefined };
+};
+
+type LabOf = (cmyk: ReadonlyArray<number>) => ReadonlyArray<number>;
+
+interface PatchOptions {
+  readonly lab: LabOf;
+  readonly shape: ShapeMeasure;
+  /** Whether a part of a patch is split until its colours lie in place and its shape is right in every direction, or only until its shape is within `tolerance`, and then counted as still off. */
+  readonly splitsFully: boolean;
+}
+
+type Colored = Pick<Vertex, 'x' | 'y' | 'cmyk'>;
+
 /** The components at `place` of the plane that the colours of a triangle at its corners lie in, or undefined for a triangle without an area. */
-const planeColor = ([a, b, c]: Triangle, place: Point): ReadonlyArray<number> | undefined => {
+const planeColor = ([a, b, c]: readonly [Colored, Colored, Colored], place: Point): ReadonlyArray<number> | undefined => {
   const [abX, abY, acX, acY] = [b.x - a.x, b.y - a.y, c.x - a.x, c.y - a.y];
   const area = abX * acY - abY * acX;
   // What rounding makes of three points in a line is no area.
@@ -407,31 +467,45 @@ const planeColor = ([a, b, c]: Triangle, place: Point): ReadonlyArray<number> | 
   return a.cmyk.map((value, index) => value + alongB * ((b.cmyk[index] ?? 0) - value) + alongC * ((c.cmyk[index] ?? 0) - value));
 };
 
-/** The most, in ΔE2000, that the colours of the two triangles of a part of a patch may be off for its sides not being parallel, half of what the colours of a triangle may be off in all. */
-const SKEW_TOLERANCE = 0.25;
+/** The most, in ΔE2000, that the colours of the two triangles of a part of a patch may be off for where they lie, half of what the colours of a triangle may be off in all. */
+const PLACE_TOLERANCE = 0.25;
+
+/** Where the colours of a triangle are compared with those of the patch, as parts of the way from its first corner to its second and to its third: at the middle of the side that it shares, where bilinear places part most from linear ones, and at the quarters, which control points unevenly spaced along a side move while they leave its middle. */
+const COMPARED = [
+  [0.5, 0.5],
+  [0.25, 0.25],
+  [0.25, 0.75],
+  [0.75, 0.25],
+] as const;
 
 /**
- * Whether the colours of the triangles `a`, `b`, `c` and `b`, `c`, `d` lie too far from where the patch has them.
- * ISO 32000-1:2008, 8.7.4.5.7: the colour of a patch is bilinear in its parameters, and between straight sides that are not parallel its place is not linear in them as that of a triangle is. The two part most at the middle of the patch, which the triangles take for the middle of the side they share. Places no further apart than `tolerance`, which the shape may be off too, count as one.
+ * Whether the colours of the triangles `a`, `b`, `c` and `d`, `c`, `b` lie too far from where the patch has them, which `place` gives for parts of the way from `a` to `b` and to `c`, in coordinates in which the patch spreads evenly.
+ * ISO 32000-1:2008, 8.7.4.5.7: the colour of a patch is bilinear in its parameters, while its place is linear in them, as that of a triangle is, only between parallel sides whose control points are at their thirds.
  */
-const isSkewed = (corners: readonly [Vertex, Vertex, Vertex, Vertex], { tolerance, lab }: { readonly tolerance: number; readonly lab: LabOf }): boolean => {
-  const [a, b, c, d] = corners;
-  const middle = { x: (a.x + b.x + c.x + d.x) / 4, y: (a.y + b.y + c.y + d.y) / 4 };
-  if (distance(between(b, c), middle.x, middle.y) <= tolerance) {
-    return false;
-  }
-  const expected = b.cmyk.map((value, index) => (value + (c.cmyk[index] ?? 0)) / 2);
-  return [[a, b, c] as const, [b, c, d] as const].some(triangle => {
-    const found = planeColor(triangle, middle);
-    // A thousandth of an ink is far less than the tolerance, and rounding alone moves the colours of parallel sides by less.
-    return found?.some((value, index) => Math.abs(value - (expected[index] ?? 0)) > 0.001) === true && deltaE2000(lab(expected), lab(found)) > SKEW_TOLERANCE;
+const isMisplaced = ([a, b, c, d]: readonly [Colored, Colored, Colored, Colored], place: (u: number, v: number) => Point, lab: LabOf): boolean =>
+  // One colour is in place everywhere.
+  [b, c, d].some(({ cmyk }) => cmyk.some((value, index) => value !== a.cmyk[index])) &&
+  COMPARED.some(([u, v]) => {
+    const linear = (from: number, to: number, other: number): number => from + u * (to - from) + v * (other - from);
+    return [
+      { triangle: [a, b, c] as const, found: place(u, v) },
+      { triangle: [d, c, b] as const, found: place(1 - u, 1 - v) },
+    ].some(({ triangle, found }) => {
+      const [origin, second, third] = triangle;
+      // Beside a fold of the patch its parts have hardly an area, so their colours stay out of place for their size however small that is.
+      if (distance(found, linear(origin.x, second.x, third.x), linear(origin.y, second.y, third.y)) <= EVENED_TOLERANCE) {
+        return false;
+      }
+      const expected = origin.cmyk.map((value, index) => linear(value, second.cmyk[index] ?? 0, third.cmyk[index] ?? 0));
+      const painted = planeColor(triangle, found);
+      return painted !== undefined && deltaE2000(lab(expected), lab(painted)) > PLACE_TOLERANCE;
+    });
   });
-};
 
 const patchTriangles = (
   patch: Patch,
   { type, transform }: Pick<MeshSubdivisionOptions, 'type' | 'transform'>,
-  { tolerance, lab, splitsSkewed }: SkewOptions & { readonly tolerance: number },
+  { shape, lab, splitsFully }: PatchOptions,
 ): ReadonlyArray<SourceTriangle> => {
   const whole = tensorSurface(patch, type === 6 ? 6 : 7);
   const position = (u: number, v: number): Point => {
@@ -461,16 +535,30 @@ const patchTriangles = (
     return { ...position(u, v), rgb, cmyk: converted(transform, rgb), parameter: { u, v, surface: sample } };
   };
   const quads: Array<Quad & { readonly corners: readonly [Vertex, Vertex, Vertex, Vertex]; readonly misshapen: boolean }> = [];
+  const evened = evening(spreadOf(patch.points));
+  const isMisplacedIn = ({ u0, v0, u1, v1 }: Quad, corners: readonly [Vertex, Vertex, Vertex, Vertex]): boolean => {
+    if (evened === undefined) {
+      return false;
+    }
+    const at = (vertex: Vertex): Colored => ({ ...evened(vertex), cmyk: vertex.cmyk });
+    const [a, b, c, d] = corners;
+    return isMisplaced([at(a), at(b), at(c), at(d)], (u, v) => evened(position(u0 + u * (u1 - u0), v0 + v * (v1 - v0))), lab);
+  };
+  const isNarrowlyCurved = (surface: Surface): boolean => {
+    const measured = shape.evened === undefined ? undefined : evenedSurface(surface, shape.evened);
+    return measured !== undefined && shapeError(measured, surfaceQuarters(measured)) > EVENED_TOLERANCE;
+  };
   const refine = (quad: Quad, surface: Surface, depth: number): void => {
     const { u0, v0, u1, v1 } = quad;
     // Halving a quad and measuring its shape take about as long as converting a colour.
     chargeItems(1);
     const quarters = surfaceQuarters(surface);
-    const curved = shapeError(surface, quarters) > tolerance;
+    const coarse = shapeError(surface, quarters) > shape.tolerance;
+    const curved = coarse || isNarrowlyCurved(surface);
     const splits = depth < MAX_MESH_SUBDIVISION_DEPTH;
-    const corners = curved && splits ? undefined : ([sample(u0, v0), sample(u1, v0), sample(u0, v1), sample(u1, v1)] as const);
-    const skewed = corners !== undefined && isSkewed(corners, { tolerance, lab });
-    if (corners === undefined || (skewed && splits && splitsSkewed)) {
+    const corners = splits && (splitsFully ? curved : coarse) ? undefined : ([sample(u0, v0), sample(u1, v0), sample(u0, v1), sample(u1, v1)] as const);
+    const misplaced = corners !== undefined && isMisplacedIn(quad, corners);
+    if (corners === undefined || (misplaced && splits && splitsFully)) {
       const um = (u0 + u1) / 2;
       const vm = (v0 + v1) / 2;
       const [lowLow, lowHigh, highLow, highHigh] = quarters;
@@ -480,7 +568,7 @@ const patchTriangles = (
       refine({ u0: um, v0: vm, u1, v1 }, highHigh, depth + 1);
       return;
     }
-    quads.push({ ...quad, corners, misshapen: curved || skewed });
+    quads.push({ ...quad, corners, misshapen: curved || misplaced });
   };
   refine({ u0: 0, v0: 0, u1: 1, v1: 1 }, whole, 0);
   // ISO 32000-1:2008, 8.7.4.5.7: of the points of a folded patch that share a place, the one with the largest v is painted, and of those with that v the one with the largest u.
@@ -526,7 +614,7 @@ const readPatches = (reader: MeshBitReader, options: MeshSubdivisionOptions, cei
 const trianglesOf = (
   data: Uint8Array,
   options: MeshSubdivisionOptions,
-  { ceiling, skew }: { readonly ceiling: Ceiling; readonly skew: SkewOptions },
+  { ceiling, ...splitting }: { readonly ceiling: Ceiling } & Omit<PatchOptions, 'shape'>,
 ): ReadonlyArray<SourceTriangle> => {
   const reader = new MeshBitReader(data);
   if (options.type === 4 || options.type === 5) {
@@ -534,10 +622,10 @@ const trianglesOf = (
     return read(reader, options, ceiling).map(triangle => ({ triangle, misshapen: false }));
   }
   const patches = readPatches(reader, options, ceiling);
-  const tolerance = shapeTolerance(patches);
+  const shape = shapeMeasure(patches);
   const triangles: Array<SourceTriangle> = [];
   for (const patch of patches) {
-    const refined = patchTriangles(patch, options, { tolerance, ...skew });
+    const refined = patchTriangles(patch, options, { shape, ...splitting });
     if (triangles.length + refined.length > ceiling.triangles) {
       throw meshCeilingExceeded(ceiling.bytes);
     }
@@ -581,7 +669,7 @@ const encodeCoordinate = (value: number, bits: number, range: { low: number; hig
   return Math.round(Math.min(1, Math.max(0, fraction)) * (2 ** bits - 1));
 };
 
-const refinedMesh = (data: Uint8Array, options: MeshSubdivisionOptions, splitsSkewed: boolean): SubdividedMesh => {
+const refinedMesh = (data: Uint8Array, options: MeshSubdivisionOptions, splitsFully: boolean): SubdividedMesh => {
   const coordinateBits = Math.max(options.coordinateBits, 16);
   const componentBits = Math.max(options.componentBits, 8);
   const writer = new MeshBitWriter(options.maxBytes);
@@ -609,7 +697,7 @@ const refinedMesh = (data: Uint8Array, options: MeshSubdivisionOptions, splitsSk
     triangleCount++;
   };
   // ISO 32000-1:2008, 8.7.4.5.5: a later triangle is painted over an earlier one, so the next one to write is kept last.
-  const pending = trianglesOf(data, options, { ceiling, skew: { lab, splitsSkewed } })
+  const pending = trianglesOf(data, options, { ceiling, lab, splitsFully })
     .map(source => ({ ...source, depth: 0 }))
     .toReversed();
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
@@ -648,7 +736,7 @@ const refinedMesh = (data: Uint8Array, options: MeshSubdivisionOptions, splitsSk
 
 /**
  * Refines each source triangle, in the order they are painted in, until converting its RGB edge midpoints agrees with interpolation of the CMYK vertices.
- * The patches of a mesh are split for the skew of their sides too, unless that takes more than `maxBytes`, where the triangles still off for it are counted among those capped.
+ * The patches of a mesh are split until their colours lie in place and their shape is right in a direction in which the mesh is narrow too, unless that takes more than `maxBytes`, where the triangles still off for either are counted among those capped.
  */
 export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions): SubdividedMesh => {
   try {
