@@ -1451,6 +1451,31 @@ describe('text extraction', () => {
       ]).toStrictEqual([['none'], ['none'], ['partly'], ['partly'], ['partly']]);
     });
 
+    // The A at 10 points from (100, 200) has its core box at 100–106 by 198.8–208.
+    it.each<[string, TestPage, PageGlyph['coreHidden']]>([
+      ['0.1 em into it from the left', { entries: '/CropBox[101 0 600 800]' }, 'none'],
+      ['0.11 em into it from the left', { entries: '/CropBox[101.1 0 600 800]' }, 'partly'],
+      ['0.11 em into it from the top', { entries: '/CropBox[0 0 600 206.9]' }, 'partly'],
+      ['so that 0.11 em of it shows', { entries: '/CropBox[0 0 101.1 800]' }, 'partly'],
+      ['so that 0.1 em of it shows', { entries: '/CropBox[0 0 101 800]' }, 'entirely'],
+      ['off it', { entries: '/CropBox[0 0 100 800]' }, 'entirely'],
+      ['through it by the MediaBox alone', { mediaBox: '0 0 103 800' }, 'partly'],
+      ['through it by the MediaBox a CropBox is larger than', { mediaBox: '0 0 103 800', entries: '/CropBox[0 0 600 800]' }, 'partly'],
+      ['where a clip hides the rest', { content: '104 0 600 800 re W n', entries: '/CropBox[0 0 103 800]' }, 'entirely'],
+    ])('measures what the edge of the page hides of a glyph, cutting %s', (_, page, expected) => {
+      const { glyphs: shown } = extract({ ...page, content: `${String(page.content ?? '')} BT /F1 10 Tf 100 200 Td (A) Tj ET`, resources: FONT_RESOURCES });
+      expect(one(shown).coreHidden).toBe(expected);
+    });
+
+    it('does not test a glyph of a tiling pattern’s cell against the edge of the page, since its place is unknown', () => {
+      const cell = streamBody(
+        `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 2000 800]/XStep 600/YStep 800/Resources<<${FONT_RESOURCES}>>`,
+        'BT /F1 10 Tf 700 200 Td (A) Tj ET',
+      );
+      const shown = glyphs('/Pattern cs /P scn 0 0 600 800 re f', [{ number: 120, body: cell }], '/Pattern<</P 120 0 R>>');
+      expect(shown.map(glyph => [glyph.source.kind, glyph.coreHidden])).toStrictEqual([['pattern', 'none']]);
+    });
+
     it('measures the core box of a Type 3 glyph in text space under a y-flipped font matrix', () => {
       // Chromium's FontMatrix [.001 0 0 -.001 0 0] under a y-flipped text matrix and CTM puts the baseline at 700 and the core box at 698.8–708.8.
       const font = { matrix: '.001 0 0 -.001 0 0', bbox: '100 120 900 -880', procedure: '1000 0 100 -880 900 120 d1 100 -880 800 1000 re f' };
@@ -1519,7 +1544,7 @@ describe('text extraction', () => {
     });
 
     it('still finds a later fill over an ordinary glyph when two Type 3 glyphs have ink 2e308 points apart', () => {
-      // Each Type 3 FontMatrix moves its glyph's d1 box 1e308 units sideways, so the ink boxes lie near −1e308 and 1e308 while their advance boxes stay at (100, 600); the span between them overflows to Infinity.
+      // Each Type 3 FontMatrix moves its glyph's d1 box 1e308 units sideways, so the ink boxes lie near −1e308 and 1e308, outside the page, while their advance boxes stay at (100, 600); the span between them overflows to Infinity.
       const far = `${'1'.padEnd(309, '0')}.0`;
       // The A at 10 points from (100, 200) spans 100–106 by 198–208; one fill covers it and the other lies beside it.
       const states = ['90 190 40 30 re f', '120 190 40 30 re f'].map(fill =>
@@ -1531,13 +1556,13 @@ describe('text extraction', () => {
       );
       expect(states).toStrictEqual([
         [
-          [false, 'none'],
-          [false, 'none'],
+          [false, 'entirely'],
+          [false, 'entirely'],
           [true, 'entirely'],
         ],
         [
-          [false, 'none'],
-          [false, 'none'],
+          [false, 'entirely'],
+          [false, 'entirely'],
           [false, 'none'],
         ],
       ]);
@@ -1645,7 +1670,7 @@ describe('optional content', () => {
 
   it('reads text that optional content hides as invisible for that reason first, and as drawn when optional content is ignored', () => {
     // ISO 32000-1:2008, 8.11.3.1: hidden content "shall not be drawn"; the reason comes before the render mode, so hidden text in mode 3 says optional content.
-    const content = 'BT /F1 10 Tf (A) Tj /OC /Off BDC (B) Tj 3 Tr (A) Tj 0 Tr EMC /OC /On BDC (B) Tj EMC ET';
+    const content = 'BT /F1 10 Tf 100 200 Td (A) Tj /OC /Off BDC (B) Tj 3 Tr (A) Tj 0 Tr EMC /OC /On BDC (B) Tj EMC ET';
     expect([flags(read(content)), flags(read(content, [], { optionalContent: 'ignore' }))]).toStrictEqual([
       [
         [true, undefined, false, 'none'],
@@ -1737,7 +1762,7 @@ describe('optional content', () => {
       extractText(
         loadDocument(
           textPdfBytes({
-            pages: [{ content: '/OC /On BDC BT /F1 10 Tf (A) Tj ET EMC', resources: RESOURCES }],
+            pages: [{ content: '/OC /On BDC BT /F1 10 Tf 100 200 Td (A) Tj ET EMC', resources: RESOURCES }],
             objects: [...FONTS, ...GROUPS],
             catalog: `/OCProperties<</OCGs[${groups}]/D<</ON[${Array.from({ length: on }, () => '120 0 R').join(' ')}]/AS[<</Event/Print/Category[${categories}]/OCGs[${groups}]>>]>>>>`,
           }),
@@ -1767,7 +1792,7 @@ describe('optional content', () => {
     const bytes = textPdfBytes({
       pages: [
         {
-          content: 'BT /F1 10 Tf /OC /A BDC (A) Tj EMC /OC /B BDC (B) Tj EMC /OC /C BDC (A) Tj EMC /OC /D BDC (B) Tj EMC ET',
+          content: 'BT /F1 10 Tf 100 200 Td /OC /A BDC (A) Tj EMC /OC /B BDC (B) Tj EMC /OC /C BDC (A) Tj EMC /OC /D BDC (B) Tj EMC ET',
           resources: `${FONT_RESOURCES}/Properties<</A 130 0 R/B 131 0 R/C 132 0 R/D 133 0 R>>`,
         },
       ],
@@ -1811,7 +1836,7 @@ describe('optional content', () => {
     const bytes = textPdfBytes({
       pages: [
         {
-          content: 'BT /F1 10 Tf /OC /A BDC (A) Tj EMC /OC /B BDC (B) Tj EMC /OC /C BDC (A) Tj EMC /OC /G BDC (B) Tj EMC /OC /V BDC (A) Tj EMC ET',
+          content: 'BT /F1 10 Tf 100 200 Td /OC /A BDC (A) Tj EMC /OC /B BDC (B) Tj EMC /OC /C BDC (A) Tj EMC /OC /G BDC (B) Tj EMC /OC /V BDC (A) Tj EMC ET',
           resources: `${FONT_RESOURCES}/Properties<</A 140 0 R/B 141 0 R/C 142 0 R/G 130 0 R/V 133 0 R>>`,
         },
       ],

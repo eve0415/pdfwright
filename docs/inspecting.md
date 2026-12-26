@@ -296,6 +296,7 @@ Each glyph is flagged `notdef`, `empty` (a Type 3 glyph that paints nothing) and
 - an empty glyph
 
 `covered`, `coreHidden` and `clip` say what the clip and later opaque fills of axis-aligned rectangles hide, and fills of other shapes, images and shadings are not considered.
+`coreHidden` also counts what the edge of the page hides, the `CropBox` reduced to the `MediaBox`.
 
 ### Optional content and renderer differences
 
@@ -361,7 +362,7 @@ The README example accepts the first page of a proof only when it matches the na
 
 ### Which glyphs are compared
 
-By default the glyphs compared are those that paint (or are empty Type 3 glyphs, which count as missing where they stand for text) and are not covered, not entirely hidden, not clipped out and not under a clip whose shape is unknown, and whose box's centre lies inside the CropBox clipped to the MediaBox (ISO 32000-1:2008, 14.11.2).
+By default the glyphs compared are those that paint (or are empty Type 3 glyphs, which count as missing where they stand for text) and are not covered, not entirely hidden, by the edge of the page included, not clipped out and not under a clip whose shape is unknown (ISO 32000-1:2008, 14.11.2).
 A visible glyph whose clip is unknown, as in a tiling pattern's cell or under a clip made of text, may still print, so it leaves the result `unverified` (`clip-unknown`), unless it is ignored white space.
 A later opaque rectangle or the CropBox that hides such a glyph takes it out of that list, except in a tiling pattern's cell, directly or in a form the cell draws, because the cell is painted again at other places.
 `select` replaces that choice, `clip-unknown` included, and `order` reads them in another layout.
@@ -402,7 +403,7 @@ It is `unverified`, which a person must check, when the texts agree only on weak
 - `variant-unverified`: only an ActualText span carries an intended variation selector.
 - `glyph-unchecked`: a Type 0 font with a `CIDFontType2` descendant embeds a TrueType program without a usable Unicode cmap, so nothing confirms which glyph a code shows.
 - `no-glyph-evidence`: an ActualText span none of whose glyphs is compared lies between compared glyphs.
-- `partly-hidden`: the clip or later opaque rectangles cut more than 0.1 em into compared glyphs.
+- `partly-hidden`: the clip, later opaque rectangles or the edge of the page cut more than 0.1 em into compared glyphs.
 - `clip-unknown`: visible glyphs that are not compared because their clip is unknown may print beside the compared text.
 - `page-incomplete`: some of the page's content could not be read, so what it would have drawn is unknown.
 

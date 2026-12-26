@@ -124,7 +124,8 @@ export interface PageGlyph {
   /** Whether later opaque fills of rectangles with sides parallel to the page axes cover the advance box where the clip shows it, tested at a 5 × 5 grid of points. Fills of other shapes, images and shadings are not considered. */
   readonly covered: boolean;
   /**
-   * How much of the glyph's ink box the clip or later opaque rectangle fills hide, tested at a 5 × 5 grid of points: `entirely`; `partly` when they cut more than CORE_BOX_TOLERANCE (0.1 em) into it from some side; otherwise `none`, as also where the clip's shape is unknown.
+   * How much of the glyph's ink box the clip, later opaque rectangle fills or the edge of the page hide, tested at a 5 × 5 grid of points: `entirely`; `partly` when they cut more than CORE_BOX_TOLERANCE (0.1 em) into it from some side; otherwise `none`, as also where the clip's shape is unknown.
+   * The edge of the page is the CropBox reduced to the MediaBox (ISO 32000-1:2008, 14.11.2.1); a glyph that reaches no more than CORE_BOX_TOLERANCE into it is hidden `entirely`, and a glyph in a tiling pattern's cell, whose place is unknown, is not tested against it.
    * The ink box is the bounding box of an embedded TrueType glyph or the d1 box of a Type 3 glyph, so that a cut through the blank part of a glyph's em, such as the space beside a punctuation mark, does not count.
    * Where the font gives no ink box (other font programs, d0 glyphs, glyphs without outlines, damaged programs), the core box stands in: the advance box limited, in horizontal writing, to the ideographic em box from 0.12 em below the baseline to 0.88 em above it, and in vertical writing to one em across the column centred on the glyph. An ascent above the em box and a Latin descender below 0.12 em lie outside it.
    */
@@ -263,6 +264,9 @@ const sourceOf = (sources: ReadonlyArray<ContentSource>, inPattern: boolean): Gl
   return { kind: 'page' };
 };
 
+/** Whether a tiling pattern's cell shows the glyph, directly or in a form the cell draws: the cell is replicated over the area painted (ISO 32000-1:2008, 8.7.3.1), so the glyph's place says nothing about where it prints. */
+export const inPatternCell = ({ source }: PageGlyph): boolean => source.kind === 'pattern' || (source.kind === 'form' && source.inPattern);
+
 // An MCID that cannot be read is reported as absent: the glyph is still shown.
 const mcidOf = (document: DocumentInternals, properties: MarkedContent['properties']): number | undefined => {
   try {
@@ -381,14 +385,30 @@ const coveredBy = (covers: CoverIndex, { quad, clip }: { quad: Quad; clip: Clip 
   return shown > 0;
 };
 
-// Whether some sampled point of the quad is hidden, when `hidden` is true, or shown, when it is false: a point outside the clip or under a fill is hidden. The points are tested in order up to the first that answers.
-const someSample = (covers: CoverIndex, clip: Clip, quad: Quad, hidden: boolean): boolean => {
+type Box = readonly [number, number, number, number];
+
+// 14.11.2.1: "The crop, bleed, trim, and art boxes shall not ordinarily extend beyond the boundaries of the media box. If they do, they are effectively reduced to their intersection with the media box."
+const visibleBox = ({ cropBox, mediaBox }: Pick<PageText, 'cropBox' | 'mediaBox'>): Box | undefined => {
+  if (cropBox === undefined || mediaBox === undefined) {
+    return cropBox ?? mediaBox;
+  }
+  return [Math.max(cropBox[0], mediaBox[0]), Math.max(cropBox[1], mediaBox[1]), Math.min(cropBox[2], mediaBox[2]), Math.min(cropBox[3], mediaBox[3])];
+};
+
+const inBox = ([left, bottom, right, top]: Box, x: number, y: number): boolean => x >= left && x <= right && y >= bottom && y <= top;
+
+// Whether the box holds the whole quad, as it holds the convex quad's corners.
+const boxHolds = (box: Box, [x0, y0, x1, y1, x2, y2, x3, y3]: Quad): boolean =>
+  inBox(box, x0, y0) && inBox(box, x1, y1) && inBox(box, x2, y2) && inBox(box, x3, y3);
+
+// Whether some sampled point of the quad is hidden, when `hidden` is true, or shown, when it is false, by `hides`. The points are tested in order up to the first that answers.
+const someSample = (quad: Quad, hides: (x: number, y: number) => boolean, hidden: boolean): boolean => {
   const [x0, y0, x1, y1, x2, y2, x3, y3] = quad;
   for (let row = 0; row < COVER_SAMPLES; row++) {
     for (let column = 0; column < COVER_SAMPLES; column++) {
       const x = sampleCoordinate(x0, x1, x2, x3, column, row);
       const y = sampleCoordinate(y0, y1, y2, y3, column, row);
-      if ((clip.classifyPoint(x, y) === 'outside' || covers.hides(x, y)) === hidden) {
+      if (hides(x, y) === hidden) {
         return true;
       }
     }
@@ -396,13 +416,17 @@ const someSample = (covers: CoverIndex, clip: Clip, quad: Quad, hidden: boolean)
   return false;
 };
 
-// How much of a quad the clip or the fills added to the index hide, at the same grid of points as covers are tested.
-// The core box is entirely hidden when every point is; partly when a point of the box inset by CORE_BOX_TOLERANCE is, so that a cut must reach that deep from some side.
-const hiddenPart = (covers: CoverIndex, { core, inner, clip }: { core: Quad; inner: Quad; clip: Clip }): PageGlyph['coreHidden'] => {
-  if (!someSample(covers, clip, core, false)) {
+// How much of a quad the clip, the fills added to the index or the edge of the page hide, at the same grid of points as covers are tested; `box` is the page's visible box where it cuts the core box, and undefined where it does not.
+// The core box is entirely hidden when every point is, or when no point of the box inset by CORE_BOX_TOLERANCE lies within the page, so that a glyph set just past the edge does not count as showing; partly when a point of the box inset by CORE_BOX_TOLERANCE is, so that a cut must reach that deep from some side.
+const hiddenPart = (covers: CoverIndex, { core, inner, clip, box }: { core: Quad; inner: Quad; clip: Clip; box: Box | undefined }): PageGlyph['coreHidden'] => {
+  if (box !== undefined && !someSample(inner, (x, y) => !(x > box[0] && x < box[2] && y > box[1] && y < box[3]), false)) {
     return 'entirely';
   }
-  return someSample(covers, clip, inner, true) ? 'partly' : 'none';
+  const hides = (x: number, y: number): boolean => (box !== undefined && !inBox(box, x, y)) || clip.classifyPoint(x, y) === 'outside' || covers.hides(x, y);
+  if (!someSample(core, hides, false)) {
+    return 'entirely';
+  }
+  return someSample(inner, hides, true) ? 'partly' : 'none';
 };
 
 // The first contributing show's font supplies the evidence for its key.
@@ -843,12 +867,12 @@ class TextCollector {
   }
 
   /**
-   * The glyphs, each marked covered when opaque rectangle fills after it cover its box, and with how much of its core box the clip and those fills hide; covers come in content order.
+   * The glyphs, each marked covered when opaque rectangle fills after it cover its box, and with how much of its core box the clip, those fills and the edge of the page's visible box hide; covers come in content order.
    * A glyph marked so is replaced in the collector's own array, so that no copy of the array or of a record is held beside it; what the index of fills adds is taken through `held` and given back once the glyphs are marked.
    */
-  markCoverage(covers: ReadonlyArray<CoverEvent>, held?: HeldCount): Array<PageGlyph> {
-    // Without clipping or covers, the glyphs keep their initial cover and core visibility fields.
-    if (covers.length === 0 && this.clips.every(clip => clip === Clip.NONE)) {
+  markCoverage(covers: ReadonlyArray<CoverEvent>, visible: Box | undefined, held?: HeldCount): Array<PageGlyph> {
+    // Without clipping or covers, and with every glyph within the page, the glyphs keep their initial cover and core visibility fields.
+    if (covers.length === 0 && this.clips.every(clip => clip === Clip.NONE) && this.glyphs.every((glyph, at) => this.cutBy(visible, glyph, at) === undefined)) {
       return this.glyphs;
     }
     // The grid spans the core boxes as well as the advance boxes, since a glyph's ink box, which hiddenPart samples, can reach past its advance box.
@@ -858,14 +882,20 @@ class TextCollector {
     }
     const index = new CoverIndex(bounds, this.glyphs.length, held);
     try {
-      this.markWith(index, covers);
+      this.markWith(index, covers, visible);
     } finally {
       index.releaseHeld();
     }
     return this.glyphs;
   }
 
-  private markWith(index: CoverIndex, covers: ReadonlyArray<CoverEvent>): void {
+  // The page's visible box where it cuts the core box of the glyph at an index; undefined where it does not, or where a tiling pattern's cell leaves the glyph's place unknown.
+  private cutBy(visible: Box | undefined, glyph: PageGlyph, at: number): Box | undefined {
+    const [core] = this.cores[at] ?? [];
+    return visible === undefined || core === undefined || inPatternCell(glyph) || boxHolds(visible, core) ? undefined : visible;
+  }
+
+  private markWith(index: CoverIndex, covers: ReadonlyArray<CoverEvent>, visible: Box | undefined): void {
     const result = this.glyphs;
     let next = covers.length - 1;
     // From the last glyph back, adding each fill before the glyphs shown ahead of it, so that each glyph is tested against the fills after it only.
@@ -881,7 +911,7 @@ class TextCollector {
         continue;
       }
       const covered = coveredBy(index, { quad: glyph.quad, clip });
-      const coreHidden = hiddenPart(index, { core, inner, clip });
+      const coreHidden = hiddenPart(index, { core, inner, clip, box: this.cutBy(visible, glyph, at) });
       if (covered || coreHidden !== 'none') {
         result[at] = { ...glyph, covered, coreHidden };
       }
@@ -1028,7 +1058,7 @@ const collectText = (
     const { cropBox, mediaBox } = boxesOf(parts, pageIndex, warnings);
     return {
       page: pageIndex,
-      glyphs: collector.markCoverage(covers, indexHeld),
+      glyphs: collector.markCoverage(covers, visibleBox({ cropBox, mediaBox }), indexHeld),
       fonts: collector.fonts(),
       actualText: collector.spans.spans,
       cropBox,

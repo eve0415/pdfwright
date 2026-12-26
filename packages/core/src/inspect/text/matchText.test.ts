@@ -414,7 +414,40 @@ describe('text matching', () => {
   });
 
   it('leaves out glyphs outside the CropBox', () => {
-    expect(statusOf({ texts: ['山', '田'], content: line(2), entries: '/CropBox[0 0 105 800]' }, '山')).toBe('match');
+    expect(statusOf({ texts: ['山', '田'], content: line(2), entries: '/CropBox[0 0 110 800]' }, '山')).toBe('match');
+  });
+
+  it('compares each glyph the edge of the page cuts, and leaves a match with one unverified', () => {
+    // 山 spans 100 to 110 and 田 110 to 120, so an edge at 114 shows the smaller part of 田 and one at 104 cuts 山 and hides 田.
+    const cuts = [
+      [114, '山田'],
+      [114, '山'],
+      [104, '山'],
+    ] as const;
+    const results = cuts.map(([edge, intended]) =>
+      summaryOf({ texts: ['山', '田'], content: line(2), entries: `/CropBox[0 0 ${String(edge)} 800]` }, intended),
+    );
+    expect(results).toStrictEqual([
+      ['unverified', '山田', [{ kind: 'partly-hidden', glyphs: [1] }]],
+      [
+        'mismatch',
+        '山田',
+        [
+          { kind: 'extra', found: '田', glyphs: [1] },
+          { kind: 'partly-hidden', glyphs: [1] },
+        ],
+      ],
+      ['unverified', '山', [{ kind: 'partly-hidden', glyphs: [0] }]],
+    ]);
+  });
+
+  it('says nothing of a space the edge of the page cuts unless white space is compared', () => {
+    // The space spans 110 to 120.
+    const proof = { texts: ['山', ' '], content: line(2), entries: '/CropBox[0 0 114 800]' };
+    expect([summaryOf(proof, '山'), summaryOf(proof, '山 ', { whitespace: 'exact' })]).toStrictEqual([
+      ['match', '山', []],
+      ['unverified', '山 ', [{ kind: 'partly-hidden', glyphs: [1] }]],
+    ]);
   });
 
   it('leaves out glyphs outside the MediaBox, to which a larger CropBox is reduced', () => {
