@@ -8,6 +8,7 @@ import type { OutlineFont } from '../drawFont.ts';
 import type { FontGlyph } from '../fontModel.ts';
 import type { FontSource } from '../fontValues.ts';
 import type { CffOutlines } from './cffOutlines.ts';
+import type { MissingFontReason } from './fontProvider.ts';
 import type { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 import type { CmapLookup } from './trueTypeGlyphs.ts';
@@ -64,17 +65,10 @@ export const OUTLINE_STEP_BYTES = 16;
 
 /**
  * Why a glyph cannot be drawn from the font's program:
- * - `not-embedded`: the font descriptor holds no font program, as for the standard 14 fonts;
- * - `type1`: the program is a Type 1 program (FontFile), which is not read;
- * - `cff2`: the program has CFF2 outlines, which are not read;
- * - `unsupported-program`: the program is of another kind or uses a feature that is not read, such as a synthetic CFF font, the predefined Expert charsets or encoding, a FontFile3 stream that starts as neither an sfnt nor CFF under a Subtype other than Type1C, CIDFontType0C and OpenType, a TrueType program with neither a cmap subtable that is read nor post names, or a program read in place of a Type 0 font's that is not a CID-keyed CFF program;
- * - `damaged`: the program, the object or stream that holds it, the cmap table a code that selects no glyph is looked up in, or the glyph's charstring or glyf entry cannot be read;
+ * - a MissingFontReason, which for one glyph also gives `unsupported-program` for the predefined Expert charsets or encoding, or a TrueType program with neither a cmap subtable that is read nor post names, and `damaged` for the cmap table a code that selects no glyph is looked up in, or the glyph's charstring or glyf entry;
  * - `cid-unknown`: the code's CID depends on a predefined CMap that was not supplied.
  */
-export type CannotDrawReason = 'not-embedded' | 'type1' | 'cff2' | 'unsupported-program' | 'damaged' | 'cid-unknown';
-
-/** Why a font's program as a whole cannot be drawn: a CannotDrawReason other than `cid-unknown`, which concerns one code, with `damaged` meaning that the program or the object or stream that holds it cannot be read. */
-export type ProgramCannotDrawReason = Exclude<CannotDrawReason, 'cid-unknown'>;
+export type CannotDrawReason = MissingFontReason | 'cid-unknown';
 
 /** The reason of the ParseError or UnsupportedFeatureError that made a program or a glyph one that cannot be drawn, as `errorReason` gives it: present only when such an error with a reason was caught, so never for a program that is not embedded, a Type 1 program, or one refused without an error, such as an OpenType program whose only outlines are a CFF2 table. */
 export type CannotDrawErrorReason = ParseReason | UnsupportedFeatureReason;
@@ -87,7 +81,7 @@ export type CannotDrawErrorReason = ParseReason | UnsupportedFeatureReason;
  */
 export type ProgramStatus =
   | { readonly kind: 'drawable' }
-  | { readonly kind: 'cannot-draw'; readonly reason: ProgramCannotDrawReason; readonly detail: string; readonly errorReason?: CannotDrawErrorReason }
+  | { readonly kind: 'cannot-draw'; readonly reason: MissingFontReason; readonly detail: string; readonly errorReason?: CannotDrawErrorReason }
   | { readonly kind: 'not-kept'; readonly detail: string };
 
 /**
@@ -155,14 +149,14 @@ type Program =
   | { readonly kind: 'truetype'; readonly outlines: TrueTypeOutlines; readonly tables: (tag: string) => Uint8Array | undefined }
   | {
       readonly kind: 'none';
-      readonly reason: ProgramCannotDrawReason;
+      readonly reason: MissingFontReason;
       readonly detail: string;
       readonly offset: number | undefined;
       readonly errorReason?: CannotDrawErrorReason;
     }
   | { readonly kind: 'not-kept'; readonly detail: string };
 
-const none = (reason: ProgramCannotDrawReason, detail: string, offset?: number, errorReason?: CannotDrawErrorReason): Program => ({
+const none = (reason: MissingFontReason, detail: string, offset?: number, errorReason?: CannotDrawErrorReason): Program => ({
   kind: 'none',
   reason,
   detail,

@@ -1,20 +1,18 @@
-import type { CannotDrawReason } from './fontOutlines.ts';
-
 /**
  * Why a font's own program cannot be drawn, as `MissingFont.reason` gives it to `fontProvider`:
  * - `not-embedded` — The font descriptor holds no font program, as for the standard 14 fonts.
  * - `type1` — The program is a Type 1 program (FontFile), which is not read.
  * - `cff2` — The program has CFF2 outlines, which are not read.
- * - `unsupported-program` — The program is of another kind, or uses a feature that is not read.
+ * - `unsupported-program` — The program is of another kind, such as a FontFile3 stream that starts as neither an sfnt nor CFF under a Subtype other than Type1C, CIDFontType0C and OpenType, or uses a feature that is not read, such as a synthetic CFF font; or a program read in place of a Type 0 font's is not a CID-keyed CFF program.
  * - `damaged` — The program, or the object or stream that holds it, cannot be read.
  */
-export type MissingFontReason = Exclude<CannotDrawReason, 'cid-unknown'>;
+export type MissingFontReason = 'not-embedded' | 'type1' | 'cff2' | 'unsupported-program' | 'damaged';
 
 /**
  * A font whose program cannot be drawn, as renderPage asks `fontProvider` for a program to draw it from:
  * - `name`: the font's BaseFont, undefined when absent;
  * - `subtype`: the font dictionary's Subtype, such as `Type1`, `TrueType` or `Type0`;
- * - `reason`: why its own program cannot be drawn: `not-embedded` (no program), `type1` (a Type 1 program, which is not read), `cff2` (CFF2 outlines, which are not read), `unsupported-program` (another kind of program, or a feature of one that is not read), or `damaged` (the program as a whole cannot be read);
+ * - `reason`: why its own program cannot be drawn (MissingFontReason);
  * - `flags`: the font descriptor's Flags (ISO 32000-1:2008, 9.8.2), undefined without a descriptor or Flags entry;
  * - `ordering`: for a Type 0 font, the Ordering of its descendant's CIDSystemInfo (9.7.3), such as `Japan1`.
  */

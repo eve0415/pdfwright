@@ -6,7 +6,8 @@ import type { SyntheticCffGlyph, SyntheticCffOptions } from '../../testing/synth
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
 import type { OutlineFont } from '../drawFont.ts';
 import type { FontGlyph, FontModel } from '../fontModel.ts';
-import type { CannotDrawErrorReason, CannotDrawReason, FontOutlines, GlyphOutlineResult, ProgramCannotDrawReason, ProgramStatus } from './fontOutlines.ts';
+import type { CannotDrawErrorReason, CannotDrawReason, FontOutlines, GlyphOutlineResult, ProgramStatus } from './fontOutlines.ts';
+import type { MissingFontReason } from './fontProvider.ts';
 import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -1016,7 +1017,7 @@ describe('the work counter', () => {
 // A program status with its cannot-draw and not-kept details, which are prose, left out.
 type StatusSummary =
   | { readonly kind: 'drawable' }
-  | { readonly kind: 'cannot-draw'; readonly reason: ProgramCannotDrawReason; readonly errorReason?: CannotDrawErrorReason }
+  | { readonly kind: 'cannot-draw'; readonly reason: MissingFontReason; readonly errorReason?: CannotDrawErrorReason }
   | { readonly kind: 'not-kept' };
 
 const statusSummary = (status: ProgramStatus): StatusSummary => {
@@ -1052,7 +1053,7 @@ const readingOfLoaded = (loaded: Loaded, shown: Uint8Array | string, replacement
 const twice = (status: StatusSummary): readonly [StatusSummary, StatusSummary] => [status, status];
 
 const DRAWABLE = { kind: 'drawable' } as const;
-const refused = (reason: ProgramCannotDrawReason, errorReason?: CannotDrawErrorReason): StatusSummary => ({
+const refused = (reason: MissingFontReason, errorReason?: CannotDrawErrorReason): StatusSummary => ({
   kind: 'cannot-draw',
   reason,
   ...errorReasonEntry(errorReason),
