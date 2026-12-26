@@ -54,7 +54,7 @@ describe('document comparison: pages and boxes', () => {
     ]);
     expect(compareDocuments(loadDocument(twoPages), onePage, { include: ['pages', 'boxes'] }).differences).toStrictEqual([
       { kind: 'page-count', a: 2, b: 1 },
-      { kind: 'page-box', page: 0, box: 'Rotate', a: { value: 0, explicit: true }, b: { value: 180, explicit: true } },
+      { kind: 'page-setting', page: 0, entry: 'Rotate', a: 0, b: 180 },
     ]);
   });
 
@@ -356,13 +356,7 @@ const onePage = (page: string, pages = ''): Uint8Array =>
     { number: 5, body: streamBody('', '1 1 m S') },
   ]);
 
-const userUnit = (a: number, b: number): PdfDifference => ({
-  kind: 'page-box',
-  page: 0,
-  box: 'UserUnit',
-  a: { value: a, explicit: true },
-  b: { value: b, explicit: true },
-});
+const userUnit = (a: number, b: number): PdfDifference => ({ kind: 'page-setting', page: 0, entry: 'UserUnit', a, b });
 
 const font = (body: string): Uint8Array =>
   pdf([
@@ -635,6 +629,9 @@ const swapped = (difference: PdfDifference): PdfDifference => {
       return { ...difference, a: difference.b, b: difference.a };
     }
     case 'page-box': {
+      return { ...difference, a: difference.b, b: difference.a };
+    }
+    case 'page-setting': {
       return { ...difference, a: difference.b, b: difference.a };
     }
     case 'page-resources': {

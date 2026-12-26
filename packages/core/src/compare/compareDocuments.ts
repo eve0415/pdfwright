@@ -103,10 +103,10 @@ const compareBoxes = (page: number, [left, right]: readonly [EffectiveBoxes, Eff
     }
   }
   if (left.rotate !== right.rotate) {
-    differences.push({ kind: 'page-box', page, box: 'Rotate', a: { value: left.rotate, explicit: true }, b: { value: right.rotate, explicit: true } });
+    differences.push({ kind: 'page-setting', page, entry: 'Rotate', a: left.rotate, b: right.rotate });
   }
   if (left.userUnit !== right.userUnit) {
-    differences.push({ kind: 'page-box', page, box: 'UserUnit', a: { value: left.userUnit, explicit: true }, b: { value: right.userUnit, explicit: true } });
+    differences.push({ kind: 'page-setting', page, entry: 'UserUnit', a: left.userUnit, b: right.userUnit });
   }
 };
 

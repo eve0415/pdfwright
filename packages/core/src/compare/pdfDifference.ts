@@ -9,10 +9,10 @@ export interface ValueSummary {
   readonly text: string;
 }
 
-/** A compared box or rotation value with whether it was explicit rather than inherited or defaulted under ISO 32000-1:2008, 7.7.3.3, Table 30. */
+/** One side of a compared page box under ISO 32000-1:2008, 7.7.3.3, Table 30. */
 export interface BoxValue {
-  readonly value: ReadonlyArray<number> | number;
-  /** For boxes: whether the page or an ancestor sets it rather than a default applying. */
+  readonly value: ReadonlyArray<number>;
+  /** Whether the page, or an ancestor the box is inherited from, sets it rather than a default applying. */
   readonly explicit: boolean;
 }
 
@@ -33,7 +33,9 @@ export interface FontIdentity {
 /** A typed difference in page count, boxes, content, resources, fonts, page-piece data, attributes, or readability; `compareDocuments` reports these rather than throwing for each mismatch under ISO 32000-1:2008, 7.7 and 14.5. */
 export type PdfDifference =
   | { readonly kind: 'page-count'; readonly a: number; readonly b: number }
-  | { readonly kind: 'page-box'; readonly page: number; readonly box: BoxName | 'Rotate' | 'UserUnit'; readonly a: BoxValue; readonly b: BoxValue }
+  | { readonly kind: 'page-box'; readonly page: number; readonly box: BoxName; readonly a: BoxValue; readonly b: BoxValue }
+  /** A page's Rotate or UserUnit that differs, as the value each page is shown with, whether it sets one or a default applies. */
+  | { readonly kind: 'page-setting'; readonly page: number; readonly entry: 'Rotate' | 'UserUnit'; readonly a: number; readonly b: number }
   | {
       readonly kind: 'page-content';
       readonly page: number;
