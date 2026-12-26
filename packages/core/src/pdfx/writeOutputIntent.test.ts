@@ -11,6 +11,7 @@ import other from '../../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
 import { pdfDate } from '../date/pdfDate.ts';
 import { createBudget } from '../document/budget.ts';
 import { internalsOf } from '../document/documentInternals.ts';
+import { documentVersion } from '../document/documentVersion.ts';
 import { pageResource } from '../document/inspectSaved.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { createDocument } from '../document/pdfDocument.ts';
@@ -30,6 +31,7 @@ import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdf
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { iccProfileBytes } from '../testing/iccProfileBytes.ts';
+import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { checkPdfX4 } from './checkPdfX4.ts';
@@ -135,6 +137,11 @@ const same = (left: Uint8Array, right: Uint8Array): readonly [number, boolean] =
 const producerOf = (document: LoadedDocument): string | undefined => {
   const value = readMetadata(document).info?.values.get('Producer');
   return value?.kind === 'text' ? value.text : undefined;
+};
+
+const documentVersionOf = (document: LoadedDocument): number | undefined => {
+  const internals = internalsOf(document);
+  return internals === undefined ? undefined : inOperation(() => documentVersion(internals));
 };
 
 const versionLowered = (document: LoadedDocument): boolean => document.save().warnings.some(warning => warning.code === 'version-lowered');
@@ -322,12 +329,14 @@ describe('gts pdfx output intent', () => {
     expect(textOf(intentOf(document), 'Info')).toBe(kept ? 'Kept' : 'FOGRA39');
   });
 
-  // A PDF 2.0 file that PDF/X lowers to 1.6 holds the text strings of a PDF 1.6 file from then on, before and after it is saved, so an Info Producer stored as the bytes 239, 187, 191 and P reads ï»¿P (ISO 32000-1:2008, 7.9.2.2).
+  // A PDF 2.0 file that PDF/X lowers to 1.6 holds the text strings of a PDF 1.6 file from then on, before and after it is saved, where the bytes 239, 187 and 191 are the characters ï»¿ (ISO 32000-1:2008, 7.9.2.2), so its UTF-8 text is rewritten, while in a file of an earlier version those characters are the text.
   it.each([
-    ['a 2.0 header', '2.0', '', true, 'ï»¿P'],
-    ['a 1.7 header and catalog Version 2.0', '1.7', '/Version/2.0', true, 'ï»¿P'],
+    ['a 2.0 header', '2.0', '', true, 'P'],
+    ['a 1.7 header and catalog Version 2.0', '1.7', '/Version/2.0', true, 'P'],
+    ['a 1.7 header and an indirect catalog Version 2.0', '1.7', '/Version 5 0 R', true, 'P'],
     ['a 2.0 header with pdfx false', '2.0', '', false, 'P'],
-  ])('reads Info text as the saved file does once the intent is written, for %s', (_name, header, version, pdfx, producer) => {
+    ['a 1.7 header', '1.7', '', true, 'ï»¿P'],
+  ])('keeps the text of Info once the intent is written, for %s', (_name, header, version, pdfx, producer) => {
     const document = loadDocument(
       buildPdf(
         [
@@ -338,6 +347,7 @@ describe('gts pdfx output intent', () => {
               { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
               { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>>>' },
               { number: 4, body: '<</Producer<EFBBBF50>>>' },
+              { number: 5, body: '/2.0' },
             ],
             trailer: '/Root 1 0 R/Info 4 0 R',
           },
@@ -346,14 +356,15 @@ describe('gts pdfx output intent', () => {
       ).bytes,
     );
     writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
-    expect([producerOf(document), producerOf(loadDocument(document.save().toBytes()))]).toStrictEqual([producer, producer]);
+    const saved = loadDocument(document.save().toBytes());
+    expect([producerOf(document), producerOf(saved), documentVersionOf(saved)]).toStrictEqual([producer, producer, pdfx ? 16 : 20]);
   });
 
-  // In the PDF 1.6 file that PDF/X lowering leaves, an identifier stored as the bytes 239, 187, 191 and FOGRA39 reads ï»¿FOGRA39 (ISO 32000-1:2008, 7.9.2.2), another condition, so its UTF-8 Info is replaced rather than kept as bytes the lowered file reads as PDFDocEncoding.
+  // An identifier stored as UTF-8 names the condition it reads as in the PDF 2.0 file (ISO 32000-2:2020, 7.9.2.2), so its descriptions are kept, in an encoding that PDF 1.6 has.
   it.each([
     ['a 2.0 header', '2.0', false],
     ['a 1.7 header and catalog Version 2.0', '1.7', true],
-  ])('replaces the descriptions of an identifier stored in UTF-8 when PDF/X lowers %s', (_name, header, catalogVersion) => {
+  ])('keeps the descriptions of an identifier stored in UTF-8 when PDF/X lowers %s', (_name, header, catalogVersion) => {
     const document = loadDocument(base(header).bytes);
     if (catalogVersion) {
       setCatalogEntry(document, 'Version', pdfName('2.0'));
@@ -369,7 +380,7 @@ describe('gts pdfx output intent', () => {
     document.set(intents.items[0], pdfDictionary(intent));
     writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });
     const saved = document.save().toBytes();
-    expect([new TextDecoder().decode(saved.subarray(0, 8)), textOf(intentOf(loadDocument(saved)), 'Info')]).toStrictEqual(['%PDF-1.6', 'FOGRA39']);
+    expect([new TextDecoder().decode(saved.subarray(0, 8)), textOf(intentOf(loadDocument(saved)), 'Info')]).toStrictEqual(['%PDF-1.6', '日本語']);
   });
 
   it('embeds unchanged profile bytes and lowers a 1.7 header', () => {

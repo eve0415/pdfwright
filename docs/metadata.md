@@ -118,7 +118,7 @@ Language escapes are removed and listed in `languages`, and `replaced` counts th
 It reads the document's version only for bytes that start with `EF BB BF`: a catalog `Version` that cannot be read counts as absent, a limit that refuses the read throws its `ResourceLimitError`, and other bytes charge nothing.
 Bytes that are not a `Uint8Array` throw `InvalidArgumentError`.
 
-`checkPdfX4` and `writeGtsPdfxOutputIntent` read output intent text the same way, except that with PDF/X version lowering (the default) `writeGtsPdfxOutputIntent` compares a kept intent's identifier as PDF 1.6 reads text strings, as PDFDocEncoding after `EF BB BF`.
+`checkPdfX4` and `writeGtsPdfxOutputIntent` read output intent text the same way. When `writeGtsPdfxOutputIntent` lowers a PDF 2.0 file for PDF/X, it [rewrites the text stored as UTF-8](colour-and-pdfx.md#pdf-version), so that it reads the same afterwards.
 
 ## Writing metadata with `setMetadata`
 

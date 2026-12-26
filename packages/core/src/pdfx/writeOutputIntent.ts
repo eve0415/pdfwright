@@ -17,13 +17,14 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
-import { pdfTextString, decodeTextString } from '../metadata/documentInfo.ts';
+import { PDF_2_0, pdfTextString, decodeTextString } from '../metadata/documentInfo.ts';
 import { latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries, pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { mustPropagate } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 
 import { registeredPrintingConditions } from './printingConditions.ts';
+import { rewriteUtf8Text } from './rewriteUtf8Text.ts';
 
 /** Embeds a CMYK output profile and printing-condition identifier; conflicting intents are refused and PDF/X version handling defaults on, with ValidationError reasons `output-intent-conflict`, `color-space`, or, when lowering the version for PDF/X, `pdf-extensions` under ISO 32000-1:2008, 14.11.5, Table 365. */
 export interface OutputIntentOptions {
@@ -39,7 +40,7 @@ export interface OutputIntentOptions {
   readonly registryName?: string;
   /** Whether to refuse or replace a conflicting intent; defaults to refuse. */
   readonly existing?: 'refuse' | 'replace';
-  /** Whether to write PDF version 1.6 in place of a higher catalog Version and header version, for PDF/X-4, refusing a catalog with Extensions; defaults to true. */
+  /** Whether to write PDF version 1.6 in place of a higher catalog Version and header version, for PDF/X-4, rewriting the text strings a PDF 2.0 file stores as UTF-8 as UTF-16BE and refusing a catalog with Extensions; defaults to true. */
   readonly pdfx?: boolean;
 }
 
@@ -68,7 +69,7 @@ interface ReadExistingInput {
   readonly catalog: PdfDictionaryEntries;
   readonly destination: IccProfile;
   readonly replacement: boolean;
-  /** The PDF version as which a kept intent's identifier is read, which decides how its text string is decoded. */
+  /** The PDF version of the document, which decides how the text string of a kept intent's identifier is decoded. */
   readonly version: number;
 }
 
@@ -170,6 +171,8 @@ interface Prepared {
   readonly catalog: PdfDictionaryEntries;
   readonly condition: PrintingCondition | undefined;
   readonly existing: ReadonlyArray<ExistingIntent>;
+  /** The PDF version of the document before the call lowers it. */
+  readonly version: number;
 }
 
 // pdfTextString writes ASCII or UTF-16BE, which every PDF version reads alike, so text is compared as it reads back once written, as checkPdfX4 reads it.
@@ -212,10 +215,9 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
   if (options.pdfx !== false && catalog.entries.has(key('Extensions'))) {
     throw new ValidationError('PDF extensions prevent PDF/X-4 version lowering', 'pdf-extensions');
   }
-  // With PDF/X version lowering, the identifier is compared as PDF 1.6, the version lowering writes, reads text strings (ISO 32000-1:2008, 7.9.2.2), so that descriptions stored as UTF-8 are not kept where the lowered file reads them as PDFDocEncoding.
-  const version = options.pdfx === false ? documentVersion(internals) : Math.min(documentVersion(internals), 16);
+  const version = documentVersion(internals);
   const existing = readExisting({ internals, catalog: catalog.entries, destination, replacement: options.existing === 'replace', version });
-  return { internals, root, catalog: catalog.entries, condition, existing };
+  return { internals, root, catalog: catalog.entries, condition, existing, version };
 };
 
 interface NewEntriesInput {
@@ -262,7 +264,7 @@ interface PlaceInput {
 }
 
 const place = ({ document, prepared, sameGts, removed, profile, options }: PlaceInput): boolean => {
-  const { catalog, root, existing, internals, condition } = prepared;
+  const { catalog, root, existing, internals, condition, version } = prepared;
   const unparsed = unparsedBehind(internals, removed);
   const entries = newEntries({ options, condition, sameGts, profile });
   const intentReference = sameGts?.reference;
@@ -278,7 +280,7 @@ const place = ({ document, prepared, sameGts, removed, profile, options }: Place
     }
   }
   catalog.set(key('OutputIntents'), pdfArray(items));
-  const catalogVersion = nameOf(catalog.get(key('Version')));
+  const catalogVersion = nameOf(internals.objects.deref(catalog.get(key('Version'))));
   const catalogLowered = options.pdfx !== false && catalogVersion !== undefined && versionNumber(catalogVersion) > 16;
   if (catalogLowered) {
     catalog.set(key('Version'), pdfName('1.6'));
@@ -312,6 +314,10 @@ const place = ({ document, prepared, sameGts, removed, profile, options }: Place
     if (!reachable.has(reference.objectNumber)) {
       remove(reference);
     }
+  }
+  // The version lowering writes is one that reads a string stored as UTF-8 as PDFDocEncoding (ISO 32000-1:2008, 7.9.2.2).
+  if (options.pdfx !== false && version >= PDF_2_0) {
+    rewriteUtf8Text(internals, reachable);
   }
   return catalogLowered;
 };

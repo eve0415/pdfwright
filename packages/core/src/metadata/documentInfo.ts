@@ -3,6 +3,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 
 import { pdfDateObject } from '../date/pdfDate.ts';
+import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pdfDocEncodingUnicode } from '../font/encoding/simpleEncodings.ts';
@@ -275,6 +276,41 @@ const readUtf8 = (bytes: Uint8Array): TextString => {
 /** Whether a text string starts with the bytes 239, 187 and 191, the only strings `decodeTextString` reads differently by version. */
 export const utf8Marked = (bytes: Uint8Array): boolean => bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
 
+/** The UTF-16BE text string that every PDF version reads as PDF 2.0 reads `bytes`, a text string `utf8Marked` finds: language escapes stay, and each ill-formed sequence becomes U+FFFD. */
+export const utf16FromUtf8 = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
+  // Each byte after the 3-byte marker gives at most one code unit.
+  const result = allocateBytes(2 * (bytes.length - 2), 'the bytes of a text string in UTF-16BE');
+  let length = 0;
+  const push = (unit: number): void => {
+    result[length++] = Math.floor(unit / 256);
+    result[length++] = unit % 256;
+  };
+  push(0xfe_ff);
+  let index = 3;
+  while (index < bytes.length) {
+    const escape = languageEscape(bytes, index, 1);
+    if (escape !== undefined) {
+      const codes = bytes.subarray(index + 1, escape.end - 1);
+      push(ESCAPE);
+      result.set(codes, length);
+      length += codes.length;
+      push(ESCAPE);
+      index = escape.end;
+      continue;
+    }
+    const { code = 0xff_fd, end } = utf8Sequence(bytes, index);
+    if (code > 0xff_ff) {
+      const scalar = code - 0x1_00_00;
+      push(0xd8_00 + Math.floor(scalar / 1024));
+      push(0xdc_00 + (scalar % 1024));
+    } else {
+      push(code);
+    }
+    index = end;
+  }
+  return result.slice(0, length);
+};
+
 const readPdfDoc = (bytes: Uint8Array): TextString => {
   const text = new TextBuffer();
   let replaced = 0;
@@ -288,7 +324,8 @@ const readPdfDoc = (bytes: Uint8Array): TextString => {
   return { text: text.text(), encoding: 'pdfdoc', languages: [], replaced };
 };
 
-const PDF_2_0 = 20;
+/** The first version that has text strings in UTF-8, as `versionNumber` writes it. */
+export const PDF_2_0 = 20;
 
 /**
  * Decodes a text string as a file of PDF version `version`, as `versionNumber` writes it, holds it: UTF-16BE after the bytes 254 and 255, and from PDF 2.0 UTF-8 after the bytes 239, 187 and 191, each with language escapes removed, and PDFDocEncoding through Annex D otherwise.
