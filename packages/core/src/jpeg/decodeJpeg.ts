@@ -27,7 +27,15 @@ import {
   restartDue,
   scanBlocks,
 } from './jpegCoefficients.ts';
-import { assembleIccProfile, isExifSegment, isIccSegment, readExifOrientation, readIccChunk } from './jpegMetadata.ts';
+import {
+  assembleIccProfile,
+  isExifSegment,
+  isIccSegment,
+  readAdobeTransform,
+  readExifOrientation,
+  readIccChunk,
+  readJfifMajorVersion,
+} from './jpegMetadata.ts';
 import { decodeProgressiveScan } from './jpegProgressive.ts';
 import { buildHuffmanTable, byte, entropyReader, invalid, segment, word, ZIGZAG } from './jpegSyntax.ts';
 
@@ -1032,11 +1040,10 @@ const parseHeaderSegment = (input: {
   readonly tolerant: boolean;
 }): void => {
   const { state, data, marker, bounds, tolerant } = input;
-  // JFIF 1.02: an APP0 segment whose identifier is "JFIF\0" gives the version's major and minor bytes after it, within 14 bytes of fixed fields; libjpeg reads the version from every such segment, between scans too.
-  const jfif = [74, 70, 73, 70, 0];
-  if (marker === 0xe0 && bounds.end - bounds.start >= 14 && jfif.every((value, index) => byteAt(data, bounds.start + index) === value)) {
+  // libjpeg reads the version from every JFIF segment, between scans too.
+  const major = marker === 0xe0 ? readJfifMajorVersion(data, bounds) : undefined;
+  if (major !== undefined) {
     state.jfif = true;
-    const major = byte(data, bounds.start + 5);
     if (major !== 1) {
       state.unexpectedJfifMajorVersion ??= major;
     }
@@ -1060,11 +1067,11 @@ const parseHeaderSegment = (input: {
   } else if (marker >= 0xe0 && marker <= 0xef && state.scans.length > 0) {
     // The colour transform, ICC profile and orientation are those the headers before the first scan give; an application segment between scans is skipped.
   } else if (marker === 0xee) {
-    const adobe = [65, 100, 111, 98, 101];
-    if (bounds.end - bounds.start >= 12 && adobe.every((value, index) => byteAt(data, bounds.start + index) === value)) {
+    const transform = readAdobeTransform(data, bounds);
+    if (transform !== undefined) {
       // Adobe Technical Note #5116: the transform flag is 0, 1 or 2. A later APP14 segment replaces an earlier one's flag, as in libjpeg, so an unknown flag is refused where it is read.
-      state.adobeColorTransform = byte(data, bounds.start + 11);
-      if (state.adobeColorTransform > 2) {
+      state.adobeColorTransform = transform;
+      if (transform > 2) {
         unsupported('jpeg-color-transform');
       }
     }
