@@ -5,14 +5,13 @@ import type { PaintGlyph } from '@pdfwright/core/inspect';
 
 import { compose } from './transform.ts';
 
-// The subpaths of a glyph's outline in glyph space mapped by `matrix`, each closed by `h` as GlyphOutline closes every one; a subpath without a segment encloses nothing and is left out.
-const subpathsOf = ({ segments: letters, points }: GlyphOutline, [a, b, c, d, e, f]: AffineMatrix, subpaths: Array<Subpath>): void => {
+/** The subpaths of a glyph's outline, each point as `map` places it, added to `subpaths`; `GlyphOutline` closes every subpath with `h` and holds none without a segment. */
+export const outlineSubpaths = ({ segments: letters, points }: GlyphOutline, map: (x: number, y: number) => Point, subpaths: Array<Subpath>): void => {
   let at = 0;
   const next = (): Point => {
-    const x = points[at] ?? Number.NaN;
-    const y = points[at + 1] ?? Number.NaN;
+    const point = map(points[at] ?? Number.NaN, points[at + 1] ?? Number.NaN);
     at += 2;
-    return [a * x + c * y + e, b * x + d * y + f];
+    return point;
   };
   let start: Point = [0, 0];
   let segments: Array<Segment> = [];
@@ -30,10 +29,7 @@ const subpathsOf = ({ segments: letters, points }: GlyphOutline, [a, b, c, d, e,
       const control2 = next();
       segments.push({ kind: 'curve', control1, control2, to: next() });
     } else {
-      if (segments.length > 0) {
-        subpaths.push({ start, segments });
-      }
-      segments = [];
+      subpaths.push({ start, segments });
     }
   }
 };
@@ -61,31 +57,9 @@ export const glyphRefusal = (glyphs: ReadonlyArray<PaintGlyph> | undefined): Ref
   return undefined;
 };
 
-/** The control points of what `glyphGeometries` gives for the glyphs, counted from their outlines without mapping them: for each subpath with a segment, its start and 1, 2 or 3 for each line, quadratic or cubic curve. */
-export const glyphPoints = (glyphs: ReadonlyArray<PaintGlyph>): number => {
-  let total = 0;
-  for (const { outline } of glyphs) {
-    if (outline?.kind !== 'outline') {
-      continue;
-    }
-    let subpath = 0;
-    for (const letter of outline.path.segments) {
-      if (letter === 'm') {
-        subpath = 0;
-      } else if (letter === 'l') {
-        subpath += 1;
-      } else if (letter === 'q') {
-        subpath += 2;
-      } else if (letter === 'c') {
-        subpath += 3;
-      } else {
-        total += subpath === 0 ? 0 : subpath + 1;
-        subpath = 0;
-      }
-    }
-  }
-  return total;
-};
+/** The control points of what `glyphGeometries` gives for the glyphs, counted without mapping them: each pair of an outline's coordinates is one, a subpath's start or the end or a control point of a segment. */
+export const glyphPoints = (glyphs: ReadonlyArray<PaintGlyph>): number =>
+  glyphs.reduce((total, { outline }) => (outline?.kind === 'outline' ? total + outline.path.points.length / 2 : total), 0);
 
 /** Whether some glyph's outline encloses area. */
 export const glyphsEncloseArea = (glyphs: ReadonlyArray<PaintGlyph>): boolean => glyphs.some(hasSegment);
@@ -96,7 +70,8 @@ export const glyphGeometries = (glyphs: ReadonlyArray<PaintGlyph>, matrix: Affin
   for (const glyph of glyphs) {
     const subpaths: Array<Subpath> = [];
     if (glyph.outline?.kind === 'outline') {
-      subpathsOf(glyph.outline.path, compose(glyph.matrix, matrix), subpaths);
+      const [a, b, c, d, e, f] = compose(glyph.matrix, matrix);
+      outlineSubpaths(glyph.outline.path, (x, y) => [a * x + c * y + e, b * x + d * y + f], subpaths);
     }
     if (subpaths.length > 0) {
       geometries.push({ subpaths });
