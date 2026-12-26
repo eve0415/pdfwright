@@ -13,6 +13,7 @@ import { internalsOf, withDocumentOperation } from '../document/documentInternal
 import { fontHostOf } from '../document/fontRecord.ts';
 import { effectiveBoxes, inherited, ownBox } from '../document/loadedPage.ts';
 import { heapEstimate, syntaxLength } from '../document/objectStore.ts';
+import { RESOURCE_CATEGORIES } from '../document/resourceSharing.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -88,7 +89,7 @@ const T = pdfName('T').bytes;
 const KIDS = pdfName('Kids').bytes;
 
 // ISO 32000-1:2008, 7.8.3, Table 33: these resource categories hold dictionaries keyed by resource name.
-const RESOURCE_CATEGORIES = new Set(['ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'XObject', 'Font', 'Properties']);
+const NAME_MAPS: ReadonlySet<string> = new Set(RESOURCE_CATEGORIES);
 // ISO 32000-1:2008, 12.7.3.1, Table 220: the names allowed as FT values in field dictionaries.
 const FIELD_TYPES = new Set(['Btn', 'Tx', 'Ch', 'Sig']);
 // ISO 32000-1:2008, Table 153: the entries that link an outline item to its parent and siblings and to its children.
@@ -378,7 +379,7 @@ interface CopyRoot {
 }
 
 const entryRole = (entries: PdfDictionaryEntries, role: CopyRole, key: Uint8Array, resourceOwners: ReadonlySet<PdfDictionaryEntries>): CopyRole => {
-  if (role === 'resources' && RESOURCE_CATEGORIES.has(latin1(key))) {
+  if (role === 'resources' && NAME_MAPS.has(latin1(key))) {
     return 'name-map';
   }
   return role === 'value' && resourceOwners.has(entries) && latin1(key) === 'Resources' ? 'resources' : 'value';

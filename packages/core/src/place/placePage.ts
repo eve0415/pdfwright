@@ -18,7 +18,7 @@ import { selectedGroups } from '../content/optionalContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { versionWithCatalog } from '../document/documentVersion.ts';
 import { formRecordsOf } from '../document/formRecord.ts';
-import { createInheritedCache, inherited, readPlacementBoxes } from '../document/loadedPage.ts';
+import { createInheritedCache, inherited, isBoxName, readPlacementBoxes } from '../document/loadedPage.ts';
 import { pageGeometry } from '../document/pageGeometry.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -47,12 +47,11 @@ import { preparePageCopy } from './copyPage.ts';
 import { layerFilterBudget } from './filterLayers.ts';
 import { listedGroups, prepareOptionalContent, registerOptionalContent } from './mergeOptionalContent.ts';
 import { chargedNameText, oncePerObject } from './oncePerObject.ts';
-import { placementHostFor, placementHostOf } from './placementHost.ts';
+import { copiedValue, placementHostFor, placementHostOf } from './placementHost.ts';
 import { placeSelection } from './selectedLayers.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
 const groupPolicies: ReadonlySet<string> = new Set(['isolated', 'as-page', 'none']);
-const boxNames = new Set<BoxName>(['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox']);
 const TYPE = key('Type');
 const SUBTYPE = key('Subtype');
 const GROUP = key('Group');
@@ -213,13 +212,7 @@ interface Copies {
   readonly at: PageCopy['at'];
 }
 
-const deref = (page: Copies, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
-  if (value?.kind !== 'reference') {
-    return value;
-  }
-  const object = page.at(value.objectNumber);
-  return object?.kind === 'value' ? object.value : undefined;
-};
+const deref = (page: Copies, value: PdfDirectObject | undefined): PdfDirectObject | undefined => copiedValue(page.at, value);
 
 const enabled = (value: PdfDirectObject | undefined): boolean => value?.kind === 'boolean' && value.value;
 
@@ -671,7 +664,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
   const optionalContent = optionalContentOf(options.optionalContent);
   const unlayered = unlayeredOf(options.unlayered, optionalContent);
   const budget = layerFilterBudget('placePage', options);
-  if (!boxNames.has(box)) {
+  if (!isBoxName(box)) {
     throw new InvalidArgumentError('placePage: box must name a page boundary');
   }
   if (!groupPolicies.has(policy)) {

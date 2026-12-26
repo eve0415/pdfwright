@@ -1,6 +1,7 @@
 import type { ResourceCategory } from '../document/resourceSharing.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
+import { RESOURCE_CATEGORIES } from '../document/resourceSharing.ts';
 import { latin1 } from '../object/objectValues.ts';
 import { forEachEntry, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -12,9 +13,8 @@ export type UsedNames = Map<ResourceCategory, Set<string>>;
 /** What the copy of a resource dictionary keeps: in `names`, of each category content operators name, only the entries used, the default colour spaces always; in `properties`, every category whole but Properties, which keeps only the entries used. Every key that is no such category is copied as it is. */
 export type Pruning = 'names' | 'properties';
 
-const CATEGORY_LIST = ['XObject', 'Font', 'ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'Properties'] as const;
-const CATEGORIES: ReadonlyMap<string, ResourceCategory> = new Map(CATEGORY_LIST.map(category => [category, category]));
-const CATEGORY_KEYS: ReadonlyMap<ResourceCategory, Uint8Array> = new Map(CATEGORY_LIST.map(category => [category, pdfName(category).bytes]));
+const CATEGORIES: ReadonlyMap<string, ResourceCategory> = new Map(RESOURCE_CATEGORIES.map(category => [category, category]));
+const CATEGORY_KEYS: ReadonlyMap<ResourceCategory, Uint8Array> = new Map(RESOURCE_CATEGORIES.map(category => [category, pdfName(category).bytes]));
 
 /** The key of a category in a resource dictionary. */
 export const categoryKey = (category: ResourceCategory): Uint8Array => CATEGORY_KEYS.get(category) ?? pdfName(category).bytes;

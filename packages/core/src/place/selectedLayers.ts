@@ -16,6 +16,7 @@ import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { containerOf, filterLayers, LayerPlan, layerResources } from './filterLayers.ts';
+import { copiedValue } from './placementHost.ts';
 
 const TYPE = pdfName('Type').bytes;
 const RESOURCES = pdfName('Resources').bytes;
@@ -103,13 +104,6 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
       return undefined;
     }
   };
-  const copyDeref = (value: PdfDirectObject | undefined, at: PageCopy['at'] = page.at): PdfDirectObject | undefined => {
-    if (value?.kind !== 'reference') {
-      return value;
-    }
-    const copy = at(value.objectNumber);
-    return copy?.kind === 'value' ? copy.value : undefined;
-  };
   const optionalContent = new NamingOptionalContent(source, selection);
   // Reading the configuration reads OCProperties, which the form does not copy.
   outside(() => optionalContent.membership(undefined));
@@ -162,7 +156,7 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
       return known;
     }
     const from = sourceDeref(original);
-    const to = copyDeref(copy);
+    const to = copiedValue(page.at, copy);
     if (to?.kind !== kept.kind) {
       return copy;
     }
@@ -251,7 +245,7 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
     if (forms.written !== undefined) {
       return forms.written;
     }
-    const held = dictionaryOf(copyDeref(copy));
+    const held = dictionaryOf(copiedValue(page.at, copy));
     chargeItems((held?.size ?? 0) + forms.names.size);
     const entries = new PdfDictionaryEntries(held?.entries());
     for (const [name, id] of forms.names) {
@@ -276,7 +270,7 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
     }
     const kept = dictionary === undefined ? undefined : (pruned.dictionaries.get(dictionary) ?? dictionary);
     // The Resources of fonts written directly can be an object written already.
-    const written = kept === undefined ? undefined : copyDeref(translated({ kind: 'dictionary', entries: kept }, original, copy), placedAt);
+    const written = kept === undefined ? undefined : copiedValue(placedAt, translated({ kind: 'dictionary', entries: kept }, original, copy));
     const entries = new PdfDictionaryEntries(dictionaryOf(written)?.entries());
     if (reader.forms !== undefined) {
       entries.set(XOBJECT, xObjectsFor(reader.forms, entries.get(XOBJECT)));
