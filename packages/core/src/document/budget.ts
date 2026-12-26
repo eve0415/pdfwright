@@ -11,7 +11,7 @@ import { internalsOf } from './documentInternals.ts';
 export interface BudgetOptions {
   /** Most bytes every call inside the budget's entries may process in total, counted as `LoadOptions.maxProcessedBytes` counts them for one call. Past it, ResourceLimitError with reason `max-processed-bytes`. */
   readonly maxProcessedBytes?: number;
-  /** Most decoded image bytes colour conversion may read in total across the calls inside the budget's entries, counted as `LoadOptions.maxImageBytes` counts them for one call. Past it, ResourceLimitError with reason `max-image-bytes`. */
+  /** Most decoded image bytes colour conversion and `renderPage` may read in total across the calls inside the budget's entries, counted as `LoadOptions.maxImageBytes` counts them for one call. Past it, ResourceLimitError with reason `max-image-bytes`. */
   readonly maxImageBytes?: number;
   /** Most bytes the calls inside the budget's entries may ask the RandomAccessSource's `read` of their documents for in total, counted as `LoadOptions.maxSourceReadBytes` counts them for one call. `Infinity`, which `LoadedDocument.limits` reports for an unbounded allowance, is accepted and caps nothing. Past it, ResourceLimitError with reason `max-source-read-bytes`. */
   readonly maxSourceReadBytes?: number;
