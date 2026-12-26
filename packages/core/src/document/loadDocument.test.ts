@@ -683,6 +683,20 @@ describe('loading documents', () => {
     ]);
   });
 
+  it.each([
+    [10, '3, 4, 5, 6, 7, 8, 9, 10, 11, 12'],
+    [11, '3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and 1 more'],
+  ])('refuses %i ambiguous objects, naming at most the first 10', (count, named) => {
+    const objects = (body: string): Array<{ number: number; body: string }> => Array.from({ length: count }, (_, index) => ({ number: 3 + index, body }));
+    const updated = buildPdf([
+      { xref: 'classic', objects: [catalog, pages, ...objects('(old)')], trailer: '/Root 1 0 R' },
+      { xref: 'classic', objects: objects('(new)'), trailer: '/Root 1 0 R' },
+    ]);
+    const broken = edited(updated.text, /startxref\n\d+\n%%EOF\n$/u, 'startxref\n1\n%%EOF\n');
+    expect(() => load(broken)).toThrow(ParseError);
+    expect(() => load(broken)).toThrow(` copies of objects ${named}, so `);
+  });
+
   it('reconstructs a file with as many readable copies as maxRecoveredObjects and refuses one with more', () => {
     // Objects 1 and 2 and two copies of object 3: four readable copies, of three objects.
     const updated = buildPdf([
