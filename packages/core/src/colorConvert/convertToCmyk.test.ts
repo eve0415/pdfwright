@@ -987,7 +987,6 @@ describe('forms drawn from converted pages', () => {
     expect(forms[0]).not.toBe(forms[1]);
   });
 
-  // ISO 32000-1:2008, 7.7.3.3, Table 30: Contents is a stream or an array of streams, here an indirect array, which the converted page replaces with one stream.
   // ISO 32000-1:2008, 7.3.8.2, Table 5: DL counts the decoded bytes of the data its dictionary describes, which conversion replaces.
   it('writes converted page content to a stream that keeps no entry of the old one', () => {
     const { bytes } = buildPdf([
@@ -1010,6 +1009,7 @@ describe('forms drawn from converted pages', () => {
     expect(stream?.kind === 'stream' ? [...stream.dictionary.entries()].map(([key]) => latin1Text(key)) : []).toStrictEqual(['Filter']);
   });
 
+  // ISO 32000-1:2008, 7.7.3.3, Table 30: Contents is a stream or an array of streams, here an indirect array, which the converted page replaces with one stream.
   it('deletes the streams of an indirect Contents array when the page renames a form copy, keeping one another page uses', () => {
     const { bytes } = buildPdf([
       {
