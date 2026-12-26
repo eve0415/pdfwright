@@ -1,4 +1,4 @@
-import { allocateBytes } from '../allocateBytes.ts';
+import { allocateBytes } from '@pdfwright/core/codec';
 
 /** A new array of 255 less each sample: ink amounts as a one-component native raster of kind 2 stores them, or the reverse. */
 export const invertedSamples = (samples: Uint8Array): Uint8Array<ArrayBuffer> => {

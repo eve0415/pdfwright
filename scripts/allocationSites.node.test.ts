@@ -395,9 +395,8 @@ const ALLOWED = {
   },
 } as const satisfies Record<string, { readonly sites: number; readonly why: string }>;
 
-// packages/illustrator/src is scanned the same way, its sites routed through its own `allocateBytes` (packages/illustrator/src/allocateBytes.ts), which throws core's ResourceLimitError with reason `allocation-failed`, since core's helpers are internal.
+// packages/illustrator/src is scanned the same way, its sites routed through `allocateBytes` of @pdfwright/core/codec, which throws core's ResourceLimitError with reason `allocation-failed`.
 const ILLUSTRATOR_EXCLUDED = {
-  'allocateBytes.ts': 'the helper that makes the allocation and reports its refusal',
   'testing/': 'test fixtures no shipped module imports, outside the exports map',
 } as const satisfies Record<string, string>;
 

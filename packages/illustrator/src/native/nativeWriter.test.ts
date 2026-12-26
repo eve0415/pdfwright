@@ -1,7 +1,8 @@
 import type { NativePlane, NativeToken, NativeWriter } from './nativeWriter.ts';
-import type { FlateRun } from '@pdfwright/core';
+import type { FlateRun } from '@pdfwright/core/codec';
 
-import { InvalidArgumentError, contiguousStreamBytes, createFlateRunEncoder, inflateZlib, joinFlateRuns, md5 } from '@pdfwright/core';
+import { InvalidArgumentError, contiguousStreamBytes } from '@pdfwright/core';
+import { createFlateRunEncoder, inflateZlib, joinFlateRuns, md5 } from '@pdfwright/core/codec';
 import * as fc from 'fast-check';
 import { assert, describe, expect, it } from 'vitest';
 

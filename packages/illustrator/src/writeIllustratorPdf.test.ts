@@ -8,12 +8,12 @@ import {
   compareDocuments,
   listOptionalContent,
   loadDocument,
-  md5,
   pdfDate,
   pdfDateString,
   pdfName,
   serializeObject,
 } from '@pdfwright/core';
+import { md5 } from '@pdfwright/core/codec';
 import { describe, expect, it } from 'vitest';
 
 import { writeNative } from './native/writeNative.ts';

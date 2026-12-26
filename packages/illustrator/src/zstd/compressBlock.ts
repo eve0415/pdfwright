@@ -1,8 +1,7 @@
 import type { MatchParse } from './matchFinder.ts';
 
 import { InvalidArgumentError } from '@pdfwright/core';
-
-import { allocateBytes } from '../allocateBytes.ts';
+import { allocateBytes } from '@pdfwright/core/codec';
 
 import { createBackwardBitWriter } from './backwardBitWriter.ts';
 import { buildFseTable } from './fseEncoder.ts';

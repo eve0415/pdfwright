@@ -1,9 +1,7 @@
-import type { DeflateOptions, FlateRun, FlateRunEncoder } from '@pdfwright/core';
+import type { DeflateOptions, FlateRun, FlateRunEncoder } from '@pdfwright/core/codec';
 
-import { InvalidArgumentError, createFlateRunEncoder, createMd5 } from '@pdfwright/core';
-
-import { allocateBytes } from '../allocateBytes.ts';
-import { isUint8Array } from '../isUint8Array.ts';
+import { InvalidArgumentError } from '@pdfwright/core';
+import { createFlateRunEncoder, createMd5, allocateBytes, isUint8Array } from '@pdfwright/core/codec';
 
 import { escapeNativeString } from './nativeString.ts';
 

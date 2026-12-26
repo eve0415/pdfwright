@@ -9,7 +9,6 @@ import {
   createBudget,
   createDocument,
   createPdfFunction,
-  deflateZlib,
   extractText,
   loadDocument,
   pdfArray,
@@ -20,6 +19,7 @@ import {
   pt,
   rect,
 } from '@pdfwright/core';
+import { deflateZlib } from '@pdfwright/core/codec';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 

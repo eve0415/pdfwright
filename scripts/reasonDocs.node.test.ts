@@ -8,7 +8,7 @@ import { reExports } from './packageEntries.ts';
 const DESCRIBED_IN_PROSE = 'IllustratorContainerReason';
 
 const entries = await Promise.all(
-  ['core/src/index.ts', 'core/src/render.ts', 'core/src/testing.ts', 'illustrator/src/index.ts'].map(async path => {
+  ['core/src/index.ts', 'core/src/codec.ts', 'core/src/render.ts', 'core/src/testing.ts', 'illustrator/src/index.ts'].map(async path => {
     const entry = new URL(`../packages/${path}`, import.meta.url);
     const readme = await readFile(new URL('../README.md', entry), 'utf8');
     return reExports(await readFile(entry, 'utf8'))

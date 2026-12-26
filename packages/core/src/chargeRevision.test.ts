@@ -13,7 +13,6 @@ import {
   createBudget,
   createDocument,
   createGlyphOutlineReader,
-  deflateZlib,
   extractText,
   listColorants,
   listFonts,
@@ -37,6 +36,7 @@ import {
   walkPaints,
   writeGtsPdfxOutputIntent,
 } from '@pdfwright/core';
+import { deflateZlib } from '@pdfwright/core/codec';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';

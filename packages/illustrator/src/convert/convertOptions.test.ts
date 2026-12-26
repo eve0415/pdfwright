@@ -3,7 +3,8 @@ import type { AffineMatrix, ConvertPageToItemsOptions, PageItems, PagePlacement 
 import type { LoadedDocument, LoadOptions } from '@pdfwright/core';
 import type { TestObject } from '@pdfwright/core/testing';
 
-import { InvalidArgumentError, ResourceLimitError, createBudget, deflateZlib, loadDocument, pdfDate } from '@pdfwright/core';
+import { InvalidArgumentError, ResourceLimitError, createBudget, loadDocument, pdfDate } from '@pdfwright/core';
+import { deflateZlib } from '@pdfwright/core/codec';
 import { buildPdf, latin1Bytes, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 

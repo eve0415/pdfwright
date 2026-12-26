@@ -1,6 +1,6 @@
 import { ResourceLimitError } from './resourceLimitError.ts';
 
-/** Library code asked for an array whose length is not a non-negative safe integer: a defect in the caller, never a result of input, and never a ResourceLimitError. Internal. */
+/** The caller asked for an array whose length is not a non-negative safe integer: a defect in the caller, never a result of input, and never a ResourceLimitError. */
 export class AllocationLengthError extends Error {
   readonly length: number;
 

@@ -1,17 +1,7 @@
 import type { LoadedDocument, PdfDictionaryEntries, PdfObject, PdfReference } from '@pdfwright/core';
 
-import {
-  contiguousStreamBytes,
-  InvalidArgumentError,
-  createDocument,
-  createFlateRunEncoder,
-  inflateZlib,
-  loadDocument,
-  pdfDate,
-  pdfName,
-  pt,
-  rect,
-} from '@pdfwright/core';
+import { contiguousStreamBytes, InvalidArgumentError, createDocument, loadDocument, pdfDate, pdfName, pt, rect } from '@pdfwright/core';
+import { createFlateRunEncoder, inflateZlib } from '@pdfwright/core/codec';
 import * as fc from 'fast-check';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';

@@ -17,11 +17,11 @@ import type { NativeCompatibility } from '../native/nativeCompatibility.ts';
 import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfOptionalContentGroup, PdfPage, PdfRect, Separation } from '@pdfwright/core';
 
 import { UnsupportedFeatureError, add, cmyk, pt, rect, rgb, subtract } from '@pdfwright/core';
+import { isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
 import { artBounds, unionBounds } from '../geometry/bounds.ts';
-import { isUint8Array } from '../isUint8Array.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { plateSpot, swatchPlate } from '../model/processSwatch.ts';

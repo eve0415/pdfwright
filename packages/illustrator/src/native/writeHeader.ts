@@ -5,9 +5,9 @@ import type { NativeOrigin } from './nativeOrigin.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 
 import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from '@pdfwright/core';
+import { isUint8Array } from '@pdfwright/core/codec';
 
 import { integerBounds } from '../geometry/bounds.ts';
-import { isUint8Array } from '../isUint8Array.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 import { PROCESS_PLATES, swatchNameKey, swatchPlate } from '../model/processSwatch.ts';

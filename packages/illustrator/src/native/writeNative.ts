@@ -7,7 +7,7 @@ import type { NativeOrigin } from './nativeOrigin.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 import type { TransparencyState } from './writeGroup.ts';
 
-import { md5 } from '@pdfwright/core';
+import { md5 } from '@pdfwright/core/codec';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';

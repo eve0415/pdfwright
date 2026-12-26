@@ -1,12 +1,13 @@
 import type { RasterItem, RasterSamples, SpotColor } from '../model/illustratorDocument.ts';
 import type { NativeRasterOptions } from './writeRaster.ts';
-import type { FlateRunOptions, ImagePlane } from '@pdfwright/core';
+import type { ImagePlane } from '@pdfwright/core';
+import type { FlateRunOptions } from '@pdfwright/core/codec';
 
-import { ResourceLimitError, ValidationError, contiguousStreamBytes, createImagePlaneEncoder, joinFlateRuns, md5, pdfDate } from '@pdfwright/core';
+import { ResourceLimitError, ValidationError, contiguousStreamBytes, createImagePlaneEncoder, pdfDate } from '@pdfwright/core';
+import { joinFlateRuns, md5, isUint8Array } from '@pdfwright/core/codec';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { isUint8Array } from '../isUint8Array.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 import { MATRIX_PLACEMENTS, cornerRaster } from '../testing/matrixRasters.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';

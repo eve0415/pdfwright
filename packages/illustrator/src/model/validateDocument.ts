@@ -18,10 +18,10 @@ import type {
 import type { Length } from '@pdfwright/core';
 
 import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, add, formatLength, formatNumber, isImagePlane, pt, subtract } from '@pdfwright/core';
+import { isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
-import { isUint8Array } from '../isUint8Array.ts';
 import { isCodedBlendMode, isUnconfirmedBlendMode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { gradientRamp, radialRamp, linearVector } from '../native/gradientRamp.ts';

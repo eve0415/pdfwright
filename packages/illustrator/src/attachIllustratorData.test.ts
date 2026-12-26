@@ -22,7 +22,6 @@ import {
   createDocument,
   createImagePlaneEncoder,
   imagePlaneFromFlate,
-  joinFlateRuns,
   loadDocument,
   pdfDate,
   pdfDateString,
@@ -32,6 +31,7 @@ import {
   pt,
   rect,
 } from '@pdfwright/core';
+import { joinFlateRuns } from '@pdfwright/core/codec';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
 import * as fc from 'fast-check';

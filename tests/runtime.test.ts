@@ -9,6 +9,7 @@ import { readManifest } from '../scripts/packageManifest.ts';
 const manifests = import.meta.glob('../packages/*/package.json', { eager: true });
 const entries = {
   ...import.meta.glob('../packages/*/src/index.ts', { eager: true }),
+  ...import.meta.glob('../packages/*/src/codec.ts', { eager: true }),
   ...import.meta.glob('../packages/*/src/render.ts', { eager: true }),
   ...import.meta.glob('../packages/*/src/testing.ts', { eager: true }),
 };

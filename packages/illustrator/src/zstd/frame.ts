@@ -1,6 +1,5 @@
 import { InvalidArgumentError, UnsupportedFeatureError } from '@pdfwright/core';
-
-import { allocateBytes } from '../allocateBytes.ts';
+import { allocateBytes } from '@pdfwright/core/codec';
 
 import { encodeCompressedBlock } from './compressBlock.ts';
 import { MAX_BLOCK_SIZE, contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from './frameLayout.ts';

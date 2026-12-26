@@ -1,6 +1,5 @@
-import { InvalidArgumentError, md5 } from '@pdfwright/core';
-
-import { allocateBytes } from '../allocateBytes.ts';
+import { InvalidArgumentError } from '@pdfwright/core';
+import { md5, allocateBytes } from '@pdfwright/core/codec';
 
 const NAMESPACE = new Uint8Array([0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0, 0xc0, 0x4f, 0xd4, 0x30, 0xc8]);
 const encoder = new TextEncoder();

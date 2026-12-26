@@ -4,8 +4,9 @@
 import type { Length } from '../packages/core/src/length/length.ts';
 import type { IllustratorDocument, Item, Point, Segment } from '../packages/illustrator/src/model/illustratorDocument.ts';
 
+import { joinFlateRuns } from '../packages/core/src/codec.ts';
 import { createMd5 } from '../packages/core/src/hash/md5.ts';
-import { joinFlateRuns, pdfDate } from '../packages/core/src/index.ts';
+import { pdfDate } from '../packages/core/src/index.ts';
 import { streamSpans } from '../packages/core/src/object/streamBytes.ts';
 import { prepareDocument } from '../packages/illustrator/src/model/prepareDocument.ts';
 import { writeNative, writeNativeRuns } from '../packages/illustrator/src/native/writeNative.ts';

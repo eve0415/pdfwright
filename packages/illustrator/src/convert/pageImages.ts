@@ -16,8 +16,8 @@ import type {
 } from '@pdfwright/core';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, createPdfFunctionReader, ownedCopy, pdfName } from '@pdfwright/core';
+import { allocateBytes } from '@pdfwright/core/codec';
 
-import { allocateBytes } from '../allocateBytes.ts';
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';

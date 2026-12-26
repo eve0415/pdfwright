@@ -2,7 +2,8 @@ import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { decodePng, loadDocument } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { decodePng } from '@pdfwright/core/codec';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
 import { chromium } from 'playwright';
