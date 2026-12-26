@@ -165,11 +165,12 @@ describe('filters that are not decoded', () => {
 const CUT_IMAGE = { width: 16, height: 24, differences: [20, -35, 50, -12, 9, 30] };
 const CUT_JPEG = dcJpeg(CUT_IMAGE);
 
-const drawJpeg = (data: Uint8Array) =>
+// The 16 by 24 JPEG `data` drawn over a whole page, at its size unless the page is given another.
+const drawJpeg = (data: Uint8Array, width = 16, height = 24) =>
   renderImagePage({
-    width: 16,
-    height: 24,
-    content: '16 0 0 24 0 0 cm /Im1 Do',
+    width,
+    height,
+    content: `${String(width)} 0 0 ${String(height)} 0 0 cm /Im1 Do`,
     objects: [imageObject(100, '/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode', data)],
   });
 
@@ -349,6 +350,12 @@ describe('damaged data', () => {
         expect(page.warnings).toStrictEqual(maskFirst ? [ofMask, ofImage] : [ofImage, ofMask]);
       },
     );
+
+    it('draws a progressive JPEG whose data ends before its AC scan with no warning at an eighth of its size, which reads its DC scans alone', () => {
+      const page = drawJpeg(progressive(1).subarray(0, -2), 2, 3);
+      expect([...page.rgba]).toStrictEqual(rgbaRows([grey(148), grey(113)], [grey(163), grey(151)], [grey(160), grey(190)]));
+      expect(page.warnings).toStrictEqual([]);
+    });
 
     it.each([
       ['a comment after its last scan', Uint8Array.of(...progressive(2).subarray(0, -2), ...segment(0xfe, [104, 105]), 0xff, 0xd9)],
