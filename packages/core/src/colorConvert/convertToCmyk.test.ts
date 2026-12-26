@@ -27,6 +27,7 @@ import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { renderPage } from '../render/renderPage.ts';
+import { serializeObject } from '../serialize/serializeObject.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { gammaCurveTag, iccProfileBytes, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
@@ -937,6 +938,29 @@ describe('forms drawn from converted pages', () => {
       `${pageCmyk('rg', '0.2 0.4 0.6')}k ${mask} /Fm Do`,
       `${pageCmyk('rg', '0.9 0.5 0.1')}k ${mask}`,
     ]);
+  });
+
+  // ISO 32000-1:2008, 8.9.7, Table 93: these entries mean what they mean in an image dictionary, however the image is written.
+  it('gives an image XObject that a page or form moves an inline image to the entries its samples are read and drawn by', () => {
+    const kept = 'BI /W 1 /H 1 /BPC 8 /CS /RGB /F /DCT /DP <</ColorTransform 0>> /D [1 0 0 0.5 1 0] /I true /Intent /Saturation ID x EI';
+    const moved = `BI /W 40 /H 40 /BPC 8 /CS /RGB /D [1 0 0 0.5 1 0] /I true /Intent /Saturation /F /AHx ID ${'ff0000'.repeat(1600)}> EI`;
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: '/XObject<</Fm 5 0 R>>', content: `${kept} ${moved} /Fm Do` }],
+        [{ number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', `${moved} ${kept}`) }],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const entries = (holder: PdfDirectObject, name: string): Array<string> =>
+      ['Filter', 'DecodeParms', 'Decode', 'Interpolate', 'Intent'].map(key => {
+        const value = entryAt(document, holder, ['Resources', 'XObject', name, key]);
+        return value === undefined ? '-' : latin1Text(serializeObject(value, { fractionDigits: 1 }));
+      });
+    const keptEntries = ['/DCTDecode', '<</ColorTransform 0>>', '[1 0 0 0.5 1 0]', 'true', '/Saturation'];
+    const movedEntries = ['/FlateDecode', '-', '-', 'true', '-'];
+    const page = document.page(0).reference;
+    expect([entries(page, 'PWIM0'), entries(page, 'PWIM1')]).toStrictEqual([keptEntries, movedEntries]);
+    expect([entries(pdfReference(5, 0), 'PWIM0'), entries(pdfReference(5, 0), 'PWIM1')]).toStrictEqual([movedEntries, keptEntries]);
   });
 
   it('leaves no RGB in inline images that name DeviceRGB, CalRGB and Indexed resources in a page and a form', () => {

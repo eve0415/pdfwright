@@ -1,4 +1,5 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { RevisedObjects } from '../operation/itemWork.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
@@ -81,6 +82,19 @@ export const inlineNamesOf = (objects: RevisedObjects, category: PdfDictionaryEn
         return inlineNameIndex(category);
       });
 
+/** The dictionary, with `colorSpace` as its ColorSpace, of the image XObject that an inline image moves to. */
+export const movedImageEntries = (image: ConvertedInlineImage, colorSpace: PdfDirectObject): PdfDictionaryEntries =>
+  new PdfDictionaryEntries([
+    [pdfName('Type').bytes, pdfName('XObject')],
+    [pdfName('Subtype').bytes, pdfName('Image')],
+    [pdfName('Width').bytes, pdfInteger(image.width)],
+    [pdfName('Height').bytes, pdfInteger(image.height)],
+    [pdfName('BitsPerComponent').bytes, pdfInteger(image.bits)],
+    [pdfName('ColorSpace').bytes, colorSpace],
+    [pdfName('Filter').bytes, image.keptFilter ?? pdfName('FlateDecode')],
+    ...(image.carried ?? []).map(([key, value]) => [pdfName(key).bytes, value] as const),
+  ]);
+
 /** Adds each image that inline images of a content moved to as an image XObject of `resources`, noting those of a JPEG whose colour transform was assumed in the conversion `options` scope. */
 export const addInlineXObjects = (
   document: LoadedDocument,
@@ -99,18 +113,7 @@ export const addInlineXObjects = (
     if (mapped.has(name)) {
       throw new ValidationError('inline image resource name is already in use', 'color-space');
     }
-    const dictionary = new PdfDictionaryEntries([
-      [pdfName('Type').bytes, pdfName('XObject')],
-      [pdfName('Subtype').bytes, pdfName('Image')],
-      [pdfName('Width').bytes, pdfInteger(image.width)],
-      [pdfName('Height').bytes, pdfInteger(image.height)],
-      [pdfName('BitsPerComponent').bytes, pdfInteger(image.bits)],
-      [pdfName('ColorSpace').bytes, image.keptProfile === undefined ? pdfName('DeviceCMYK') : iccBasedRgb(document, internals, image.keptProfile)],
-      [pdfName('Filter').bytes, image.keptFilter ?? pdfName('FlateDecode')],
-    ]);
-    if (image.keptDecodeParms !== undefined) {
-      dictionary.set(pdfName('DecodeParms').bytes, image.keptDecodeParms);
-    }
+    const dictionary = movedImageEntries(image, image.keptProfile === undefined ? pdfName('DeviceCMYK') : iccBasedRgb(document, internals, image.keptProfile));
     const reference =
       image.produce === undefined
         ? document.object({ kind: 'stream', dictionary, data: memoryStreamBytes(image.data) })

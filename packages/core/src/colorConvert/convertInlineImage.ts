@@ -32,9 +32,13 @@ import { chargedRows, drainRows } from './drainRows.ts';
 import { convertImageRow, imageByteRows } from './imageRows.ts';
 import { convertedIndexedSpace } from './indexedSpace.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
-import { inlineEntries } from './inlineImageEntries.ts';
+import { inlineEntries, interpolateText } from './inlineImageEntries.ts';
+import { namedIntent } from './namedIntent.ts';
 import { spaceKey } from './sourceSpace.ts';
 import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
+
+/** An entry of an inline image that has the same meaning in an image dictionary (ISO 32000-1:2008, 8.9.7, Table 93). */
+export type CarriedEntry = readonly [key: 'Decode' | 'DecodeParms' | 'Intent' | 'Interpolate', value: PdfDirectObject];
 
 export interface ConvertedInlineImage {
   /** The inline image that takes its place, or undefined for one that moves to an image XObject, which the caller names and draws. */
@@ -50,7 +54,8 @@ export interface ConvertedInlineImage {
   /** The profile that tags the image XObject of a compressed image that is kept. */
   readonly keptProfile?: IccProfile;
   readonly keptFilter?: PdfDirectObject | undefined;
-  readonly keptDecodeParms?: PdfDirectObject | undefined;
+  /** The other entries that an image XObject it moves to takes from it, since how its samples are read or drawn depends on them. */
+  readonly carried?: ReadonlyArray<CarriedEntry>;
   readonly produce?: StreamProducer;
   /** What `produce` writes depends on beyond the content and the conversion options: the rendering intent and the source colour space. */
   readonly produced?: string;
@@ -81,8 +86,20 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-const intentOf = ({ options, intent }: InlineConfig): RenderingIntent =>
-  options.intent === undefined || options.intent === 'document' ? intent : options.intent;
+/** The intent that the samples are converted with: that of the options, or with `document` that of the image's own Intent entry, which "shall override" the one in the graphics state (ISO 32000-1:2008, 8.9.5, Table 89). */
+const imageIntent = ({ options, intent }: InlineConfig, entries: InlineEntries): RenderingIntent => {
+  if (options.intent !== undefined && options.intent !== 'document') {
+    return options.intent;
+  }
+  const own = entries.value('Intent');
+  return own?.kind === 'name' ? namedIntent(own.bytes) : intent;
+};
+
+const carriedEntries = (entries: InlineEntries, keys: ReadonlyArray<CarriedEntry[0]>): ReadonlyArray<CarriedEntry> =>
+  keys.flatMap((key): ReadonlyArray<CarriedEntry> => {
+    const value = entries.value(key);
+    return value === undefined ? [] : [[key, value]];
+  });
 
 const geometry = (entries: InlineEntries, channels: number, ceiling: number): InlineGeometry => {
   const width = entries.size('Width');
@@ -101,7 +118,7 @@ const geometry = (entries: InlineEntries, channels: number, ceiling: number): In
 };
 
 const indexedImage = (config: InlineConfig, entries: InlineEntries, space: Extract<SourceSpace, { kind: 'indexed' }>): ConvertedInlineImage | undefined => {
-  const converted = convertedIndexedSpace(config.options, space, config.intent);
+  const converted = convertedIndexedSpace(config.options, space, imageIntent(config, entries));
   if (converted === undefined) {
     return undefined;
   }
@@ -171,7 +188,7 @@ const transcodeCompressedInline = (config: InlineConfig, entries: InlineEntries,
   const rows = chargedRows(read, () => jpeg.rows());
   drainRows(rows);
   const { source } = space;
-  const intent = intentOf(config);
+  const intent = imageIntent(config, entries);
   const decode = entries.decode(3);
   const produce: StreamProducer = Object.assign(
     function* () {
@@ -193,6 +210,7 @@ const transcodeCompressedInline = (config: InlineConfig, entries: InlineEntries,
     // Draining the rows decoded three samples for each pixel.
     decodedBytes: 3 * width * height,
     ambiguousTransform,
+    carried: carriedEntries(entries, ['Interpolate']),
     produce,
     produced: `${intent} ${spaceKey(space)}`,
   };
@@ -250,7 +268,8 @@ const compressedImage = (
     data: image.data,
     keptProfile: space.source.profile,
     keptFilter,
-    keptDecodeParms: entries.value('DecodeParms'),
+    // The samples stay as they are encoded, so all that says how they are read stays too.
+    carried: carriedEntries(entries, ['Decode', 'DecodeParms', 'Intent', 'Interpolate']),
   };
 };
 
@@ -296,7 +315,7 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
   if (data.byteLength !== inputRow * height) {
     return invalid('inline image data length does not match its dimensions');
   }
-  const transform = conversionTransform(options, space.source, intentOf(config));
+  const transform = conversionTransform(options, space.source, imageIntent(config, entries));
   const decode = entries.decode(channels);
   const writer = new ByteWriter();
   for (const row of imageByteRows(data, inputRow)) {
@@ -307,8 +326,16 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
   // An image stays inline only while both its samples and the ASCII85 text written between ID and EI fit in 4 KB; a larger one becomes an image XObject.
   const encoded = output.length > 4096 ? undefined : encodeAscii85(deflated);
   if (encoded === undefined || encoded.length > 4096) {
-    return { replacement: undefined, width, height, bits: outputBits, data: deflated, decodedBytes: data.byteLength };
+    return {
+      replacement: undefined,
+      width,
+      height,
+      bits: outputBits,
+      data: deflated,
+      decodedBytes: data.byteLength,
+      carried: carriedEntries(entries, ['Interpolate']),
+    };
   }
-  const replacement = `BI /W ${String(width)} /H ${String(height)} /BPC ${String(outputBits)} /CS /CMYK ${INLINE_FLATE_FILTER} ID\n${latin1(encoded)}\nEI`;
+  const replacement = `BI /W ${String(width)} /H ${String(height)} /BPC ${String(outputBits)} /CS /CMYK${interpolateText(entries)} ${INLINE_FLATE_FILTER} ID\n${latin1(encoded)}\nEI`;
   return { replacement, width, height, bits: outputBits, data: deflated, decodedBytes: data.byteLength };
 };

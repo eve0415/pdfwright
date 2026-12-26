@@ -38,11 +38,13 @@ import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { CategoryWalk } from './categoryItems.ts';
 import { combineContentStreams } from './combinedContent.ts';
-import { inlineNameIndex } from './inlineResources.ts';
+import { asReadText } from './functionText.ts';
+import { inlineNameIndex, movedImageEntries } from './inlineResources.ts';
+import { namedIntent } from './namedIntent.ts';
 import { searchOverprintNames } from './overprintResources.ts';
 import { pageResources } from './pageResources.ts';
 import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
-import { contentUses, DEFAULT_STATE, drawsImageMask, glyphStartState, intentOf, REWRITE_MAX_NESTING, rewriteContentColors } from './rewriteContent.ts';
+import { contentUses, DEFAULT_STATE, drawsImageMask, glyphStartState, REWRITE_MAX_NESTING, rewriteContentColors } from './rewriteContent.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
 // Every scan of a conversion charges the same repeat-work budget.
@@ -1442,11 +1444,11 @@ class PaintScan {
   }
 
   private outputId(bytes: StreamBytes, adjustments: number, images: ReadonlyArray<NamedInlineImage>): number {
-    // An image XObject that conversion writes holds the image data, the profile it keeps and, for a transcoded JPEG, samples that the intent and source space produce.
+    // An image XObject that conversion writes holds the image data, the entries of its dictionary, the profile it keeps and, for a transcoded JPEG, samples that the intent and source space produce.
     const imageText = images
       .map(
         image =>
-          `${image.name}:${hex(streamMd5(image.data))}:${image.keptProfile === undefined ? '' : hex(image.keptProfile.identity)}:${image.produced ?? ''}`,
+          `${image.name}:${hex(streamMd5(image.data))}:${image.keptProfile === undefined ? '' : hex(image.keptProfile.identity)}:${image.produced ?? ''}:${asReadText(pdfDictionary(movedImageEntries(image, NULL)))}`,
       )
       .join(',');
     const key = `${hex(streamMd5(bytes))}|${String(bytes.byteLength)}|${String(adjustments)}|${imageText}`;
@@ -1778,7 +1780,7 @@ class PaintScan {
     const own = this.lookUp(state?.get(RENDERING_INTENT));
     let intent: RenderingIntent | undefined = start.intentKnown ? start.state.intent : undefined;
     if (own?.kind === 'name') {
-      intent = intentOf(own.bytes);
+      intent = namedIntent(own.bytes);
     }
     const shading = entries.get(SHADING);
     if (intent === undefined) {

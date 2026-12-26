@@ -28,6 +28,7 @@ import { serializeObject } from '../serialize/serializeObject.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { convertInlineImage } from './convertInlineImage.ts';
 import { inlineNamesOf } from './inlineResources.ts';
+import { namedIntent } from './namedIntent.ts';
 import { convertsToCmyk, resolveSourceSpace } from './sourceSpace.ts';
 
 export interface RewriteColorOptions {
@@ -256,24 +257,6 @@ const nameBytes = (operand: ContentOperand | undefined): Uint8Array => {
   return operand.bytes;
 };
 
-const nameText = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
-
-/** The rendering intent that a name in a file gives. */
-export const intentOf = (bytes: Uint8Array): RenderingIntent => {
-  const name = nameText(bytes);
-  if (name === 'Perceptual') {
-    return 'perceptual';
-  }
-  if (name === 'Saturation') {
-    return 'saturation';
-  }
-  if (name === 'AbsoluteColorimetric') {
-    return 'absoluteColorimetric';
-  }
-  // ISO 32000-1:2008, 8.6.5.8: an unrecognised intent defaults to RelativeColorimetric.
-  return 'relativeColorimetric';
-};
-
 const deref = (context: RewriteContext, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
   const found = context.lookUp(value);
   return found?.kind === 'stream' ? undefined : found;
@@ -371,7 +354,7 @@ const convertAgain = (context: RewriteContext, position: number): void => {
 };
 
 const setIntent = (context: RewriteContext, name: Uint8Array, position: number): void => {
-  const intent = intentOf(name);
+  const intent = namedIntent(name);
   const changed = intent !== context.state.intent;
   context.state = { ...context.state, intent };
   context.intentInherited = false;

@@ -4658,7 +4658,7 @@ class Interpreter {
   }
 }
 
-// An inline image with its parameters under their full key names (Table 93), copied, since the reader reuses its operand arrays. A key the table does not abbreviate keeps its own bytes, which need not make a name a writer may write (7.3.5, Annex C, Table C.1), so that such a key is ignored as any unknown key is.
+// An inline image with its parameters under their full key names (Table 93), copied, since the reader reuses its operand arrays. A key the table does not list keeps its own bytes, which need not make a name a writer may write (7.3.5, Annex C, Table C.1), so that such a key is ignored as any unknown key is.
 const inlineShape = (image: InlineImage<MemoryStreamBytes>): DrawShape => {
   const entries: Array<readonly [Uint8Array, PdfDirectObject]> = [];
   for (let index = 0; index + 1 < image.parameters.length; index += 2) {

@@ -192,7 +192,8 @@ With the `document` intent:
 - a shading painted with two intents throws `ValidationError` with reason `color-space`
 - a shading pattern selected only in content that nothing paints takes no intent from it
 - likewise, an image XObject without an `Intent` entry is converted with the intent in force where `Do` paints it in any content that pages and annotation appearances paint
-- such an image whose samples, Indexed lookup or tint transform are converted that is painted with two intents throws the same error, `ValidationError` with reason `color-space`
+- an inline image is converted with its `Intent` entry or else the intent in force where it is painted
+- an image XObject without an `Intent` entry whose samples, Indexed lookup or tint transform are converted that is painted with two intents throws the same error, `ValidationError` with reason `color-space`
 - an image mask, a CMYK image or a compressed image that is kept takes no intent
 - the spaces of the ColorSpace resources, whose Indexed lookups and tint transforms any content can use, and the `Colorants` of any DeviceN space are converted with the relative colorimetric intent
 
