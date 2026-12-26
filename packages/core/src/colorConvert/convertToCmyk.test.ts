@@ -2499,13 +2499,17 @@ describe('text in a Type 3 font under overprint mode 1', () => {
     expect(() => shown(content, glyphs)).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'overprint-mode-change' }));
   });
 
-  it('is bracketed in a form without Resources on the page whose font of that name needs it alone', () => {
-    const pages = [6, 7].map(glyph => ({ resources: `${OVERPRINT}${oneGlyphFont(glyph)}/XObject<</Fm 5 0 R>>`, content: '/On gs 0 0 0 rg /Fm Do' }));
+  it.each([
+    { sharing: 'nothing', shared: '' },
+    { sharing: 'their ColorSpace category', shared: '/ColorSpace 8 0 R' },
+  ])('is bracketed in a form without Resources on the page whose font of that name needs it alone, where the pages share $sharing', ({ shared }) => {
+    const pages = [6, 7].map(glyph => ({ resources: `${OVERPRINT}${oneGlyphFont(glyph)}${shared}/XObject<</Fm 5 0 R>>`, content: '/On gs 0 0 0 rg /Fm Do' }));
     const document = loadDocument(
       documentBytes(pages, [
         { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 9 9]', '/F 1 Tf (A) Tj') },
         { number: 6, body: streamBody('', `1 0 d0 .2 0 0 0 k ${square} f`) },
         { number: 7, body: streamBody('', `1 0 d0 ${square} f`) },
+        { number: 8, body: '<<>>' },
       ]),
     );
     convertToCmyk(document, cmykOptions);

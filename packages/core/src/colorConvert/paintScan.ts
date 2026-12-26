@@ -1364,6 +1364,8 @@ class PaintScan {
       category = EXT_G_STATE;
     } else if (read.kind === 'image-names' || read.kind === 'image-mask') {
       category = XOBJECT;
+    } else if (read.kind === 'type3-font') {
+      category = FONT;
     }
     const key = `${this.categoryId(scope, category)}|${String(read.slot)}`;
     const known = this.values.get(key);
