@@ -33,6 +33,8 @@ export interface CmykFunctionConfig {
 
 /** The samples that a function of one input is given at first where nothing asks for fewer or more. */
 export const DEFAULT_GRID = 256;
+/** The error, in ΔE2000, above which a function is sampled more finely, and reported where that does not reduce it, where nothing asks for another. */
+export const DEFAULT_TOLERANCE = 0.1;
 const MAXIMUM_GRID = 4096;
 
 interface TintSamples {
@@ -109,7 +111,7 @@ const samples = (config: CmykFunctionConfig): TintSamples => {
   for (let grid = Math.min(config.minimumGrid ?? DEFAULT_GRID, MAXIMUM_GRID); ; grid = Math.min(grid * 2, MAXIMUM_GRID)) {
     const values = gridValues(config, grid);
     const maxDeltaE2000 = centreError(config, values, grid);
-    if (maxDeltaE2000 <= (config.midpointTolerance ?? 0.1) || grid >= MAXIMUM_GRID) {
+    if (maxDeltaE2000 <= (config.midpointTolerance ?? DEFAULT_TOLERANCE) || grid >= MAXIMUM_GRID) {
       return { grid, values, maxDeltaE2000 };
     }
   }

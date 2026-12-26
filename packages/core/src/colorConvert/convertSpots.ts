@@ -32,7 +32,7 @@ import { functionText } from './functionText.ts';
 import { imageIntents } from './imageIntents.ts';
 import { CategoriesSeen, pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
-import { DEFAULT_GRID, sampleCmykFunction } from './sampleCmykFunction.ts';
+import { DEFAULT_GRID, DEFAULT_TOLERANCE, sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, sampledFunctions, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
@@ -637,7 +637,7 @@ export const convertSpotSpaces = (
     .flatMap(spot => (spot.tint === undefined ? [] : [{ kind: spot.kind, converted: spot.tint.converted }]));
   const approximations = spots.flatMap(({ converted }) =>
     sampledFunctions(converted)
-      .filter(item => item.maxDeltaE2000 > 0.1)
+      .filter(item => item.maxDeltaE2000 > DEFAULT_TOLERANCE)
       .map(item => ({ maxDeltaE2000: item.maxDeltaE2000 })),
   );
   return {

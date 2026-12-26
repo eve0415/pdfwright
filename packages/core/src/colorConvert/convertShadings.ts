@@ -28,7 +28,7 @@ import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { CategoriesSeen, pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { shadingIntents, useKey } from './paintScan.ts';
 import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
-import { sampleCmykFunction } from './sampleCmykFunction.ts';
+import { DEFAULT_TOLERANCE, sampleCmykFunction } from './sampleCmykFunction.ts';
 import { planShadingSpace } from './shadingSpace.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, sampledFunctions, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
@@ -102,6 +102,8 @@ const SHADING_TYPE = pdfName('ShadingType').bytes;
 const FUNCTION = pdfName('Function').bytes;
 const DOMAIN = pdfName('Domain').bytes;
 const BACKGROUND = pdfName('Background').bytes;
+/** The error, in ΔE2000, above which the function of a shading is sampled more finely, and reported where that does not reduce it. */
+const SHADING_TOLERANCE = 0.5;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
@@ -160,7 +162,7 @@ const stitchedShading = (
       evaluationBytes,
       destination: context.options.outputProfile,
       minimumGrid: fn.minimumGrid(domain),
-      midpointTolerance: 0.5,
+      midpointTolerance: SHADING_TOLERANCE,
     });
   });
 
@@ -190,7 +192,7 @@ const sampledShading = (config: {
     destination: context.options.outputProfile,
     grid: 65,
     minimumGrid: fn.minimumGrid(domain),
-    midpointTolerance: 0.5,
+    midpointTolerance: SHADING_TOLERANCE,
   });
 };
 
@@ -510,10 +512,13 @@ export const convertShadings = (
     deleteDiscarded(document, internals, discarded);
     internals.objects.requireFullRewrite('color-conversion');
   }
-  const approximations = all.flatMap(({ conversion }) =>
-    ('write' in conversion ? conversion.functions : sampledFunctions(conversion.converted))
-      .filter(item => item.maxDeltaE2000 > 0.5)
-      .map(item => ({ maxDeltaE2000: item.maxDeltaE2000 })),
-  );
+  const approximations = all.flatMap(({ conversion }) => {
+    // A tint transform is sampled to the tolerance of a spot colour space, whatever names it.
+    const { functions, tolerance } =
+      'write' in conversion
+        ? { functions: conversion.functions, tolerance: DEFAULT_TOLERANCE }
+        : { functions: sampledFunctions(conversion.converted), tolerance: SHADING_TOLERANCE };
+    return functions.filter(item => item.maxDeltaE2000 > tolerance).map(item => ({ maxDeltaE2000: item.maxDeltaE2000 }));
+  });
   return { shadings: all.length, approximations };
 };

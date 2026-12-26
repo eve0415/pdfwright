@@ -19,6 +19,7 @@ import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertShadings } from './convertShadings.ts';
+import { convertSpotSpaces } from './convertSpots.ts';
 
 const OPTIONS = { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) };
 
@@ -204,6 +205,20 @@ const streamsIn = (document: LoadedDocument, value: PdfDirectObject | undefined)
   }
   return found?.kind === 'stream' ? [found] : [];
 };
+
+describe('the approximations that a report lists for the tint transform of a shading', () => {
+  // The transform is linear in each colorant, so what its table misses is the curve of the output profile between two of the 17 samples along each.
+  const tint = { number: 6, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]', '{ .5 mul exch .5 mul exch 2 copy add }') };
+  const space = '[/DeviceN[/Ink/Other]/DeviceRGB 6 0 R]';
+
+  it('are those of a colour space resource, though the function of a shading may miss more', () => {
+    const resource = inOperation(() => convertSpotSpaces(pages(1, `<</ColorSpace<</A ${space}>>>>`, '', [tint]), OPTIONS)).approximations;
+    const gradient = `<</ShadingType 2/ColorSpace ${space}/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[0 0]/C1[1 1]/N 1>>>>`;
+    const { approximations } = inOperation(() => convertShadings(pages(1, `<</Shading<</A ${gradient}>>>>`, '/A sh', [tint]), OPTIONS));
+    expect(approximations).toStrictEqual(resource);
+    expect(approximations.map(({ maxDeltaE2000 }) => maxDeltaE2000 > 0.1 && maxDeltaE2000 < 0.5)).toStrictEqual([true]);
+  });
+});
 
 // ISO 32000-1:2008, 8.6.5.8: the rendering intent applies to the colours of the alternate space as to any other.
 describe('the intent that the tint transform of a shading is converted with', () => {

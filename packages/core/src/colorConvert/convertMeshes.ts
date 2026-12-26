@@ -32,7 +32,7 @@ import { convertMeshSamples } from './meshSamples.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
 import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
 import { shadingIntents } from './paintScan.ts';
-import { DEFAULT_GRID, sampleCmykFunction } from './sampleCmykFunction.ts';
+import { DEFAULT_GRID, DEFAULT_TOLERANCE, sampleCmykFunction } from './sampleCmykFunction.ts';
 import { planShadingSpace } from './shadingSpace.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, sampledFunctions, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
@@ -501,7 +501,7 @@ export const convertMeshShadings = (
       } else if (capped > 0) {
         approximations.push({ shading: plan.reference, kind: 'mesh-interpolation', cappedTriangles: capped });
       }
-    } else if (sampled.some(item => item.maxDeltaE2000 > 0.1)) {
+    } else if (sampled.some(item => item.maxDeltaE2000 > DEFAULT_TOLERANCE)) {
       approximations.push({ shading: plan.reference, kind: 'function-sampling' });
     }
   }
