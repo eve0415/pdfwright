@@ -17,11 +17,12 @@ import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { formatLength } from '../length/length.ts';
 import { formatNumber } from '../number/formatNumber.ts';
-import { latin1, numberOf, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameOf, numberOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { isRegular } from '../parse/characterClass.ts';
@@ -84,6 +85,7 @@ export interface AppendRequest {
 const CONTENTS = pdfName('Contents').bytes;
 const GROUP = pdfName('Group').bytes;
 const CS = pdfName('CS').bytes;
+const N = pdfName('N').bytes;
 const CATEGORY: Readonly<Record<ResourcePrefix, ResourceCategory>> = {
   GS: 'ExtGState',
   CS: 'ColorSpace',
@@ -135,12 +137,31 @@ const checkRawContent = (data: Uint8Array, isolate: boolean): void => {
   }
 };
 
-// ISO 32000-1:2008, 11.4.7: the page group's colour space is the blending space; without one, writer policy assumes DeviceCMYK, the space of print devices.
+// The number of components of an ICCBased space's profile stream (ISO 32000-1:2008, 8.6.5.5, Table 66), or undefined where the stream cannot be read.
+const iccComponents = (objects: ContentContext['objects'], profile: PdfDirectObject | undefined): number | undefined => {
+  try {
+    return numberOf(objects.deref(dictionaryOf(objects.deref(profile))?.get(N)));
+  } catch (error: unknown) {
+    if (unreadable(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+};
+
+// ISO 32000-1:2008, 11.4.7: the page group's colour space is the blending space; without one, writer policy assumes DeviceCMYK, the space of print devices. A space of one or three components counts as DeviceGray or DeviceRGB, since only the number of components decides whether the zero components of a DeviceCMYK paint can leave plates unchanged (11.7.4.3).
 const blendingSpace = (context: ContentContext, page: PageEntry): BlendingSpace => {
-  const group = context.objects.deref(pageDictionary(context.objects, page.reference).get(GROUP));
-  const space = group?.kind === 'dictionary' ? context.objects.deref(group.entries.get(CS)) : undefined;
-  const name = space?.kind === 'name' ? latin1(space.bytes) : '';
-  return name === 'DeviceRGB' || name === 'DeviceGray' ? name : 'DeviceCMYK';
+  const { objects } = context;
+  const group = objects.deref(pageDictionary(objects, page.reference).get(GROUP));
+  const space = group?.kind === 'dictionary' ? objects.deref(group.entries.get(CS)) : undefined;
+  // 8.6.3: a colour space is an array led by its family's name, or the name alone for a family without parameters.
+  const [family, parameter] = space?.kind === 'array' ? space.items : space?.kind === 'name' ? [space] : [];
+  const name = nameOf(objects.deref(family));
+  const components = name === 'ICCBased' ? iccComponents(objects, parameter) : undefined;
+  if (name === 'DeviceRGB' || name === 'CalRGB' || components === 3) {
+    return 'DeviceRGB';
+  }
+  return name === 'DeviceGray' || name === 'CalGray' || components === 1 ? 'DeviceGray' : 'DeviceCMYK';
 };
 
 // The key that stands for the edit object `objectNumber` has, which an edit since replaces; undefined for an object no edit changed.

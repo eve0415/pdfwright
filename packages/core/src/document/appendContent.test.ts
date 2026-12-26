@@ -647,6 +647,26 @@ describe('appending built content', () => {
     ['no page group', '', [], 'ValidationError invisible-overprint'],
     ['a page group naming DeviceRGB indirectly', '/Group<</S/Transparency/CS 9 0 R>>', [{ number: 9, body: '/DeviceRGB' }], 'accepted'],
     ['an indirect page group of DeviceRGB', '/Group 9 0 R', [{ number: 9, body: '<</S/Transparency/CS/DeviceRGB>>' }], 'accepted'],
+    // 8.6.3: a family without parameters may be written as an array of its name.
+    ['a page group of [/DeviceRGB]', '/Group<</S/Transparency/CS[/DeviceRGB]>>', [], 'accepted'],
+    ['a page group of [/DeviceGray], its name indirect', '/Group<</S/Transparency/CS[9 0 R]>>', [{ number: 9, body: '/DeviceGray' }], 'accepted'],
+    ['a page group of [/DeviceCMYK]', '/Group<</S/Transparency/CS[/DeviceCMYK]>>', [], 'ValidationError invisible-overprint'],
+    ['a CalRGB page group', '/Group<</S/Transparency/CS[/CalRGB<</WhitePoint[0.95 1 1.09]>>]>>', [], 'accepted'],
+    ['a CalGray page group', '/Group<</S/Transparency/CS[/CalGray<</WhitePoint[0.95 1 1.09]>>]>>', [], 'accepted'],
+    ['an ICCBased page group of 3 components', '/Group<</S/Transparency/CS[/ICCBased 9 0 R]>>', [{ number: 9, body: streamBody('/N 3', '') }], 'accepted'],
+    ['an ICCBased page group of 1 component', '/Group<</S/Transparency/CS[/ICCBased 9 0 R]>>', [{ number: 9, body: streamBody('/N 1', '') }], 'accepted'],
+    [
+      'an ICCBased page group of 4 components',
+      '/Group<</S/Transparency/CS[/ICCBased 9 0 R]>>',
+      [{ number: 9, body: streamBody('/N 4', '') }],
+      'ValidationError invisible-overprint',
+    ],
+    [
+      'an ICCBased page group whose profile cannot be read',
+      '/Group<</S/Transparency/CS[/ICCBased 9 0 R]>>',
+      [{ number: 9, body: '<</N 3' }],
+      'ValidationError invisible-overprint',
+    ],
     [
       'a page group naming DeviceCMYK indirectly',
       '/Group<</S/Transparency/CS 9 0 R>>',
