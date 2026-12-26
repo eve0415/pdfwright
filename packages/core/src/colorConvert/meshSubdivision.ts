@@ -6,6 +6,7 @@ import { xyzToLab } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { vectorLength } from '../number/vectorLength.ts';
 
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
@@ -246,9 +247,12 @@ const tensorPoints = (patch: Patch, type: 6 | 7): ReadonlyArray<Point> => {
   ];
 };
 
-const bernstein = (value: number): ReadonlyArray<number> => [(1 - value) ** 3, 3 * value * (1 - value) ** 2, 3 * value * value * (1 - value), value ** 3];
+const bernstein = (value: number): ReadonlyArray<number> => {
+  const rest = 1 - value;
+  return [rest * rest * rest, 3 * value * (rest * rest), 3 * value * value * rest, value * value * value];
+};
 
-const distance = (actual: Point, x: number, y: number): number => Math.hypot(actual.x - x, actual.y - y);
+const distance = (actual: Point, x: number, y: number): number => vectorLength(actual.x - x, actual.y - y);
 
 const patchTriangles = (patch: Patch, type: 6 | 7, transform: ColorTransform): ReadonlyArray<Triangle> => {
   const control = tensorPoints(patch, type);

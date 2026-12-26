@@ -7,6 +7,7 @@ import type { GlyphLayout } from './orderGlyphs.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { vectorLength } from '../../number/vectorLength.ts';
 
 import { align } from './alignment.ts';
 import { TEXT_FOLDS, foldText } from './folds.ts';
@@ -656,7 +657,7 @@ const copies = (runs: ReadonlyArray<ReadonlyArray<PageGlyph>>): boolean => {
   if (first === undefined) {
     return false;
   }
-  const length = first.reduce((sum, glyph) => sum + Math.hypot(...glyph.advance), 0);
+  const length = first.reduce((sum, glyph) => sum + vectorLength(glyph.advance[0], glyph.advance[1]), 0);
   return rest.every(run => {
     const [head] = run;
     const [base] = first;
@@ -664,7 +665,7 @@ const copies = (runs: ReadonlyArray<ReadonlyArray<PageGlyph>>): boolean => {
       return false;
     }
     const [dx, dy] = [head.origin[0] - base.origin[0], head.origin[1] - base.origin[1]];
-    const distance = Math.hypot(dx, dy);
+    const distance = vectorLength(dx, dy);
     if (distance >= length / 2 || distance >= COPY_DISTANCE * base.fontSize) {
       return false;
     }
@@ -673,7 +674,7 @@ const copies = (runs: ReadonlyArray<ReadonlyArray<PageGlyph>>): boolean => {
       if (original === undefined || !sameCode(glyph, original) || !glyph.positionKnown || !original.positionKnown) {
         return false;
       }
-      const drift = Math.hypot(glyph.origin[0] - original.origin[0] - dx, glyph.origin[1] - original.origin[1] - dy);
+      const drift = vectorLength(glyph.origin[0] - original.origin[0] - dx, glyph.origin[1] - original.origin[1] - dy);
       return drift <= TRANSLATION_TOLERANCE * original.fontSize;
     });
   });
@@ -820,7 +821,7 @@ const COLUMN_STEP: readonly [number, number] = [0.5, 2];
 const COLUMN_OFFSET = 0.5;
 
 const direction = (x: number, y: number): readonly [number, number] | undefined => {
-  const length = Math.hypot(x, y);
+  const length = vectorLength(x, y);
   return length === 0 ? undefined : [x / length, y / length];
 };
 

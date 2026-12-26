@@ -47,7 +47,8 @@ const union = (left: Bounds | undefined, right: Bounds): Bounds =>
 // A cubic Bézier curve lies within the convex hull of its control points, so the value is clamped to their range, which rounding near a double root at an end could otherwise leave.
 const cubic = ([p0, p1, p2, p3]: readonly [number, number, number, number], t: number): number => {
   const reverse = 1 - t;
-  const value = reverse ** 3 * p0 + 3 * reverse ** 2 * t * p1 + 3 * reverse * t ** 2 * p2 + t ** 3 * p3;
+  // Products rather than `**`, whose last bits differ between engines.
+  const value = reverse * reverse * reverse * p0 + 3 * (reverse * reverse) * t * p1 + 3 * reverse * (t * t) * p2 + t * t * t * p3;
   return Math.min(Math.max(p0, p1, p2, p3), Math.max(Math.min(p0, p1, p2, p3), value));
 };
 

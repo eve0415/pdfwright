@@ -5,6 +5,7 @@ import type { FontGlyph, FontModel, Rectangle } from '../../font/fontModel.ts';
 
 import { glyphDisplacement } from '../../content/interpreter.ts';
 import { multiply, multiplyAt, transformPoint } from '../../content/matrix.ts';
+import { vectorLength } from '../../number/vectorLength.ts';
 
 /** Where a glyph is painted, in the page's default user space. */
 export interface GlyphGeometry {
@@ -205,7 +206,7 @@ export const glyphGeometry = (
     quad: quadOf(trm, box.rectangle),
     core: quadOf(trm, measured),
     coreInner: quadOf(trm, inset(measured)),
-    fontSize: Math.hypot(trm[2], trm[3]),
+    fontSize: vectorLength(trm[2], trm[3]),
     degenerate: degenerate(trm),
     extentEstimated: box.estimated,
   };

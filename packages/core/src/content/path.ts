@@ -1,5 +1,7 @@
 import type { Matrix } from './matrix.ts';
 
+import { vectorLength } from '../number/vectorLength.ts';
+
 import { transformPoint } from './matrix.ts';
 
 export type Point = readonly [number, number];
@@ -104,8 +106,8 @@ export class PathBuilder {
     const end = this.point(x3, y3);
     const start = points.at(-1) ?? c1;
     // Wang's bound: n chords of a cubic Bézier curve stay within tolerance t of it when n ≥ √(3/4 × M / t), where M is the largest second difference of the control points.
-    const first = Math.hypot(start[0] - 2 * c1[0] + c2[0], start[1] - 2 * c1[1] + c2[1]);
-    const second = Math.max(first, Math.hypot(c1[0] - 2 * c2[0] + end[0], c1[1] - 2 * c2[1] + end[1]));
+    const first = vectorLength(start[0] - 2 * c1[0] + c2[0], start[1] - 2 * c1[1] + c2[1]);
+    const second = Math.max(first, vectorLength(c1[0] - 2 * c2[0] + end[0], c1[1] - 2 * c2[1] + end[1]));
     const needed = Math.ceil(Math.sqrt((0.75 * second) / FLATNESS));
     const chords = Math.min(MAX_CHORDS, Math.max(1, needed));
     // Past the limit the points would not be kept, so they are only counted.
