@@ -10,7 +10,7 @@ import { ParseError } from '../error/parseError.ts';
 import { dictionaryOf, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
-import { currentMeter } from '../operation/operation.ts';
+import { currentMeter, operationSpent, optionalCurrentMeter } from '../operation/operation.ts';
 import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 /** The resource dictionary categories of ISO 32000-1:2008, 7.8.3, Table 33 that map names to resources. */
@@ -94,6 +94,15 @@ class KeySet {
   }
 }
 
+// The bytes the running operation has processed and asked a RandomAccessSource for, 0 outside one.
+const spent = (): number => {
+  if (optionalCurrentMeter() === undefined) {
+    return 0;
+  }
+  const { processedBytes, sourceReadBytes } = operationSpent();
+  return processedBytes + sourceReadBytes;
+};
+
 const samePage = (left: PageEntry, right: PageEntry): boolean => left.reference.objectNumber === right.reference.objectNumber;
 
 /**
@@ -124,7 +133,7 @@ export class ResourceSharing {
     () => this.heldBytes,
     limit => {
       const past = this.heldBytes - limit;
-      if (past > 0 && !this.claim(past)) {
+      if (past > 0 && (this.idle || !this.claim(past))) {
         this.forget();
       }
     },
@@ -134,6 +143,10 @@ export class ResourceSharing {
   private last: PageEntry | undefined;
   // The object revision the pages were read at.
   private revision: number;
+  // The bytes spent on reading the pages kept, those that the calls the table was held in, but for the one running, spent since the last question, and what the operation had spent when that call, or the last question in it, began to count.
+  private cost = 0;
+  private unasked = 0;
+  private since = 0;
 
   constructor(objects: EditedObjects, pages: ReadonlyArray<PageEntry>) {
     this.objects = objects;
@@ -159,14 +172,25 @@ export class ResourceSharing {
   }
 
   /**
+   * Whether the calls the table was held in have spent as much since the last question as reading the pages kept took, and it gives its room to a holder that needs it.
+   * So a loop that edits a page and then reads it keeps the table, however full the caches are, while calls that only read lose to it about what one reading of the pages costs at most.
+   */
+  get idle(): boolean {
+    return !this.asking && this.unasked + spent() - this.since >= this.cost;
+  }
+
+  /**
    * Takes the bytes of what the table keeps through `count`, the call's count of what it holds, until the function returned is called, forgetting it when it does not fit.
-   * `claim` is first asked to have other holders drop the bytes that do not fit; it has them drop nothing and returns false where they cannot.
+   * Unless it is idle, `claim` is first asked to have other holders drop the bytes that do not fit; it has them drop nothing and returns false where they cannot.
    */
   holdIn(count: ElasticCount, claim: (bytes: number) => boolean): () => void {
     const previous = this.claim;
     this.claim = claim;
+    this.since = spent();
     const release = this.holding.holdIn(count);
     return () => {
+      this.unasked += Math.max(0, spent() - this.since);
+      this.since = spent();
       this.claim = previous;
       release();
     };
@@ -208,8 +232,10 @@ export class ResourceSharing {
       throw error;
     } finally {
       this.last = page;
-      this.asking = false;
+      this.unasked = 0;
+      this.since = spent();
       this.holding.settle();
+      this.asking = false;
     }
   }
 
@@ -221,11 +247,13 @@ export class ResourceSharing {
       if (other === undefined) {
         break;
       }
+      const before = spent();
       const reach = this.read(other);
       // The reading can have had the pages before this one dropped, or they did not fit.
       if (place === this.kept) {
         this.enter(place, reach);
         this.kept++;
+        this.cost += spent() - before;
       }
       this.holding.settle();
       found = !samePage(other, page) && this.reachesOne(reach, keys);
@@ -278,6 +306,7 @@ export class ResourceSharing {
 
   private forget(): void {
     this.kept = 0;
+    this.cost = 0;
     this.byNumber = undefined;
     this.stringBytes = 0;
     for (const kept of [this.columns, this.strings, this.marks, this.counts, this.nodes]) {

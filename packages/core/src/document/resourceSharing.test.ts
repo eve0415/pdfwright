@@ -11,7 +11,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { dictionaryOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
-import { currentMeter, withOperation } from '../operation/operation.ts';
+import { chargeSourceRead, currentMeter, withOperation } from '../operation/operation.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
 
@@ -292,6 +292,64 @@ describe('which pages share a resource object', () => {
     expect([asked(WHOLE), asked(WHOLE - 1)]).toStrictEqual([
       [false, WHOLE, 0, 0],
       [false, 0, 0, 0],
+    ]);
+  });
+
+  it('has other holders make room until the calls that hold it have spent what reading the pages did, and gives way from then on', () => {
+    const { objects: edited, pages } = partsOf(load(objects));
+    const [, , third] = pages;
+    if (third === undefined) {
+      throw new Error('expected four pages');
+    }
+    const sharing = new ResourceSharing(edited, pages);
+    // A second question also keeps the places of the four pages by their object numbers.
+    const places = 200 + 4 * 4;
+    const maxBytes = WHOLE + places;
+    const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'test' });
+    const cache = held.account('A cache');
+    // Runs `run` in a call that holds the table once a cache has taken the whole bound, and gives what the table and the cache then keep.
+    const inCall = (run: () => void): readonly [number, number] => {
+      cache.reserve(maxBytes - cache.rawBytes);
+      const release = holdTable(sharing, held, bytes => {
+        cache.release(bytes);
+        return true;
+      });
+      run();
+      const kept = [sharing.heldBytes, cache.rawBytes] as const;
+      release();
+      return kept;
+    };
+    const ask = (): void => {
+      sharing.resources(third, pdfReference(21, 0));
+    };
+    const kept = inOperation(() => {
+      const meter = currentMeter();
+      const before = meter.used;
+      const first = inCall(ask);
+      const cost = meter.used - before;
+      return [
+        first,
+        inCall(() => {
+          meter.charge(cost - 1);
+          // A question begins the count again.
+          ask();
+          meter.charge(cost - 2);
+        }),
+        inCall(() => {
+          meter.charge(1);
+        }),
+        inCall(() => {
+          chargeSourceRead(1);
+        }),
+        inCall(() => undefined),
+      ];
+    });
+    expect(kept).toStrictEqual([
+      [WHOLE, places],
+      [maxBytes, 0],
+      [maxBytes, 0],
+      [maxBytes, 0],
+      [0, maxBytes],
     ]);
   });
 

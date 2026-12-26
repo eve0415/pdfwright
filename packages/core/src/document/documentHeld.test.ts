@@ -6,6 +6,7 @@ import type { EditedObjects } from './editedObjects.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
@@ -407,7 +408,7 @@ describe('the table of shared resources beside the caches of a bounded call', ()
     expect(kept).toStrictEqual([['dictionary', 'dictionary', 'dictionary', 'dictionary'], 6024]);
   });
 
-  it('takes room from the caches for a question, and keeps it while they can still give another holder theirs', () => {
+  it('takes room from the caches for a question, and is dropped before they drop anything once it is idle', () => {
     const table = 'The table of shared resources';
     const caches = 'The parsed-object caches';
     const kept = inCall(loadDocument(ownResources(300, 40)), 100_000, (parts, held, counted) => {
@@ -423,12 +424,14 @@ describe('the table of shared resources beside the caches of a bounded call', ()
         return before - counted(caches);
       };
       const pressed = [press() >= 1000, counted(table)];
-      return [full, asked, pressed];
+      currentMeter().charge(2 ** 30);
+      return [full, asked, pressed, [press(), counted(table)]];
     });
     expect(kept).toStrictEqual([
       [0, true],
       [6024, true],
       [true, 6024],
+      [0, 0],
     ]);
   });
 
@@ -457,6 +460,57 @@ describe('the table of shared resources beside the caches of a bounded call', ()
       return budget.processedBytes.spent < 2_000_000;
     });
     expect(added).toStrictEqual([true, true]);
+  });
+});
+
+describe('reading every page of a document under a bound after adding a resource to one', () => {
+  const file = ownResources(300, 40);
+  it.each<[string, (document: Loaded, maxHeldBytes: number | undefined) => void]>([
+    [
+      'listing the fonts',
+      (document, maxHeldBytes): void => {
+        listFonts(document, heldOption(maxHeldBytes));
+      },
+    ],
+    [
+      'walking the paints of each',
+      (document, maxHeldBytes): void => {
+        for (let index = 0; index < 300; index++) {
+          walkPaints(document, index, () => undefined, heldOption(maxHeldBytes));
+        }
+      },
+    ],
+  ])('processes at most as much more as adding it did, from about the least bound at which the caches save most of the work, %s', (_, read) => {
+    // What adding the resource processes, when it is added, and what the reading then does.
+    const processed = (maxHeldBytes?: number, added = false): readonly [number, number] => {
+      const document = loadDocument(file);
+      const budget = createBudget([document]);
+      if (added) {
+        budget.run(() => {
+          addState(document, 0);
+        });
+      }
+      const before = budget.processedBytes.spent;
+      budget.run(() => {
+        read(document, maxHeldBytes);
+      });
+      return [before, budget.processedBytes.spent - before];
+    };
+    const [, unbounded] = processed();
+    let low = 0;
+    let least = 2 ** 21;
+    while (least - low > 512) {
+      const middle = (low + least) / 2;
+      if (processed(middle)[1] <= 2 * unbounded) {
+        least = middle;
+      } else {
+        low = middle;
+      }
+    }
+    for (const bound of [least, least + 500, least + 1000, least + 2000, least + 100_000]) {
+      const [adding, reading] = processed(bound, true);
+      expect(reading).toBeLessThanOrEqual(processed(bound)[1] + adding);
+    }
   });
 });
 

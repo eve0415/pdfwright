@@ -193,7 +193,7 @@ export const nestHeld = (parts: DocumentInternals, held: HeldBytes): (() => void
 /**
  * Takes through `held`, the call's ledger, what the document holds while the call runs and, when it is given, the page buffer's `pageBytes`, until the function returned is called, which gives it all back; until then a call on the document started inside this one nests its ledger in `held` (nestHeld).
  * The document's caches, its parsed objects with its spare and pinned object streams, for a document read from a RandomAccessSource the pages its cache keeps, its index of `endstream` keywords, and the table of which resource objects its pages share, are elastic: they are counted at their live fill as they grow and shrink, keep only what fits, and drop what they keep, least recently used first, the index and the table each all at once, before the ledger refuses another holder.
- * The table has the caches of objects and source pages make room for it, since a question asked without it reads every page. It gives them its room instead while it does not hold every page, where only it keeps the two object streams or the two source pages used last from fitting, which that reading needs.
+ * The table has the caches of objects and source pages make room for it, since a question asked without it reads every page. It gives them its room instead while it does not hold every page, where only it keeps the two object streams or the two source pages used last from fitting, which that reading needs, and once it is idle (ResourceSharing.idle), when it is also dropped before them.
  * The holders no earlier call changes, documentHolders, are counted at their size when the call starts. A refusal of any of these ends the call with the ledger's reason, naming the holder.
  * A nested `held` takes only the page buffer, if any: the document's holders stay with the outermost ledger, counted once, and count in `held` too from when it was nested.
  */
@@ -225,9 +225,15 @@ export const holdDocument = (parts: DocumentInternals, held: HeldBytes, pageByte
       const { pages } = store.source;
       const { endstreams } = store;
       const { sharing } = parts;
+      // Drops the table, and gives the bytes it took.
+      const dropTable = (): number => {
+        const bytes = table.countedBytes;
+        sharing.dropHeld();
+        return bytes - table.countedBytes;
+      };
       // Made in the order the ledger asks them to drop what they keep.
       const objects = held.elastic('The parsed-object caches', bytes => {
-        store.dropHeld(bytes);
+        store.dropHeld(bytes - (sharing.idle ? dropTable() : 0));
       });
       const paged =
         pages === undefined
@@ -248,7 +254,7 @@ export const holdDocument = (parts: DocumentInternals, held: HeldBytes, pageByte
       const beside = (account: HeldAccount, lastUsedBytes: () => number): ElasticCount => {
         const givesWay = (): boolean => {
           const least = lastUsedBytes() - account.countedBytes - account.room;
-          return !sharing.whole && least > 0 && least <= table.countedBytes;
+          return sharing.idle || (!sharing.whole && least > 0 && least <= table.countedBytes);
         };
         return {
           get room(): number {
@@ -256,7 +262,7 @@ export const holdDocument = (parts: DocumentInternals, held: HeldBytes, pageByte
           },
           reserve: (bytes): void => {
             if (bytes > account.room) {
-              sharing.dropHeld();
+              dropTable();
             }
             account.reserve(bytes);
           },
@@ -279,7 +285,7 @@ export const holdDocument = (parts: DocumentInternals, held: HeldBytes, pageByte
       if (pages !== undefined && paged !== undefined) {
         releases.push(pages.holdIn(beside(paged, () => pages.lastUsedBytes)));
       }
-      releases.push(endstreams.holdIn(keywords), sharing.holdIn(table, claim));
+      releases.push(endstreams.holdIn(beside(keywords, () => 0)), sharing.holdIn(table, claim));
     }
     if (pageBytes !== undefined) {
       fixed(held.account('The page buffer'), pageBytes);
