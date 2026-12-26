@@ -510,7 +510,7 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
     const converted = convertInlineImage({
       document: context.document,
       image: operation.inlineImage,
-      resources: context.resources,
+      resolve: value => sourceFor(context, value),
       options: context.options,
       intent: context.state.intent,
       xObjectName: name,

@@ -699,6 +699,26 @@ describe('forms drawn from converted pages', () => {
     ]);
   });
 
+  it('leaves no RGB in inline images that name DeviceRGB, CalRGB and Indexed resources in a page and a form', () => {
+    const spaces = '/ColorSpace<</C1/DeviceRGB/C2[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]/C3[/Indexed/DeviceRGB 0<804020>]>>';
+    const images = ['/C1', '/C2', '/C3'].map(name => `BI /W 1 /H 1 /BPC 8 /CS ${name} ID \u0000@\u0080 EI`).join(' ');
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: `${spaces}/XObject<</Fm 5 0 R>>`, content: `${images} /Fm Do` }],
+        [{ number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<${spaces}>>`, images) }],
+      ),
+    );
+    const report = convertToCmyk(document, cmykOptions);
+    expect([report.page.inlineImages, report.indexed.indexed]).toStrictEqual([2, 2]);
+    const page = document.get(document.page(0).reference);
+    const contents = page.kind === 'dictionary' ? page.entries.get(pdfName('Contents').bytes) : undefined;
+    const spacesOf = (number: number): Array<string | undefined> => [...streamText(document, number).matchAll(/\/CS (\/\w+)/gu)].map(match => match[1]);
+    expect([spacesOf(contents?.kind === 'reference' ? contents.objectNumber : 0), spacesOf(5)]).toStrictEqual([
+      ['/CMYK', '/CMYK', '/C3'],
+      ['/CMYK', '/CMYK', '/C3'],
+    ]);
+  });
+
   // Operands left on the stack before BI are discarded with the inline image.
   it.each([
     { name: 'an inline image', before: '' },
