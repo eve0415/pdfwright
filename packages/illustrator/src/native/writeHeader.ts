@@ -211,7 +211,7 @@ const roundOutward = (value: number, fractionDigits: number, toward: 'down' | 'u
       units += 1n;
     }
   }
-  return Number(units) / 10 ** fractionDigits;
+  return Number(units) / Number(10n ** BigInt(fractionDigits));
 };
 
 const edge = (value: number, toward: 'down' | 'up'): string => formatNativeNumber(roundOutward(value, nativeFractionDigits(value), toward));

@@ -1,7 +1,7 @@
 // Builders of the bytes of `cmap` tables and their subtables (OpenType 1.9.1, cmap), for tests.
 // Big-endian bytes of unsigned integers of the given byte widths.
 export const bytes = (...fields: ReadonlyArray<readonly [number, number]>): Array<number> =>
-  fields.flatMap(([value, width]) => Array.from({ length: width }, (_, index) => Math.floor(value / 256 ** (width - 1 - index)) % 256));
+  fields.flatMap(([value, width]) => Array.from({ length: width }, (_, index) => Math.floor(value / 2 ** (8 * (width - 1 - index))) % 256));
 
 export const u16 = (...values: ReadonlyArray<number>): Array<number> => bytes(...values.map(value => [value, 2] as const));
 export const u32 = (...values: ReadonlyArray<number>): Array<number> => bytes(...values.map(value => [value, 4] as const));
