@@ -1,5 +1,5 @@
 import type { Paint, SpotColor } from '../model/illustratorDocument.ts';
-import type { Approximation, RefusedConstruct } from './convertPageToItems.ts';
+import type { Approximation, RefusedConstruct } from './pageItems.ts';
 import type { GeometryPaint, PaintColor } from '@pdfwright/core/inspect';
 
 import { DEFAULT_FRACTION_DIGITS } from '@pdfwright/core';

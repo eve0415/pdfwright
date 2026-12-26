@@ -1,8 +1,8 @@
 import type { ItemPoints } from '../geometry/itemPoints.ts';
 import type { AffineMatrix } from '../geometry/transform.ts';
 import type { PathGeometry, PathItem } from '../model/illustratorDocument.ts';
-import type { Approximation, PlacedItems, RefusedConstruct } from './convertPageToItems.ts';
 import type { PageFill, PageRaster, PageStroke } from './pageDraws.ts';
+import type { Approximation, PlacedItems, RefusedConstruct } from './pageItems.ts';
 import type { PageReader } from './pageReader.ts';
 import type { Pen } from './strokePen.ts';
 

@@ -2,9 +2,9 @@ import type { AffineMatrix } from '../geometry/transform.ts';
 import type { SpotColor } from '../model/illustratorDocument.ts';
 import type { Chain, Surroundings } from './clipChains.ts';
 import type { ConvertedPaint } from './colours.ts';
-import type { Approximation, RefusedConstruct } from './convertPageToItems.ts';
 import type { PageDraw, PageFill, PageRefusal, PageStroke } from './pageDraws.ts';
 import type { ImageReads, ImageRefusal, PageImage } from './pageImages.ts';
+import type { Approximation, RefusedConstruct } from './pageItems.ts';
 import type { LoadedDocument } from '@pdfwright/core';
 import type { GeometryPaint, PaintTransparencyGroup, UnknownReason } from '@pdfwright/core/inspect';
 

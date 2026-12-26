@@ -1,8 +1,8 @@
 import type { AffineMatrix } from '../geometry/transform.ts';
 import type { Paint, PathGeometry, SpotColor } from '../model/illustratorDocument.ts';
 import type { Surroundings } from './clipChains.ts';
-import type { Approximation, RefusedConstruct } from './convertPageToItems.ts';
 import type { PageImage } from './pageImages.ts';
+import type { Approximation, RefusedConstruct } from './pageItems.ts';
 import type { GeometryPaint, PaintGlyph, PaintLine, PaintPath } from '@pdfwright/core/inspect';
 
 import { areaOf, hasSegment, strokeGeometryOf } from '../geometry/pathGeometry.ts';

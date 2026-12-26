@@ -1,4 +1,4 @@
-import type { RefusedConstruct } from './convertPageToItems.ts';
+import type { RefusedConstruct } from './pageItems.ts';
 import type { PaintClip, PaintTransparencyGroup } from '@pdfwright/core/inspect';
 
 import { hasSegment } from '../geometry/pathGeometry.ts';

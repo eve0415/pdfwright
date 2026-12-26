@@ -1,6 +1,6 @@
-import type { Approximation, RefusedConstruct } from './convertPageToItems.ts';
 import type { MaskColour } from './pageDraws.ts';
 import type { ImageReads, PageImage } from './pageImages.ts';
+import type { Approximation, RefusedConstruct } from './pageItems.ts';
 import type { GeometryPaint } from '@pdfwright/core/inspect';
 
 import { TINT_TOLERANCE, convertColour } from './colours.ts';

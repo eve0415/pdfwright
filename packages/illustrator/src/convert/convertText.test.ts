@@ -1,5 +1,5 @@
 import type { ClipGroup, Coordinate, Item, PathGeometry, PathItem, Point, Segment } from '../model/illustratorDocument.ts';
-import type { ConvertPageToItemsOptions, PageItems, PagePlacement, RefusedConstruct } from './convertPageToItems.ts';
+import type { ConvertPageToItemsOptions, PageItems, PagePlacement, RefusedConstruct } from './pageItems.ts';
 import type { TestObject } from '@pdfwright/core/testing';
 
 import { ResourceLimitError, createBudget, loadDocument, pdfDate } from '@pdfwright/core';
