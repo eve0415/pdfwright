@@ -303,6 +303,28 @@ describe('paints that leave no mark', () => {
     expect(described({ content, resources })).toStrictEqual([expected]);
   });
 
+  // Renderers paint a d1 glyph at the fill alpha in modes 0 and 4, and Ghostscript 10.05.1 or MuPDF 1.25.1 at the stroke alpha in each of the others; all of them paint a d0 glyph's own operators at their own alpha.
+  it.each([
+    ['ca 0 in mode 0', '/ca 0', 0, ['fill none alpha', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill none alpha']],
+    ['ca 0 in mode 1', '/ca 0', 1, ['fill DeviceRGB 1 0 0', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill unknown colour-unresolved']],
+    ['ca 0 in mode 4', '/ca 0', 4, ['fill none alpha', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill none alpha']],
+    ['ca 0 in mode 7', '/ca 0', 7, ['fill DeviceRGB 1 0 0', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill unknown colour-unresolved']],
+    ['CA 0 in mode 1', '/CA 0', 1, ['fill DeviceRGB 1 0 0', 'fill DeviceRGB 1 0 0', 'stroke none alpha', 'text-fill unknown colour-unresolved']],
+    ['ca 0 and CA 0 in mode 1', '/ca 0/CA 0', 1, ['fill none alpha', 'fill none alpha', 'stroke none alpha', 'text-fill none alpha']],
+  ])('reports a d1 glyph, a d0 glyph that fills and strokes and a glyph without a procedure at %s', (_, state, mode, expected) => {
+    const font = TYPE3('/a 101 0 R/b 102 0 R');
+    const objects = [
+      { ...font, body: font.body.replace('/a/b]', '/a/b/c]').replace('/LastChar 98/Widths[1000 1000]', '/LastChar 99/Widths[1000 1000 1000]') },
+      { number: 101, body: streamBody('', `1000 0 0 0 750 750 d1 ${FILL}`) },
+      { number: 102, body: streamBody('', `1000 0 d0 ${FILL.replace(' f', ' B')}`) },
+    ];
+    const page = {
+      content: `/State gs BT /T3 10 Tf ${String(mode)} Tr 1 0 0 rg 1 0 0 RG (abc) Tj ET`,
+      resources: `/Font<</T3 100 0 R>>/ExtGState<</State<<${state}>>>>`,
+    };
+    expect(described(page, objects)).toStrictEqual(expected);
+  });
+
   // Ghostscript 10.05.1 ignores VE and an annotation's OC when printing, MuPDF 1.25.1 VE, the AllOn policy and null OCGs entries, and Poppler 25.03 reads an unknown policy otherwise; all three hide content that a group, or a membership dictionary whose OCGs array lists only groups under AnyOn, AnyOff or AllOff, hides.
   it.each([
     ['a group', '10 0 R', 'fill none optional-content'],
@@ -1188,7 +1210,7 @@ describe('patterns and Type 3 glyphs', () => {
   });
 
   it("counts a tiling cell's own alpha, whatever the paint's", () => {
-    // 11.6.7 composites the cell at the paint's alpha, which MuPDF 1.25.1 does not do.
+    // 11.6.7 composites the cell at the paint's alpha, but MuPDF 1.25.1 and Poppler 25.03 draw a pattern stroked at a stroke alpha of 0.
     const pattern: TestObject = {
       number: 100,
       body: streamBody(

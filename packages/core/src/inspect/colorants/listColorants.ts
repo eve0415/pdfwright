@@ -23,7 +23,7 @@ import { hexText } from '../../bytes/hexText.ts';
 import { colorSpaceFamily, DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
 import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { inspectWarning, MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
-import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
+import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
 import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
@@ -40,6 +40,7 @@ import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
 import { chargeItems } from '../../operation/itemWork.ts';
 import { walkResources } from '../../resourceGraph/walkResources.ts';
+import { invisibleAlpha } from '../paints/paintMark.ts';
 
 import { colorSpaceColorants } from './colorSpaceColorants.ts';
 
@@ -55,7 +56,7 @@ const DEVICE_COLORANT = pdfName('DeviceColorant').bytes;
 /** How a painting operation reached a colorant: the operation, and whether it happened in a pattern, a Type 3 glyph procedure or a printable annotation appearance. */
 export type PaintedBy = 'fill' | 'stroke' | 'text' | 'image' | 'image-mask' | 'inline-image' | 'shading' | 'pattern' | 'type3-glyph' | 'annotation';
 
-/** Executed content that set the colorant's space as the current colour space without a visible mark: no later painting operator, or only painting that optional content hides, text in render mode 3 or at alpha 0, text in render mode 7 in a font other than Type 3, or a path that only clips. */
+/** Executed content that set the colorant's space as the current colour space without a visible mark: no later painting operator, or only painting that optional content hides, text in render mode 3 or at an alpha of 0 or less, which for a `d1` Type 3 glyph is the fill alpha and, in every render mode but 0 and 4, the stroke alpha too, since Ghostscript 10.05.1 or MuPDF 1.25.1 paints it at that, text in render mode 7 in a font other than Type 3, or a path that only clips. */
 export type SelectedBy = 'colour-space-only' | 'invisible-text' | 'clip-only';
 
 /**
@@ -374,7 +375,7 @@ class PageScan {
     if (event.kind === 'text' && event.state.font?.selection.isType3 === true) {
       painters.push('type3-glyph');
     }
-    // Text, and the painting a Type 3 glyph procedure does for its glyph, marks nothing at alpha 0.
+    // Text, and the painting a Type 3 glyph procedure does for its glyph, is invisible where its alpha leaves no mark.
     const glyph = event.kind === 'text' || event.context.sources.some(source => source.kind === 'type3-glyph');
     for (const [index, space] of event.colorSpaces.entries()) {
       // A path that only clips paints nothing; the base of a Pattern space it was built in is read with the space.
@@ -389,7 +390,7 @@ class PageScan {
       }
       const owner = event.spaceOf[index] ?? index;
       const operation = operationAt(event, owner);
-      if (glyph && paintAlpha(event, owner) === 0) {
+      if (glyph && invisibleAlpha(event, owner, event.state.group.alpha)) {
         this.placed(place, this.paintedSpace(space.space, event.resources), 'invisible-text', use => {
           use.selected.add('invisible-text');
         });

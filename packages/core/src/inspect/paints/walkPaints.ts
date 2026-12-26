@@ -223,7 +223,7 @@ export interface PaintMarkedContent {
  * Why a paint leaves no mark.
  *
  * - `optional-content` — Optional content hides it (ISO 32000-1:2008, 8.11.3.1).
- * - `alpha` — Its alpha constant multiplied by that of its groups is 0. In a Type 3 glyph procedure both alpha constants must be 0 because a renderer may paint the glyph with either. For an image or image mask, only the groups' alpha counts because Ghostscript 10.05.1 draws a downsampled image or image mask at any value of its own alpha.
+ * - `alpha` — Its alpha constant multiplied by that of its groups is 0 or less. For a `d1` Type 3 glyph that constant is the fill alpha, and in every render mode but 0 and 4 both alpha constants must be 0 because Ghostscript 10.05.1 or MuPDF 1.25.1 paints the glyph with the stroke alpha there. For an image or image mask, only the groups' alpha counts because Ghostscript 10.05.1 draws a downsampled image or image mask at any value of its own alpha.
  * - `soft-mask-group` — It is in the group of a soft mask, whose paints make the mask (11.6.5.2).
  * - `empty-pattern` — It paints in a Pattern space with no pattern chosen, whose initial colour "causes nothing to be painted" (8.6.8, Table 74).
  */
