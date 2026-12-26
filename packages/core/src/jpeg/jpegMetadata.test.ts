@@ -8,17 +8,10 @@ import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import { decodeJpeg } from '../codec.ts';
 import { InvalidArgumentError, ParseError, ResourceLimitError, parseIccProfile } from '../index.ts';
 import { comparison } from '../testing/byteComparison.ts';
+import { segment } from '../testing/jpegFixture.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';
 
 // The JPEGs below are written by hand: one 8×8 grey data unit whose DC difference and AC end-of-block are one-bit Huffman codes, so every sample is 128.
-const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
-  255,
-  marker,
-  Math.floor((payload.length + 2) / 256),
-  (payload.length + 2) % 256,
-  ...payload,
-];
-
 const grayJpeg = (extra: ReadonlyArray<number> = [], sof = 0xc0): Uint8Array =>
   Uint8Array.from([
     255,

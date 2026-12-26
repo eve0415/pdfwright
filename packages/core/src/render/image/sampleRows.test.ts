@@ -17,6 +17,7 @@ import { deflateZlib } from '../../flate/deflate.ts';
 import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { operationBudgets, withBudgets } from '../../operation/operation.ts';
+import { AC_EOB, DC_CATEGORIES, dcBits, entropyBytes, jpeg, Q_EIGHT, segment, sof, sos } from '../../testing/jpegFixture.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
@@ -155,23 +156,6 @@ const lzwLiterals = (bytes: ReadonlyArray<number>): Uint8Array => {
   return Uint8Array.from({ length: padded.length / 8 }, (_, index) => Number.parseInt(padded.slice(index * 8, index * 8 + 8), 2));
 };
 
-// ITU-T T.81 (1992), B.1.1.4: a marker, then a two-byte length that counts itself, then the parameters.
-const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
-  0xff,
-  marker,
-  (payload.length + 2) >> 8,
-  (payload.length + 2) & 255,
-  ...payload,
-];
-
-// ITU-T T.81 (1992), F.1.2.1.1: a DC difference is its category's code, here four bits, followed by the category's count of magnitude bits, negative values in ones' complement.
-const dcBits = (difference: number): string => {
-  const magnitude = Math.abs(difference);
-  const category = magnitude === 0 ? 0 : magnitude.toString(2).length;
-  const value = difference >= 0 ? difference : difference + 2 ** category - 1;
-  return category.toString(2).padStart(4, '0') + (category === 0 ? '' : value.toString(2).padStart(category, '0'));
-};
-
 /**
  * A baseline JPEG whose data units hold only a DC coefficient quantised by 8, so each data unit is the uniform value 128 plus its DC, predicted from the unit of the same component before it (ITU-T T.81 (1992), F.1.2.1).
  * Its `components` are numbered from 1, each sampled once per MCU and interleaved in one scan, so the differences come in MCU order, one data unit of each component in turn (A.2.3); one component is greyscale in raster order.
@@ -180,23 +164,10 @@ const dcBits = (difference: number): string => {
 const dcJpeg = (width: number, height: number, differences: ReadonlyArray<number>, components = 1): Uint8Array => {
   const ids = Array.from({ length: components }, (_, index) => index + 1);
   const bits = differences.map(difference => `${dcBits(difference)}0`).join('');
-  // B.1.1.5 and F.1.2.3: the entropy-coded bits are padded with ones, and a 0xFF byte is followed by a stuffed 0x00.
-  const padded = bits.padEnd(Math.ceil(bits.length / 8) * 8, '1');
-  const entropy = Array.from({ length: padded.length / 8 }, (_, index) => Number.parseInt(padded.slice(index * 8, index * 8 + 8), 2)).flatMap(value =>
-    value === 0xff ? [0xff, 0] : [value],
+  return jpeg(
+    [Q_EIGHT, DC_CATEGORIES, AC_EOB, sof({ height, width, components: ids.map(id => [id, 0x11, 0]) }), sos(ids.map(id => [id, 0x00]))],
+    entropyBytes(bits),
   );
-  return Uint8Array.from([
-    0xff,
-    0xd8,
-    ...segment(0xdb, [0, 8, ...Array.from({ length: 63 }, () => 1)]),
-    ...segment(0xc4, [0x00, 0, 0, 0, 12, ...Array.from({ length: 12 }, () => 0), ...Array.from({ length: 12 }, (_, index) => index)]),
-    ...segment(0xc4, [0x10, 1, ...Array.from({ length: 15 }, () => 0), 0]),
-    ...segment(0xc0, [8, height >> 8, height & 255, width >> 8, width & 255, components, ...ids.flatMap(id => [id, 0x11, 0])]),
-    ...segment(0xda, [components, ...ids.flatMap(id => [id, 0x00]), 0, 63, 0]),
-    ...entropy,
-    0xff,
-    0xd9,
-  ]);
 };
 
 // 17 by 9 samples are three by two data units: the DC differences 3, -5, 10, 1, -2 and 4 make the units 131, 126, 136 over 137, 135, 139.

@@ -10,24 +10,20 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { chargeImage, currentMeter } from '../operation/operation.ts';
 import { PdfEmitter } from '../save/emitter.ts';
+import { dht, dqt, segment } from '../testing/jpegFixture.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { streamedPdf } from './savedPdf.ts';
 
-const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
-  0xff,
-  marker,
-  (payload.length + 2) >> 8,
-  (payload.length + 2) & 0xff,
-  ...payload,
-];
-
 // An 8 by 8 baseline RGB JPEG of one MCU, with one-code Huffman tables and quantization steps of 1.
-const huffman = (tableClass: number): Array<number> => segment(0xc4, [tableClass, 1, ...Array.from({ length: 15 }, () => 0), 0]);
+const huffman = (tableClass: number): Array<number> => dht(tableClass, [1], [0]);
 const jpeg = Uint8Array.from([
   0xff,
   0xd8,
-  ...segment(0xdb, [0, ...Array.from({ length: 64 }, () => 1)]),
+  ...dqt(
+    0,
+    Array.from({ length: 64 }, () => 1),
+  ),
   ...huffman(0x00),
   ...huffman(0x10),
   ...segment(0xc0, [8, 0, 8, 0, 8, 3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]),
