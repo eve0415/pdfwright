@@ -1,35 +1,18 @@
 import type { DeflateOptions } from '../flate/deflate.ts';
+import type { RenderMemory } from './renderMemory.ts';
 
-import { isUint8Array, isUint8ClampedArray } from '../bytes/isUint8Array.ts';
 import { allocate } from '../error/allocation.ts';
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { paeth } from '../filter/predictor.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
 import { crc32 } from '../png/crc32.ts';
-
-import { RenderMemory } from './renderMemory.ts';
-
-interface EncodePngOptions {
-  /** Writes RGB when every alpha sample is 255. Defaults to RGBA even for opaque images. */
-  readonly opaque?: boolean;
-  /** Zlib compression level from 0 (stored blocks) to 9. Defaults to 1. */
-  readonly level?: DeflateOptions['level'];
-  /** Defaults to adaptive filtering by the smallest sum of absolute signed residuals, breaking ties by the lowest filter number. Use 'none' to write every scanline without prediction. */
-  readonly filter?: 'adaptive' | 'none';
-  /** Shares the working buffer limit, which defaults to 32 MiB. */
-  readonly memory?: RenderMemory;
-}
 
 type RgbaSamples = Uint8Array | Uint8ClampedArray;
 type FilterTag = 0 | 1 | 2 | 3 | 4;
 
 // PNG Third Edition, 5.2 and 11.2.1.
 const SIGNATURE = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
-const MAX_DIMENSION = 2_147_483_647;
 const PNG_OVERHEAD = SIGNATURE.length + 6 * 12 + 13 + 1 + 4 + 32;
 const FILTER_CHUNK_BYTES = 65_536;
-
-const dimensionIsValid = (value: number): boolean => Number.isInteger(value) && value > 0 && value <= MAX_DIMENSION;
 
 const isOpaque = (rgba: RgbaSamples): boolean => {
   for (let index = 3; index < rgba.length; index += 4) {
@@ -155,7 +138,6 @@ const compressRows = (
   channels: number,
   filteredBytes: number,
   level: NonNullable<DeflateOptions['level']>,
-  adaptive: boolean,
 ): Array<Uint8Array<ArrayBuffer>> => {
   const deflater = createDeflateStream({ level });
   const parts: Array<Uint8Array<ArrayBuffer>> = [];
@@ -179,8 +161,8 @@ const compressRows = (
   };
   const rowBytes = (stride / 4) * channels;
   for (let start = 0; start < rgba.length; start += stride) {
-    const repeated = adaptive && repeatsAbove(rgba, start, stride);
-    const tag = adaptive ? chooseFilter(rgba, start, stride, channels, repeated) : 0;
+    const repeated = repeatsAbove(rgba, start, stride);
+    const tag = chooseFilter(rgba, start, stride, channels, repeated);
     buffer[used++] = tag;
     if (used === buffer.length) {
       flush();
@@ -279,26 +261,23 @@ const assemblePng = (width: number, height: number, colorType: 2 | 6, compressed
   return png;
 };
 
-/** Encodes tightly packed, straight-alpha 8-bit sRGB samples, up to the memory's pixel limit, by default 2,097,152 pixels (max-render-pixels). */
-export const encodePng = (
+/**
+ * Encodes `width` by `height` pixels of straight-alpha 8-bit sRGB, `rgba` holding four bytes for each, as a PNG at the zlib compression level `level`: truecolour when every alpha sample is 255, else truecolour with alpha, each row filtered by the filter whose absolute signed residuals sum smallest, ties going to the lowest filter number (PNG Third Edition, 12.7).
+ * The caller checks that the dimensions are positive integers and that `rgba` is their length. The image's area is checked against `memory`'s pixel limit (max-render-pixels), and the working buffers are reserved on it while the image is encoded.
+ */
+export const encodeRgba = (
   width: number,
   height: number,
   rgba: RgbaSamples,
-  { opaque = false, level = 1, filter = 'adaptive', memory = new RenderMemory() }: EncodePngOptions = {},
+  level: NonNullable<DeflateOptions['level']>,
+  memory: RenderMemory,
 ): Uint8Array<ArrayBuffer> => {
-  if (!dimensionIsValid(width) || !dimensionIsValid(height)) {
-    throw new InvalidArgumentError('PNG dimensions must be integers from 1 to 2,147,483,647.', 'invalid-image-options');
-  }
   const pixels = width * height;
   memory.checkPixels(pixels);
-  if (!(isUint8Array(rgba) || isUint8ClampedArray(rgba)) || rgba.length !== pixels * 4) {
-    throw new InvalidArgumentError('PNG samples must contain four bytes per pixel.', 'invalid-stream-data');
-  }
-  const samples = rgba.subarray(0, pixels * 4);
-  const channels = opaque && isOpaque(samples) ? 3 : 4;
+  const channels = isOpaque(rgba) ? 3 : 4;
   const filteredBytes = pixels * channels + height;
   return memory.withBytes(workingBytes(filteredBytes, level), () => {
-    const compressed = compressRows(samples, width * 4, channels, filteredBytes, level, filter === 'adaptive');
+    const compressed = compressRows(rgba, width * 4, channels, filteredBytes, level);
     return assemblePng(width, height, channels === 3 ? 2 : 6, compressed);
   });
 };
