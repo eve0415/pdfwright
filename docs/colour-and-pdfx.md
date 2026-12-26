@@ -10,6 +10,8 @@ It converts reachable RGB and calibrated paints in page content, forms, images, 
 
 Exact black (every component 0) in RGB and calibrated-gray fill, stroke and annotation colours becomes K-only by default, and `pureBlack: 'convert'` converts it instead.
 
+Paint in a converted colour with a zero component that would leave a plate unpainted under overprint mode 1 is bracketed with graphics states that set mode 0 ([ISO 32000-1:2008, 8.6.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and `overprintMode: 'refuse'` throws `ValidationError` with reason `overprint-mode-change` instead. One operator that fills and strokes, overprinting such a colour and a DeviceCMYK colour of the document with a zero component, throws the same error with either setting, because no mode suits both.
+
 RGB transparency groups are blended in CMYK after conversion, so transparent and blended regions can differ from the RGB rendering.
 
 Colour conversion follows a shading pattern's own `ExtGState` to the resources of its `Font` and `SMask`. Reachable Type 3 glyphs, spot and Indexed font resources, and image XObjects in the soft mask are handled by the same passes as those reached through an `ExtGState` resource.
@@ -76,9 +78,11 @@ The group of an alpha mask in an RGB blending space is converted to DeviceCMYK, 
 
 ## Shadings, meshes and tint transforms
 
-`convertToCmyk` turns RGB shading meshes of Types 4–7 into DeviceCMYK Type 4 triangles, splitting a triangle into four while its colour error exceeds 0.5 ΔE2000, at most six levels deep. Shadings with triangles still above that error are listed in `meshes.approximations`, and the converted stream is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
+`convertToCmyk` turns RGB shading meshes of Types 4–7 into DeviceCMYK Type 4 triangles, splitting a triangle into four while its colour error exceeds 0.5 ΔE2000, at most six levels deep. Shadings with triangles still above that error are listed in `meshes.approximations`, as is a calibrated gray mesh, whose vertices alone are converted and whose error is not measured, and the converted stream is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
 
-Axial and radial RGB shadings use sampled CMYK functions with 2–4096 samples per segment. Type 3 stitching functions retain their boundaries, and each segment is sampled until its midpoint error is at most 0.5 ΔE2000 or the sample cap is reached.
+Axial and radial RGB shadings use sampled CMYK functions with 2–4096 samples per segment. Type 3 stitching functions retain their boundaries. A segment starts with 2 samples when its function is exponential, with as many as the function has when it is sampled, and with 256 when it is a calculator or a further stitching function, with proportionally more where the shading's `Domain` is wider than that of the function or `Encode` runs past the function's samples, and the samples are doubled until the error at the midpoints between them is at most 0.5 ΔE2000 or the sample cap is reached. A function-based shading is sampled at 65 by 65 points, and a tint transform of several colorants at 17 along each. The error of every sampled function is measured between its samples, at 4,096 points at most, and one above 0.5 ΔE2000 in a shading, or above 0.1 in a mesh or tint transform, is listed in the `approximations` of its part of the report.
+
+A shading or mesh in a Separation or DeviceN space, or in an Indexed one, keeps its function, vertices and Background, which are tints or indices, and is given the space with a DeviceCMYK alternate or base.
 
 When converting a one-colorant DeviceN space's alternate, a Type 3 stitching tint transform throws `UnsupportedFeatureError` with reason `device-n-stitching`. A stitching function takes one tint input, so using it for several DeviceN colorants throws `ValidationError` with reason `color-space`.
 
@@ -163,13 +167,15 @@ Such a glyph whose conversion would need an overprint state or an image XObject 
 
 With the `document` intent:
 
-- a shading is sampled with the intent in force where `sh` paints it
-- a shading pattern is sampled with its `ExtGState` `RI` or else the intent that the content in whose resources it is defined started with
+- a fill or stroke colour is converted with the intent in force where content paints with it, so one that is set before an `ri` or `RI` that changes the intent is set again after it, except that a colour that a form, pattern or glyph starts with keeps the intent in force where it was set
+- a shading or mesh, and the Indexed lookup or tint transform of its colour space, is converted with the intent in force where `sh` paints it
+- a shading pattern is converted with its `ExtGState` `RI` or else the intent that the content in whose resources it is defined started with
 - a shading painted with two intents throws `ValidationError` with reason `color-space`
 - a shading pattern selected only in content that nothing paints takes no intent from it
 - likewise, an image XObject without an `Intent` entry is converted with the intent in force where `Do` paints it in any content that pages and annotation appearances paint
-- such an image whose samples are converted that is painted with two intents throws the same error, `ValidationError` with reason `color-space`
+- such an image whose samples, Indexed lookup or tint transform are converted that is painted with two intents throws the same error, `ValidationError` with reason `color-space`
 - an image mask, a CMYK image or a compressed image that is kept takes no intent
+- the spaces of the ColorSpace resources, whose Indexed lookups and tint transforms any content can use, and the `Colorants` of any DeviceN space are converted with the relative colorimetric intent
 
 ### Step costs
 

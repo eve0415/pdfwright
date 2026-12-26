@@ -7,6 +7,7 @@ import { labEvaluator } from '../color/profilePipeline.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { vectorLength } from '../number/vectorLength.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
@@ -63,7 +64,9 @@ export interface SubdividedMesh {
 
 const component = (raw: number, bits: number, range: { low: number; high: number }): number => range.low + (raw / (2 ** bits - 1)) * (range.high - range.low);
 
+// CWE-770: a mesh of a few bytes is refined into up to 4 MiB of triangles, each of which converts and compares colours, so each colour converted is charged as one value.
 const converted = (transform: ColorTransform, rgb: ReadonlyArray<number>): ReadonlyArray<number> => {
+  chargeItems(1);
   const output = new Float64Array(4);
   transform.convert(Float64Array.from(rgb), output);
   return [...output];
@@ -258,7 +261,7 @@ const distance = (actual: Point, x: number, y: number): number => vectorLength(a
 
 const patchTriangles = (patch: Patch, type: 6 | 7, transform: ColorTransform): ReadonlyArray<Triangle> => {
   const control = tensorPoints(patch, type);
-  const sample = (u: number, v: number): Vertex => {
+  const position = (u: number, v: number): Point => {
     const bu = bernstein(u);
     const bv = bernstein(v);
     let x = 0;
@@ -271,6 +274,9 @@ const patchTriangles = (patch: Patch, type: 6 | 7, transform: ColorTransform): R
         y += weight * (controlPoint?.y ?? 0);
       }
     }
+    return { x, y };
+  };
+  const sample = (u: number, v: number): Vertex => {
     const c00 = patch.colors[0] ?? [];
     const c03 = patch.colors[1] ?? [];
     const c33 = patch.colors[2] ?? [];
@@ -280,24 +286,26 @@ const patchTriangles = (patch: Patch, type: 6 | 7, transform: ColorTransform): R
       (_, channel) =>
         (1 - u) * (1 - v) * (c00[channel] ?? 0) + (1 - u) * v * (c03[channel] ?? 0) + u * v * (c33[channel] ?? 0) + u * (1 - v) * (c30[channel] ?? 0),
     );
-    return { x, y, rgb, cmyk: converted(transform, rgb), parameter: { u, v, surface: sample } };
+    return { ...position(u, v), rgb, cmyk: converted(transform, rgb), parameter: { u, v, surface: sample } };
   };
   const triangles: Array<Triangle> = [];
   const refine = (quad: { u0: number; v0: number; u1: number; v1: number; depth: number }): void => {
     const { u0, v0, u1, v1, depth } = quad;
-    const a = sample(u0, v0);
-    const b = sample(u1, v0);
-    const c = sample(u0, v1);
-    const d = sample(u1, v1);
+    // The nine positions of a quad take about as long as converting a colour.
+    chargeItems(1);
+    const a = position(u0, v0);
+    const b = position(u1, v0);
+    const c = position(u0, v1);
+    const d = position(u1, v1);
     const um = (u0 + u1) / 2;
     const vm = (v0 + v1) / 2;
-    const center = sample(um, vm);
+    const center = position(um, vm);
     const geometryError = Math.max(
       distance(center, (a.x + b.x + c.x + d.x) / 4, (a.y + b.y + c.y + d.y) / 4),
-      distance(sample(um, v0), (a.x + b.x) / 2, (a.y + b.y) / 2),
-      distance(sample(um, v1), (c.x + d.x) / 2, (c.y + d.y) / 2),
-      distance(sample(u0, vm), (a.x + c.x) / 2, (a.y + c.y) / 2),
-      distance(sample(u1, vm), (b.x + d.x) / 2, (b.y + d.y) / 2),
+      distance(position(um, v0), (a.x + b.x) / 2, (a.y + b.y) / 2),
+      distance(position(um, v1), (c.x + d.x) / 2, (c.y + d.y) / 2),
+      distance(position(u0, vm), (a.x + c.x) / 2, (a.y + c.y) / 2),
+      distance(position(u1, vm), (b.x + d.x) / 2, (b.y + d.y) / 2),
     );
     if (geometryError > 0.1 && depth < MAX_MESH_SUBDIVISION_DEPTH) {
       refine({ u0, v0, u1: um, v1: vm, depth: depth + 1 });
@@ -306,7 +314,8 @@ const patchTriangles = (patch: Patch, type: 6 | 7, transform: ColorTransform): R
       refine({ u0: um, v0: vm, u1, v1, depth: depth + 1 });
       return;
     }
-    triangles.push([a, b, c], [b, c, d]);
+    const corners = [sample(u1, v0), sample(u0, v1)] as const;
+    triangles.push([sample(u0, v0), ...corners], [...corners, sample(u1, v1)]);
   };
   refine({ u0: 0, v0: 0, u1: 1, v1: 1, depth: 0 });
   return triangles;

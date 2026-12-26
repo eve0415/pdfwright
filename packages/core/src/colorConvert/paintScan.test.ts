@@ -1350,6 +1350,10 @@ const imageSitePdf = (content: string, image: string) => (): LoadedDocument =>
 const CMYK_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceCMYK/BitsPerComponent 8/Filter/ASCIIHexDecode', '00800000>');
 const MASK_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 1', 'a');
 const RGB_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode', 'ff0000 00ff80>');
+const SPOT = '[/Separation/Ink/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]';
+const CMYK_DEVICE_N = `[/DeviceN[/Ink]/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>><</Colorants<</Ink ${SPOT}>>>>]`;
+const spotImage = (space: string): string => streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace ${space}`, 'a');
+const ONE_COLOR_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace[/Indexed/DeviceRGB 0<ff8000>]/BitsPerComponent 8', '\u0000');
 
 /** Three pages that fill form 10 with a pattern; pages 1 and 3 share resource dictionary 40, in which the glyph that the form shows paints an image mask, and page 2's 41 gives it an image; only page 3 selects pattern 12, which paints RGB image 30 after an ri operator. */
 const thirdPagePatternPdf = (): LoadedDocument =>
@@ -1529,9 +1533,11 @@ describe('content that only a carrier paints', () => {
   it('converts once a form without Resources that a glyph paints under two intents when the image it paints keeps its samples, and refuses it when the image converts', () => {
     const document = glyphImageFormPdf(CMYK_IMAGE)();
     expect(convertToCmyk(document, FULL).forms).toStrictEqual({ forms: 1, clones: 0 });
-    const run = attempt(glyphImageFormPdf(RGB_IMAGE));
-    expect(run.convert).toThrow(expect.objectContaining(SHARED));
-    expect(run.unchanged()).toBe(true);
+    for (const converted of [RGB_IMAGE, ONE_COLOR_IMAGE]) {
+      const run = attempt(glyphImageFormPdf(converted));
+      expect(run.convert).toThrow(expect.objectContaining(SHARED));
+      expect(run.unchanged()).toBe(true);
+    }
   });
 
   // ISO 32000-1:2008, 8.6.5.8: the rendering intent applies to colours converted from a source space, which an image in DeviceCMYK, the output space, does not need, and an image mask paints with the fill colour rather than colours of its own (8.9.6.2).
@@ -2566,21 +2572,30 @@ describe('content without Resources of its own that pages with resource dictiona
     ]);
   });
 
-  // The form's black converts alike under both intents, but an RGB image takes the intent in force at the Do that paints it, which differs on the two pages, so the image the second page names cannot stand in for the first page's however equal their content.
-  it('gives a form without Resources whose conversion adds overprint states a copy for a page that names another RGB image object of the same content', () => {
-    const document = pdf(
-      [30, 31].map((image, index) => ({
-        page: `/Resources<</XObject<</Fm 9 0 R/Im ${String(image)} 0 R>>/ExtGState<</GS 12 0 R>>>>`,
-        content: index === 0 ? '/Fm Do' : '/Perceptual ri /Fm Do',
-      })),
-      [
-        { number: 9, body: streamBody(FORM, '/GS gs 0 0 0 rg 0 0 1 1 re f /Im Do') },
-        { number: 12, body: OVERPRINT },
-        ...[30, 31].map(number => ({ number, body: RGB_IMAGE })),
-      ],
-    );
-    expect(convertForms(document, PASS)).toStrictEqual({ forms: 2, clones: 1 });
-  });
+  // The form's black converts alike under both intents, but an RGB image, and a converted tint transform of an image, take the intent in force at the Do that paints it, which differs on the two pages, so the image the second page names cannot stand in for the first page's however equal their content, while one that keeps its tint transform takes none.
+  it.each([
+    { name: 'RGB image object', body: RGB_IMAGE, clones: 1 },
+    { name: 'image object in a Separation', body: spotImage(SPOT), clones: 1 },
+    { name: 'image object in an Indexed space over a Separation', body: spotImage(`[/Indexed ${SPOT} 0<80>]`), clones: 1 },
+    { name: 'image object in a DeviceN', body: spotImage('[/DeviceN[/Ink]/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]'), clones: 1 },
+    { name: 'image object in a DeviceN over DeviceCMYK', body: spotImage(CMYK_DEVICE_N), clones: 0 },
+  ])(
+    'gives a form without Resources whose conversion adds overprint states $clones copies for a page that names another $name of the same content',
+    ({ body, clones }) => {
+      const document = pdf(
+        [30, 31].map((image, index) => ({
+          page: `/Resources<</XObject<</Fm 9 0 R/Im ${String(image)} 0 R>>/ExtGState<</GS 12 0 R>>>>`,
+          content: index === 0 ? '/Fm Do' : '/Perceptual ri /Fm Do',
+        })),
+        [
+          { number: 9, body: streamBody(FORM, '/GS gs 0 0 0 rg 0 0 1 1 re f /Im Do') },
+          { number: 12, body: OVERPRINT },
+          ...[30, 31].map(number => ({ number, body })),
+        ],
+      );
+      expect(convertForms(document, PASS)).toStrictEqual({ forms: 1 + clones, clones });
+    },
+  );
 
   // A Type 3 glyph is converted in the state of the text that shows it, which differs on the two pages, so a font stored in the second page's resources cannot stand in for the first page's however equal their content, as its glyph is an object of its own.
   it('gives a form without Resources whose conversion adds overprint states a copy for a page that stores a Type 3 font of the same content in its resources', () => {

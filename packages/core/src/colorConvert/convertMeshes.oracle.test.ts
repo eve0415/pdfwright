@@ -31,10 +31,12 @@ import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { convertMeshShadings as convertMeshShadingsRaw } from './convertMeshes.ts';
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
-import { convertMeshSamples } from './meshSamples.ts';
-import { subdivideMesh } from './meshSubdivision.ts';
+import { convertMeshSamples as convertMeshSamplesRaw } from './meshSamples.ts';
+import { subdivideMesh as subdivideMeshRaw } from './meshSubdivision.ts';
 
 const convertMeshShadings = inOperationOf(convertMeshShadingsRaw);
+const convertMeshSamples = inOperationOf(convertMeshSamplesRaw);
+const subdivideMesh = inOperationOf(subdivideMeshRaw);
 const decodedData = inOperationOf(decodedDataRaw);
 
 const fixture = async (name: string): Promise<Uint8Array> =>

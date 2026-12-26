@@ -4,25 +4,27 @@ import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { CategoryItems } from './categoryItems.ts';
+import type { ImageIntents } from './imageIntents.ts';
 import type { PageResources } from './pageResources.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
-import type { SourceSpace } from './sourceSpace.ts';
+import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
+import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
 import { imageItems } from './categoryItems.ts';
-import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
+import { imageIntents } from './imageIntents.ts';
+import { convertedIndexedSpace } from './indexedSpace.ts';
 import { pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
-import { resolveSourceSpace } from './sourceSpace.ts';
+import { resolveSourceSpace, spaceCache } from './sourceSpace.ts';
 
 /** The Indexed spaces converted, those of a resource dictionary counted once however many pages share it. */
 export interface IndexedConversionReport {
@@ -33,6 +35,7 @@ interface IndexedContext {
   readonly document: LoadedDocument;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
+  readonly cache: SpaceCache;
 }
 
 /** The new resources of the pages whose resources are one dictionary, or undefined when no space in it is replaced. */
@@ -74,32 +77,6 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-type IndexedSpace = Extract<SourceSpace, { kind: 'indexed' }>;
-
-const lookupFor = (options: RewriteColorOptions, indexed: IndexedSpace): Uint8Array | undefined => {
-  const { base } = indexed;
-  if (base.kind !== 'rgb' && base.kind !== 'gray') {
-    return undefined;
-  }
-  const channels = base.kind === 'rgb' ? 3 : 1;
-  if (indexed.lookup.length !== (indexed.hival + 1) * channels) {
-    return invalid('Indexed lookup length disagrees with hival and its base space');
-  }
-  const intent = options.intent === undefined || options.intent === 'document' ? 'relativeColorimetric' : options.intent;
-  const { source } = base;
-  const transform = conversionTransform(options, source, intent);
-  const output = new Uint8Array((indexed.hival + 1) * 4);
-  // ISO 32000-1:2008, 8.6.6.3: each lookup entry stores one base-space colour; painted indices remain unchanged.
-  transform.convertRow8(indexed.lookup, output, indexed.hival + 1);
-  return output;
-};
-
-/** The Indexed space over DeviceCMYK that `space` converts to, or undefined for one whose base needs no conversion. */
-export const convertedIndexedSpace = (options: RewriteColorOptions, space: IndexedSpace): PdfDirectObject | undefined => {
-  const lookup = lookupFor(options, space);
-  return lookup === undefined ? undefined : pdfArray([pdfName('Indexed'), pdfName('DeviceCMYK'), pdfInteger(space.hival), pdfString(lookup, 'hex')]);
-};
-
 /** The Indexed space that takes the place of `space`, or a Pattern space over the one that takes the place of its underlying space, whose operands, an index, stay as they are. */
 const convertedIndexedResource = (options: RewriteColorOptions, space: SourceSpace): PdfDirectObject | undefined => {
   if (space.kind === 'indexed') {
@@ -109,11 +86,12 @@ const convertedIndexedResource = (options: RewriteColorOptions, space: SourceSpa
   return converted === undefined ? undefined : pdfArray([pdfName('Pattern'), converted]);
 };
 
-const sourceSpaceOf = ({ document, resources, options }: IndexedContext, value: PdfDirectObject): SourceSpace =>
+const sourceSpaceOf = ({ document, resources, options, cache }: IndexedContext, value: PdfDirectObject): SourceSpace =>
   resolveSourceSpace(document, value, {
     resources,
     sourceRgbProfile: options.sourceRgbProfile,
     options: { iccGray: options.iccGray ?? 'convert' },
+    cache,
   });
 
 /** `unconverted` keeps the references of the ColorSpace categories found to hold nothing to convert, which holds for every resource dictionary that names them, so that none is read again. */
@@ -175,7 +153,11 @@ const planPage = (
   return converted.count;
 };
 
-const planImages = (context: IndexedContext, images: CategoryItems<PdfReference>, updates: Map<number, ImageUpdate>): void => {
+const planImages = (
+  context: IndexedContext,
+  { images, intents }: { readonly images: CategoryItems<PdfReference>; readonly intents: ImageIntents },
+  updates: Map<number, ImageUpdate>,
+): void => {
   const { document, resources, options } = context;
   const internals = internalsOf(document);
   if (internals === undefined) {
@@ -191,7 +173,8 @@ const planImages = (context: IndexedContext, images: CategoryItems<PdfReference>
       continue;
     }
     const space = sourceSpaceOf(context, original);
-    const replacement = space.kind === 'indexed' ? convertedIndexedSpace(options, space) : undefined;
+    const convertible = space.kind === 'indexed' && (space.base.kind === 'rgb' || space.base.kind === 'gray');
+    const replacement = convertible ? convertedIndexedSpace(options, space, intents(value, image)) : undefined;
     if (replacement === undefined) {
       continue;
     }
@@ -255,8 +238,12 @@ const applyUpdates = (document: LoadedDocument, internals: DocumentInternals, up
   internals.objects.requireFullRewrite('color-conversion');
 };
 
-/** Converts Indexed lookup tables in effective page ColorSpace resources, also those of the underlying spaces of Pattern spaces, and in the own resources of every form, tiling pattern, Type 3 font and appearance stream they reach, without changing painted indices. The ColorSpace resources of a soft-mask group, and of carriers only it reaches, keep their lookups. */
-export const convertIndexedSpaces = (document: LoadedDocument, options: RewriteColorOptions): IndexedConversionReport => {
+/** Converts Indexed lookup tables in effective page ColorSpace resources, also those of the underlying spaces of Pattern spaces, and in the own resources of every form, tiling pattern, Type 3 font and appearance stream they reach, without changing painted indices. The lookup of an image is converted with the intent that `intents` gives it, and one of the resources, which any content can select, with that of a colour space definition. The ColorSpace resources of a soft-mask group, and of carriers only it reaches, keep their lookups. */
+export const convertIndexedSpaces = (
+  document: LoadedDocument,
+  options: RewriteColorOptions,
+  intents: ImageIntents = imageIntents(document, options),
+): IndexedConversionReport => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -265,11 +252,11 @@ export const convertIndexedSpaces = (document: LoadedDocument, options: RewriteC
   const images = new Map<number, ImageUpdate>();
   const carriers: Array<CarrierUpdate> = [];
   const seen = carrierSeen();
-  const shared = { document, options };
+  const shared = { document, options, cache: spaceCache() };
   const unconverted = new Set<string>();
   const items = imageItems(internals.objects);
   const visit = ({ resources }: ResourceVisit): void => {
-    planImages({ document, resources, options }, items, images);
+    planImages({ ...shared, resources }, { images: items, intents }, images);
   };
   const walk = pagesWalk(internals, visit, 'Indexed image resources cannot be read');
   let indexed = 0;

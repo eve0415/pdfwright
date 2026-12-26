@@ -4,8 +4,11 @@ import { createColorTransform } from '../color/createColorTransform.ts';
 import { iccProfile, lut8 } from '../color/testing/iccProfiles.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 
-import { convertMeshSamples } from './meshSamples.ts';
+import { convertMeshSamples as convertMeshSamplesRaw } from './meshSamples.ts';
+
+const convertMeshSamples = inOperationOf(convertMeshSamplesRaw);
 
 const convert = (maxBytes: number): ReturnType<typeof convertMeshSamples> =>
   convertMeshSamples(Uint8Array.of(0b1010_0000), {

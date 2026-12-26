@@ -16,7 +16,7 @@ import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodedData as decodedDataRaw } from '../filter/readStream.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
-import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
@@ -298,6 +298,58 @@ describe('a spot space that several names reach', () => {
     expect(close(onPage ?? [], cmykOf(0.5, 0.5, 0.5))).toBe(true);
     expect(onForm).toHaveLength(4);
     expect(close(onForm ?? [], cmykOf(0.5, 0.5, 0.5))).toBe(false);
+  });
+});
+
+const itemsOf = (document: LoadedDocument, value: PdfDirectObject | undefined): ReadonlyArray<PdfDirectObject> => {
+  const found = value?.kind === 'reference' ? document.get(value) : value;
+  return found?.kind === 'array' ? found.items : [];
+};
+const spotImage = (space: string): TestObject => ({
+  number: 5,
+  body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace ${space}`, '\u0001'),
+});
+
+// ISO 32000-1:2008, 8.6.6.3: the base of an Indexed space can be a Separation or DeviceN space, whose tints the lookup holds.
+describe('a spot space that an Indexed space has as its base', () => {
+  const INDEXED = `[/Indexed ${SEPARATION_A} 1<00FF>]`;
+  const LOOKUP = [pdfInteger(1), pdfString(Uint8Array.of(0, 255), 'hex')];
+  const expectConverted = (document: LoadedDocument, value: PdfDirectObject | undefined): void => {
+    const [family, base, ...lookup] = itemsOf(document, value);
+    const [separation, name, alternate, tint] = itemsOf(document, base);
+    expect([family, separation, name, alternate, lookup]).toStrictEqual([
+      pdfName('Indexed'),
+      pdfName('Separation'),
+      pdfName('A'),
+      pdfName('DeviceCMYK'),
+      LOOKUP,
+    ]);
+    expect(close(functionOf(document, tint)([1]), cmykOf(1, 0, 0))).toBe(true);
+  };
+
+  it('is converted in a resource, under a Pattern space and in an image, and its lookup kept', () => {
+    const document = deviceNDocument(
+      `/ColorSpace<</I ${INDEXED}/P[/Pattern 8 0 R]>>/XObject<</Im 5 0 R>>`,
+      [spotImage(INDEXED), { number: 8, body: INDEXED }],
+      '',
+    );
+    expect(convertSpotSpaces(document, SPOT_OPTIONS)).toStrictEqual({ separations: 3, deviceN: 0, approximations: [] });
+    expectConverted(document, spaceOf(document, 'I'));
+    const [pattern, underlying] = itemsOf(document, spaceOf(document, 'P'));
+    expect(pattern).toStrictEqual(pdfName('Pattern'));
+    expectConverted(document, underlying);
+    const written = document.get(pdfReference(5, 0));
+    expectConverted(document, written.kind === 'stream' ? written.dictionary.get(pdfName('ColorSpace').bytes) : undefined);
+  });
+
+  it('is written once with the Indexed space for all the names and images that reach that one', () => {
+    const document = deviceNDocument('/ColorSpace<</I 8 0 R/J 8 0 R>>/XObject<</Im 5 0 R>>', [spotImage('8 0 R'), { number: 8, body: INDEXED }], '');
+    convertSpotSpaces(document, SPOT_OPTIONS);
+    const written = document.get(pdfReference(5, 0));
+    const shared = written.kind === 'stream' ? written.dictionary.get(pdfName('ColorSpace').bytes) : undefined;
+    expect(shared?.kind).toBe('reference');
+    expect([spaceOf(document, 'I'), spaceOf(document, 'J')]).toStrictEqual([shared, shared]);
+    expectConverted(document, shared);
   });
 });
 

@@ -104,7 +104,7 @@ const operatorCost = (words: ReadonlyArray<CalculatorWord>): number =>
  * Each object, and each Functions array however many stitching functions share it, is costed once, one processed byte for each object and each array entry walked, so that the walk is linear in the graph.
  * `kept` gains the bytes each function object and each calculator program are counted as holding (`KEPT_FUNCTION_BYTES`, `KEPT_PROGRAM_BYTES`).
  */
-const evaluationCost = (
+export const evaluationCost = (
   value: PdfObject,
   resolve: FunctionResolver,
   streams: WeakMap<PdfObject, Uint8Array>,

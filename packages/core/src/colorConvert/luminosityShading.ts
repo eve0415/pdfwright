@@ -7,15 +7,18 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 import { decodedFunctionObject } from './decodedFunctionObject.ts';
-import { functionItems, integerIn, numbersIn } from './indirectNumbers.ts';
+import { functionSources } from './functionSource.ts';
+import { functionText } from './functionText.ts';
+import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { isStitchingFunction } from './stitchCmykFunction.ts';
 
@@ -67,19 +70,6 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
   return undefined;
 };
 
-const evaluator = (internals: DocumentInternals, value: PdfDirectObject): ((input: ReadonlyArray<number>) => Array<number>) => {
-  const read = pdfFunctionReader(item => decodedFunctionObject(internals, item, 'luminosity shading function'));
-  const items = functionItems(internals, value);
-  if (items === undefined) {
-    return read(value);
-  }
-  if (items.length !== 3) {
-    return invalid('luminosity shading Function array must have three entries');
-  }
-  const children = items.map(item => read(item));
-  return input => children.map(child => child(input)[0] ?? 0);
-};
-
 const sampleGray = (config: {
   internals: DocumentInternals;
   functionValue: PdfDirectObject;
@@ -90,7 +80,7 @@ const sampleGray = (config: {
   const { internals, functionValue, dimensions, gray } = config;
   const grid = dimensions === 1 ? 256 : 65;
   const count = grid ** dimensions;
-  const evaluate = evaluator(internals, functionValue);
+  const { evaluate, evaluationBytes } = functionSources(internals, 'luminosity shading function')(functionValue, 3);
   const writer = new ByteWriter();
   for (let index = 0; index < count; index++) {
     const input = Array.from({ length: dimensions }, (_, axis) => {
@@ -98,6 +88,8 @@ const sampleGray = (config: {
       const high = config.domain[axis * 2 + 1] ?? 1;
       return low + ((Math.floor(index / grid ** axis) % grid) / (grid - 1)) * (high - low);
     });
+    // CWE-770: each sample evaluates the function and converts a colour, however few bytes describe the function.
+    currentMeter().charge(VALUE_WEIGHT + evaluationBytes);
     const rgb = evaluate(input);
     const luminance = Math.min(1, Math.max(0, gray(rgb)));
     const sample = Math.round(luminance * 65_535);
@@ -119,7 +111,15 @@ const sampleGray = (config: {
 
 const grayFunction = (
   internals: DocumentInternals,
-  config: { value: PdfDirectObject; domain: ReadonlyArray<number>; dimensions: 1 | 2; gray: (values: ReadonlyArray<number>) => number; depth: number },
+  config: {
+    value: PdfDirectObject;
+    domain: ReadonlyArray<number>;
+    dimensions: 1 | 2;
+    gray: (values: ReadonlyArray<number>) => number;
+    depth: number;
+    /** The plans of the subfunctions of stitching functions, by the text of the function, so that one that any number of Functions entries name is sampled once. */
+    known: Map<string, GrayFunctionPlan>;
+  },
 ): GrayFunctionPlan => {
   if (config.depth > internals.maxNesting) {
     throw new ResourceLimitError('max-nesting', 'luminosity function nesting exceeds maxNesting');
@@ -132,12 +132,19 @@ const grayFunction = (
       throw new ValidationError('luminosity stitching function has no children', 'color-space');
     }
     const children = functions.items.map(value => {
+      const text = functionText(value);
+      const planned = config.known.get(text);
+      if (planned !== undefined) {
+        return planned;
+      }
       const child = decodedFunctionObject(internals, value, 'luminosity shading function');
       const entries = entriesOf(child);
       if (entries === undefined) {
         throw new ValidationError('luminosity stitching child is invalid', 'color-space');
       }
-      return grayFunction(internals, { value, domain: domain(internals, entries, 1), dimensions: 1, gray: config.gray, depth: config.depth + 1 });
+      const plan = grayFunction(internals, { ...config, value, domain: domain(internals, entries, 1), dimensions: 1, depth: config.depth + 1 });
+      config.known.set(text, plan);
+      return plan;
     });
     const mapped = new PdfDictionaryEntries(dictionary.entries());
     // ISO 32000-1:2008, 7.10.4 Table 41: Bounds and Encode continue to select the stitched subfunctions.
@@ -159,7 +166,7 @@ const grayMesh = (
   dictionary.set(COLOR_SPACE, pdfName('DeviceGray'));
   if (functionValue !== undefined) {
     const decode = decodeArray(internals, dictionary, 6);
-    const functionPlan = grayFunction(internals, { value: functionValue, dimensions: 1, domain: decode.slice(4, 6), gray, depth: 0 });
+    const functionPlan = grayFunction(internals, { value: functionValue, dimensions: 1, domain: decode.slice(4, 6), gray, depth: 0, known: new Map() });
     return { dictionary, functionPlan, data: shading.data };
   }
   // ISO 32000-1:2008, 8.7.4.5.5 Table 82: mesh Decode starts with two coordinate pairs, followed by one pair per colour component.
@@ -244,6 +251,13 @@ export const grayFunctionShading = (internals: DocumentInternals, shading: PdfOb
     throw new ValidationError('luminosity shading Function is missing', 'color-space');
   }
   const dimensions = type === 1 ? 2 : 1;
-  const functionPlan = grayFunction(internals, { value: functionValue, dimensions, domain: domain(internals, dictionary, dimensions), gray, depth: 0 });
+  const functionPlan = grayFunction(internals, {
+    value: functionValue,
+    dimensions,
+    domain: domain(internals, dictionary, dimensions),
+    gray,
+    depth: 0,
+    known: new Map(),
+  });
   return { dictionary, functionPlan, data: undefined };
 };

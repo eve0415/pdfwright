@@ -12,7 +12,7 @@ import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
-import { currentMeter } from '../operation/operation.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 
@@ -32,6 +32,7 @@ const oneInput = (evaluate: (input: number) => ReadonlyArray<number>, options?: 
     dimensions: 1,
     domain: [0, 1],
     evaluate: ([input]) => Float64Array.from(evaluate(input ?? Number.NaN)),
+    evaluationBytes: 0,
     destination,
     lut8LabEncoding: undefined,
     ...options,
@@ -55,6 +56,8 @@ const pieces = (input: number): ReadonlyArray<number> => {
 
 const word = (value: number): ReadonlyArray<number> => [Math.floor(value / 256), value % 256];
 
+const product = (inputs: ReadonlyArray<number>): number => inputs.reduce((result, input) => (result * (input - 2)) / 4, 1);
+
 describe('sampled CMYK functions', () => {
   it.each([
     [5, 10],
@@ -64,6 +67,7 @@ describe('sampled CMYK functions', () => {
       dimensions,
       domain: Array.from({ length: dimensions }, () => [0, 1]).flat(),
       evaluate: () => new Float64Array(4),
+      evaluationBytes: 0,
       destination,
       lut8LabEncoding: undefined,
       grid,
@@ -80,6 +84,7 @@ describe('sampled CMYK functions', () => {
         dimensions,
         domain: Array.from({ length: dimensions }, () => [0, 1]).flat(),
         evaluate: () => new Float64Array(4),
+        evaluationBytes: 0,
         destination,
         lut8LabEncoding: undefined,
         grid,
@@ -90,6 +95,7 @@ describe('sampled CMYK functions', () => {
         dimensions,
         domain: Array.from({ length: dimensions }, () => [0, 1]).flat(),
         evaluate: () => new Float64Array(4),
+        evaluationBytes: 0,
         destination,
         lut8LabEncoding: undefined,
         grid,
@@ -97,21 +103,44 @@ describe('sampled CMYK functions', () => {
     ).toThrow(expect.objectContaining({ reason: 'color-function-samples' }));
   });
 
-  // Each sample of the grid, and for one input each midpoint measured between two of them, evaluates the function once.
+  // Each sample of the grid, and the centre of each cell between them or of at most 4,096 of them, evaluates the function once.
   it.each([
-    ['two inputs on a grid of 3', { dimensions: 2, domain: [0, 1, 0, 1], grid: 3 }, 9],
+    ['two inputs on a grid of 3', { dimensions: 2, domain: [0, 1, 0, 1], grid: 3 }, 9 + 4],
+    ['two inputs on a grid of 65', { dimensions: 2, domain: [0, 1, 0, 1], grid: 65 }, 65 ** 2 + 4096],
+    ['four inputs on a grid of 17', { dimensions: 4, domain: [0, 1, 0, 1, 0, 1, 0, 1], grid: 17 }, 17 ** 4 + 4096],
     ['one input on a grid of 256', { dimensions: 1, domain: [0, 1] }, 256 + 255],
-  ])('charges each evaluation for %s as one value', (_, config, evaluations) => {
+  ])('charges each evaluation for %s as one value and what the function takes', (_, config, evaluations) => {
     let evaluated = 0;
     const evaluate = (): Float64Array => {
       evaluated++;
       return new Float64Array(4);
     };
     const used = inOperation(() => {
-      sampleCmykFunctionRaw({ ...config, evaluate, destination, lut8LabEncoding: undefined });
+      sampleCmykFunctionRaw({ ...config, evaluate, evaluationBytes: 40, destination, lut8LabEncoding: undefined });
       return currentMeter().used;
     });
-    expect([evaluated, used]).toStrictEqual([evaluations, evaluations * VALUE_WEIGHT]);
+    expect([evaluated, used]).toStrictEqual([evaluations, evaluations * (VALUE_WEIGHT + 40)]);
+  });
+
+  it('charges a sample before it evaluates the function, so that a stop check ends the sampling between two of them', () => {
+    const stop = new Error('stop');
+    let evaluated = 0;
+    const evaluate = (): Float64Array => {
+      evaluated++;
+      return new Float64Array(4);
+    };
+    const check = (): void => {
+      if (evaluated > 0) {
+        throw stop;
+      }
+    };
+    const limits = { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: 0, stops: [check] };
+    const run = (): SampledCmykFunction =>
+      withOperation([], limits, () =>
+        sampleCmykFunctionRaw({ dimensions: 4, domain: [0, 1, 0, 1, 0, 1, 0, 1], evaluate, evaluationBytes: 65_536, destination, lut8LabEncoding: undefined }),
+      );
+    expect(run).toThrow(stop);
+    expect(evaluated).toBe(1);
   });
 
   // The ramp interpolates exactly, and the wave's midpoint error is about 0.12 at 256 samples and 0.03 at 512.
@@ -173,11 +202,12 @@ describe('sampled CMYK functions', () => {
   });
 
   // ISO 32000-1:2008, 7.10.2: the first input varies fastest in the sample table.
-  it('samples a two-input function on its fixed grid with the first input varying fastest and no midpoint error', () => {
+  it('samples a two-input function on its fixed grid with the first input varying fastest', () => {
     const sampled = sampleCmykFunction({
       dimensions: 2,
       domain: [0, 1, 10, 20],
       evaluate: ([first = 0, second = 0]) => Float64Array.of(first, (second - 10) / 10, first < 0.5 ? 0 : 1, 0),
+      evaluationBytes: 0,
       destination,
       lut8LabEncoding: undefined,
       grid: 3,
@@ -188,7 +218,29 @@ describe('sampled CMYK functions', () => {
       return [...word(first), ...word(levels[Math.floor(index / 3)] ?? 0), ...word(index % 3 === 0 ? 0 : 65_535), 0, 0];
     }).flat();
     expect(samples(sampled)).toStrictEqual(Uint8Array.from(expected));
-    expect([entries(sampled)['Size'], sampled.maxDeltaE2000]).toStrictEqual([pdfArray([pdfInteger(3), pdfInteger(3)]), 0]);
+    expect(entries(sampled)['Size']).toStrictEqual(pdfArray([pdfInteger(3), pdfInteger(3)]));
+  });
+
+  // Table 39: a sampled function is interpolated between its samples along each input, which gives a product of its inputs exactly and a step in none of the cells it crosses.
+  it.each([
+    { name: 'two inputs', dimensions: 2, grid: 65 },
+    { name: 'three inputs', dimensions: 3, grid: 17 },
+    { name: 'four inputs', dimensions: 4, grid: 17 },
+  ])('measures the error of $name between the samples', ({ dimensions, grid }) => {
+    const domain = Array.from({ length: dimensions }, () => [2, 6]).flat();
+    const measured = (cyan: (inputs: ReadonlyArray<number>) => number): number =>
+      sampleCmykFunction({
+        dimensions,
+        domain,
+        evaluate: inputs => Float64Array.of(cyan(inputs), 0, 0, 0),
+        evaluationBytes: 0,
+        destination,
+        lut8LabEncoding: undefined,
+        grid,
+      }).maxDeltaE2000;
+    expect(measured(product)).toBeLessThan(1e-6);
+    // The step along the last input is within the cells around 4.001.
+    expect(measured(inputs => ((inputs.at(-1) ?? 0) < 4.001 ? 0 : 1))).toBeGreaterThan(10);
   });
 });
 

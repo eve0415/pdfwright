@@ -77,15 +77,7 @@ const ALLOWED = {
     why: 'D: one value for each channel of an ICC colour space, at most 15 (ICC.1:2022, 7.2.6)',
   },
   'color/srgbSource.ts: new Uint8Array(SRGB2014_HEX.length / 2)': { sites: 1, why: 'A: the bytes of the sRGB profile the module embeds as a hex constant' },
-  'colorConvert/convertIndexed.ts: new Uint8Array((indexed.hival + 1) * 4)': {
-    sites: 1,
-    why: 'D: four bytes for each of at most 256 Indexed entries, hival being at most 255 (ISO 32000-1:2008, 8.6.6.3), checked at colorConvert/sourceSpace.ts:247',
-  },
-  'colorConvert/convertMeshes.ts: Float64Array.from(fn(input))': {
-    sites: 1,
-    why: 'D: the outputs of a mesh colour function, a JS array already held, as the components of one Gray or RGB colour',
-  },
-  'colorConvert/convertMeshes.ts: Float64Array.from(fn(values))': {
+  'colorConvert/convertMeshes.ts: Float64Array.from(fn.evaluate(input))': {
     sites: 1,
     why: 'D: the outputs of a mesh colour function, a JS array already held, as the components of one Gray or RGB colour',
   },
@@ -94,11 +86,7 @@ const ALLOWED = {
     why: 'D: the Background components of a mesh, as many as its Gray or RGB space has, read into a JS array already held',
   },
   'colorConvert/convertOtherCarriers.ts: Float64Array.from(rgb)': { sites: 1, why: 'D: the components of one RGB colour, a JS array already held' },
-  'colorConvert/convertShadings.ts: Float64Array.from(fn(input))': {
-    sites: 1,
-    why: 'D: the outputs of a shading colour function, a JS array already held, as the components of one Gray or RGB colour',
-  },
-  'colorConvert/convertShadings.ts: Float64Array.from(fn(values))': {
+  'colorConvert/convertShadings.ts: Float64Array.from(evaluate(input))': {
     sites: 1,
     why: 'D: the outputs of a shading colour function, a JS array already held, as the components of one Gray or RGB colour',
   },
@@ -106,11 +94,15 @@ const ALLOWED = {
     sites: 1,
     why: 'D: the Background components of a shading, as many as its Gray or RGB space has, read into a JS array already held',
   },
-  'colorConvert/convertSpots.ts: Float64Array.from(original(tints))': {
+  'colorConvert/convertSpots.ts: Float64Array.from(original.evaluate(tints))': {
     sites: 1,
     why: 'D: the outputs of a tint transform, a JS array already held, as the components of one colour of the alternate space',
   },
   'colorConvert/imageRows.ts: new Float64Array(channels)': { sites: 1, why: 'D: one double for each colour channel of a sample' },
+  'colorConvert/indexedSpace.ts: new Uint8Array((indexed.hival + 1) * 4)': {
+    sites: 1,
+    why: 'D: four bytes for each of at most 256 Indexed entries, hival being at most 255 (ISO 32000-1:2008, 8.6.6.3), checked at colorConvert/sourceSpace.ts:247',
+  },
   'colorConvert/meshBitWriter.ts: Uint8Array.from(this.bytes)': {
     sites: 1,
     why: 'D: the bytes of a JS array already held, checked against mesh-working-bytes just before',
@@ -129,8 +121,6 @@ const ALLOWED = {
     why: "D: one byte for each code point of a JS string already held, a glyph name from the font's encoding",
   },
   'colorConvert/rewriteContent.ts: Float64Array.from(values)': { sites: 1, why: 'D: the operands of one colour operator, a JS array already held' },
-  'colorConvert/sampleCmykFunction.ts: Float64Array.from({ length: 4 }, (_, channel) => ((values[index * 4 + channel] ?? 0) + (values[(index + 1) * 4 + channel] ?? 0)) / 2)':
-    { sites: 1, why: 'A: the four channels of one CMYK sample' },
   'colorConvert/sampleCmykFunction.ts: new Float64Array(count * 4)': {
     sites: 1,
     why: 'A: four values for each of at most 100,000 samples of a colour function table, checked just before',

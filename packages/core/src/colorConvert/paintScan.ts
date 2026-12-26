@@ -41,7 +41,7 @@ import { combineContentStreams } from './combinedContent.ts';
 import { inlineNameIndex } from './inlineResources.ts';
 import { pageResources } from './pageResources.ts';
 import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
-import { contentUses, DEFAULT_STATE, drawsImageMask, glyphStartState, REWRITE_MAX_NESTING, rewriteContentColors } from './rewriteContent.ts';
+import { contentUses, DEFAULT_STATE, drawsImageMask, glyphStartState, intentOf, REWRITE_MAX_NESTING, rewriteContentColors } from './rewriteContent.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
 // Every scan of a conversion charges the same repeat-work budget.
@@ -129,11 +129,12 @@ export interface PaintPlan {
   readonly patternSpace: PdfName | undefined;
 }
 
-/** The rendering intents that content paints each shading with: indirect shadings by object number, direct shadings by `useKey` of the scope that holds them, and the direct shadings of shading patterns by the pattern's object number. */
+/** The rendering intents that content paints each shading with: indirect shadings by object number, direct shadings by `useKey` of the scope that holds them, and the direct shadings of shading patterns by the pattern's object number, or for a direct pattern by `useKey` of the scope that holds it. */
 export interface ShadingIntents {
   readonly indirect: Map<number, RenderingIntent>;
   readonly direct: Map<string, RenderingIntent>;
   readonly patterns: Map<number, RenderingIntent>;
+  readonly directPatterns: Map<string, RenderingIntent>;
 }
 
 const XOBJECT = pdfName('XObject').bytes;
@@ -754,6 +755,16 @@ const compositeParts = (
     ? { parts: value.items.map(item => ['', item] as const), steps: value.items.length, head: '[', tail: ']' }
     : { ...entryParts(value.entries), head: '<', tail: '>' };
 
+const isConvertible = ({ kind }: SourceSpace): boolean => kind === 'rgb' || kind === 'gray';
+
+/** Whether conversion gives an image in `space` another lookup or tint transform, which takes the intent that the image is painted with. */
+const convertsDefinition = (space: SourceSpace): boolean => {
+  if (space.kind === 'indexed') {
+    return isConvertible(space.base) || convertsDefinition(space.base);
+  }
+  return (space.kind === 'separation' || space.kind === 'deviceN') && isConvertible(space.alternate);
+};
+
 class PaintScan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
@@ -761,7 +772,7 @@ class PaintScan {
   readonly mode: Mode;
   readonly budget: WorkBudget;
   readonly cache: SpaceCache;
-  readonly intents: ShadingIntents = { indirect: new Map(), direct: new Map(), patterns: new Map() };
+  readonly intents: ShadingIntents = { indirect: new Map(), direct: new Map(), patterns: new Map(), directPatterns: new Map() };
   readonly reaches: Array<Reach> = [];
   readonly pageReaches: Array<Reach> = [];
   readonly painted = new Set<string>();
@@ -1004,9 +1015,9 @@ class PaintScan {
         cache: this.cache,
         lookUp: value => this.lookUp(value),
       });
-      // The image pass converts the samples of an RGB or calibrated gray image, and keeps those of one in any other space and of a DCT or JPX image unless it transcodes them.
+      // The image pass converts the samples of an RGB or calibrated gray image, and keeps those of one in any other space and of a DCT or JPX image unless it transcodes them, while the Indexed and spot passes convert the lookup or tint transform of an image over either.
       const compressed = this.filterNames(image.dictionary.get(FILTER)).some(name => name === 'DCTDecode' || name === 'JPXDecode');
-      const converted = (space.kind === 'rgb' || space.kind === 'gray') && (!compressed || this.options.compressedRgbImages === 'transcode');
+      const converted = convertsDefinition(space) || (isConvertible(space) && (!compressed || this.options.compressedRgbImages === 'transcode'));
       return { space: spaceKey(space, this.cache), steps: spaceSteps(space), intent: intent && converted };
     } catch (error) {
       // The image pass raises the same error for the image in this dictionary.
@@ -1451,11 +1462,11 @@ class PaintScan {
     return id;
   }
 
-  private interpret(invocation: Invocation, facts: Facts): Interpretation {
+  /** Reads the content of `invocation` as content that starts in `state`. */
+  private interpret(invocation: Invocation, facts: Facts, state: ColorEntryState): Interpretation {
     const again = facts.bytes === undefined;
     const bytes = this.bytesFor(invocation, facts);
     facts.interpreted = true;
-    const { state } = invocation.start;
     const lookUp = (value: PdfDirectObject | undefined): PdfObject | undefined => this.lookUp(value);
     let uses: ContentUses;
     let output: Interpretation['output'];
@@ -1707,15 +1718,15 @@ class PaintScan {
         if (value?.kind === 'reference') {
           this.rememberIntent(this.intents.indirect, value.objectNumber, use.intent);
         } else if (value?.kind === 'dictionary') {
-          this.rememberIntent(this.intents.direct, this.directShadingKey(scope, use.name), use.intent);
+          this.rememberIntent(this.intents.direct, this.directKey(scope, use.name), use.intent);
         }
       }
     }
     return sink;
   }
 
-  /** `useKey` of a direct shading `name` in `scope`, built once for each scope and name, as a carrier key can be as long as the name of a font. */
-  private directShadingKey(scope: Scope, name: Uint8Array): string {
+  /** `useKey` of a direct shading or pattern `name` in `scope`, built once for each scope and name, as a carrier key can be as long as the name of a font. */
+  private directKey(scope: Scope, name: Uint8Array): string {
     const key = `${String(scope.uid)} ${hex(name)}`;
     let found = this.shadingKeys.get(key);
     if (found === undefined) {
@@ -1754,13 +1765,16 @@ class PaintScan {
         });
       } else if (this.mode === 'intents' && !invocation.fallback && entries !== undefined && integerIs(type, 2)) {
         // A shading pattern that content nothing paints selects paints nothing, so only painted content gives it an intent.
-        this.shadingPattern(value, entries, owner);
+        this.shadingPattern({ value, entries, key: () => this.directKey(scope, name) }, owner);
       }
     }
   }
 
   // ISO 32000-1:2008, 11.6.7 and Table 76: a shading pattern paints with the parameters that "the content stream ... in which the pattern shall be defined as a resource" started with, augmented by its ExtGState, of which only those that affect sh, such as the rendering intent, are used.
-  private shadingPattern(value: PdfDirectObject | undefined, entries: PdfDictionaryEntries, start: Start): void {
+  private shadingPattern(
+    { value, entries, key }: { readonly value: PdfDirectObject | undefined; readonly entries: PdfDictionaryEntries; readonly key: () => string },
+    start: Start,
+  ): void {
     const state = this.dictionary(entries.get(EXT_G_STATE));
     const own = this.lookUp(state?.get(RENDERING_INTENT));
     let intent: RenderingIntent | undefined = start.intentKnown ? start.state.intent : undefined;
@@ -1773,8 +1787,12 @@ class PaintScan {
     }
     if (shading?.kind === 'reference') {
       this.rememberIntent(this.intents.indirect, shading.objectNumber, intent);
-    } else if (shading?.kind === 'dictionary' && value?.kind === 'reference') {
-      this.rememberIntent(this.intents.patterns, value.objectNumber, intent);
+    } else if (shading?.kind === 'dictionary') {
+      if (value?.kind === 'reference') {
+        this.rememberIntent(this.intents.patterns, value.objectNumber, intent);
+      } else {
+        this.rememberIntent(this.intents.directPatterns, key(), intent);
+      }
     }
   }
 
@@ -1979,21 +1997,26 @@ class PaintScan {
     if (facts === undefined) {
       return undefined;
     }
-    // Whether a Do operator draws an image mask matters only under overprint mode 1, which the content starts in or a graphics state it selects sets.
+    const { state } = invocation.start;
+    const startsWithZero = state.fillKeptZero || state.strokeKeptZero;
+    // Whether a Do operator draws an image mask, and whether a DeviceCMYK colour the content starts with has a zero component, matter only under overprint mode 1, which the content starts in or a graphics state it selects sets.
     const overprinted =
-      facts.masks.length > 0 &&
-      (invocation.start.state.overprintMode === 1 || facts.reads.some(read => read.kind === 'state' && this.setsOverprintMode(invocation.scope, read.name)));
+      (facts.masks.length > 0 || startsWithZero) &&
+      (state.overprintMode === 1 || facts.reads.some(read => read.kind === 'state' && this.setsOverprintMode(invocation.scope, read.name)));
     const reads = overprinted ? [...facts.reads, ...facts.masks] : facts.reads;
+    // What its Do operators draw can also select such a state.
+    const keptZeros = startsWithZero && (overprinted || facts.masks.length > 0);
     // Reaching a stream again looks up the value of each of its reads and two keys of a few integers each.
     if (facts.reached) {
       this.budget.charge(1 + reads.length);
     }
     facts.reached = true;
     const values = reads.map(read => String(this.value(invocation.scope, read))).join(',');
-    const conversion = `${String(facts.id)}|${values}|${startKey(invocation.start, this.mode, this.options, space => this.spaceId(space))}`;
+    const kept = keptZeros ? `|${String(state.fillKeptZero)}|${String(state.strokeKeptZero)}` : '';
+    const conversion = `${String(facts.id)}|${values}|${startKey(invocation.start, this.mode, this.options, space => this.spaceId(space))}${kept}`;
     let interpretation = this.interpretations.get(conversion);
     if (interpretation === undefined) {
-      interpretation = this.interpret(invocation, facts);
+      interpretation = this.interpret(invocation, facts, keptZeros ? state : { ...state, fillKeptZero: false, strokeKeptZero: false });
       this.interpretations.set(conversion, interpretation);
     }
     const key = [
@@ -2635,21 +2658,6 @@ class PaintScan {
   }
 }
 
-const intentOf = (bytes: Uint8Array): RenderingIntent => {
-  const name = latin1(bytes);
-  if (name === 'Perceptual') {
-    return 'perceptual';
-  }
-  if (name === 'Saturation') {
-    return 'saturation';
-  }
-  if (name === 'AbsoluteColorimetric') {
-    return 'absoluteColorimetric';
-  }
-  // ISO 32000-1:2008, 8.6.5.8: an unrecognised intent defaults to RelativeColorimetric.
-  return 'relativeColorimetric';
-};
-
 const internalsFor = (document: LoadedDocument): DocumentInternals => {
   const internals = internalsOf(document);
   if (internals === undefined) {
@@ -2660,10 +2668,10 @@ const internalsFor = (document: LoadedDocument): DocumentInternals => {
 
 /**
  * The rendering intents with which content paints shadings, found by following, from every page and annotation appearance, the forms that content paints, the coloured tiling patterns it paints with and the d0 glyphs of Type 3 fonts its text shows, each in the graphics state it starts in, and then the patterns and glyphs of carriers that nothing paints from their own start, where only intents their content selects are known and the shading patterns it selects take none.
- * A direct shading is recorded under the page or carrier key of the resource dictionary its sh resolves in, as the shading plans key it.
+ * A direct shading or shading pattern is recorded under the page or carrier key of the resource dictionary its name resolves in, as the shading plans key it.
  * Throws ValidationError `color-space` when one shading is painted with different intents.
  */
-export const scanShadingIntents = (
+const scanShadingIntents = (
   document: LoadedDocument,
   options: RewriteColorOptions,
   budget: WorkBudget,
@@ -2723,6 +2731,12 @@ export const scanShadingIntents = (
   scan.rejectRecursion();
   return scan.intents;
 };
+
+/** The intents that `scanShadingIntents` finds for shadings, or none where the options give every shading one intent; within `maxCarrierScanSteps` steps when no budget is given. */
+export const shadingIntents = (document: LoadedDocument, options: RewriteColorOptions, budget?: WorkBudget, inherited?: ReadonlySet<string>): ShadingIntents =>
+  options.intent === undefined || options.intent === 'document'
+    ? scanShadingIntents(document, options, budget ?? carrierScanBudget(options.maxCarrierScanSteps), inherited)
+    : { indirect: new Map(), direct: new Map(), patterns: new Map(), directPatterns: new Map() };
 
 /** Decides, from the outputs of the reaches the plan scan found, which converted forms to write and which conversion each carrier keeps. */
 class Planner {
