@@ -5,6 +5,7 @@ import type { EditedObjects } from './editedObjects.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
 import { renderPage, renderPageInterpreted } from '../render/renderPage.ts';
@@ -14,6 +15,7 @@ import { textPdfBytes } from '../testing/textPdf.ts';
 import { createBudget } from './budget.ts';
 import { editedObjectsHeldBytes } from './documentHeld.ts';
 import { internalsOf } from './documentInternals.ts';
+import { objectText } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 
 const OPTIONS: RenderPageOptions = { size: { kind: 'resolution', pixelsPerInch: 72 } };
@@ -216,6 +218,77 @@ describe('editedObjectsHeldBytes', () => {
   });
 });
 
+// Sixty pages that each draw a square, with a Resources and an ExtGState of their own.
+const sixtyPages = (): Uint8Array => {
+  const pages = Array.from({ length: 60 }, (_, index) => 10 + index);
+  return buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: `<</Type/Pages/Kids[${pages.map(number => `${String(number)} 0 R`).join(' ')}]/Count 60/MediaBox[0 0 9 9]>>` },
+        { number: 3, body: streamBody('', '0 0 1 1 re f') },
+        ...pages.map(number => ({ number, body: `<</Type/Page/Parent 2 0 R/Contents 3 0 R/Resources ${String(number + 60)} 0 R>>` })),
+        ...pages.map(number => ({ number: number + 60, body: `<</ExtGState ${String(number + 120)} 0 R>>` })),
+        ...pages.map(number => ({ number: number + 120, body: '<<>>' })),
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+};
+
+const addState = (document: ReturnType<typeof loadDocument>, index: number): void => {
+  document.page(index).addResource('ExtGState', { kind: 'dictionary', entries: parsedDictionaryEntries([]) });
+};
+
+describe('adding a resource to every page of a document under a bound', () => {
+  const file = sixtyPages();
+  const indexes = Array.from({ length: 60 }, (_, index) => index);
+
+  it.each<[string, ReadonlyArray<number>, (document: ReturnType<typeof loadDocument>, maxHeldBytes: number | undefined) => void]>([
+    [
+      'inside one walk',
+      [24_000, 60_000, 200_000],
+      (document, maxHeldBytes): void => {
+        walkPaints(
+          document,
+          0,
+          () => {
+            for (const index of indexes) {
+              addState(document, index);
+            }
+          },
+          maxHeldBytes === undefined ? {} : { maxHeldBytes },
+        );
+      },
+    ],
+    [
+      'each before a walk of the page',
+      [130_000, 160_000, 200_000],
+      (document, maxHeldBytes): void => {
+        for (const index of indexes) {
+          addState(document, index);
+          walkPaints(document, index, () => undefined, maxHeldBytes === undefined ? {} : { maxHeldBytes });
+        }
+      },
+    ],
+  ])('changes each page in place as without a bound, reading the pages a few times over at most, %s', (_, bounds, edit) => {
+    const [unbounded, ...bounded] = [undefined, ...bounds].map(maxHeldBytes => {
+      const document = loadDocument(file);
+      // Reading all sixty pages again for each one takes more than 5,900,000.
+      createBudget([document], { maxProcessedBytes: 2_000_000 }).run(() => {
+        edit(document, maxHeldBytes);
+      });
+      return document.save().toBytes();
+    });
+    expect(bounded).toStrictEqual(bounds.map(() => unbounded));
+    const reloaded = loadDocument(unbounded ?? new Uint8Array());
+    expect(indexes.map(index => objectText(reloaded.get({ kind: 'reference', objectNumber: 130 + index, generation: 0 })))).toStrictEqual(
+      indexes.map(() => '<</GS1<<>>>>'),
+    );
+  });
+});
+
 describe('what a render counts of the document', () => {
   it('counts the cross-reference index, the warnings and the edited objects at the start of the call', () => {
     // The page has no Resources, which loading warns of once.
@@ -275,7 +348,8 @@ describe('what a render counts of the document', () => {
 
   it('counts the table of shared resources an edit filled, and drops it before refusing', () => {
     const filled = namedResource('page');
-    const table = 144 + 2 * 48 + 72 + 224;
+    // 24 for the page, 48 and 8 for the one object it reaches, and 56 for the page and for the object.
+    const table = 24 + 48 + 8 + 2 * 56;
     expect([internalsOf(filled)?.sharing.heldBytes, peaks(filled, new HeldBytes(LARGE))['The table of shared resources']]).toStrictEqual([table, table]);
     // The least bound at which the page renders whole when the same edit asks nothing of the table.
     const plain = namedResource('object');
