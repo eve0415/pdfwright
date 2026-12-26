@@ -1097,9 +1097,13 @@ describe('filterLayers', () => {
     });
 
     it('throws ParseError content-cycle for a form that draws itself, directly or through another form', () => {
-      for (const content of ['/Self Do', '/Ping Do']) {
+      for (const [content, form] of [
+        ['/Self Do', '48 0 R'],
+        ['/Ping Do', '49 0 R'],
+      ] as const) {
+        const message: unknown = expect.stringContaining(`the form ${form} `);
         expect(() => filterPage(content, 'keep', {}, FORMS)).toThrow(ParseError);
-        expect(() => filterPage(content, 'keep', {}, FORMS)).toThrow(expect.objectContaining({ reason: 'content-cycle' }));
+        expect(() => filterPage(content, 'keep', {}, FORMS)).toThrow(expect.objectContaining({ reason: 'content-cycle', message }));
       }
     });
 
