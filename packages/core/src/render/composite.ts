@@ -589,21 +589,28 @@ export const underlayBackdrop = (group: Raster, backdrop: Raster, groupAlpha: Fl
   checkLayerArea(group.box, [backdrop.box]);
   const { box } = group;
   const backdropWidth = backdrop.box.right - backdrop.box.left;
-  const pixel = new Uint8ClampedArray(4);
-  let at = 0;
+  const { rgba } = group;
+  const below = backdrop.rgba;
+  let pixel = 0;
   for (let y = box.top; y < box.bottom; y++) {
     let from = ((y - backdrop.box.top) * backdropWidth + box.left - backdrop.box.left) * 4;
     for (let x = box.left; x < box.right; x++) {
-      const alpha = group.rgba[at + 3] ?? 0;
-      groupAlpha[at / 4] = alpha / BYTE;
+      const at = pixel * 4;
+      const alpha = rgba[at + 3] ?? 0;
+      groupAlpha[pixel] = alpha / BYTE;
       if (alpha !== BYTE) {
-        pixel.set(backdrop.rgba.subarray(from, from + 4));
+        const red = rgba[at] ?? 0;
+        const green = rgba[at + 1] ?? 0;
+        const blue = rgba[at + 2] ?? 0;
+        rgba[at] = below[from] ?? 0;
+        rgba[at + 1] = below[from + 1] ?? 0;
+        rgba[at + 2] = below[from + 2] ?? 0;
+        rgba[at + 3] = below[from + 3] ?? 0;
         if (alpha !== 0) {
-          sourceOver(pixel, 0, alpha * BYTE, group.rgba[at] ?? 0, group.rgba[at + 1] ?? 0, group.rgba[at + 2] ?? 0);
+          sourceOver(rgba, at, alpha * BYTE, red, green, blue);
         }
-        group.rgba.set(pixel, at);
       }
-      at += 4;
+      pixel++;
       from += 4;
     }
   }
