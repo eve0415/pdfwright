@@ -806,6 +806,34 @@ describe('processed bytes', () => {
     expect(meter.used).toBe(refused.data.byteLength + rows.length + 8);
   });
 
+  // ISO 32000-1:2008, 7.4.4.3, Table 8 gives the values each parameter may hold, and 7.4.4.4, Table 10 the predictors. The data is a zlib header with wrong check bits (RFC 1950, 2.2) or an LZW code outside the table, so a decode that reached it would report the data instead.
+  it.each([
+    { filter: 'FlateDecode', predictor: 2, colors: 0, error: ParseError },
+    { filter: 'FlateDecode', predictor: 9, colors: 1, error: UnsupportedFeatureError },
+    { filter: 'LZWDecode', predictor: 2, colors: 0, error: ParseError },
+    { filter: 'LZWDecode', predictor: 9, colors: 1, error: UnsupportedFeatureError },
+  ])(
+    'refuses $filter Predictor $predictor with Colors $colors before the filter decodes, charging only the encoded bytes',
+    ({ filter, predictor, colors, error }) => {
+      const data = filter === 'FlateDecode' ? Uint8Array.of(0x78, 0x02, 0x03, 0x00) : packCodes([[300, 9]]);
+      const input = stream(data, [
+        ['Filter', pdfName(filter)],
+        [
+          'DecodeParms',
+          dictionary([
+            ['Predictor', pdfInteger(predictor)],
+            ['Colors', pdfInteger(colors)],
+          ]),
+        ],
+      ]);
+      const meter = unlimited();
+      const refused = (): Uint8Array => decodeWithin(input, meter);
+      expect(refused).toThrow(error);
+      expect(meter.used).toBe(data.length);
+      expect(refused).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+    },
+  );
+
   // Each filter's output passes the budget part way through, after the raw bytes were charged.
   const midway = [
     { filter: 'FlateDecode', data: deflated, produced: plain.length },

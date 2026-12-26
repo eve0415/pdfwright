@@ -867,9 +867,9 @@ describe('streamedChunks', () => {
       const refused = decodeStreamed(three);
       expect(refused.error).toBeInstanceOf(UnsupportedFeatureError);
       expect(refused.error).toStrictEqual(expect.objectContaining({ reason: 'stream-filter' }));
-      // The predictor is refused before it reads the inflated data, where decodeStream inflates and charges the two bytes first.
+      // Neither decoder inflates the data before it refuses the predictor, so decodeStream charges only the encoded bytes and the items.
       expect(refused.charged).toBe(0);
-      expect(decodeWhole(three).charged - data.length - itemsCharge([{ name: 'Fl' }])).toBe(2);
+      expect(decodeWhole(three).charged).toBe(data.length + itemsCharge([{ name: 'Fl' }]));
       const colors = decodeStreamed(
         streamOf(data, [
           {
@@ -887,18 +887,18 @@ describe('streamedChunks', () => {
       expect(colors.charged).toBe(0);
     });
 
-    it('refuses Predictor 10 and Predictor 9 for their parameters before the data is inflated, where decodeStream inflates the data before it checks Predictor 9 (ISO 32000-1:2008, 7.4.4.4, Table 10)', () => {
+    it('refuses Predictor 2, 9 and 10 for their parameters before the data is inflated, as decodeStream does (ISO 32000-1:2008, 7.4.4.4, Table 10)', () => {
       const data = deflateZlib(Uint8Array.of(1, 2));
       // A zlib header whose check bits are wrong (RFC 1950, 2.2): 0x7801 is a multiple of 31, 0x7802 is not.
       const damaged = Uint8Array.of(0x78, 0x02, 0x03, 0x00);
       const refusal = { type: 'ParseError', reason: 'stream-filter', offset: 0 };
       const inflaterError = failure(decodeStreamed(streamOf(damaged, [{ name: 'Fl' }])).error);
       expect(inflaterError).toStrictEqual({ type: 'ParseError', reason: 'stream-data', offset: 0 });
-      for (const predictor of [10, 9]) {
+      for (const predictor of [2, 9, 10]) {
         const intact = decodeStreamed(streamOf(data, [{ name: 'Fl', parameters: colorsZero(predictor) }]));
         const damagedStream = streamOf(damaged, [{ name: 'Fl', parameters: colorsZero(predictor) }]);
         expect([failure(intact.error), intact.charged, failure(decodeStreamed(damagedStream).error)]).toStrictEqual([refusal, 0, refusal]);
-        expect(failure(decodeWhole(damagedStream).error)).toStrictEqual(predictor === 10 ? refusal : inflaterError);
+        expect(failure(decodeWhole(damagedStream).error)).toStrictEqual(refusal);
       }
     });
   });

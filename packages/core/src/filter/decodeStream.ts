@@ -43,7 +43,7 @@ import {
   unsupportedFilter,
 } from './filterPlan.ts';
 import { decodeLzwWithEnd } from './lzw.ts';
-import { predictorInputLimit, undoPredictor, validatePredictor } from './predictor.ts';
+import { predictorInputLimit, undoPredictor } from './predictor.ts';
 import { decodeRunLength, runLengthEnd } from './runLength.ts';
 
 export interface DecodeContext {
@@ -393,7 +393,7 @@ const decodeAllFilters = (stream: PdfStream, input: StreamBytes, context: Decode
 
 /**
  * Decodes a stream's data through the filters its dictionary names; ISO 32000-1:2008, 7.3.8.2, Table 5, Filter: "Multiple filters shall be specified in the order in which they are to be applied."
- * Filter, DecodeParms, their items and the decode parameters are read through the context's `deref`, one step each, before any filter runs; a malformed filter throws ParseError `stream-filter` when the decode reaches it.
+ * Filter, DecodeParms, their items and the decode parameters are read through the context's `deref`, one step each, before any filter runs; a malformed filter throws ParseError `stream-filter` when the decode reaches it, and so does a predictor parameter outside ISO 32000-1:2008, 7.4.4.3, Table 8, before the filter reads its data.
  * Filters that are not implemented throw UnsupportedFeatureError; decoded output above maxDecodedBytes throws ResourceLimitError, and so does a Filter or DecodeParms array of more than MAX_FILTER_ENTRIES items, `render-filter-stages`, before its items are read.
  * The raw data, each item of such an array and each filter's output, including output produced before a failure, are charged to the context's meter, whose exhaustion throws ResourceLimitError `max-processed-bytes`.
  */
@@ -447,7 +447,7 @@ const imageChain = (stream: PdfStream, deref: Deref, meter: ItemMeter): ImageCha
       if (step.name === 'LZWDecode') {
         integerParameter(values, 'EarlyChange', 1);
       }
-      validatePredictor(predictorParameters(values));
+      predictorParameters(values);
     }
     if (remaining.length === 0) {
       prefix.push({ ...step, values });

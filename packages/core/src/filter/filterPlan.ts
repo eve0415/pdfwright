@@ -9,6 +9,8 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
+import { validatePredictor } from './predictor.ts';
+
 /** Follows an indirect reference one step. */
 export type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
@@ -103,13 +105,18 @@ export const integerParameter = (values: DecoderValues, key: string, fallback: n
   return value?.kind === 'integer' ? value.value : fallback;
 };
 
-// ISO 32000-1:2008, 7.4.4.3, Table 8: Predictor defaults to 1, Colors to 1, BitsPerComponent to 8 and Columns to 1.
-export const predictorParameters = (values: DecoderValues): PredictorParameters => ({
-  predictor: integerParameter(values, 'Predictor', 1),
-  colors: integerParameter(values, 'Colors', 1),
-  bitsPerComponent: integerParameter(values, 'BitsPerComponent', 8),
-  columns: integerParameter(values, 'Columns', 1),
-});
+/** A FlateDecode or LZWDecode filter's predictor entries with their defaults, checked as validatePredictor checks them, so that a decode refuses them before the filter reads any data. */
+export const predictorParameters = (values: DecoderValues): PredictorParameters => {
+  // ISO 32000-1:2008, 7.4.4.3, Table 8: Predictor defaults to 1, Colors to 1, BitsPerComponent to 8 and Columns to 1.
+  const parameters = {
+    predictor: integerParameter(values, 'Predictor', 1),
+    colors: integerParameter(values, 'Colors', 1),
+    bitsPerComponent: integerParameter(values, 'BitsPerComponent', 8),
+    columns: integerParameter(values, 'Columns', 1),
+  };
+  validatePredictor(parameters);
+  return parameters;
+};
 
 const FLATE_WARNINGS = {
   'trailing-data': 'flate-trailing-data',

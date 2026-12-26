@@ -20,7 +20,7 @@ import { isWhitespace } from '../parse/characterClass.ts';
 
 import { MAX_FILTER_STAGES } from './decodeStream.ts';
 import { cryptError, flateWarning, integerParameter, planFilters, predictorParameters, unsupportedFilter } from './filterPlan.ts';
-import { predictorRowBytes, undoPngBytes, undoTiffComponents, validatePredictor, wholeTiffComponents } from './predictor.ts';
+import { predictorRowBytes, undoPngBytes, undoTiffComponents, wholeTiffComponents } from './predictor.ts';
 
 /** Where decoding counts the bytes it holds: `reserve` refuses bytes that do not fit before counting any of them, and `release` gives back bytes a reservation counted. */
 export interface ChunkMemory {
@@ -820,9 +820,8 @@ const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters:
   }
 };
 
-// ISO 32000-1:2008, 7.4.4.4, Table 10: predictor 2 is TIFF and 10 or more PNG; decodeStream checks the parameters of any other predictor after decoding the filter's data, and the predictor's stage checks them before it reads any of that data, as a filter refused for its parameters reads none of its input.
+// ISO 32000-1:2008, 7.4.4.4, Table 10: predictor 2 is TIFF and 10 or more PNG.
 const predicted = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, context: StageContext): Generator<Uint8Array> {
-  validatePredictor(parameters);
   const size = predictorRowBytes(parameters);
   if (size > context.maxPredictorRowBytes) {
     throw new ResourceLimitError(
@@ -870,14 +869,10 @@ interface LzwFlateSettings {
   readonly parameters: PredictorParameters;
 }
 
-/** A FlateDecode or LZWDecode filter's EarlyChange and predictor, read in decodeStream's order, which checks a PNG predictor's parameters before decoding the filter's data and any other predictor's after. */
+/** A FlateDecode or LZWDecode filter's EarlyChange and predictor, read in decodeStream's order. */
 const lzwFlateSettings = (step: DecoderStep): LzwFlateSettings => {
   const earlyChange = step.name === 'LZWDecode' ? integerParameter(step.values, 'EarlyChange', 1) : 1;
-  const parameters = predictorParameters(step.values);
-  if (parameters.predictor >= 10) {
-    validatePredictor(parameters);
-  }
-  return { earlyChange, parameters };
+  return { earlyChange, parameters: predictorParameters(step.values) };
 };
 
 // The stream's own data inflated by inflate.ts, which reports the trailer findings once the last chunk is yielded.
@@ -967,7 +962,6 @@ export const checkedPredictors = (filters: ReadonlyArray<StreamFilter>, deref: D
     } else if (step.name === 'FlateDecode' || step.name === 'LZWDecode') {
       const { parameters } = lzwFlateSettings(step);
       if (parameters.predictor !== 1) {
-        validatePredictor(parameters);
         predictors.push(parameters);
       }
     }
