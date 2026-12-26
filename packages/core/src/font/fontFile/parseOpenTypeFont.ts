@@ -263,7 +263,7 @@ const lineValues = (metrics: OpenTypeLineMetrics): readonly [number, number, num
 const readCmap = (table: Uint8Array): TrueTypeCmap => {
   let reading: ReturnType<typeof readCmapTable>;
   try {
-    reading = readCmapTable(table);
+    reading = readCmapTable(table, 'font-file');
   } catch (error) {
     if (error instanceof ParseError) {
       throw new ParseError(`the cmap table is damaged: ${error.message}`, error.offset, 'font-invalid');

@@ -13,7 +13,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `clip-paths` — Clipping paths one page keeps at once for drawing, at most 8,192 in `renderPage` and `walkGeometry`, or the bytes their paths, text clip glyphs and the fonts of those glyphs count at once, at most 4.5 MiB in `renderPage` and `walkGeometry`.
  * - `cmap-chain-entries` — Entries accumulated across a resolved usecmap chain.
  * - `cmap-entries` — Definitions and array destinations read from one CMap.
- * - `cmap-variation-entries` — Selector records, ranges and mappings in a TrueType format 14 cmap.
+ * - `cmap-variation-entries` — Selector records, ranges and mappings in the format 14 cmap subtable of a font file.
  * - `codespace-checks` — CMap codespace checks used to split shown strings.
  * - `color-function-samples` — Samples generated for a converted colour function.
  * - `color-space-depth` — Levels of nested colour-space resources.

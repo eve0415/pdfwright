@@ -305,28 +305,6 @@ describe('embedded TrueType cmap tables', () => {
     ]);
   });
 
-  it('limits decoded format 14 mappings before building a large map', () => {
-    const base = format4([{ start: 0x41, end: 0x41, delta: 1 }]);
-    const mappings = Array.from({ length: 16_385 }, (_, index) => [0x10_00 + index, 1] as const);
-    const variations = format14(0xfe_0f, [], mappings);
-    expect(() =>
-      readTrueTypeCmap(
-        programWith([
-          [3, 1, base],
-          [0, 5, variations],
-        ]),
-      ),
-    ).toThrow(ResourceLimitError);
-    expect(() =>
-      readTrueTypeCmap(
-        programWith([
-          [3, 1, base],
-          [0, 5, variations],
-        ]),
-      ),
-    ).toThrow(expect.objectContaining({ reason: 'cmap-variation-entries' }));
-  });
-
   it('reports a program without a cmap table or without a Unicode subtable', () => {
     const withoutCmap = program([['head', u32(0)]]);
     const withoutUnicode = programWith([[1, 0, u16(6, 10, 0, 0, 0)]]);
@@ -433,8 +411,8 @@ describe('cmap table refusals', () => {
       offset: 0,
     },
   ])('refuses $label with ParseError reason $reason', ({ table, reason, offset }) => {
-    expect(() => readCmapTable(table)).toThrow(ParseError);
-    expect(() => readCmapTable(table)).toThrow(expect.objectContaining({ reason, offset }));
+    expect(() => readCmapTable(table, 'font-file')).toThrow(ParseError);
+    expect(() => readCmapTable(table, 'font-file')).toThrow(expect.objectContaining({ reason, offset }));
   });
 
   it('reads each subtable whose length exactly fits its contents', () => {
@@ -457,16 +435,24 @@ describe('cmap table refusals', () => {
         [[SECOND + 21, 4, 2]],
       ),
     ];
-    expect(fits.map(table => readCmapTable(table).kind)).toStrictEqual(['cmap', 'cmap', 'cmap', 'cmap']);
+    expect(fits.map(table => readCmapTable(table, 'font-file').kind)).toStrictEqual(['cmap', 'cmap', 'cmap', 'cmap']);
   });
 });
 
-// A program with a format 4 subtable and the given format 14 subtable.
-const withVariations = (variations: ReadonlyArray<number>): Uint8Array =>
-  programWith([
+// A cmap table with a format 4 subtable that maps A to glyph 0x42 and the given format 14 subtable.
+const withVariations = (variations: ReadonlyArray<number>): Array<number> =>
+  cmapTable([
     [3, 1, format4([{ start: 0x41, end: 0x41, delta: 1 }])],
     [0, 5, variations],
   ]);
+
+const readFontFile = (table: ReadonlyArray<number>): CmapReading => readCmapTable(Uint8Array.from(table), 'font-file');
+
+// What a program that embeds `table` maps A to, and what it gives the code point 0x1000 with U+FE0F, or the kind of reading when it gives no cmap.
+const embeddedLookups = (table: ReadonlyArray<number>) => {
+  const reading = readTrueTypeCmap(program([['cmap', table]]));
+  return reading.kind === 'cmap' ? [reading.cmap.glyph(0x41), reading.cmap.variant(0x10_00, 0xfe_0f)] : reading.kind;
+};
 
 // Format 14 with `count` selector records that list no sequences.
 const emptySelectors = (count: number): Array<number> => [
@@ -591,25 +577,36 @@ describe('embedded TrueType cmap tables, damaged or at their limits', () => {
     expect(readTrueTypeCmap(program([['cmap', table]])).kind).toBe('unreadable');
   });
 
-  it('accepts 16,384 format 14 selector records and throws ResourceLimitError for one more', () => {
-    expect(readTrueTypeCmap(withVariations(emptySelectors(16_384))).kind).toBe('cmap');
-    expect(() => readTrueTypeCmap(withVariations(emptySelectors(16_385)))).toThrow(ResourceLimitError);
-    expect(() => readTrueTypeCmap(withVariations(emptySelectors(16_385)))).toThrow(expect.objectContaining({ reason: 'cmap-variation-entries' }));
+  it('reads the Unicode subtable of an embedded program beside a record whose offset leaves no format in the table, which a font file refuses', () => {
+    // The offset of the (0, 5) record is the last 32-bit field of the second record, at 16; one byte short of the end holds half a format.
+    const table = withVariations(format14(0xfe_0f, [], [[0x10_00, 7]]));
+    expect(embeddedLookups(table)).toStrictEqual([0x42, 7]);
+    table.splice(16, 4, ...u32(table.length - 1));
+    expect(embeddedLookups(table)).toStrictEqual([0x42, undefined]);
+    expect(() => readFontFile(table)).toThrow(ParseError);
+    expect(() => readFontFile(table)).toThrow(expect.objectContaining({ reason: 'font-truncated' }));
   });
 
-  it('accepts 16,384 format 14 entries counting its record and throws ResourceLimitError for one more', () => {
-    expect(readTrueTypeCmap(withVariations(format14(0xfe_0f, [], variationMappings(16_383)))).kind).toBe('cmap');
-    expect(() => readTrueTypeCmap(withVariations(format14(0xfe_0f, [], variationMappings(16_384))))).toThrow(ResourceLimitError);
-    expect(() => readTrueTypeCmap(withVariations(format14(0xfe_0f, [], variationMappings(16_384))))).toThrow(
-      expect.objectContaining({ reason: 'cmap-variation-entries' }),
-    );
+  it.each([
+    ['selector records', emptySelectors(16_384), emptySelectors(16_385), undefined],
+    ['entries counting its record', format14(0xfe_0f, [], variationMappings(16_383)), format14(0xfe_0f, [], variationMappings(16_384)), 1],
+  ] as const)('reads 16,384 format 14 %s, and one more as no sequence in an embedded program and ResourceLimitError in a font file', (_, at, past, variant) => {
+    expect(readFontFile(withVariations(at)).kind).toBe('cmap');
+    expect(() => readFontFile(withVariations(past))).toThrow(ResourceLimitError);
+    expect(() => readFontFile(withVariations(past))).toThrow(expect.objectContaining({ reason: 'cmap-variation-entries' }));
+    expect([embeddedLookups(withVariations(at)), embeddedLookups(withVariations(past))]).toStrictEqual([
+      [0x42, variant],
+      [0x42, undefined],
+    ]);
   });
 
-  it('reports a default UVS table that runs past the subtable as unreadable', () => {
-    const variations = format14(0xfe_0f, [[0x41, 0]], []);
-    // The default UVS table follows the 21-byte header and record; its numUnicodeValueRanges claims 16,384 ranges where one is present, which with the record would also pass the 16,384 entry limit, so only the fit check can report it as unreadable.
-    variations.splice(21, 4, ...u32(16_384));
-    expect(readTrueTypeCmap(withVariations(variations)).kind).toBe('unreadable');
+  it('reads a damaged format 14 subtable as no sequence in an embedded program and ParseError in a font file', () => {
+    const variations = format14(0xfe_0f, [], [[0x10_00, 7]]);
+    // With no default ranges, the non-default UVS table's numUVSMappings lies at 25; it claims 16,384 mappings where one is present, which with the record would also pass the 16,384 entry limit, so only the fit check can find it.
+    variations.splice(25, 4, ...u32(16_384));
+    expect(embeddedLookups(withVariations(variations))).toStrictEqual([0x42, undefined]);
+    expect(() => readFontFile(withVariations(variations))).toThrow(ParseError);
+    expect(() => readFontFile(withVariations(variations))).toThrow(expect.objectContaining({ reason: 'font-invalid' }));
   });
 });
 
