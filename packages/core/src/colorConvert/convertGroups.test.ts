@@ -2,11 +2,12 @@ import type { IccProfile } from '../icc/iccProfile.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { GroupConversionReport } from './convertGroups.ts';
 
-import { readFile } from 'node:fs/promises';
-
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { calibratedProfile } from '../color/calibratedSource.ts';
 import { labToXyz } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
@@ -32,11 +33,8 @@ import { MeshBitWriter } from './meshBitWriter.ts';
 const convertTransparencyGroups = inOperationOf(convertTransparencyGroupsRaw);
 const decodedData = inOperationOf(decodedDataRaw);
 
-const fixture = async (name: string): Promise<Uint8Array> =>
-  Uint8Array.from(await readFile(new URL(`../../../../tests/fixtures/icc/${name}`, import.meta.url)));
-const source = parseIccProfile(await fixture('sRGB.icm'));
-const destination = parseIccProfile(await fixture('fogra28l.icc'));
-const displayP3Bytes = await fixture('DisplayP3-v4.icc');
+const source = parseIccProfile(srgbBytes);
+const destination = parseIccProfile(fograBytes);
 const flateRgb = deflateZlib(Uint8Array.of(255, 0, 0));
 const corruptFlateRgb = flateRgb.map((byte, index) => (index === flateRgb.length - 1 ? byte ^ 0xff : byte));
 
