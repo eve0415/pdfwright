@@ -1,5 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { StreamProducer } from '../document/editedObjects.ts';
+import type { StreamFilter } from '../filter/decodeStream.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
@@ -7,6 +8,7 @@ import type { Found, PairPlace, Place } from './valuePlace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
+import { unsupportedFilter } from '../filter/decodeStream.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
@@ -20,7 +22,7 @@ import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { readOperations } from './contentTokens.ts';
 import { duplicateKeys } from './duplicateKeys.ts';
-import { decodeForComparison } from './pageContent.ts';
+import { decodeToImageData } from './pageContent.ts';
 import { ResolvedTexts, sameText } from './resolvedText.ts';
 import { keysAbove, linkPlace, placeWithin, rootPlace } from './valuePlace.ts';
 
@@ -282,6 +284,16 @@ const UNREADABLE = Symbol('unreadable');
 
 // The entries of a dictionary that a walk goes through, null ones included.
 const entryCount = (entries: PdfDictionaryEntries): number => entries.size + nullEntriesOf(entries);
+
+// The text of a chain of filters, by the resolved values of their parameters.
+const filtersText = (texts: ResolvedTexts, filters: ReadonlyArray<StreamFilter>): string | undefined =>
+  texts.value({
+    kind: 'array',
+    items: filters.flatMap(({ name, parameters }): Array<PdfDirectObject> => [
+      pdfName(name),
+      parameters === undefined ? { kind: 'null' } : { kind: 'dictionary', entries: parameters },
+    ]),
+  });
 
 const isContainer = (value: Value): value is Extract<PdfDirectObject, { kind: 'array' | 'dictionary' }> =>
   value?.kind === 'array' || value?.kind === 'dictionary';
@@ -671,54 +683,72 @@ export class ValueGraph {
 
   // Stream data is equal as raw bytes under the same resolved filters, else as decoded bytes, or operation by operation where both are content streams.
   private data([left, right]: readonly [StreamObject, StreamObject], place: Place, role: Role | undefined): void {
-    const { a, b } = this.context;
-    const produced = producedData(this.context, [left, right], sameText(this.context.texts.a.encoding(left), this.context.texts.b.encoding(right)));
-    if (produced !== undefined) {
-      if (produced.equal) {
-        return;
-      }
+    const { a, b, texts, storedBytes } = this.context;
+    const mismatch = (lengthA: number, lengthB: number, bytes: string): void => {
       this.find({
         kind: 'mismatch',
         place,
-        a: { kind: 'stream', text: `${String(produced.a.length)} stored bytes` },
-        b: { kind: 'stream', text: `${String(produced.b.length)} stored bytes` },
+        a: { kind: 'stream', text: `${String(lengthA)} ${bytes}` },
+        b: { kind: 'stream', text: `${String(lengthB)} ${bytes}` },
       });
+    };
+    const undecodable = (side: 'a' | 'b', reason: string): void => {
+      this.find({ kind: 'undecodable', place, side, reason });
+    };
+    const produced = producedData(this.context, [left, right], sameText(texts.a.encoding(left), texts.b.encoding(right)));
+    if (produced !== undefined) {
+      if (!produced.equal) {
+        mismatch(produced.a.length, produced.b.length, 'stored bytes');
+      }
       return;
     }
     if (left.data !== right.data && left.data.byteLength === right.data.byteLength) {
-      this.context.storedBytes.read(left.data.byteLength);
+      storedBytes.read(left.data.byteLength);
     }
-    if (sameStreamBytes(left.data, right.data) && sameText(this.context.texts.a.encoding(left), this.context.texts.b.encoding(right))) {
+    if (sameStreamBytes(left.data, right.data) && sameText(texts.a.encoding(left), texts.b.encoding(right))) {
       return;
     }
     if (this.raw) {
-      this.find({
-        kind: 'mismatch',
-        place,
-        a: { kind: 'stream', text: `${String(left.data.byteLength)} stored bytes` },
-        b: { kind: 'stream', text: `${String(right.data.byteLength)} stored bytes` },
-      });
+      mismatch(left.data.byteLength, right.data.byteLength, 'stored bytes');
       return;
     }
-    const decodedA = decodeForComparison(a, left);
-    const decodedB = decodeForComparison(b, right);
+    const decodedA = decodeToImageData(a, left);
+    const decodedB = decodeToImageData(b, right);
     if (!decodedA.ok) {
-      this.find({ kind: 'undecodable', place, side: 'a', reason: decodedA.reason });
+      undecodable('a', decodedA.reason);
     }
     if (!decodedB.ok) {
-      this.find({ kind: 'undecodable', place, side: 'b', reason: decodedB.reason });
+      undecodable('b', decodedB.reason);
     }
-    if (!decodedA.ok || !decodedB.ok || sameStreamBytes(decodedA.bytes, decodedB.bytes)) {
+    if (!decodedA.ok || !decodedB.ok) {
       return;
     }
-    if (this.isContent('a', left, role) && this.isContent('b', right, role)) {
-      const operationsA = readOperations(decodedA.bytes, a.maxNesting, currentMeter());
-      const operationsB = readOperations(decodedB.bytes, b.maxNesting, currentMeter());
+    const [imageA] = decodedA.remainingFilters;
+    const [imageB] = decodedB.remainingFilters;
+    // Image data that is still encoded the same way in both documents compares as encoded; encoded otherwise, it may still be the same image, which only decoding it could tell.
+    if (
+      (imageA !== undefined || imageB !== undefined) &&
+      !sameText(filtersText(texts.a, decodedA.remainingFilters), filtersText(texts.b, decodedB.remainingFilters))
+    ) {
+      if (imageA !== undefined) {
+        undecodable('a', unsupportedFilter(imageA.name).message);
+      }
+      if (imageB !== undefined) {
+        undecodable('b', unsupportedFilter(imageB.name).message);
+      }
+      return;
+    }
+    if (sameStreamBytes(decodedA.data, decodedB.data)) {
+      return;
+    }
+    if (imageA === undefined && this.isContent('a', left, role) && this.isContent('b', right, role)) {
+      const operationsA = readOperations(decodedA.data, a.maxNesting, currentMeter());
+      const operationsB = readOperations(decodedB.data, b.maxNesting, currentMeter());
       if (!operationsA.ok) {
-        this.find({ kind: 'undecodable', place, side: 'a', reason: operationsA.reason });
+        undecodable('a', operationsA.reason);
       }
       if (!operationsB.ok) {
-        this.find({ kind: 'undecodable', place, side: 'b', reason: operationsB.reason });
+        undecodable('b', operationsB.reason);
       }
       if (!operationsA.ok || !operationsB.ok) {
         return;
@@ -728,11 +758,6 @@ export class ValueGraph {
         return;
       }
     }
-    this.find({
-      kind: 'mismatch',
-      place,
-      a: { kind: 'stream', text: `${String(decodedA.bytes.byteLength)} decoded bytes` },
-      b: { kind: 'stream', text: `${String(decodedB.bytes.byteLength)} decoded bytes` },
-    });
+    mismatch(decodedA.data.byteLength, decodedB.data.byteLength, imageA === undefined ? 'decoded bytes' : 'encoded bytes');
   }
 }

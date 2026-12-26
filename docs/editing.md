@@ -131,6 +131,8 @@ Embedding a font, drawing a progressive JPEG and creating an ICCBased colour spa
 
 The `path` and `where` of a difference are getters that spell the path as a new array at each read, so a caller that reads one more than once keeps the array it got. `maxDifferences`, 262,144 by default, bounds the differences one call collects, past which it throws `ResourceLimitError` with reason `max-differences`; pages that share an object each report a difference within it.
 
+Stream data in resources and attributes compares by its decoded bytes, and the content streams among it, those of forms, tiling patterns and Type 3 glyph procedures, by their operations. Data behind an image filter such as `DCTDecode` compares as encoded, so another JPEG file is a difference of the resource; it is `undecodable` only where the two documents encode it with different image filters or parameters.
+
 Page comparison reads spans directly and treats the division between content streams as white space, inserting a line feed that also ends comments. When differing content needs lexing, the content reader's limits apply: 16,384 pending operands and 16,384 values in one operand, with `ResourceLimitError` past either limit.
 
 ## Memory
