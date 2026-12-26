@@ -56,6 +56,27 @@ const reader = optionReader('compareDocuments', 'compare-options');
 // On Node 26, a difference in a value of its own with two summaries of 120 characters holds about 660 bytes, or 830 when the value is an indirect object, whose outcome the comparison keeps, and one reported again for a page that shares the value about 200. This many of the largest hold about 54 MB, which leaves room for the documents in the 128 MB of memory a Cloudflare Workers isolate has.
 const MAX_DIFFERENCES = 65_536;
 
+const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
+
+// The areas to compare. An unknown name is refused, since a comparison that left its area out would call documents that differ there equal.
+const areasOf = (include: unknown): ReadonlySet<DifferenceArea> => {
+  if (include === undefined) {
+    return new Set(AREAS);
+  }
+  if (!isList(include)) {
+    throw reader.refused('include', include, 'an array of areas');
+  }
+  return new Set(
+    Array.from(include, (item, index) => {
+      const area = AREAS.find(known => known === item);
+      if (area === undefined) {
+        throw reader.refused(`include[${String(index)}]`, item, `one of ${AREAS.join(', ')}`);
+      }
+      return area;
+    }),
+  );
+};
+
 interface Sides {
   readonly a: DocumentInternals;
   readonly b: DocumentInternals;
@@ -306,13 +327,15 @@ class Comparison {
 }
 
 /**
- * Compares two loaded documents by what they show and carry, never by object numbers: page count, boxes, content, resources, fonts, page-piece data and the remaining page and document entries.
- * Page content is read across spans, with a line feed between distinct streams so their division acts as white space. Differing content is lexed with the content reader's limits of 16,384 pending operands and 16,384 values in one operand; exceeding either throws ResourceLimitError.
+ * Compares two loaded documents by what they show and carry, not by object numbers: page count, boxes, content, resources, fonts, page-piece data and the remaining page and document entries.
+ * A PieceInfo written directly in its owner is also compared by its source bytes, which hold the object numbers it refers to, so one that only renumbering or respacing changed is a `piece-info` difference of aspect `source-bytes`.
+ * Page content is read across spans, with a line feed between distinct streams so their division acts as white space. Differing content, of a page or of a form, tiling pattern or Type 3 glyph procedure, is lexed with the content reader's limits of 16,384 pending operands and 16,384 values in one operand; exceeding either throws ResourceLimitError.
  * Each difference means the documents differ there; a caller decides which kinds an edit was allowed to produce.
  * Both documents are read under one processed-bytes budget, the smaller of their two maxProcessedBytes, and one source-read budget, the smaller of their two maxSourceReadBytes.
  */
 export const compareDocuments = (a: LoadedDocument, b: LoadedDocument, options: CompareOptions = {}): DocumentComparison => {
   const maxDifferences = reader.positive('maxDifferences', options.maxDifferences) ?? MAX_DIFFERENCES;
+  const include = areasOf(options.include);
   const sides: Sides = { a: internals(a, 'a'), b: internals(b, 'b') };
   const limits = {
     maxProcessedBytes: Math.min(sides.a.maxProcessedBytes, sides.b.maxProcessedBytes),
@@ -323,7 +346,7 @@ export const compareDocuments = (a: LoadedDocument, b: LoadedDocument, options: 
   return withOperation([a, b], limits, () => {
     sides.a.materializeFonts();
     sides.b.materializeFonts();
-    return compareSides(sides, new Set(options.include ?? AREAS), maxDifferences);
+    return compareSides(sides, include, maxDifferences);
   });
 };
 

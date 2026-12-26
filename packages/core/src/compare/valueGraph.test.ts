@@ -1,12 +1,14 @@
-import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { LoadedDocument, LoadOptions } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { ValueSummary } from './pdfDifference.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { MAX_CONTENT_OPERANDS } from '../content/contentOperations.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -46,7 +48,7 @@ const sharedResources = (font: string): Uint8Array =>
     { number: 8, body: font },
   ]);
 
-const withPage = (entries: string, objects: ReadonlyArray<TestObject> = []): LoadedDocument =>
+const withPage = (entries: string, objects: ReadonlyArray<TestObject> = [], options: LoadOptions = {}): LoadedDocument =>
   loadDocument(
     pdf([
       catalog(''),
@@ -54,7 +56,12 @@ const withPage = (entries: string, objects: ReadonlyArray<TestObject> = []): Loa
       { number: 3, body: `<</Type/Page/Parent 2 0 R${entries}>>` },
       ...objects,
     ]),
+    options,
   );
+
+// A page entry of 200,000 numbers, the first and the last as given.
+const wideArray = (first: number, last: number): LoadedDocument =>
+  withPage(`/Foo[${String(first)}${' 1'.repeat(199_998)} ${String(last)}]`, [], { maxObjectValues: 400_000 });
 
 const chained = (target: string): Uint8Array =>
   pdf([
@@ -261,6 +268,10 @@ const valueAt = (graph: ObjectGraph, start: number, path: ReadonlyArray<string |
   return undefined;
 };
 
+// The documents whose form cannot be read, when the pages of two documents draw forms with the given contents.
+const unreadableForms = (a: string, b: string): ReadonlyArray<string> =>
+  compareDocuments(xObject('Form', a), xObject('Form', b)).differences.map(each => (each.kind === 'undecodable' ? each.document : each.kind));
+
 describe('value graph comparison', () => {
   it('follows reference chains far deeper than a call stack allows', () => {
     const [one, two] = [outlineEnding('last'), outlineEnding('changed')];
@@ -313,6 +324,14 @@ describe('value graph comparison', () => {
   it('reports arrays of different lengths once, without comparing their items', () => {
     expect(compareDocuments(withPage('/Foo[9 2]'), withPage('/Foo[1 2 3]')).differences).toStrictEqual([
       { kind: 'page-attribute', page: 0, path: ['Foo'], a: { kind: 'array', text: '2 items' }, b: { kind: 'array', text: '3 items' } },
+    ]);
+  });
+
+  // More items than a call takes arguments on Node.
+  it('compares the items of an array of 200,000 in order', () => {
+    expect(compareDocuments(wideArray(1, 1), wideArray(2, 3)).differences.map(each => (each.kind === 'page-attribute' ? each.path : each.kind))).toStrictEqual([
+      ['Foo', 0],
+      ['Foo', 199_999],
     ]);
   });
 
@@ -487,6 +506,37 @@ describe('value graph comparison', () => {
         },
       ],
     ]);
+  });
+
+  it('tells an operand of a form without an operator from an operator spelled like its text, whichever comes first', () => {
+    const last = xObject('Form', `5 ${'+'.repeat(71)}`);
+    const painted = xObject('Form', '5 ?#71');
+    const place = { kind: 'page-resources', page: 0, path: ['Resources', 'XObject', 'X1'] };
+    const [longer, shorter] = [73, 6].map(length => ({ kind: 'stream', text: `${String(length)} decoded bytes` }));
+    expect([compareDocuments(last, painted).differences, compareDocuments(painted, last).differences]).toStrictEqual([
+      [{ ...place, a: longer, b: shorter }],
+      [{ ...place, a: shorter, b: longer }],
+    ]);
+  });
+
+  // Each content starts with an operation that differs from the other's.
+  it('reports the content of a form it cannot read in each document, also past an operation that differs', () => {
+    expect([unreadableForms('1 g q (open', '2 g Q Q'), unreadableForms('1 g q', '2 g Q Q (open'), unreadableForms('1 g (open', '2 g Q (open')]).toStrictEqual([
+      ['a'],
+      ['b'],
+      ['a', 'b'],
+    ]);
+  });
+
+  it.each([
+    { name: 'operands before one operator', content: (count: number) => `${'1 '.repeat(count)}g`, most: MAX_CONTENT_OPERANDS, reason: 'content-operands' },
+    // The array itself is a value too.
+    { name: 'values in one operand', content: (count: number) => `[${'1 '.repeat(count)}] g`, most: MAX_CONTENT_OPERANDS - 1, reason: 'object-values' },
+  ])('reads as many $name in a form as in page content', ({ content, most, reason }) => {
+    const compare = (count: number) => compareDocuments(xObject('Form', content(count)), xObject('Form', '2 g')).differences.map(each => each.kind);
+    expect(compare(most)).toStrictEqual(['page-resources']);
+    expect(() => compare(most + 1)).toThrow(ResourceLimitError);
+    expect(() => compare(most + 1)).toThrow(expect.objectContaining({ reason }));
   });
 
   // ISO 32000-1:2008, 7.3.4 and 7.3.5: a literal and a hexadecimal string with the same bytes are the same string, and a name is not a string.

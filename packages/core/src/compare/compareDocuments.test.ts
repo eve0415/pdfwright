@@ -459,6 +459,18 @@ describe('document comparison: results and areas', () => {
     );
   });
 
+  it.each([
+    { include: 'boxes', argument: 'options.include' },
+    { include: null, argument: 'options.include' },
+    { include: ['boxes', 'box'], argument: 'options.include[1]' },
+    { include: [undefined], argument: 'options.include[0]' },
+  ])('refuses to include $include', ({ include, argument }) => {
+    const source = loadDocument(twoPages);
+    // @ts-expect-error -- A caller without type checking can pass any value.
+    const compare = () => compareDocuments(source, source, { include });
+    expect(compare).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'compare-options', argument }));
+  });
+
   // ISO 32000-1:2008, 7.5.2 and Table 28: the catalog's Version counts when it is later than the header's.
   it('compares the version each document conforms to, wherever it is written, and the catalog entry as it is', () => {
     const compare = (b: LoadedDocument) => compareDocuments(versioned('%PDF-1.3', ''), b).differences;

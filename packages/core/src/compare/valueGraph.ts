@@ -17,12 +17,13 @@ import { holdsName, LongNameKeys } from '../object/longNameKeys.ts';
 import { latin1, nameEquals, numberOf, referenceKey } from '../object/objectValues.ts';
 import { forEachEntry, nullEntriesOf, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { byteView } from '../object/spanView.ts';
 import { sameStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
-import { readOperations } from './contentTokens.ts';
+import { OperationWalk, sameOperations } from './contentTokens.ts';
 import { duplicateKeys, NO_DUPLICATES, visitUnsharedDuplicates } from './duplicateKeys.ts';
 import { decodeToImageData } from './pageContent.ts';
 import { ResolvedTexts, sameText } from './resolvedText.ts';
@@ -702,8 +703,10 @@ export class ValueGraph {
       return;
     }
     chargeItems(left.length);
-    const tasks = left.map((item, index): Task => ({ kind: 'compare', left: item, right: right[index], place: linkPlace(place, index) }));
-    this.tasks.push(...tasks.toReversed());
+    // Pushed one at a time, in reverse, since a call takes only so many arguments.
+    for (let index = left.length - 1; index >= 0; index--) {
+      this.tasks.push({ kind: 'compare', left: left[index], right: right[index], place: linkPlace(place, index) });
+    }
   }
 
   // Stream data is equal as raw bytes under the same resolved filters, else as decoded bytes, or operation by operation where both are content streams.
@@ -767,19 +770,16 @@ export class ValueGraph {
       return;
     }
     if (imageA === undefined && this.isContent('a', left, role) && this.isContent('b', right, role)) {
-      const operationsA = readOperations(decodedA.data, a.maxNesting, currentMeter());
-      const operationsB = readOperations(decodedB.data, b.maxNesting, currentMeter());
-      if (!operationsA.ok) {
-        undecodable('a', operationsA.reason);
+      const walkA = new OperationWalk({ bytes: byteView(decodedA.data) }, a.maxNesting);
+      const walkB = new OperationWalk({ bytes: byteView(decodedB.data) }, b.maxNesting);
+      const same = sameOperations(walkA, walkB);
+      if (walkA.error !== undefined) {
+        undecodable('a', walkA.error);
       }
-      if (!operationsB.ok) {
-        undecodable('b', operationsB.reason);
+      if (walkB.error !== undefined) {
+        undecodable('b', walkB.error);
       }
-      if (!operationsA.ok || !operationsB.ok) {
-        return;
-      }
-      const [listA, listB] = [operationsA.operations, operationsB.operations];
-      if (listA.length === listB.length && listA.every((operation, index) => operation === listB[index])) {
+      if (same || walkA.error !== undefined || walkB.error !== undefined) {
         return;
       }
     }
