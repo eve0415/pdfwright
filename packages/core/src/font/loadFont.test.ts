@@ -3001,6 +3001,45 @@ describe('dictionaries and arrays that several fonts name', () => {
     ]);
   });
 
+  // What the reads of fonts 20 and 21, which name object 30 as their CharProcs, charge after object `edited` takes `count` keys the file does not hold.
+  const editedCharges = (edited: number, count: number): ReadonlyArray<number> => {
+    const document = fontDocument([
+      { number: 20, body: CHAR_PROCS_FONT },
+      { number: 21, body: CHAR_PROCS_FONT },
+      { number: 30, body: '<<>>' },
+    ]);
+    const { objects } = document;
+    return inOperation(() => {
+      for (const number of [20, 21, 30]) {
+        objects.deref(pdfReference(number, 0));
+      }
+      const value = objects.resolve(edited, 0);
+      const kept = value.kind === 'dictionary' ? [...value.entries.entries()] : [];
+      const added = Array.from({ length: count }, (_, index) => [latin1Bytes(`added${String(index)}`), pdfInteger(0)] as const);
+      objects.set(pdfReference(edited, 0), pdfDictionary(new PdfDictionaryEntries([...kept, ...added])));
+      const cache = new FontCache(document, undefined, 'least-recently-used');
+      return [20, 21].map(number => {
+        const before = currentMeter().used;
+        read(cache, number);
+        return currentMeter().used - before;
+      });
+    });
+  };
+
+  it('charges each load one byte for each key past the 256th that only an edit holds in a dictionary other fonts can name, and nothing for those of its own', () => {
+    expect([[256, 257, 356].map(count => editedCharges(30, count)), [0, 356].map(count => editedCharges(20, count))]).toStrictEqual([
+      [
+        [0, 0],
+        [128 + 1, 1],
+        [12_800 + 100, 100],
+      ],
+      [
+        [0, 0],
+        [0, 0],
+      ],
+    ]);
+  });
+
   it('reads no item of a FontMatrix that does not hold six values or of a FontBBox that does not hold four', () => {
     const references = Array.from({ length: 7 }, (_, index) => `${String(40 + index)} 0 R`).join(' ');
     const numbers = Array.from({ length: 7 }, (_, index) => ({ number: 40 + index, body: '5' }));
