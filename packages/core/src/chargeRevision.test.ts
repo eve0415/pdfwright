@@ -6781,6 +6781,20 @@ const chargeMeasurements = () => {
           document.page(index).addResource('ExtGState', pdfDictionary());
         }
       }),
+    // The same additions made from inside a walk under a maxHeldBytes that holds what some of the pages reach and not all, where a question about one of the others has every page read again.
+    'addResource.heldPages': () =>
+      charged(inputs.ownResourcesSource, document =>
+        walkPaints(
+          document,
+          0,
+          () => {
+            for (let index = 0; index < 4; index++) {
+              document.page(index).addResource('ExtGState', pdfDictionary());
+            }
+          },
+          { maxHeldBytes: 2680 },
+        ),
+      ),
     // The second append names the state the first added, which it reads in the page's ExtGState.
     'appendContent.repeatedState': () =>
       chargedOn(() => {
