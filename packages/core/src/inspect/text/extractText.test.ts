@@ -384,6 +384,26 @@ describe('text extraction', () => {
     ]);
   });
 
+  it('shares one list of marked-content sequences between the glyphs shown while the same sequences are open', () => {
+    // The second BMC opens a sequence and the first EMC ends it, so the glyphs before, inside and after it have lists of their own.
+    const lists = glyphs('/P <</MCID 3>> BDC BT /F1 10 Tf (A) Tj (AB) Tj /Q BMC (A) Tj (B) Tj EMC (A) Tj ET EMC').map(glyph => glyph.markedContent);
+    expect(lists.map(list => list.map(({ tag, mcid }) => [latin1Text(tag), mcid]))).toStrictEqual([
+      [['P', 3]],
+      [['P', 3]],
+      [['P', 3]],
+      [
+        ['P', 3],
+        ['Q', undefined],
+      ],
+      [
+        ['P', 3],
+        ['Q', undefined],
+      ],
+      [['P', 3]],
+    ]);
+    expect(lists.map(list => lists.indexOf(list))).toStrictEqual([0, 0, 0, 3, 3, 5]);
+  });
+
   it('shares tag arrays with equal decoded bytes even past the stream’s shared names', () => {
     const names = Array.from({ length: 130 }, (_, index) => `/P${String(index)} MP`).join(' ');
     const suffix = 'q'.repeat(199);

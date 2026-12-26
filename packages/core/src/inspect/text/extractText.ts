@@ -194,7 +194,7 @@ export interface ExtractTextOptions {
   readonly maxProcessedBytes?: number;
   /**
    * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs, such as from a `cmapProvider`, also counts what it holds of its own in the enclosing call's bound, which bounds it even without a bound of its own, and what the document holds is counted once, in the outermost call (CWE-770).
-   * It counts each glyph record the call returns before it is kept (ISO 32000-1:2008, 9.4.3), at 608 bytes beside a byte for each byte of its `code`, two for each UTF-16 code unit of its `text`, `toUnicode` and `encodingText` and 120 for each marked-content sequence it lists, and 336 bytes a glyph more for its box and clip kept until the call ends; 152 bytes for each opaque rectangle fill kept to test the glyphs against, and what the index of the fills that reach a glyph adds; 136 bytes for each glyph of a Type 3 font waiting for its procedure; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups, a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font, and each embedded TrueType program it decodes for the call, taken as it decodes, each buffer its filters write before it is allocated, and kept at its decoded length unless it is a view of a file held in memory; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The figures are deterministic, not the heap: measured on Node 26, the returned records hold about 540 to 604 bytes a glyph, and the call holds at its peak about 930 bytes a glyph and 150 a fill.
+   * It counts each glyph record the call returns before it is kept (ISO 32000-1:2008, 9.4.3), at 608 bytes beside a byte for each byte of its `code`, two for each UTF-16 code unit of its `text`, `toUnicode` and `encodingText`, 120 for each marked-content sequence of each list of open sequences, which consecutive glyphs shown in the same sequences share, and 336 bytes a glyph more for its box and clip kept until the call ends; 152 bytes for each opaque rectangle fill kept to test the glyphs against, and what the index of the fills that reach a glyph adds; 136 bytes for each glyph of a Type 3 font waiting for its procedure; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups, a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font, and each embedded TrueType program it decodes for the call, taken as it decodes, each buffer its filters write before it is allocated, and kept at its decoded length unless it is a view of a file held in memory; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The figures are deterministic, not the heap: measured on Node 26, the returned records hold about 540 to 604 bytes a glyph, and the call holds at its peak about 930 bytes a glyph and 150 a fill.
    * When a reservation does not fit, the document's caches first drop what they keep, least recently used first, to be read and charged again when next needed; a reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder, which every tolerant reader lets through (`mustPropagate`).
    */
   readonly maxHeldBytes?: number;
@@ -211,11 +211,11 @@ const MAX_GLYPHS = 1_000_000;
 
 /**
  * What a glyph's record is counted at under a held-bytes ledger with a bound, beside the bytes of its code and two bytes for each UTF-16 code unit of its texts: 608, above the 603.8 bytes a glyph, at most, that 50,000 to 400,000 glyphs of Helvetica, each shown by a Tj of its own, kept in the returned records on Node 26, measured as heap used plus ArrayBuffers after a forced collection, their code and texts included, which the font's store of glyphs shares between records.
- * A glyph of its own Tj is the most a record holds, since the source and the list of marked-content sequences each text-show event makes are its alone; 100 glyphs a TJ kept 541 bytes a glyph.
+ * A glyph of its own Tj is the most a record holds, since the source each text-show event makes is its alone; 100 glyphs a TJ kept 541 bytes a glyph.
  */
 const GLYPH_RECORD_HELD_BYTES = 608;
 
-/** What each marked-content sequence a glyph's record lists is counted at beside it: 120, above the 117.9 bytes a glyph more, at most, that the same glyphs held at the in-call peak each in a sequence of its own with an MCID. */
+/** What each marked-content sequence of a list of open sequences is counted at, once for the list, which every glyph shown while the same sequences are open shares: 120, above the 117.9 bytes a glyph more, at most, that the same glyphs held at the in-call peak each in a sequence of its own with an MCID. */
 const MARKED_CONTENT_HELD_BYTES = 120;
 
 /** What the collector keeps for each glyph beside its record until the call ends, its event sequence, clip and two quads of its core box, is counted at: 336, above the 331 bytes a glyph, at most, the glyphs measured for GLYPH_RECORD_HELD_BYTES held beside their records at the in-call peak, under a clip, as the fills are tested against them. */
@@ -234,9 +234,9 @@ interface CollectorHeld {
   readonly pending: HeldCount;
 }
 
-// What a glyph's record counts: GLYPH_RECORD_HELD_BYTES, a byte for each byte of its code, two for each UTF-16 code unit of each of its texts, and MARKED_CONTENT_HELD_BYTES for each marked-content sequence it lists.
-const recordHeldBytes = (code: Uint8Array, texts: ReadonlyArray<string | null>, markedContent: number): number => {
-  let bytes = GLYPH_RECORD_HELD_BYTES + code.length + markedContent * MARKED_CONTENT_HELD_BYTES;
+// What a glyph's record counts: GLYPH_RECORD_HELD_BYTES, a byte for each byte of its code and two for each UTF-16 code unit of each of its texts.
+const recordHeldBytes = (code: Uint8Array, texts: ReadonlyArray<string | null>): number => {
+  let bytes = GLYPH_RECORD_HELD_BYTES + code.length;
   for (const text of texts) {
     bytes += 2 * (text?.length ?? 0);
   }
@@ -564,6 +564,8 @@ class TextCollector {
   private comparedReads: WeakMap<ReadSet, ComparedReads> | undefined;
   private readonly tags = new Map<string, Uint8Array>();
   private readonly tagArrays = new WeakMap<Uint8Array, Uint8Array>();
+  // The open sequences the last recorded glyph was shown in, which the interpreter gives as one array until a sequence opens or ends, and the list its record and those after it share.
+  private marked: { readonly open: ReadonlyArray<MarkedContent>; readonly listed: ReadonlyArray<GlyphMarkedContent> } | undefined;
   // The interpreter's event sequence of each glyph's text-show event, so that only fills after it can cover it.
   readonly sequences: Array<number> = [];
   // The clip each glyph was painted under, so that only the part of its box the clip shows needs covering.
@@ -616,6 +618,20 @@ class TextCollector {
     return shared;
   }
 
+  // The list of a glyph's open sequences for its record, counted before it is made (CWE-770).
+  private listed(open: ReadonlyArray<MarkedContent>): ReadonlyArray<GlyphMarkedContent> {
+    if (this.marked?.open !== open) {
+      this.reserveRecords(open.length * MARKED_CONTENT_HELD_BYTES);
+      this.marked = { open, listed: open.map(({ tag, properties }) => ({ tag: this.tag(tag), mcid: mcidOf(this.document, properties) })) };
+    }
+    return this.marked.listed;
+  }
+
+  private reserveRecords(bytes: number): void {
+    this.held?.records.reserve(bytes);
+    this.heldRecords += bytes;
+  }
+
   private compareFont(shown: ShownFont, font: FontModel): void {
     const first = shown.reads;
     const other = font.reads;
@@ -645,7 +661,6 @@ class TextCollector {
     if (shown === undefined || (contributes && !shown.contributed)) {
       this.shownFonts.set(font.key, shownFont(this.shownMarks, font, contributes));
     }
-    const markedContent = event.markedContent.map(({ tag, properties }) => ({ tag: this.tag(tag), mcid: mcidOf(this.document, properties) }));
     const { unsplit } = event;
     // ISO 32000-1:2008, 8.7.3.1: "Painting with the pattern replicates the cell at fixed horizontal and vertical intervals to fill an area"; the area is not tracked, so where the cell's glyphs land is unknown.
     const inPattern = event.context.sources.some(({ kind }) => kind === 'tiling-pattern');
@@ -695,9 +710,7 @@ class TextCollector {
       const encodingText = glyph?.encodingText ?? null;
       if (this.held !== undefined) {
         // ISO 32000-1:2008, 9.4.3: each string a text-showing operator shows makes one record a glyph, kept for the call and returned, so the records are counted before each is kept (CWE-770, CWE-400).
-        const record = recordHeldBytes(code, [layers.text, layers.toUnicode, encodingText], markedContent.length);
-        this.held.records.reserve(record);
-        this.heldRecords += record;
+        this.reserveRecords(recordHeldBytes(code, [layers.text, layers.toUnicode, encodingText]));
         this.held.boxes.reserve(GLYPH_BOXES_HELD_BYTES);
         this.heldBoxes += GLYPH_BOXES_HELD_BYTES;
       }
@@ -740,7 +753,7 @@ class TextCollector {
         positionKnown: place.positionKnown,
         extentEstimated: geometry.extentEstimated,
         source,
-        markedContent,
+        markedContent: this.listed(event.markedContent),
       });
     };
     if (unsplit !== undefined) {

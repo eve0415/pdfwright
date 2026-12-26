@@ -267,15 +267,15 @@ describe('extractText under a held-bytes ledger with a bound', () => {
 
   it('counts the texts and marked content of a record, and the Type 3 glyphs waiting for their procedure', () => {
     expect(holders(type3)).toStrictEqual({
-      peak: 17_536,
+      peak: 17_296,
       holders: {
         ...documentHolders(112),
         'The font metrics lookups': [0, 0],
         'The font cache': [9710, 0],
         'The font programs': [0, 0],
         'The optional content': [0, 0],
-        // 733 bytes a glyph: 608, a byte of code, two bytes for each of its text and its encoding text, a, and 120 for its one marked-content sequence.
-        'The glyph records': [2199, 0],
+        // 613 bytes a glyph: 608, a byte of code and two bytes for each of its text and its encoding text, a; and 120 once for the one marked-content sequence the three glyphs are shown in.
+        'The glyph records': [1959, 0],
         'The glyph boxes': [1008, 0],
         // 136 bytes for the glyph of the show being added and 136 for the one of the show before it, which the added one replaces.
         'The pending Type 3 glyphs': [272, 0],
@@ -313,7 +313,7 @@ describe('extractText under a held-bytes ledger with a bound', () => {
       [glyphs(3), 14_162],
       [largeMapWidthGlyphs, 116_160],
       [covers, 46_811],
-      [type3, 17_535],
+      [type3, 17_295],
     ] as const) {
       const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'extractText' });
       expect(() => extracted(bytes, {}, held)).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
