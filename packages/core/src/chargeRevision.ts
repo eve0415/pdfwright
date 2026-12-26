@@ -108,5 +108,6 @@
  * They include `extractText` of a page whose fonts name in pairs one Widths array, one CharProcs dictionary and one descendant CIDFont of more than 256 items each, the descendant's W written directly with a group that lists no width: the entries past the 256th are charged once for the call for the dictionaries, and the items of the Widths, of which each font reads the first 256, are not.
  * They include `extractText` of a page of two Type 3 fonts that name one CharProcs dictionary an edit gave 300 keys the file does not hold: the keys past the 256th that only the edit holds are charged at the load of each font.
  * They include `renderPage` of a page of two damaged TrueType glyphs, one whose glyf entry declares points it holds no coordinates of and a composite that fails after placing a component, charged the points they declare, read and copy.
+ * They include `renderPage` of a page of 1,025 fonts, whose last entry for finding glyphs is made in place of another and charges nothing for its Differences array.
  */
-export const CHARGE_REVISION: number = 97;
+export const CHARGE_REVISION: number = 98;
