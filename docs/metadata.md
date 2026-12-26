@@ -212,7 +212,7 @@ The edit walks every object reachable from the trailer and reads every other obj
 
 Stream bytes borrowed from the input cost the cache nothing, since the document keeps the input anyway. Segmented descriptors and any contiguous copies that readers need count against the cache budget.
 
-An edit reads the packet, then reads the packet it writes back to check that it holds the values. When the InstanceID is derived it writes the packet once more, there and at each save, and reads that back too.
+An edit that replaces properties in an existing packet reads the packet, then reads the packet it writes back to check that it holds the values. When the InstanceID is derived it writes the packet once more, there and at each save, and reads that back too. A packet written new, because the document has none or `unreadableXmp: 'replace'` discards it, is not read back.
 
 A rewrite unpacks any object stream that holds a changed object.
 
