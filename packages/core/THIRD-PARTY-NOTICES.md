@@ -140,7 +140,7 @@ This profile is made available by the International Color Consortium, and may be
 - Use: `scripts/generateCombiningClasses.ts` keeps the Default_Ignorable_Code_Point ranges in `src/font/fontFile/combiningClasses.ts`.
 - Use: also the Indic_Conjunct_Break values Linker, Consonant and Extend, which the extended grapheme cluster rules read, generated into `src/font/lineBreak/graphemeBreakProperties.ts` by `scripts/generateGraphemeBreak.ts`, which keeps those ranges and drops the rest.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/DerivedAge.txt>, Unicode 18.0.0 (sha256 `58b04334e3a31f9612694bbc3f6bff4a302b7d424565bca9c47e30aa74f8dbac`).
-- Use: `scripts/generateCombiningClasses.ts` keeps the ranges assigned by Unicode 16.0 in `src/font/fontFile/combiningClasses.ts` for canonical composition.
+- Use: `scripts/generateCombiningClasses.ts` keeps the ranges assigned by Unicode 17.0 in `src/font/fontFile/combiningClasses.ts` for canonical composition.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/Scripts.txt>, Unicode 18.0.0 (sha256 `0071fd81b6aeae25f6e8bce8efec3066a6476a91b49bdb2f52dc76e817862a6a`).
 - Use: the Unicode Script of each character that vertical text chooses OpenType `vert` substitutions by, generated into `src/font/embed/unicodeScripts.ts` by `scripts/generateUnicodeScripts.ts`, which keeps the Common, Inherited, Latin, Greek, Cyrillic, Han, Hiragana, Katakana, Hangul and Bopomofo ranges and drops the rest.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/LineBreak.txt>, Unicode 18.0.0 (sha256 `ae8cf1970c73f3f1a12d77852df96c4b2b1723ca8b388e36bb5739250c6849de`).
