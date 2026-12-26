@@ -108,36 +108,48 @@ const writeRun = (first: number, values: ReadonlyArray<ReadonlyArray<PdfDirectOb
   }
 };
 
+const lockedReal = (value: number, digits: number): PdfDirectObject => ({ ...pdfReal(value), [lockedRealPrecision]: digits });
+
+/** What a W or W2 array writes for one CID: its values, and the values as written. */
+interface Listed {
+  readonly values: ReadonlyArray<PdfDirectObject>;
+  readonly token: string;
+}
+
+// The array's items for CIDs 1 to count, where listedAt(cid − 1) is undefined for a CID the default covers, and each stretch of consecutive listed CIDs is one run.
+const writeListed = (count: number, listedAt: (index: number) => Listed | undefined): Array<PdfDirectObject> => {
+  const items: Array<PdfDirectObject> = [];
+  let values: Array<ReadonlyArray<PdfDirectObject>> = [];
+  let tokens: Array<string> = [];
+  // The index past the last CID ends the last run.
+  for (let index = 0; index <= count; index++) {
+    const listed = index < count ? listedAt(index) : undefined;
+    if (listed !== undefined) {
+      values.push(listed.values);
+      tokens.push(listed.token);
+    } else if (values.length > 0) {
+      writeRun(index - values.length + 1, values, tokens, items);
+      values = [];
+      tokens = [];
+    }
+  }
+  return items;
+};
+
 /**
  * DW and W for CIDs 1 to widths.length, whose widths in glyph space (1000 units to the em) are widths[cid − 1].
  * DW is the most frequent width, rounded; W lists every CID whose exact width differs from DW, choosing between the two forms of 9.7.4.3 so that the array is as short as it is written at fractionDigits.
  */
 export const cidWidths = (widths: ReadonlyArray<number>, fractionDigits: number, fixedPrecision = false): CidWidths => {
   // A mark's TJ adjustment must match the width the saved CIDFont writes, even if saving later uses a different precision.
-  const real = (width: number): PdfDirectObject => (fixedPrecision ? { ...pdfReal(width), [lockedRealPrecision]: fractionDigits } : pdfReal(width));
+  const real = (width: number): PdfDirectObject => (fixedPrecision ? lockedReal(width, fractionDigits) : pdfReal(width));
   const defaultWidth = defaultWidthOf(widths);
-  const items: Array<PdfDirectObject> = [];
-  let runStart = -1;
-  for (let index = 0; index <= widths.length; index++) {
-    const listed = index < widths.length && widths[index] !== defaultWidth;
-    if (listed && runStart < 0) {
-      runStart = index;
-    }
-    if (!listed && runStart >= 0) {
-      const run = widths.slice(runStart, index);
-      writeRun(
-        runStart + 1,
-        run.map(width => [real(width)]),
-        run.map(width => formatNumber(width, fractionDigits)),
-        items,
-      );
-      runStart = -1;
-    }
-  }
+  const items = writeListed(widths.length, index => {
+    const width = widths[index];
+    return width === undefined || width === defaultWidth ? undefined : { values: [real(width)], token: formatNumber(width, fractionDigits) };
+  });
   return { defaultWidth, widths: items };
 };
-
-const lockedReal = (value: number, digits: number): PdfDirectObject => ({ ...pdfReal(value), [lockedRealPrecision]: digits });
 
 /**
  * DW2 and W2 for CIDs 1 to verticals.length, whose metrics are verticals[cid − 1] and whose horizontal displacements are written as writtenWidths[cid − 1], as `cidWidths` writes them.
@@ -170,25 +182,17 @@ export const cidVerticalMetrics = (
     chosen === undefined ? [pdfInteger(880), pdfInteger(-1000)] : [lockedReal(chosen.vy, fractionDigits), lockedReal(chosen.w1, fractionDigits)],
   );
   const defaultKey = best === undefined ? undefined : keys[best];
-  const items: Array<PdfDirectObject> = [];
-  let runStart = -1;
-  for (let index = 0; index <= verticals.length; index++) {
-    const listed = index < verticals.length && keys[index] !== defaultKey;
-    if (listed && runStart < 0) {
-      runStart = index;
+  const items = writeListed(verticals.length, index => {
+    const metrics = verticals[index];
+    if (metrics === undefined || keys[index] === defaultKey) {
+      return undefined;
     }
-    if (!listed && runStart >= 0) {
-      const values: Array<ReadonlyArray<PdfDirectObject>> = [];
-      const tokens: Array<string> = [];
-      for (let cid = runStart; cid < index; cid++) {
-        const { w1, vy } = verticals[cid] ?? { w1: 0, vy: 0 };
-        const vx = (writtenWidths[cid] ?? 0) / 2;
-        values.push([lockedReal(w1, fractionDigits), lockedReal(vx, halfDigits), lockedReal(vy, fractionDigits)]);
-        tokens.push(`${formatNumber(w1, fractionDigits)} ${formatNumber(vx, halfDigits)} ${formatNumber(vy, fractionDigits)}`);
-      }
-      writeRun(runStart + 1, values, tokens, items);
-      runStart = -1;
-    }
-  }
+    const { w1, vy } = metrics;
+    const vx = (writtenWidths[index] ?? 0) / 2;
+    return {
+      values: [lockedReal(w1, fractionDigits), lockedReal(vx, halfDigits), lockedReal(vy, fractionDigits)],
+      token: `${formatNumber(w1, fractionDigits)} ${formatNumber(vx, halfDigits)} ${formatNumber(vy, fractionDigits)}`,
+    };
+  });
   return { defaultVertical, verticals: items };
 };
