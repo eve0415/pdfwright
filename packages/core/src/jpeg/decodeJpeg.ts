@@ -574,91 +574,47 @@ interface ScanExtent {
   readonly invalidSkippedOffset: number | undefined;
 }
 
+// A restart after every MCU leaves markers a few bytes apart, which reading these many bytes finds sooner than a native search call.
+const NEARBY_BYTES = 16;
+
+// The first 0xFF at or past `position` and before `stop`, or -1. One of `bytes` and `spans` holds the data, and `bytes` ends at `stop` or before.
+const nextFf = (bytes: Uint8Array | undefined, spans: SpanView | undefined, position: number, stop: number): number => {
+  const near = Math.min(position + NEARBY_BYTES, stop);
+  for (let at = position; at < near; at++) {
+    if ((bytes === undefined ? spans?.at(at) : bytes[at]) === 0xff) {
+      return at;
+    }
+  }
+  if (near === stop) {
+    return -1;
+  }
+  return bytes === undefined ? (spans?.indexOf(0xff, near, stop) ?? -1) : bytes.indexOf(0xff, near);
+};
+
 // The walk stops one byte past the steps left, so entropy-coded data longer than the budget is refused without being read to its end.
 // With `endsAtData`, data that ends inside the entropy-coded data, or on a 0xFF byte whose marker code is missing, ends the scan there instead of being refused.
-const scanEnd = (data: ByteView, start: number, steps: WorkBudget, restartInterval: number, endsAtData: boolean, maxSkippedRestarts?: number): ScanExtent => {
+const scanEnd = (data: ByteView, start: number, steps: WorkBudget, endsAtData: boolean, maxSkippedRestarts?: number): ScanExtent => {
   const stop = Math.min(data.length, start + (steps.limit - steps.used) + 1);
   // ITU-T T.81 (1992), B.1.1.2, B.1.1.5 and B.2.1: FF00 is entropy data, RSTm separates intervals and may follow fill bytes, and any other marker ends the scan.
   let restarts = 0;
   let invalidSkippedOffset: number | undefined;
+  // The data is told apart once, since a restart-dense scan reads it several times every few bytes. A contiguous search stops at `stop` through a view that ends there.
   const spans = SpanView.is(data) ? data : undefined;
   const bytes = SpanView.is(data) ? undefined : data;
-  // A restart after every MCU leaves short runs between markers. A byte loop avoids a native search call for every run.
-  const dense = restartInterval === 1;
-  const search = bytes !== undefined && !dense && stop < bytes.length ? bytes.subarray(0, stop) : bytes;
-  let denseSpan: Uint8Array | undefined;
-  let spanStart = 0;
-  let spanEnd = 0;
+  const search = bytes !== undefined && stop < bytes.length ? bytes.subarray(0, stop) : bytes;
   for (let position = start; position < stop;) {
-    if (spans !== undefined && dense) {
-      for (;;) {
-        if (denseSpan === undefined || position >= spanEnd) {
-          const { bytes: span, start: base } = spans.containing(position);
-          denseSpan = span;
-          spanStart = base;
-          spanEnd = base + span.length;
-        }
-        const end = Math.min(spanEnd, stop);
-        let offset = position - spanStart;
-        const length = end - spanStart;
-        while (offset < length && denseSpan[offset] !== 0xff) {
-          offset++;
-        }
-        position = spanStart + offset;
-        if (position < end || position === stop) {
-          break;
-        }
-      }
-    } else if (search === undefined) {
-      position = spans?.indexOf(0xff, position, stop) ?? -1;
-    } else if (dense) {
-      while (position < stop && search[position] !== 0xff) {
-        position++;
-      }
-    } else {
-      position = search.indexOf(0xff, position);
-    }
-    if (position < 0 || position === stop) {
+    position = nextFf(search, spans, position, stop);
+    if (position < 0) {
       break;
     }
     let markerPosition = position + 1;
-    let marker = bytes !== undefined ? bytes[markerPosition] : markerPosition < spanEnd ? denseSpan?.[markerPosition - spanStart] : spans?.at(markerPosition);
-    if (marker === 0xff && markerPosition < stop) {
+    let marker = bytes === undefined ? spans?.at(markerPosition) : bytes[markerPosition];
+    while (marker === 0xff && markerPosition < stop) {
       markerPosition++;
-      if (bytes !== undefined) {
-        while (markerPosition < stop && bytes[markerPosition] === 0xff) {
-          markerPosition++;
-        }
-        marker = bytes[markerPosition];
-      } else {
-        // Keep the offset local to the span, as the search above does: V8's Maglev miscompiled a loop that advanced an absolute position and indexed the span by its difference from the span start.
-        while (markerPosition < stop) {
-          if (denseSpan !== undefined && markerPosition < spanEnd) {
-            let offset = markerPosition - spanStart;
-            const length = Math.min(spanEnd, stop) - spanStart;
-            while (offset < length && denseSpan[offset] === 0xff) {
-              offset++;
-            }
-            markerPosition = spanStart + offset;
-            if (offset < length) {
-              marker = denseSpan[offset];
-              break;
-            }
-          } else {
-            marker = spans?.at(markerPosition);
-            if (marker !== 0xff) {
-              break;
-            }
-            markerPosition++;
-          }
-        }
-        if (markerPosition === stop) {
-          marker = markerPosition < spanEnd ? denseSpan?.[markerPosition - spanStart] : spans?.at(markerPosition);
-        }
-      }
+      marker = bytes === undefined ? spans?.at(markerPosition) : bytes[markerPosition];
     }
     // Fill bytes that run to the stop are more than the steps left; a marker code at the stop is read, since it is not entropy-coded data.
-    if (markerPosition === stop && stop < data.length && byteAt(data, markerPosition) === 0xff) {
+    if (markerPosition === stop && stop < data.length && marker === 0xff) {
       break;
     }
     if (endsAtData && markerPosition >= data.length) {
@@ -1202,7 +1158,7 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
   if (blockSize === 1 && progressive !== undefined && progressive.spectralStart > 0 && !limits.tolerant) {
     maxSkippedRestarts = restartInterval === 0 ? 0 : Math.floor((scanBlocks(frame, components) - 1) / restartInterval);
   }
-  const { end, marker, markerStart, restarts, invalidSkippedOffset } = scanEnd(data, start, state.steps, restartInterval, limits.tolerant, maxSkippedRestarts);
+  const { end, marker, markerStart, restarts, invalidSkippedOffset } = scanEnd(data, start, state.steps, limits.tolerant, maxSkippedRestarts);
   state.steps.charge(end - start);
   // ITU-T T.81 (1992), B.1.1.2: the marker that ends the scan is read from the last of the fill bytes before it, which scanEnd has walked, so that a source read in pages is not read again from the first; they are charged where markerAt would charge them.
   let next = markerStart;
