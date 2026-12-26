@@ -731,7 +731,8 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
     if (plan.kind === 'kept') {
       let tagged: 'added' | 'existing' | 'jpx-colr' = 'existing';
       if (plan.source.kind === 'rgb' && plan.source.source.kind === 'icc' && isNamedSpace(scan, dictionary.get(COLOR_SPACE))) {
-        dictionary.set(COLOR_SPACE, iccBasedRgb(scan.document, scan.internals, plan.source.source.profile));
+        const { profile } = plan.source.source;
+        dictionary.set(COLOR_SPACE, iccBasedRgb(scan.document, scan.internals, { profile, sourceRgbProfile: scan.options.sourceRgbProfile }));
         scan.document.set(plan.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(plan.image.data) });
         changed = true;
         tagged = 'added';

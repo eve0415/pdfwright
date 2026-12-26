@@ -4,6 +4,7 @@ import type { IccProfile } from '../icc/iccProfile.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 
 import { hexText } from '../bytes/hexText.ts';
+import { refuseUnreadableTags } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 
@@ -17,8 +18,15 @@ interface ProfileObject {
 /** The profile streams that conversion wrote in each document, by the identity of the profile. */
 const written = new WeakMap<DocumentInternals, Map<string, ProfileObject>>();
 
-/** The ICCBased space of the RGB profile `profile` (ISO 32000-1:2008, 8.6.5.5), whose stream is one object for all the images of a document that conversion tags with it. */
-export const iccBasedRgb = (document: LoadedDocument, internals: DocumentInternals, profile: IccProfile): PdfDirectObject => {
+/** The ICCBased space of the RGB profile `profile` (ISO 32000-1:2008, 8.6.5.5), whose stream is one object for all the images of a document that conversion tags with it. The `sourceRgbProfile` of the options is new to the document, so one with a tag that cannot be read throws InvalidProfileError, while a profile that the document holds already is written as it is. */
+export const iccBasedRgb = (
+  document: LoadedDocument,
+  internals: DocumentInternals,
+  { profile, sourceRgbProfile }: { readonly profile: IccProfile; readonly sourceRgbProfile: IccProfile },
+): PdfDirectObject => {
+  if (profile === sourceRgbProfile) {
+    refuseUnreadableTags(profile);
+  }
   const objects = written.get(internals) ?? new Map<string, ProfileObject>();
   written.set(internals, objects);
   const key = hexText(profile.identity);

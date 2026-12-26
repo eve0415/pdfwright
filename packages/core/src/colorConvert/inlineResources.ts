@@ -113,7 +113,12 @@ export const addInlineXObjects = (
     if (mapped.has(name)) {
       throw new ValidationError('inline image resource name is already in use', 'color-space');
     }
-    const dictionary = movedImageEntries(image, image.keptProfile === undefined ? pdfName('DeviceCMYK') : iccBasedRgb(document, internals, image.keptProfile));
+    const dictionary = movedImageEntries(
+      image,
+      image.keptProfile === undefined
+        ? pdfName('DeviceCMYK')
+        : iccBasedRgb(document, internals, { profile: image.keptProfile, sourceRgbProfile: options.sourceRgbProfile }),
+    );
     const reference =
       image.produce === undefined
         ? document.object({ kind: 'stream', dictionary, data: memoryStreamBytes(image.data) })
