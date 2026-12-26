@@ -142,6 +142,10 @@ const summaryOf = (proof: Proof, intended: string, options: MatchTextOptions = {
 
 const statusOf = (proof: Proof, intended: string, options: MatchTextOptions = {}): TextMatch['status'] => match(proof, intended, options).status;
 
+/** Shows code 1 `repeats` times and then the codes, in one line at 1 point. */
+const repeated = (repeats: number, ...codes: ReadonlyArray<number>): string =>
+  `BT /T 1 Tf 0 700 Td ${show(...Array.from({ length: repeats }, () => 1), ...codes)} ET`;
+
 describe('text matching', () => {
   it('matches the intended text glyph for glyph, ignoring white space', () => {
     const result = match({ texts: ['山', '田', ' ', '太', '郎'], content: line(5) }, '山田 太郎');
@@ -320,6 +324,66 @@ describe('text matching', () => {
     expect(() => matchText(proof, 'Ａ'.repeat(2000), { select: () => true, duplicates: 'keep' })).toThrow(
       expect.objectContaining({ reason: 'alignment-steps' }),
     );
+  });
+
+  describe('the bound on the text read', () => {
+    const FULL = 'A'.repeat(512);
+    const all: MatchTextOptions = { select: () => true, duplicates: 'keep' };
+
+    it.each<{ label: string; proof: (past: number) => Proof; intended: string; options?: MatchTextOptions; status: TextMatch['status'] }>([
+      {
+        // 128 glyphs of 511 units past one, and one of 128 past one.
+        label: 'the text of its glyphs',
+        proof: past => ({ texts: [FULL, 'A'.repeat(129 + past)], content: repeated(128, 2) }),
+        intended: 'A'.repeat(128 * 512 + 129),
+        status: 'match',
+      },
+      {
+        // 42 glyphs of 511 units past one that folding adds 1,024 to, one of 354 that folding adds 710 to, and one of 2.
+        label: 'the letters folding adds',
+        proof: past => ({ texts: ['ﬃ'.repeat(512), 'ﬃ'.repeat(355), 'A'.repeat(3 + past)], content: repeated(42, 2, 3) }),
+        intended: `${'ffi'.repeat(42 * 512 + 355)}AAA`,
+        status: 'match',
+      },
+      {
+        label: "a caller's equivalent",
+        proof: past => ({ texts: ['山', 'A'.repeat(1 + past)], content: repeated(1, 2) }),
+        intended: 'A'.repeat(65_538),
+        options: { equivalents: [['山', 'A'.repeat(65_537)]] },
+        status: 'match',
+      },
+      {
+        // Two spans of 32,770 and 32,768 units over two glyphs and one, whose glyphs' own text is compared.
+        label: 'the text of ActualText spans',
+        proof: past => ({
+          texts: ['A'],
+          content: `BT /T 1 Tf 0 700 Td ${span('A'.repeat(32_770), show(1, 1))} ${span('A'.repeat(32_769 + past), show(1))} ET`,
+        }),
+        intended: 'AAA',
+        status: 'unverified',
+      },
+      {
+        label: 'the text of a span none of whose glyphs is compared',
+        proof: past => ({
+          texts: ['A'],
+          content: `BT /T 1 Tf 0 700 Td ${show(1)} 3 Tr ${span('A'.repeat(65_538 + past), show(1, 1))} 0 Tr ${show(1)} ET`,
+        }),
+        intended: 'AA',
+        options: { select: glyph => glyph.visible },
+        status: 'unverified',
+      },
+    ])('counts $label, reading 65,536 units past one for each glyph and refusing one more', ({ proof, intended, options = {}, status }) => {
+      expect(statusOf(proof(0), intended, { ...all, ...options })).toBe(status);
+      const past = page(proof(1));
+      expect(() => matchText(past, intended, { ...all, ...options })).toThrow(ResourceLimitError);
+      expect(() => matchText(past, intended, { ...all, ...options })).toThrow(expect.objectContaining({ reason: 'matched-text' }));
+    });
+
+    it('counts nothing for glyphs of one unit each, however many, nor for the text of glyphs left out', () => {
+      const count = 70_000;
+      const proof = page({ texts: ['A', FULL], content: `${repeated(count)} BT /T 1 Tf 3 Tr 0 700 Td ${show(...Array.from({ length: 200 }, () => 2))} ET` });
+      expect(matchText(proof, 'A'.repeat(count), { ...all, select: glyph => glyph.visible }).status).toBe('match');
+    });
   });
 
   it('leaves out glyphs outside the CropBox', () => {

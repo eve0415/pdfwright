@@ -1511,6 +1511,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `image-working-bytes` — Bytes in an RGB image’s ICC profile under the conversion working limit.
 - `inline-image-working-bytes` — Combined input and output bytes for inline RGB image conversion.
 - `marked-content-depth` — Nested marked-content sequences during content interpretation.
+- `matched-text` — UTF-16 code units past one for each glyph that one `matchText` call reads from the glyphs' texts and the ActualText spans, at most 65,536.
 - `max-carrier-scan-steps` — Repeated work during colour conversion, bounded by maxCarrierScanSteps.
 - `max-coefficient-bytes` — Quantized coefficients a JPEG decode stores for a frame coded in several scans, bounded by maxCoefficientBytes.
 - `max-content-bytes` — Content bytes lexed per page by the interpreter, bounded by maxContentBytes.

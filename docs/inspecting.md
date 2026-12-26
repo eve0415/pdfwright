@@ -79,12 +79,14 @@ The inspection functions bound content interpretation as follows.
 | CMap codespace checks per page                      | 10,000,000 | Fixed             | `ResourceLimitError` |
 | Glyphs shown per page                               |  1,000,000 | `maxGlyphs`       | `ResourceLimitError` |
 | `matchText` comparisons and search steps            |  2,000,000 | Fixed             | `ResourceLimitError` |
+| `matchText` text units past one for each glyph      |     65,536 | Fixed             | `ResourceLimitError` |
 | Opaque-rectangle comparisons per page               |  4,000,000 | Fixed             | `ResourceLimitError` |
 | TrueType format 14 variation entries                |     16,384 | Fixed             | `ResourceLimitError` |
 | `listColorants` Colorants entries read per page     |     65,536 | Fixed             | `ResourceLimitError` |
 | Optional content array entries read per call        |  1,000,000 | Fixed             | `ResourceLimitError` |
 | Nested arrays of an optional content `Order` tree   |         32 | Fixed             | `ResourceLimitError` |
 
+`matchText` counts the UTF-16 code units of each compared glyph's text, those a fold or an equivalent adds, and those of each ActualText span past one for each of its glyphs, and refuses more with reason `matched-text`.
 Identical codespace ranges and opaque fills under the same clip are indexed once.
 Inherited codespace ranges are shared between CMaps instead of copied into each child.
 

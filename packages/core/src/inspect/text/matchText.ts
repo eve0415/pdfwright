@@ -5,6 +5,7 @@ import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { GlyphLayout } from './orderGlyphs.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 
 import { align } from './alignment.ts';
@@ -230,7 +231,8 @@ const HALF_EM_TOLERANCE = 0.1;
 
 // The ToUnicode character of a composite font's glyph when it is one full-width or wide character.
 const wideCharacter = (glyph: PageGlyph): number | undefined => {
-  if (glyph.cid === undefined || glyph.toUnicode === null) {
+  // One character is at most two UTF-16 code units; a longer text, which every glyph of its code shares, is not read.
+  if (glyph.cid === undefined || glyph.toUnicode === null || glyph.toUnicode.length > 2) {
     return undefined;
   }
   const [character, ...rest] = Array.from(glyph.toUnicode, value => value.codePointAt(0) ?? 0);
@@ -273,7 +275,11 @@ interface Settings {
   readonly proportional: ReadonlySet<string>;
 }
 
+// The UTF-16 code units one call reads past one for each glyph. A ToUnicode mapping gives one code up to 512 of them and any number of ActualText spans can name one string, while each character read is kept as a cluster of about 270 bytes on Node 26, so this bounds the text at about 18 MB beside what the glyphs take (CWE-770).
+const MAX_EXTRA_TEXT_UNITS = 65_536;
+
 class FoundText {
+  private extraUnits = 0;
   readonly clusters: Array<FoundCluster> = [];
   /** Differences that are not about alignment: spans that disagree with their glyphs or have none compared. */
   readonly notes: Array<TextDifference> = [];
@@ -305,6 +311,17 @@ class FoundText {
     this.folds.set(key, entry);
   }
 
+  // Counts `units` UTF-16 code units of text about to be read, past the `expected` ones an ordinary text of its glyphs takes, before anything is made of them.
+  private countText(units: number, expected: number): void {
+    this.extraUnits += Math.max(0, units - expected);
+    if (this.extraUnits > MAX_EXTRA_TEXT_UNITS) {
+      throw new ResourceLimitError(
+        'matched-text',
+        `matchText would read more than ${String(MAX_EXTRA_TEXT_UNITS)} UTF-16 code units of text past one for each glyph`,
+      );
+    }
+  }
+
   private keep(character: string): boolean {
     const codePoint = character.codePointAt(0) ?? 0;
     if (this.settings.whitespace === 'ignore' && WHITE_SPACE.test(character)) {
@@ -319,6 +336,7 @@ class FoundText {
     for (const use of folded.uses) {
       this.recordFold(use.fold, use, [glyph.index]);
     }
+    this.countText(folded.text.length, text.length);
     this.check(glyph, folded.text);
     return folded.text;
   }
@@ -329,6 +347,7 @@ class FoundText {
     if (equivalent === undefined) {
       return folded;
     }
+    this.countText(equivalent.length, folded.length);
     this.recordFold('caller', { from: folded, to: equivalent }, [glyph.index]);
     return equivalent;
   }
@@ -450,6 +469,7 @@ class FoundText {
 
   /** Adds a glyph outside any span used: a failure, nothing, or its clusters. */
   add(glyph: PageGlyph): void {
+    this.countText(glyph.text?.length ?? 0, 1);
     this.shown.set(glyph.index, glyph);
     const glyphs = [glyph.index];
     const failure = glyphFailure(glyph);
@@ -469,7 +489,9 @@ class FoundText {
    * A missing glyph fails the unit whatever the span claims, and the span's text is compared only when it agrees with the glyphs' folded text.
    */
   addSpan(glyphs: ReadonlyArray<PageGlyph>, { index, text }: { index: number; text: string }): void {
+    this.countText(text.length, glyphs.length);
     for (const glyph of glyphs) {
+      this.countText(glyph.text?.length ?? 0, 1);
       this.shown.set(glyph.index, glyph);
     }
     const indexes = glyphs.map(glyph => glyph.index);
@@ -508,8 +530,9 @@ class FoundText {
     this.push(glyphs.map((glyph, at) => (glyph.text === null ? '' : this.equivalent(glyph, folded[at] ?? ''))).join(''), indexes, cluster => cluster);
   }
 
-  /** Notes a span with no compared glyph between compared glyphs, unless its text is only white space that is ignored. */
-  addUnseenSpan({ index, text }: { index: number; text: string }): void {
+  /** Notes a span of `glyphs` glyphs, none of them compared, between compared glyphs, unless its text is only white space that is ignored. */
+  addUnseenSpan({ index, text, glyphs }: { index: number; text: string; glyphs: number }): void {
+    this.countText(text.length, glyphs);
     if (this.settings.whitespace === 'ignore' && onlyWhiteSpace(text)) {
       return;
     }
@@ -805,11 +828,11 @@ const readUnits = (found: FoundText, page: PageText, units: ReadonlyArray<Unit>)
     if (unit.kind === 'glyph') {
       found.add(unit.glyph);
     } else {
-      const text = page.actualText[unit.index]?.text ?? '';
+      const { text, glyphs } = page.actualText[unit.index] ?? { text: '', glyphs: [] };
       if (unit.kind === 'span') {
         found.addSpan(unit.glyphs, { index: unit.index, text });
       } else {
-        found.addUnseenSpan({ index: unit.index, text });
+        found.addUnseenSpan({ index: unit.index, text, glyphs: glyphs.length });
       }
     }
   }
@@ -827,6 +850,7 @@ const statusOf = (differences: ReadonlyArray<TextDifference>): TextMatch['status
  * Compares the text a page shows with an intended text, code point for code point after a small set of reported folds on the page's side; neither side is normalised.
  * `match` means every compared glyph is a real, painting glyph of its font, visible by the checks of `extractText`, and the glyphs' own text equals the intended text in the chosen order after the listed folds.
  * A mode option (`order`, `whitespace`, `folds`, `actualText`, `variationSelectors`, `duplicates`) outside its type throws InvalidArgumentError, and texts so long and so different that aligning them would take more than 2,000,000 steps of work throw ResourceLimitError.
+ * The text read is bounded beside the glyphs compared: it throws ResourceLimitError `matched-text` past 65,536 UTF-16 code units more than one for each glyph, counting each compared glyph's text, what a fold or an equivalent adds to it, and the text of each ActualText span past one for each of its glyphs, each time a span gives it.
  * It does not prove that the shapes are right, that no fallback font was used (the result lists the fonts), or anything about sizes, positions, colours, or covering by anything other than opaque rectangles. A caller automating a check treats anything but `match` as a rejection.
  * Known limits, where `match` can be returned for text that does not print:
  * - Text under a soft mask counts as visible, so a mask that hides it entirely, such as a fully transparent mask image, is not detected.

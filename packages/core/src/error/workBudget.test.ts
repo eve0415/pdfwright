@@ -321,6 +321,7 @@ const propagatedLimits = {
   'image-working-bytes': false,
   'inline-image-working-bytes': false,
   'marked-content-depth': false,
+  'matched-text': false,
   'max-carrier-scan-steps': false,
   'max-coefficient-bytes': false,
   'max-content-bytes': false,
