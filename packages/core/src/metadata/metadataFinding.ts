@@ -28,6 +28,7 @@ export type MetadataFindingCode =
   | 'modification-after-metadata'
   | 'xmp-transcoded'
   | 'opaque-property-kept'
+  | 'info-characters-dropped'
   | 'info-value-kept'
   | 'xmp-value-kept';
 

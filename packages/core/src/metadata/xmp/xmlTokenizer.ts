@@ -1,3 +1,8 @@
+import type { WorkBudget } from '../../error/workBudget.ts';
+
+import { VALUE_WEIGHT } from '../../error/workBudget.ts';
+import { TextBuffer } from '../../unicode/textBuffer.ts';
+
 import { RefusalError } from './xmlRefusal.ts';
 
 /** A half-open range: start inclusive, end exclusive. XmpProperty.span uses byte offsets in the input packet; tokenizer spans use UTF-16 code unit offsets in decoded text. */
@@ -71,10 +76,14 @@ const characterReference = (name: string): number | undefined => {
 
 /** Expands character and predefined entity references in `raw`, whose first character is at `offset` of the text. */
 const expandReferences = (raw: string, offset: number): string => {
-  let result = '';
+  let at = raw.indexOf('&');
+  if (at === -1) {
+    return raw;
+  }
+  const result = new TextBuffer();
   let from = 0;
-  for (let at = raw.indexOf('&'); at !== -1; at = raw.indexOf('&', from)) {
-    result += raw.slice(from, at);
+  for (; at !== -1; at = raw.indexOf('&', from)) {
+    result.append(raw, from, at);
     const end = raw.indexOf(';', at);
     if (end === -1) {
       throw new RefusalError('not-well-formed', offset + at);
@@ -86,16 +95,17 @@ const expandReferences = (raw: string, offset: number): string => {
       if (replacement === undefined) {
         throw new RefusalError(/^[A-Za-z_:]/u.test(name) ? 'undefined-entity' : 'not-well-formed', offset + at);
       }
-      result += replacement;
+      result.append(replacement, 0, replacement.length);
     } else {
       if (code > 0x10_ff_ff || !isCharacter(code)) {
         throw new RefusalError('invalid-character', offset + at);
       }
-      result += String.fromCodePoint(code);
+      result.push(code);
     }
     from = end + 1;
   }
-  return result + raw.slice(from);
+  result.append(raw, from, raw.length);
+  return result.text();
 };
 
 // XML 1.0, 2.11: every CR LF pair and every CR not followed by LF reads as LF.
@@ -105,6 +115,7 @@ class Tokenizer {
   private readonly text: string;
   private readonly limits: XmlLimits;
   private readonly visit: (token: XmlToken) => void;
+  private readonly work: WorkBudget | undefined;
   private tokenCount = 0;
   private readonly open: Array<string> = [];
   private position = 0;
@@ -112,10 +123,11 @@ class Tokenizer {
   private rootSeen = false;
   private trailerSeen = false;
 
-  constructor(text: string, limits: XmlLimits, visit: (token: XmlToken) => void) {
+  constructor(text: string, limits: XmlLimits, visit: (token: XmlToken) => void, work: WorkBudget | undefined) {
     this.text = text;
     this.limits = limits;
     this.visit = visit;
+    this.work = work;
   }
 
   private emit(token: XmlToken): void {
@@ -208,6 +220,7 @@ class Tokenizer {
     this.position++;
     const name = this.name();
     const attributes: Array<XmlAttribute> = [];
+    const names = new Set<string>();
     for (;;) {
       const space = this.match(SPACE) ?? '';
       if (this.text.startsWith('/>', this.position) || this.text.startsWith('>', this.position)) {
@@ -220,11 +233,13 @@ class Tokenizer {
       if (space === '') {
         throw new RefusalError('not-well-formed', this.position);
       }
+      this.work?.charge(VALUE_WEIGHT);
       const attribute = this.attribute();
       // XML 1.0, 3.1, well-formedness constraint Unique Att Spec.
-      if (attributes.some(other => other.name === attribute.name)) {
+      if (names.has(attribute.name)) {
         throw new RefusalError('not-well-formed', attribute.span.start);
       }
+      names.add(attribute.name);
       attributes.push(attribute);
     }
     const selfClosing = this.text.startsWith('/>', this.position);
@@ -327,11 +342,15 @@ class Tokenizer {
     const invalid = INVALID_CHARACTER.exec(this.text)?.index ?? this.text.length;
     while (!this.trailerSeen && this.position < this.text.length) {
       // Markup always makes a token, and so does character data inside the root element, an invalid character included; the token past the limit is refused before it is read.
-      if (this.tokenCount >= this.limits.maxTokens && (this.text[this.position] === '<' || this.open.length > 0)) {
+      const makesToken = this.text[this.position] === '<' || this.open.length > 0;
+      if (this.tokenCount >= this.limits.maxTokens && makesToken) {
         throw new RefusalError('too-many-tokens', this.position);
       }
       if (this.position >= invalid) {
         break;
+      }
+      if (makesToken) {
+        this.work?.charge(VALUE_WEIGHT);
       }
       try {
         if (this.text[this.position] === '<') {
@@ -361,10 +380,11 @@ class Tokenizer {
  * Tokenizes XML text without validating it and without a document type: a DOCTYPE declaration is refused, so no entity is ever declared, and only the five predefined entities and character references are expanded.
  * Element nesting and attributes per element are limited; the scan is a loop over the text, never recursion.
  * The text must hold one root element, with only white space, comments and processing instructions around it; after the root element, an xpacket trailer processing instruction ends the text read.
+ * `work`, when given, is charged VALUE_WEIGHT for each token and for each attribute, before it is read.
  */
-export const visitXml = (text: string, visit: (token: XmlToken) => void, limits: XmlLimits = DEFAULT_XML_LIMITS): XmlVisitResult => {
+export const visitXml = (text: string, visit: (token: XmlToken) => void, limits: XmlLimits = DEFAULT_XML_LIMITS, work?: WorkBudget): XmlVisitResult => {
   try {
-    new Tokenizer(text, limits, visit).run();
+    new Tokenizer(text, limits, visit, work).run();
     return { ok: true };
   } catch (error: unknown) {
     if (error instanceof RefusalError) {
@@ -415,16 +435,16 @@ const decodeUtf32 = (bytes: Uint8Array, bigEndian: boolean): string | undefined 
   if (bytes.length % 4 !== 0) {
     return undefined;
   }
-  let text = '';
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  const text = new TextBuffer();
   for (let index = 0; index < bytes.length; index += 4) {
-    const [first = 0, second = 0, third = 0, fourth = 0] = bigEndian ? bytes.subarray(index, index + 4) : bytes.subarray(index, index + 4).toReversed();
-    const code = ((first * 256 + second) * 256 + third) * 256 + fourth;
+    const code = view.getUint32(index, !bigEndian);
     if (code > 0x10_ff_ff || (code >= 0xd8_00 && code <= 0xdf_ff)) {
       return undefined;
     }
-    text += String.fromCodePoint(code);
+    text.push(code);
   }
-  return text;
+  return text.text();
 };
 
 /**

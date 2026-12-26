@@ -64,6 +64,20 @@ describe('mapping Info to XMP', () => {
     ]);
   });
 
+  it.each([
+    ['white space on both sides of the semicolons', 'A \t;\n B; C', ['A', 'B', 'C'], 'agree'],
+    ['white space around the whole list, which is part of the names', ' A;B ', [' A', 'B '], 'agree'],
+    ['white space around the whole list that the names lack', ' A;B ', ['A', 'B'], 'differ'],
+    ['an empty name between two semicolons', 'A; ;B', ['A', '', 'B'], 'agree'],
+    ['white space inside a name', 'A  B;C', ['A B', 'C'], 'differ'],
+    // Looking for a semicolon again from every character of the run would take about 45,000,000,000 steps.
+    ['300,000 spaces and no semicolon', `A${' '.repeat(300_000)}B`, ['A', 'B'], 'differ'],
+  ])('compares creators with an Author list holding %s', (_, author, names, agreement) => {
+    const items = names.map(name => `<rdf:li>${name}</rdf:li>`).join('');
+    const mapping = mapMetadata(info({ Author: text(author) }), packet(`<dc:creator><rdf:Seq>${items}</rdf:Seq></dc:creator>`));
+    expect(agreements(mapping)['Author']).toBe(agreement);
+  });
+
   it('matches the first or x-default alternative, and the first creator or all creators joined', () => {
     const mapping = mapMetadata(
       info({ Title: text('Default'), Subject: text('First'), Author: text('A; B') }),

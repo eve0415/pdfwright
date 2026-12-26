@@ -13,7 +13,7 @@ const ID = `/ID[<${'0123456789abcdef'.repeat(2)}><${'ff'.repeat(16)}>]`;
 const original =
   '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"><rdf:Description rdf:about=""><xmpMM:DocumentID>xmp.did:original</xmpMM:DocumentID><xmpMM:RenditionClass>proof:pdf</xmpMM:RenditionClass><xmpMM:VersionID>7</xmpMM:VersionID></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>';
 
-const document = (existing: boolean) =>
+const document = (existing: boolean, info = '') =>
   loadDocument(
     buildPdf([
       {
@@ -23,8 +23,9 @@ const document = (existing: boolean) =>
           { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
           { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>>>' },
           ...(existing ? [{ number: 4, body: streamBody('/Type/Metadata/Subtype/XML', original) }] : []),
+          { number: 5, body: `<<${info}>>` },
         ],
-        trailer: `/Root 1 0 R${ID}`,
+        trailer: `/Root 1 0 R/Info 5 0 R${ID}`,
       },
     ]).bytes,
   );
@@ -43,6 +44,19 @@ describe('pdfx metadata', () => {
       'xmp.did:original',
       'proof:pdf',
       '7',
+      'PDF/X-4',
+    ]);
+  });
+
+  it('declares PDF/X-4 in a document whose Info title ends in a character XML cannot carry', () => {
+    // ISO 32000-1:2008, 7.9.2.2: "AB" and U+0000 in UTF-16BE.
+    const input = document(true, '/Title<FEFF004100420000>');
+    const { findings } = writePdfX4Metadata(input, { metadataDate: DATE, trapped: 'False' });
+    const title = readMetadata(input).properties.find(row => row.key === 'Title');
+    expect([findings.map(finding => finding.code), title?.info, title?.agreement, property(input, 'GTS_PDFXVersion')]).toStrictEqual([
+      ['info-characters-dropped'],
+      'AB',
+      'agree',
       'PDF/X-4',
     ]);
   });

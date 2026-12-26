@@ -15,6 +15,7 @@ import {
   loadDocument,
   parseOpenTypeFont,
   pdfArray,
+  pdfDate,
   pdfDictionary,
   pdfInteger,
   pdfName,
@@ -25,8 +26,10 @@ import {
   prepareFlateImage,
   prepareJpegImage,
   pt,
+  readMetadata,
   readTextString,
   rect,
+  setMetadata,
   srgbProfileBytes,
 } from '@pdfwright/core';
 import { deflateZlib } from '@pdfwright/core/codec';
@@ -69,8 +72,11 @@ const expectedInputs = {
   convertedImageSource: '80da9c7c3ef06b0f6fb669dd578b8fdb3af2d303463cd0fe618857b7507c2cf9',
   convertedImageFallbackSource: '1d6212172f56eb73d28d043e864ce07166fadbb6abc6b443b0d74e973baeb3cc',
   inlineLzwAppearancesSource: 'fefb54981be20157cfe88ccec15d0312c1c1a6da8db0e6ee9772b4e533afb646',
+  sharedAppearancesSource: '0698a62769272bfabca49984de8597782a7a09bc80c7f2ce2f9019631d4543cd',
   javascriptNameTreeSource: 'c0bb8e72b255c1685e7934745149e87ff127ef2a6f65ea231a754200c004e962',
-  lzwFilterFoundSource: 'e5d3e88fe5e8b581dd945c65c0a767c5950df2769b0ba2a1978fce61fb733fae',
+  lzwFilterFoundSource: 'c2f81658c53fab91e44720fbb23725061e13990c991f158f6d8b0a2b01011aaf',
+  xmpPacketSource: '3a640695742a18361fc166d8d2818447df8c1f3bd931c699a146b46d62b47e48',
+  packetHeadersSource: 'e4af03b636344074fa449bf2e7046b4cbe8140e47ad434b2d9a56ff4d8afc752',
   keptFormContentSource: '256935c34cb9811d734269160281056da69e6cb221093f682e4366c3532e5d43',
   formContentPastBoundSource: '2d38e6d5a76fd1aaa3d5986208c026dd91f79576f674e868a8f2bbbb3d5a22d5',
   textSource: 'e0f14616bf13cc67a923ada6e8193d79341b6af53f21c40b12d179583e70eeea',
@@ -414,6 +420,19 @@ const inlineLzwAppearancesSource = () =>
     ...Array.from({ length: 20 }, (_, index) => ({ number: 10 + index, body: '<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AP 7 0 R>>' })),
   ]);
 
+// Object 7 is the appearances of three annotations, the appearance states of three more and the glyphs of three Type 3 fonts, and no stream it names holds an inline image, so the PDF/X-4 LZW rule reads all of them.
+const sharedAppearancesSource = () =>
+  onePage('/Private 6 0 R', 'q Q', [
+    { number: 6, body: `[${Array.from({ length: 9 }, (_, index) => `${String(10 + index)} 0 R`).join(' ')}]` },
+    { number: 7, body: '<</N 8 0 R/On 9 0 R>>' },
+    { number: 8, body: streamBody('/BBox[0 0 1 1]', 'q Q') },
+    { number: 9, body: streamBody('/BBox[0 0 1 1]', 'q Q q Q') },
+    ...Array.from({ length: 9 }, (_, index) => ({
+      number: 10 + index,
+      body: ['<</Subtype/Square/AP 7 0 R>>', '<</Subtype/Square/AP<</N 7 0 R>>>>', '<</Subtype/Type3/CharProcs 7 0 R>>'][index % 3] ?? '',
+    })),
+  ]);
+
 // A JavaScript name tree, which decides the PDF/X-4 JavaScript rule before the rule reads actions, beside 20 actions whose S entries are one indirect name.
 const javascriptNameTreeSource = () =>
   buildPdf([
@@ -437,12 +456,52 @@ const lzwFilterFoundSource = () =>
       xref: 'classic',
       trailer: '/Root 1 0 R',
       objects: [
-        { number: 1, body: `<</Type/Catalog/Pages 2 0 R/Extra[5 0 R ${Array.from({ length: 10 }, (_, index) => `${String(10 + index)} 0 R`).join(' ')}]>>` },
+        // The last item is reached first, so the search ends before it reads the Filter of another stream.
+        { number: 1, body: `<</Type/Catalog/Pages 2 0 R/Extra[${Array.from({ length: 10 }, (_, index) => `${String(10 + index)} 0 R`).join(' ')} 5 0 R]>>` },
         { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
         { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>' },
         { number: 5, body: streamBody('/Filter/LZWDecode', 'x') },
         { number: 6, body: `/${'F'.repeat(4000)}` },
         ...Array.from({ length: 10 }, (_, index) => ({ number: 10 + index, body: streamBody('/Filter 6 0 R', 'x') })),
+      ],
+    },
+  ]).bytes;
+
+// A catalog packet with namespace declarations, attributes, elements with and without content, a property that occurs twice, a comment and an entity, beside an Info title.
+const xmpPacketSource = () =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: `/Root 1 0 R/Info 5 0 R/ID[<${'01'.repeat(16)}><${'02'.repeat(16)}>]`,
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Metadata 4 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>>>' },
+        {
+          number: 4,
+          body: streamBody(
+            '/Type/Metadata/Subtype/XML',
+            '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><!-- c -->' +
+              '<rdf:Description rdf:about="" xmlns:pdf="http://ns.adobe.com/pdf/1.3/" pdf:Producer="P"/><rdf:Description rdf:about="" xmlns:p="urn:p"><p:one/><p:two>a &amp; b</p:two><p:one/></rdf:Description>' +
+              '</rdf:RDF></x:xmpmeta><?xpacket end="w"?>',
+          ),
+        },
+        { number: 5, body: '<</Title(T)>>' },
+      ],
+    },
+  ]).bytes;
+
+// An object that never closes its string holds 10 packet headers.
+const packetHeadersSource = () =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>>>' },
+        { number: 4, body: `(${'<?xpacket begin='.repeat(10)}` },
       ],
     },
   ]).bytes;
@@ -4384,8 +4443,11 @@ const inputs = {
   convertedImageSource: convertedImageSource(),
   convertedImageFallbackSource: convertedImageFallbackSource(),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
+  sharedAppearancesSource: sharedAppearancesSource(),
   javascriptNameTreeSource: javascriptNameTreeSource(),
   lzwFilterFoundSource: lzwFilterFoundSource(),
+  xmpPacketSource: xmpPacketSource(),
+  packetHeadersSource: packetHeadersSource(),
   keptFormContentSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_152)),
   formContentPastBoundSource: Uint8Array.from(keptFormContentPage(2_097_152, 2_097_153)),
   textSource: textSource(),
@@ -6257,6 +6319,16 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    'checkPdfX4.sharedAppearancesWithoutCache': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.sharedAppearancesSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            checkPdfX4(document);
+          },
+        };
+      }),
     'checkPdfX4.javascriptNameTreeWithoutCache': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.javascriptNameTreeSource, { parsedObjectCacheBytes: 0 });
@@ -6274,6 +6346,34 @@ const chargeMeasurements = () => {
           documents: [document],
           call: () => {
             checkPdfX4(document);
+          },
+        };
+      }),
+    'readMetadata.xmpPacket': () =>
+      charged(inputs.xmpPacketSource, document => {
+        expect(readMetadata(document, { scope: 'catalog' }).xmp, 'The packet must be read.').toHaveProperty('packet');
+      }),
+    // The object is parsed for the orphan check and once in the scan, not once for each header.
+    'readMetadata.packetHeadersInOneObject': () =>
+      charged(inputs.packetHeadersSource, document => {
+        expect(readMetadata(document).packets, 'Each header must be found.').toMatchObject({ scanned: { insideOtherStreams: 10 } });
+      }),
+    'setMetadata.xmpPacket': () =>
+      charged(inputs.xmpPacketSource, document => {
+        setMetadata(document, { modificationDate: metadataDate });
+      }),
+    'setMetadata.givenInstanceId': () =>
+      charged(inputs.xmpPacketSource, document => {
+        setMetadata(document, { modificationDate: metadataDate }, { instanceId: 'uuid:given' });
+      }),
+    'save.afterSetMetadata': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.xmpPacketSource);
+        setMetadata(document, { modificationDate: metadataDate });
+        return {
+          documents: [document],
+          call: () => {
+            document.save().toBytes();
           },
         };
       }),
@@ -6722,6 +6822,8 @@ const chargeMeasurements = () => {
   } satisfies Record<string, () => number>;
   return new Map(Object.entries(charges));
 };
+const metadataDate = pdfDate({ year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 5, offset: 'Z' });
+
 const measurements = chargeMeasurements();
 
 it('measures each pinned charge', () => {

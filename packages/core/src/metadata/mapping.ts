@@ -53,7 +53,7 @@ interface Row {
   readonly namespace: string;
   readonly name: string;
   readonly prefix: string;
-  readonly kind: 'alternative' | 'creators' | 'text' | 'date' | 'trapped';
+  readonly kind: 'alternative' | 'text' | 'date' | 'trapped';
   /** Pre-Part-2 names for the same value: pdf:Title, pdf:Author, pdf:Subject, pdf:Creator, pdf:CreationDate and pdf:ModDate, and xap:Title, xap:Author and xap:Description, none of which XMP Part 1 Table 5 or Part 2 3.1 defines. */
   readonly legacy: ReadonlyArray<readonly [string, string, string]>;
 }
@@ -76,7 +76,7 @@ export const MAPPED_ROWS: ReadonlyArray<Row> = [
     namespace: DC_NAMESPACE,
     prefix: 'dc',
     name: 'creator',
-    kind: 'creators',
+    kind: 'text',
     legacy: [
       [PDF_NAMESPACE, 'pdf', 'Author'],
       [XMP_NAMESPACE, 'xmp', 'Author'],
@@ -123,6 +123,26 @@ export const comparableText = (value: XmpValue): string | undefined => {
     return undefined;
   }
   return (value.kind === 'array' && value.type === 'Alt' ? items.find(item => item.language === 'x-default') : undefined)?.text ?? items[0]?.text;
+};
+
+// The creators a list separated by semicolons names, each without the white space next to a semicolon; the white space before the first and after the last is part of the name.
+// Each part is trimmed by itself, since a pattern that takes the white space with the semicolon looks for one again from every character of a run that has none.
+const listedCreators = (list: string): ReadonlyArray<string> => {
+  const parts = list.split(';');
+  return parts.map((part, index) => {
+    const start = index === 0 ? part : part.trimStart();
+    return index === parts.length - 1 ? start : start.trimEnd();
+  });
+};
+
+/** Whether Info text agrees with a property's value: it is the text the value maps to or, for Author, lists every creator (XMP Part 3, Table 20). */
+export const textAgrees = (key: MappedKey, info: string, xmp: XmpValue): boolean => {
+  if (info === comparableText(xmp)) {
+    return true;
+  }
+  // Table 20: Author maps to "the first of the creators" or to "a concatenated list of the creators … separated by a standard separator character such as semicolon".
+  const items = key === 'Author' ? textItems(xmp) : undefined;
+  return items !== undefined && listedCreators(info).join('\n') === items.map(item => item.text).join('\n');
 };
 
 class RowMapper {
@@ -201,15 +221,7 @@ class RowMapper {
     if (row.kind === 'date') {
       return this.dateAgreement(row, info, text);
     }
-    if (info === text) {
-      return 'agree';
-    }
-    // Table 20: Author maps to "the first of the creators" or to "a concatenated list of the creators … separated by a standard separator character such as semicolon".
-    const items = textItems(xmp);
-    if (row.kind === 'creators' && items !== undefined && info.split(/\s*;\s*/u).join('\n') === items.map(item => item.text).join('\n')) {
-      return 'agree';
-    }
-    return 'differ';
+    return textAgrees(row.key, info, xmp) ? 'agree' : 'differ';
   }
 
   agreement(row: Row, info: string | undefined, xmp: XmpValue | undefined): Agreement {
