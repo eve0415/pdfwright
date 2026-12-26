@@ -169,7 +169,6 @@ export const operandHeldBytes = (operand: ContentOperand): number => {
   return bytes;
 };
 
-// A stray delimiter reads as null where the inline image data length is computed from the parameters.
 /** The operands as values, a stray delimiter read as null, so that key and value pairs keep their places. */
 export const directValues = (operands: ReadonlyArray<ContentOperand>): Array<PdfDirectObject> =>
   operands.map(operand => (operand.kind === 'stray-delimiter' ? { kind: 'null' } : operand));

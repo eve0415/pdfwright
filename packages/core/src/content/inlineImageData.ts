@@ -394,18 +394,18 @@ export const endsAtFirstEi = (stream: ByteView, start: number, length: number): 
   );
 };
 
-// ISO 32000-1:2008, 8.9.7: "Unless the image uses ASCIIHexDecode or ASCII85Decode as one of its filters, the ID operator shall be followed by a single white-space character, and the next character shall be interpreted as the first byte of image data."
-/**
- * Reads the data of an inline image whose parameters the lexer has just read up to and including ID, and leaves the lexer after the EI that ends it.
- * Unfiltered data is measured from width, height, components and bits per component, so that an EI sequence inside the samples does not end it, when EI follows the measured length, with or without white space between them. Where the parameters do not give the number of components, as for a space the ColorSpace resources name, that is the length for 1, 2, 3 or 4.
- * Data whose first filter is DCTDecode ends before the white-space character that precedes the EI after the JPEG's EOI marker, or at EOI when none does, so that an EI sequence inside a COM segment or the scan data does not end it, when EI follows EOI.
- * Other data, and data that these do not end, ends by the first EI that follows white space or the text's end-of-data marker, or that content follows, or where there is none by the first other EI (`InlineImageEnds.first`).
- */
 interface InlineImageExtent {
   readonly start: number;
   readonly end: number;
 }
 
+// ISO 32000-1:2008, 8.9.7: "Unless the image uses ASCIIHexDecode or ASCII85Decode as one of its filters, the ID operator shall be followed by a single white-space character, and the next character shall be interpreted as the first byte of image data."
+/**
+ * Where in the lexer's source the data of an inline image starts and ends, for one whose parameters the lexer has just read up to and including ID; it leaves the lexer after the EI that ends the image.
+ * Unfiltered data is measured from width, height, components and bits per component, so that an EI sequence inside the samples does not end it, when EI follows the measured length, with or without white space between them. Where the parameters do not give the number of components, as for a space the ColorSpace resources name, that is the length for 1, 2, 3 or 4.
+ * Data whose first filter is DCTDecode ends before the white-space character that precedes the EI after the JPEG's EOI marker, or at EOI when none does, so that an EI sequence inside a COM segment or the scan data does not end it, when EI follows EOI.
+ * Other data, and data that these do not end, ends by the first EI that follows white space or the text's end-of-data marker, or that content follows, or where there is none by the first other EI (`InlineImageEnds.first`).
+ */
 export const inlineImageExtent = (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>, ends: InlineImageEnds): InlineImageExtent => {
   const { source: bytes } = lexer;
   const start = inlineImageStart(lexer);
