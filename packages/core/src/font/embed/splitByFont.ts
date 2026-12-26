@@ -2,6 +2,7 @@ import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { TextOptions } from '../fontFile/textOptions.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { isDefaultIgnorable } from '../fontFile/markProperties.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { shouldPlaceMarks } from '../fontFile/textOptions.ts';
 import { baseGlyph, fontCoverageClusters, hasMarkCodePoints, mapCluster } from '../fontFile/textUnits.ts';
@@ -21,6 +22,7 @@ interface Coverage {
  * Splits text into runs by font. With marks: 'place' (the default), one font must cover each base with its attached nonspacing or enclosing marks, using the same composition and variation sequences as `show`.
  * With marks: 'leave', all clusters select fonts per glyph, keeping variation sequences together. A composable pair split across fonts stays decomposed. Clusters with only spacing marks select fonts per glyph in either mode.
  * A cluster stays in the preceding font if that font covers it, or takes the first font that does. A font that covers every explicit variation sequence takes precedence over one that falls back to a base glyph.
+ * A Default_Ignorable_Code_Point character such as U+2060 takes a font by the same rule but does not become the preceding font, so the text after it stays in the font of the text before it.
  * If no font covers a cluster, its run has an undefined font. Unattached variation selectors stay in the surrounding run so the run texts join back to the input.
  * Each distinct cluster scans the fonts up to the first exact match once. Each occurrence can also check its preceding font, so the work is bounded by the text length plus the total length of the distinct clusters times the number of fonts.
  * Reads no GSUB, GPOS or GDEF and applies no kerning or ligatures. Use `drawGlyphs` for fully shaped text.
@@ -43,6 +45,8 @@ export const splitByFont = (text: string, fonts: ReadonlyArray<OpenTypeFont>, op
       runs.push({ font, text: source });
     }
   };
+  // The font of the last cluster with a character that is not default-ignorable, or undefined when no font covers it or there is none.
+  let current: number | undefined;
   if (!hasMarkCodePoints(text)) {
     const cache = new Map<string, number>();
     for (const character of text) {
@@ -52,11 +56,12 @@ export const splitByFont = (text: string, fonts: ReadonlyArray<OpenTypeFont>, op
         first = candidates.findIndex(candidate => baseGlyph(candidate.font, codePoint) !== 0);
         cache.set(character, first);
       }
-      const last = runs.at(-1);
-      const current = last?.font;
       const stay = first !== -1 && current !== undefined && current > first ? candidates[current] : undefined;
       const font = stay !== undefined && baseGlyph(stay.font, codePoint) !== 0 ? current : first === -1 ? undefined : first;
-      append(character, last, font);
+      append(character, runs.at(-1), font);
+      if (font !== current && !isDefaultIgnorable(codePoint)) {
+        current = font;
+      }
     }
     return runs.map(run => Object.freeze(run));
   }
@@ -87,8 +92,6 @@ export const splitByFont = (text: string, fonts: ReadonlyArray<OpenTypeFont>, op
       coverage = firstExact === -1 ? { first: firstFallback, exact: false } : { first: firstExact, exact: true };
       cache.set(key, coverage);
     }
-    const last = runs.at(-1);
-    const current = last?.font;
     const stay = coverage.first !== -1 && current !== undefined && current > coverage.first ? candidates[current] : undefined;
     let font = coverage.first === -1 ? undefined : coverage.first;
     if (stay !== undefined) {
@@ -97,7 +100,10 @@ export const splitByFont = (text: string, fonts: ReadonlyArray<OpenTypeFont>, op
         font = current;
       }
     }
-    append(leading + cluster.text, last, font);
+    append(leading + cluster.text, runs.at(-1), font);
+    if (font !== current && !cluster.units.every(unit => isDefaultIgnorable(unit.codePoint))) {
+      current = font;
+    }
     leading = '';
   }
   if (leading !== '') {
