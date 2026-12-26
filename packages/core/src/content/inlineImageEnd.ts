@@ -10,7 +10,7 @@ import { decodeWithEnds } from '../filter/decodeStream.ts';
 import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
-import { byteAt, byteView } from '../object/spanView.ts';
+import { byteAt, byteRange, byteView } from '../object/spanView.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 import { endsAtFirstEi, isRestart, MARKER, scanContinues } from './inlineImageData.ts';
@@ -248,11 +248,13 @@ export const endsWhereRenderersEnd = (
   // ISO 32000-1:2008, 7.4.2 and 7.4.3: the text of an outermost ASCIIHexDecode or ASCII85Decode layer ends at its own EOD marker, and so does what the filters inside it read.
   const outerName = names[0] === undefined ? '' : latin1(names[0].bytes);
   const inText = outerName === 'ASCIIHexDecode' || outerName === 'ASCII85Decode';
-  const encoded = byteView(data);
+  // The renderers decode from the stream, where the white-space character the data leaves out before EI may be the last byte of the encoded data.
+  const stored = byteRange(stream, start, start + length + (isWhitespace(byteAt(stream, start + length) ?? 0x45) ? 1 : 0));
+  const encoded = byteView(stored);
   let steps: ReturnType<typeof decodeWithEnds>;
   try {
     // MuPDF and Poppler stop decoding once they have the samples the image needs and skip to the next E followed by I, which ends the data elsewhere than Ghostscript only where such a pair lies in it; so more samples than the image needs are refused only there.
-    steps = decodeWithEnds({ kind: 'stream', dictionary, data }, context, hasEi(encoded) ? found.length : undefined);
+    steps = decodeWithEnds({ kind: 'stream', dictionary, data: stored }, context, hasEi(encoded) ? found.length : undefined);
   } catch (error: unknown) {
     if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
       return false;
@@ -267,7 +269,7 @@ export const endsWhereRenderersEnd = (
   if (image === undefined) {
     return true;
   }
-  const input = byteView(steps.steps.at(-1)?.data ?? data);
+  const input = byteView(steps.steps.at(-1)?.data ?? stored);
   if (after.length > 0) {
     return false;
   }

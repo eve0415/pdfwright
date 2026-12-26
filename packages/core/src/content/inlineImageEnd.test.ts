@@ -161,6 +161,8 @@ describe('the end every renderer gives inline image data', () => {
     ['RunLengthDecode data that ends at 128', `BI ${MASK} /F /RL ID ñ\u0000\u0080\nEI`, true],
     ['RunLengthDecode data with operators after 128', `BI ${MASK} /F /RL ID ñ\u0000\u0080${OPERATORS}\nEI`, false],
     ['FlateDecode data that ends at its trailer', `BI ${MASK} /F /Fl ID ${zlib}\nEI`, true],
+    // The last byte of this data's trailer is white space, which the reader takes for what separates the data from EI.
+    ['FlateDecode data that EI follows without white space', `BI ${MASK} /F /Fl ID ${text(deflateZlib(Uint8Array.of(9)))}EI`, true],
     ['FlateDecode data with operators after its trailer', `BI ${MASK} /F /Fl ID ${zlib}${OPERATORS}\nEI`, false],
     ['LZWDecode data that ends at EOD', `BI ${MASK} /F /LZW ID ${lzw(Array.from({ length: 16 }, () => 0))}\nEI`, true],
     ['LZWDecode data with operators after EOD', `BI ${MASK} /F /LZW ID ${lzw(Array.from({ length: 16 }, () => 0))}${OPERATORS}\nEI`, false],
