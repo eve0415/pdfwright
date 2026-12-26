@@ -196,8 +196,9 @@ export type SimpleWidths =
  * Widths from FirstChar, LastChar and Widths (Table 111): "For character codes outside the range FirstChar to LastChar, the value of MissingWidth from the FontDescriptor entry for this font shall be used"; for a Type 3 font "the width shall be 0" there (Table 112).
  * Only the widths of codes 0 to 255, the "single-byte character codes" that select a simple font's glyphs (9.6.1), are read and kept, none when FirstChar is not an integer.
  * An item that is not a number gives its code no width, so that the code takes what a code outside the range takes, and a FirstChar that is absent or not a number is taken as 0, as other readers take it; each is a problem. A font none of whose codes has a width that is a number gives no widths.
+ * `standard`, the widths of a standard 14 font's own metrics by code, takes the place of those guesses: such a font gives no widths when FirstChar is absent or not a number or Widths holds no item for a code, so that its metrics are used whole, and a code whose item is not a number takes its width from them, without a problem, before MissingWidth.
  */
-export const simpleWidths = ({ source, font, subtype, descriptor }: SimpleFontInput): SimpleWidths => {
+export const simpleWidths = ({ source, font, subtype, descriptor }: SimpleFontInput, standard?: (code: number) => number | undefined): SimpleWidths => {
   const array = source.objects.deref(font.get(WIDTHS));
   if (array?.kind !== 'array') {
     return undefined;
@@ -209,15 +210,23 @@ export const simpleWidths = ({ source, font, subtype, descriptor }: SimpleFontIn
   const outside = subtype === 'Type3' ? 0 : descriptor.missingWidth;
   const start = Math.max(0, -first);
   const kept = Number.isInteger(first) ? array.items.slice(start, Math.max(start, CODES - first)).map(item => numberOf(source.objects.deref(item))) : [];
-  if (kept.length > 0 && kept.every(width => width === undefined)) {
+  const useless = kept.every(width => width === undefined);
+  if (standard === undefined ? kept.length > 0 && useless : firstChar === undefined || useless) {
     return undefined;
   }
   const problems = firstChar === undefined ? ['the font has Widths but no FirstChar, which is taken as 0'] : [];
-  const damaged = kept.filter((width, index) => width === undefined && first + start + index <= last).length;
+  const damaged = kept.filter((width, index) => {
+    const code = first + start + index;
+    return width === undefined && code <= last && standard?.(code) === undefined;
+  }).length;
   if (damaged > 0) {
     problems.push(
       `the Widths array holds ${String(damaged)} ${damaged === 1 ? 'item that is not a number' : 'items that are not numbers'} for codes the font has`,
     );
   }
-  return { width: code => (code >= first && code <= last ? (kept[code - first - start] ?? outside) : outside), entries: kept.length, problems };
+  return {
+    width: code => (code >= first && code <= last ? (kept[code - first - start] ?? standard?.(code) ?? outside) : outside),
+    entries: kept.length,
+    problems,
+  };
 };
