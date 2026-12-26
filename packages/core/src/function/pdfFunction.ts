@@ -2,6 +2,7 @@ import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } f
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 import type { FunctionResolver as PublicFunctionResolver, PdfFunctionReader as PublicPdfFunctionReader } from './publicFunction.ts';
 
+import { largestValue, readBits } from '../bytes/readBits.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -136,13 +137,8 @@ const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { d
   if (encode.length !== limits.domain.length || decode.length !== limits.range.length) {
     throw new ParseError('sampled function mapping has wrong dimensions', 0);
   }
-  const sample = (index: number): number => {
-    let value = 0;
-    for (let bit = index * bits; bit < (index + 1) * bits; bit++) {
-      value = value * 2 + (Math.floor((data[Math.floor(bit / 8)] ?? 0) / 2 ** (7 - (bit % 8))) % 2);
-    }
-    return value;
-  };
+  const sample = (index: number): number => readBits(data, index * bits, bits);
+  const maximum = largestValue(bits);
   return input => {
     // The sample at or below the input on every axis, and the axes on which the input lies between two samples: only their upper samples have a weight, so that 2^between samples are read, not 2^m. Their product of sizes, and so 2^between, is within the table's limit.
     let origin = 0;
@@ -160,27 +156,30 @@ const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { d
       }
       stride *= size;
     }
-    const corners = 2 ** between.length;
+    const corners = 1 << between.length;
     if (sizes.length > PRECHARGED_INPUTS) {
       optionalCurrentMeter()?.charge(SAMPLE_BYTES * outputs * corners * (bits + between.length));
     }
+    // Each corner's place and weight are the same for every output, so they are found once and the outputs are summed corner by corner.
+    const weighted = Array.from({ length: outputs }, () => 0);
+    for (let corner = 0; corner < corners; corner++) {
+      let offset = origin;
+      let weight = 1;
+      for (const [bit, axis] of between.entries()) {
+        if (((corner >> bit) & 1) === 1) {
+          offset += axis.stride;
+          weight *= axis.weight;
+        } else {
+          weight *= 1 - axis.weight;
+        }
+      }
+      for (let channel = 0; channel < outputs; channel++) {
+        weighted[channel] = (weighted[channel] ?? 0) + sample(offset * outputs + channel) * weight;
+      }
+    }
     const result: Array<number> = [];
     for (let channel = 0; channel < outputs; channel++) {
-      let weighted = 0;
-      for (let corner = 0; corner < corners; corner++) {
-        let offset = origin;
-        let weight = 1;
-        for (const [bit, axis] of between.entries()) {
-          if (((corner >> bit) & 1) === 1) {
-            offset += axis.stride;
-            weight *= axis.weight;
-          } else {
-            weight *= 1 - axis.weight;
-          }
-        }
-        weighted += sample(offset * outputs + channel) * weight;
-      }
-      const decoded = interpolate(weighted, [0, 2 ** bits - 1], [decode[channel * 2] ?? 0, decode[channel * 2 + 1] ?? 0]);
+      const decoded = interpolate(weighted[channel] ?? 0, [0, maximum], [decode[channel * 2] ?? 0, decode[channel * 2 + 1] ?? 0]);
       result.push(clip(decoded, limits.range[channel * 2] ?? 0, limits.range[channel * 2 + 1] ?? 0));
     }
     return result;

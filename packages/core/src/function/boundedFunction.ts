@@ -3,6 +3,7 @@ import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { CalculatorWord } from './calculatorFunction.ts';
 import type { EntryReader, FunctionResolver } from './pdfFunction.ts';
 
+import { largestValue, readBits } from '../bytes/readBits.ts';
 import { deterministicExp } from '../number/deterministicMath.ts';
 import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
@@ -428,19 +429,13 @@ const sampled = (
   const unitDomain = domain.every((value, index) => value === index % 2);
   const defaultEncode = encode === undefined || encode.every((value, index) => value === (index % 2 === 0 ? 0 : (sizes[(index - 1) / 2] ?? 1) - 1));
   const unitDecode = decode.every((value, index) => value === index % 2);
-  const maximum = boundedReal(2 ** bits - 1);
+  const maximum = boundedReal(largestValue(bits));
   const integers = ['Size', 'BitsPerSample', 'Order'].every(name => writtenAsIntegers(entry(name), resolve));
   if ((order !== undefined && numeric(order, 'Order') !== 1) || !integers || !unitDomain || !defaultEncode || !unitDecode || maximum === undefined) {
     return undefined;
   }
   const outputs = range.length / 2;
-  const sample = (index: number): number => {
-    let value = 0;
-    for (let bit = index * bits; bit < (index + 1) * bits; bit++) {
-      value = value * 2 + (Math.floor((data[Math.floor(bit / 8)] ?? 0) / 2 ** (7 - (bit % 8))) % 2);
-    }
-    return value;
-  };
+  const sample = (index: number): number => readBits(data, index * bits, bits);
   return input => {
     let offset = 0;
     let stride = 1;
