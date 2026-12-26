@@ -421,7 +421,7 @@ describe('clip work', () => {
     'reads no vertex of a subpath of one point in a point or quad test',
     inOperationOf(() => {
       const plain = Clip.NONE.intersect(triangle(), 'nonzero');
-      // 1000 subpaths of one point, left open, closed, or followed by another, each counting the reads of its point.
+      // 1000 subpaths of one point, left open, closed, or followed by another.
       const scattered = triangle();
       for (let index = 0; index < 1000; index++) {
         scattered.moveTo(index % 97, index % 89);
@@ -429,38 +429,26 @@ describe('clip work', () => {
           scattered.close();
         }
       }
-      let reads = 0;
-      for (const polygon of scattered.polygons()) {
-        const [point] = polygon;
-        if (polygon.length === 1 && point !== undefined) {
-          Object.defineProperty(polygon, '0', {
-            get: () => {
-              reads++;
-              return point;
-            },
-          });
-        }
-      }
       const clip = Clip.NONE.intersect(scattered, 'nonzero');
-      reads = 0;
       const [scatteredAnswers, plainAnswers] = [clip, plain].map(tested => [
         measured(() => tested.classifyPoint(50, 20)),
         measured(() => tested.classifyPoint(10, 90)),
         measured(() => tested.classifyQuad(quad([40, 10, 60, 30]))),
         measured(() => tested.classifyQuad(quad([-10, 10, 10, 30]))),
       ]);
-      expect([scatteredAnswers, reads]).toStrictEqual([plainAnswers, 0]);
+      expect([scatteredAnswers, scattered.polygons()]).toStrictEqual([plainAnswers, triangle().polygons()]);
     }),
   );
 
   it(
-    'counts the points of subpaths of one point towards the 10,000 vertices past which a clip is not tested',
+    'counts the points of closed subpaths of one point towards the 10,000 vertices past which a clip is not tested',
     inOperationOf(() => {
-      // A triangle has 3 vertices, so 9,997 subpaths of one point make the limit and 9,998 pass it.
+      // A triangle has 3 vertices, so 9,997 closed subpaths of one point make the limit and 9,998 pass it.
       const clips = [9997, 9998].map(count => {
         const path = triangle();
         for (let index = 0; index < count; index++) {
           path.moveTo(index % 97, index % 89);
+          path.close();
         }
         return Clip.NONE.intersect(path, 'nonzero');
       });

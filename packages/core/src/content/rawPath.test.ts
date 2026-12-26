@@ -70,6 +70,13 @@ describe('PathRecorder', () => {
         recorder.moveTo(5, 5);
       }).path,
     ).toStrictEqual(['2 3 m', '4 3 l', '5 5 m']);
+    expect(
+      record(recorder => {
+        recorder.moveTo(1, 1);
+        recorder.rectangle([2, 3, 4, 5]);
+        recorder.moveTo(5, 5);
+      }).path,
+    ).toStrictEqual(['2 3 m', '6 3 l', '6 8 l', '2 8 l', 'h', '5 5 m']);
   });
 
   it('moves to the point of a line with no current point, and begins a subpath after h at the closed subpath first point', () => {

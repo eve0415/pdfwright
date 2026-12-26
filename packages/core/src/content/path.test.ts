@@ -70,6 +70,35 @@ describe('path flattening', () => {
     expect(path.vertices).toBe(4097);
   });
 
+  it('keeps no vestige of an m that another m or a re follows, and no polygon of a single point', () => {
+    // ISO 32000-1:2008, 8.5.2.1, Table 59.
+    const path = new PathBuilder(IDENTITY);
+    path.moveTo(1, 1);
+    path.moveTo(2, 2);
+    path.lineTo(3, 3);
+    path.moveTo(4, 4);
+    path.rectangle([5, 5, 1, 1]);
+    // A closed subpath of one point is not overridden, and counts as a vertex.
+    path.moveTo(6, 6);
+    path.close();
+    path.moveTo(7, 7);
+    expect([path.polygons(), path.vertices]).toStrictEqual([
+      [
+        [
+          [2, 2],
+          [3, 3],
+        ],
+        [
+          [5, 5],
+          [6, 5],
+          [6, 6],
+          [5, 6],
+        ],
+      ],
+      8,
+    ]);
+  });
+
   it('starts the subpath after h at the start of the closed subpath', () => {
     // ISO 32000-1:2008, 8.5.2.1, Table 59, h: "Appending another segment to the current path shall begin a new subpath", from the point h returned to.
     const path = new PathBuilder(IDENTITY);
@@ -133,6 +162,18 @@ describe('axis-aligned rectangles', () => {
         path.rectangle([0, 0, 0, 10]);
       }),
     ]).toStrictEqual([[[5, 5, 10, 10]], undefined]);
+  });
+
+  it('reads the rectangles of a path with subpaths of one point beside them', () => {
+    expect(
+      rectanglesOf(path => {
+        path.moveTo(20, 20);
+        path.close();
+        path.moveTo(30, 30);
+        path.rectangle([0, 0, 10, 10]);
+        path.moveTo(5, 5);
+      }),
+    ).toStrictEqual([[0, 0, 10, 10]]);
   });
 
   it('recognises a rectangle closed by a fifth point equal to the first', () => {

@@ -737,6 +737,12 @@ describe('transparency', () => {
     ]);
   });
 
+  it('reports a filled rectangle with an m before or after it, which leaves no mark', () => {
+    // 8.5.2.1, Table 59: the m of re overrides the one before it, and a trailing m "shall produce no output".
+    const covers = ['0 0 5 5 re f', '9 9 m 0 0 5 5 re f', '0 0 5 5 re 9 9 m f'].map(content => textRun(content).covers.map(cover => cover.rectangle));
+    expect(covers).toStrictEqual([[[0, 0, 5, 5]], [[0, 0, 5, 5]], [[0, 0, 5, 5]]]);
+  });
+
   it('reports each rectangle of a fill of rectangles that do not overlap', () => {
     const { covers } = textRun('1 g 0 0 5 5 re 5 5 5 5 re f 20 0 5 5 re 20 0 5 5 re f');
     // Rectangles that touch do not overlap; a rectangle drawn twice does.

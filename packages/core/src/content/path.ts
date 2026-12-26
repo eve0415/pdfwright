@@ -76,6 +76,11 @@ export class PathBuilder {
   }
 
   private beginSubpath(x: number, y: number): Array<Point> {
+    // Table 59, m: "If the previous path construction operator in the current path was also m, the new m overrides it; no vestige of the previous m operation remains in the path", and re begins with an m. Only an m leaves an open subpath of one point.
+    if (this.current?.length === 1) {
+      this.subpaths.pop();
+      this.count--;
+    }
     const points: Array<Point> = [];
     this.keep(points, this.point(x, y));
     if (this.count <= MAX_CLIP_VERTICES + 1) {
@@ -146,8 +151,12 @@ export class PathBuilder {
     this.close();
   }
 
+  /**
+   * The subpaths of two or more points. One of a single point has no edge and encloses no area in page space: a trailing m "shall produce no output" (Table 59), and m h paints only "the single device pixel lying under that point", which is "device-dependent" (8.5.3.3.1), as is the clip it makes (8.5.4).
+   * A subpath of two points stays: its boundary is inside, as a filled region meets every pixel its boundary passes through "even if the interior of the filling region is empty" (10.6.4, NOTE 1).
+   */
   polygons(): ReadonlyArray<ReadonlyArray<Point>> {
-    return this.subpaths;
+    return this.subpaths.filter(points => points.length > 1);
   }
 
   /**
@@ -155,11 +164,12 @@ export class PathBuilder {
    * Rectangles that do not overlap are each filled entirely by both fill rules, while overlapping ones can cancel by the nonzero rule when drawn in opposite directions and leave a hole by the even-odd rule (ISO 32000-1:2008, 8.5.3.3.2 and 8.5.3.3.3). A path of more than MAX_RECTANGLES subpaths gives undefined.
    */
   axisAlignedRectangles(): ReadonlyArray<Rectangle> | undefined {
-    if (this.subpaths.length === 0 || this.subpaths.length > MAX_RECTANGLES || this.count > MAX_CLIP_VERTICES) {
+    const polygons = this.polygons();
+    if (polygons.length === 0 || polygons.length > MAX_RECTANGLES || this.count > MAX_CLIP_VERTICES) {
       return undefined;
     }
     const rectangles: Array<Rectangle> = [];
-    for (const polygon of this.subpaths) {
+    for (const polygon of polygons) {
       const rectangle = rectangleOf(polygon);
       if (rectangle === undefined || rectangles.some(other => overlap(rectangle, other))) {
         return undefined;

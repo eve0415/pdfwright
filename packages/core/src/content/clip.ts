@@ -354,8 +354,7 @@ export class Clip {
     if (vertices > MAX_CLIP_VERTICES) {
       return new Clip(undefined, undefined, vertices);
     }
-    // A subpath of one point has no edge and encloses no area in page space, so no test walks it or reads its bounds: an m that another m follows leaves "no vestige" (ISO 32000-1:2008, 8.5.2.1, Table 59), a trailing m "shall produce no output", and m h paints only "the single device pixel lying under that point", which is "device-dependent" (8.5.3.3.1), as is the clip it makes (8.5.4). A subpath of two points stays: its boundary is inside, as a filled region meets every pixel its boundary passes through "even if the interior of the filling region is empty" (10.6.4, NOTE 1).
-    const polygons = path.polygons().filter(polygon => polygon.length > 1);
+    const polygons = path.polygons();
     return new Clip(
       this,
       { polygons, rule, bounds: boundsOf(polygons.flat()), edges: edgeCount(polygons), rectangle: isRectangle(polygons), index: undefined },
