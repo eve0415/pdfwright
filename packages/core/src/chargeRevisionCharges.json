@@ -1,5 +1,5 @@
 {
-  "revision": 96,
+  "revision": 97,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -264,6 +264,7 @@
     "renderPage.flateRgbImage": 4492,
     "renderPage.reducedGrayImage": 10839,
     "renderPage.reducedGrayImageBytes": 72,
+    "renderPage.reducedRowImage": 11017,
     "renderPage.oneBitImage": 3257,
     "renderPage.predictorImage": 12593,
     "renderPage.tiffPredictorImage": 5135,

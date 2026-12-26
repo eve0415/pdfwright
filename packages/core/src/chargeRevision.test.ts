@@ -165,6 +165,7 @@ const expectedInputs = {
   segmentLimitSource: '8ad4651634a3e68c0a47eb211c269955bdd5d365e5049b02c3247eadff54152b',
   flateRgbImageSource: '01ef11f8902c166a0e096ac4a9d864c794d610d1ffdae5ffa53da48cfb26ef26',
   reducedGrayImageSource: 'f49ccc7f2fa195f1b8f012a786a8f55dcf1b0ede3c869004e9522fe0495b44bb',
+  reducedRowImageSource: 'e982591f47bd54501424f271654fd52cec43a2a853d0c1a97b1a0b88bab3ce91',
   oneBitImageSource: 'd017a581f52e6dcbe5542582c9e8023f4a77405433d32072d64e8f42aaeb85ac',
   predictorImageSource: '480662faef9a953cceecb8c40241b696fddfdc974d4d39e190728c0fb12a3846',
   tiffPredictorImageSource: 'b6e1ea5baa194e59a1635ae12aa13942af56114e4dc56c814843ecca8d51c592',
@@ -2414,6 +2415,15 @@ const imageObject = (dictionary: string, data: Uint8Array, number = 10): TestObj
   body: streamBody(`/Type/XObject/Subtype/Image${dictionary}`, latin1Text(data)),
 });
 
+// An unfiltered DeviceGray image of 256 samples in one row drawn reduced onto 4 by 1 pixels, drawn under the maxRenderBytes of 3,004 that its buffers come to, the two rows of sums of its reducer among them.
+const reducedRowImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 4 0 0 1 6 9 cm /Im Do Q', [
+    imageObject(
+      '/Width 256/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8',
+      Uint8Array.from({ length: 256 }, (_, index) => (index * 37) % 256),
+    ),
+  ]);
+
 // An unfiltered DeviceGray image of 12 by 6 samples drawn reduced onto 4 by 3 pixels: it declares and reads its 72 bytes, reads 6 rows of 12 samples each onto 4 by 3 cells, and converts the 256 codes of one component as its converter is built.
 const reducedGrayImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 4 0 0 3 6 9 cm /Im Do Q', [
@@ -3950,6 +3960,7 @@ const inputs = {
   segmentLimitSource: segmentLimitSource(),
   flateRgbImageSource: flateRgbImageSource(),
   reducedGrayImageSource: reducedGrayImageSource(),
+  reducedRowImageSource: reducedRowImageSource(),
   oneBitImageSource: oneBitImageSource(),
   predictorImageSource: predictorImageSource(),
   tiffPredictorImageSource: tiffPredictorImageSource(),
@@ -5638,6 +5649,7 @@ const chargeMeasurements = () => {
     'renderPage.flateRgbImage': () => drawn(inputs.flateRgbImageSource),
     'renderPage.reducedGrayImage': () => drawn(inputs.reducedGrayImageSource),
     'renderPage.reducedGrayImageBytes': () => drawnImageBytes(inputs.reducedGrayImageSource),
+    'renderPage.reducedRowImage': () => drawn(inputs.reducedRowImageSource, { maxRenderBytes: 3004 }),
     'renderPage.oneBitImage': () => drawn(inputs.oneBitImageSource),
     'renderPage.predictorImage': () => drawn(inputs.predictorImageSource),
     'renderPage.tiffPredictorImage': () => drawn(inputs.tiffPredictorImageSource),
