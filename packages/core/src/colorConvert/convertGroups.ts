@@ -15,6 +15,7 @@ import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
+import { integerIn } from './indirectNumbers.ts';
 import { prepareLuminosityMasks } from './luminosityMasks.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
 
@@ -214,8 +215,7 @@ const scanPatterns = (scan: Scan, resources: PdfDictionaryEntries): void => {
     if (pattern?.kind !== 'stream') {
       continue;
     }
-    const type = pattern.dictionary.get(PATTERN_TYPE);
-    if (type?.kind === 'integer' && type.value === 1) {
+    if (integerIn(scan.internals, pattern.dictionary.get(PATTERN_TYPE)) === 1) {
       scanCarrier(scan, value, resources);
     }
   }

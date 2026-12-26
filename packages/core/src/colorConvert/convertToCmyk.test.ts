@@ -1657,6 +1657,135 @@ describe('luminosity soft masks', () => {
   });
 });
 
+interface ExpandedEntries {
+  readonly entries: Readonly<Record<string, Expanded>>;
+  readonly data: Uint8Array | string | undefined;
+}
+
+type Expanded = PdfObject | undefined | ReadonlyArray<Expanded> | ExpandedEntries;
+
+// `value` with every reference in it replaced by what it names, the data of streams decoded.
+const expanded = (document: LoadedDocument, value: PdfDirectObject | undefined): Expanded => {
+  const found = resolved(document, value);
+  if (found?.kind === 'array') {
+    return found.items.map(item => expanded(document, item));
+  }
+  const internals = internalsOf(document);
+  const entries = found?.kind === 'stream' ? found.dictionary : found?.kind === 'dictionary' ? found.entries : undefined;
+  if (entries === undefined || internals === undefined) {
+    return found;
+  }
+  const pairs = [...entries.entries()].map(([key, item]) => [latin1Text(key), expanded(document, item)] as const);
+  return { entries: Object.fromEntries(pairs), data: found?.kind === 'stream' ? decodedData(internals, found) : undefined };
+};
+
+// `text` with what each pair of braces holds written in place, or as an object of its own numbered from 30.
+const bracesWritten = (text: string, indirect: boolean): { readonly body: string; readonly objects: ReadonlyArray<TestObject> } => {
+  const objects: Array<TestObject> = [];
+  let body = text;
+  for (let found = /\{([^{}]*)\}/u.exec(body); found !== null; found = /\{([^{}]*)\}/u.exec(body)) {
+    const [braces, held = ''] = found;
+    const number = 30 + objects.length;
+    objects.push({ number, body: held });
+    body = body.replace(braces, () => (indirect ? `${String(number)} 0 R` : held));
+  }
+  return { body, objects: indirect ? objects : [] };
+};
+
+// The resources of `page` after conversion, with what each pair of braces in the objects holds written as `bracesWritten` writes it.
+const convertedResources = (page: TestPage, texts: ReadonlyArray<TestObject>, indirect: boolean): Expanded => {
+  const text = bracesWritten(texts.map(({ body }) => body).join('\u0001'), indirect);
+  const bodies = text.body.split('\u0001');
+  const objects = texts.map(({ number }, index) => ({ number, body: bodies[index] ?? '' }));
+  const document = loadDocument(documentBytes([page], [...objects, ...text.objects]));
+  convertToCmyk(document, cmykOptions);
+  return expanded(document, pdfDictionary(document.page(0).resources()));
+};
+
+// The C entry that an annotation whose C is `color` has after conversion, where object 6 is an array whose first item is indirect.
+const convertedAnnotationColor = (color: string): PdfObject | undefined => {
+  const document = loadDocument(
+    documentBytes(
+      [{ resources: '>>/Annots[5 0 R]/Extra<<', content: '' }],
+      [
+        { number: 5, body: `<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/C ${color}>>` },
+        { number: 6, body: '[7 0 R 0 0]' },
+        { number: 7, body: '1' },
+      ],
+    ),
+  );
+  convertToCmyk(document, cmykOptions);
+  const annotation = document.get(pdfReference(5, 0));
+  return annotation.kind === 'dictionary' ? annotation.entries.get(pdfName('C').bytes) : undefined;
+};
+
+// ISO 32000-1:2008, 7.3.10: "Any object in a PDF file may be labelled as an indirect object", so an array, one of its items or a number can be one.
+describe('indirect numbers and arrays', () => {
+  const vertices = String.fromCodePoint(...[0, 0, 0, 100, 100, 0, 100, 100].flatMap((value, index) => (index % 2 === 0 ? [value] : [value, 255, 0, 0])));
+  const paint = [
+    {
+      name: 'an axial shading',
+      body: `<</ShadingType {2}/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Domain {[{0} 0.5]}/Background {[1 {0} 0]}/Function {[${`${exponential('0', '1')} `.repeat(3)}]}>>`,
+    },
+    {
+      name: 'a triangle mesh with a function for each component',
+      body: streamBody(
+        `/ShadingType {4}/ColorSpace/DeviceRGB/BitsPerCoordinate {8}/BitsPerComponent {8}/BitsPerFlag {8}/Decode {[0 100 {0} 100 0 1]}/Function {[${`${exponential('0', '1')} `.repeat(3)}]}`,
+        triangle,
+      ),
+    },
+    {
+      name: 'a lattice mesh',
+      body: streamBody(
+        '/ShadingType {5}/ColorSpace/DeviceRGB/BitsPerCoordinate {8}/BitsPerComponent {8}/VerticesPerRow {2}/Decode {[0 100 {0} 100 0 1 0 1 0 1]}/Background {[0 0 {1}]}',
+        vertices,
+      ),
+    },
+  ];
+
+  it.each(paint)('converts $name on a page as it does when they are direct', ({ body }) => {
+    const page = { resources: '/Shading<</Sh 5 0 R>>', content: '/Sh sh' };
+    expect(convertedResources(page, [{ number: 5, body }], true)).toStrictEqual(convertedResources(page, [{ number: 5, body }], false));
+  });
+
+  it.each(paint)('converts $name in a shading pattern as it does when they are direct', ({ body }) => {
+    const page = { resources: '/Pattern<</P 6 0 R>>', content: '/Pattern cs /P scn 0 0 10 10 re f' };
+    const objects = [
+      { number: 5, body },
+      { number: 6, body: '<</PatternType {2}/Shading 5 0 R>>' },
+    ];
+    expect(convertedResources(page, objects, true)).toStrictEqual(convertedResources(page, objects, false));
+  });
+
+  it.each(paint)('converts $name in an RGB luminosity mask, and its backdrop, as it does when they are direct', ({ body }) => {
+    const page = { ...maskPage, resources: '/ExtGState<</GS 7 0 R>>' };
+    const objects = [
+      { number: 5, body },
+      { number: 7, body: '<</SMask<</S/Luminosity/G 6 0 R/BC {[1 {0} 0]}>>>>' },
+      maskGroup('/Shading<</Sh 5 0 R>>', '/Sh sh'),
+    ];
+    expect(convertedResources(page, objects, true)).toStrictEqual(convertedResources(page, objects, false));
+  });
+
+  it('converts the soft mask of a tiling pattern with an indirect PatternType as it does when it is direct', () => {
+    const page = { resources: '/Pattern<</P 5 0 R>>', content: '/Pattern cs /P scn 0 0 10 10 re f' };
+    const objects = [
+      {
+        number: 5,
+        body: streamBody(`/PatternType {1}/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<${maskPage.resources}>>`, maskPage.content),
+      },
+      maskGroup('', '0 1 0 rg 0 0 10 10 re f'),
+    ];
+    expect(convertedResources(page, objects, true)).toStrictEqual(convertedResources(page, objects, false));
+  });
+
+  it('converts the colour of an annotation whose C array and first component are indirect', () => {
+    const color = convertedAnnotationColor('6 0 R');
+    expect(color).toStrictEqual(convertedAnnotationColor('[1 0 0]'));
+    expect(color).toMatchObject({ kind: 'array', items: { length: 4 } });
+  });
+});
+
 const pageShading = (document: LoadedDocument, page: number): PdfObject | undefined => {
   const shadings = resolved(document, document.page(page).resources().get(pdfName('Shading').bytes));
   return shadings?.kind === 'dictionary' ? resolved(document, shadings.entries.get(pdfName('Sh').bytes)) : undefined;

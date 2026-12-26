@@ -33,6 +33,7 @@ import { walkResources } from '../resourceGraph/walkResources.ts';
 import { stencilRow } from './convertImages.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { imageByteRows, readImageSample } from './imageRows.ts';
+import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { addInlineXObjects } from './inlineResources.ts';
 import { jpxColorFamily } from './jpxColor.ts';
 import { deviceRgbLuminosity, rewriteDeviceRgbLuminosity } from './luminosityContent.ts';
@@ -579,28 +580,21 @@ const planGrayXObjects = (scan: MaskScan, walk: GrayWalk): ReadonlyArray<GrayXOb
   return plans;
 };
 
-const numberOf = (value: PdfDirectObject): number => {
-  if (value.kind === 'integer') {
-    return value.value;
-  }
-  if (value.kind === 'real' && typeof value.value === 'number') {
-    return value.value;
-  }
-  throw new ValidationError('soft-mask backdrop is not numeric', 'color-space');
-};
-
-const convertBackdrop = (mask: PdfDictionaryEntries, rgbToGray: (values: ReadonlyArray<number>) => number): PdfDictionaryEntries => {
+const convertBackdrop = (
+  internals: DocumentInternals,
+  mask: PdfDictionaryEntries,
+  rgbToGray: (values: ReadonlyArray<number>) => number,
+): PdfDictionaryEntries => {
   const mapped = new Entries(mask.entries());
   const backdrop = mask.get(BACKDROP);
   if (backdrop === undefined) {
     return mapped;
   }
-  if (backdrop.kind !== 'array' || backdrop.items.length !== 3) {
+  const values = numbersIn(internals, backdrop, 3);
+  if (values === undefined) {
     throw new ValidationError('RGB soft-mask backdrop needs three components', 'color-space');
   }
-  const values = backdrop.items.map(item => numberOf(item));
-  const gray = rgbToGray(values);
-  mapped.set(BACKDROP, pdfArray([pdfReal(gray)]));
+  mapped.set(BACKDROP, pdfArray([pdfReal(rgbToGray(values))]));
   return mapped;
 };
 
@@ -740,7 +734,7 @@ const planRgbLuminosityMask = (
     resources,
     stateName: copiedBytes(name, 'the bytes of a name'),
     state,
-    mask: convertBackdrop(mask, backdropGray),
+    mask: convertBackdrop(scan.internals, mask, backdropGray),
     group: groupReference.objectNumber,
     changesMask: true,
   });
@@ -885,8 +879,7 @@ const scanPatterns = (scan: MaskScan, resources: PdfDictionaryEntries): void => 
     if (pattern?.kind !== 'stream') {
       continue;
     }
-    const type = pattern.dictionary.get(PATTERN_TYPE);
-    if (type?.kind === 'integer' && type.value === 1) {
+    if (integerIn(scan.internals, pattern.dictionary.get(PATTERN_TYPE)) === 1) {
       scanCarrier(scan, value, resources);
     }
   }

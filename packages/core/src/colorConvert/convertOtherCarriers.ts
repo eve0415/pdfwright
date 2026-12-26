@@ -13,6 +13,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
+import { numbersOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
@@ -72,16 +73,6 @@ const dictionaryOf = (value: PdfDirectObject | PdfStream | undefined): PdfDictio
     return value.entries;
   }
   return value?.kind === 'stream' ? value.dictionary : undefined;
-};
-
-const numberOf = (value: PdfDirectObject): number => {
-  if (value.kind === 'integer') {
-    return value.value;
-  }
-  if (value.kind === 'real' && typeof value.value === 'number') {
-    return value.value;
-  }
-  throw new ValidationError('annotation colour component is not numeric', 'color-space');
 };
 
 /** The identity of category `key` of `resources`, which `value` names, when carriers can share it: an indirect category, or a direct one in an indirect resource dictionary. */
@@ -186,10 +177,14 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceC
 
 const annotationColor = (scan: Scan, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
   // ISO 32000-1:2008, Table 164: three annotation colour components mean DeviceRGB; four mean DeviceCMYK.
-  if (value?.kind !== 'array' || value.items.length !== 3) {
+  const color = scan.internals.objects.deref(value);
+  if (color?.kind !== 'array' || color.items.length !== 3) {
     return undefined;
   }
-  const rgb = value.items.map(item => numberOf(item));
+  const rgb = numbersOf(scan.internals, color);
+  if (rgb === undefined) {
+    throw new ValidationError('annotation colour component is not numeric', 'color-space');
+  }
   if (rgb.every(component => component === 0) && scan.options.pureBlack !== 'convert') {
     return pdfArray([pdfInteger(0), pdfInteger(0), pdfInteger(0), pdfInteger(1)]);
   }

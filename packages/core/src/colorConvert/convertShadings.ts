@@ -1,4 +1,5 @@
 import type { ColorTransform } from '../color/createColorTransform.ts';
+import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfFunctionReader } from '../function/pdfFunction.ts';
@@ -21,6 +22,7 @@ import { walkResources } from '../resourceGraph/walkResources.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { functionText } from './functionText.ts';
+import { functionItems, integerIn, numbersIn } from './indirectNumbers.ts';
 import { carrierScanBudget, scanShadingIntents, useKey } from './paintScan.ts';
 import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
@@ -88,22 +90,10 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-const numeric = (value: PdfDirectObject): number => {
-  if (value.kind === 'integer') {
-    return value.value;
-  }
-  if (value.kind === 'real') {
-    return typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator);
-  }
-  return invalid('shading function has a nonnumeric value');
-};
+const documentInternals = (document: LoadedDocument): DocumentInternals => internalsOf(document) ?? invalid('document internals are unavailable');
 
-const arrayNumbers = (value: PdfDirectObject | undefined, expected: number): Array<number> => {
-  if (value?.kind !== 'array' || value.items.length !== expected) {
-    return invalid('shading numeric array has the wrong length');
-  }
-  return value.items.map(item => numeric(item));
-};
+const arrayNumbers = (document: LoadedDocument, value: PdfDirectObject | undefined, expected: number): Array<number> =>
+  numbersIn(documentInternals(document), value, expected) ?? invalid(`shading numeric array does not hold ${String(expected)} numbers`);
 
 const decodedFunction = (document: LoadedDocument, value: PdfObject): PdfObject => {
   const internals = internalsOf(document);
@@ -129,24 +119,30 @@ const functionReader = (document: LoadedDocument): PdfFunctionReader => pdfFunct
 
 const evaluator = (document: LoadedDocument, value: PdfDirectObject, channels: number): ((input: ReadonlyArray<number>) => Array<number>) => {
   const read = functionReader(document);
-  if (value.kind !== 'array') {
+  const items = functionItems(documentInternals(document), value);
+  if (items === undefined) {
     return read(value);
   }
-  if (value.items.length !== channels) {
+  if (items.length !== channels) {
     return invalid('shading Function array disagrees with its colour space');
   }
-  const functions = value.items.map(item => read(item));
+  const functions = items.map(item => read(item));
   return input => functions.map(fn => fn(input)[0] ?? 0);
 };
 
 const intentOf = ({ options, intent }: ShadingContext): RenderingIntent =>
   options.intent === undefined || options.intent === 'document' ? (intent ?? 'relativeColorimetric') : options.intent;
 
-const backgroundFor = (value: PdfDirectObject | undefined, channels: number, transform: ColorTransform): PdfDirectObject | undefined => {
+const backgroundFor = (
+  document: LoadedDocument,
+  value: PdfDirectObject | undefined,
+  config: { readonly channels: number; readonly transform: ColorTransform },
+): PdfDirectObject | undefined => {
+  const { channels, transform } = config;
   if (value === undefined) {
     return undefined;
   }
-  const input = arrayNumbers(value, channels);
+  const input = arrayNumbers(document, value, channels);
   const output = new Float64Array(4);
   transform.convert(Float64Array.from(input), output);
   return pdfArray([...output].map(component => pdfReal(component)));
@@ -208,8 +204,8 @@ const planShading = (
   reference: PdfReference | undefined,
   shading: Extract<PdfObject, { kind: 'dictionary' }>,
 ): ShadingPlan | undefined => {
-  const type = shading.entries.get(SHADING_TYPE);
-  if (type?.kind !== 'integer' || type.value < 1 || type.value > 3) {
+  const type = integerIn(documentInternals(context.document), shading.entries.get(SHADING_TYPE));
+  if (type === undefined || type < 1 || type > 3) {
     return undefined;
   }
   const color = shading.entries.get(COLOR_SPACE);
@@ -225,11 +221,11 @@ const planShading = (
     return undefined;
   }
   const channels = space.kind === 'rgb' ? 3 : 1;
-  const dimensions = type.value === 1 ? 2 : 1;
+  const dimensions = type === 1 ? 2 : 1;
   const domain =
     shading.entries.get(DOMAIN) === undefined
       ? Array.from({ length: dimensions }, () => [0, 1]).flat()
-      : arrayNumbers(shading.entries.get(DOMAIN), dimensions * 2);
+      : arrayNumbers(context.document, shading.entries.get(DOMAIN), dimensions * 2);
   const functionValue = shading.entries.get(FUNCTION);
   if (functionValue === undefined) {
     return invalid('function shading has no Function');
@@ -243,7 +239,7 @@ const planShading = (
     reference,
     shading,
     sampled,
-    background: backgroundFor(shading.entries.get(BACKGROUND), channels, transform),
+    background: backgroundFor(context.document, shading.entries.get(BACKGROUND), { channels, transform }),
     discarded: discardedFunctions(context.document, functionValue),
   };
 };
@@ -281,8 +277,7 @@ const scanResources = (context: ShadingContext, plans: Map<number, ShadingPlan>,
     if (pattern?.kind !== 'dictionary') {
       continue;
     }
-    const type = pattern.entries.get(PATTERN_TYPE);
-    if (type?.kind !== 'integer' || type.value !== 2) {
+    if (integerIn(internals, pattern.entries.get(PATTERN_TYPE)) !== 2) {
       continue;
     }
     const shading = pattern.entries.get(SHADING);
@@ -309,8 +304,7 @@ const directPatternPlans = (context: ShadingContext, plans: Map<number, PatternS
     if (pattern?.kind !== 'dictionary') {
       continue;
     }
-    const type = pattern.entries.get(PATTERN_TYPE);
-    if (type?.kind !== 'integer' || type.value !== 2) {
+    if (integerIn(internals, pattern.entries.get(PATTERN_TYPE)) !== 2) {
       continue;
     }
     const direct = pattern.entries.get(SHADING);
