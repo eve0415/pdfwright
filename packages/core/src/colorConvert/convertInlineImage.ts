@@ -6,6 +6,7 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
+import type { SourceSpace } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { directValues } from '../content/contentOperations.ts';
@@ -18,6 +19,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { createDeflateStream, deflateZlib } from '../flate/deflate.ts';
 import { decodeJpegRows } from '../jpeg/decodeJpeg.ts';
+import { nameIs } from '../object/nameBytes.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
@@ -25,11 +27,11 @@ import { chargeImage } from '../operation/operation.ts';
 import { serializeValue } from '../serialize/serializeObject.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
-import { convertIndexedColorSpace } from './convertIndexed.ts';
+import { convertedIndexedSpace } from './convertIndexed.ts';
 import { chargedRows, drainRows } from './drainRows.ts';
 import { convertImageRow, imageByteRows } from './imageRows.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
-import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
+import { spaceKey } from './sourceSpace.ts';
 
 export interface ConvertedInlineImage {
   readonly replacement: string;
@@ -53,11 +55,15 @@ export interface ConvertedInlineImage {
 interface InlineConfig {
   readonly document: LoadedDocument;
   readonly image: InlineImage<MemoryStreamBytes>;
-  readonly resources: PdfDictionaryEntries;
+  /** Resolves a colour space, or the name of one, against the resources of the content (ISO 32000-1:2008, 8.9.7). */
+  readonly resolve: (value: PdfDirectObject) => SourceSpace;
   readonly options: RewriteColorOptions;
   readonly intent: RenderingIntent;
   readonly xObjectName: string;
 }
+
+/** A colour space whose samples are converted. */
+type ConvertedSpace = Extract<SourceSpace, { kind: 'rgb' | 'gray' }>;
 
 interface InlineGeometry {
   readonly width: number;
@@ -93,17 +99,20 @@ const number = (value: PdfDirectObject | undefined, name: string): number => {
   return value.value;
 };
 
-const decodeValues = (value: PdfDirectObject | undefined): Array<number> | undefined => {
+const intentOf = ({ options, intent }: InlineConfig): RenderingIntent =>
+  options.intent === undefined || options.intent === 'document' ? intent : options.intent;
+
+const decodeValues = (value: PdfDirectObject | undefined, channels: number): Array<number> | undefined => {
   if (value === undefined) {
     return undefined;
   }
-  if (value.kind !== 'array' || value.items.length !== 6) {
-    return invalid('inline RGB image Decode array is invalid');
+  if (value.kind !== 'array' || value.items.length !== channels * 2) {
+    return invalid('inline image Decode array is invalid');
   }
   const values: Array<number> = [];
   for (const item of value.items) {
     if ((item.kind !== 'integer' && item.kind !== 'real') || typeof item.value !== 'number') {
-      return invalid('inline RGB image Decode entry is invalid');
+      return invalid('inline image Decode entry is invalid');
     }
     values.push(item.value);
   }
@@ -131,24 +140,28 @@ const filterDictionary = (values: InlineImageParameters): PdfDictionaryEntries =
   return dictionary;
 };
 
-const geometry = (values: InlineImageParameters, ceiling: number): InlineGeometry => {
+const geometry = (values: InlineImageParameters, channels: number, ceiling: number): InlineGeometry => {
   const width = number(values.get('Width'), 'Width');
   const height = number(values.get('Height'), 'Height');
   const bits = number(values.get('BitsPerComponent'), 'BitsPerComponent');
   if (![1, 2, 4, 8, 16].includes(bits)) {
-    return invalid('inline RGB image bit depth is unsupported');
+    return invalid('inline image bit depth is unsupported');
   }
-  const inputRow = Math.ceil((width * 3 * bits) / 8);
+  const inputRow = Math.ceil((width * channels * bits) / 8);
   const outputBits = bits === 16 ? 16 : 8;
   const outputRow = width * 4 * (outputBits / 8);
   if (!Number.isSafeInteger((inputRow + outputRow) * height) || (inputRow + outputRow) * height > ceiling) {
-    throw new ResourceLimitError('inline-image-working-bytes', `inline RGB image conversion exceeds the in-memory ceiling (${String(ceiling)} decoded bytes)`);
+    throw new ResourceLimitError('inline-image-working-bytes', `inline image conversion exceeds the in-memory ceiling (${String(ceiling)} decoded bytes)`);
   }
   return { width, height, bits, inputRow, outputBits };
 };
 
-const indexedImage = (config: InlineConfig, values: InlineImageParameters, color: PdfDirectObject): ConvertedInlineImage | undefined => {
-  const converted = convertIndexedColorSpace({ document: config.document, resources: config.resources, options: config.options }, color);
+const indexedImage = (
+  config: InlineConfig,
+  values: InlineImageParameters,
+  space: Extract<SourceSpace, { kind: 'indexed' }>,
+): ConvertedInlineImage | undefined => {
+  const converted = convertedIndexedSpace(config.options, space);
   if (converted === undefined) {
     return undefined;
   }
@@ -196,8 +209,11 @@ const inlineColorTransform = (values: InlineImageParameters): 0 | 1 | undefined 
   return value.value;
 };
 
-const transcodeCompressedInline = (config: InlineConfig, values: InlineImageParameters): ConvertedInlineImage => {
-  const { document, image, resources, options } = config;
+const transcodeCompressedInline = (config: InlineConfig, values: InlineImageParameters, space: ConvertedSpace): ConvertedInlineImage => {
+  const { document, image, options } = config;
+  if (space.kind !== 'rgb') {
+    throw new UnsupportedFeatureError('compressed non-RGB JPEG conversion is unavailable', 'compressed-rgb-image');
+  }
   const width = number(values.get('Width'), 'Width');
   const height = number(values.get('Height'), 'Height');
   const bits = number(values.get('BitsPerComponent'), 'BitsPerComponent');
@@ -224,15 +240,12 @@ const transcodeCompressedInline = (config: InlineConfig, values: InlineImagePara
   }
   const rows = chargedRows(read, () => jpeg.rows());
   drainRows(rows);
-  const space = resolveSourceSpace(document, pdfName('DeviceRGB'), { resources, sourceRgbProfile: options.sourceRgbProfile });
-  if (space.kind !== 'rgb') {
-    return invalid('DefaultRGB is not RGB');
-  }
-  const intent = options.intent === undefined || options.intent === 'document' ? config.intent : options.intent;
-  const decode = decodeValues(values.get('Decode'));
+  const { source } = space;
+  const intent = intentOf(config);
+  const decode = decodeValues(values.get('Decode'), 3);
   const produce: StreamProducer = Object.assign(
     function* () {
-      const transform = conversionTransform(options, space.source, intent);
+      const transform = conversionTransform(options, source, intent);
       const deflater = createDeflateStream();
       for (const row of chargedRows(read, () => jpeg.rows())) {
         yield* deflater.push(convertImageRow(row, { width, channels: 3, bits: 8, transform, decode }));
@@ -256,31 +269,36 @@ const transcodeCompressedInline = (config: InlineConfig, values: InlineImagePara
   };
 };
 
-const compressedImage = (config: InlineConfig, values: InlineImageParameters): ConvertedInlineImage | undefined => {
-  const { document, image, resources, options } = config;
+const filterItems = (values: InlineImageParameters): ReadonlyArray<PdfDirectObject> => {
   const filter = values.get('Filter');
-  let filters: ReadonlyArray<PdfDirectObject> = [];
   if (filter?.kind === 'array') {
-    filters = filter.items;
-  } else if (filter !== undefined) {
-    filters = [filter];
+    return filter.items;
   }
-  const compressed = filters.find(item => item.kind === 'name' && ['DCT', 'DCTDecode', 'JPXDecode'].includes(latin1(item.bytes)));
-  if (compressed?.kind !== 'name') {
-    return undefined;
-  }
+  return filter === undefined ? [] : [filter];
+};
+
+/** Keeps, transcodes or refuses an image that `compressed`, one of its `filters`, encodes, as the options ask; undefined for one left as it is. */
+const compressedImage = (
+  config: InlineConfig,
+  values: InlineImageParameters,
+  encoding: { readonly filters: ReadonlyArray<PdfDirectObject>; readonly compressed: string; readonly space: ConvertedSpace; readonly device: boolean },
+): ConvertedInlineImage | undefined => {
+  const { image, options } = config;
+  const { filters, compressed, space, device } = encoding;
   if (options.compressedRgbImages === 'refuse') {
     throw new UnsupportedFeatureError('compressed RGB inline image conversion is unavailable', 'compressed-rgb-image');
   }
   if (options.compressedRgbImages === 'transcode') {
-    const name = latin1(compressed.bytes);
-    if (filters.length !== 1 || (name !== 'DCT' && name !== 'DCTDecode')) {
+    if (filters.length !== 1 || (compressed !== 'DCT' && compressed !== 'DCTDecode')) {
       throw new UnsupportedFeatureError('only a single DCTDecode inline filter can be transcoded', 'compressed-rgb-image');
     }
-    return transcodeCompressedInline(config, values);
+    return transcodeCompressedInline(config, values, space);
   }
-  const space = resolveSourceSpace(document, pdfName('DeviceRGB'), { resources, sourceRgbProfile: options.sourceRgbProfile });
   if (space.kind !== 'rgb' || space.source.kind !== 'icc') {
+    // An image in a CalRGB or calibrated gray resource is tagged by it already.
+    if (!device) {
+      return undefined;
+    }
     throw new UnsupportedFeatureError('compressed RGB inline image has no ICC profile to keep', 'compressed-rgb-image');
   }
   const width = number(values.get('Width'), 'Width');
@@ -316,34 +334,43 @@ const compressedImage = (config: InlineConfig, values: InlineImageParameters): C
   };
 };
 
-/** Converts an inline image using its current graphics-state intent and the same row evaluator as image XObjects. */
+/** Converts an inline image using its current graphics-state intent and the same row evaluator as image XObjects; undefined for one that needs no conversion, or whose colour space is an Indexed one in the resources, which another pass converts there. */
 export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage | undefined => {
-  const { document, image, resources, options } = config;
+  const { document, image, options } = config;
   const values = parameters(image);
   const color = values.get('ColorSpace');
-  if (color?.kind === 'array') {
-    return indexedImage(config, values, color);
-  }
   if (color === undefined) {
     return invalid('inline image ColorSpace is missing');
   }
-  if (color.kind !== 'name') {
+  if (color.kind !== 'name' && color.kind !== 'array') {
     return undefined;
   }
-  const family = new TextDecoder('latin1').decode(color.bytes);
-  if (family !== 'RGB' && family !== 'DeviceRGB') {
+  // ISO 32000-1:2008, 8.9.7: the value is a device space, an Indexed array or the name of a space in the ColorSpace resources.
+  const space = config.resolve(color);
+  if (space.kind === 'indexed') {
+    return color.kind === 'array' ? indexedImage(config, values, space) : undefined;
+  }
+  const device = color.kind === 'name' && (nameIs(color.bytes, 'RGB') || nameIs(color.bytes, 'DeviceRGB'));
+  if (device && space.kind !== 'rgb') {
+    return invalid('DefaultRGB is not RGB');
+  }
+  if (space.kind !== 'rgb' && space.kind !== 'gray') {
     return undefined;
   }
-  const kept = compressedImage(config, values);
-  if (kept !== undefined) {
-    return kept;
+  const filters = filterItems(values);
+  const compressed = filters
+    .map(item => (item.kind === 'name' ? latin1(item.bytes) : ''))
+    .find(name => name === 'DCT' || name === 'DCTDecode' || name === 'JPXDecode');
+  if (compressed !== undefined) {
+    return compressedImage(config, values, { filters, compressed, space, device });
   }
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
+  const channels = space.kind === 'rgb' ? 3 : 1;
   const ceiling = Math.min(internals.maxDecodedBytes, 4 * 1024 * 1024);
-  const { width, height, bits, inputRow, outputBits } = geometry(values, ceiling);
+  const { width, height, bits, inputRow, outputBits } = geometry(values, channels, ceiling);
   // An inline image is converted once, here, and charged at its declared size before it is decoded.
   chargeImage({}, inputRow * height);
   const data = decodedBytes(internals, { kind: 'stream', dictionary: filterDictionary(values), data: image.data });
@@ -353,24 +380,19 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
   if (data.byteLength !== inputRow * height) {
     return invalid('inline image data length does not match its dimensions');
   }
-  const space = resolveSourceSpace(document, pdfName('DeviceRGB'), { resources, sourceRgbProfile: options.sourceRgbProfile });
-  if (space.kind !== 'rgb') {
-    return invalid('DefaultRGB is not RGB');
-  }
-  const intent = options.intent === undefined || options.intent === 'document' ? config.intent : options.intent;
-  const transform = conversionTransform(options, space.source, intent);
-  const decode = decodeValues(values.get('Decode'));
+  const transform = conversionTransform(options, space.source, intentOf(config));
+  const decode = decodeValues(values.get('Decode'), channels);
   const writer = new ByteWriter();
   for (const row of imageByteRows(data, inputRow)) {
-    writer.writeBytes(convertImageRow(row, { width, channels: 3, bits, transform, decode }));
+    writer.writeBytes(convertImageRow(row, { width, channels, bits, transform, decode }));
   }
   const output = writer.toUint8Array();
-  const compressed = deflateZlib(output);
+  const deflated = deflateZlib(output);
   // An image stays inline only while both its samples and the ASCII85 text written between ID and EI fit in 4 KB; a larger one becomes an image XObject.
-  const encoded = output.length > 4096 ? undefined : encodeAscii85(compressed);
+  const encoded = output.length > 4096 ? undefined : encodeAscii85(deflated);
   if (encoded === undefined || encoded.length > 4096) {
-    return { replacement: `/${config.xObjectName} Do`, width, height, bits: outputBits, data: compressed, asXObject: true, decodedBytes: data.byteLength };
+    return { replacement: `/${config.xObjectName} Do`, width, height, bits: outputBits, data: deflated, asXObject: true, decodedBytes: data.byteLength };
   }
   const replacement = `BI /W ${String(width)} /H ${String(height)} /BPC ${String(outputBits)} /CS /CMYK ${INLINE_FLATE_FILTER} ID\n${latin1(encoded)}\nEI`;
-  return { replacement, width, height, bits: outputBits, data: compressed, asXObject: false, decodedBytes: data.byteLength };
+  return { replacement, width, height, bits: outputBits, data: deflated, asXObject: false, decodedBytes: data.byteLength };
 };

@@ -18,13 +18,17 @@ Colour conversion follows a shading pattern's own `ExtGState` to the resources o
 
 ## Images
 
+Image XObjects and inline images are converted alike, an inline image also when it names an RGB or calibrated gray space of the ColorSpace resources ([ISO 32000-1:2008, 8.9.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)). An image mask has no colour space and stays as it is.
+
 ### Compressed RGB images
 
-RGB `DCTDecode` and `JPXDecode` image XObjects are kept encoded by default and listed in `images.keptRgbImages`. They are tagged with the source profile unless they already carry a colour space or, for JPX, name RGB in their `colr` box. Compressed RGB inline images move to ICC-tagged image XObjects.
+RGB `DCTDecode` and `JPXDecode` image XObjects are kept encoded by default and listed in `images.keptRgbImages`. They are tagged with the source profile unless they already carry a colour space or, for JPX, name RGB in their `colr` box. Compressed RGB inline images move to ICC-tagged image XObjects, except those that name a CalRGB space of the ColorSpace resources, which tags them already.
 
 JPEG markers, metadata and scan data, and JPX colour boxes, are read directly across encoded spans. An embedded ICC profile split across JPX spans is joined only after its size passes the profile limit.
 
 JPEG 2000 samples are not decoded. Their final conversion depends on the receiving renderer.
+
+A `JPXDecode` image without a ColorSpace takes the colour space its `colr` box names ([ISO 32000-1:2008, 7.4.9](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)). One in greyscale or CMYK, by enumerated space or ICC profile, needs no conversion and is left as it is, and one whose space is neither those nor sRGB nor an RGB profile throws `UnsupportedFeatureError` with reason `jpx-color-space`.
 
 `compressedRgbImages` accepts `'keep-icc-tagged'` by default, `'refuse'`, or `'transcode'`.
 

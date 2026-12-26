@@ -38,7 +38,7 @@ import { stencilRow } from './convertImages.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { imageByteRows, readImageSample } from './imageRows.ts';
 import { addInlineXObjects } from './inlineResources.ts';
-import { jpxHasRgbColor } from './jpxColor.ts';
+import { jpxColorFamily } from './jpxColor.ts';
 import { deviceRgbLuminosity, rewriteDeviceRgbLuminosity } from './luminosityContent.ts';
 import { grayInlineImage } from './luminosityInline.ts';
 import { grayFunctionShading } from './luminosityShading.ts';
@@ -178,7 +178,7 @@ const checkCompressedRgbImages = (scan: MaskScan, bytes: StreamBytes, resources:
       const color = image.dictionary.get(COLOR_SPACE_ENTRY);
       const rgb =
         color === undefined
-          ? filter === 'JPXDecode' && jpxHasRgbColor(image.data, scan.internals.maxDecodedBytes)
+          ? filter === 'JPXDecode' && jpxColorFamily(image.data, scan.internals.maxDecodedBytes) === 'rgb'
           : resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile }).kind === 'rgb';
       if (rgb) {
         throw new UnsupportedFeatureError('compressed RGB image in a luminosity mask', 'luminosity-compressed-rgb-image');

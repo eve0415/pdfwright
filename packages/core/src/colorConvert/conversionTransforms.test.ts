@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { iccProfile, lut8 } from '../color/testing/iccProfiles.ts';
+import { inOperation } from '../testing/inOperation.ts';
 
 import { conversionTransform, withConversionTransforms } from './conversionTransforms.ts';
 
@@ -139,9 +140,28 @@ describe('conversion transforms', () => {
     });
   });
 
-  it('keeps the 32 most recently used transforms and drops the least recently used for the 33rd', () => {
+  it('shares transforms within one operation outside a conversion, for the options it asked for last', () => {
     const options = conversionOptions();
-    withConversionTransforms(options, () => {
+    const first = inOperation(() => {
+      const transform = conversionTransform(options, iccSource(1), 'relativeColorimetric');
+      expect(conversionTransform(options, iccSource(1), 'relativeColorimetric')).toBe(transform);
+      expect(conversionTransform(conversionOptions(), iccSource(1), 'relativeColorimetric')).not.toBe(transform);
+      return transform;
+    });
+    expect(inOperation(() => conversionTransform(options, iccSource(1), 'relativeColorimetric'))).not.toBe(first);
+  });
+
+  it.each([
+    ['a conversion', withConversionTransforms],
+    [
+      'an operation outside a conversion',
+      (_options: RewriteColorOptions, run: () => void): void => {
+        inOperation(run);
+      },
+    ],
+  ] as const)('keeps the 32 most recently used transforms of %s and drops the least recently used for the 33rd', (_scope, within) => {
+    const options = conversionOptions();
+    within(options, () => {
       const first = conversionTransform(options, iccSource(0), 'relativeColorimetric');
       const second = conversionTransform(options, iccSource(1), 'relativeColorimetric');
       const third = conversionTransform(options, iccSource(2), 'relativeColorimetric');

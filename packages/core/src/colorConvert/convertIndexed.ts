@@ -69,7 +69,9 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-const lookupFor = (context: IndexedContext, indexed: Extract<SourceSpace, { kind: 'indexed' }>): Uint8Array | undefined => {
+type IndexedSpace = Extract<SourceSpace, { kind: 'indexed' }>;
+
+const lookupFor = (options: RewriteColorOptions, indexed: IndexedSpace): Uint8Array | undefined => {
   const { base } = indexed;
   if (base.kind !== 'rgb' && base.kind !== 'gray') {
     return undefined;
@@ -78,29 +80,28 @@ const lookupFor = (context: IndexedContext, indexed: Extract<SourceSpace, { kind
   if (indexed.lookup.length !== (indexed.hival + 1) * channels) {
     return invalid('Indexed lookup length disagrees with hival and its base space');
   }
-  const intent = context.options.intent === undefined || context.options.intent === 'document' ? 'relativeColorimetric' : context.options.intent;
+  const intent = options.intent === undefined || options.intent === 'document' ? 'relativeColorimetric' : options.intent;
   const { source } = base;
-  const transform = conversionTransform(context.options, source, intent);
+  const transform = conversionTransform(options, source, intent);
   const output = new Uint8Array((indexed.hival + 1) * 4);
   // ISO 32000-1:2008, 8.6.6.3: each lookup entry stores one base-space colour; painted indices remain unchanged.
   transform.convertRow8(indexed.lookup, output, indexed.hival + 1);
   return output;
 };
 
-export const convertIndexedColorSpace = (context: IndexedContext, value: PdfDirectObject): PdfDirectObject | undefined => {
+/** The Indexed space over DeviceCMYK that `space` converts to, or undefined for one whose base needs no conversion. */
+export const convertedIndexedSpace = (options: RewriteColorOptions, space: IndexedSpace): PdfDirectObject | undefined => {
+  const lookup = lookupFor(options, space);
+  return lookup === undefined ? undefined : pdfArray([pdfName('Indexed'), pdfName('DeviceCMYK'), pdfInteger(space.hival), pdfString(lookup, 'hex')]);
+};
+
+const convertIndexedColorSpace = (context: IndexedContext, value: PdfDirectObject): PdfDirectObject | undefined => {
   const resolved = resolveSourceSpace(context.document, value, {
     resources: context.resources,
     sourceRgbProfile: context.options.sourceRgbProfile,
     options: { iccGray: context.options.iccGray ?? 'convert' },
   });
-  if (resolved.kind !== 'indexed') {
-    return undefined;
-  }
-  const lookup = lookupFor(context, resolved);
-  if (lookup === undefined) {
-    return undefined;
-  }
-  return pdfArray([pdfName('Indexed'), pdfName('DeviceCMYK'), pdfInteger(resolved.hival), pdfString(lookup, 'hex')]);
+  return resolved.kind === 'indexed' ? convertedIndexedSpace(context.options, resolved) : undefined;
 };
 
 /** `unconverted` keeps the references of the ColorSpace categories found to hold nothing to convert, which holds for every resource dictionary that names them, so that none is read again. */

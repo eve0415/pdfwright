@@ -1,4 +1,4 @@
-import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
+import type { ColorSource } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { DeclaredImage, StreamProducer } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
@@ -14,7 +14,6 @@ import type { PaintPlan } from './paintScan.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SourceSpace } from './sourceSpace.ts';
 
-import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -24,25 +23,25 @@ import { ValidationError } from '../error/validationError.ts';
 import { undoPredictor } from '../filter/predictor.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
-import { inflateStreamChunks } from '../flate/inflate.ts';
+import { inflateStreamChunksOnce } from '../flate/inflate.ts';
 import { decodeJpegRows } from '../jpeg/decodeJpeg.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
 import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
-import { chargeImage } from '../operation/operation.ts';
+import { chargeImage, currentMeter } from '../operation/operation.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { imageItems } from './categoryItems.ts';
-import { noteAmbiguousJpeg } from './conversionTransforms.ts';
+import { conversionTransform, noteAmbiguousJpeg } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
 import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
-import { jpxHasRgbColor } from './jpxColor.ts';
+import { jpxColorFamily } from './jpxColor.ts';
 import { scanPaint } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
-import { resolveSourceSpace } from './sourceSpace.ts';
+import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 
 export interface ImageConversionReport {
   readonly converted: number;
@@ -76,7 +75,8 @@ interface ImageScan {
   readonly seen: Map<number, string>;
   /** The intent in force where content paints each image without an Intent entry, by object number, or `conflict` for one painted under more than one. */
   readonly uses: Map<number, RenderingIntent | 'conflict'>;
-  readonly transforms: Map<string, ColorTransform>;
+  /** The first resolved space of each colour source, by `spaceKey`, so that the images in one ICC profile hold one parsed copy of it. */
+  readonly spaces: Map<string, SourceSpace>;
 }
 
 interface EncodedImageData {
@@ -199,14 +199,6 @@ const explicitDefaultRgb = (scan: ImageScan, resources: PdfDictionaryEntries): P
   return invalid('DefaultRGB cannot be made explicit on an image');
 };
 
-const sourceKey = (space: SourceSpace): string => {
-  const source = colorSource(space);
-  if (source === undefined) {
-    return space.kind;
-  }
-  return source.kind === 'icc' ? [...source.profile.identity].join(',') : JSON.stringify(source);
-};
-
 const intentName = (value: PdfDirectObject | PdfStream | undefined): RenderingIntent | undefined => {
   if (value?.kind !== 'name') {
     return undefined;
@@ -233,24 +225,11 @@ const paintedIntent = (scan: ImageScan, reference: PdfReference): RenderingInten
   return intent;
 };
 
-const transformFor = (scan: ImageScan, image: PdfStream, selection: { source: ColorSource; reference: PdfReference }): ColorTransform => {
-  const intent =
-    scan.options.intent === undefined || scan.options.intent === 'document'
-      ? (intentName(deref(scan, image.dictionary.get(INTENT))) ?? paintedIntent(scan, selection.reference) ?? 'relativeColorimetric')
-      : scan.options.intent;
-  const key = `${intent}:${selection.source.kind === 'icc' ? [...selection.source.profile.identity].join(',') : JSON.stringify(selection.source)}`;
-  const cached = scan.transforms.get(key);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const transform = createColorTransform(selection.source, scan.options.outputProfile, {
-    intent,
-    blackPointCompensation: scan.options.blackPointCompensation !== false,
-    lut8LabEncoding: scan.options.lut8LabEncoding ?? 'icc',
-  });
-  scan.transforms.set(key, transform);
-  return transform;
-};
+/** The intent an image's samples are converted with. */
+const intentFor = (scan: ImageScan, image: PdfStream, reference: PdfReference): RenderingIntent =>
+  scan.options.intent === undefined || scan.options.intent === 'document'
+    ? (intentName(deref(scan, image.dictionary.get(INTENT))) ?? paintedIntent(scan, reference) ?? 'relativeColorimetric')
+    : scan.options.intent;
 
 const decodeArray = (scan: ImageScan, image: PdfStream, channels: number): Array<number> | undefined => {
   const value = deref(scan, image.dictionary.get(DECODE));
@@ -428,7 +407,8 @@ class ImageChunkCursor {
 
 const flateImageChunks = function* (data: StreamBytes, expected: number): Generator<Uint8Array> {
   try {
-    yield* inflateStreamChunks(data, { maxOutputBytes: expected });
+    // The rows are charged by chargeImageRead, so the meter here only runs the stop checks.
+    yield* inflateStreamChunksOnce(data, { maxOutputBytes: expected, meter: undefined, stops: currentMeter() });
   } catch (error: unknown) {
     // ISO 32000-1:2008, 8.9.3 and 7.4.4.4: the image dimensions and predictor determine the number of bytes in the rows.
     // Only the inflater's output limit means that; a failed or refused read of the source and a spent budget pass through.
@@ -538,12 +518,16 @@ const convertPixels = (scan: ImageScan, image: PdfStream, target: { space: Sourc
   const rows = imageRows(scan, image, geometry);
   drainRows(rows);
   checkSoftMaskRows(scan, matte);
-  const transform = transformFor(scan, image, { source, reference });
+  const { options } = scan;
+  const intent = intentFor(scan, image, reference);
+  // Built here so that a profile no transform can be made from is refused before anything is written.
+  conversionTransform(options, source, intent);
   const decode = decodeArray(scan, image, channels);
   // As imageRows charges the image.
   const declared = { image: geometry, declared: geometry.inputRow * geometry.height };
   const data: StreamProducer = Object.assign(
     function* () {
+      const transform = conversionTransform(options, source, intent);
       const deflater = createDeflateStream();
       for (const [input, rowMatte] of withMatte(scan, imageRows(scan, image, geometry), matte)) {
         yield* deflater.push(convertImageRow(input, { width, channels, bits, transform, decode, matte: rowMatte }));
@@ -617,10 +601,15 @@ const transcodeJpegImage = (
   drainRows(rows);
   const { matte } = geometry;
   checkSoftMaskRows(scan, matte);
-  const transform = transformFor(scan, image, { source: space.source, reference });
+  const { options } = scan;
+  const { source } = space;
+  const intent = intentFor(scan, image, reference);
+  // Built here so that a profile no transform can be made from is refused before anything is written.
+  conversionTransform(options, source, intent);
   const decode = decodeArray(scan, image, 3);
   const data: StreamProducer = Object.assign(
     function* () {
+      const transform = conversionTransform(options, source, intent);
       const deflater = createDeflateStream();
       for (const [row, rowMatte] of withMatte(
         scan,
@@ -652,13 +641,20 @@ const transcodeJpegImage = (
 
 const planUntaggedJpx = (scan: ImageScan, target: { reference: PdfReference; image: PdfStream }): void => {
   const { reference, image } = target;
-  if (!jpxHasRgbColor(image.data, Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES))) {
-    throw new UnsupportedFeatureError('JPX image has no classifiable RGB colour space', 'jpx-color-space');
+  if (scan.seen.has(reference.objectNumber)) {
+    return;
+  }
+  const family = jpxColorFamily(image.data, Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES));
+  if (family === undefined) {
+    throw new UnsupportedFeatureError('JPX image has no classifiable colour space', 'jpx-color-space');
+  }
+  scan.seen.set(reference.objectNumber, 'jpx-colr');
+  if (family !== 'rgb') {
+    return;
   }
   if (scan.options.compressedRgbImages === 'refuse' || scan.options.compressedRgbImages === 'transcode') {
     throw new UnsupportedFeatureError('compressed RGB image conversion is unavailable', 'compressed-rgb-image');
   }
-  scan.seen.set(reference.objectNumber, 'jpx-colr');
   scan.plans.push({
     reference,
     image,
@@ -710,7 +706,9 @@ const planCompressedRgb = (
     throw new ResourceLimitError('image-working-bytes', `RGB image profile exceeds the in-memory ceiling (${String(MAX_IMAGE_WORKING_BYTES)} bytes)`);
   }
   const explicitColorSpace =
-    input.color.kind === 'name' && input.space.kind === 'rgb' && input.space.source.kind === 'calRGB' ? explicitDefaultRgb(scan, input.resources) : undefined;
+    deref(scan, input.color)?.kind === 'name' && input.space.kind === 'rgb' && input.space.source.kind === 'calRGB'
+      ? explicitDefaultRgb(scan, input.resources)
+      : undefined;
   scan.plans.push({
     reference: input.reference,
     image: input.image,
@@ -741,15 +739,15 @@ const planImage = (scan: ImageScan, target: { reference: PdfReference; image: Pd
     }
     return invalid('image ColorSpace is missing');
   }
-  const space = resolveSourceSpace(scan.document, color, {
+  const resolved = resolveSourceSpace(scan.document, color, {
     resources,
     sourceRgbProfile: scan.options.sourceRgbProfile,
     options: { iccGray: scan.options.iccGray ?? 'convert' },
   });
-  if (space.kind !== 'rgb' && space.kind !== 'gray') {
+  if (resolved.kind !== 'rgb' && resolved.kind !== 'gray') {
     return;
   }
-  const key = sourceKey(space);
+  const key = spaceKey(resolved);
   const previous = scan.seen.get(reference.objectNumber);
   if (previous !== undefined && previous !== key) {
     throw new ValidationError('shared image has conflicting source colour spaces', 'color-space');
@@ -758,6 +756,8 @@ const planImage = (scan: ImageScan, target: { reference: PdfReference; image: Pd
     return;
   }
   scan.seen.set(reference.objectNumber, key);
+  const space = scan.spaces.get(key) ?? resolved;
+  scan.spaces.set(key, space);
   if (compressed !== undefined) {
     planCompressedRgb(scan, { reference, image, space, filter: compressed, color, resources, filters });
     return;
@@ -848,9 +848,9 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
     const dictionary = new PdfDictionaryEntries(plan.image.dictionary.entries());
     if (plan.filter !== undefined) {
       let tagged: 'added' | 'existing' | 'jpx-colr' = 'existing';
-      if (plan.source.kind === 'rgb' && plan.source.source.kind === 'icc' && dictionary.get(COLOR_SPACE)?.kind === 'name') {
+      if (plan.source.kind === 'rgb' && plan.source.source.kind === 'icc' && deref(scan, dictionary.get(COLOR_SPACE))?.kind === 'name') {
         const profile: IccProfile = plan.source.source.profile;
-        const key = sourceKey(plan.source);
+        const key = spaceKey(plan.source);
         let profileReference = profileReferences.get(key);
         if (profileReference === undefined) {
           profileReference = scan.document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries([[N, pdfInteger(3)]]), data: profile.bytes });
@@ -918,7 +918,7 @@ export const convertImages = (document: LoadedDocument, options: RewriteColorOpt
     images: imageItems(internals.objects),
     seen: new Map(),
     uses: new Map(),
-    transforms: new Map(),
+    spaces: new Map(),
   };
   if (options.intent === undefined || options.intent === 'document') {
     collectImageIntents(scan, plan ?? scanPaint(document, options));
@@ -940,6 +940,8 @@ export const convertImages = (document: LoadedDocument, options: RewriteColorOpt
     }
   }
   const report = applyPlans(scan);
+  // The producers hold the scan until the document is saved.
   scan.plans.length = 0;
+  scan.spaces.clear();
   return report;
 };

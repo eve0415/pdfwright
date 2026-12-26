@@ -32,7 +32,7 @@ import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { convertImages as convertImagesRaw } from './convertImages.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
 import { convertImageRow, readImageSample } from './imageRows.ts';
-import { jpxHasRgbColor } from './jpxColor.ts';
+import { jpxColorFamily } from './jpxColor.ts';
 import { rewritePageColors as rewritePageColorsRaw } from './rewritePage.ts';
 
 const convertImages = inOperationOf(convertImagesRaw);
@@ -698,21 +698,24 @@ describe('image colour conversion', () => {
     expect(image.dictionary.get(pdfName('ColorSpace').bytes)).toBeUndefined();
   });
 
-  it('refuses an untagged JPX image with a gray colr box', () => {
-    const document = loadDocument(imagePdf('JPXDecode', jp2Color(17), { colorSpace: '' }));
+  it('refuses an untagged JPX image whose colr box names sYCC', () => {
+    const document = loadDocument(imagePdf('JPXDecode', jp2Color(18), { colorSpace: '' }));
     expect(() => {
       convertImages(document, { sourceRgbProfile: source, outputProfile: destination });
     }).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: 'jpx-color-space' }));
   });
 
-  it('classifies only RGB ICC profiles in a JP2 colr box', () => {
-    expect([jpxHasRgbColor(jp2Icc(source.bytes), 16 * 1024 * 1024), jpxHasRgbColor(jp2Icc(destination.bytes), 16 * 1024 * 1024)]).toStrictEqual([true, false]);
+  it('classifies the RGB and CMYK ICC profiles in a JP2 colr box', () => {
+    expect([jpxColorFamily(jp2Icc(source.bytes), 16 * 1024 * 1024), jpxColorFamily(jp2Icc(destination.bytes), 16 * 1024 * 1024)]).toStrictEqual([
+      'rgb',
+      'cmyk',
+    ]);
   });
 
   it('treats an unsupported embedded ICC profile as unclassifiable', () => {
     const unsupported = Uint8Array.from(source.bytes);
     unsupported[8] = 5;
-    expect([jpxHasRgbColor(jp2Icc(unsupported), 16 * 1024 * 1024)]).toStrictEqual([false]);
+    expect([jpxColorFamily(jp2Icc(unsupported), 16 * 1024 * 1024)]).toStrictEqual([undefined]);
   });
 
   it('leaves an image mask untouched', () => {
@@ -918,14 +921,14 @@ describe('image colour conversion', () => {
         header(jp2Box('ihdr', new Uint8Array(14)), colr([1, 0, 0, 0, 0, 0, 16])),
         joined([signature, xl(colr([1, 0, 0, 0, 0, 0, 16]))]),
         joined([jp2Box('jP  ', Uint8Array.of(0x0d, 0x0a, 0x87, 0x0a, 0, 0, 0, 0)), jp2Box('jp2h', colr([1, 0, 0, 0, 0, 0, 16]))]),
-      ].map(bytes => jpxHasRgbColor(bytes, limit)),
-    ).toStrictEqual([true, false, false, true, false, false, true, true, false]);
+      ].map(bytes => jpxColorFamily(bytes, limit)),
+    ).toStrictEqual(['rgb', undefined, undefined, 'rgb', undefined, undefined, 'rgb', 'rgb', undefined]);
   });
 
   it('reads an embedded JP2 profile of exactly the limit and refuses one byte more', () => {
-    expect(jpxHasRgbColor(jp2Icc(source.bytes), source.bytes.length)).toBe(true);
-    expect(() => jpxHasRgbColor(jp2Icc(source.bytes), source.bytes.length - 1)).toThrow(ResourceLimitError);
-    expect(() => jpxHasRgbColor(jp2Icc(source.bytes), source.bytes.length - 1)).toThrow(expect.objectContaining({ reason: 'image-working-bytes' }));
+    expect(jpxColorFamily(jp2Icc(source.bytes), source.bytes.length)).toBe('rgb');
+    expect(() => jpxColorFamily(jp2Icc(source.bytes), source.bytes.length - 1)).toThrow(ResourceLimitError);
+    expect(() => jpxColorFamily(jp2Icc(source.bytes), source.bytes.length - 1)).toThrow(expect.objectContaining({ reason: 'image-working-bytes' }));
   });
 });
 
@@ -1111,11 +1114,11 @@ describe('properties', () => {
       fc.property(bytes, input => {
         let outcome: string;
         try {
-          outcome = typeof jpxHasRgbColor(input, 32);
+          outcome = jpxColorFamily(input, 32) ?? 'none';
         } catch (error: unknown) {
           outcome = error instanceof ResourceLimitError ? error.reason : String(error);
         }
-        expect(['boolean', 'image-working-bytes']).toContain(outcome);
+        expect(['rgb', 'gray', 'cmyk', 'none', 'image-working-bytes']).toContain(outcome);
       }),
     );
   });

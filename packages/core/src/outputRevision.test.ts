@@ -34,6 +34,7 @@ import { imageJpeg } from './document/encodedImageFixture.ts';
 import { verticalFontOptions } from './font/embed/verticalFontFixture.ts';
 import expected from './outputRevisionHashes.json';
 import { iccProfileBytes, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright } from './testing/iccProfileBytes.ts';
+import { sharedConversionPage } from './testing/sharedConversionPage.ts';
 import { charstringPowerOfTwo, dictNumber, syntheticCff } from './testing/syntheticCff.ts';
 import { syntheticGsub } from './testing/syntheticGsub.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
@@ -59,6 +60,7 @@ const expectedInputs = {
   cmykMeshSource: 'ad22e0a4e22f36a8534ceb903447bca2ae33ed66f91732206746bf357c09200b',
   cmykMeshToleranceSource: '1f0bbcae5c1dc7219dcd824cb65436e6b0c3d759e9055bbb1759e02c69a67391',
   cmykProfilesSource: '408854ba9a0cdea2b15bc112ed2ad9e3d27647b8f667861097d1517e1f3f3be7',
+  cmykSharedSource: 'ea81450f3f7f1c1620d5474d9e33f1d13ebf2639a049336d1a5cca0ec4253538',
   cffFontProgram: '2dd94ad1c40fbfaaf815e02dfb9a4e6ea810896dd3f850a90d25c567af15af3e',
   verticalFontProgram: 'e485d04371c1b8c632477cec4147da1e1f8f22848f66a558a130887f734f1d81',
   cffVerticalFontProgram: '97c0c2e25fe8eb0fbcf12aad7d3f8bd9ee51f1f7ed223d9d9deda3f0530764ec',
@@ -920,6 +922,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     cmykMeshSource: cmykMeshSource(),
     cmykMeshToleranceSource: cmykMeshToleranceSource(),
     cmykProfilesSource: cmykProfilesSource(),
+    cmykSharedSource: sharedConversionPage(fileId),
     cffFontProgram: Uint8Array.from(cffFontProgram()),
     verticalFontProgram: Uint8Array.from(syntheticTrueType(verticalFontOptions)),
     cffVerticalFontProgram: Uint8Array.from(cffVerticalFontProgram()),
@@ -943,6 +946,8 @@ it('pins the core output revision and written PDF bytes', async () => {
   convertToCmyk(meshTolerance, conversionOptions(inputs));
   const profiles = loadDocument(inputs.cmykProfilesSource);
   convertToCmyk(profiles, conversionOptions(inputs));
+  const shared = loadDocument(inputs.cmykSharedSource);
+  convertToCmyk(shared, conversionOptions(inputs));
   const outputs = {
     classic: document.save({ objectStreams: 'preserve' }).toBytes(),
     packed: document.save({ objectStreams: 'generate' }).toBytes(),
@@ -966,6 +971,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
     cmykMeshTolerance: meshTolerance.save({ mode: 'full' }).toBytes(),
     cmykProfiles: profiles.save({ mode: 'full' }).toBytes(),
+    cmykShared: shared.save({ mode: 'full' }).toBytes(),
     cffFont: cffFont(inputs.cffFontProgram),
     refusedCffFont: refusedCffFont(inputs.refusedCffProgram),
     verticalText: verticalText(inputs.verticalFontProgram, inputs.cffVerticalFontProgram),

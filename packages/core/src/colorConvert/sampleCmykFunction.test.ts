@@ -8,12 +8,17 @@ import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import { deltaE2000 } from '../color/deltaE2000.ts';
 import { iccProfile, lut8 } from '../color/testing/iccProfiles.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { comparison } from '../testing/byteComparison.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 
-import { sampleCmykFunction } from './sampleCmykFunction.ts';
+import { sampleCmykFunction as sampleCmykFunctionRaw } from './sampleCmykFunction.ts';
+
+const sampleCmykFunction = inOperationOf(sampleCmykFunctionRaw);
 
 const destination = parseIccProfile(fograBytes);
 
@@ -90,6 +95,23 @@ describe('sampled CMYK functions', () => {
         grid,
       }),
     ).toThrow(expect.objectContaining({ reason: 'color-function-samples' }));
+  });
+
+  // Each sample of the grid, and for one input each midpoint measured between two of them, evaluates the function once.
+  it.each([
+    ['two inputs on a grid of 3', { dimensions: 2, domain: [0, 1, 0, 1], grid: 3 }, 9],
+    ['one input on a grid of 256', { dimensions: 1, domain: [0, 1] }, 256 + 255],
+  ])('charges each evaluation for %s as one value', (_, config, evaluations) => {
+    let evaluated = 0;
+    const evaluate = (): Float64Array => {
+      evaluated++;
+      return new Float64Array(4);
+    };
+    const used = inOperation(() => {
+      sampleCmykFunctionRaw({ ...config, evaluate, destination, lut8LabEncoding: undefined });
+      return currentMeter().used;
+    });
+    expect([evaluated, used]).toStrictEqual([evaluations, evaluations * VALUE_WEIGHT]);
   });
 
   // The ramp interpolates exactly, and the wave's midpoint error is about 0.12 at 256 samples and 0.03 at 512.

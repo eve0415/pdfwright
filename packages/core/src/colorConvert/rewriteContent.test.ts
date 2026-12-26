@@ -1,5 +1,9 @@
+import type { ColorSource } from '../color/createColorTransform.ts';
+import type { RewriteColorOptions } from './rewriteContent.ts';
+
 import { describe, expect, it } from 'vitest';
 
+import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
 import destinationBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import sourceBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { createColorTransform } from '../color/createColorTransform.ts';
@@ -22,36 +26,37 @@ const rewriteContentColors = inOperationOf(rewriteContentColorsRaw);
 const source = parseIccProfile(sourceBytes);
 const destination = parseIccProfile(destinationBytes);
 
-const document = loadDocument(
-  buildPdf([
-    {
-      xref: 'classic',
-      trailer: '/Root 1 0 R',
-      objects: [
-        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R>>' },
-        { number: 4, body: streamBody('', '') },
-      ],
-    },
-  ]).bytes,
-);
-
-const rewrite = (content: string) =>
-  rewriteContentColors(document, latin1Bytes(content), {
-    resources: document.page(0).resources(),
-    options: { sourceRgbProfile: source, outputProfile: destination },
-  });
-
-const rgbRow = (rgb: Uint8Array): Uint8Array => {
-  const output = new Uint8Array((rgb.length / 3) * 4);
-  createColorTransform({ kind: 'icc', profile: source }, destination, { intent: 'relativeColorimetric', blackPointCompensation: true }).convertRow8(
-    rgb,
-    output,
-    rgb.length / 3,
+// What `content` becomes on a page whose resources hold the entries `resources`, where object 5 is the ICC profile stream of Display P3.
+const rewrite = (content: string, resources = '', options: Omit<RewriteColorOptions, 'sourceRgbProfile' | 'outputProfile'> = {}) => {
+  const document = loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<<${resources}>>>>` },
+          { number: 4, body: streamBody('', '') },
+          { number: 5, body: streamBody('/N 3', latin1Text(displayP3Bytes)) },
+        ],
+      },
+    ]).bytes,
   );
+  return rewriteContentColors(document, latin1Bytes(content), {
+    resources: document.page(0).resources(),
+    options: { sourceRgbProfile: source, outputProfile: destination, ...options },
+  });
+};
+
+const convertedRow = (samples: Uint8Array, from: ColorSource): Uint8Array => {
+  const { convertRow8, inputChannels } = createColorTransform(from, destination, { intent: 'relativeColorimetric', blackPointCompensation: true });
+  const pixels = samples.length / inputChannels;
+  const output = new Uint8Array(pixels * 4);
+  convertRow8(samples, output, pixels);
   return output;
 };
+const rgbRow = (rgb: Uint8Array): Uint8Array => convertedRow(rgb, { kind: 'icc', profile: source });
 
 // A 32 by 32 image converts to exactly 4,096 bytes of CMYK samples; its first 940 pixels are noise from the seed and the rest are black, which sets how far the samples compress.
 const noisyImage = (seed: number): Uint8Array => {
@@ -104,5 +109,80 @@ describe('inline image conversion', () => {
     const data = heldContiguousBytes(result.newInlineImages[0]?.data ?? new Uint8Array());
     expect(encodeAscii85(data)).toHaveLength(4097);
     expect(inflateZlib(data).data).toStrictEqual(rgbRow(pixels));
+  });
+
+  it.each(['/BPC 1 /IM true', '/ImageMask true'])('leaves an image mask with %s as it is and converts the colour it paints with', mask => {
+    const image = `BI /W 8 /H 1 ${mask} ID \u000F EI`;
+    const text = latin1Text(rewrite(`1 0 0 rg ${image}`).bytes);
+    expect(text).toMatch(/^(?:[\d.]+ ){4}k BI /u);
+    expect(text.slice(text.indexOf('BI '))).toBe(image);
+  });
+});
+
+// ISO 32000-1:2008, 8.9.7: an inline image can name a colour space of the ColorSpace resources.
+describe('inline images in a colour space of the resources', () => {
+  const WHITE_POINT = '/WhitePoint[0.9505 1 1.089]';
+  const whitePoint = { x: 0.9505, y: 1, z: 1.089 };
+  const CAL_RGB = `[/CalRGB<<${WHITE_POINT}/Gamma[1.8 2 2.2]>>]`;
+  const CAL_GRAY = `[/CalGray<<${WHITE_POINT}/Gamma 1.8>>]`;
+  const calRgb = { kind: 'calRGB', whitePoint, gamma: [1.8, 2, 2.2], matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] } as const satisfies ColorSource;
+  const calGray = { kind: 'calGray', whitePoint, gamma: 1.8 } as const satisfies ColorSource;
+  const samples = Uint8Array.of(200, 40, 90, 16, 128, 240);
+  const inline = (width: number, entries = ''): string => `BI /W ${String(width)} /H 1 /BPC 8 /CS /C1${entries} ID\n${latin1Text(samples)}\nEI`;
+
+  it.each([
+    { space: '/DeviceRGB', width: 2, from: { kind: 'icc', profile: source } },
+    { space: '/C2/C2/DeviceRGB', width: 2, from: { kind: 'icc', profile: source } },
+    { space: `/DeviceRGB/DefaultRGB${CAL_RGB}`, width: 2, from: calRgb },
+    { space: '[/ICCBased 5 0 R]', width: 2, from: { kind: 'icc', profile: parseIccProfile(displayP3Bytes) } },
+    { space: CAL_RGB, width: 2, from: calRgb },
+    { space: CAL_GRAY, width: 6, from: calGray },
+  ] as const)('converts the samples when the space is $space', ({ space, width, from }) => {
+    const result = rewrite(inline(width), `/ColorSpace<</C1${space}>>`);
+    expect(result.inlineImages).toBe(1);
+    expect(readInlineImage(result.bytes)).toStrictEqual({ operators: ['BI'], warnings: [], samples: convertedRow(samples, from) });
+  });
+
+  it('maps gray samples through a Decode array of one component', () => {
+    const inverted = samples.map(value => 255 - value);
+    const result = rewrite(inline(6, ' /D [1 0]'), `/ColorSpace<</C1${CAL_GRAY}>>`);
+    expect(readInlineImage(result.bytes).samples).toStrictEqual(convertedRow(inverted, calGray));
+  });
+
+  it.each([
+    { space: '/DeviceGray', options: {} },
+    { space: '/DeviceCMYK', options: {} },
+    { space: CAL_GRAY, options: { iccGray: 'keep' } },
+    { space: '[/Indexed/DeviceRGB 1<000000FFFFFF>]', options: {} },
+  ] as const)('leaves the image as it is when the space is $space with options $options', ({ space, options }) => {
+    const content = inline(6);
+    const result = rewrite(content, `/ColorSpace<</C1${space}>>`, options);
+    expect([latin1Text(result.bytes), result.inlineImages]).toStrictEqual([content, 0]);
+  });
+
+  it('refuses a name the resources lack', () => {
+    expect(() => rewrite(inline(2))).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'color-space' }));
+  });
+
+  // The names, and the profile kept with each, of the image XObjects that a JPEG in the space moves to; the data is not read.
+  const keptJpeg = (space: string): ReadonlyArray<unknown> =>
+    rewrite(inline(2, ' /F /DCT'), `/ColorSpace<</C1${space}>>`).newInlineImages.map(image => [image.name, image.keptProfile]);
+
+  it('moves a kept JPEG to an image XObject tagged with the ICC profile of its space, and leaves one that a calibrated space tags', () => {
+    expect([keptJpeg('/DeviceRGB'), keptJpeg('[/ICCBased 5 0 R]'), keptJpeg(CAL_RGB), keptJpeg(CAL_GRAY)]).toStrictEqual([
+      [['PWIM0', sourceBytes]],
+      [['PWIM0', displayP3Bytes]],
+      [],
+      [],
+    ]);
+  });
+
+  it.each([
+    [CAL_RGB, 'refuse'],
+    [CAL_GRAY, 'transcode'],
+  ] as const)('refuses a JPEG in %s when compressedRgbImages is %s', (space, compressedRgbImages) => {
+    expect(() => rewrite(inline(2, ' /F /DCT'), `/ColorSpace<</C1${space}>>`, { compressedRgbImages })).toThrow(
+      expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'compressed-rgb-image' }),
+    );
   });
 });

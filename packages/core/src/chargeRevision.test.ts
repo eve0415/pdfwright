@@ -61,6 +61,7 @@ import { nonFiniteOutlinePage } from './font/testing/nonFiniteOutlinePage.ts';
 import { postNamedGlyphPage } from './font/testing/postNamedGlyphPage.ts';
 import { gammaCurveTag, rgbProfileWithCurve, withMalformedCopyright } from './testing/iccProfileBytes.ts';
 import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, Q_EIGHT, sof, sos } from './testing/jpegFixture.ts';
+import { sharedConversionPage } from './testing/sharedConversionPage.ts';
 import { syntheticCffTable } from './testing/syntheticCff.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
 import { textPdfBytes } from './testing/textPdf.ts';
@@ -71,6 +72,7 @@ const expectedInputs = {
   paintsSource: '6c91e1623913408840822babfb384a5b84937a29a0af1006d5a7d68ddc37d8bd',
   convertedImageSource: '80da9c7c3ef06b0f6fb669dd578b8fdb3af2d303463cd0fe618857b7507c2cf9',
   convertedImageFallbackSource: '1d6212172f56eb73d28d043e864ce07166fadbb6abc6b443b0d74e973baeb3cc',
+  sharedConversionSource: '6afcd800f5cf8bc253d3c14d62a62f6336f59a836f7f244195a54582af409205',
   inlineLzwAppearancesSource: 'fefb54981be20157cfe88ccec15d0312c1c1a6da8db0e6ee9772b4e533afb646',
   sharedAppearancesSource: '0698a62769272bfabca49984de8597782a7a09bc80c7f2ce2f9019631d4543cd',
   sharedAnnotsSource: '1e743672d2bff78aeaaa07d197d0e536904061bfa72aecd59c15fe8e0fa1d210',
@@ -4617,6 +4619,7 @@ const inputs = {
   paintsSource: paintsSource(),
   convertedImageSource: convertedImageSource(),
   convertedImageFallbackSource: convertedImageFallbackSource(),
+  sharedConversionSource: sharedConversionPage(),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
   sharedAppearancesSource: sharedAppearancesSource(),
   sharedAnnotsSource: sharedAnnotsSource('/Resources<<>>'),
@@ -6351,6 +6354,8 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    // Two names for one DeviceN space sample its tint transform once, and the forms and appearances that take the same new Resources copy their entries once; the Separation space and the shading in Resources that two pages share are sampled once too.
+    'convertToCmyk.shared': () => charged(inputs.sharedConversionSource, document => convertToCmyk(document, conversionOptions)),
     'convertToCmyk.imageBytes': () => {
       const document = loadDocument(paints);
       const budget = createBudget([document]);
