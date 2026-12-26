@@ -3,5 +3,6 @@
   "compilerOptions": {
     "lib": ["ESNext"]
   },
-  "exclude": ["src/**/*.test.ts"]
+  "files": ["src/index.ts", "src/codec.ts", "src/inspect.ts", "src/print.ts", "src/render.ts", "src/testing.ts"],
+  "include": []
 }

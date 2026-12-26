@@ -195,7 +195,7 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
   readonly verticalAlternate: (glyphId: number, options?: VerticalAlternateOptions) => number;
   /**
    * The advance width of a string at a font size, in the units of the size: the sum of the advance widths of its glyphs, divided by unitsPerEm and then multiplied by fontSize, so a width that a double can hold is finite at any size.
-   * Measures a base and its following marks as `show` draws them. Uses NFC composition for clusters with attached nonspacing or enclosing marks and code points assigned by Unicode 16.0 when the composed glyphs exist. It preserves singleton mappings and explicit variation sequences.
+   * Measures a base and its following marks as `show` draws them. Uses NFC composition for clusters with attached nonspacing or enclosing marks and code points assigned by Unicode 17.0 when the composed glyphs exist. It preserves singleton mappings and explicit variation sequences.
    * Attached nonspacing and enclosing marks left after composition have zero advance with marks: 'place' (the default), or their nominal advance with marks: 'leave'.
    * An unmapped character that advances, including an unpaired surrogate, uses glyph 0 (.notdef), except that an unmapped character with the Default_Ignorable_Code_Point property, such as U+200B, U+200D, U+2060, U+FEFF or U+00AD, adds nothing, since such a character is ignored in rendering unless the font supports it (UAX #44, 5.3, Table 9).
    * Applies no substitution, kerning or ligatures, and reads no GPOS or GDEF; of GSUB, only verticalAlternate reads the vertical alternates. For text shaped separately and drawn with `drawGlyphs`, measure the supplied advances.

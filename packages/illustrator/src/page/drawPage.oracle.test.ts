@@ -1,19 +1,16 @@
 import type { Plate } from '../../../../scripts/plateOracle.ts';
 import type { Fill, IllustratorDocument, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
 
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { text } from 'node:stream/consumers';
 
 import { loadDocument, pdfDate } from '@pdfwright/core';
 import { renderPage as renderPixels } from '@pdfwright/core/render';
 import { describe, expect, it } from 'vitest';
 
 import { parsePam, parseTiff, readPlate, renderGsCmykPixel, renderPlates, renderRgbPixel, sampleIndex } from '../../../../scripts/plateOracle.ts';
-import { readerReports } from '../../../../scripts/readerOracle.ts';
+import { readerReports, runChecked, runQpdf, runTool } from '../../../../scripts/readerOracle.ts';
 import { CORNER_COLOURS, MATRIX_PLACEMENTS, MATRIX_PLACEMENT_NAMES, cornerRaster } from '../testing/matrixRasters.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
@@ -63,17 +60,10 @@ const square = (left: number, bottom: number, size: number): Subpath => ({
 const ring = (left: number): PathGeometry => ({ subpaths: [square(left + 2, 2, 16), square(left + 6, 6, 8)] });
 const cover = (paint: Fill): PathItem => ({ kind: 'path', geometry: { subpaths: [square(0, 0, 60)] }, fill: paint });
 
-const checkQpdf = async (file: string): Promise<number> => {
-  const child = spawn('qpdf', ['--check', file]);
-  await once(child, 'close');
-  return child.exitCode ?? -1;
-};
-
 const renderRgbTiff = async (tool: string, args: Array<string>, output: string) => {
-  const child = spawn(tool, args);
-  const [, stdout, stderr] = await Promise.all([once(child, 'close'), text(child.stdout), text(child.stderr)]);
-  if (child.exitCode !== 0 || `${stdout}${stderr}`.includes('Page drawing error')) {
-    throw new Error(`${tool} exited ${String(child.exitCode)}: ${stdout}${stderr}`);
+  const { code, output: printed } = await runTool(tool, args);
+  if (code !== 0 || printed.includes('Page drawing error')) {
+    throw new Error(`${tool} exited ${String(code)}: ${printed}`);
   }
   const image = parseTiff(await readFile(output));
   if (image.samplesPerPixel !== 3) {
@@ -102,13 +92,9 @@ const renderedInk = (plate: Plate, [minX, minY, maxX, maxY]: readonly [number, n
   return { ink, escaped };
 };
 
-// The RGB pixels of page 1 as MuPDF draws it at 72 dpi.
-const renderMuPdf = async (file: string, output: string) => {
-  const child = spawn('mutool', ['draw', '-q', '-r', '72', '-c', 'rgb', '-F', 'pam', '-o', output, file, '1']);
-  const [closed, stderr] = await Promise.all([once(child, 'close'), text(child.stderr)]);
-  if (closed[0] !== 0) {
-    throw new Error(`MuPDF exited ${String(closed[0])}: ${stderr}`);
-  }
+// The RGB pixels of a page, the first by default, as MuPDF draws it at 72 dpi.
+const renderMuPdf = async (file: string, output: string, page = 1) => {
+  await runChecked('mutool', ['draw', '-q', '-r', '72', '-c', 'rgb', '-F', 'pam', '-o', output, file, String(page)]);
   const image = parsePam(await readFile(output));
   if (image.samplesPerPixel !== 3) {
     throw new Error('MuPDF did not write an RGB image');
@@ -598,7 +584,7 @@ describe('visible-page render oracle', () => {
       const whitePlate = await readPlate(files, new TextEncoder().encode('White'));
       const primerPlate = await readPlate(files, new TextEncoder().encode('Primer'));
       const cyanPlate = await readPlate(files, new TextEncoder().encode('Cyan'));
-      await expect(checkQpdf(file)).resolves.toBe(0);
+      await expect(runQpdf(['--check', file])).resolves.toMatchObject({ stderr: '' });
       expect(whitePlate.inkAt(5, 14)).toBeGreaterThan(253);
       expect(Math.abs(primerPlate.inkAt(13, 14) - 38)).toBeLessThanOrEqual(2);
       expect(cyanPlate.inkAt(5, 6)).toBeGreaterThan(253);
@@ -658,17 +644,7 @@ const renderPage = async (file: string, directory: string, page: number) => {
     ],
     gsFile,
   );
-  const muFile = path.join(directory, `mu-${String(page)}.pam`);
-  const child = spawn('mutool', ['draw', '-q', '-r', '72', '-c', 'rgb', '-F', 'pam', '-o', muFile, file, String(page)]);
-  const [closed, stderr] = await Promise.all([once(child, 'close'), text(child.stderr)]);
-  if (closed[0] !== 0) {
-    throw new Error(`MuPDF exited ${String(closed[0])}: ${stderr}`);
-  }
-  const image = parsePam(await readFile(muFile));
-  const muPixel = (x: number, y: number): ReadonlyArray<number> => {
-    const offset = sampleIndex(image, x, y);
-    return [...image.data.subarray(offset, offset + 3)];
-  };
+  const muPixel = await renderMuPdf(file, path.join(directory, `mu-${String(page)}.pam`), page);
   return { gsPixel, muPixel };
 };
 
@@ -679,7 +655,7 @@ describe('several-artboard render oracle', () => {
     try {
       const file = path.join(directory, 'artboards.pdf');
       await writeFile(file, writeIllustratorPdf(boards));
-      await expect(checkQpdf(file)).resolves.toBe(0);
+      await expect(runQpdf(['--check', file])).resolves.toMatchObject({ stderr: '' });
       const samples: ReadonlyArray<readonly [x: number, y: number]> = [
         [12, 15],
         [31, 15],

@@ -1,16 +1,14 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { FontEntry } from './listFonts.ts';
 
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { env } from 'node:process';
-import { text as streamText } from 'node:stream/consumers';
 
 import { describe, expect, it } from 'vitest';
 
+import { runText } from '../../../../../scripts/readerOracle.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
@@ -55,12 +53,7 @@ const parsePdffonts = (output: string): Array<FontRow> => {
 };
 
 // Only standard output holds the table: poppler writes its syntax errors and warnings to standard error.
-const pdffonts = async (file: string): Promise<Array<FontRow>> => {
-  const child = spawn('pdffonts', [file]);
-  child.stderr.resume();
-  const [stdout] = await Promise.all([streamText(child.stdout), once(child, 'close')]);
-  return parsePdffonts(stdout);
-};
+const pdffonts = async (file: string): Promise<Array<FontRow>> => parsePdffonts(await runText('pdffonts', [file]));
 
 const text = (bytes: Uint8Array | undefined): string => (bytes === undefined ? '' : latin1Text(bytes));
 

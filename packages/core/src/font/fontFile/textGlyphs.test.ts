@@ -108,6 +108,24 @@ describe('the glyphs show draws for a string', () => {
     ]);
   });
 
+  it('composes a base across a mark that Unicode 17.0 assigned', () => {
+    // U+1ADD, new in Unicode 17.0, has canonical combining class 220, so it does not keep A from composing with the acute accent, of class 230, after it (UAX #15, 1.3).
+    const font = parseOpenTypeFont(
+      syntheticTrueType({
+        name: 'Glyphs-Unicode17',
+        unitsPerEm: UNITS_PER_EM,
+        glyphs: GLYPHS.slice(0, 5),
+        characters: [
+          [0x41, 1],
+          [0xc1, 2],
+          [0x3_01, 3],
+          [0x1a_dd, 4],
+        ],
+      }),
+    );
+    expect(font.textGlyphs('A\u1ADD\u0301', UNITS_PER_EM, { marks: 'leave' }).map(glyph => glyph.glyphId)).toStrictEqual([2, 4]);
+  });
+
   it('throws MissingGlyphError for an unmapped character by default, as show does, and draws .notdef for it with missingGlyph: notdef', () => {
     for (const [, font] of FONTS) {
       expect(() => font.textGlyphs('B一', 12)).toThrow(MissingGlyphError);
