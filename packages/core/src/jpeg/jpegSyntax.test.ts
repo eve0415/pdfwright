@@ -25,7 +25,7 @@ it('accepts the two-byte marker length and refuses a one-byte length', () => {
 it('extends signed entropy values on both sides of the sign boundary', () => {
   const bytes = Uint8Array.of(0, 0x73, 0);
   for (const data of [bytes, ...atEveryCut(bytes)]) {
-    const reader = entropyReader(byteView(data), 1, 2);
+    const reader = entropyReader(byteView(data), 1, 2, false);
     expect([reader.signed(0), reader.signed(3), reader.signed(3)]).toStrictEqual([0, -4, 4]);
     reader.finish();
   }
@@ -34,7 +34,7 @@ it('extends signed entropy values on both sides of the sign boundary', () => {
 it('reads every entropy bit across spans and refuses the first bit past the scan', () => {
   const bytes = Uint8Array.of(0xa6, 0x53, 0x96);
   for (const data of atEveryCut(bytes)) {
-    const reader = entropyReader(byteView(data), 0, bytes.length);
+    const reader = entropyReader(byteView(data), 0, bytes.length, false);
     expect([reader.bitsOf(5), reader.bitsOf(19)]).toStrictEqual([0x14, 0x06_53_96]);
     reader.finish();
     const read = () => reader.bit();
@@ -49,7 +49,7 @@ it('removes stuffed bytes across every entropy span boundary', () => {
     [Uint8Array.of(0xa6, 0x53, 0xff, 0, 0x96), [0xa6, 0x53, 0xff, 0x96]],
   ] as const) {
     for (const data of atEveryCut(bytes)) {
-      const reader = entropyReader(byteView(data), 0, bytes.length);
+      const reader = entropyReader(byteView(data), 0, bytes.length, false);
       expect([reader.bitsOf(8), reader.bitsOf(8), reader.bitsOf(8), reader.bitsOf(8)]).toStrictEqual(expected);
       reader.finish();
     }
@@ -59,7 +59,7 @@ it('removes stuffed bytes across every entropy span boundary', () => {
 it('refuses a restart number without its FF prefix across spans', () => {
   for (const bytes of [Uint8Array.of(0x7f, 0xd0), Uint8Array.of(0x7f, 0, 0xd0, 0xbf)]) {
     for (const data of atEveryCut(bytes)) {
-      const reader = entropyReader(byteView(data), 0, bytes.length);
+      const reader = entropyReader(byteView(data), 0, bytes.length, false);
       expect(reader.huffman(zeroCode())).toBe(0xc1);
       let failure: unknown;
       try {
@@ -73,10 +73,45 @@ it('refuses a restart number without its FF prefix across spans', () => {
   }
 });
 
+it.each([
+  { name: 'pad bits of 0', bytes: [0x00, 0xff, 0xd0, 0x00], stray: undefined },
+  { name: 'fill bytes before the marker', bytes: [0x7f, 0xff, 0xff, 0xff, 0xd0, 0x7f], stray: undefined },
+  { name: 'whole bytes before the marker', bytes: [0x7f, 0x35, 0xc1, 0xff, 0xd0, 0x7f], stray: 1 },
+  { name: 'a stuffed byte before the marker', bytes: [0x7f, 0xff, 0x00, 0x35, 0xff, 0xd0, 0x7f], stray: 1 },
+  { name: 'whole bytes at the end', bytes: [0x7f, 0xff, 0xd0, 0x7f, 0x35, 0xff, 0x00], stray: 4 },
+])('passes over $name when tolerant', ({ bytes, stray }) => {
+  const whole = Uint8Array.from(bytes);
+  for (const data of [whole, ...atEveryCut(whole)]) {
+    const reader = entropyReader(byteView(data), 0, whole.length, true);
+    const codes = [reader.huffman(zeroCode())];
+    reader.restart(0);
+    codes.push(reader.huffman(zeroCode()));
+    reader.finish();
+    expect([codes, reader.stray]).toStrictEqual([[0xc1, 0xc1], stray]);
+  }
+});
+
+it('refuses a restart marker of another number, or none, when tolerant too', () => {
+  for (const [bytes, offset] of [
+    [[0x7f, 0x35, 0xff, 0xd1, 0x7f], 4],
+    [[0x7f, 0x35, 0x7f], 3],
+  ] as const) {
+    const whole = Uint8Array.from(bytes);
+    for (const data of [whole, ...atEveryCut(whole)]) {
+      const reader = entropyReader(byteView(data), 0, whole.length, true);
+      reader.huffman(zeroCode());
+      const restart = (): void => {
+        reader.restart(0);
+      };
+      expect(restart).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'image-invalid', offset }));
+    }
+  }
+});
+
 it('rechecks the entropy span cached before returning control to the caller', () => {
   const first = Uint8Array.of(0xa6, 0x53, 0x96);
   const view = new SpanView({ byteLength: 4, spans: [first, Uint8Array.of(0x7f)] });
-  const reader = entropyReader(view, 0, 4);
+  const reader = entropyReader(view, 0, 4, false);
   expect(reader.bitsOf(5)).toBe(0x14);
   reader.checkInput();
   first.buffer.transfer();

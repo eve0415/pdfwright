@@ -1,6 +1,6 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { StreamFilter } from '../../filter/decodeStream.ts';
-import type { JpegScale, JpegScaleChooser } from '../../jpeg/decodeJpeg.ts';
+import type { JpegScale, JpegScaleChooser, RowByRowJpeg } from '../../jpeg/decodeJpeg.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { RenderMemory } from '../renderMemory.ts';
@@ -45,6 +45,8 @@ export type SampleRows =
       readonly channels: number;
       readonly bits: number;
       readonly rows: Iterator<Uint8Array, unknown>;
+      /** The JPEG the rows are decoded from, with the damage they passed over so far, or undefined for any other data. */
+      readonly jpeg: RowByRowJpeg | undefined;
     }
   | { readonly kind: 'undecodable'; readonly filter: string };
 
@@ -96,7 +98,15 @@ const jpegRowsOf = (encoded: StreamBytes, filter: StreamFilter, options: SampleR
     scaleOf,
   });
   const { jpeg } = opened;
-  return { kind: 'rows', width: jpeg.width, height: jpeg.height, channels: jpeg.components, bits: 8, rows: jpegRows(opened, currentMeter(), options.memory) };
+  return {
+    kind: 'rows',
+    width: jpeg.width,
+    height: jpeg.height,
+    channels: jpeg.components,
+    bits: 8,
+    rows: jpegRows(opened, currentMeter(), options.memory),
+    jpeg: opened,
+  };
 };
 
 // The renderer consumes a row before pulling the next, so whole rows can borrow a decoder chunk and all splits can share one buffer.
@@ -170,7 +180,7 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
   }
   const { width, height, channels, bits } = options;
   const size = rowBytes(width, channels, bits);
-  const shape = { kind: 'rows', width, height, channels, bits } as const;
+  const shape = { kind: 'rows', width, height, channels, bits, jpeg: undefined } as const;
   chargeImageRead({ image: stream.key, declared: options.declared, encoded: stream.data });
   if (filters.length === 0) {
     return { ...shape, rows: sampleRows(imageByteRows(stream.data, size), size, height, false) };

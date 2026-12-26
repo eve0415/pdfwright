@@ -136,6 +136,75 @@ const WHOLE_ROWS = [
   ...Array.from({ length: 8 }, () => greyRow(160, 190)),
 ];
 
+// The three-component image of one 8 by 8 block each whose components are each coded in a scan of its own, or in one progressive DC scan; each of the two forms with the entropy-coded data of its scans changed by `change`.
+const THREE = [1, 2, 3].map(id => [id, 0x11, 0]);
+const threeScans = (change: (entropy: ReadonlyArray<number>) => ReadonlyArray<number>): Uint8Array =>
+  jpeg(
+    [
+      Q_EIGHT,
+      DC_CATEGORIES,
+      AC_EOB,
+      sof({ height: 8, width: 8, components: THREE }),
+      ...[20, -35, 50].flatMap((difference, index) => [sos([[index + 1, 0x00]]), change(entropyBytes(`${dcBits(difference)}0`))]),
+    ],
+    [],
+  );
+// Its one AC scan, of the first component, codes an end of block, the one bit 0.
+const progressiveScans = (change: (entropy: ReadonlyArray<number>) => ReadonlyArray<number>): Uint8Array =>
+  jpeg(
+    [
+      Q_EIGHT,
+      DC_CATEGORIES,
+      AC_EOB,
+      sof({ height: 8, width: 8, components: THREE, marker: 0xc2 }),
+      sos(
+        THREE.map(([id = 0]) => [id, 0x00]),
+        [0, 0, 0],
+      ),
+      change(entropyBytes([20, -35, 50].map(dcBits).join(''))),
+      sos([[1, 0x00]], [1, 63, 0]),
+      change(entropyBytes('0')),
+    ],
+    [],
+  );
+const oneScan = (change: (entropy: ReadonlyArray<number>) => ReadonlyArray<number>): Uint8Array =>
+  Uint8Array.of(...WHOLE.subarray(0, ENTROPY_START), ...change([...WHOLE.subarray(ENTROPY_START, -2)]), 0xff, 0xd9);
+
+const unchanged = (entropy: ReadonlyArray<number>): ReadonlyArray<number> => entropy;
+// The last bit of each scan is a pad bit.
+const zeroPad = (entropy: ReadonlyArray<number>): ReadonlyArray<number> => [...entropy.slice(0, -1), (entropy.at(-1) ?? 0) - 1];
+const followed = (entropy: ReadonlyArray<number>): ReadonlyArray<number> => [...entropy, 0, 0];
+
+describe('decodeJpegRows on what no block of a scan codes', () => {
+  it.each([
+    ['one sequential scan', oneScan],
+    ['a sequential scan for each component', threeScans],
+    ['progressive scans', progressiveScans],
+  ])('gives every row of %s with pad bits of 0 or bytes after the last block, and records the bytes', (_name, build) => {
+    const rows = rowsOf(decodeJpeg(build(unchanged)).rows());
+    const { jpeg: padded, passed: passedPad } = decodeJpegRows(build(zeroPad));
+    expect([rowsBeforeError(padded.rows()), passedPad.error]).toStrictEqual([{ rows, error: undefined }, undefined]);
+    const { jpeg: trailed, passed } = decodeJpegRows(build(followed));
+    expect(passed.error).toBeUndefined();
+    expect(rowsBeforeError(trailed.rows())).toStrictEqual({ rows, error: undefined });
+    expect(passed.error).toBeInstanceOf(ParseError);
+    // The two bytes follow the first scan's own data.
+    const clean = build(unchanged);
+    const first = build(followed).findIndex((value, index) => value !== clean[index]);
+    expect(passed.error).toMatchObject({ reason: 'image-invalid', offset: first });
+    for (const strict of [build(zeroPad), build(followed)]) {
+      expect(() => rowsOf(decodeJpeg(strict).rows())).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    }
+  });
+
+  it('gives an eighth of a progressive JPEG with a restart marker after the last block of an AC scan', () => {
+    const restarted = progressiveScans(entropy => (entropy.length === 1 ? [...entropy, 0xff, 0xd0] : entropy));
+    const eighth = { scale: 'eighth' } as const;
+    expect(rowsOf(decodeJpegRows(restarted, eighth).jpeg.rows())).toStrictEqual(rowsOf(decodeJpeg(progressiveScans(unchanged), eighth).rows()));
+    expect(() => rowsOf(decodeJpeg(restarted, eighth).rows())).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+  });
+});
+
 describe('decodeJpegRows on data that ends before its EOI marker', () => {
   it('decodes the uncut image to the greys its DC terms give', () => {
     expect(WHOLE.subarray(ENTROPY_START - 2, ENTROPY_START)).toStrictEqual(Uint8Array.of(0x3f, 0));

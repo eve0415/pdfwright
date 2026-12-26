@@ -20,6 +20,12 @@ export interface CoefficientScan {
   readonly restartInterval: number;
 }
 
+/** What decoding a scan came to beside its coefficients. */
+export interface ScanOutcome {
+  /** The offset of the first byte a tolerant scan passed over because no block codes it, undefined when there is none. */
+  readonly stray: number | undefined;
+}
+
 /** Bytes of one stored coefficient. */
 const COEFFICIENT_BYTES = 2;
 
@@ -107,10 +113,17 @@ export const readSequentialAc = (
 /**
  * Decodes one sequential scan (Ss 0, Se 63, Ah and Al 0) into the coefficient buffers of its components.
  * ITU-T T.81 (1992), E.2.3 to E.2.5 and F.2.1: MCUs in raster order, restart intervals counted in the scan's own MCUs with RSTm numbered modulo 8 from 0, and DC predictions reset at the scan's start and at each restart.
+ * With `tolerant`, bits and bytes that no block codes before a restart marker or at the scan's end are passed over.
  */
-export const decodeSequentialScan = (scan: CoefficientScan, frame: Frame, buffers: ReadonlyArray<Int16Array>, coefficientsPerBlock: 1 | 64 = 64): void => {
+export const decodeSequentialScan = (
+  scan: CoefficientScan,
+  frame: Frame,
+  buffers: ReadonlyArray<Int16Array>,
+  coefficientsPerBlock: 1 | 64,
+  tolerant: boolean,
+): ScanOutcome => {
   const grids = paddedGrids(frame);
-  const reader = entropyReader(scan.data, scan.start, scan.end);
+  const reader = entropyReader(scan.data, scan.start, scan.end, tolerant);
   const predictors = scan.components.map(() => 0);
   const [only] = scan.components;
   const interleaved = scan.components.length > 1 || only === undefined;
@@ -148,4 +161,5 @@ export const decodeSequentialScan = (scan: CoefficientScan, frame: Frame, buffer
     }
   }
   reader.finish();
+  return { stray: reader.stray };
 };

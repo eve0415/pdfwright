@@ -9,6 +9,7 @@ import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { WorkBudget } from '../error/workBudget.ts';
@@ -909,7 +910,16 @@ interface RowLimits {
   readonly blockSize: BlockSize;
   readonly maxRowBytes: number;
   readonly maxDecodeSteps: number;
+  /** What the rows pass over is recorded here, or undefined to pass over nothing. */
+  readonly passed: PassedDamage | undefined;
 }
+
+// Records that `stray` is the first byte that no block of a scan codes, unless something was recorded before.
+const passStray = (passed: PassedDamage | undefined, stray: number | undefined): void => {
+  if (passed !== undefined && stray !== undefined) {
+    passed.error ??= new ParseError('invalid JPEG: its data holds bytes that none of its blocks codes', stray, 'image-invalid');
+  }
+};
 
 const rows = function* (scan: Scan, entry: ScanEntry, limits: RowLimits): Generator<Uint8Array<ArrayBuffer>> {
   const { frame } = scan;
@@ -924,7 +934,7 @@ const rows = function* (scan: Scan, entry: ScanEntry, limits: RowLimits): Genera
   const planes = rowPlanes(frame, mcuColumns, blockSize);
   const state: DecodeState = {
     scan,
-    reader: entropyReader(scan.data, scan.start, scan.end),
+    reader: entropyReader(scan.data, scan.start, scan.end, limits.passed !== undefined),
     predictors: scan.components.map(() => 0),
     planes,
     blockSize,
@@ -943,6 +953,7 @@ const rows = function* (scan: Scan, entry: ScanEntry, limits: RowLimits): Genera
     }
     if (mcuRow === mcuRows - 1) {
       state.reader.finish();
+      passStray(limits.passed, state.reader.stray);
     }
     for (let localY = 0; localY < mcuHeight && mcuRow * mcuHeight + localY < height; localY++) {
       yield renderRow(scan, planes, localY, width);
@@ -973,11 +984,13 @@ const coefficientRows = function* (image: CoefficientImage): Generator<Uint8Arra
     throw new ResourceLimitError('max-coefficient-bytes', 'JPEG coefficients exceed maxCoefficientBytes');
   }
   const buffers = allocateCoefficients(frame, stride);
+  const { passed } = image;
+  const tolerant = passed !== undefined;
   for (const scan of scans) {
     if (scan.kind === 'sequential') {
-      decodeSequentialScan(scan, frame, buffers, stride);
+      passStray(passed, decodeSequentialScan(scan, frame, buffers, stride, tolerant).stray);
     } else if (blockSize === 8 || scan.spectralStart === 0) {
-      decodeProgressiveScan(scan, frame, buffers, stride);
+      passStray(passed, decodeProgressiveScan(scan, frame, buffers, stride, tolerant).stray);
     } else if (scan.invalidSkippedOffset !== undefined) {
       return invalid(scan.invalidSkippedOffset, 'invalid byte stuffing or restart marker in AC scan');
     }
@@ -1147,7 +1160,8 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
   const start = bounds.end;
   const restartInterval = state.restartInterval;
   let maxSkippedRestarts: number | undefined;
-  if (blockSize === 1 && progressive !== undefined && progressive.spectralStart > 0) {
+  // The bytes of an AC scan that an eighth scale skips change nothing it draws, so a tolerant reading does not check them.
+  if (blockSize === 1 && progressive !== undefined && progressive.spectralStart > 0 && !limits.tolerant) {
     maxSkippedRestarts = restartInterval === 0 ? 0 : Math.floor((scanBlocks(frame, components) - 1) / restartInterval);
   }
   const { end, marker, markerStart, restarts, invalidSkippedOffset } = scanEnd(data, start, state.steps, restartInterval, limits.tolerant, maxSkippedRestarts);
@@ -1188,8 +1202,8 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
 const conversionOf = (count: number, transform: number): Conversion => (transform === 0 || count === 1 ? 'none' : count === 3 ? 'ycbcr' : 'ycck');
 
 // Completes the image at its EOI marker.
-// What each decoded image holds while one MCU row is decoded, by the image: its row planes and one output row (rowBytes), and the output rows one MCU row gives.
-const bands = new WeakMap<DecodedJpeg, { readonly bytes: number; readonly rows: number }>();
+// What decodeJpegRows gives beside each decoded image.
+const bands = new WeakMap<DecodedJpeg, Omit<RowByRowJpeg, 'jpeg'>>();
 
 const finishImage = (input: {
   readonly state: ParserState;
@@ -1224,6 +1238,7 @@ const finishImage = (input: {
         : ({ components: 1, colorSpace: 'gray' } as const);
   const maxDecodeSteps = limits.maxDecodeSteps ?? defaultDecodeSteps(frame, state.progressive);
   const { blockSize } = limits;
+  const passed: PassedDamage = { error: undefined };
   const image = {
     frame,
     conversion,
@@ -1233,6 +1248,7 @@ const finishImage = (input: {
     maxRowBytes: limits.maxRowBytes,
     maxDecodeSteps,
     maxCoefficientBytes: limits.maxCoefficientBytes,
+    passed: limits.tolerant ? passed : undefined,
   };
   const header = {
     byteLength: position,
@@ -1270,7 +1286,7 @@ const finishImage = (input: {
       rows: SpanView.is(data) ? () => rowSource(() => coefficientRows(image)) : () => coefficientRows(image),
     };
   }
-  bands.set(decoded, { bytes: rowBytes(frame, blockSize), rows: frame.maxVertical * blockSize });
+  bands.set(decoded, { bandBytes: rowBytes(frame, blockSize), bandRows: frame.maxVertical * blockSize, passed });
   return decoded;
 };
 
@@ -1421,11 +1437,18 @@ const decodeWith = (data: ByteView, options: DecodeJpegOptions, tolerant: boolea
  */
 export const decodeJpeg = (input: MemoryStreamBytes, options: DecodeJpegOptions = {}): DecodedJpeg => decodeWith(inputView(input), options, false);
 
-/** A JPEG read by decodeJpegRows, the bytes its rows hold while one MCU row is decoded, the row planes of one MCU row and one output row, and the output rows one MCU row gives, which `rows` decodes together before yielding the first of them. */
+/** The first damage that reading a JPEG for its samples alone passed over, recorded as its rows are decoded. */
+export interface PassedDamage {
+  /** The error decodeJpeg throws for it, undefined while there is none. */
+  error: ParseError | undefined;
+}
+
+/** A JPEG read by decodeJpegRows, the bytes its rows hold while one MCU row is decoded, the row planes of one MCU row and one output row, and the output rows one MCU row gives, which `rows` decodes together before yielding the first of them, and the damage `rows` passed over in the MCU rows and scans it has decoded. */
 export interface RowByRowJpeg {
   readonly jpeg: DecodedJpeg;
   readonly bandBytes: number;
   readonly bandRows: number;
+  readonly passed: Readonly<PassedDamage>;
 }
 
 /**
@@ -1433,6 +1456,8 @@ export interface RowByRowJpeg {
  * What does not change the samples is not refused, where decodeJpeg throws ParseError:
  * - the APP2 segments of an ICC profile are not read, and `iccProfile` is undefined, since the image's ColorSpace gives its colour (ISO 32000-1:2008, 8.9.5.1, Table 89).
  * A frame of height 0 takes its height from DNL within the 65535-line format limit alone. `scaleOf`, when given, picks the scale from the frame components' sampling factors once the frame header is read, in place of `options.scale`.
+ * - the pad bits before a restart marker and at the end of a scan may have any value, and whole bytes there that no block codes are passed over, which `passed` records.
+ * An eighth scale checks nothing in the bytes of the progressive AC scans it skips.
  *
  * Data that ends inside the entropy-coded data of a sequential frame in one scan, short of its EOI marker, ends the scan there instead of being refused: `rows` yields the rows of every MCU row decoded before the end and then throws ParseError `image-truncated`, or every row when the data holds the whole scan. A progressive frame, or one in several scans, cut short is refused as decodeJpeg refuses it.
  */
@@ -1442,6 +1467,5 @@ export const decodeJpegRows = (input: MemoryStreamBytes, options: DecodeJpegOpti
 /** decodeJpegRows over a byte view the library made, such as a SpanView that reads data in a source read in pages a page at a time as the decoder reaches it, so that no page after the one that holds the EOI marker is read (ITU-T T.81 (1992), B.2.1). */
 export const decodeViewRows = (data: ByteView, options: DecodeJpegOptions, scaleOf?: JpegScaleChooser): RowByRowJpeg => {
   const jpeg = decodeWith(data, options, true, scaleOf);
-  const band = bands.get(jpeg);
-  return { jpeg, bandBytes: band?.bytes ?? 0, bandRows: band?.rows ?? 1 };
+  return { jpeg, ...(bands.get(jpeg) ?? { bandBytes: 0, bandRows: 1, passed: { error: undefined } }) };
 };

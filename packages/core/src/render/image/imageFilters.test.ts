@@ -51,6 +51,12 @@ const damagedWarning = (rows: 'partial' | 'placeholder', reason?: string): Damag
   return reason === undefined ? { kind: 'image-damaged', detail } : { kind: 'image-damaged', detail, reason };
 };
 
+// The warning of image /Im1 drawn whole though its JPEG's data, or that of the mask `mask` names, holds bytes no block codes.
+const passedOver = (mask: string): DamagedWarning => {
+  const detail: unknown = expect.stringContaining(`image /Im1 (100 0 R) is damaged: ${mask}invalid JPEG: its data holds bytes that none of its blocks codes`);
+  return { kind: 'image-damaged', detail, reason: 'image-invalid' };
+};
+
 const hex = (bytes: Uint8Array): string => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 
 // ISO 32000-1:2008, 7.4.3: each group of four bytes as five base-85 digits from '!', a group of four zeros as 'z', and a final group of n bytes, padded with zeros, as its first n + 1 digits; '~>' ends the data.
@@ -232,10 +238,44 @@ describe('damaged data', () => {
     it.each([
       // ICC.1:2022, Annex B.4: chunk 1 of 2, with no chunk 2.
       ['an ICC profile whose second chunk is missing', dcJpeg({ ...CUT_IMAGE, before: [segment(0xe2, [...text('ICC_PROFILE\0'), 1, 2, 7])] })],
+      // The blocks' codes end after 60 bits, so the last 4 bits of the 8 entropy-coded bytes are pad bits.
+      ['pad bits of 0 after its last block', Uint8Array.of(...CUT_JPEG.subarray(0, 156), (CUT_JPEG[156] ?? 0) & 0xf0, 0xff, 0xd9)],
     ])('draws a JPEG with %s whole and with no warning, since its samples do not depend on it', (_name, data) => {
       const page = drawJpeg(data);
       expect([...page.rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)));
       expect(page.warnings).toStrictEqual([]);
+    });
+
+    const TRAILED_JPEG = Uint8Array.of(...CUT_JPEG.subarray(0, 157), 0, 0, 0xff, 0xd9);
+    it('draws a JPEG with bytes after its last block whole, with a warning that names them', () => {
+      const page = drawJpeg(TRAILED_JPEG);
+      expect([...page.rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)));
+      expect(page.warnings).toStrictEqual([passedOver('')]);
+    });
+
+    it.each([
+      ['its size', 16, 24],
+      ['another size', 1, 1],
+    ])('draws an image of %s under a JPEG soft mask with bytes after its last block, with a warning that names the mask', (_name, width, height) => {
+      const masked = (mask: Uint8Array) =>
+        renderImagePage({
+          width: 16,
+          height: 24,
+          content: '16 0 0 24 0 0 cm /Im1 Do',
+          objects: [
+            imageObject(
+              100,
+              `/Width ${String(width)}/Height ${String(height)}/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R`,
+              new Uint8Array(width * height).fill(90),
+            ),
+            imageObject(101, '/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode', mask),
+          ],
+        });
+      const whole = masked(CUT_JPEG);
+      const page = masked(TRAILED_JPEG);
+      expect([whole.rgba[3], whole.warnings]).toStrictEqual([148, []]);
+      expect([...page.rgba]).toStrictEqual([...whole.rgba]);
+      expect(page.warnings).toStrictEqual([passedOver('its soft mask: ')]);
     });
 
     it('draws the placeholder for a progressive JPEG cut inside its scan, since its rows come only after its last scan', () => {
