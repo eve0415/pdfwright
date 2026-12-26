@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { hasVerticalAlternate } from './verticalAlternates.ts';
+import { hasVerticalAlternate } from './transformedOrientation.ts';
 
 const alternates = (text: string): Array<boolean> => Array.from(text, character => hasVerticalAlternate(character.codePointAt(0) ?? 0));
 

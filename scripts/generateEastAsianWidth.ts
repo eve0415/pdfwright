@@ -1,4 +1,4 @@
-// Writes packages/core/src/inspect/text/eastAsianWidth.ts from the Unicode Character Database file EastAsianWidth.txt.
+// Writes packages/core/src/unicode/eastAsianWidth.ts from the Unicode Character Database file EastAsianWidth.txt.
 // Run with: node scripts/generateEastAsianWidth.ts <directory holding EastAsianWidth.txt, which scripts/unicodeData.ts pins>
 
 import { writeFile } from 'node:fs/promises';
@@ -7,7 +7,7 @@ import path from 'node:path';
 import { SOURCES, dataLines, header, inputDirectory, joinedRanges, readSource } from './unicodeData.ts';
 
 const SCRIPT = path.basename(import.meta.filename);
-const OUTPUT = path.join(import.meta.dirname, '../packages/core/src/inspect/text/eastAsianWidth.ts');
+const OUTPUT = path.join(import.meta.dirname, '../packages/core/src/unicode/eastAsianWidth.ts');
 
 const main = async (): Promise<void> => {
   const text = await readSource(inputDirectory(SCRIPT), SOURCES.eastAsianWidth);

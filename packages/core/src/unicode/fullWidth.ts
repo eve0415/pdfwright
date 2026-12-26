@@ -1,6 +1,5 @@
-import { rangeTable } from '../../unicode/rangeTable.ts';
-
 import { FULL_WIDTH_OR_WIDE } from './eastAsianWidth.ts';
+import { rangeTable } from './rangeTable.ts';
 
 const inRange = rangeTable(FULL_WIDTH_OR_WIDE, () => true);
 

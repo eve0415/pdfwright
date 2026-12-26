@@ -1,5 +1,4 @@
-import { rangeTable } from '../../unicode/rangeTable.ts';
-
+import { rangeTable } from './rangeTable.ts';
 import { TRANSFORMED_VERTICAL_ORIENTATION } from './verticalOrientation.ts';
 
 const inRange = rangeTable(TRANSFORMED_VERTICAL_ORIENTATION, () => true);
