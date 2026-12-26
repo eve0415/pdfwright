@@ -13,7 +13,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { pt } from '../length/length.ts';
-import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
+import { DEFAULT_FRACTION_SCALE } from '../number/formatNumber.ts';
 import { dictionaryOf, latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
@@ -614,15 +614,14 @@ const pageUsesTransparency = ({ internals, opaqueAnnots }: PageScan, page: Loade
   return false;
 };
 
-const scale = 10 ** DEFAULT_FRACTION_DIGITS;
 // The writer keeps DEFAULT_FRACTION_DIGITS decimals, so an edge copied from a box written with more digits is rounded towards the inside of that box.
 const roundUp = (value: number): number => {
-  const scaled = Math.round(value * scale);
-  return (scaled / scale < value ? scaled + 1 : scaled) / scale;
+  const scaled = Math.round(value * DEFAULT_FRACTION_SCALE);
+  return (scaled / DEFAULT_FRACTION_SCALE < value ? scaled + 1 : scaled) / DEFAULT_FRACTION_SCALE;
 };
 const roundDown = (value: number): number => {
-  const scaled = Math.round(value * scale);
-  return (scaled / scale > value ? scaled - 1 : scaled) / scale;
+  const scaled = Math.round(value * DEFAULT_FRACTION_SCALE);
+  return (scaled / DEFAULT_FRACTION_SCALE > value ? scaled - 1 : scaled) / DEFAULT_FRACTION_SCALE;
 };
 
 const defaultTrim = (boxes: EffectiveBoxes, index: number): readonly [number, number, number, number] => {
