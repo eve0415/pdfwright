@@ -145,6 +145,25 @@ describe('cross-reference section chains', () => {
     expect(corrected.warnings.map(warning => warning.code)).toStrictEqual(['startxref-corrected']);
   });
 
+  it('ends a Prev cycle that leaves out the newest section, through offsets that stand before their sections by white space', () => {
+    const pdf = buildPdf([
+      { xref: 'classic', objects: [catalog, pages], trailer: '/Root 1 0 R/Prev 000000' },
+      { xref: 'classic', objects: [{ number: 3, body: '(middle)' }], trailer: '/Root 1 0 R' },
+      { xref: 'classic', objects: [{ number: 3, body: '(newest)' }], trailer: '/Root 1 0 R' },
+    ]);
+    const [oldest = 0, middle = 0, newest = 0] = pdf.sections;
+    // The oldest section's Prev points at the middle one and the middle one's at the oldest, each at the line end before the section, written in the digits already there so that no offset moves.
+    const targets = [middle - 1, oldest - 1, middle - 1];
+    let index = 0;
+    const cyclic = pdf.text.replaceAll(/\/Prev (\d+)/gu, (_, digits: string) => `/Prev ${String(targets[index++]).padStart(digits.length, '0')}`);
+    // A chain that did not end would be refused at this allowance rather than read for ever.
+    const { chain, warnings } = withOperation([], { maxProcessedBytes: 1_000_000, maxImageBytes: 0 }, () => chainOf(latin1Bytes(cyclic)));
+    expect([chain.sections.map(({ section }) => section.offset), warnings.map(warning => warning.code)]).toStrictEqual([
+      [newest, middle, oldest],
+      ['prev-cycle'],
+    ]);
+  });
+
   it('parses the dictionary of each cross-reference stream section once to find it and once to read it', () => {
     // 1000 more integers in each of the two dictionaries, a parse of which charges 128 for each and 1 for each of its 2 bytes.
     expect(chargedWithArrays(2000) - chargedWithArrays(1000)).toBe(2 * 2 * 1000 * (128 + 2));
