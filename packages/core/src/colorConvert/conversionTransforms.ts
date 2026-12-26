@@ -3,12 +3,31 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { createColorTransform } from '../color/createColorTransform.ts';
+import { operationKey } from '../operation/operation.ts';
 
-/** The most transforms one conversion keeps at a time, dropping the least recently used: an RGB-to-CMYK transform holds a 512 KiB row cache, so a document naming many distinct sources cannot make the cache hold more than 16 MiB of them. */
+/** The most transforms one conversion keeps at a time, dropping the least recently used: an RGB-to-CMYK transform holds a 512 KiB row cache once it has converted an 8-bit row, so a document naming many distinct sources cannot make the cache hold more than 16 MiB of them. */
 const MAX_CONVERSION_TRANSFORMS = 32;
 
-/** The transforms of each conversion in progress, by the options object that conversion created; a call outside one builds its own transform. */
+/** The transforms of each conversion in progress, by the options object that conversion created. */
 const conversions = new WeakMap<RewriteColorOptions, Map<string, ColorTransform>>();
+
+/** The transforms of each operation outside a conversion, such as the save that produces the images a conversion replaced, for the options it asked for last. */
+const operations = new WeakMap<WeakKey, { readonly options: RewriteColorOptions; readonly transforms: Map<string, ColorTransform> }>();
+
+/** The transforms kept for `options` where the call runs, or undefined outside both a conversion and an operation. */
+const keptTransforms = (options: RewriteColorOptions): Map<string, ColorTransform> | undefined => {
+  const conversion = conversions.get(options);
+  const operation = operationKey();
+  if (conversion !== undefined || operation === undefined) {
+    return conversion;
+  }
+  let kept = operations.get(operation);
+  if (kept?.options !== options) {
+    kept = { options, transforms: new Map() };
+    operations.set(operation, kept);
+  }
+  return kept.transforms;
+};
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -44,7 +63,7 @@ export const withConversionTransforms = <Result>(options: RewriteColorOptions, r
   }
 };
 
-/** The transform from `source` to the options' output profile under `intent` and the options' black-point compensation and lut8 encoding, shared within a conversion that `withConversionTransforms` scopes. */
+/** The transform from `source` to the options' output profile under `intent` and the options' black-point compensation and lut8 encoding, shared within a conversion that `withConversionTransforms` scopes, and outside one within the running operation; a call outside both builds its own. A stream producer asks for its transform when it runs rather than keeping one, so that the document holds none until it is saved. */
 export const conversionTransform = (options: RewriteColorOptions, source: ColorSource, intent: RenderingIntent): ColorTransform => {
   const build = (): ColorTransform =>
     createColorTransform(source, options.outputProfile, {
@@ -52,7 +71,7 @@ export const conversionTransform = (options: RewriteColorOptions, source: ColorS
       blackPointCompensation: options.blackPointCompensation !== false,
       lut8LabEncoding: options.lut8LabEncoding ?? 'icc',
     });
-  const transforms = conversions.get(options);
+  const transforms = keptTransforms(options);
   if (transforms === undefined) {
     return build();
   }

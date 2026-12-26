@@ -16,10 +16,10 @@ export const createRowConverters = (
 ): RowConverters => {
   const inputPixel = new Float64Array(inputChannels);
   const outputPixel = new Float64Array(outputChannels);
-  // A direct-mapped RGB8→CMYK8 cache uses 65,536 keys and 65,536 packed outputs, 512 KiB total.
-  const keys = inputChannels === 3 && outputChannels === 4 ? new Uint32Array(65_536) : undefined;
-  const packed = keys === undefined ? undefined : new Uint32Array(65_536);
-  keys?.fill(0xff_ff_ff_ff);
+  // A direct-mapped RGB8→CMYK8 cache uses 65,536 keys and 65,536 packed outputs, 512 KiB total, made for the first row so that converters that convert no 8-bit row hold none of it.
+  const caches = inputChannels === 3 && outputChannels === 4;
+  let keys: Uint32Array | undefined;
+  let packed: Uint32Array | undefined;
 
   const validate = (inputLength: number, outputLength: number, pixels: number): void => {
     if (!Number.isSafeInteger(pixels) || pixels < 0 || pixels * inputChannels > inputLength || pixels * outputChannels > outputLength) {
@@ -45,6 +45,10 @@ export const createRowConverters = (
   return {
     convertRow8(input, output, pixels) {
       validate(input.length, output.length, pixels);
+      if (caches && keys === undefined) {
+        keys = new Uint32Array(65_536).fill(0xff_ff_ff_ff);
+        packed = new Uint32Array(65_536);
+      }
       for (let pixel = 0; pixel < pixels; pixel++) {
         const source = pixel * inputChannels;
         const destination = pixel * outputChannels;
