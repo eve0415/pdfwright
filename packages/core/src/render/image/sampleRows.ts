@@ -38,17 +38,15 @@ export const undecodableFilter = (filters: ReadonlyArray<string>): string | unde
   return undefined;
 };
 
-/** What decoding a sample stream gives: its rows, top first, each `rowBytes(width, channels, bits)` bytes of packed samples valid until the next step, or the filter that cannot be decoded. */
-export type SampleRows =
-  | {
-      readonly kind: 'rows';
-      readonly width: number;
-      readonly height: number;
-      readonly channels: number;
-      readonly bits: number;
-      readonly rows: Iterator<Uint8Array, unknown>;
-    }
-  | { readonly kind: 'undecodable'; readonly filter: string };
+/** What decoding a sample stream gives: its rows, top first, each `rowBytes(width, channels, bits)` bytes of packed samples valid until the next step. */
+export interface SampleRows {
+  readonly kind: 'rows';
+  readonly width: number;
+  readonly height: number;
+  readonly channels: number;
+  readonly bits: number;
+  readonly rows: Iterator<Uint8Array, unknown>;
+}
 
 /** The cells an image is reduced onto along each of its axes. */
 export interface ReducedCells {
@@ -156,30 +154,22 @@ const producedChunks = function* (produce: StreamProducer, declared: number, mem
 };
 
 /**
- * Decodes the rows of one sample stream as they are read, inside the running operation, charging first the stream's declared size to the image budget, once per operation, and its encoded bytes to the processed-bytes meter, which the stream decoding charges itself for the filters before DCTDecode:
+ * Decodes the rows of one sample stream as they are read, inside the running operation, its filter chain one every filter of which can be decoded (undecodableFilter, which readImageEntries applies to an image and its mask), charging first the stream's declared size to the image budget, once per operation, and its encoded bytes to the processed-bytes meter, which the stream decoding charges itself for the filters before DCTDecode:
  * - no filter: rows cut from the data;
  * - a lone FlateDecode without a predictor: inflated once as rows are read, each inflated chunk charged to the processed-bytes meter as it is made, and no row read past the last one asked for;
  * - DCTDecode, alone or after other filters, which are decoded whole first within the document's maxDecodedBytes, charged as the stream decoding charges, since the JPEG decoder reads its data whole; data alone in a source read in pages across pages is read a page at a time instead, keeping the two pages read last and reading none after the one that holds the EOI marker, its scans read again from the first one's start for the rows, which reads again the pages from there to the last scan's end that it no longer keeps: through decodeJpeg, at the scale jpegScaleOf picks for `cells` once its frame header is read, with DecodeParms ColorTransform, row by row, holding one MCU row, which is reserved against `memory`, and its coefficients, which `maxCoefficientBytes` bounds, with no bound on its samples, which are not held; each MCU row's output rows are charged before it is decoded, and a frame that keeps its coefficients is charged its coefficient bytes for each scan before its first row;
  * - any other chain of the stream filters, a lone FlateDecode with a PNG or TIFF predictor (ISO 32000-1:2008, 7.4.4.4) among them: decoded as chunks by streamedChunks as rows are read, each filter's and predictor's output charged to the processed-bytes meter as it is made, its stages' buffers reserved against `memory`, and no row read past the last one asked for, with no bound on its decoded size, which is not held; more than MAX_FILTER_STAGES filters that decode throw ResourceLimitError `render-filter-stages` at the first row, and, unless `predictorRows` is `any`, a predictor row longer than the image row ResourceLimitError `predictor-row-bytes` before its stage reads its input;
  * - data a producer generates (SampleStream `produce`), which a colour conversion encodes with FlateDecode: decoded as chunks as it is generated, whatever its chain of stream filters, neither it nor its output held whole, charged and reserved as `producedChunks` says, the coefficients of a JPEG it converts bounded by `maxCoefficientBytes` before it starts;
- * - JPXDecode, JBIG2Decode, CCITTFaxDecode or a filter this library does not implement: `undecodable`.
  * Data that ends before the declared rows, encoded data that ends inside an element included except in the filters before DCTDecode, which are decoded whole, throws ParseError `image-truncated` at the length decoded; a decoder's other errors and limits propagate.
  */
 export const openSampleRows = (document: DocumentInternals, stream: SampleStream, options: SampleRowsOptions): SampleRows => {
   const { filters } = stream;
   const deref: Deref = value => (value?.kind === 'reference' ? document.objects.deref(value) : value);
-  const undecodable = undecodableFilter(filters.map(({ name }) => name));
-  if (undecodable !== undefined) {
-    return { kind: 'undecodable', filter: undecodable };
-  }
-  const dct = filters.findIndex(({ name }) => name === 'DCTDecode');
-  if (dct >= 0) {
-    const filter = filters[dct];
-    if (dct !== filters.length - 1 || filter === undefined) {
-      return { kind: 'undecodable', filter: 'DCTDecode' };
-    }
+  // DCTDecode can only be the last filter of a chain that can be decoded.
+  const filter = filters.at(-1);
+  if (filter?.name === 'DCTDecode') {
     const meter = currentMeter();
-    if (dct === 0) {
+    if (filters.length === 1) {
       chargeImageRead({ image: stream.key, declared: options.declared, encoded: stream.data });
       return jpegRowsOf(stream.data, filter, document, options, deref);
     }

@@ -89,11 +89,13 @@ type Failure =
     }
   | { readonly kind: 'partial'; readonly why: string; readonly reason: RenderWarningReason | undefined; readonly mask?: boolean };
 
+type Placeholder = Extract<Failure, { readonly kind: 'placeholder' }>;
+
 // Whether a failure is a limit that bounds one image, which ends the reading of the image and its mask at once.
 const endsAll = (failure: Failure): boolean => failure.kind === 'placeholder' && failure.warning === 'image-over-limit';
 
 // A failure as it is reported beside the placeholder, which draws none of the rows read before damage.
-const asPlaceholder = (failure: Failure): Failure => (failure.kind === 'partial' ? { ...failure, kind: 'placeholder', warning: 'image-damaged' } : failure);
+const asPlaceholder = (failure: Failure): Placeholder => (failure.kind === 'partial' ? { ...failure, kind: 'placeholder', warning: 'image-damaged' } : failure);
 
 // How one image's error changes what is drawn, or undefined when it does not: a limit that bounds one image gives the placeholder, damage the rows read before it or else the placeholder, a filter or feature that cannot be decoded the placeholder, and every other error, the image budget and the processed-bytes meter among them, propagates.
 const outcomeOf = (error: unknown, rowsRead: number): Failure | undefined => {
@@ -113,10 +115,14 @@ const outcomeOf = (error: unknown, rowsRead: number): Failure | undefined => {
 };
 
 // What a mask's data came to, its detail naming the mask.
-const ofMask = (failure: Failure, mask: MaskPlan): Failure => ({ ...failure, why: `${maskWords(mask.image.kind)}: ${failure.why}`, mask: true });
+const ofMask = <Found extends Failure>(failure: Found, mask: MaskPlan): Found => ({
+  ...failure,
+  why: `${maskWords(mask.image.kind)}: ${failure.why}`,
+  mask: true,
+});
 
 // Opens a mask's stream as open does, or gives what an error opening it, such as a FlateDecode stream inflated whole, came to, its detail naming the mask.
-const openMask = (page: PageRender, mask: MaskPlan, fromDevice: Matrix, eighthAllowed = true): SampleRows | Failure => {
+const openMask = (page: PageRender, mask: MaskPlan, fromDevice: Matrix, eighthAllowed = true): SampleRows | Placeholder => {
   const { image } = mask;
   try {
     return open(page, image.stream, fromDevice, image.width, image.height, 1, image.bitsPerComponent, eighthAllowed);
@@ -125,7 +131,7 @@ const openMask = (page: PageRender, mask: MaskPlan, fromDevice: Matrix, eighthAl
     if (found === undefined) {
       throw error;
     }
-    return ofMask(found, mask);
+    return ofMask(asPlaceholder(found), mask);
   }
 };
 
@@ -666,10 +672,7 @@ const drawCovered = (
   // A colour key is compared with the raw samples (8.9.6.4) and an index selects its colour alone (8.6.6.3), so neither takes the mean of a block, which an eighth of the size gives.
   const eighthAllowed = !matted && plan.colourKey === undefined && space?.readsIndices !== true;
   const source = open(page, description.stream, fromDevice, description.width, description.height, channels, description.bitsPerComponent, eighthAllowed);
-  if (source.kind === 'undecodable') {
-    return refuse({ kind: 'placeholder', warning: 'image-not-drawn', why: `its ${source.filter} filter is not decoded`, reason: undefined });
-  }
-  let maskSource: Extract<SampleRows, { readonly kind: 'rows' }> | undefined;
+  let maskSource: SampleRows | undefined;
   try {
     const grid = gridOf(fromDevice, part.band, source.width, source.height);
     if (!exact(grid, source.width, source.height)) {
@@ -683,16 +686,8 @@ const drawCovered = (
     // A mask of the image's size is read row by row with it, so that its alpha weights the colours averaged and its Matte can be removed; a mask of another size, or one a JPEG's eighth scale gives another size, is reduced onto its own grid afterwards. A mask of the image's size that cannot be opened draws the placeholder before any row of the image is read.
     if (mask !== undefined && mask.image.width === description.width && mask.image.height === description.height) {
       const opened = openMask(page, mask, fromDevice, !matted);
-      if (opened.kind === 'partial' || opened.kind === 'placeholder') {
-        return refuse(asPlaceholder(opened));
-      }
-      if (opened.kind === 'undecodable') {
-        return refuse({
-          kind: 'placeholder',
-          warning: 'image-not-drawn',
-          why: `${maskWords(mask.image.kind)}'s ${opened.filter} filter is not decoded`,
-          reason: undefined,
-        });
+      if (opened.kind === 'placeholder') {
+        return refuse(opened);
       }
       // A mask whose rows part from the image's is reduced onto its own grid afterwards, read from this opening, so that its data is read and charged once. Until then it is held as the lock-step mask is held while the image is read, and has read no row. A JPEG mask opened at full scale for its Matte, which rows that part cannot remove, is closed instead and opened again below, its frame read a second time and charged again, where it may be decoded at an eighth of its size.
       maskSource = matted && isJpeg(mask.image.stream) && (opened.width !== source.width || opened.height !== source.height) ? undefined : opened;
@@ -702,7 +697,7 @@ const drawCovered = (
     }
     const lockStep = maskSource !== undefined && maskSource.width === source.width && maskSource.height === source.height ? maskSource : undefined;
     // A mask reduced onto its own grid is read after the image's rows, but a JPEG mask is opened here, which reads its headers alone, since its rows are its frame's, whatever its dictionary says.
-    let separate: SampleRows | Failure | undefined = maskSource;
+    let separate: SampleRows | Placeholder | undefined = maskSource;
     if (separate === undefined && mask !== undefined && isJpeg(mask.image.stream)) {
       separate = openMask(page, mask, fromDevice);
       maskSource = separate.kind === 'rows' ? separate : undefined;
@@ -834,8 +829,8 @@ const maskReader = (columns: Span, bits: number, mask: MaskPlan, what: string): 
 const readColour = (
   page: PageRender,
   plan: ImagePlan,
-  source: Extract<SampleRows, { readonly kind: 'rows' }>,
-  lockStep: Extract<SampleRows, { readonly kind: 'rows' }> | undefined,
+  source: SampleRows,
+  lockStep: SampleRows | undefined,
   plane: ColourPlane,
   reading: ColourReading,
 ): ReadonlyArray<Failure> => {
@@ -950,24 +945,13 @@ const readMask = (
   fromDevice: Matrix,
   mask: MaskPlan,
   plane: Plane,
-  opened: SampleRows | Failure | undefined,
+  opened: SampleRows | Placeholder | undefined,
   draw: boolean,
 ): Failure | undefined => {
   // A mask of another size than its image that is not a JPEG is opened here.
   const source = opened ?? openMask(page, mask, fromDevice);
-  if (source.kind === 'partial') {
-    return { ...source, kind: 'placeholder', warning: 'image-damaged' };
-  }
   if (source.kind === 'placeholder') {
     return source;
-  }
-  if (source.kind === 'undecodable') {
-    return {
-      kind: 'placeholder',
-      warning: 'image-not-drawn',
-      why: `${maskWords(mask.image.kind)}'s ${source.filter} filter is not decoded`,
-      reason: undefined,
-    };
   }
   try {
     const { grid, cells } = plane;
