@@ -7,12 +7,10 @@ import { byteAt, byteView } from '../object/spanView.ts';
 import { eachStreamSpan, isSourceStreamBytes } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
-const GROUP_PLACES = [16_777_216, 65_536, 256, 1];
-
-/** Writes the first `count` of the four bytes of a group's value, most significant first (ISO 32000-1:2008, 7.4.3). */
+/** Writes the first `count` of the four bytes of a group's value, at most 2^32 - 1, most significant first (ISO 32000-1:2008, 7.4.3). */
 export const writeAscii85Group = (output: Pick<BoundedOutput, 'push'>, value: number, count: number): void => {
   for (let index = 0; index < count; index++) {
-    output.push(Math.floor(value / (GROUP_PLACES[index] ?? 1)) % 256);
+    output.push((value >>> (24 - 8 * index)) & 0xff);
   }
 };
 
