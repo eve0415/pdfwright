@@ -31,11 +31,12 @@ import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { decodeTextString } from '../metadata/documentInfo.ts';
 import { copyDictionaryWith, copyDirectWith } from '../object/cloneObject.ts';
-import { dictionaryOf, latin1, nameOf, numberOf, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameEquals, nameOf, numberOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { isSourceStreamBytes, streamBytesFromSpans, streamDescriptorBytes, streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_COPY_LIMITS, ValueWalk } from '../object/valueWalk.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter, withinBudget } from '../operation/operation.ts';
 
 import { preparePageCopy } from './copyPage.ts';
@@ -217,13 +218,21 @@ const deref = (page: Copies, value: PdfDirectObject | undefined): PdfDirectObjec
 
 const enabled = (value: PdfDirectObject | undefined): boolean => value?.kind === 'boolean' && value.value;
 
-const blends = (page: Copies, value: PdfDirectObject | undefined): boolean => {
+const blendsAs = (mode: PdfDirectObject | undefined): boolean => mode?.kind === 'name' && !nameEquals(mode, 'Normal') && !nameEquals(mode, 'Compatible');
+
+// Whether a BM entry names a mode that blends; `known` keeps the answer for each array, which any number of graphics states can name.
+const blends = (page: Copies, value: PdfDirectObject | undefined, known: Map<ReadonlyArray<PdfDirectObject>, boolean>): boolean => {
   const mode = deref(page, value);
-  const modes = mode?.kind === 'array' ? mode.items : [mode];
-  return modes.some(item => {
-    const name = nameOf(deref(page, item));
-    return name !== undefined && name !== 'Normal' && name !== 'Compatible';
-  });
+  if (mode?.kind !== 'array') {
+    return blendsAs(mode);
+  }
+  let answer = known.get(mode.items);
+  if (answer === undefined) {
+    chargeItems(mode.items.length);
+    answer = mode.items.some(item => blendsAs(deref(page, item)));
+    known.set(mode.items, answer);
+  }
+  return answer;
 };
 
 interface Features {
@@ -247,6 +256,9 @@ const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefin
   const pending: Array<PdfDirectObject | undefined> = [...roots];
   const visited = new Set<number>();
   const colorants = new Map<string, Uint8Array>();
+  // The names arrays and name objects read for colorants, and the answers for the BM arrays, each read once however many spaces or graphics states name it.
+  const namesRead = new Set<PdfDirectObject | ReadonlyArray<PdfDirectObject>>();
+  const blendArrays = new Map<ReadonlyArray<PdfDirectObject>, boolean>();
   let transparency = false;
   let overprint = false;
   let membership = false;
@@ -254,30 +266,31 @@ const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefin
   const layers = new Set<number | undefined>();
   const scan = (entries: PdfDictionaryEntries, isStream: boolean, id?: number): void => {
     const entry = (name: Uint8Array): PdfDirectObject | undefined => deref(page, entries.get(name));
-    const type = nameOf(entry(TYPE));
-    membership ||= type === 'OCMD';
-    expression ||= type === 'OCMD' && entries.has(key('VE'));
-    if (type === 'OCG') {
+    const type = entry(TYPE);
+    const isMembership = nameEquals(type, 'OCMD');
+    membership ||= isMembership;
+    expression ||= isMembership && entries.has(key('VE'));
+    if (nameEquals(type, 'OCG')) {
       layers.add(id);
     }
     // ISO 32000-1:2008, Tables 58, 89, 95 and 147: graphics states, images and nested forms can introduce transparency.
     if (isStream) {
-      const subtype = nameOf(entry(SUBTYPE));
+      const subtype = entry(SUBTYPE);
       transparency ||=
-        subtype === 'Image' &&
+        nameEquals(subtype, 'Image') &&
         ((entry(key('SMask'))?.kind ?? 'null') !== 'null' ||
           // SMask is a stream reference; deref only resolves direct objects.
           entries.get(key('SMask'))?.kind === 'reference' ||
           (numberOf(entry(key('SMaskInData'))) ?? 0) > 0);
       const group = entry(GROUP);
-      transparency ||= subtype === 'Form' && group?.kind === 'dictionary' && nameOf(deref(page, group.entries.get(S))) === 'Transparency';
+      transparency ||= nameEquals(subtype, 'Form') && group?.kind === 'dictionary' && nameEquals(deref(page, group.entries.get(S)), 'Transparency');
     } else {
       const mask = entry(key('SMask'));
       transparency ||=
-        blends(page, entries.get(key('BM'))) ||
+        blends(page, entries.get(key('BM')), blendArrays) ||
         (numberOf(entry(key('CA'))) ?? 1) < 1 ||
         (numberOf(entry(key('ca'))) ?? 1) < 1 ||
-        (mask !== undefined && mask.kind !== 'null' && nameOf(mask) !== 'None');
+        (mask !== undefined && mask.kind !== 'null' && !nameEquals(mask, 'None'));
       overprint ||= enabled(entry(key('OP'))) || enabled(entry(key('op')));
     }
     // Both indirect and direct resource dictionaries can carry these values.
@@ -287,7 +300,8 @@ const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefin
   };
   const addColorant = (value: PdfDirectObject | undefined): void => {
     const name = deref(page, value);
-    if (name?.kind === 'name') {
+    if (name?.kind === 'name' && !namesRead.has(name)) {
+      namesRead.add(name);
       colorants.set(latin1(name.bytes), name.bytes);
     }
   };
@@ -314,12 +328,14 @@ const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefin
       scan(value.entries, false);
     } else if (value.kind === 'array') {
       // ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5: the second entry names the Separation or DeviceN colorants.
-      const kind = nameOf(deref(page, value.items[0]));
-      if (kind === 'Separation') {
+      const family = deref(page, value.items[0]);
+      if (nameEquals(family, 'Separation')) {
         addColorant(value.items[1]);
-      } else if (kind === 'DeviceN') {
+      } else if (nameEquals(family, 'DeviceN')) {
         const names = deref(page, value.items[1]);
-        if (names?.kind === 'array') {
+        if (names?.kind === 'array' && !namesRead.has(names.items)) {
+          namesRead.add(names.items);
+          chargeItems(names.items.length);
           for (const name of names.items) {
             addColorant(name);
           }

@@ -1476,6 +1476,49 @@ describe('placePage counts every read of an object it does not copy', () => {
   });
 });
 
+// `holders` entries of a resource category, each naming the array of `members` through object 7. Every spelling a placement reads has a twin of the same length that it does not.
+const sharing = (category: string, entry: string, member: string, holders: number, members: number): Uint8Array =>
+  makePdf(`/Resources<</${category}<<${Array.from({ length: holders }, (_, index) => `/R${String(index)} ${entry}`).join('')}>>>>`, [
+    { number: 7, body: `[${`${member} `.repeat(members)}]` },
+    { number: 8, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/AAAAAA+F>>' },
+  ]);
+
+describe('placePage reads an array many resources share', () => {
+  it.each([
+    ['BM', 'ExtGState', '<</BM 7 0 R>>', '<</XM 7 0 R>>', '/Normal'],
+    ['a DeviceN names array', 'ColorSpace', '[/DeviceN 7 0 R/DeviceCMYK null]', '[/DeviceX 7 0 R/DeviceCMYK null]', '/Gold'],
+    [
+      'DescendantFonts',
+      'Font',
+      '<</Type/Font/Subtype/Type0/BaseFont/F/DescendantFonts 7 0 R>>',
+      '<</Type/Font/Subtype/Type0/BaseFont/F/DescendantFontX 7 0 R>>',
+      '8 0 R',
+    ],
+  ])('charges each item of %s once however many entries name the array', (_, category, entry, twin, member) => {
+    const charged = (holders: number, members: number): number =>
+      probe(sharing(category, entry, member, holders, members)).charge - probe(sharing(category, twin, member, holders, members)).charge;
+    expect([charged(1, 40), charged(9, 40), charged(9, 100)]).toStrictEqual([128 * 40, 128 * 40, 128 * 100]);
+  });
+
+  it('gives the fonts that share an array of descendant fonts one subset tag', () => {
+    const source = loadDocument(
+      makePdf('/Resources<</Font<</A 5 0 R/B 6 0 R>>>>', [
+        { number: 5, body: '<</Type/Font/Subtype/Type0/BaseFont/AAAAAA+F/DescendantFonts 7 0 R>>' },
+        { number: 6, body: '<</Type/Font/Subtype/Type0/BaseFont/BBBBBB+F/DescendantFonts 7 0 R>>' },
+        { number: 7, body: '[8 0 R 9 0 R]' },
+        { number: 8, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/CCCCCC+F>>' },
+        { number: 9, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/DDDDDD+F>>' },
+      ]),
+    );
+    const saved = drawn(source)
+      .save()
+      .chunks.map(chunk => latin1Text(chunk))
+      .join('');
+    const names = Array.from(saved.matchAll(/\/BaseFont\/(\w+\+F)/gu), ([, name]) => name);
+    expect([names.length, new Set(names).size]).toStrictEqual([4, 1]);
+  });
+});
+
 // The number of channels two renderings of one size differ in.
 const differing = (left: Uint8ClampedArray, right: Uint8ClampedArray): number =>
   left.reduce((count, value, index) => count + (value === right[index] ? 0 : 1), 0);

@@ -27,6 +27,7 @@ import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { copySourceSpans, heldContiguousBytes, isSourceStreamBytes } from '../object/streamBytes.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter, withinBudget } from '../operation/operation.ts';
 
 import { copyLookup, placementHostFor, placementHostOf } from './placementHost.ts';
@@ -1305,7 +1306,7 @@ const retagged = (name: Extract<PdfDirectObject, { kind: 'name' }>, tag: string)
 
 /**
  * The tag holders grouped by font: a font with its descendant fonts, their descriptors and the name objects they hold their names in, joined through FontDescriptor, DescendantFonts, BaseFont and FontName (ISO 32000-1:2008, Tables 117 and 121) whether each is an object of its own or a direct value, with a union of sets.
- * `direct` lists the font dictionaries and descriptors the walk found as direct values. The groups and their holders are in walk order; each font node is charged once, and the work is linear in the nodes.
+ * `direct` lists the font dictionaries and descriptors the walk found as direct values. The groups and their holders are in walk order; each font node is charged once, as is each item of an array of descendant fonts however many fonts name it, and the work is linear in both.
  */
 const fontGroups = (edited: ObjectReader, closure: Closure, direct: ReadonlyArray<FontNode>): Array<Array<TagHolder>> => {
   const nodes: Array<FontNode> = [];
@@ -1363,6 +1364,8 @@ const fontGroups = (edited: ObjectReader, closure: Closure, direct: ReadonlyArra
     return target?.kind === 'dictionary' ? ids.get(target.entries) : undefined;
   };
   const holders: Array<{ readonly holder: TagHolder; readonly id: number }> = [];
+  // The first font each array of descendant fonts lists, whose group holds the array's others once the array is read.
+  const listed = new Map<ReadonlyArray<PdfDirectObject>, number | undefined>();
   const meter = currentMeter();
   for (const [id, node] of nodes.entries()) {
     meter.charge(VALUE_WEIGHT);
@@ -1391,9 +1394,16 @@ const fontGroups = (edited: ObjectReader, closure: Closure, direct: ReadonlyArra
     const descendants = node.entries.get(DESCENDANT_FONTS);
     const array = descendants?.kind === 'array' ? descendants : closure.values[indexOf(descendants) ?? -1];
     if (array?.kind === 'array') {
-      for (const item of array.items) {
-        join(id, member(item));
+      if (!listed.has(array.items)) {
+        chargeItems(array.items.length);
+        const members = array.items.map(member).filter(font => font !== undefined);
+        const [first] = members;
+        for (const font of members) {
+          join(first ?? font, font);
+        }
+        listed.set(array.items, first);
       }
+      join(id, listed.get(array.items));
     }
   }
   // A name object several fonts hold their names in is one holder.
