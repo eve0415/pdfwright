@@ -8,10 +8,10 @@ import type { FillRuleState } from './writePath.ts';
 import { UnsupportedFeatureError } from '@pdfwright/core';
 
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
+import { neutralObject } from '../syntax/blendModeCodes.ts';
+import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
+import { escapeNativeString } from '../syntax/nativeString.ts';
 
-import { neutralObject } from './blendModeCodes.ts';
-import { formatNativeNumber } from './formatNativeNumber.ts';
-import { escapeNativeString } from './nativeString.ts';
 import { writeClipGroup, writeGroup } from './writeGroup.ts';
 import { writePath } from './writePath.ts';
 import { writeRaster } from './writeRaster.ts';

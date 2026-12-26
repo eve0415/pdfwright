@@ -13,9 +13,9 @@ import { coordinateNumber } from '../packages/illustrator/src/geometry/coordinat
 import { rulerOrigin } from '../packages/illustrator/src/model/canvas.ts';
 import { firstArtboard } from '../packages/illustrator/src/model/firstArtboard.ts';
 import { prepareDocument } from '../packages/illustrator/src/model/prepareDocument.ts';
-import { formatNativeNumber } from '../packages/illustrator/src/native/formatNativeNumber.ts';
 import { writeNative } from '../packages/illustrator/src/native/writeNative.ts';
 import { drawPage } from '../packages/illustrator/src/page/drawPage.ts';
+import { formatNativeNumber } from '../packages/illustrator/src/syntax/formatNativeNumber.ts';
 import {
   RAW_BLEND_CODES,
   artboardManualCheckModel,

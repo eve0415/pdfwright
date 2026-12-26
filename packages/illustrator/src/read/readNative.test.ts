@@ -6,8 +6,8 @@ import { ParseError, ResourceLimitError, UnsupportedFeatureError, pdfDate } from
 import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
-import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { writeNative } from '../native/writeNative.ts';
+import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
 import { MATRIX_PLACEMENTS, cornerRaster } from '../testing/matrixRasters.ts';
 import {
   artDictionary,

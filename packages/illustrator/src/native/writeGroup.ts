@@ -4,9 +4,9 @@ import type { NativeWriter } from './nativeWriter.ts';
 import type { FillRuleState } from './writePath.ts';
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
+import { blendModeCode, isCodedBlendMode } from '../syntax/blendModeCodes.ts';
+import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
 
-import { blendModeCode, isCodedBlendMode } from './blendModeCodes.ts';
-import { formatNativeNumber } from './formatNativeNumber.ts';
 import { fillRuleLine, writeNativeGeometry } from './writePath.ts';
 
 /** Whether the last `Xy` line written in the native stream is the neutral `0 1 0 0 0 Xy`, or another. */

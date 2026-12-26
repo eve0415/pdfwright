@@ -24,10 +24,10 @@ import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsuppor
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
 import { coordinateLength, coordinateNumber, writtenNumber } from '../geometry/coordinateNumber.ts';
 import { matrixCorners, singularMatrix } from '../geometry/rasterMatrix.ts';
-import { isCodedBlendMode, isUnconfirmedBlendMode } from '../native/blendModeCodes.ts';
-import { formatNativeNumber } from '../native/formatNativeNumber.ts';
-import { gradientRamp, radialRamp, linearVector } from '../native/gradientRamp.ts';
-import { rasterMatrix } from '../native/writeRaster.ts';
+import { isCodedBlendMode, isUnconfirmedBlendMode } from '../syntax/blendModeCodes.ts';
+import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
+import { gradientRamp, radialRamp, linearVector } from '../syntax/gradientRamp.ts';
+import { rasterWithoutArea } from '../syntax/rasterTokens.ts';
 
 import { ARTBOARD_LIMIT, matchesArtboard } from './artboardPages.ts';
 import { bleedSides } from './bleedSides.ts';
@@ -108,15 +108,6 @@ export const strokeStyleProblem = ({ miterLimit = 10, dash }: Pick<Stroke, 'mite
     return 'a positive dash length cannot round to 0';
   }
   return coordinateNumber(dash.phase) < 0 ? 'dash phase cannot be negative' : undefined;
-};
-
-/** Whether a raster of `size` pixels placed by `matrix` has no area: its 2×2 part is singular as given, or as the native copy writes it, whose first four tokens do not depend on the native origin. */
-export const rasterWithoutArea = (matrix: RasterMatrix, size: { readonly width: number; readonly height: number }): boolean => {
-  const tokens = rasterMatrix({ matrix }, size, 0);
-  // A token holds at most 15 significant digits, so the number it parses to prints as the token itself.
-  return (
-    singularMatrix([matrix[0], matrix[1], matrix[2], matrix[3]]) || singularMatrix([Number(tokens[0]), Number(tokens[1]), Number(tokens[2]), Number(tokens[3])])
-  );
 };
 
 /** The lowest and highest native coordinate on one axis of the Illustrator canvas, whose `CANVAS_SIZE` points the first artboard's size along that axis centres it in; a coordinate outside them is refused. */

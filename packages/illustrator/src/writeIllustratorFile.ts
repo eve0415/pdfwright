@@ -11,9 +11,9 @@ import { IllustratorValidationError } from './error/illustratorValidationError.t
 import { prepareDocument } from './model/prepareDocument.ts';
 import { createRasterPlaneStore } from './model/rasterPlanes.ts';
 import { rasterVanishesOnPage, vanishesOnPage } from './model/validateDocument.ts';
-import { compositesNeutrally } from './native/blendModeCodes.ts';
 import { writeNative, writeNativeRuns } from './native/writeNative.ts';
 import { drawPage } from './page/drawPage.ts';
+import { compositesNeutrally } from './syntax/blendModeCodes.ts';
 
 const checkFractionDigits = (fractionDigits: number | undefined): void => {
   if (fractionDigits !== undefined && (!Number.isInteger(fractionDigits) || fractionDigits < 0 || fractionDigits > 10)) {

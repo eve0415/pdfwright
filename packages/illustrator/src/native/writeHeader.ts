@@ -14,10 +14,10 @@ import { firstArtboard } from '../model/firstArtboard.ts';
 import { PROCESS_PLATES, swatchNameKey, swatchPlate } from '../model/processSwatch.ts';
 import { complementHasInk } from '../model/rasterPlanes.ts';
 import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
+import { formatNativeNumber, nativeFractionDigits } from '../syntax/formatNativeNumber.ts';
+import { escapeNativeString } from '../syntax/nativeString.ts';
 
-import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
 import { nativeArtBounds } from './nativeArtBounds.ts';
-import { escapeNativeString } from './nativeString.ts';
 
 export interface HeaderOptions {
   readonly creator?: string;

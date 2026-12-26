@@ -5,7 +5,7 @@ import { allocateBytes } from '@pdfwright/core/codec';
 
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
-import { isUtf8 } from '../native/nativeString.ts';
+import { isUtf8 } from '../syntax/nativeString.ts';
 
 import { unboundedWork } from './nativeWork.ts';
 

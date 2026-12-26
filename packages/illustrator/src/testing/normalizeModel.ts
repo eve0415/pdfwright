@@ -29,8 +29,8 @@ import { cubicSegments } from '../geometry/cubicSegments.ts';
 import { gradientDefinitions, rampPercent } from '../model/gradientDefinitions.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
-import { formatNativeNumber } from '../native/formatNativeNumber.ts';
-import { canonicalLinear, linearVector } from '../native/gradientRamp.ts';
+import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
+import { canonicalLinear, linearVector } from '../syntax/gradientRamp.ts';
 
 import { sampleBytes } from './sampleBytes.ts';
 

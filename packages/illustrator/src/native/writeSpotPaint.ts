@@ -1,7 +1,7 @@
 import type { SpotColor } from '../model/illustratorDocument.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 
-import { formatNativeNumber } from './formatNativeNumber.ts';
+import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
 
 /** Writes a spot fill, stroke or full-tint palette swatch. */
 export const writeSpotPaint = (writer: NativeWriter, spot: SpotColor, tint: number, channel: 'fill' | 'stroke'): void => {
