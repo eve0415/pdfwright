@@ -465,6 +465,9 @@
     "encodedStream.parameterString": 3973,
     "checkPdfX4.unreachedSpace": 14679,
     "compareDocuments.namedSpaces": 54884,
-    "convertToCmyk.namedSpaces": 426098
+    "convertToCmyk.namedSpaces": 426098,
+    "convertToCmyk.sharedMask": 421365,
+    "listFonts.inheritingGlyphs": 14485,
+    "compareDocuments.readElsewhere": 17698
   }
 }
