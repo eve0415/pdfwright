@@ -10,6 +10,7 @@ import type { CategoryItems } from './categoryItems.ts';
 import type { ImageIntents } from './imageIntents.ts';
 import type { RowMatte } from './imageRows.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
+import type { DefaultSpaces } from './sharedShadings.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { requireInternals } from '../document/documentInternals.ts';
@@ -57,6 +58,8 @@ export interface ResourceSurvey {
   colorSpaces: boolean;
   /** A Shading or Pattern category, which the shading passes convert. */
   shadings: boolean;
+  /** The DefaultRGB spaces of the dictionaries, from which a shading that several name can take different colour spaces. */
+  readonly defaults: DefaultSpaces;
 }
 
 interface ImageTarget {
@@ -682,6 +685,7 @@ const scanResources = (scan: ImageScan, resources: PdfDictionaryEntries): void =
   if (scan.survey !== undefined) {
     scan.survey.colorSpaces ||= resources.has(COLOR_SPACE);
     scan.survey.shadings ||= resources.has(SHADING) || resources.has(PATTERN);
+    scan.survey.defaults.of(scan.internals, resources);
   }
   for (const reference of scan.images.take(resources)) {
     const image = deref(scan, reference);

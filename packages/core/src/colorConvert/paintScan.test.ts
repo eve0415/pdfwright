@@ -2347,6 +2347,20 @@ const THROUGH_FORM = {
   image: { resources: '/XObject<</Z 8 0 R/Im 40 0 R>>', paint: '/Im Do', object: { number: 40, body: RGB_IMAGE } },
 } as const;
 
+/** The text of `value` with each object that conversion added numbered by where `value` names it first, as a shading that takes another space on another page adds one of its own before them. */
+const newObjectsInOrder = (value: PdfObject | undefined): string => {
+  const added: Array<string> = [];
+  return JSON.stringify(value).replaceAll(/"objectNumber":(\d+)/gu, (text, number: string) => {
+    if (Number(number) <= 35) {
+      return text;
+    }
+    if (!added.includes(number)) {
+      added.push(number);
+    }
+    return `new ${String(added.indexOf(number))}`;
+  });
+};
+
 /** Two pages, of which only the second holds a DefaultRGB, whose content paints pattern 10, which has no Resources, selects the overprint state GS1, fills in CS1 and paints form 8, or with `carrier` false paints `painted` itself; form 8 has no Resources and paints `painted`, the only thing in DeviceRGB that either page names. */
 const defaultsThroughForm = (painted: keyof typeof THROUGH_FORM, carrier: boolean): LoadedDocument => {
   const { resources, paint, object } = THROUGH_FORM[painted];
@@ -2437,7 +2451,7 @@ describe('content without Resources of its own that pages with resource dictiona
       const written = (defaults: boolean): ReadonlyArray<unknown> => {
         const document = unreadDefaultsPdf(kind, { paint, second }, defaults);
         convertToCmyk(document, FULL);
-        return [objectText(document, number), at(document, number, ['Resources'])];
+        return [objectText(document, number), newObjectsInOrder(at(document, number, ['Resources']))];
       };
       expect(written(true)).toStrictEqual(written(false));
     },
@@ -2475,25 +2489,19 @@ describe('content without Resources of its own that pages with resource dictiona
     },
   );
 
-  // ISO 32000-1:2008, 7.8.3 and 8.6.5.6: form 8 looks E up in each page's resources, where one DeviceRGB shading takes a different DefaultRGB on each page; the shading pass converts the one object once, so the carrier converts as the pages painting E themselves do.
+  // ISO 32000-1:2008, 7.8.3 and 8.6.5.6: form 8 looks E up in each page's resources, where one DeviceRGB shading takes a different DefaultRGB on each page and so becomes an object for each, so the carrier converts as the pages painting E themselves do.
   it('converts a pattern without Resources that paints a form without Resources painting a DeviceRGB shading on pages whose DefaultRGB differs as the pages painting the shading convert it', () => {
     const written = (carrier: boolean): ReadonlyArray<unknown> => {
       const document = defaultsThroughForm('shading', carrier);
       convertToCmyk(document, FULL);
-      return [
-        resolvedValue(document, document.get(pdfReference(34, 0))),
-        ...[20, 22].map(page => entriesOf(at(document, page, ['Resources', 'Shading']))?.get(pdfName('E').bytes)),
-      ];
+      return [20, 22].map(page => resolvedValue(document, entriesOf(at(document, page, ['Resources', 'Shading']))?.get(pdfName('E').bytes)));
     };
     const document = defaultsThroughForm('shading', true);
     convertToCmyk(document, FULL);
-    expect(written(true)).toStrictEqual(written(false));
-    expect([
-      at(document, 34, ['ColorSpace']),
-      ...[20, 22].map(page => entriesOf(at(document, page, ['Resources', 'Shading']))?.get(pdfName('E').bytes)),
-      objectText(document, 8),
-      at(document, 8, ['Resources']),
-    ]).toStrictEqual([pdfName('DeviceCMYK'), pdfReference(34, 0), pdfReference(34, 0), '/E sh', undefined]);
+    const [first, second] = written(true);
+    expect(first).not.toStrictEqual(second);
+    expect([first, second]).toStrictEqual(written(false));
+    expect([objectText(document, 8), at(document, 8, ['Resources'])]).toStrictEqual(['/E sh', undefined]);
   });
 
   // ISO 32000-1:2008, 7.8.3 and 8.6.5.6: the image pass refuses one DeviceRGB image object that pages name under different DefaultRGB spaces, so the plan leaves the form without Resources that paints it from a carrier to that pass rather than refusing the carrier.
