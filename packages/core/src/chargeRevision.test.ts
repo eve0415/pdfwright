@@ -111,7 +111,7 @@ const expectedInputs = {
   pollStringSource: '20730eb9b3ca0a5969929ecdb1e32b11747e58ed77f707c538b55f33083b9e45',
   targetSource: '3926102fd5ed56f55583b1a90580131cb1f81c364a2fe54d15f4d5227729e0c8',
   toleratedFormSource: '01fa70c064ec82123b73ed4348909bc631fde274c1880e25a097baf175652679',
-  damagedBoxSource: 'f866b5bad999ec131dc94762ce9972efe712db5b18cbbc2e7ffc9123a9361950',
+  damagedBoxSource: 'f29b973395c614174f16faa738084c3bd4ec87e69b2e36de0e970f70af0235aa',
   ownResourcesSource: '85ca5487808e6e57ea44d3b4a178c2a9f2f6c824d3753699d3350bed8cdcb3de',
   imageSource: '133a931a2f7677cc96db52a2d7bea1ee78538682358bb2b71b1cc1873ae81702',
   rectangleFillSource: '0e56c7aaab62a1229afa84ec182be0ed707f5a0c58f123b085ad5ead0f866cec',
@@ -1801,7 +1801,7 @@ const toleratedFormSource = (): Uint8Array<ArrayBuffer> =>
     }junk\n`,
   );
 
-// A page whose TrimBox is a member of a Flate object stream with a wrong checksum and names object 8.
+// A page whose BleedBox and TrimBox are members of a Flate object stream with a wrong checksum, and whose TrimBox names object 8.
 const damagedBoxSource = (): Uint8Array<ArrayBuffer> => {
   const { bytes, text } = buildPdf([
     {
@@ -1810,10 +1810,19 @@ const damagedBoxSource = (): Uint8Array<ArrayBuffer> => {
       objects: [
         { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
         { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 140 100]>>' },
-        { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<<>>/TrimBox 7 0 R>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<<>>/BleedBox 6 0 R/TrimBox 7 0 R>>' },
         { number: 8, body: '90' },
       ],
-      objectStreams: [{ number: 20, members: [{ number: 7, body: '[10 10 130 8 0 R]' }], encoding: 'flate' }],
+      objectStreams: [
+        {
+          number: 20,
+          members: [
+            { number: 6, body: '[5 5 135 95]' },
+            { number: 7, body: '[10 10 130 8 0 R]' },
+          ],
+          encoding: 'flate',
+        },
+      ],
     },
   ]);
   const checksumEnd = text.indexOf('\nendstream', text.indexOf('20 0 obj')) - 1;
@@ -5491,7 +5500,7 @@ const chargeMeasurements = () => {
           },
         };
       }),
-    // A read of object 8 refused once ends the first call, whose report of the damaged object stream the second makes again by decoding it again.
+    // A read of object 8 refused once ends the first call, whose read of the BleedBox reported the damaged object stream; the second reports it again by decoding it again for the TrimBox, which the first had read from it as well.
     'box.afterRefusal': () =>
       chargedOn(() => {
         let refusing = false;
@@ -5504,7 +5513,7 @@ const chargeMeasurements = () => {
           },
         });
         refusing = true;
-        expect(() => document.page(0).box('TrimBox'), 'The first read must be refused.').toThrow(expect.objectContaining({ reason: 'read-refused' }));
+        expect(() => document.page(0).boxes(), 'The first read must be refused.').toThrow(expect.objectContaining({ reason: 'read-refused' }));
         return {
           documents: [document],
           call: () => {
