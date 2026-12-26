@@ -21,9 +21,9 @@ import { isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { unionBounds } from '../geometry/bounds.ts';
+import { coordinateLength, coordinateNumber, writtenNumber } from '../geometry/coordinateNumber.ts';
+import { cubicSegments } from '../geometry/cubicSegments.ts';
 import { bleedSides } from '../model/bleedSides.ts';
-import { coordinateLength, coordinateNumber, writtenNumber } from '../model/coordinateNumber.ts';
-import { cubicSegments } from '../model/cubicSegments.ts';
 import { plateSpot, swatchPlate } from '../model/processSwatch.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 import { roundSpotComponent } from '../model/spotAlternate.ts';

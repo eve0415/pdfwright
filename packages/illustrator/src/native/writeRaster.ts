@@ -5,7 +5,7 @@ import type { NativePlane, NativeWriter } from './nativeWriter.ts';
 
 import { UnsupportedFeatureError } from '@pdfwright/core';
 
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 import { checkPlaneLayout, createRasterPlaneStore, invertedPieces, runIdentity, sampleIdentity, samplePieces } from '../model/rasterPlanes.ts';
 
 import { objectLine } from './blendModeCodes.ts';

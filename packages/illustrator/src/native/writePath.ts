@@ -4,8 +4,8 @@ import type { NativeToken, NativeWriter } from './nativeWriter.ts';
 
 import { InvalidArgumentError } from '@pdfwright/core';
 
-import { coordinateNumber } from '../model/coordinateNumber.ts';
-import { cubicSegments } from '../model/cubicSegments.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
+import { cubicSegments } from '../geometry/cubicSegments.ts';
 import { DEFAULT_GRADIENT_NAME } from '../model/gradientDefinitions.ts';
 import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
 

@@ -1,4 +1,4 @@
-import type { Coordinate } from './illustratorDocument.ts';
+import type { Coordinate } from '../model/illustratorDocument.ts';
 import type { Length } from '@pdfwright/core';
 
 import { formatLength, formatNumber, pt } from '@pdfwright/core';

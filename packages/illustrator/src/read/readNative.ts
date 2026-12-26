@@ -41,10 +41,10 @@ import { InvalidArgumentError, ParseError, UnsupportedFeatureError, pt, subtract
 import { IllustratorParseError } from '../error/illustratorParseError.ts';
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
+import { singularMatrix } from '../geometry/rasterMatrix.ts';
 import { ARTBOARD_LIMIT } from '../model/artboardPages.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { swatchPlate } from '../model/processSwatch.ts';
-import { singularMatrix } from '../model/rasterMatrix.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT, rasterWithoutArea } from '../model/validateDocument.ts';

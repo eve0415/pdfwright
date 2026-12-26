@@ -1,12 +1,12 @@
+import type { Outline, XY } from '../geometry/rampExtent.ts';
 import type { Coordinate, LinearGradient, RadialGradient, Point, Subpath } from '../model/illustratorDocument.ts';
-import type { Outline, XY } from '../model/rampExtent.ts';
 
 import { deterministicAtanDegrees } from '@pdfwright/core';
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
-import { coordinateNumber } from '../model/coordinateNumber.ts';
-import { cubicSegments } from '../model/cubicSegments.ts';
-import { rampExtent } from '../model/rampExtent.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
+import { cubicSegments } from '../geometry/cubicSegments.ts';
+import { rampExtent } from '../geometry/rampExtent.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
 

@@ -3,9 +3,9 @@ import type { DocumentColors } from '../native/writeHeader.ts';
 import type { GradientDefinitions } from './gradientDefinitions.ts';
 import type { IllustratorDocument } from './illustratorDocument.ts';
 
-import { artBounds } from '../geometry/bounds.ts';
 import { documentColors } from '../native/writeHeader.ts';
 
+import { artBounds } from './artBounds.ts';
 import { gradientDefinitions } from './gradientDefinitions.ts';
 import { validateDocument } from './validateDocument.ts';
 

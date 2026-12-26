@@ -1,4 +1,4 @@
-import type { Coordinate, Subpath } from './illustratorDocument.ts';
+import type { Coordinate, Subpath } from '../model/illustratorDocument.ts';
 import type { Length } from '@pdfwright/core';
 
 import { mm } from '@pdfwright/core';

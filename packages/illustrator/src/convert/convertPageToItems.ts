@@ -21,7 +21,7 @@ import type {
 import { createBudget } from '@pdfwright/core';
 import { walkGeometry } from '@pdfwright/core/inspect';
 
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { ARTBOARD_SIZE_LIMIT, canvasRange, exceedsStrokeWidthLimit, strokeStyleProblem, vanishesOnPage } from '../model/validateDocument.ts';

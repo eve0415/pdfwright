@@ -1,4 +1,4 @@
-import type { Coordinate, RasterMatrix } from './illustratorDocument.ts';
+import type { Coordinate, RasterMatrix } from '../model/illustratorDocument.ts';
 
 import { coordinateLength, coordinateNumber } from './coordinateNumber.ts';
 

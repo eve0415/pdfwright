@@ -8,7 +8,7 @@ import { DEFAULT_MAX_ITEM_POINTS, ItemPoints, limit, matrixOf } from '../convert
 import { outlineSubpaths } from '../convert/convertText.ts';
 import { keepsStroke, penWidth, scaledDash } from '../convert/transform.ts';
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 
 /** How `outlineText` sets a label and paints its glyphs. */
 export interface OutlineTextOptions {

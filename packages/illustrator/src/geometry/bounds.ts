@@ -1,22 +1,9 @@
-import type {
-  Coordinate,
-  IllustratorDocument,
-  Item,
-  Layer,
-  PathGeometry,
-  Point,
-  RasterItem,
-  RasterPlacement,
-  Segment,
-  Stroke,
-  Subpath,
-} from '../model/illustratorDocument.ts';
+import type { Coordinate, Item, Layer, PathGeometry, Point, RasterItem, RasterPlacement, Segment, Stroke, Subpath } from '../model/illustratorDocument.ts';
 
-import { coordinateNumber } from '../model/coordinateNumber.ts';
-import { cubicSegments } from '../model/cubicSegments.ts';
-import { firstArtboard } from '../model/firstArtboard.ts';
-import { cubicAt, turningPoints } from '../model/rampExtent.ts';
-import { matrixCorners } from '../model/rasterMatrix.ts';
+import { coordinateNumber } from './coordinateNumber.ts';
+import { cubicSegments } from './cubicSegments.ts';
+import { cubicAt, turningPoints } from './rampExtent.ts';
+import { matrixCorners } from './rasterMatrix.ts';
 
 export interface Bounds {
   readonly minX: number;
@@ -354,10 +341,6 @@ export const visibleBounds = (layers: ReadonlyArray<Layer>, bound: (item: Item) 
 /** Returns the union of the visible layers' art in the numbers an output writes for it, with each raster bounded by `raster`, or `undefined` when no visible object contributes bounds. */
 export const writtenArtBounds = (layers: ReadonlyArray<Layer>, written: WrittenNumbers, raster?: (item: RasterItem) => Bounds): Bounds | undefined =>
   visibleBounds(layers, item => itemBounds(writtenItem(item, written), raster));
-
-/** Returns the union of visible art, or the artboard when no visible object contributes bounds. */
-export const artBounds = (document: IllustratorDocument): Bounds =>
-  visibleBounds(document.layers, itemBounds) ?? { minX: 0, minY: 0, maxX: number(firstArtboard(document).width), maxY: number(firstArtboard(document).height) };
 
 export const integerBounds = (bounds: Bounds): readonly [number, number, number, number] => [
   Math.floor(bounds.minX),

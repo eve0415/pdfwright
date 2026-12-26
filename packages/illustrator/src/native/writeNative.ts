@@ -9,7 +9,7 @@ import type { TransparencyState } from './writeGroup.ts';
 
 import { md5 } from '@pdfwright/core/codec';
 
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 import { prepareDocument } from '../model/prepareDocument.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';

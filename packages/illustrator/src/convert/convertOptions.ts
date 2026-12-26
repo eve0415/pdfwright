@@ -6,7 +6,7 @@ import type { WalkGeometryOptions } from '@pdfwright/core/inspect';
 import { InvalidArgumentError } from '@pdfwright/core';
 
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 
 /** The options of a conversion, checked and copied before the document is read. */
 export interface ConvertSettings {

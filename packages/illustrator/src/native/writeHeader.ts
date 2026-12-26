@@ -8,8 +8,8 @@ import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from
 import { isUint8Array } from '@pdfwright/core/codec';
 
 import { integerBounds } from '../geometry/bounds.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 import { CANVAS_CENTRE, CANVAS_SIZE, rulerOrigin } from '../model/canvas.ts';
-import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 import { PROCESS_PLATES, swatchNameKey, swatchPlate } from '../model/processSwatch.ts';
 import { complementHasInk } from '../model/rasterPlanes.ts';

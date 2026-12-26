@@ -3,7 +3,7 @@ import type { DashPattern, LineJoin, PathGeometry, Point } from '../model/illust
 import type { AffineMatrix } from './convertPageToItems.ts';
 
 import { miterTip, subpathCorners } from '../geometry/bounds.ts';
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 
 /** The accuracy every conversion keeps at the output, in points. */
 export const ACCURACY = 0.01;

@@ -1,4 +1,4 @@
-import type { Coordinate, Point, Segment, Subpath } from './illustratorDocument.ts';
+import type { Coordinate, Point, Segment, Subpath } from '../model/illustratorDocument.ts';
 
 import { add, pt } from '@pdfwright/core';
 
