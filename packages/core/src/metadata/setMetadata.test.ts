@@ -991,6 +991,38 @@ describe('setting document metadata', () => {
     ]).toStrictEqual([expected, expected, findings, reconciled]);
   });
 
+  // The packet's MetadataDate after Info's ModDate makes the packet authoritative; without them, Info wins.
+  describe.each([
+    ['Info', '', ''],
+    ['the packet', '<xmp:MetadataDate>2022-01-01T00:00:00Z</xmp:MetadataDate>', '/ModDate(D:20210101000000Z)'],
+  ])('a packet value that agrees with stored Info text once the characters XML cannot carry are dropped, where %s would win', (_, date, modified) => {
+    it.each([
+      [
+        'Title',
+        '<FEFF004100420000>',
+        '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">AB</rdf:li><rdf:li xml:lang="ja">JA</rdf:li></rdf:Alt></dc:title>',
+        'AB',
+      ],
+      ['Author', '<FEFF0041003B00420000>', '<dc:creator><rdf:Seq><rdf:li>A</rdf:li><rdf:li>B</rdf:li></rdf:Seq></dc:creator>', 'A;B'],
+      ['Author', '<FEFF00410000>', '<dc:creator><rdf:Seq><rdf:li>A</rdf:li><rdf:li>B</rdf:li></rdf:Seq></dc:creator>', 'A'],
+    ])('keeps every item of the %s property beside %s', (key, stored, property, info) => {
+      const document = load(
+        '/Metadata 4 0 R',
+        [
+          { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', packet(`${property}${date}`)) },
+          { number: 5, body: `<</${key}${stored}${modified}>>` },
+        ],
+        `${ID}/Info 5 0 R`,
+      );
+      const change = setMetadata(document, { modificationDate: MODIFIED });
+      const output = document.save().toBytes();
+      const row = readMetadata(loadDocument(output)).properties.find(item => item.key === key);
+      expect([latin1Text(output).includes(property), row?.info, row?.agreement, change.reconciled, change.findings.map(finding => finding.code)]).toStrictEqual(
+        [true, info, 'agree', [], ['info-characters-dropped']],
+      );
+    });
+  });
+
   it('writes a managed property that occurs twice once', () => {
     const title = '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">T</rdf:li></rdf:Alt></dc:title>';
     const document = load(

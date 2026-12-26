@@ -11,7 +11,7 @@ import { parsePdfDate, pdfDateObject } from '../date/pdfDate.ts';
 import { PdfDictionaryEntries, pdfName, pdfString } from '../object/pdfObject.ts';
 
 import { pdfTextString } from './documentInfo.ts';
-import { MAPPED_ROWS, comparableText, isMappable, textItems } from './mapping.ts';
+import { MAPPED_ROWS, comparableText, isMappable, textAgrees, textItems } from './mapping.ts';
 import { representable } from './xmp/writeXmp.ts';
 import { finerThan, parseXmpDate, pdfDateText, xmpDateString, xmpDateText } from './xmp/xmpDate.ts';
 
@@ -214,38 +214,41 @@ class Resolver {
     }
   }
 
-  // Info as stored, or, when it holds characters XML 1.0 cannot carry, both sides written without them, so that they agree; text that holds nothing else is unknown.
-  private fromInfo(key: MappedKey, stored: string, writers: Writers): KeyPlan {
-    const carried = representable(stored);
+  // Info as stored, or written without the characters XML 1.0 cannot carry when it holds any; text that holds nothing else is unknown.
+  private carriedInfo(key: MappedKey, { stored, carried }: { readonly stored: string; readonly carried: string }, writers: Writers): InfoAction {
     if (carried === stored) {
-      return { info: KEEP, xmp: writers.xmp(stored) };
+      return KEEP;
     }
     this.findings.push({ code: 'info-characters-dropped', detail: `Info ${key} holds characters that XML 1.0 cannot represent, which were dropped from it` });
-    return carried === '' ? BOTH_REMOVED : { info: { kind: 'set', value: writers.info(carried) }, xmp: writers.xmp(carried) };
+    return carried === '' ? REMOVE : { kind: 'set', value: writers.info(carried) };
   }
 
-  // With no input, a side that agrees with the resolved value is left as it is and the other is written from it; where both have a value and they disagree, ISO 32000-1:2008, 14.3.2 decides, and where it cannot, Info wins, as XMP Part 3 2.1 prefers the native form when the most recent cannot be determined.
+  // Info text is compared and written as the text the packet can carry. With no input, a side that agrees with the resolved value is left as it is and the other is written from it; where both have a value and they disagree, ISO 32000-1:2008, 14.3.2 decides, and where it cannot, Info wins, as XMP Part 3 2.1 prefers the native form when the most recent cannot be determined.
   private resolve(key: MappedKey, sides: Sides<string>, writers: Writers): KeyPlan {
     const { info, xmp } = sides;
     const row = this.row(key);
+    const carried = info === undefined ? '' : representable(info);
+    const fromInfo = (stored: string): KeyPlan => ({
+      info: this.carriedInfo(key, { stored, carried }, writers),
+      xmp: carried === '' ? REMOVE : writers.xmp(carried),
+    });
     if (xmp === undefined) {
-      return info === undefined ? BOTH_REMOVED : this.fromInfo(key, info, writers);
+      return info === undefined ? BOTH_REMOVED : fromInfo(info);
     }
     const fromXmp = (): KeyPlan => ({ info: { kind: 'set', value: writers.info(xmp) }, xmp: this.keepXmp(key, () => writers.xmp(xmp)) });
     if (info === undefined) {
       return fromXmp();
     }
-    if (row?.agreement === 'agree') {
-      return { info: KEEP, xmp: this.keepXmp(key, () => writers.xmp(xmp)) };
+    if (row?.xmp !== undefined && textAgrees(key, carried, row.xmp)) {
+      return { info: this.carriedInfo(key, { stored: info, carried }, writers), xmp: this.keepXmp(key, () => writers.xmp(xmp)) };
     }
-    const carried = representable(info);
     // Info text of nothing but characters XML 1.0 cannot carry gives no value to write, whichever side is authoritative.
     if (this.mapping.authority === 'xmp' || carried === '') {
       this.reconciled.push({ key, from: 'xmp', discarded: info });
       return fromXmp();
     }
     this.discardItems(key, 'info', { value: row?.xmp, written: carried });
-    return this.fromInfo(key, info, writers);
+    return fromInfo(info);
   }
 
   // Where the input or the packet replaces an Info value that cannot be read, the value is listed as it was stored.

@@ -160,7 +160,7 @@ When the packet is replaced in place, for a key the input leaves out, these are 
 
 An Info value of the wrong type or a date that does not parse is kept unless the packet or the input gives the key a value.
 
-Info text can hold characters that XML 1.0 cannot carry, such as U+0000. When the packet takes its value from such text, those characters are dropped and the same text is written to both sides, with the `info-characters-dropped` finding. Text that holds nothing else gives no value, so the packet's value is taken, or the key is removed when the packet has none.
+Info text can hold characters that XML 1.0 cannot carry, such as U+0000. It is compared with the packet without them. When a packet property that occurs once agrees with that text, the property is left as it is, and when Info is taken, the packet gets that text. Either way Info is written without those characters, with the `info-characters-dropped` finding. Text that holds nothing else gives no value, so the packet's value is taken, or the key is removed when the packet has none.
 
 ### Legacy duplicates and orphans
 
