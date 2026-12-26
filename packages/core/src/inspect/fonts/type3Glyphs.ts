@@ -1,11 +1,13 @@
 import type { ContentOperand, ContentOperation } from '../../content/contentOperations.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { HeldCount } from '../../error/heldCount.ts';
 import type { Type3Parts } from '../../font/fontModel.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../../object/streamBytes.ts';
 
 import { readMeteredContent } from '../../content/contentOperations.ts';
+import { TakenCount } from '../../error/heldCount.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { decodedBytes } from '../../filter/readStream.ts';
 import { dictionaryOf, latin1 } from '../../object/objectValues.ts';
@@ -84,12 +86,17 @@ const paintsImage = (document: DocumentInternals, operation: ContentOperation<Me
   return subtype?.kind === 'name' && latin1(subtype.bytes) === 'Image';
 };
 
-const readProcedure = (document: DocumentInternals, value: PdfDirectObject, resources: PdfDictionaryEntries | undefined): Procedure => {
+const readProcedure = (
+  document: DocumentInternals,
+  value: PdfDirectObject,
+  resources: PdfDictionaryEntries | undefined,
+  held: HeldCount | undefined,
+): Procedure => {
   const stream = document.objects.deref(value);
   if (stream?.kind !== 'stream') {
     return UNREADABLE;
   }
-  const data = decodedBytes(document, stream);
+  const data = decodedBytes(document, stream, currentMeter(), held);
   if (typeof data === 'string') {
     return UNREADABLE;
   }
@@ -111,9 +118,15 @@ const readProcedure = (document: DocumentInternals, value: PdfDirectObject, reso
 
 /**
  * Reads each glyph procedure of a Type 3 font (ISO 32000-1:2008, 9.6.5): a procedure that draws an image XObject or an inline image paints an image, any other paints vector shapes.
+ * `held`, where given, takes the decoded data of each procedure, each buffer before it is allocated, until the procedure is read.
  * Names are looked up in the font's Resources, or in `pageResources` when the font has none, as Table 112 says: "the names shall be looked up in the resource dictionary of the page on which the font is used".
  */
-export const readType3Glyphs = (document: DocumentInternals, type3: Type3Parts, pageResources: PdfDictionaryEntries | undefined): Type3Reading => {
+export const readType3Glyphs = (
+  document: DocumentInternals,
+  type3: Type3Parts,
+  pageResources: PdfDictionaryEntries | undefined,
+  held?: HeldCount,
+): Type3Reading => {
   let own: PdfObject | undefined;
   try {
     own = document.objects.deref(type3.resources);
@@ -133,12 +146,15 @@ export const readType3Glyphs = (document: DocumentInternals, type3: Type3Parts, 
   for (const [, value] of type3.charProcs?.entries() ?? []) {
     procedures++;
     let procedure = UNREADABLE;
+    const taken = held === undefined ? undefined : new TakenCount(held);
     try {
-      procedure = readProcedure(document, value, resources);
+      procedure = readProcedure(document, value, resources, taken);
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
       }
+    } finally {
+      taken?.release(taken.bytes);
     }
     kinds.add(procedure.kind);
     if (procedure.coloured) {
