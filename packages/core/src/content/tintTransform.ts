@@ -2,8 +2,8 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { HeldCount } from '../error/heldCount.ts';
 import type { Bounded, BoundedFunction } from '../function/boundedFunction.ts';
 import type { Counted } from '../function/functionCost.ts';
-import type { FunctionResolver, PdfFunction } from '../function/pdfFunction.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfFunction } from '../function/pdfFunction.ts';
+import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ObjectReader } from './defaultColorSpace.ts';
 
 import { HeldMirror, TakenCount } from '../error/heldCount.ts';
@@ -12,6 +12,7 @@ import { unreadable } from '../error/unreadable.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { boundedReal, createBoundedFunctionReader } from '../function/boundedFunction.ts';
 import { countedObject, FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../function/functionCost.ts';
+import { functionReads } from '../function/functionReads.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { currentMeter } from '../operation/operation.ts';
 
@@ -191,44 +192,29 @@ export class TintTransforms {
       return slot.built;
     }
     const { document } = this;
-    const streams = new WeakMap<PdfObject, Uint8Array>();
     // The decoded data of each stream read, and what the functions read are counted as holding besides.
     const held = { bytes: KEPT_BUILT_BYTES };
-    const resolved = new Map<string, PdfObject>();
     // Each buffer the decodes write, taken before it is allocated, and the decoded data, kept taken until the transform built is taken at what it counts, the data among it; a build that fails gives it all back.
     const taken = this.decodeHeld === undefined ? undefined : new TakenCount(this.decodeHeld);
-    // A stream that cannot be decoded is a function that cannot be read.
-    const decode = (value: PdfDirectObject): PdfObject => {
-      // A function object a renderer fails to read makes it refuse the whole function, as Ghostscript 10.05.1 does for a number of 256 characters or more.
-      if (value.kind === 'reference' && !document.objects.spelling(value.objectNumber).regular) {
-        throw new ParseError('an object of a tint transform is not regularly written', 0);
-      }
-      const object = document.objects.deref(value);
-      if (object?.kind !== 'stream') {
-        return object ?? { kind: 'null' };
-      }
-      const data = decodedData(document, object, taken);
-      if (typeof data === 'string') {
-        throw new ParseError(`a tint transform cannot be decoded: ${data}`, 0);
-      }
-      const decoded: PdfObject = { kind: 'stream', dictionary: object.dictionary, data };
-      streams.set(decoded, data);
-      held.bytes += data.byteLength;
-      return decoded;
-    };
     // Each object is read and decoded once, for the function and for its bounds.
-    const resolve: FunctionResolver = value => {
-      const key = value.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)}` : undefined;
-      const known = key === undefined ? undefined : resolved.get(key);
-      if (known !== undefined) {
-        return known;
-      }
-      const object = decode(value);
-      if (key !== undefined) {
-        resolved.set(key, object);
-      }
-      return object;
-    };
+    const { resolve, streams, referenced } = functionReads({
+      read: value => {
+        // A function object a renderer fails to read makes it refuse the whole function, as Ghostscript 10.05.1 does for a number of 256 characters or more.
+        if (value.kind === 'reference' && !document.objects.spelling(value.objectNumber).regular) {
+          throw new ParseError('an object of a tint transform is not regularly written', 0);
+        }
+        return document.objects.deref(value);
+      },
+      // A stream that cannot be decoded is a function that cannot be read.
+      decode: stream => {
+        const data = decodedData(document, stream, taken);
+        if (typeof data === 'string') {
+          throw new ParseError(`a tint transform cannot be decoded: ${data}`, 0);
+        }
+        held.bytes += data.byteLength;
+        return data;
+      },
+    });
     let built: Built | undefined;
     try {
       const evaluate = value === undefined ? undefined : pdfFunctionReader(resolve)(value);
@@ -237,7 +223,7 @@ export class TintTransforms {
         const cost = functionEvaluationCost(value, resolve, streams, held);
         // The objects read, which the functions built hold, the function object of a direct transform among them.
         let values = 0;
-        for (const object of [...(value.kind === 'reference' ? [] : [value]), ...resolved.values()]) {
+        for (const object of [...(value.kind === 'reference' ? [] : [value]), ...referenced()]) {
           const counted = this.count(object);
           held.bytes += counted.bytes;
           values += counted.values;
