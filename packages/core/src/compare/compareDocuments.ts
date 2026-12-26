@@ -4,7 +4,7 @@ import type { BoxName, EffectiveBoxes } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { Differences } from './differenceList.ts';
-import type { DuplicateKey } from './duplicateKeys.ts';
+import type { DuplicateKeys } from './duplicateKeys.ts';
 import type { CompareOptions, DifferenceArea, DocumentComparison, FontIdentity, ValuePath } from './pdfDifference.ts';
 import type { GraphContext } from './valueGraph.ts';
 
@@ -113,7 +113,7 @@ class Comparison {
   private readonly pieces: DifferenceList;
   private readonly fonts = { a: new Map<string, FontIdentity>(), b: new Map<string, FontIdentity>() };
   private readonly documentFonts: { readonly a: DocumentFonts; readonly b: DocumentFonts };
-  private readonly duplicatesWithin = { a: new Map<string, ReadonlyMap<string, DuplicateKey>>(), b: new Map<string, ReadonlyMap<string, DuplicateKey>>() };
+  private readonly duplicatesWithin = { a: new Map<string, DuplicateKeys>(), b: new Map<string, DuplicateKeys>() };
   private readonly inheritance = { a: createInheritedCache(), b: createInheritedCache() };
 
   constructor(sides: Sides, include: ReadonlySet<DifferenceArea>, maxDifferences: number) {
@@ -145,7 +145,7 @@ class Comparison {
   }
 
   // The duplicate keys within an attribute the page inherits, in the ancestor that holds it, worked out once for all the pages under that ancestor.
-  private holderDuplicates(side: 'a' | 'b', entry: PageEntry, key: string): ReadonlyMap<string, DuplicateKey> {
+  private holderDuplicates(side: 'a' | 'b', entry: PageEntry, key: string): DuplicateKeys {
     try {
       const from = inherited(this.sides[side].objects, entry, { key: pdfName(key).bytes, cache: this.inheritance[side] })?.from;
       if (from === undefined) {

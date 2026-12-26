@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
-import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { compareDocuments } from './compareDocuments.ts';
 
@@ -65,7 +65,8 @@ const chained = (target: string): Uint8Array =>
     { number: 6, body: target },
   ]);
 
-const cyclic = (body: string): LoadedDocument => withPage('/Foo 20 0 R', [{ number: 20, body }]);
+// A page whose Foo entry is object 20, with the given body.
+const withObject = (body: string): LoadedDocument => withPage('/Foo 20 0 R', [{ number: 20, body }]);
 
 const cycle = (value: string): LoadedDocument =>
   loadDocument(
@@ -317,8 +318,8 @@ describe('value graph comparison', () => {
 
   it('compares objects in a reference cycle and ends the cycle', () => {
     expect([
-      compareDocuments(cyclic('[20 0 R]'), cyclic('[20 0 R]')).differences,
-      compareDocuments(cyclic('[20 0 R 1]'), cyclic('[20 0 R 2]')).differences,
+      compareDocuments(withObject('[20 0 R]'), withObject('[20 0 R]')).differences,
+      compareDocuments(withObject('[20 0 R 1]'), withObject('[20 0 R 2]')).differences,
     ]).toStrictEqual([[], [{ kind: 'page-attribute', page: 0, path: ['Foo', 1], a: { kind: 'integer', text: '1' }, b: { kind: 'integer', text: '2' } }]]);
   });
 
@@ -539,6 +540,32 @@ describe('value graph comparison', () => {
       ).differences;
     expect(compare(place => place % 20)).toStrictEqual([]);
     expect(() => compare(place => Math.floor(place / 20))).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  // The value of K is written twice, so both of its values have the same place.
+  it('reports each key repeated at a place in one document only, the first document before the second', () => {
+    const { differences } = compareDocuments(
+      withObject('<</K<</A 1/A 1>>/K<</B 1/B 1/L[0<</C 1/C 1/D 1/D 1>>]>>/M<</E 1/E 1>>>>'),
+      withObject('<</K<</B 1/B 1/L[0<</C 1/C 1/D 1>>]>>/M<</E 1/F 1/F 1>>/G 1/G 1>>'),
+      { include: ['pageAttributes'] },
+    );
+    const repeated = differences.map(each =>
+      each.kind === 'ambiguous-duplicate-key' ? [each.document, ...each.where.slice(2), latin1Text(each.key)].join('/') : each.kind,
+    );
+    expect(repeated.slice(0, 7)).toStrictEqual(['a/Foo/K', 'a/Foo/M/E', 'a/Foo/K/A', 'a/Foo/K/L/1/D', 'b/Foo/G', 'b/Foo/M/F', 'page-attribute']);
+  });
+
+  // The paths of the repeated keys are 1.4 billion characters long together in each document.
+  it('compares many repeated keys below keys of 60,000 bytes', () => {
+    const key = 'K'.repeat(250);
+    const repeated = Array.from({ length: 24_000 }, (_, index) => `/A${String(index)} 1/A${String(index)} 1`).join('');
+    const nested = (last: string) => withPage('/Foo 20 0 R', [{ number: 20, body: `${`<</${key}`.repeat(240)}<<${repeated}${last}>>${'>>'.repeat(240)}` }]);
+    const { differences } = compareDocuments(nested(''), nested('/B 1/B 1'), { include: ['pageAttributes'] });
+    expect(differences).toMatchObject([
+      { kind: 'ambiguous-duplicate-key', key: latin1Bytes('B'), document: 'b' },
+      { kind: 'page-attribute', a: { kind: 'absent' }, b: { kind: 'integer' } },
+    ]);
+    expect(differences[0]).toHaveProperty('where.length', 243);
   });
 
   it('reads the keys that an ancestor repeats once for the pages under it', () => {

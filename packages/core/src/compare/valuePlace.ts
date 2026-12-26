@@ -69,15 +69,6 @@ export const linkPlace = (parent: Place, key: string | number): LinkPlace => ({ 
 
 export const belowPlace = (from: Place, to: Place): BelowPlace => ({ kind: 'below', from, to });
 
-/** The place that a path leads to from another place. */
-export const placeWithin = (parent: Place, path: ValuePath): Place => {
-  let place = parent;
-  for (const key of path) {
-    place = linkPlace(place, key);
-  }
-  return place;
-};
-
 type Keys = Array<string | number>;
 
 /** The keys from the nearest place above that is no link, last first, and that place. */

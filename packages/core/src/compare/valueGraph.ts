@@ -3,6 +3,7 @@ import type { StreamProducer } from '../document/editedObjects.ts';
 import type { StreamFilter } from '../filter/decodeStream.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { DuplicateKeys } from './duplicateKeys.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
 import type { Found, LinkPlace, PairPlace, Place } from './valuePlace.ts';
 
@@ -21,10 +22,10 @@ import { currentMeter } from '../operation/operation.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { readOperations } from './contentTokens.ts';
-import { duplicateKeys } from './duplicateKeys.ts';
+import { duplicateKeys, NO_DUPLICATES, visitUnsharedDuplicates } from './duplicateKeys.ts';
 import { decodeToImageData } from './pageContent.ts';
 import { ResolvedTexts, sameText } from './resolvedText.ts';
-import { linkPlace, placeWithin, rootPlace } from './valuePlace.ts';
+import { linkPlace, rootPlace } from './valuePlace.ts';
 
 export interface Mismatch {
   readonly place: Place;
@@ -674,19 +675,12 @@ export class ValueGraph {
 
   // Readers disagree about which value a key held more than once has, so a duplicate in one document only is a difference (ISO 32000-1:2008, 7.3.7).
   private duplicates(left: Value, right: Value, place: Place): void {
-    const duplicatesA = left?.kind === 'reference' ? duplicateKeys(this.context.a, left.objectNumber) : undefined;
-    const duplicatesB = right?.kind === 'reference' ? duplicateKeys(this.context.b, right.objectNumber) : undefined;
-    chargeItems((duplicatesA?.size ?? 0) + (duplicatesB?.size ?? 0));
-    for (const [at, { where, key }] of duplicatesA ?? []) {
-      if (duplicatesB?.has(at) !== true) {
-        this.find({ kind: 'duplicate-key', place: placeWithin(place, where), key, side: 'a' });
-      }
-    }
-    for (const [at, { where, key }] of duplicatesB ?? []) {
-      if (duplicatesA?.has(at) !== true) {
-        this.find({ kind: 'duplicate-key', place: placeWithin(place, where), key, side: 'b' });
-      }
-    }
+    const held = (document: DocumentInternals, value: Value): DuplicateKeys =>
+      value?.kind === 'reference' ? duplicateKeys(document, value.objectNumber) : NO_DUPLICATES;
+    const duplicates = [held(this.context.a, left), held(this.context.b, right)] as const;
+    visitUnsharedDuplicates(place, duplicates, (at, key, side) => {
+      this.find({ kind: 'duplicate-key', place: at, key, side });
+    });
   }
 
   private items([left, right]: readonly [ReadonlyArray<PdfDirectObject>, ReadonlyArray<PdfDirectObject>], place: Place): void {

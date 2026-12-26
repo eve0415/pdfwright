@@ -3,7 +3,6 @@ import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { DifferenceList, Differences } from './differenceList.ts';
-import type { DuplicateKey } from './duplicateKeys.ts';
 import type { ValueSummary } from './pdfDifference.ts';
 import type { Owner } from './pieceInfo.ts';
 import type { GraphContext } from './valueGraph.ts';
@@ -15,7 +14,7 @@ import { dictionaryOf, latin1, nameEquals, referenceKey } from '../object/object
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
-import { duplicateKeys, reportDuplicates } from './duplicateKeys.ts';
+import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
 import { comparePieceInfo } from './pieceInfo.ts';
 import { ValueGraph } from './valueGraph.ts';
 import { belowPlace, linkPlace, rootPlace, withPath, withWhere } from './valuePlace.ts';
@@ -139,9 +138,7 @@ export const compareDuplicateKeys = (
   objects: { readonly where: Place; readonly a: PdfReference | undefined; readonly b: PdfReference | undefined },
   differences: Differences,
 ): void => {
-  const left = objects.a === undefined ? new Map<string, DuplicateKey>() : duplicateKeys(sides.a, objects.a.objectNumber);
-  const right = objects.b === undefined ? new Map<string, DuplicateKey>() : duplicateKeys(sides.b, objects.b.objectNumber);
-  reportDuplicates(objects.where, [left, right], differences);
+  reportDuplicates(objects.where, [duplicatesOf(sides.a, objects.a), duplicatesOf(sides.b, objects.b)], differences);
 };
 
 type Side = 'a' | 'b';
