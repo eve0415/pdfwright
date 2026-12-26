@@ -80,6 +80,14 @@ const placeholder = (page: PageRender, { toDevice, alpha, ready }: ImagePaint): 
 
 type ImageWarning = 'image-not-drawn' | 'image-damaged' | 'image-over-limit';
 
+// How a warning's detail begins after the image's name.
+const VERDICTS = {
+  'image-not-drawn': 'is not drawn',
+  'image-damaged': 'is damaged',
+  'image-over-limit': 'is not drawn',
+  'image-color-ambiguous': 'has an ambiguous colour transform',
+} as const satisfies Record<ImageWarning | 'image-color-ambiguous', string>;
+
 // What reading an image's data or its mask's came to where it failed: the placeholder, the rows read before damage, or every row read past damage that a JPEG's decoder passed over; `mask` marks a failure of its mask's data, which its warning names.
 type Failure =
   | {
@@ -560,9 +568,14 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   }
   const named = naming(page, image);
   // An entry ignored as written, and damage to its mask's data, are each their own cause of `image-damaged`, keyed apart from the image's other warnings, so that one hides no other; the subject puts the cause first, so a subject cut to its first code points keeps it. The other kinds keep one subject for each image.
-  const warn = (kind: ImageWarning, why: string, reason?: RenderWarningReason, entry?: IgnoredEntry | 'mask-data' | 'mask-space' | 'd1-glyph'): void => {
+  const warn = (
+    kind: keyof typeof VERDICTS,
+    why: string,
+    reason?: RenderWarningReason,
+    entry?: IgnoredEntry | 'mask-data' | 'mask-space' | 'd1-glyph',
+  ): void => {
     const subject = entry === undefined || kind !== 'image-damaged' ? named.subject : `${entry}\u0000${named.subject}`;
-    page.warn(kind, subject, `${named.name} ${kind === 'image-damaged' ? 'is damaged' : 'is not drawn'}: ${why}`, reason);
+    page.warn(kind, subject, `${named.name} ${VERDICTS[kind]}: ${why}`, reason);
   };
   // ISO 32000-1:2008, 9.6.5, Table 113: a d1 glyph description "shall not include an image; however, an image mask is acceptable", so an image that is not a stencil mask, in a d1 glyph procedure or a form or glyph procedure it runs, is not drawn, as Ghostscript 10.05.1 and Poppler 25.03 draw nothing for it.
   if (!stencil && paint.context.colour === 'd1-glyph') {
@@ -644,13 +657,19 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
       warn('image-damaged', failure.kind === 'partial' ? `the rows after its damage are not drawn: ${failure.why}` : failure.why, failure.reason, entry);
     }
   };
+  const ambiguous = (): void => {
+    warn(
+      'image-color-ambiguous',
+      'its components are labelled R, G and B with no Adobe or JFIF segment or ColorTransform, so they are read as YCbCr (7.4.8, Table 13), where libjpeg reads RGB',
+    );
+  };
   withImageCoverage(page, toDevice, part => {
     if (part === undefined) {
       return;
     }
     let drawn: boolean;
     try {
-      drawn = drawCovered(page, image, fromDevice, plan, part, report);
+      drawn = drawCovered(page, image, fromDevice, plan, part, report, ambiguous);
     } catch (error: unknown) {
       const found = outcomeOf(error, 0);
       if (found === undefined) {
@@ -665,7 +684,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   });
 };
 
-// Decodes, reduces and composites one image whose coverage is `part`, reserving every buffer it makes while it draws, and gives `report` each failure of its own data and of its mask's, in the order they are found, the placeholder's form of each where the image is not drawn; returns whether it was drawn, or else the caller composites the placeholder through the coverage.
+// Decodes, reduces and composites one image whose coverage is `part`, reserving every buffer it makes while it draws, and gives `report` each failure of its own data and of its mask's, in the order they are found, the placeholder's form of each where the image is not drawn, and calls `ambiguous` for an image drawn under an assumed colour transform; returns whether it was drawn, or else the caller composites the placeholder through the coverage.
 const drawCovered = (
   page: PageRender,
   image: ImagePaint,
@@ -673,6 +692,7 @@ const drawCovered = (
   plan: ImagePlan,
   part: PartCoverage,
   report: (failure: Failure) => void,
+  ambiguous: () => void,
 ): boolean => {
   const refuse = (failure: Failure): false => {
     report(failure);
@@ -805,6 +825,9 @@ const drawCovered = (
       composite(page, target, part, image.toDevice, fromDevice, image.alpha, colourPlane, maskPlane, space === undefined ? image.fill : undefined);
       for (const failure of failures) {
         report(failure);
+      }
+      if (source.jpeg?.ambiguousTransform === true) {
+        ambiguous();
       }
       return true;
     } finally {

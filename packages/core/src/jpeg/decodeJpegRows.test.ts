@@ -136,6 +136,35 @@ const WHOLE_ROWS = [
   ...Array.from({ length: 8 }, () => greyRow(160, 190)),
 ];
 
+// A frame of one 8 by 8 block of each of three components with the identifiers `ids`, after the segments `before`.
+const labelled = (ids: ReadonlyArray<number>, before: ReadonlyArray<ReadonlyArray<number>> = []): Uint8Array =>
+  jpeg(
+    [...before, Q_EIGHT, DC_CATEGORIES, AC_EOB, sof({ height: 8, width: 8, components: ids.map(id => [id, 0x11, 0]) }), sos(ids.map(id => [id, 0x00]))],
+    entropyBytes([20, -35, 50].map(difference => `${dcBits(difference)}0`).join('')),
+  );
+
+const text = (value: string): Array<number> => [...new TextEncoder().encode(value)];
+
+describe('decodeJpegRows on components labelled R, G and B', () => {
+  const RGB = [82, 71, 66];
+  // JFIF 1.02: 14 bytes of fixed fields. Adobe Technical Note #5116: an APP14 segment whose last byte is the transform.
+  const jfif = segment(0xe0, [...text('JFIF\0'), 1, 2, 0, 0, 1, 0, 1, 0, 0]);
+  const adobe = segment(0xee, [...text('Adobe'), 0, 100, 0, 0, 0, 0, 1]);
+
+  it.each([
+    ['alone', labelled(RGB), {}, true],
+    ['under a JFIF segment', labelled(RGB, [jfif]), {}, false],
+    ['under an Adobe segment', labelled(RGB, [adobe]), {}, false],
+    ['with a ColorTransform', labelled(RGB), { colorTransform: 1 }, false],
+    ['in the order B, G, R', labelled(RGB.toReversed()), {}, false],
+    ['1, 2 and 3', labelled([1, 2, 3]), {}, false],
+  ] as const)('converts labels %s from YCbCr, and says whether that is by the default alone', (_name, data, options, ambiguous) => {
+    const { jpeg: decoded, ambiguousTransform } = decodeJpegRows(data, options);
+    expect(ambiguousTransform).toBe(ambiguous);
+    expect(rowsOf(decoded.rows())).toStrictEqual(rowsOf(decodeJpeg(labelled([1, 2, 3])).rows()));
+  });
+});
+
 // The three-component image of one 8 by 8 block each whose components are each coded in a scan of its own, or in one progressive DC scan; each of the two forms with the entropy-coded data of its scans changed by `change`.
 const THREE = [1, 2, 3].map(id => [id, 0x11, 0]);
 const threeScans = (change: (entropy: ReadonlyArray<number>) => ReadonlyArray<number>): Uint8Array =>

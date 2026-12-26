@@ -320,7 +320,7 @@ class FormWriter {
       if (plan.overprintAdjustments > 0) {
         addOverprintStates(this.document, resources, plan.overprintNames);
       }
-      addInlineXObjects(this.document, resources, plan.newInlineImages);
+      addInlineXObjects(this.document, resources, plan.newInlineImages, this.options);
       dictionary.set(RESOURCES, pdfDictionary(resources));
     }
     dictionary.set(FILTER, pdfName('FlateDecode'));

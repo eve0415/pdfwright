@@ -37,6 +37,8 @@ export interface ConvertedInlineImage {
   readonly asXObject: boolean;
   /** The bytes of samples that converting the image decoded, when it decoded them. */
   readonly decodedBytes?: number;
+  /** Whether the samples come from a JPEG whose colour transform was assumed. */
+  readonly ambiguousTransform?: boolean;
   readonly keptProfile?: Uint8Array;
   readonly keptFilter?: PdfDirectObject | undefined;
   readonly keptDecodeParms?: PdfDirectObject | undefined;
@@ -213,7 +215,7 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
   // This conversion of this inline image, charged at its declared size before the JPEG is parsed.
   const read = { image: {}, declared: 3 * width * height, encoded: image.data };
   chargeImage(read.image, read.declared);
-  const { jpeg } = decodeJpegRows(
+  const { jpeg, ambiguousTransform } = decodeJpegRows(
     image.data,
     colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform },
   );
@@ -248,6 +250,7 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
     asXObject: true,
     // Draining the rows decoded three samples for each pixel.
     decodedBytes: 3 * width * height,
+    ambiguousTransform,
     produce,
     produced: `${intent} ${spaceKey(space)}`,
   };

@@ -35,6 +35,7 @@ The transcode setting:
 - decodes 8-bit SOF0, SOF1 and SOF2 Huffman RGB JPEGs, a sequential frame in one scan by MCU row and a progressive frame or a frame in several scans through a buffer of its coefficients (32 MiB at most, held by each decoding pass in turn)
 - writes Flate CMYK image data as the saved stream is read, including JPEGs moved from inline images to image XObjects
 - honours Adobe APP14 and PDF `DCTDecode` `ColorTransform` values
+- converts three components from YCbCr when neither gives their transform (ISO 32000-1:2008, 7.4.8, Table 13), and lists in `ambiguousJpegs` each converted image whose components are then labelled R, G and B with no JFIF segment, since readers built on libjpeg take those as RGB
 - limits an MCU row to 4 MiB
 - limits total decoded JPEG samples to `loadDocument`'s `maxDecodedBytes` (16 MiB by default)
 - ignores an ICC profile in the JPEG's APP2 segments, damaged or not, since the image's `ColorSpace` gives its colour

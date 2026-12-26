@@ -193,6 +193,8 @@ interface ParserState {
   approximation: Int8Array;
   restartInterval: number;
   adobeColorTransform: number | undefined;
+  /** Whether a JFIF APP0 segment has been read. */
+  jfif: boolean;
   unexpectedJfifMajorVersion: number | undefined;
   readonly iccChunks: IccChunks;
   orientation: ExifOrientation | undefined;
@@ -1076,6 +1078,7 @@ const parseHeaderSegment = (input: {
   // JFIF 1.02: an APP0 segment whose identifier is "JFIF\0" gives the version's major and minor bytes after it, within 14 bytes of fixed fields; libjpeg reads the version from every such segment, between scans too.
   const jfif = [74, 70, 73, 70, 0];
   if (marker === 0xe0 && bounds.end - bounds.start >= 14 && jfif.every((value, index) => byteAt(data, bounds.start + index) === value)) {
+    state.jfif = true;
     const major = byte(data, bounds.start + 5);
     if (major !== 1) {
       state.unexpectedJfifMajorVersion ??= major;
@@ -1233,6 +1236,10 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
   return next;
 };
 
+/** Whether a frame's component identifiers are the letters R, G and B, which readers built on libjpeg take as RGB samples and ISO 32000-1:2008, 7.4.8, Table 13 gives no meaning. */
+export const labelledRgb = (components: ReadonlyArray<{ readonly id: number }>): boolean =>
+  components.length === 3 && components.every(({ id }, index) => id === [82, 71, 66][index]);
+
 const conversionOf = (count: number, transform: number): Conversion => (transform === 0 || count === 1 ? 'none' : count === 3 ? 'ycbcr' : 'ycck');
 
 // Completes the image at its EOI marker.
@@ -1271,6 +1278,8 @@ const finishImage = (input: {
         ? ({ components: 3, colorSpace: 'rgb' } as const)
         : ({ components: 1, colorSpace: 'gray' } as const);
   const maxDecodeSteps = limits.maxDecodeSteps ?? defaultDecodeSteps(frame, state.progressive);
+  // libjpeg reads three components as YCbCr under a JFIF segment, by the transform of an Adobe one, and with neither as RGB when they are labelled R, G and B.
+  const ambiguousTransform = adobeColorTransform === undefined && colorTransform === undefined && !state.jfif && labelledRgb(frame.components);
   const { blockSize } = limits;
   const passed: PassedDamage = { error: undefined };
   // ITU-T T.81 (1992), G.1.1.1.2: the scans of a progressive frame are complete when each coefficient's last scan has Al 0, so data that ends after them lacks nothing; an eighth scale reads the DC coefficients alone.
@@ -1323,7 +1332,7 @@ const finishImage = (input: {
       rows: SpanView.is(data) ? () => rowSource(() => coefficientRows(image)) : () => coefficientRows(image),
     };
   }
-  bands.set(decoded, { bandBytes: rowBytes(frame, blockSize), bandRows: frame.maxVertical * blockSize, passed });
+  bands.set(decoded, { bandBytes: rowBytes(frame, blockSize), bandRows: frame.maxVertical * blockSize, passed, ambiguousTransform });
   return decoded;
 };
 
@@ -1400,6 +1409,7 @@ const decodeWith = (data: ByteView, options: DecodeJpegOptions, tolerant: boolea
     approximation: new Int8Array(0),
     restartInterval: 0,
     adobeColorTransform: undefined,
+    jfif: false,
     unexpectedJfifMajorVersion: undefined,
     iccChunks: { count: 0, chunks: new Map() },
     orientation: undefined,
@@ -1499,6 +1509,8 @@ export interface RowByRowJpeg {
   readonly bandBytes: number;
   readonly bandRows: number;
   readonly passed: Readonly<PassedDamage>;
+  /** Whether the samples are converted from YCbCr by the default of ISO 32000-1:2008, 7.4.8, Table 13 alone although the components are labelled R, G and B: with no Adobe segment, no JFIF segment and no `colorTransform`, readers built on libjpeg take such samples as RGB. */
+  readonly ambiguousTransform: boolean;
 }
 
 /**
@@ -1518,5 +1530,5 @@ export const decodeJpegRows = (input: MemoryStreamBytes, options: DecodeJpegOpti
 /** decodeJpegRows over a byte view the library made, such as a SpanView that reads data in a source read in pages a page at a time as the decoder reaches it, so that no page after the one that holds the EOI marker is read (ITU-T T.81 (1992), B.2.1). */
 export const decodeViewRows = (data: ByteView, options: DecodeJpegOptions, scaleOf?: JpegScaleChooser): RowByRowJpeg => {
   const jpeg = decodeWith(data, options, true, scaleOf);
-  return { jpeg, ...(bands.get(jpeg) ?? { bandBytes: 0, bandRows: 1, passed: { error: undefined } }) };
+  return { jpeg, ...(bands.get(jpeg) ?? { bandBytes: 0, bandRows: 1, passed: { error: undefined }, ambiguousTransform: false }) };
 };

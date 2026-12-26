@@ -178,6 +178,21 @@ const band = (left: number, right: number): Array<Array<Rgba>> =>
   Array.from({ length: 8 }, () => [...Array.from({ length: 8 }, () => grey(left)), ...Array.from({ length: 8 }, () => grey(right))]);
 const CLEAR_BAND = Array.from({ length: 8 }, () => Array.from({ length: 16 }, () => CLEAR));
 
+// One 8 by 8 block of each of three components with the identifiers `ids`: 148, 128 and 128, which are grey 148 as YCbCr and (148, 128, 128) as RGB.
+const labelled = (ids: ReadonlyArray<number>): Uint8Array =>
+  jpeg(
+    [Q_EIGHT, DC_CATEGORIES, AC_EOB, sof({ height: 8, width: 8, components: ids.map(id => [id, 0x11, 0]) }), sos(ids.map(id => [id, 0x00]))],
+    entropyBytes([20, 0, 0].map(difference => `${dcBits(difference)}0`).join('')),
+  );
+// The pixel an 8 by 8 RGB JPEG draws over a page of one.
+const drawPixel = (data: Uint8Array) =>
+  renderImagePage({
+    width: 1,
+    height: 1,
+    content: '/Im1 Do',
+    objects: [imageObject(100, '/Width 8/Height 8/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode', data)],
+  });
+
 describe('damaged data', () => {
   it.each([
     ['no filter', '', SAMPLES.subarray(0, 15)],
@@ -317,6 +332,13 @@ describe('damaged data', () => {
       const page = drawJpeg(data);
       expect([...page.rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)));
       expect(page.warnings).toStrictEqual([]);
+    });
+
+    it('warns that a JPEG whose components are labelled R, G and B is read as YCbCr when nothing gives its transform', () => {
+      const page = drawPixel(labelled([82, 71, 66]));
+      const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) has an ambiguous colour transform: .* where libjpeg reads RGB$/u);
+      expect([[...page.rgba], page.warnings]).toStrictEqual([[148, 148, 148, 255], [{ kind: 'image-color-ambiguous', detail }]]);
+      expect(drawPixel(labelled([1, 2, 3]))).toMatchObject({ rgba: page.rgba, warnings: [] });
     });
 
     it('draws the placeholder for a JPEG cut inside its headers', () => {
