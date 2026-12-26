@@ -2,7 +2,6 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
-import type { InlineNameIndex } from './inlineResources.ts';
 import type { PaintPlan, PlannedCarrier } from './paintScan.ts';
 import type { ResourceCopy } from './resourceCopies.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
@@ -19,7 +18,6 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
-import { inlineNameIndex } from './inlineResources.ts';
 import { chooseOverprintNames } from './overprintResources.ts';
 import { scanPaint } from './paintScan.ts';
 import { referenceKey } from './resourceCarriers.ts';
@@ -66,14 +64,12 @@ interface Scan {
   readonly arrays: Array<AnnotationArrayPlan>;
   /** The objects that directly held annotations no longer name. */
   readonly discarded: Array<PdfReference>;
-  /** The free overprint state names and the generated image names of each category that carriers share, by `categoryKey`. */
+  /** The free overprint state names of each ExtGState category that carriers share, by `categoryKey`. */
   readonly overprintNames: Map<string, OverprintNames>;
-  readonly imageNames: Map<string, InlineNameIndex>;
 }
 
 const RESOURCES = pdfName('Resources').bytes;
 const EXT_G_STATE = pdfName('ExtGState').bytes;
-const XOBJECT = pdfName('XObject').bytes;
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const ANNOTS = pdfName('Annots').bytes;
@@ -146,24 +142,18 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { plan: PaintPl
     return;
   }
   const resources = own?.kind === 'dictionary' ? own.entries : carrier.resources;
-  // Carriers that share a resource dictionary search its categories for free names once.
+  // Carriers that share a resource dictionary search its ExtGState category for free names once.
   const named = own?.kind === 'dictionary' ? value : undefined;
   const bytes = decodedBytes(scan.internals, stream);
   if (typeof bytes === 'string') {
     throw new ValidationError(`${carrier.kind} content cannot be read: ${bytes}`, 'color-operator');
   }
   const names = remembered(scan.overprintNames, categoryKey(named, resources, EXT_G_STATE), () => chooseOverprintNames(scan.document, resources));
-  const imageNames = (): InlineNameIndex =>
-    remembered(scan.imageNames, categoryKey(named, resources, XOBJECT), () => {
-      const category = scan.internals.objects.deref(resources.get(XOBJECT));
-      return inlineNameIndex(category?.kind === 'dictionary' ? category.entries : undefined);
-    });
   const rewritten = rewriteContentColors(scan.document, memoryStreamBytes(bytes), {
     resources,
     options: scan.options,
     initialState: carrier.start,
     overprintNames: names,
-    inlineNames: start => imageNames().free(start),
     patternSpace: place.plan.patternSpace,
     cache: place.plan.cache,
   });
@@ -346,7 +336,6 @@ export const convertOtherCarriers = (document: LoadedDocument, options: RewriteC
     arrays: [],
     discarded: [],
     overprintNames: new Map(),
-    imageNames: new Map(),
   };
   for (const carrier of painted.carriers) {
     if (carrier.kind === 'glyph') {

@@ -1,4 +1,5 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { RevisedObjects } from '../operation/itemWork.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
@@ -6,6 +7,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
+import { chargeItems, operationMemo } from '../operation/itemWork.ts';
 
 import { iccBasedRgb } from './profileObjects.ts';
 
@@ -64,6 +66,18 @@ export const inlineNameIndex = (category: PdfDictionaryEntries | undefined): Inl
     },
   };
 };
+
+// The held indexes, and the first free index past each, at 8 bytes a number.
+const keptNames = operationMemo<InlineNameIndex>(({ held }) => held.length * 16);
+
+/** The index of the generated image names of `category`, an XObject category read through `objects`, made and charged once in an operation for all the contents whose resources name the category. */
+export const inlineNamesOf = (objects: RevisedObjects, category: PdfDictionaryEntries | undefined): InlineNameIndex =>
+  category === undefined
+    ? inlineNameIndex(undefined)
+    : keptNames(category, objects, () => {
+        chargeItems(category.size);
+        return inlineNameIndex(category);
+      });
 
 export const addInlineXObjects = (document: LoadedDocument, resources: PdfDictionaryEntries, images: ReadonlyArray<NamedInlineImage>): void => {
   if (images.length === 0) {

@@ -1,4 +1,5 @@
 import type { ColorSource } from '../color/createColorTransform.ts';
+import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -12,6 +13,8 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -26,9 +29,9 @@ const rewriteContentColors = inOperationOf(rewriteContentColorsRaw);
 const source = parseIccProfile(sourceBytes);
 const destination = parseIccProfile(destinationBytes);
 
-// What `content` becomes on a page whose resources hold the entries `resources`, where object 5 is the ICC profile stream of Display P3, object 6 an image mask and object 7 a gray image.
-const rewrite = (content: string, resources = '', options: Omit<RewriteColorOptions, 'sourceRgbProfile' | 'outputProfile'> = {}) => {
-  const document = loadDocument(
+// A document of one page whose resources hold the entries `resources`, where object 5 is the ICC profile stream of Display P3, object 6 an image mask and object 7 a gray image.
+const pageWith = (resources: string): LoadedDocument =>
+  loadDocument(
     buildPdf([
       {
         xref: 'classic',
@@ -45,6 +48,10 @@ const rewrite = (content: string, resources = '', options: Omit<RewriteColorOpti
       },
     ]).bytes,
   );
+
+// What `content` becomes on the page of `pageWith`.
+const rewrite = (content: string, resources = '', options: Omit<RewriteColorOptions, 'sourceRgbProfile' | 'outputProfile'> = {}) => {
+  const document = pageWith(resources);
   return rewriteContentColors(document, latin1Bytes(content), {
     resources: document.page(0).resources(),
     options: { sourceRgbProfile: source, outputProfile: destination, ...options },
@@ -313,5 +320,39 @@ describe('ColorSpace resources named like the abbreviation of a device space', (
       latin1Text(rewrite(`/${space} cs ${operands} sc`, '', options).bytes).replace(`/${name} `, `/${family} `),
     );
     expect(short).toBe(full);
+  });
+});
+
+// The names the images of `content` take beside a category that holds `held`, and how often the content asks for that category.
+const named = (content: string, held: ReadonlyArray<string>): { readonly names: ReadonlyArray<string>; readonly lookups: number } => {
+  const category = pdfReference(9, 0);
+  let lookups = 0;
+  const { newInlineImages } = rewriteContentColors(pageWith(''), latin1Bytes(content), {
+    resources: new PdfDictionaryEntries([[pdfName('XObject').bytes, category]]),
+    options: { sourceRgbProfile: source, outputProfile: destination },
+    lookUp: value => {
+      if (value !== category) {
+        return value;
+      }
+      lookups++;
+      return pdfDictionary(new PdfDictionaryEntries(held.map(name => [pdfName(name).bytes, pdfReference(6, 0)] as const)));
+    },
+  });
+  return { names: newInlineImages.map(image => image.name), lookups };
+};
+
+describe('the names of the image XObjects that inline images move to', () => {
+  const small = 'BI /W 1 /H 1 /BPC 8 /CS /RGB ID\nabc\nEI';
+  const jpeg = 'BI /W 1 /H 1 /BPC 8 /CS /RGB /F /DCT ID\nabc\nEI';
+  it('are not looked for by images that stay inline', () => {
+    expect(named(`${small} ${small} ${small}`, ['PWIM0', 'PWIM1'])).toStrictEqual({ names: [], lookups: 0 });
+  });
+
+  // The index starts at the number of images converted before, those that stay inline included, and passes over the names held; a name written another way is no index.
+  it('skip those the category holds, which is read once for all the images of a content', () => {
+    expect(named([small, jpeg, jpeg, small, jpeg].join(' '), ['PWIM1', 'PWIM02', 'PWIM4', 'PWIM5'])).toStrictEqual({
+      names: ['PWIM2', 'PWIM3', 'PWIM6'],
+      lookups: 1,
+    });
   });
 });

@@ -32,12 +32,12 @@ import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
 import { spaceKey } from './sourceSpace.ts';
 
 export interface ConvertedInlineImage {
-  readonly replacement: string;
+  /** The inline image that takes its place, or undefined for one that moves to an image XObject, which the caller names and draws. */
+  readonly replacement: string | undefined;
   readonly width: number;
   readonly height: number;
   readonly bits: number;
   readonly data: StreamBytes;
-  readonly asXObject: boolean;
   /** The bytes of samples that converting the image decoded, when it decoded them. */
   readonly decodedBytes?: number;
   /** The profile that tags the image XObject of a compressed image that is kept. */
@@ -57,7 +57,6 @@ interface InlineConfig {
   readonly resolve: (value: PdfDirectObject) => SourceSpace;
   readonly options: RewriteColorOptions;
   readonly intent: RenderingIntent;
-  readonly xObjectName: string;
 }
 
 /** A colour space whose samples are converted. */
@@ -187,7 +186,6 @@ const indexedImage = (
     height,
     bits,
     data: config.image.data,
-    asXObject: false,
   };
 };
 
@@ -249,12 +247,11 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
     { images: [read] },
   );
   return {
-    replacement: `/${config.xObjectName} Do`,
+    replacement: undefined,
     width,
     height,
     bits: 8,
     data: new Uint8Array(),
-    asXObject: true,
     // Draining the rows decoded three samples for each pixel.
     decodedBytes: 3 * width * height,
     produce,
@@ -315,12 +312,11 @@ const compressedImage = (
   });
   const keptFilter = expanded.length === 1 ? expanded[0] : pdfArray(expanded);
   return {
-    replacement: `/${config.xObjectName} Do`,
+    replacement: undefined,
     width,
     height,
     bits,
     data: image.data,
-    asXObject: true,
     keptProfile: space.source.profile,
     keptFilter,
     keptDecodeParms: values.get('DP') ?? values.get('DecodeParms'),
@@ -380,8 +376,8 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
   // An image stays inline only while both its samples and the ASCII85 text written between ID and EI fit in 4 KB; a larger one becomes an image XObject.
   const encoded = output.length > 4096 ? undefined : encodeAscii85(deflated);
   if (encoded === undefined || encoded.length > 4096) {
-    return { replacement: `/${config.xObjectName} Do`, width, height, bits: outputBits, data: deflated, asXObject: true, decodedBytes: data.byteLength };
+    return { replacement: undefined, width, height, bits: outputBits, data: deflated, decodedBytes: data.byteLength };
   }
   const replacement = `BI /W ${String(width)} /H ${String(height)} /BPC ${String(outputBits)} /CS /CMYK ${INLINE_FLATE_FILTER} ID\n${latin1(encoded)}\nEI`;
-  return { replacement, width, height, bits: outputBits, data: deflated, asXObject: false, decodedBytes: data.byteLength };
+  return { replacement, width, height, bits: outputBits, data: deflated, decodedBytes: data.byteLength };
 };
