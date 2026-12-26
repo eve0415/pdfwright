@@ -11,6 +11,7 @@ import { decodeStream } from '../filter/decodeStream.ts';
 import { countedObject, functionEvaluationCost } from '../function/functionCost.ts';
 import { functionReads } from '../function/functionReads.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
+import { presentValue } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 
@@ -217,10 +218,7 @@ export const chargedFunction = (document: FontSource, value: PdfObject, buildByt
     }
   });
   const [built] = builtFunctions([value], value.kind === 'reference' ? undefined : value, {
-    read: object => {
-      const read = object.kind === 'reference' ? document.objects.deref(object) : object;
-      return read?.kind === 'null' ? undefined : read;
-    },
+    read: object => presentValue(object.kind === 'reference' ? document.objects.deref(object) : object),
     counted: countedObject,
     decoded: stream => meteredFunctionStream(document, stream, buildBytes - held.bytes, buildBytes),
     charges: 'counted',

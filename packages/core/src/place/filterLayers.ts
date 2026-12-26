@@ -24,7 +24,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodedBytesOrError } from '../filter/readStream.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { latin1, numberOf, referenceKey } from '../object/objectValues.ts';
+import { latin1, numberOf, presentValue, referenceKey } from '../object/objectValues.ts';
 import { entryNamed, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView, writeByteRange } from '../object/spanView.ts';
@@ -435,8 +435,7 @@ class Filter {
   // 7.8.3: the value a resource name stands for, unresolved, or undefined when it is absent, null or cannot be read, as the interpreter's resource lookup gives it.
   private resource(entries: PdfDictionaryEntries | undefined, name: Uint8Array): PdfDirectObject | undefined {
     const value = entries?.get(name);
-    const resolved = this.deref(value);
-    return resolved === undefined || resolved.kind === 'null' ? undefined : value;
+    return presentValue(this.deref(value)) === undefined ? undefined : value;
   }
 
   private propertyList(name: Uint8Array): PdfDirectObject | undefined {
@@ -1124,8 +1123,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
   const lookup = (resources: PdfDictionaryEntries, category: ResourceCategory, name: string): PdfDirectObject | undefined => {
     const entries = dictionaryOf(resources.get(categoryKey(category)));
     const value = entries === undefined ? undefined : entryNamed(entries, name);
-    const resolved = deref(value);
-    return resolved === undefined || resolved.kind === 'null' ? undefined : value;
+    return presentValue(deref(value)) === undefined ? undefined : value;
   };
   const pruning = new Map<PdfDictionaryEntries, Pruning>();
   const used = new Map<PdfDictionaryEntries, UsedNames>();

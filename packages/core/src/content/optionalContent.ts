@@ -8,7 +8,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { unreadable } from '../error/unreadable.ts';
-import { nameOf, referenceKey, referenceLabel } from '../object/objectValues.ts';
+import { nameOf, presentValue, referenceKey, referenceLabel } from '../object/objectValues.ts';
 import { repeatsKey, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
@@ -315,7 +315,7 @@ export class Reads {
   // A value with references resolved, or undefined for null and for an object that cannot be read, which is reported through `failed`. ISO 32000-1:2008, 7.3.10 reads a reference to an undefined object as null, and Table 99 ignores "references to deleted objects", so a free reference or one whose generation is not the in-use one reads as null rather than as an error.
   read(value: PdfObject | undefined, failed: Failed): PdfObject | undefined {
     if (value?.kind !== 'reference') {
-      return value?.kind === 'null' ? undefined : value;
+      return presentValue(value);
     }
     if (this.objects.generationOf(value.objectNumber) !== value.generation) {
       return undefined;
@@ -327,8 +327,7 @@ export class Reads {
       return undefined;
     }
     try {
-      const object = this.objects.resolve(value.objectNumber, value.generation);
-      return object.kind === 'null' ? undefined : object;
+      return presentValue(this.objects.resolve(value.objectNumber, value.generation));
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;

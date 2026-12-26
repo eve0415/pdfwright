@@ -14,7 +14,7 @@ import { createMd5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { holdsName, LongNameKeys } from '../object/longNameKeys.ts';
-import { latin1, nameEquals, numberOf, referenceKey } from '../object/objectValues.ts';
+import { latin1, nameEquals, numberOf, presentValue, referenceKey } from '../object/objectValues.ts';
 import { forEachEntry, nullEntriesOf, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView } from '../object/spanView.ts';
@@ -587,8 +587,7 @@ export class ValueGraph {
       return value;
     }
     try {
-      const resolved = followReferences(this.context[side].objects, value, this.mode === 'exact' ? LOOP : undefined);
-      return resolved?.kind === 'null' ? undefined : resolved;
+      return presentValue(followReferences(this.context[side].objects, value, this.mode === 'exact' ? LOOP : undefined));
     } catch (error: unknown) {
       if (!isUnreadableObject(error)) {
         throw error;

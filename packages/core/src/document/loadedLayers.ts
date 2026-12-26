@@ -6,7 +6,7 @@ import type { OptionalContentGroupRecord, OptionalContentOrderRecord } from './w
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { deepEqual } from '../object/deepEqual.ts';
-import { dictionaryOf, nameOf } from '../object/objectValues.ts';
+import { dictionaryOf, nameOf, presentValue } from '../object/objectValues.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfString } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
@@ -41,8 +41,7 @@ const reader =
       return value;
     }
     try {
-      const object = objects.resolve(value.objectNumber, value.generation);
-      return object.kind === 'null' ? undefined : object;
+      return presentValue(objects.resolve(value.objectNumber, value.generation));
     } catch (error: unknown) {
       if (error instanceof ParseError) {
         return conflict("the file's optional content configuration cannot be read");

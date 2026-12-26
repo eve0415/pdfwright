@@ -37,7 +37,7 @@ import { FontCache } from '../font/fontCache.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { holdsName } from '../object/longNameKeys.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { dictionaryOf, dottedReferenceKey, latin1, latin1Bytes, nameEquals, numberOf, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, dottedReferenceKey, latin1, latin1Bytes, nameEquals, numberOf, numbersOf, presentValue } from '../object/objectValues.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
@@ -1788,8 +1788,8 @@ class Interpreter {
   private readAgain(selection: FontSelection, found: FoundFont | undefined, read: FontRead): FontModel | undefined {
     const { key, reference } = selection;
     // As at Tf, a font that resolves to null or cannot be parsed is no font.
-    const resolved = reference === undefined ? undefined : this.quietly(reference);
-    const value = reference === undefined ? this.foundAgain(found, key) : resolved === undefined || resolved.kind === 'null' ? undefined : reference;
+    const resolved = reference === undefined ? undefined : presentValue(this.quietly(reference));
+    const value = reference === undefined ? this.foundAgain(found, key) : resolved === undefined ? undefined : reference;
     if (value === undefined) {
       const missing =
         found === undefined
@@ -2749,7 +2749,7 @@ class Interpreter {
     },
   ): Scope {
     const resolved = this.deref(resources);
-    const own = resolved === undefined || resolved.kind === 'null' ? undefined : dictionaryOf(resolved);
+    const own = dictionaryOf(resolved);
     this.dictionaryExpected(resolved, `${source.kind} ${reference === undefined ? parent.owner : dottedReferenceKey(reference)}`, 'its Resources');
     const key = reference === undefined ? parent.owner : dottedReferenceKey(reference);
     let owner = holder ?? key;

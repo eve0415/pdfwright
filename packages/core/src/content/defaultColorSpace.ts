@@ -3,7 +3,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
 import { decodedData } from '../filter/readStream.ts';
-import { dictionaryOf, latin1, numberOf } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, numberOf, presentValue } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 
@@ -160,8 +160,7 @@ export class DefaultColorSpaces {
       return undefined;
     }
     const value = dictionaryOf(this.read(resources.get(COLOR_SPACE)))?.get(key);
-    const resolved = this.read(value);
-    return resolved === undefined || resolved.kind === 'null' ? undefined : value;
+    return presentValue(this.read(value)) === undefined ? undefined : value;
   }
 
   /** A device space replaced by its Default space; any other space unchanged. Used for a space selected on its own, such as the alternate of a Separation or DeviceN space where it is actually selected. */
