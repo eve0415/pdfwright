@@ -1041,6 +1041,24 @@ describe('convertPageToItems images', () => {
       expect(past).toThrow(expect.objectContaining({ illustratorReason: 'max-raster-bytes' }));
     });
 
+    // 1 by 2 CMYK pixels, 8 bytes of samples and 2 of alpha, which a quarter turn permutes into as many again.
+    it('permutes nothing for a turned image off the canvas, as for an upright one', () => {
+      const image = '/Width 1/Height 2/BitsPerComponent 8/ColorSpace/DeviceCMYK';
+      const samples = [1, 2, 3, 4, 5, 6, 7, 8];
+      const at = (matrix: string, maxRasterBytes: number) => convert(drawn(image, samples, { matrix }), { maxRasterBytes }).placements;
+      expect(at('20 0 0 30 90000 0', 10)).toStrictEqual(refusedAs('off-canvas'));
+      expect(at('0 20 -30 0 90000 0', 10)).toStrictEqual(refusedAs('off-canvas'));
+      expect(at('0 20 -30 0 50 10', 18)[0]?.refused).toStrictEqual([]);
+      expect(() => at('0 20 -30 0 50 10', 17)).toThrow(expect.objectContaining({ illustratorReason: 'max-raster-bytes' }));
+    });
+
+    it('reads no image under more nested clips than any placement writes', () => {
+      const deep = under(40, 'q 20 0 0 30 10 40 cm /I Do Q');
+      expect(convert(deep, { maxRasterBytes: 1 }).placements).toStrictEqual(refusedAs('nesting-depth'));
+      // An image whose data ends early is refused for its depth too.
+      expect(convert({ ...deep, objects: [imageObject(5, CMYK_IMAGE, [1, 2, 3])] }).placements).toStrictEqual(refusedAs('nesting-depth'));
+    });
+
     it.each([-1, 1.5, Number.POSITIVE_INFINITY])('refuses a maxRasterBytes of %s', maxRasterBytes => {
       const refused = (): PageItems => convert(BLACK_PAGE, { maxRasterBytes });
       expect(refused).toThrow(InvalidArgumentError);

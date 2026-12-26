@@ -573,7 +573,11 @@ class PageReader {
     if (chain === 'empty') {
       return undefined;
     }
-    if (chain !== 'deep' && 'construct' in chain) {
+    // No placement draws an image nested so deep, so it is not read, whatever its own data would refuse it for.
+    if (chain === 'deep') {
+      return DEEP_REFUSAL;
+    }
+    if ('construct' in chain) {
       return { kind: 'refused', construct: chain.construct };
     }
     const { objectNumber, generation } = paint.image;
@@ -598,9 +602,6 @@ class PageReader {
     const colour = this.colourOf(paint, image, icc ? 'icc-profile-dropped' : image.approximation);
     if ('construct' in colour) {
       return { kind: 'refused', construct: colour.construct };
-    }
-    if (chain === 'deep') {
-      return DEEP_REFUSAL;
     }
     const spot = image.colour.kind === 'spot' ? image.colour.spot : colour.mask?.space === 'spot' ? colour.mask.spot : undefined;
     return spot === undefined || this.identified({ kind: 'spot', spot })
@@ -835,8 +836,14 @@ const boundsOutline = ({ x, y, width, height }: RasterBounds): PathGeometry => (
 
 const roundsToZero = (scale: number): boolean => scale < 1 && formatNativeNumber(scale) === '0';
 
+// Where a raster lies, and the raster itself, whose samples are permuted only once it is asked for.
+interface PlacedRaster {
+  readonly bounds: RasterBounds;
+  readonly item: () => RasterItem;
+}
+
 // The raster an image draw gives under `matrix`, or `image-transform` where the composed matrix [a b c d e f] does not draw the unit square upright, turned by a quarter turn or mirrored. ISO 32000-1:2008, 8.9.4: the image's first row is drawn at the top of the unit square, along v = 1, and its first column along u = 0. With b and c 0, u runs along x by a and v along y by d; with a and d 0, u runs along y by b and v along x by c, the image's rows becoming the raster's columns. The other terms move the corner (1, 1) furthest, by √(b² + c²) or √(a² + d²), which must be 0.01 pt at most.
-const rasterOf = (draw: PageRaster, matrix: AffineMatrix): (RasterItem & { readonly bounds: RasterBounds }) | 'image-transform' => {
+const rasterOf = (draw: PageRaster, matrix: AffineMatrix): PlacedRaster | 'image-transform' => {
   const [a, b, c, d, e, f] = compose(draw.transform, matrix);
   const limit = ACCURACY * ACCURACY;
   const upright = b * b + c * c <= limit;
@@ -853,22 +860,26 @@ const rasterOf = (draw: PageRaster, matrix: AffineMatrix): (RasterItem & { reado
     return 'image-transform';
   }
   // Upright, the raster's columns run with u, reversed where a < 0, and its rows, top first, against v, reversed where d < 0. Turned, its columns run with v, so against the image's rows where c > 0, and its rows against u where b > 0.
-  const planes = image.oriented(upright ? orientation(false, a < 0, d < 0) : orientation(true, c > 0, b > 0));
+  const turn = upright ? orientation(false, a < 0, d < 0) : orientation(true, c > 0, b > 0);
   const { mask } = draw;
-  const color: RasterItem['color'] =
-    mask?.space === 'cmyk'
-      ? mask
-      : mask !== undefined
-        ? mask.samples === undefined
-          ? { space: 'spot', spot: mask.spot }
-          : { space: 'spot', spot: mask.spot, samples: mask.samples }
-        : image.colour.kind === 'spot'
-          ? { space: 'spot', spot: image.colour.spot, samples: planes.samples }
-          : { space: 'cmyk', samples: planes.samples };
-  return { kind: 'raster', width, height, bounds, color, alpha: planes.alpha };
+  const item = (): RasterItem => {
+    const planes = image.oriented(turn);
+    const color: RasterItem['color'] =
+      mask?.space === 'cmyk'
+        ? mask
+        : mask !== undefined
+          ? mask.samples === undefined
+            ? { space: 'spot', spot: mask.spot }
+            : { space: 'spot', spot: mask.spot, samples: mask.samples }
+          : image.colour.kind === 'spot'
+            ? { space: 'spot', spot: image.colour.spot, samples: planes.samples }
+            : { space: 'cmyk', samples: planes.samples };
+    return { kind: 'raster', width, height, bounds, color, alpha: planes.alpha };
+  };
+  return { bounds, item };
 };
 
-// What one paint adds to a placement, built in steps so that nothing is mapped or scaled for a paint that is then refused.
+// What one paint adds to a placement, built in steps so that nothing is mapped, scaled or permuted for a paint that is then refused.
 interface Paints {
   readonly outlines: () => ReadonlyArray<PathGeometry>;
   readonly dashLengths: number;
@@ -982,7 +993,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       const outcome =
         typeof raster === 'string'
           ? raster
-          : emit(draw.chain, 'raster', { outlines: () => [boundsOutline(raster.bounds)], dashLengths: 0, itemsOf: () => [raster] }, draw.alpha);
+          : emit(draw.chain, 'raster', { outlines: () => [boundsOutline(raster.bounds)], dashLengths: 0, itemsOf: () => [raster.item()] }, draw.alpha);
       if (outcome === undefined) {
         approximate(draw);
       } else {
