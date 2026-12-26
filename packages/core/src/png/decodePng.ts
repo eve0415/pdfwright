@@ -1,5 +1,8 @@
 import type { ParseReason } from '../error/parseError.ts';
+import type { FlateWarning } from '../flate/inflate.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -7,8 +10,9 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { isTruncatedInput } from '../error/truncatedInput.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { undoPredictor } from '../filter/predictor.ts';
-import { inflateZlib } from '../flate/inflate.ts';
+import { undoPngBytes } from '../filter/predictor.ts';
+import { decodeChunks, InflateOutput, inflateStreamInto, inflateZlib } from '../flate/inflate.ts';
+import { streamBytesFromSpans } from '../object/streamBytes.ts';
 import { rowBytes, sampleAt } from '../resample/samples.ts';
 
 import { crc32 } from './crc32.ts';
@@ -87,7 +91,10 @@ export interface DecodedPng<Backing extends ArrayBufferLike = ArrayBufferLike> {
 
 /** Limits for `decodePng`. */
 export interface DecodePngOptions {
-  /** Largest size accepted for the inflated image data, the returned samples, and an inflated ICC profile, each in bytes; 16 MiB by default. Larger images throw ResourceLimitError before inflating. */
+  /**
+   * Largest size accepted for the inflated image data, the returned samples, and an inflated ICC profile, each in bytes; 16 MiB by default. Larger images throw ResourceLimitError before inflating.
+   * Image data past 64 KiB is inflated in pieces and unfiltered a scanline at a time, so beside the input, the samples and the profile, decoding holds at most two scanlines, inflate buffers of under 200 KiB, and a view of each IDAT chunk or, where the chunks are small, a joined copy of their data.
+   */
   readonly maxDecodedBytes?: number;
 }
 
@@ -223,31 +230,17 @@ const readHeader = (chunk: Chunk): Header => {
   return { width, height, bitDepth, info, interlaced: data[12] === 1 };
 };
 
-// PNG Third Edition, 10.1: image data and iCCP profiles are zlib datastreams with deflate compression, and their Adler-32 check values are verified here.
-const inflateChecked = (input: {
-  readonly stream: Uint8Array;
-  readonly limit: number;
-  readonly offset: number;
-  readonly what: string;
-  /** Told of bytes after the datastream, which leave what it holds whole. */
-  readonly onTrailingData: (detail: string) => void;
-}): Uint8Array<ArrayBuffer> => {
-  const { stream, limit, offset, what, onTrailingData } = input;
-  const inflated = ((): ReturnType<typeof inflateZlib> => {
-    try {
-      return inflateZlib(stream, { maxOutputBytes: limit });
-    } catch (error: unknown) {
-      if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
-        return fail(offset, `${what} is invalid: ${error.message}`, isTruncatedInput(error) ? 'image-truncated' : 'image-invalid');
-      }
-      // Every limit passed here is maxDecodedBytes or a size already checked against it, so a refusal names maxDecodedBytes.
-      if (error instanceof ResourceLimitError) {
-        throw new ResourceLimitError('max-decoded-bytes', `${what} inflates past maxDecodedBytes (${String(limit)} bytes)`);
-      }
-      throw error;
-    }
-  })();
-  for (const warning of inflated.warnings) {
+// PNG Third Edition, 10.1: image data and iCCP profiles are zlib datastreams with deflate compression.
+const inflateFailure = (error: unknown, offset: number, what: string): never => {
+  if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+    return fail(offset, `${what} is invalid: ${error.message}`, isTruncatedInput(error) ? 'image-truncated' : 'image-invalid');
+  }
+  throw error;
+};
+
+// Their Adler-32 check values are verified here (PNG Third Edition, 10.1); bytes after a datastream leave what it holds whole.
+const checkTrailer = (warnings: ReadonlyArray<FlateWarning>, offset: number, what: string, onTrailingData: (detail: string) => void): void => {
+  for (const warning of warnings) {
     if (warning.code === 'checksum-mismatch') {
       fail(offset, `${what} Adler-32 check value does not match`, 'image-checksum-mismatch');
     }
@@ -255,22 +248,6 @@ const inflateChecked = (input: {
       fail(offset, `${what} check value is truncated`, 'image-truncated');
     }
     onTrailingData(`data follows the ${what} zlib datastream`);
-  }
-  return inflated.data;
-};
-
-const inflateImageData = (stream: Uint8Array, expected: number, offset: number, warnings: Array<PngWarning>): Uint8Array => {
-  const onTrailingData = (detail: string): void => {
-    warn(warnings, { code: 'trailing-data', chunk: 'IDAT', offset, detail });
-  };
-  try {
-    return inflateChecked({ stream, limit: expected, offset, what: 'image data', onTrailingData });
-  } catch (error: unknown) {
-    // The caller has checked `expected` against maxDecodedBytes, so reaching it here means the datastream holds more data than the header declares.
-    if (error instanceof ResourceLimitError) {
-      return fail(offset, 'image data is longer than the header declares');
-    }
-    throw error;
   }
 };
 
@@ -288,49 +265,87 @@ const passes = (header: Header): Array<Pass> => {
   return result;
 };
 
-const unfilter = (input: {
-  readonly filtered: Uint8Array;
-  readonly header: Header;
-  readonly samples: Uint8Array | Uint16Array;
-  readonly offset: number;
-}): void => {
-  const { filtered, header, samples, offset } = input;
+// Writes one unfiltered scanline of a pass to the pixels it holds.
+const placeRow = (line: Uint8Array, row: number, pass: Pass, header: Header, samples: Uint8Array | Uint16Array): void => {
   const { channels } = header.info;
-  let position = 0;
-  for (const pass of passes(header)) {
-    const length = pass.height * (pass.rowBytes + 1);
-    const slice = filtered.subarray(position, position + length);
-    for (let row = 0; row < pass.height; row++) {
-      // PNG Third Edition, 9.2: filter method 0 defines filter types 0 to 4.
-      if ((slice[row * (pass.rowBytes + 1)] ?? 0) > 4) {
-        fail(offset, 'filter type is undefined');
+  const first = (pass.y + row * pass.stepY) * header.width + pass.x;
+  // A scanline of an image that is not interlaced holds a whole row, whose samples lie in order.
+  if (!header.interlaced) {
+    const base = first * channels;
+    // PNG Third Edition, 7.2: a sample of 16 bits is two bytes, the most significant first; reading them here is faster than a call a sample.
+    if (header.bitDepth === 16) {
+      for (let index = 0; index < pass.width * channels; index++) {
+        samples[base + index] = (line[index * 2] ?? 0) * 256 + (line[index * 2 + 1] ?? 0);
       }
+      return;
     }
-    // PNG Third Edition, 9.2 to 9.4 define the same None, Sub, Up, Average and Paeth filters as the PDF PNG predictors.
-    const rows = undoPredictor(slice, { predictor: 15, colors: channels, bitsPerComponent: header.bitDepth, columns: pass.width }, undefined);
-    position += length;
-    // PNG Third Edition, 8.2: without interlacing, one pass holds the scanlines from top to bottom, each from left to right; 7.2: a sample of 8 bits is a whole byte, and one of 16 bits two bytes, the most significant first.
-    if (!header.interlaced && header.bitDepth === 8) {
-      samples.set(rows);
-      continue;
+    for (let index = 0; index < pass.width * channels; index++) {
+      samples[base + index] = sampleAt(line, index, header.bitDepth);
     }
-    if (!header.interlaced && header.bitDepth === 16) {
-      for (let index = 0; index < samples.length; index++) {
-        samples[index] = (rows[index * 2] ?? 0) * 256 + (rows[index * 2 + 1] ?? 0);
-      }
-      continue;
-    }
-    for (let row = 0; row < pass.height; row++) {
-      const bytes = rows.subarray(row * pass.rowBytes, (row + 1) * pass.rowBytes);
-      const target = (pass.y + row * pass.stepY) * header.width;
-      for (let column = 0; column < pass.width; column++) {
-        const pixel = (target + pass.x + column * pass.stepX) * channels;
-        for (let channel = 0; channel < channels; channel++) {
-          samples[pixel + channel] = sampleAt(bytes, column * channels + channel, header.bitDepth);
-        }
-      }
+    return;
+  }
+  for (let column = 0; column < pass.width; column++) {
+    const pixel = (first + column * pass.stepX) * channels;
+    for (let channel = 0; channel < channels; channel++) {
+      samples[pixel + channel] = sampleAt(line, column * channels + channel, header.bitDepth);
     }
   }
+};
+
+// Unfilters image data as it arrives, a filter type byte and then the bytes of each scanline, pass by pass (PNG Third Edition, 7.2 and 9.2), into `samples`.
+const scanlineDecoder = (header: Header, samples: Uint8Array | Uint16Array) => {
+  const layout = passes(header);
+  const bytesPerPixel = Math.max(1, Math.ceil((header.info.channels * header.bitDepth) / 8));
+  // PNG Third Edition, 8.2: without interlacing, one pass holds the scanlines from top to bottom, each from left to right, so 8-bit scanlines are the samples and are unfiltered where they lie.
+  const inPlace = header.bitDepth === 8 && !header.interlaced && isUint8Array(samples) ? samples : undefined;
+  // Otherwise the filters read the scanline and the one above it (PNG Third Edition, 9.2), which are all that is kept.
+  const longest = inPlace === undefined ? Math.max(...layout.map(pass => pass.rowBytes)) : 0;
+  let line = allocateBytes(longest, 'a PNG scanline');
+  let above = allocateBytes(longest, 'a PNG scanline');
+  let passIndex = 0;
+  let row = 0;
+  let filled = 0;
+  let tag: number | undefined;
+  let undefinedFilter = false;
+  return {
+    /** Whether a scanline so far had a filter type past 4. */
+    get undefinedFilter(): boolean {
+      return undefinedFilter;
+    },
+    write(chunk: Uint8Array): void {
+      let at = 0;
+      for (let pass = layout[passIndex]; pass !== undefined && at < chunk.length; pass = layout[passIndex]) {
+        if (tag === undefined) {
+          tag = chunk[at++] ?? 0;
+          // PNG Third Edition, 9.2: filter method 0 defines filter types 0 to 4.
+          undefinedFilter ||= tag > 4;
+          continue;
+        }
+        const { rowBytes: length } = pass;
+        const end = Math.min(length, filled + chunk.length - at);
+        const start = inPlace === undefined ? 0 : row * length;
+        const previous = row === 0 ? undefined : (inPlace ?? above);
+        // PNG Third Edition, 9.2 to 9.4 define the same None, Sub, Up, Average and Paeth filters as the PDF PNG predictors.
+        undoPngBytes(tag, chunk, at - filled, inPlace ?? line, start, previous, inPlace === undefined ? 0 : start - length, filled, end, bytesPerPixel);
+        at += end - filled;
+        filled = end;
+        if (filled < length) {
+          continue;
+        }
+        if (inPlace === undefined) {
+          placeRow(line, row, pass, header, samples);
+          [line, above] = [above, line];
+        }
+        tag = undefined;
+        filled = 0;
+        row++;
+        if (row === pass.height) {
+          row = 0;
+          passIndex++;
+        }
+      }
+    },
+  };
 };
 
 const readPalette = (chunk: Chunk, header: Header): Uint8Array<ArrayBuffer> => {
@@ -380,6 +395,21 @@ const readTransparency = (chunk: Chunk, header: Header, palette: Uint8Array | un
   return fail(offset, 'tRNS appears in an image with an alpha channel');
 };
 
+const inflateProfile = (stream: Uint8Array, limit: number, offset: number, onTrailingData: (detail: string) => void): Uint8Array<ArrayBuffer> => {
+  const inflated = ((): ReturnType<typeof inflateZlib> => {
+    try {
+      return inflateZlib(stream, { maxOutputBytes: limit });
+    } catch (error: unknown) {
+      if (error instanceof ResourceLimitError) {
+        throw new ResourceLimitError('max-decoded-bytes', `iCCP profile inflates past maxDecodedBytes (${String(limit)} bytes)`);
+      }
+      return inflateFailure(error, offset, 'iCCP profile');
+    }
+  })();
+  checkTrailer(inflated.warnings, offset, 'iCCP profile', onTrailingData);
+  return inflated.data;
+};
+
 const readIcc = (chunk: Chunk, maxBytes: number, warnings: Array<PngWarning>): PngIccProfile<ArrayBuffer> => {
   // PNG Third Edition, 11.3.2.3: a 1-79 byte Latin-1 profile name, a null separator, compression method 0, and a zlib datastream.
   const { data, offset } = chunk;
@@ -394,7 +424,7 @@ const readIcc = (chunk: Chunk, maxBytes: number, warnings: Array<PngWarning>): P
   const onTrailingData = (detail: string): void => {
     warn(warnings, { code: 'trailing-data', chunk: chunk.type, offset, detail });
   };
-  return { name, profile: inflateChecked({ stream: data.subarray(separator + 2), limit: maxBytes, offset, what: 'iCCP profile', onTrailingData }) };
+  return { name, profile: inflateProfile(data.subarray(separator + 2), maxBytes, offset, onTrailingData) };
 };
 
 const readChromaticities = (chunk: Chunk): PngChromaticities => {
@@ -470,10 +500,11 @@ const COLOR_CHUNKS = new Set(['tRNS', 'gAMA', 'cHRM', 'sRGB', 'iCCP']);
 
 interface Datastream {
   readonly state: Ancillary;
-  /** The offsets of the first IDAT chunk and of the chunk after the last one, and the bytes of data between them. */
+  /** The offsets of the first IDAT chunk and of the chunk after the last one, the bytes of data between them, and how many chunks hold some. */
   readonly firstIdat: number;
   readonly endOfIdat: number;
   readonly idatBytes: number;
+  readonly idatParts: number;
 }
 
 // PNG Third Edition, 5.6: IHDR comes first, PLTE precedes IDAT, the IDAT chunks are consecutive, and IEND comes last.
@@ -493,6 +524,7 @@ const readDatastream = (data: Uint8Array, header: Header, context: { readonly st
   let firstIdat = 0;
   let endOfIdat = 0;
   let idatBytes = 0;
+  let idatParts = 0;
   let chunk = readChunk(data, context.start);
   while (chunk.type !== 'IEND') {
     if (idat === 'inside' && chunk.type !== 'IDAT') {
@@ -509,6 +541,7 @@ const readDatastream = (data: Uint8Array, header: Header, context: { readonly st
       }
       idat = 'inside';
       idatBytes += chunk.data.length;
+      idatParts += chunk.data.length > 0 ? 1 : 0;
       endOfIdat = chunk.offset + chunk.data.length + 12;
     } else if (chunk.type === 'IHDR') {
       fail(chunk.offset, 'IHDR appears more than once');
@@ -547,20 +580,87 @@ const readDatastream = (data: Uint8Array, header: Header, context: { readonly st
   if (header.info.colorType === 'indexed' && state.palette === undefined) {
     fail(chunk.offset, 'indexed-colour image has no PLTE');
   }
-  return { state, firstIdat, endOfIdat, idatBytes };
+  return { state, firstIdat, endOfIdat, idatBytes, idatParts };
 };
 
-// The IDAT chunks are consecutive and were checked as they were read, so their headers alone are walked again: a file can hold a chunk for every 12 of its bytes, too many to keep a view of each.
-const joinImageData = (data: Uint8Array, { firstIdat, endOfIdat, idatBytes }: Datastream): Uint8Array => {
-  const output = allocateBytes(idatBytes, 'the joined PNG image data');
-  let written = 0;
+// The data of each IDAT chunk that holds some, as a view of the file.
+// The IDAT chunks are consecutive and were checked as they were read, so their headers alone are walked again.
+const idatData = function* (data: Uint8Array, { firstIdat, endOfIdat }: Datastream): Generator<Uint8Array> {
   for (let offset = firstIdat; offset < endOfIdat;) {
     const length = uint32(data, offset);
-    output.set(data.subarray(offset + 8, offset + 8 + length), written);
-    written += length;
+    if (length > 0) {
+      yield data.subarray(offset + 8, offset + 8 + length);
+    }
     offset += length + 12;
   }
-  return output;
+};
+
+// A view of a chunk takes a few hundred bytes, so chunks of this many bytes on average are cheaper to read where they lie than to join.
+const BYTES_PER_VIEW = 1024;
+
+// PNG Third Edition, 10.2: the contents of all the IDAT chunks, concatenated, make up one zlib datastream.
+// A file can hold a chunk for every 12 of its bytes, too many to keep a view of each, so small ones are joined.
+const imageData = (data: Uint8Array, datastream: Datastream): StreamBytes => {
+  const { idatBytes, idatParts } = datastream;
+  if (idatParts === 1 || idatParts * BYTES_PER_VIEW <= idatBytes) {
+    return streamBytesFromSpans(Array.from(idatData(data, datastream)), idatBytes);
+  }
+  const joined = allocateBytes(idatBytes, 'the joined PNG image data');
+  let written = 0;
+  for (const part of idatData(data, datastream)) {
+    joined.set(part, written);
+    written += part.length;
+  }
+  return joined;
+};
+
+// The chunked decoder's buffers hold about 100 KiB, so data no longer than one of its chunks is inflated in one piece.
+const WHOLE_INFLATE_BYTES = 65_536;
+
+// The inflated image data, at most `limit` bytes, in order; the trailer warnings are pushed to `trailer` by the time it ends.
+const inflatedPieces = (stream: StreamBytes, limit: number, trailer: Array<FlateWarning>): Iterable<Uint8Array> => {
+  if (limit > WHOLE_INFLATE_BYTES) {
+    return decodeChunks(stream, limit, 'oversubscribed', trailer);
+  }
+  const { data, warnings } = inflateStreamInto(stream, new InflateOutput(limit, undefined));
+  trailer.push(...warnings);
+  return [data];
+};
+
+// Inflates the image data and unfilters it into `samples` as it arrives.
+const decodeImageData = (input: {
+  readonly stream: StreamBytes;
+  readonly header: Header;
+  readonly samples: Uint8Array | Uint16Array;
+  /** The length of the scanlines the header declares, which the caller has checked against maxDecodedBytes. */
+  readonly expected: number;
+  readonly offset: number;
+  readonly warnings: Array<PngWarning>;
+}): void => {
+  const { stream, header, samples, expected, offset, warnings } = input;
+  const lines = scanlineDecoder(header, samples);
+  const trailer: Array<FlateWarning> = [];
+  let inflated = 0;
+  try {
+    for (const chunk of inflatedPieces(stream, expected, trailer)) {
+      inflated += chunk.length;
+      lines.write(chunk);
+    }
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
+      fail(offset, 'image data is longer than the header declares');
+    }
+    inflateFailure(error, offset, 'image data');
+  }
+  checkTrailer(trailer, offset, 'image data', detail => {
+    warn(warnings, { code: 'trailing-data', chunk: 'IDAT', offset, detail });
+  });
+  if (inflated !== expected) {
+    fail(offset, 'image data is shorter than the header declares', 'image-truncated');
+  }
+  if (lines.undefinedFilter) {
+    fail(offset, 'filter type is undefined');
+  }
 };
 
 const checkIndices = (samples: Uint8Array | Uint16Array, palette: Uint8Array, offset: number): void => {
@@ -594,13 +694,15 @@ const decodeSamples = (input: {
   if (!Number.isSafeInteger(filteredLength) || !Number.isSafeInteger(sampleBytes) || Math.max(filteredLength, sampleBytes) > maxBytes) {
     throw new ResourceLimitError('max-decoded-bytes', `PNG image data exceeds maxDecodedBytes (${String(maxBytes)} bytes)`);
   }
-  // PNG Third Edition, 10.2: the contents of all the IDAT chunks, concatenated, make up one zlib datastream.
-  const filtered = inflateImageData(joinImageData(data, datastream), filteredLength, datastream.firstIdat, datastream.state.warnings);
-  if (filtered.length !== filteredLength) {
-    fail(datastream.firstIdat, 'image data is shorter than the header declares', 'image-truncated');
-  }
   const samples = header.bitDepth === 16 ? allocate(Uint16Array, sampleCount, 'the PNG samples') : allocateBytes(sampleCount, 'the PNG samples');
-  unfilter({ filtered, header, samples, offset: datastream.firstIdat });
+  decodeImageData({
+    stream: imageData(data, datastream),
+    header,
+    samples,
+    expected: filteredLength,
+    offset: datastream.firstIdat,
+    warnings: datastream.state.warnings,
+  });
   const { palette } = datastream.state;
   if (palette !== undefined && header.info.colorType === 'indexed') {
     checkIndices(samples, palette, datastream.firstIdat);

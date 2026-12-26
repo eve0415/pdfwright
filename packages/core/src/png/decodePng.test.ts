@@ -621,6 +621,67 @@ const refusal = (width: number, height: number): Array<string | undefined> => {
   return ['returned'];
 };
 
+// A multiplicative generator, so that the image data hardly compresses and every filter has something to predict.
+const noise = (count: number, limit: number): Array<number> => {
+  let state = 1;
+  return Array.from({ length: count }, () => {
+    state = (state * 75) % 65_537;
+    return state % limit;
+  });
+};
+
+// An image whose scanlines take more than the 64 KiB that is inflated in one piece.
+const large = (colorType: number, bitDepth: number, size: Size): TestPng => ({
+  ...size,
+  colorType,
+  bitDepth,
+  samples: noise(size.width * size.height * (CHANNELS.get(colorType) ?? 1), 2 ** bitDepth),
+});
+
+const LARGE = large(2, 8, { width: 200, height: 150 });
+
+describe('decoding image data past 64 KiB', () => {
+  it.each([
+    { name: '8-bit truecolour', source: LARGE },
+    { name: '8-bit truecolour with scanlines past 64 KiB', source: large(2, 8, { width: 30_000, height: 5 }) },
+    { name: '16-bit grey with alpha', source: large(4, 16, { width: 150, height: 150 }) },
+    { name: '1-bit grey', source: large(0, 1, { width: 1021, height: 600 }) },
+    { name: 'interlaced truecolour', source: large(2, 8, { width: 201, height: 151, interlaced: true }) },
+  ])('decodes $name from one IDAT chunk, from a few and from many small ones', ({ source }) => {
+    const expected = source.bitDepth === 16 ? Uint16Array.from(source.samples) : Uint8Array.from(source.samples);
+    for (const idatChunks of [1, 3, 1000]) {
+      expect(decodePng(encodeTestPng({ ...source, idatChunks })).samples).toStrictEqual(expected);
+    }
+  });
+
+  const data = filteredImageData(LARGE);
+  // The filter type byte of the last scanline is followed by its 600 bytes.
+  const badFilter = data.with(data.length - 601, 5);
+  const stream = deflateZlib(data);
+
+  it.each([
+    { name: 'a scanline more than the header declares', source: { ...LARGE, height: 149 }, stream, reason: 'image-invalid' },
+    { name: 'a scanline less than the header declares', source: { ...LARGE, height: 151 }, stream, reason: 'image-truncated' },
+    {
+      name: 'a short datastream that also has an undefined filter type',
+      source: { ...LARGE, height: 151 },
+      stream: deflateZlib(badFilter),
+      reason: 'image-truncated',
+    },
+    { name: 'an undefined filter type in the last scanline', source: LARGE, stream: deflateZlib(badFilter), reason: 'image-invalid' },
+    { name: 'a wrong Adler-32 check value', source: LARGE, stream: flipped(stream, stream.length - 1), reason: 'image-checksum-mismatch' },
+    { name: 'a cut check value', source: LARGE, stream: stream.subarray(0, -1), reason: 'image-truncated' },
+    { name: 'a cut datastream', source: LARGE, stream: stream.subarray(0, stream.length / 2), reason: 'image-truncated' },
+  ])('refuses $name', ({ source, stream, reason }) => {
+    expect(streamReason(source, stream)).toBe(reason);
+  });
+
+  it('warns of bytes after the datastream', () => {
+    const png = encodeTestPng({ ...LARGE, stream: concat(stream, [0]), idatChunks: 3 });
+    expect(decodePng(png).warnings.map(warning => [warning.code, warning.chunk])).toStrictEqual([['trailing-data', 'IDAT']]);
+  });
+});
+
 describe('converting decoded PNG to 8-bit RGBA', () => {
   it('scales low bit depths exactly and reduces 16-bit samples by their high byte', () => {
     expect(rgba({ width: 2, height: 1, colorType: 0, bitDepth: 1, samples: [0, 1] })).toStrictEqual([0, 0, 0, 255, 255, 255, 255, 255]);
