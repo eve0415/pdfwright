@@ -461,6 +461,7 @@
     "renderPage.directTransferPastBuild": 4200484,
     "walkGeometry.imageDefaults": 19375,
     "convertToCmyk.defaultShadings": 546831,
-    "convertToCmyk.calibratedMask": 417367
+    "convertToCmyk.calibratedMask": 417367,
+    "convertToCmyk.shadingColorants": 1049401
   }
 }

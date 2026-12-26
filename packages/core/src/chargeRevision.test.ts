@@ -83,6 +83,7 @@ const expectedInputs = {
   returningMeshSource: '11988746677b1ff2b26d3951a6d173295f8d0b3c692488247f490a1b6cf492dc',
   sharedShadingsSource: 'aef92df1baabd7ab793e8e8c2196b815c51ad8ba7d3f79d92078ef5875e343cd',
   defaultShadingsSource: '8590fb2c40668d8919639c0ce16399c7b3edde76303aa98af88ae5891f1e71bc',
+  shadingColorantsSource: '7e21c02e076c9bdf8d0eb0da65e94458441bf5f090e5e5c0ec1599bb742ea901',
   calibratedMaskSource: '39b96f6a04db39baca1a7ae8606e606ad52e259ba7f60b724c4b6e2865dc8d70',
   inlineLzwAppearancesSource: 'fefb54981be20157cfe88ccec15d0312c1c1a6da8db0e6ee9772b4e533afb646',
   sharedAppearancesSource: '0698a62769272bfabca49984de8597782a7a09bc80c7f2ce2f9019631d4543cd',
@@ -506,6 +507,24 @@ const defaultShadingsSource = (): Uint8Array<ArrayBuffer> => {
       number: 8,
       body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 .5 0]/C1[0 .5 1]/N 1>>>>',
     },
+  ]);
+};
+
+// A page and a form with a DefaultRGB of its own that name one shading in a DeviceN space over DeviceCMYK, whose Colorants describe each of its three inks over DeviceRGB, so that the form is given a copy for them alone.
+const shadingColorantsSource = (): Uint8Array<ArrayBuffer> => {
+  const inks = ['Dark', 'Mid', 'Light'];
+  const colorants = inks.map(
+    (ink, index) => `/${ink}[/Separation/${ink}/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[.${String(index + 2)} .5 .8]/N 1>>]`,
+  );
+  const tint = `<</FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1 0 1 0 1 0 1]/Length 5>>stream\n{ 0 }\nendstream`;
+  const defaults = '/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 1.8 1.8]>>]>>';
+  return onePage('/Shading<</S 6 0 R>>/XObject<</Fm 5 0 R>>', '/S sh /Fm Do', [
+    { number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</Shading<</S 6 0 R>>${defaults}>>`, '/S sh') },
+    {
+      number: 6,
+      body: `<</ShadingType 2/ColorSpace[/DeviceN[/${inks.join('/')}]/DeviceCMYK 7 0 R<</Colorants<<${colorants.join('')}>>>>]/Coords[0 0 100 0]/Function<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 .5 0]/N 1>>>>`,
+    },
+    { number: 7, body: tint },
   ]);
 };
 
@@ -4917,6 +4936,7 @@ const inputs = {
   returningMeshSource: returningMeshSource(),
   sharedShadingsSource: sharedShadingsSource(),
   defaultShadingsSource: defaultShadingsSource(),
+  shadingColorantsSource: shadingColorantsSource(),
   calibratedMaskSource: calibratedMaskSource(),
   chainedConversionSource: chainedConversionSource(),
   inlineNamesSource: inlineNamesSource(),
@@ -6687,6 +6707,8 @@ const chargeMeasurements = () => {
     'convertToCmyk.sharedShadings': () => charged(inputs.sharedShadingsSource, document => convertToCmyk(document, conversionOptions)),
     // The same with a DefaultRGB of the form's own, whose categories are looked through for the shading that takes two spaces.
     'convertToCmyk.defaultShadings': () => charged(inputs.defaultShadingsSource, document => convertToCmyk(document, conversionOptions)),
+    // A shading that takes two DefaultRGB spaces in its Colorants alone, each of which is resolved for the page and for the form.
+    'convertToCmyk.shadingColorants': () => charged(inputs.shadingColorantsSource, document => convertToCmyk(document, conversionOptions)),
     // An image of a calibrated mask, whose colours are evaluated for their luminosity.
     'convertToCmyk.calibratedMask': () =>
       charged(inputs.calibratedMaskSource, document => convertToCmyk(document, { ...conversionOptions, luminosityGroups: 'gray' })),
