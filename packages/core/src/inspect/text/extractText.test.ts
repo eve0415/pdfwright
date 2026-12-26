@@ -189,17 +189,17 @@ const type3Font = (procedure: string): ReadonlyArray<TestObject> => [
   { number: 106, body: streamBody('', procedure) },
 ];
 
-// A Type 3 font whose code 97 (a) is 1000 glyph units wide and drawn by one procedure.
+// A Type 3 font whose code 97 (a) is `width` glyph units wide, 1000 when omitted, and drawn by one procedure.
 const type3Glyphs = (
   content: string,
-  { matrix, bbox = '0 0 0 0', procedure }: { matrix: string; bbox?: string; procedure: string },
+  { matrix, bbox = '0 0 0 0', width = 1000, procedure }: { matrix: string; bbox?: string; width?: number; procedure: string },
 ): ReadonlyArray<PageGlyph> =>
   glyphs(
     content,
     [
       {
         number: 105,
-        body: `<</Type/Font/Subtype/Type3/FontBBox[${bbox}]/FontMatrix[${matrix}]/CharProcs<</a 106 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>`,
+        body: `<</Type/Font/Subtype/Type3/FontBBox[${bbox}]/FontMatrix[${matrix}]/CharProcs<</a 106 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[${String(width)}]>>`,
       },
       { number: 106, body: streamBody('', procedure) },
     ],
@@ -1248,7 +1248,50 @@ describe('text extraction', () => {
       expect(flags('1 0 0.9999 0.0001 0 0 cm BT /F1 10 Tf 100 200 Td (A) Tj ET')).toStrictEqual([[false, 'degenerate']]);
     });
 
-    it('measures a Type 3 glyph by the text-space unit, whatever its font matrix', () => {
+    it.each([
+      ['its UserUnit makes half a point of', 2, '0.25', true],
+      ['is under half a point with its UserUnit', 2, '0.2499', false],
+      // 7.7.3.3, Table 30 has UserUnit a positive number in a range each reader chooses, so one below 1 reads as the default of 1.
+      ['is half a unit of user space on a page whose UserUnit is below 1', 0.5, '0.5', true],
+      ['is under half a unit of user space on a page whose UserUnit is not positive', -4, '0.4999', false],
+    ])('measures the em square on paper: text that %s', (_, userUnit, size, visible) => {
+      const glyph = one(extract({ content: `BT /F1 ${size} Tf (A) Tj ET`, resources: FONT_RESOURCES, entries: `/UserUnit ${String(userUnit)}` }).glyphs);
+      expect([glyph.visible, glyph.invisibleBecause]).toStrictEqual([visible, visible ? undefined : 'degenerate']);
+    });
+
+    it('reports a UserUnit that cannot be read with the page boxes, and measures the text at a UserUnit of 1', () => {
+      const text = extract({ content: 'BT /F1 0.4 Tf (A) Tj ET', resources: FONT_RESOURCES, entries: '/UserUnit (x)' });
+      expect([one(text.glyphs).invisibleBecause, text.complete, text.warnings.map(({ code }) => code)]).toStrictEqual([
+        'degenerate',
+        false,
+        ['content-unreadable'],
+      ]);
+    });
+
+    // A font drawn in device pixels, as Ghostscript writes bitmap fonts: an identity FontMatrix under a tiny Tf, so that a glyph of 48 units is seen where one unit of text space is not.
+    it.each<[string, string, { bbox?: string; procedure: string }, boolean]>([
+      ['a d1 box half a point high', '0.0105 Tf', { procedure: '60 0 0 0 48 48 d1 0 0 48 48 re f' }, true],
+      ['a d1 box under half a point high', '0.0104 Tf', { procedure: '60 0 0 0 48 48 d1 0 0 48 48 re f' }, false],
+      ['a d1 box longer than it is high, as of a hyphen', '0.12 Tf', { procedure: '30 0 2 14 22 18 d1 2 14 20 4 re f' }, true],
+      ['a small d1 box in a FontBBox of its font, as of a full stop', '0.12 Tf', { bbox: '0 0 48 48', procedure: '15 0 5 0 8 3 d1 5 0 3 3 re f' }, true],
+      ['a FontBBox alone, after d0', '0.12 Tf', { bbox: '0 0 48 48', procedure: '60 0 d0 0 0 48 48 re f' }, true],
+      ['no box at all, after d0', '0.12 Tf', { procedure: '60 0 d0 0 0 48 48 re f' }, false],
+      ['a box flattened sideways', '0.12 Tf 0.1 Tz', { procedure: '60 0 0 0 48 48 d1 0 0 48 48 re f' }, false],
+    ])('sees a Type 3 glyph many units of text space high by its boxes: %s', (_, size, font, visible) => {
+      const glyph = one(type3Glyphs(`BT /T ${size} 100 200 Td (a) Tj ET`, { matrix: '1 0 0 1 0 0', width: 60, ...font }));
+      expect([glyph.visible, glyph.invisibleBecause]).toStrictEqual([visible, visible ? undefined : 'degenerate']);
+    });
+
+    it.each([
+      ['its d1 box', { procedure: '60 0 0 0 48 48 d1 0 0 48 48 re f' }],
+      ['the FontBBox after d0', { bbox: '0 0 48 48', procedure: '60 0 d0 0 0 48 48 re f' }],
+    ])('measures a cut into a Type 3 glyph many units of text space high by the whole of %s', (_, font) => {
+      // At 0.12 Tf from (100, 200) the glyph spans 200 to 205.76, and the fill hides it above 201.
+      const glyph = one(type3Glyphs('BT /T 0.12 Tf 100 200 Td (a) Tj ET 0 201 600 20 re f', { matrix: '1 0 0 1 0 0', width: 60, ...font }));
+      expect([glyph.covered, glyph.coreHidden]).toStrictEqual([false, 'partly']);
+    });
+
+    it('measures a Type 3 glyph by what its font matrix makes of it, not by its glyph units', () => {
       // An identity FontMatrix at 0.002 Tf draws a glyph 0.002 points square; a FontMatrix of 0.0001 at 4 Tf draws a 10000-unit glyph 4 points square.
       const unit = type3Glyphs('BT /T 0.002 Tf 100 200 Td (a) Tj ET', { matrix: '1 0 0 1 0 0', procedure: '1 0 0 0 1 1 d1 0 0 1 1 re f' });
       const fine = type3Glyphs('BT /T 4 Tf 100 200 Td (a) Tj ET', {

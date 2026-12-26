@@ -292,7 +292,7 @@ Each glyph is flagged `notdef`, `empty` (a Type 3 glyph that paints nothing) and
 - render modes 3 and 7 (for a Type 3 font only 3)
 - alpha 0 (for a `d1` Type 3 glyph the fill alpha, and for any other the alpha of every paint its description makes)
 - a soft mask's group
-- a degenerate size
+- a degenerate size, an em square under half a point across on paper with the page's `UserUnit` applied; a Type 3 glyph is also measured by its `d1` box and the font's `FontBBox`, since its `FontMatrix` can make it many ems large
 - an empty glyph
 
 `covered`, `coreHidden` and `clip` say what the clip and later opaque fills of axis-aligned rectangles hide, and fills of other shapes, images and shadings are not considered.

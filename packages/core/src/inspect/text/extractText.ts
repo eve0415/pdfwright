@@ -22,7 +22,7 @@ import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, FILLING_MODES, STROKIN
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
 import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
-import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.ts';
+import { createInheritedCache, effectiveBoxes, userUnitOf } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
@@ -109,7 +109,8 @@ export interface PageGlyph {
   /** Tr, 0 to 7 (ISO 32000-1:2008, 9.3.6, Table 106). */
   readonly renderMode: number;
   /**
-   * False for text that optional content hides under the document's default configuration (ISO 32000-1:2008, 8.11), with each listed group's own PrintState applied in `print` mode or with the groups an `OptionalContentSelection` names on and every other off, and for a Type 3 glyph whose procedure paints only where optional content hides it; for render modes 3 and 7 (for a Type 3 font only 3), text whose render mode paints only at alpha 0 (for a d1 Type 3 glyph the fill alpha, for any other every paint its description makes), text inside a soft mask's transparency group, a degenerate rendering matrix, and an empty Type 3 glyph.
+   * False for text that optional content hides under the document's default configuration (ISO 32000-1:2008, 8.11), with each listed group's own PrintState applied in `print` mode or with the groups an `OptionalContentSelection` names on and every other off, and for a Type 3 glyph whose procedure paints only where optional content hides it; for render modes 3 and 7 (for a Type 3 font only 3), text whose render mode paints only at alpha 0 (for a d1 Type 3 glyph the fill alpha, for any other every paint its description makes), text inside a soft mask's transparency group, text too small to see, and an empty Type 3 glyph.
+   * Text is too small to see, `degenerate`, when its em square is under half a point across on paper in its thinnest direction, `UserUnit` included, and, for a Type 3 font, whose glyphs can be many ems large, so is a square as wide as the longer side of the glyph's d1 box and of the FontBBox.
    * Text painted under a soft mask stays visible, with `softMasked` set.
    */
   readonly visible: boolean;
@@ -578,7 +579,10 @@ class TextCollector {
   // False once a glyph is left out because its geometry is not finite or the paint replicating its tiling cell is under a matrix that is not, or reported without an alpha that is not.
   complete = true;
   private readonly document: DocumentInternals;
+  private readonly pageIndex: number;
   private readonly maxGlyphs: number;
+  // The page's UserUnit, once a glyph's size has asked for it.
+  private userUnit: number | undefined;
   private readonly changedBetween: ObjectEditHistory;
   private readonly warnings: PageWarnings;
   private readonly held: CollectorHeld | undefined;
@@ -587,8 +591,15 @@ class TextCollector {
   private heldBoxes = 0;
   private heldPending = 0;
 
-  constructor(document: DocumentInternals, maxGlyphs: number, changedBetween: ObjectEditHistory, warnings: PageWarnings, held?: CollectorHeld) {
+  constructor(
+    document: DocumentInternals,
+    { pageIndex, maxGlyphs }: { pageIndex: number; maxGlyphs: number },
+    changedBetween: ObjectEditHistory,
+    warnings: PageWarnings,
+    held?: CollectorHeld,
+  ) {
     this.document = document;
+    this.pageIndex = pageIndex;
     this.maxGlyphs = maxGlyphs;
     this.changedBetween = changedBetween;
     this.warnings = warnings;
@@ -606,6 +617,22 @@ class TextCollector {
     this.heldBoxes = 0;
     this.heldPending = 0;
   }
+
+  // 7.7.3.3, Table 30. One that cannot be read is taken as 1, the default, and reported with the page boxes, which are read with it.
+  private readonly readUserUnit = (): number => {
+    if (this.userUnit === undefined) {
+      const page = this.document.pages[this.pageIndex];
+      try {
+        this.userUnit = page === undefined ? 1 : userUnitOf(this.document.objects, page);
+      } catch (error: unknown) {
+        if (!unreadable(error)) {
+          throw error;
+        }
+        this.userUnit = 1;
+      }
+    }
+    return this.userUnit;
+  };
 
   private tag(bytes: Uint8Array): Uint8Array {
     const known = this.tagArrays.get(bytes);
@@ -676,7 +703,7 @@ class TextCollector {
       place: { textMatrix: ArrayLike<number>; at: number; positionKnown: boolean },
       layers: Pick<PageGlyph, 'text' | 'reason' | 'toUnicode'>,
     ): void => {
-      const geometry = glyphGeometry(font, glyph, { state, textMatrix: place.textMatrix, at: place.at });
+      const geometry = glyphGeometry(font, glyph, { state, textMatrix: place.textMatrix, at: place.at, userUnit: this.readUserUnit });
       // Products of finite operands can overflow (ISO 32000-1:2008, 8.3.4, 9.4.4); a glyph with no finite place is left out, so that no NaN or infinity reaches the caller. A glyph in a tiling cell runs at the finite pattern matrix (8.7.3.1), but a cell replicated under a matrix that is not finite gives it no place either.
       if (event.unplaced || !finiteGeometry(geometry)) {
         this.warnings.add(
@@ -953,7 +980,7 @@ const collectText = (
   const warnings = new PageWarnings('with-repeats');
   const collector = new TextCollector(
     parts,
-    maxGlyphs,
+    { pageIndex, maxGlyphs },
     changedBetween,
     warnings,
     holding === undefined
