@@ -331,7 +331,37 @@ describe('icc profile tags', () => {
     });
   });
 
-  it('falls back to the gray curve and leaves colorants unset when a channel is missing', () => {
+  // ICC.1:2022, 8.3 to 8.5: grayTRC belongs to monochrome profiles and the red, green and blue TRCs to three-component ones.
+  it.each([
+    { colorSpace: 'GRAY', expected: { gray: { kind: 'parametric', functionType: 0, params: [3] } } },
+    {
+      colorSpace: 'RGB ',
+      expected: {
+        red: { kind: 'parametric', functionType: 0, params: [2.5] },
+        green: { kind: 'parametric', functionType: 0, params: [2] },
+        blue: { kind: 'parametric', functionType: 0, params: [1.5] },
+      },
+    },
+  ])('reads the curves of the $colorSpace data colour space from a profile holding both kinds', ({ colorSpace, expected }) => {
+    const bytes = profileWith(colorSpace, 'XYZ ', [
+      ['rTRC', gammaCurveTag(2.5)],
+      ['gTRC', gammaCurveTag(2)],
+      ['bTRC', gammaCurveTag(1.5)],
+      ['kTRC', gammaCurveTag(3)],
+    ]);
+    expect(parseIccProfile(bytes).trc).toStrictEqual(expected);
+  });
+
+  it('leaves the curves of a Gray profile unset when it holds only RGB TRC tags', () => {
+    const bytes = profileWith('GRAY', 'XYZ ', [
+      ['rTRC', gammaCurveTag(2.5)],
+      ['gTRC', gammaCurveTag(2)],
+      ['bTRC', gammaCurveTag(1.5)],
+    ]);
+    expect(parseIccProfile(bytes).trc).toBeUndefined();
+  });
+
+  it('leaves the curves and colorants of an RGB profile unset when a channel is missing', () => {
     const bytes = iccProfileBytes({
       profileClass: 'mntr',
       colorSpace: 'RGB ',
@@ -345,7 +375,7 @@ describe('icc profile tags', () => {
       ],
     });
     const profile = parseIccProfile(bytes);
-    expect([profile.colorants, profile.trc]).toStrictEqual([undefined, { gray: { kind: 'parametric', functionType: 0, params: [3] } }]);
+    expect([profile.colorants, profile.trc]).toStrictEqual([undefined, undefined]);
   });
 
   it('rejects an XYZ element under rTRC', () => {

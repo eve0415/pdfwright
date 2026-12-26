@@ -97,10 +97,6 @@ const parseProfile = <Buffer extends ArrayBufferLike>(
   const red = xyz('rXYZ');
   const green = xyz('gXYZ');
   const blue = xyz('bXYZ');
-  const redTrc = curve('rTRC');
-  const greenTrc = curve('gTRC');
-  const blueTrc = curve('bTRC');
-  const grayTrc = curve('kTRC');
   const chad = tags.get('chad');
   const readDirection = (prefix: 'A2B' | 'B2A'): Partial<Record<0 | 1 | 2, LutTag<Buffer>>> => {
     const result: Partial<Record<0 | 1 | 2, LutTag<Buffer>>> = {};
@@ -133,13 +129,15 @@ const parseProfile = <Buffer extends ArrayBufferLike>(
     return result;
   };
   const trc = (): IccProfile<Buffer>['trc'] => {
-    if (redTrc !== undefined && greenTrc !== undefined && blueTrc !== undefined) {
-      return { red: redTrc, green: greenTrc, blue: blueTrc };
+    // ICC.1:2022, 8.3 to 8.5: a monochrome profile converts through its grayTRC tag and a three-component matrix-based one through its red, green and blue TRC tags, so the other kind's tags are not read.
+    if (structure.header.colorSpace === 'Gray') {
+      const grayTrc = curve('kTRC');
+      return grayTrc === undefined ? undefined : { gray: grayTrc };
     }
-    if (grayTrc !== undefined) {
-      return { gray: grayTrc };
-    }
-    return undefined;
+    const redTrc = curve('rTRC');
+    const greenTrc = curve('gTRC');
+    const blueTrc = curve('bTRC');
+    return redTrc === undefined || greenTrc === undefined || blueTrc === undefined ? undefined : { red: redTrc, green: greenTrc, blue: blueTrc };
   };
   return {
     header: structure.header,
