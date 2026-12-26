@@ -23,6 +23,7 @@ import { lexerForView } from '../parse/lexer.ts';
 import { contentOperationIterator } from './contentTokens.ts';
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
 import { sameText } from './resolvedText.ts';
+import { rootPlace } from './valuePlace.ts';
 
 const CONTENTS = pdfName('Contents').bytes;
 const STREAM_BREAK = Uint8Array.of(0x0a);
@@ -457,7 +458,7 @@ export const comparePageContent = (page: number, sides: PageSides, differences: 
   }
   // A content stream's dictionary is read like any other (ISO 32000-1:2008, 7.3.7).
   for (let index = 0; index < Math.max(left.length, right.length); index++) {
-    reportDuplicates(['page', page, 'Contents', index], [duplicatesOf(sides.a, left[index]), duplicatesOf(sides.b, right[index])], differences);
+    reportDuplicates(rootPlace(['page', page, 'Contents', index]), [duplicatesOf(sides.a, left[index]), duplicatesOf(sides.b, right[index])], differences);
   }
   const matchingReferences = new Set<string>();
   if (

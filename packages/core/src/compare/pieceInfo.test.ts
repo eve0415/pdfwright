@@ -2,10 +2,11 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { PdfDifference, ValuePath } from './pdfDifference.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { pdfDate } from '../date/pdfDate.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { ObjectStore } from '../document/objectStore.ts';
 import { rect } from '../document/rect.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pt } from '../length/length.ts';
@@ -270,7 +271,65 @@ const nested = (data: string): LoadedDocument =>
 const recursive = (value: number): LoadedDocument =>
   withForms('<</XObject<</X1 12 0 R>>>>', [form(12, `/Resources<</XObject<</Self 12 0 R>>>>/PieceInfo<</App<</V ${String(value)}>>>>`)]);
 
+// Pages that inherit Resources with one form, the first of a chain of forms that each draw the next, the last with page-piece data of the given value.
+const formChain = (pages: number, forms: number, value: number, limits: { parsedObjectCacheBytes?: number } = {}): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          {
+            number: 2,
+            body: `<</Type/Pages/Kids[${Array.from({ length: pages }, (_, page) => `${String(3 + page)} 0 R`).join(' ')}]/Count ${String(pages)}/MediaBox[0 0 10 10]/Resources<</XObject<</X 10 0 R>>>>>>`,
+          },
+          ...Array.from({ length: pages }, (_, page) => ({ number: 3 + page, body: '<</Type/Page/Parent 2 0 R>>' })),
+          ...Array.from({ length: forms }, (_, index) =>
+            form(10 + index, index === forms - 1 ? `/PieceInfo<</App<</V ${String(value)}>>>>` : `/Resources<</XObject<</X ${String(11 + index)} 0 R>>>>`),
+          ),
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+    limits,
+  );
+
 describe('page-piece data of forms', () => {
+  // The paths of 20,000 nested forms have 600 million keys together.
+  it('follows forms nested far deeper than their paths could be held for', () => {
+    const { differences } = compareDocuments(formChain(1, 20_000, 1), formChain(1, 20_000, 2), { include: ['pieceInfo'] });
+    expect(differences).toMatchObject([
+      { kind: 'piece-info', aspect: 'value', path: ['PieceInfo', 'App', 'V'], a: { text: '1' }, b: { text: '2' } },
+      { kind: 'piece-info', aspect: 'source-bytes', path: ['PieceInfo'] },
+    ]);
+    expect(differences[0]).toHaveProperty('owner.path.length', 60_000);
+  });
+
+  it('looks for the page-piece data of forms that pages share once, unless it differs', () => {
+    const parse = vi.spyOn(ObjectStore.prototype, 'parse');
+    onTestFinished(() => {
+      parse.mockRestore();
+    });
+    // How often a comparison parses the second of two nested forms, with no cache of parsed objects, and the pages it reports.
+    const compared = (pages: number, value: number): readonly [number, ReadonlyArray<unknown>] => {
+      const [a, b] = [formChain(pages, 2, 1, { parsedObjectCacheBytes: 0 }), formChain(pages, 2, value, { parsedObjectCacheBytes: 0 })];
+      parse.mockClear();
+      const { differences } = compareDocuments(a, b, { include: ['pieceInfo'] });
+      return [
+        parse.mock.calls.filter(([objectNumber]) => objectNumber === 11).length,
+        differences.map(each => (each.kind === 'piece-info' ? each.owner : undefined)),
+      ];
+    };
+    const [once, none] = compared(1, 1);
+    const path = ['Resources', 'XObject', 'X', 'Resources', 'XObject', 'X'];
+    expect([once > 0, none, compared(3, 1), compared(3, 2)[1]]).toStrictEqual([
+      true,
+      [],
+      [once, []],
+      [0, 0, 1, 1, 2, 2].map(page => ({ kind: 'form', page, path })),
+    ]);
+  });
+
   it('reports page-piece data of a form with the form as its owner', () => {
     const owner = { kind: 'form', page: 0, path: ['Resources', 'XObject', 'X1'] };
     expect(compareDocuments(owned('x'), owned('y')).differences).toMatchObject([

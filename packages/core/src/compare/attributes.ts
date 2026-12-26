@@ -2,19 +2,21 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
-import type { Differences } from './differenceList.ts';
+import type { DifferenceList, Differences } from './differenceList.ts';
 import type { DuplicateKey } from './duplicateKeys.ts';
-import type { ValuePath, ValueSummary } from './pdfDifference.ts';
+import type { ValueSummary } from './pdfDifference.ts';
 import type { Owner } from './pieceInfo.ts';
 import type { GraphContext } from './valueGraph.ts';
 import type { Place } from './valuePlace.ts';
 
 import { isUnreadableObject } from '../document/unreadableObject.ts';
+import { dictionaryOf, latin1, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { duplicateKeys, reportDuplicates } from './duplicateKeys.ts';
+import { comparePieceInfo } from './pieceInfo.ts';
 import { ValueGraph } from './valueGraph.ts';
-import { withPath, withWhere } from './valuePlace.ts';
+import { belowPlace, linkPlace, rootPlace, withPath, withWhere } from './valuePlace.ts';
 
 interface Sides {
   readonly a: DocumentInternals;
@@ -44,21 +46,6 @@ const PAGE_COMPARED_ELSEWHERE = new Set([
 ]);
 const CATALOG_COMPARED_ELSEWHERE = new Set(['Pages', 'PieceInfo', 'LastModified']);
 
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
-
-const dictionaryOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
-  if (value?.kind === 'dictionary') {
-    return value.entries;
-  }
-  return value?.kind === 'stream' ? value.dictionary : undefined;
-};
-
 export const pageDictionary = (document: DocumentInternals, page: PageEntry): PdfDictionaryEntries | undefined =>
   dictionaryOf(document.objects.resolve(page.reference.objectNumber, page.reference.generation));
 
@@ -80,7 +67,7 @@ interface Summaries {
 interface GraphOutput {
   readonly differences: Differences;
   /** Where the compared values are, which undecodable differences start with. */
-  readonly within: ValuePath;
+  readonly within: Place;
   readonly push: (place: Place, summaries: Summaries) => void;
 }
 
@@ -90,10 +77,10 @@ const graph = (sides: GraphContext, { differences, within, push }: GraphOutput):
       push(place, { a, b });
     },
     undecodable: (place, document, reason) => {
-      differences.push(withWhere({ kind: 'undecodable', document, reason }, within, place));
+      differences.push(withWhere({ kind: 'undecodable', document, reason }, belowPlace(within, place)));
     },
     duplicateKey: (place, key, document) => {
-      differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key, document }, within, place));
+      differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key, document }, belowPlace(within, place)));
     },
   });
 
@@ -111,7 +98,7 @@ export const comparePageAttributes = (
   const push = (place: Place, { a, b }: Summaries): void => {
     differences.push(withPath({ kind: 'page-attribute', page: pages.page, a, b }, place));
   };
-  graph(sides, { differences, within: ['page', pages.page], push }).entries({ left, right, path: [], skip: PAGE_COMPARED_ELSEWHERE });
+  graph(sides, { differences, within: rootPlace(['page', pages.page]), push }).entries({ left, right, path: [], skip: PAGE_COMPARED_ELSEWHERE });
 };
 
 /** Compares the catalog, apart from the page tree and page-piece data, and the document information dictionary (ISO 32000-1:2008, 7.7.2 and 14.3.3). */
@@ -121,7 +108,7 @@ export const compareDocumentAttributes = (sides: GraphContext, differences: Diff
   };
   const left = catalogDictionary(sides.a);
   const right = catalogDictionary(sides.b);
-  const values = graph(sides, { differences, within: [], push });
+  const values = graph(sides, { differences, within: rootPlace([]), push });
   if (left !== undefined && right !== undefined) {
     values.entries({ left, right, path: ['Root'], skip: CATALOG_COMPARED_ELSEWHERE });
   }
@@ -134,7 +121,7 @@ export const compareDocumentAttributes = (sides: GraphContext, differences: Diff
  */
 export const compareDuplicateKeys = (
   sides: Sides,
-  objects: { readonly where: ValuePath; readonly a: PdfReference | undefined; readonly b: PdfReference | undefined },
+  objects: { readonly where: Place; readonly a: PdfReference | undefined; readonly b: PdfReference | undefined },
   differences: Differences,
 ): void => {
   const left = objects.a === undefined ? new Map<string, DuplicateKey>() : duplicateKeys(sides.a, objects.a.objectNumber);
@@ -144,65 +131,90 @@ export const compareDuplicateKeys = (
 
 type Side = 'a' | 'b';
 
-/** Reports an object that cannot be parsed, from the document it is in. */
-export type Unreadable = (where: ValuePath, side: Side, reason: string) => void;
+// What names a compared Resources or XObject entry in its document, so that one many pages lead to is known again.
+const nameOf = (sides: GraphContext, value: PdfDirectObject | undefined): string => {
+  if (value === undefined) {
+    return '';
+  }
+  return value.kind === 'reference' ? referenceKey(value) : sides.sites.ofStart(value);
+};
 
-/** Form XObjects present under the same resource name in both documents, through their own resources, as owners of page-piece data; objects that cannot be parsed are reported and skipped. */
-export const formOwners = (
-  sides: Sides,
-  start: { readonly page: number; readonly a: PdfDirectObject | undefined; readonly b: PdfDirectObject | undefined },
-  unreadable: Unreadable,
-): Array<Owner> => {
-  const owners: Array<Owner> = [];
+/**
+ * Compares the page-piece data of the form XObjects present under the same resource name in both documents, through their own resources, each form once for the page; objects that cannot be parsed are reported and skipped.
+ * Forms among which nothing differs are not looked at again for a later page.
+ */
+export const compareFormPieces = (
+  sides: GraphContext,
+  { page, a, b }: { readonly page: number; readonly a: PdfDirectObject | undefined; readonly b: PdfDirectObject | undefined },
+  pieces: DifferenceList,
+): void => {
+  const before = pieces.items.length;
+  const onPage = rootPlace(['page', page]);
   const visited = new Set<string>();
-  const read = (side: Side, value: PdfDirectObject | undefined, where: ValuePath): PdfObject | undefined => {
+  // Whether a pair of values has not been looked at for this page or found the same for an earlier one.
+  const enter = (role: 'resources' | 'form', left: PdfDirectObject | undefined, right: PdfDirectObject | undefined): boolean => {
+    const key = `${role} ${nameOf(sides, left)}|${nameOf(sides, right)}`;
+    if (visited.has(key) || sides.sameForms.has(key)) {
+      return false;
+    }
+    visited.add(key);
+    return true;
+  };
+  const read = (side: Side, value: PdfDirectObject | undefined, place: Place): PdfObject | undefined => {
     try {
       return sides[side].objects.deref(value);
     } catch (error: unknown) {
       if (!isUnreadableObject(error)) {
         throw error;
       }
-      unreadable(['page', start.page, ...where], side, error.message);
+      pieces.push(withWhere({ kind: 'undecodable', document: side, reason: error.message }, belowPlace(onPage, place)));
       return undefined;
     }
   };
-  const xObjects = (side: Side, resources: PdfDirectObject | undefined, where: ValuePath): PdfDictionaryEntries | undefined => {
-    const dictionary = dictionaryOf(read(side, resources, where));
-    return dictionaryOf(read(side, dictionary?.get(XOBJECT), [...where, 'XObject']));
+  const xObjects = (side: Side, resources: PdfDirectObject | undefined, [place, within]: readonly [Place, Place]): PdfDictionaryEntries | undefined => {
+    const dictionary = dictionaryOf(read(side, resources, place));
+    return dictionaryOf(read(side, dictionary?.get(XOBJECT), within));
   };
-  const isForm = (side: Side, value: PdfDirectObject | undefined, where: ValuePath): PdfDictionaryEntries | undefined => {
-    const resolved = read(side, value, where);
-    const subtype = resolved?.kind === 'stream' ? resolved.dictionary.get(SUBTYPE) : undefined;
-    return resolved?.kind === 'stream' && subtype?.kind === 'name' && latin1(subtype.bytes) === 'Form' ? resolved.dictionary : undefined;
+  const formDictionary = (side: Side, value: PdfDirectObject | undefined, place: Place): PdfDictionaryEntries | undefined => {
+    const resolved = read(side, value, place);
+    return resolved?.kind === 'stream' && nameEquals(resolved.dictionary.get(SUBTYPE), 'Form') ? resolved.dictionary : undefined;
   };
-  const pending: Array<{ readonly a: PdfDirectObject | undefined; readonly b: PdfDirectObject | undefined; readonly path: ValuePath }> = [
-    { a: start.a, b: start.b, path: ['Resources'] },
+  const pending: Array<{ readonly a: PdfDirectObject | undefined; readonly b: PdfDirectObject | undefined; readonly place: Place }> = [
+    { a, b, place: rootPlace(['Resources']) },
   ];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    const formsA = xObjects('a', next.a, next.path);
-    const formsB = xObjects('b', next.b, next.path);
+    if (!enter('resources', next.a, next.b)) {
+      continue;
+    }
+    const within = linkPlace(next.place, 'XObject');
+    const formsA = xObjects('a', next.a, [next.place, within]);
+    const formsB = xObjects('b', next.b, [next.place, within]);
     for (const [key, valueA] of formsA?.entries() ?? []) {
       const valueB = formsB?.get(key);
-      const formPath = [...next.path, 'XObject', latin1(key)];
-      const pair = `${JSON.stringify(valueA)}|${JSON.stringify(valueB)}`;
-      if (visited.has(pair)) {
+      if (!enter('form', valueA, valueB)) {
         continue;
       }
-      visited.add(pair);
-      const formA = isForm('a', valueA, formPath);
-      const formB = isForm('b', valueB, formPath);
+      const place = linkPlace(within, latin1(key));
+      const formA = formDictionary('a', valueA, place);
+      const formB = formDictionary('b', valueB, place);
       if (formA === undefined || formB === undefined) {
         continue;
       }
-      owners.push({
-        owner: { kind: 'form', page: start.page, path: formPath },
+      const owner: Owner = {
+        owner: withPath({ kind: 'form', page }, place),
+        place: belowPlace(onPage, place),
         a: formA,
         b: formB,
         referenceA: valueA.kind === 'reference' ? valueA : undefined,
         referenceB: valueB?.kind === 'reference' ? valueB : undefined,
-      });
-      pending.push({ a: formA.get(RESOURCES), b: formB.get(RESOURCES), path: [...formPath, 'Resources'] });
+      };
+      comparePieceInfo(sides, owner, pieces);
+      pending.push({ a: formA.get(RESOURCES), b: formB.get(RESOURCES), place: linkPlace(place, 'Resources') });
     }
   }
-  return owners;
+  if (pieces.items.length === before) {
+    for (const key of visited) {
+      sides.sameForms.add(key);
+    }
+  }
 };

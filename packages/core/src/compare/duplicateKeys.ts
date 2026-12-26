@@ -3,9 +3,12 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { SourceNode } from '../parse/parseObject.ts';
 import type { Differences } from './differenceList.ts';
 import type { ValuePath } from './pdfDifference.ts';
+import type { Place } from './valuePlace.ts';
 
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { annotateOriginal, originalValue } from '../save/originalValue.ts';
+
+import { placeWithin, withWhere } from './valuePlace.ts';
 
 /** A key that a dictionary holds more than once, and where that dictionary is within its object. */
 export interface DuplicateKey {
@@ -97,18 +100,18 @@ export const duplicatesOf = (document: DocumentInternals, value: PdfDirectObject
 
 /** Reports each duplicate key that one document holds at a place and the other does not, under `where`. */
 export const reportDuplicates = (
-  where: ValuePath,
+  where: Place,
   [left, right]: readonly [ReadonlyMap<string, DuplicateKey>, ReadonlyMap<string, DuplicateKey>],
   differences: Differences,
 ): void => {
   for (const [place, duplicate] of left) {
     if (!right.has(place)) {
-      differences.push({ kind: 'ambiguous-duplicate-key', where: [...where, ...duplicate.where], key: duplicate.key, document: 'a' });
+      differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key: duplicate.key, document: 'a' }, placeWithin(where, duplicate.where)));
     }
   }
   for (const [place, duplicate] of right) {
     if (!left.has(place)) {
-      differences.push({ kind: 'ambiguous-duplicate-key', where: [...where, ...duplicate.where], key: duplicate.key, document: 'b' });
+      differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key: duplicate.key, document: 'b' }, placeWithin(where, duplicate.where)));
     }
   }
 };

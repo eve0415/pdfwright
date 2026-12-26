@@ -185,6 +185,8 @@ export interface GraphContext {
   /** The pairs compared so far, by value and by stored bytes, so that an object many pages share is compared once. */
   readonly pairs: { readonly value: Pairs; readonly raw: Pairs };
   readonly sites: SiteNames;
+  /** The forms, and the Resources that lead to them, among whose page-piece data nothing differs. */
+  readonly sameForms: Set<string>;
   /** Resolved texts of each document's objects, worked out once per comparison. */
   readonly texts: { readonly a: ResolvedTexts; readonly b: ResolvedTexts };
 }
@@ -196,6 +198,7 @@ export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphC
   pagesB: pageNumbers(b),
   pairs: { value: new Map(), raw: new Map() },
   sites: new SiteNames(),
+  sameForms: new Set(),
   texts: { a: new ResolvedTexts(a), b: new ResolvedTexts(b) },
 });
 

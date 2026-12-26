@@ -4,15 +4,17 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { Differences } from './differenceList.ts';
 import type { PieceOwner, ValuePath } from './pdfDifference.ts';
 import type { GraphContext } from './valueGraph.ts';
+import type { Place } from './valuePlace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
+import { dictionaryOf, latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { originalValue } from '../save/originalValue.ts';
 
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
 import { ValueGraph } from './valueGraph.ts';
-import { withPath, withWhere } from './valuePlace.ts';
+import { belowPlace, linkPlace, withPath, withWhere } from './valuePlace.ts';
 
 const PIECE_INFO = pdfName('PieceInfo').bytes;
 const LAST_MODIFIED = pdfName('LastModified').bytes;
@@ -21,6 +23,8 @@ const SKIP_LAST_MODIFIED = new Set(['LastModified']);
 
 export interface Owner {
   readonly owner: PieceOwner;
+  /** Where the owner is. */
+  readonly place: Place;
   /** The owner's dictionary in each document. */
   readonly a: PdfDictionaryEntries | undefined;
   readonly b: PdfDictionaryEntries | undefined;
@@ -28,21 +32,6 @@ export interface Owner {
   readonly referenceA: PdfReference | undefined;
   readonly referenceB: PdfReference | undefined;
 }
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
-
-const dictionaryOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
-  if (value?.kind === 'dictionary') {
-    return value.entries;
-  }
-  return value?.kind === 'stream' ? value.dictionary : undefined;
-};
 
 // An object that cannot be parsed reads as absent here; the value graph walks the same values and reports it.
 const read = (document: DocumentInternals, value: PdfDirectObject | undefined): PdfObject | undefined => {
@@ -59,13 +48,6 @@ const read = (document: DocumentInternals, value: PdfDirectObject | undefined): 
 const dateBytes = (document: DocumentInternals, value: PdfDirectObject | undefined): Uint8Array | undefined => {
   const resolved = read(document, value);
   return resolved?.kind === 'string' ? resolved.bytes : undefined;
-};
-
-const ownerPath = (owner: PieceOwner): ValuePath => {
-  if (owner.kind === 'catalog') {
-    return ['Root'];
-  }
-  return owner.kind === 'page' ? ['page', owner.page] : ['page', owner.page, ...owner.path];
 };
 
 const sameOptionalBytes = (left: Uint8Array | undefined, right: Uint8Array | undefined): boolean =>
@@ -97,14 +79,14 @@ export const comparePieceInfo = (sides: GraphContext, owner: Owner, differences:
       differences.push(withPath({ kind: 'piece-info', owner: owner.owner, aspect, a, b }, place));
     },
     undecodable: (place, document, reason) => {
-      differences.push(withWhere({ kind: 'undecodable', document, reason }, ownerPath(owner.owner), place));
+      differences.push(withWhere({ kind: 'undecodable', document, reason }, belowPlace(owner.place, place)));
     },
     duplicateKey: (place, key, document) => {
-      differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key, document }, ownerPath(owner.owner), place));
+      differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key, document }, belowPlace(owner.place, place)));
     },
   });
-  const where = ownerPath(owner.owner);
-  reportDuplicates([...where, PIECE_INFO_NAME], [duplicatesOf(sides.a, pieceA), duplicatesOf(sides.b, pieceB)], differences);
+  const pieces = linkPlace(owner.place, PIECE_INFO_NAME);
+  reportDuplicates(pieces, [duplicatesOf(sides.a, pieceA), duplicatesOf(sides.b, pieceB)], differences);
   const dataA = dictionaryOf(read(sides.a, pieceA));
   const dataB = dictionaryOf(read(sides.b, pieceB));
   const values = new ValueGraph(sides, report('value'));
@@ -113,7 +95,7 @@ export const comparePieceInfo = (sides: GraphContext, owner: Owner, differences:
   } else {
     const applications = new Map([...dataA.entries(), ...dataB.entries()].map(([key]): readonly [string, Uint8Array] => [latin1(key), key]));
     for (const [application, key] of applications) {
-      reportDuplicates([...where, PIECE_INFO_NAME, application], [duplicatesOf(sides.a, dataA.get(key)), duplicatesOf(sides.b, dataB.get(key))], differences);
+      reportDuplicates(linkPlace(pieces, application), [duplicatesOf(sides.a, dataA.get(key)), duplicatesOf(sides.b, dataB.get(key))], differences);
       const appA = dictionaryOf(read(sides.a, dataA.get(key)));
       const appB = dictionaryOf(read(sides.b, dataB.get(key)));
       if (appA === undefined || appB === undefined) {

@@ -3,7 +3,6 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { BoxName, EffectiveBoxes } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { Unreadable } from './attributes.ts';
 import type { Differences } from './differenceList.ts';
 import type { DuplicateKey } from './duplicateKeys.ts';
 import type { CompareOptions, DifferenceArea, DocumentComparison, FontIdentity, ValuePath } from './pdfDifference.ts';
@@ -22,8 +21,8 @@ import {
   catalogReference,
   compareDocumentAttributes,
   compareDuplicateKeys,
+  compareFormPieces,
   comparePageAttributes,
-  formOwners,
   pageDictionary,
 } from './attributes.ts';
 import { DifferenceList } from './differenceList.ts';
@@ -33,7 +32,7 @@ import { fontSet } from './fontSet.ts';
 import { comparePageContent } from './pageContent.ts';
 import { comparePieceInfo } from './pieceInfo.ts';
 import { ValueGraph, graphContext } from './valueGraph.ts';
-import { withPath, withWhere } from './valuePlace.ts';
+import { belowPlace, rootPlace, withPath, withWhere } from './valuePlace.ts';
 
 const AREAS: ReadonlyArray<DifferenceArea> = [
   'pages',
@@ -159,7 +158,7 @@ class Comparison {
       }
     };
     for (const key of INHERITABLE) {
-      reportDuplicates(['page', page], [holderDuplicates('a', key), holderDuplicates('b', key)], this.differences);
+      reportDuplicates(rootPlace(['page', page]), [holderDuplicates('a', key), holderDuplicates('b', key)], this.differences);
     }
   }
 
@@ -182,10 +181,10 @@ class Comparison {
         differences.push(withPath({ kind: 'page-resources', page, a, b }, place));
       },
       undecodable: (place, document, reason) => {
-        differences.push(withWhere({ kind: 'undecodable', document, reason }, ['page', page], place));
+        differences.push(withWhere({ kind: 'undecodable', document, reason }, belowPlace(rootPlace(['page', page]), place)));
       },
       duplicateKey: (place, key, document) => {
-        differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key, document }, ['page', page], place));
+        differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key, document }, belowPlace(rootPlace(['page', page]), place)));
       },
     }).compare(resourcesA, resourcesB, ['Resources']);
   }
@@ -236,22 +235,18 @@ class Comparison {
     if (include.has('pieceInfo') || include.has('lastModified')) {
       const owner = {
         owner: { kind: 'page', page } as const,
+        place: rootPlace(['page', page]),
         a: pageDictionary(sides.a, entryA),
         b: pageDictionary(sides.b, entryB),
         referenceA: entryA.reference,
         referenceB: entryB.reference,
       };
-      const unreadable: Unreadable = (where, document, reason) => {
-        this.pieces.push({ kind: 'undecodable', where, document, reason });
-      };
-      const forms = formOwners(sides, { page, a: resourcesA, b: resourcesB }, unreadable);
-      for (const each of [owner, ...forms]) {
-        comparePieceInfo(sides, each, this.pieces);
-      }
+      comparePieceInfo(sides, owner, this.pieces);
+      compareFormPieces(sides, { page, a: resourcesA, b: resourcesB }, this.pieces);
     }
     if (include.has('pageAttributes')) {
       comparePageAttributes(sides, { page, a: entryA, b: entryB }, differences);
-      compareDuplicateKeys(sides, { where: ['page', page], a: entryA.reference, b: entryB.reference }, differences);
+      compareDuplicateKeys(sides, { where: rootPlace(['page', page]), a: entryA.reference, b: entryB.reference }, differences);
       this.inheritedDuplicates(page, [entryA, entryB]);
     }
     if (include.has('fonts')) {
@@ -277,6 +272,7 @@ class Comparison {
     if (include.has('pieceInfo') || include.has('lastModified')) {
       const catalog = {
         owner: { kind: 'catalog' } as const,
+        place: rootPlace(['Root']),
         a: catalogDictionary(sides.a),
         b: catalogDictionary(sides.b),
         referenceA: catalogReference(sides.a),
@@ -292,8 +288,8 @@ class Comparison {
     }
     if (include.has('documentAttributes')) {
       compareDocumentAttributes(sides, differences);
-      compareDuplicateKeys(sides, { where: ['Root'], a: catalogReference(sides.a), b: catalogReference(sides.b) }, differences);
-      reportDuplicates(['trailer'], [trailerDuplicateKeys(sides.a), trailerDuplicateKeys(sides.b)], differences);
+      compareDuplicateKeys(sides, { where: rootPlace(['Root']), a: catalogReference(sides.a), b: catalogReference(sides.b) }, differences);
+      reportDuplicates(rootPlace(['trailer']), [trailerDuplicateKeys(sides.a), trailerDuplicateKeys(sides.b)], differences);
     }
   }
 }
