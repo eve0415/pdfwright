@@ -694,6 +694,7 @@ The subpath is for tests, and its API may change in any minor release. See [Fixt
 | [Inspecting a file](docs/inspecting.md)                    | Inspection limits, fonts, spot colorants, text and proof checks                          |
 | [Walking paints](docs/paints.md)                           | `walkPaints` and `walkGeometry`, form reuse, costs and regular content                   |
 | [Rendering pages](docs/rendering.md)                       | `renderPage` and `encodePng`, approximations, limits, warnings and revisions             |
+| [Charge revisions](docs/charge-revisions.md)               | The calls whose processed bytes `CHARGE_REVISION` covers                                 |
 | [Metadata](docs/metadata.md)                               | Reading and writing Info and XMP                                                         |
 | [Colour conversion and PDF/X-4](docs/colour-and-pdfx.md)   | `convertToCmyk`, the bundled sRGB profile, output intents and `checkPdfX4`               |
 | [Fixture PDFs for tests](docs/fixtures.md)                 | `buildPdf` from `@pdfwright/core/testing`                                                |
