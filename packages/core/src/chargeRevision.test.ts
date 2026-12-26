@@ -82,6 +82,8 @@ const expectedInputs = {
   smallMeshSource: '3c2edc6e94b54ed2c630d9172ec68f2566fbfe74061d3aa398b83ad59f5a97ba',
   returningMeshSource: '11988746677b1ff2b26d3951a6d173295f8d0b3c692488247f490a1b6cf492dc',
   sharedShadingsSource: 'aef92df1baabd7ab793e8e8c2196b815c51ad8ba7d3f79d92078ef5875e343cd',
+  defaultShadingsSource: '8590fb2c40668d8919639c0ce16399c7b3edde76303aa98af88ae5891f1e71bc',
+  calibratedMaskSource: '39b96f6a04db39baca1a7ae8606e606ad52e259ba7f60b724c4b6e2865dc8d70',
   inlineLzwAppearancesSource: 'fefb54981be20157cfe88ccec15d0312c1c1a6da8db0e6ee9772b4e533afb646',
   sharedAppearancesSource: '0698a62769272bfabca49984de8597782a7a09bc80c7f2ce2f9019631d4543cd',
   sharedAnnotsSource: '1e743672d2bff78aeaaa07d197d0e536904061bfa72aecd59c15fe8e0fa1d210',
@@ -490,6 +492,34 @@ const returningMeshSource = (): Uint8Array<ArrayBuffer> =>
     [26, 77, 52, 111, 0, 145, 26, 179, 94, 255, 162, 103, 230, 179, 210, 145, 250, 111, 230, 77, 162, 1, 94, 153],
     [0, 0, 0, 80, 0, 160, 0, 240, 26, 184, 52, 128, 78, 72, 132, 48, 186, 24, 240, 0, 160, 0, 80, 0],
   ]);
+
+// A page and a form with a DefaultRGB of its own whose Resources name one Shading and one Pattern category, which name one shading, so that the form is given copies of it and of its pattern.
+const defaultShadingsSource = (): Uint8Array<ArrayBuffer> => {
+  const categories = '/Shading 6 0 R/Pattern 7 0 R';
+  const paint = '/S sh /Pattern cs /P scn 0 0 10 10 re f';
+  const defaults = '/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 1.8 1.8]>>]>>';
+  return onePage(`${categories}/XObject<</Fm 5 0 R>>`, `${paint} /Fm Do`, [
+    { number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<${categories}${defaults}>>`, paint) },
+    { number: 6, body: '<</S 8 0 R>>' },
+    { number: 7, body: '<</P<</PatternType 2/Shading 8 0 R>>>>' },
+    {
+      number: 8,
+      body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 .5 0]/C1[0 .5 1]/N 1>>>>',
+    },
+  ]);
+};
+
+// A page under a luminosity mask whose group in a CalRGB space draws an image of four pixels in it, two alike in a row, which becomes gray by its colorimetry.
+const calibratedMaskSource = (): Uint8Array<ArrayBuffer> => {
+  const space = '[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 1.8 1.8]>>]';
+  return onePage('/ExtGState<</M<</SMask<</S/Luminosity/G 5 0 R>>>>>>', '/M gs 0 0 10 10 re f', [
+    {
+      number: 5,
+      body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 9 9]/Group<</S/Transparency/CS ${space}>>/Resources<</XObject<</Im 6 0 R>>>>`, '/Im Do'),
+    },
+    { number: 6, body: streamBody(`/Type/XObject/Subtype/Image/Width 4/Height 1/BitsPerComponent 8/ColorSpace ${space}`, 'abcabcdefabc') },
+  ]);
+};
 
 // A page and a form whose Resources name one Shading and one Pattern category, which hold a shading directly and in a shading pattern, both of one function.
 const sharedShadingsSource = (): Uint8Array<ArrayBuffer> => {
@@ -4886,6 +4916,8 @@ const inputs = {
   smallMeshSource: smallMeshSource(),
   returningMeshSource: returningMeshSource(),
   sharedShadingsSource: sharedShadingsSource(),
+  defaultShadingsSource: defaultShadingsSource(),
+  calibratedMaskSource: calibratedMaskSource(),
   chainedConversionSource: chainedConversionSource(),
   inlineNamesSource: inlineNamesSource(),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
@@ -6653,6 +6685,11 @@ const chargeMeasurements = () => {
     'convertToCmyk.returningMesh': () => charged(inputs.returningMeshSource, document => convertToCmyk(document, conversionOptions)),
     // A Shading and a Pattern category that a page and a form name, whose entries are gone through again for the form.
     'convertToCmyk.sharedShadings': () => charged(inputs.sharedShadingsSource, document => convertToCmyk(document, conversionOptions)),
+    // The same with a DefaultRGB of the form's own, whose categories are looked through for the shading that takes two spaces.
+    'convertToCmyk.defaultShadings': () => charged(inputs.defaultShadingsSource, document => convertToCmyk(document, conversionOptions)),
+    // An image of a calibrated mask, whose colours are evaluated for their luminosity.
+    'convertToCmyk.calibratedMask': () =>
+      charged(inputs.calibratedMaskSource, document => convertToCmyk(document, { ...conversionOptions, luminosityGroups: 'gray' })),
     // Pages that share Resources, categories and appearances, under a luminosity mask whose group and form are copied with gray images.
     'convertToCmyk.sharedPages': () => charged(inputs.sharedPagesSource, document => convertToCmyk(document, conversionOptions)),
     'convertToCmyk.maskImageBytes': () => {
