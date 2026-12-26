@@ -81,6 +81,7 @@ const expectedInputs = {
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   operatorArraysSource: 'df326de804d2ceaaeb963394b4f1f96ee8608fce3fe6bb5f9e4f8d9b08e60e47',
   narrowedClipsSource: 'f9b527cfae16ee98ae78fb5e73c3ae66df2212ad884790fb39356dfbe3eb9d46',
+  colorantTextSource: 'b09fdac1f9d2bd98306e8fd238e72a14a7706fe18cc1d1eb4f755d71ab8cc93f',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
   afterLastEndstreamSource: '78eb8f7486421b35255daf30999b9c55d78e8c8137e6e0af48357c8e4c5c4912',
   junkBeforeHeaderSource: '23ccaaa794e560435de81abadb5dc6c1836f91e35134c27b9787fa841fd6e56e',
@@ -1164,6 +1165,17 @@ const narrowedClipsSource = (): Uint8Array<ArrayBuffer> =>
     '',
     `${Array.from({ length: 20 }, (_, index) => `0 0 100 ${String(100 - index)} re W n 0 0 10 10 re f`).join(' ')} 5 -5 100 50 re W n 0 0 10 10 re f 6 6 20 20 re W n 6 6 10 10 re f`,
     [],
+  );
+
+// A page that shows text three times in a DeviceN space that names Cyan, Black by reference and None, then once in one that names a varnish before Black.
+const colorantTextSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(
+    '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>/ColorSpace<</P[/DeviceN[/Cyan 20 0 R/None]/DeviceGray 21 0 R]/V[/DeviceN[/Varnish/Black/None]/DeviceGray 21 0 R]>>',
+    'BT /F 10 Tf /P cs (A) Tj (A) Tj (A) Tj /V cs (A) Tj ET',
+    [
+      { number: 20, body: '/Black' },
+      { number: 21, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1]', '{pop pop}') },
+    ],
   );
 
 // A page whose content stream says it is 5 bytes long, followed by object 5, a string of 3,000 bytes after the last endstream keyword, which the first search for that keyword reads backward from the end of the file.
@@ -3807,6 +3819,7 @@ const inputs = {
   wrongLengthSource: wrongLengthSource(),
   operatorArraysSource: operatorArraysSource(),
   narrowedClipsSource: narrowedClipsSource(),
+  colorantTextSource: colorantTextSource(),
   blankRunSource: blankRunSource(),
   afterLastEndstreamSource: afterLastEndstreamSource(),
   junkBeforeHeaderSource: junkBeforeHeaderSource(),
@@ -5253,6 +5266,7 @@ const chargeMeasurements = () => {
     'walkPaints.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.clips': () => charged(text, document => extractText(document, 0)),
     'extractText.narrowedClips': () => charged(inputs.narrowedClipsSource, document => extractText(document, 0)),
+    'extractText.colorantText': () => charged(inputs.colorantTextSource, document => extractText(document, 0)),
     'extractText.reloadedFont': () => charged(inputs.reloadedFontSource, document => extractText(document, 0)),
     'extractText.reloadedProgram': () => charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
     'extractText.heldProgramRefusal': () =>

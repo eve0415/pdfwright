@@ -129,6 +129,7 @@
     "walkPaints.sharedCMapProblems": 656305,
     "extractText.clips": 101598,
     "extractText.narrowedClips": 30147,
+    "extractText.colorantText": 1184,
     "extractText.reloadedFont": 70220633,
     "extractText.reloadedProgram": 70239408,
     "extractText.heldProgramRefusal": 92032,
