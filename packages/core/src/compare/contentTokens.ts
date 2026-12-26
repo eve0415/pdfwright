@@ -1,3 +1,4 @@
+import type { SpaceComponents } from '../content/inlineImageData.ts';
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteView } from '../object/spanView.ts';
@@ -178,6 +179,8 @@ const operatorText = (lexer: Lexer, token: Token): string => {
 
 export interface ContentTokenReader {
   readonly bytes: ByteView;
+  /** The number of components of the space an inline image names in the resources of the content; not asked with `readInlineImage`. */
+  readonly components?: SpaceComponents | undefined;
   readonly readInlineImage?: (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>) => { readonly start: number; readonly end: number };
 }
 
@@ -204,17 +207,13 @@ export const contentOperationIterator = function* (
 ): Generator<PositionedOperation, void> {
   const lexer = lexerForView(reader.bytes, 0, start, true, quiet());
   try {
-    yield* operationsFrom(lexer, maxNesting, reader.readInlineImage);
+    yield* operationsFrom(lexer, maxNesting, reader);
   } finally {
     chargeLexer(meter, lexer);
   }
 };
 
-const operationsFrom = function* (
-  lexer: Lexer,
-  maxNesting: number,
-  readInlineImage: ContentTokenReader['readInlineImage'],
-): Generator<PositionedOperation, void> {
+const operationsFrom = function* (lexer: Lexer, maxNesting: number, { components, readInlineImage }: ContentTokenReader): Generator<PositionedOperation, void> {
   const { source: bytes } = lexer;
   let imageEnds: InlineImageEnds | undefined;
   let operands: Array<string> = [];
@@ -226,7 +225,7 @@ const operationsFrom = function* (
       const operator = operatorText(lexer, token);
       if (operator === 'ID') {
         const { start, end } =
-          readInlineImage?.(lexer, imageParameters) ?? inlineImageExtent(lexer, imageParameters, (imageEnds ??= new InlineImageEnds(bytes)));
+          readInlineImage?.(lexer, imageParameters) ?? inlineImageExtent(lexer, imageParameters, (imageEnds ??= new InlineImageEnds(bytes)), components);
         operands.push(`ID${spelled(byteRange(bytes, start, end), long)}`);
       }
       yield { operands: operands.join(' '), long, operator, end: lexer.position };

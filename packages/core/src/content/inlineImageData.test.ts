@@ -1,4 +1,5 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { SpaceComponents } from './inlineImageData.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -23,7 +24,13 @@ const quiet = (): void => {
 
 // Reads the data after the first ID in the text and returns it with the text that follows EI.
 // Reads the data after the ID at or after `from` with the stream's record of image ends.
-const readWith = (bytes: Uint8Array, ends: InlineImageEnds, parameters: ReadonlyArray<PdfDirectObject>, from: number): readonly [string, string] => {
+const readWith = (
+  bytes: Uint8Array,
+  ends: InlineImageEnds,
+  parameters: ReadonlyArray<PdfDirectObject>,
+  from: number,
+  components?: SpaceComponents,
+): readonly [string, string] => {
   const lexer = new Lexer({ bytes, base: 0, final: true }, 0, {
     warn: quiet,
     maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
@@ -31,13 +38,13 @@ const readWith = (bytes: Uint8Array, ends: InlineImageEnds, parameters: Readonly
     names: new Map(),
   });
   lexer.seek(latin1Text(bytes).indexOf('ID', from) + 2);
-  const { start, end } = inlineImageExtent(lexer, parameters, ends);
+  const { start, end } = inlineImageExtent(lexer, parameters, ends, components);
   return [latin1Text(bytes.subarray(start, end)), latin1Text(bytes.subarray(lexer.position))];
 };
 
-const read = (text: string, parameters: ReadonlyArray<PdfDirectObject>): readonly [string, string] => {
+const read = (text: string, parameters: ReadonlyArray<PdfDirectObject>, components?: SpaceComponents): readonly [string, string] => {
   const bytes = latin1Bytes(text);
-  return readWith(bytes, new InlineImageEnds(bytes), parameters, 0);
+  return readWith(bytes, new InlineImageEnds(bytes), parameters, 0, components);
 };
 
 // A view of `bytes` that counts the bytes read through it by index.
@@ -103,7 +110,7 @@ const readsOfUnended = (images: number): number => {
   const { view, reads } = counted(latin1Bytes('ID !!!\nEI '.repeat(images)));
   const ends = new InlineImageEnds(view);
   const parameters = inlineImageParameters(filtered(pdfName('A85'), 2));
-  const found = Array.from({ length: images }, (_, index) => ends.encoded(index * 10 + 3, parameters));
+  const found = Array.from({ length: images }, (_, index) => ends.encoded(index * 10 + 3, parameters, undefined));
   expect(found.every(end => end === undefined)).toBe(true);
   return reads();
 };
@@ -113,6 +120,10 @@ const lzwParameters = (early: number): Array<PdfDirectObject> => [
   pdfName('DP'),
   { kind: 'dictionary', entries: parsedDictionaryEntries([[pdfName('EarlyChange').bytes, integer(early)]]) },
 ];
+const neverAsked = (): number => {
+  throw new Error('the resources were asked for a space');
+};
+
 describe('inline image data', () => {
   it('scans for EI when ImageMask is false and BitsPerComponent is absent', () => {
     const parameters = [
@@ -328,7 +339,9 @@ describe('inline image data', () => {
   it('reads the codes of LZWDecode data by the EarlyChange of its first filter', () => {
     // 254 codes of 9 bits fill the table to 511 entries, where the next code takes 10 bits only with EarlyChange 1.
     const data = lzw('AB'.repeat(127));
-    const ends = [0, 1].map(early => new InlineImageEnds(latin1Bytes(`ID ${data}\nEI Q`)).encoded(3, inlineImageParameters(lzwParameters(early)))?.end);
+    const ends = [0, 1].map(
+      early => new InlineImageEnds(latin1Bytes(`ID ${data}\nEI Q`)).encoded(3, inlineImageParameters(lzwParameters(early)), undefined)?.end,
+    );
     expect(ends).toStrictEqual([3 + data.length, undefined]);
   });
 
@@ -360,6 +373,23 @@ describe('inline image data', () => {
       ['A', after],
       [storedFlate('A EI B'), after],
     ]);
+  });
+
+  it.each([
+    ['3 components, the last sample of which is a line feed before EI', 3, '\u00FD@\n', ''],
+    ['2 components before a line feed', 2, '\u00FD@', '\n'],
+    ['6 components, past an EI where fewer would end', 6, 'A EIBC', '\n'],
+  ])('measures the data in a space that the resources give %s', (_, count, samples, separator) => {
+    const asked: Array<PdfDirectObject> = [];
+    const components: SpaceComponents = space => {
+      asked.push(space);
+      return count;
+    };
+    expect([read(`ID ${samples}${separator}EI Q`, image(1, 1, 8, 'Z'), components), asked]).toStrictEqual([[samples, ' Q'], [pdfName('Z')]]);
+  });
+
+  it('does not ask the resources for a space the parameters describe', () => {
+    expect(read('ID A EI B\nEI Q', image(2, 1, 8, 'RGB'), neverAsked)).toStrictEqual(['A EI B', ' Q']);
   });
 
   it('reads the content after an EI right after filtered data once, however many such images it holds', () => {

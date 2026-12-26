@@ -56,7 +56,7 @@ import {
   readTransientContent,
   STOP_POLL_OPERATIONS,
 } from './contentOperations.ts';
-import { colorSpaceFamily, componentCount, componentRanges, processComponents } from './defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges, inlineSpaceComponents, processComponents } from './defaultColorSpace.ts';
 import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
@@ -2019,7 +2019,11 @@ class Interpreter {
       }
       const step = new Step(scope, firstRead);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
-      for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken, endStream, this.held)) {
+      const components = inlineSpaceComponents(
+        value => this.quietly(value),
+        () => scope.resources,
+      );
+      for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken, endStream, this.held, components)) {
         if (++this.operations > this.maxOperations) {
           throw new ResourceLimitError('max-operations', `the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
         }

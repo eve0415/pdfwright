@@ -621,10 +621,12 @@ describe('where the data of an inline image ends', () => {
     ['run-length data that holds EI and printable samples', '/W 21 /CS /G /F /RL', '\u0014AEI ABCDEFGHIJKLMNOPQ\u0080\nEI Q', grey(0x41)],
     ['ASCII base-85 data with a line that is EI', '/W 4 /CS /G /F /A85', '!!! EI ~>\nEI Q', grey(0)],
     ['samples before an EI that a name follows', '/W 1 /CS /RGB', '\u0011\u0022\u0033\nEI/AbsoluteColorimetric ri Q', [0x11, 0x22, 0x33, 255] as const],
+    ['samples in a space the resources name, the last a line feed', '/W 1 /CS /Z', '\u00FD\u0040\nEI Q', [0xfd, 0x40, 0x0a, 255] as const],
   ])('draws %s and the paint after it', (_, parameters, rest, first) => {
     const page = renderImagePage({
       width: 2,
       height: 1,
+      resources: '/ColorSpace<</Z/DeviceRGB>>',
       // One unit for each sample of the row, the second and later of which the red pixel covers.
       content: `q ${/\d+/u.exec(parameters)?.[0] ?? ''} 0 0 1 0 0 cm BI ${parameters} /H 1 /BPC 8 ID ${rest} 1 0 0 rg 1 0 1 1 re f`,
     });

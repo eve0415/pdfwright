@@ -1,5 +1,6 @@
 import type { ColorSource } from '../color/createColorTransform.ts';
 import type { Lut8LabEncoding } from '../color/pcs.ts';
+import type { SpaceComponents } from '../content/inlineImageData.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
@@ -18,6 +19,7 @@ import { calibratedProfile } from '../color/calibratedSource.ts';
 import { labToXyz } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
 import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
+import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { NAMED_FAMILIES } from '../content/nameUses.ts';
 import { allocateBytes } from '../error/allocation.ts';
@@ -257,10 +259,16 @@ const isCompressedRgb = (scan: MaskScan, value: PdfDirectObject | undefined, res
     : spaceOf(scan, color, resources).kind === 'rgb';
 };
 
+const spaceComponents = (scan: MaskScan, resources: PdfDictionaryEntries): SpaceComponents =>
+  inlineSpaceComponents(
+    value => scan.internals.objects.deref(value),
+    () => resources,
+  );
+
 const checkCompressedRgbImages = (scan: MaskScan, bytes: StreamBytes, resources: PdfDictionaryEntries): void => {
   const category = scan.internals.objects.deref(resources.get(XOBJECT));
   const checked = new Set<string>();
-  for (const operation of readContentByteSpans(bytes, scan.internals.maxNesting)) {
+  for (const operation of readContentByteSpans(bytes, scan.internals.maxNesting, undefined, spaceComponents(scan, resources))) {
     if (operation.operator === 'Do') {
       const [operand] = operation.operands;
       if (operand?.kind !== 'name' || category?.kind !== 'dictionary' || checked.has(hexText(operand.bytes))) {
@@ -534,7 +542,7 @@ const planGrayShadings = (scan: MaskScan, scope: GrayScope, config: { readonly b
   const { resources, shadings } = scope;
   const category = scan.internals.objects.deref(resources.entries.get(SHADING));
   let replaced = false;
-  for (const operation of readContentByteSpans(config.bytes, scan.internals.maxNesting)) {
+  for (const operation of readContentByteSpans(config.bytes, scan.internals.maxNesting, undefined, spaceComponents(scan, resources.entries))) {
     if (operation.operator !== 'sh') {
       continue;
     }
@@ -610,6 +618,7 @@ const planGrayContent = (scan: MaskScan, walk: GrayWalk, planForms: typeof planG
     deviceSpace: name => operandDeviceSpace(scan, resources.entries, name),
     gray: gray.convert,
     inline: image => grayInlineImage(image, gray.convert, scan.internals.maxDecodedBytes),
+    components: spaceComponents(scan, resources.entries),
   });
   if (rewritten.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'converted luminosity content exceeds maxDecodedBytes');
@@ -660,7 +669,7 @@ const planGrayXObjects = (scan: MaskScan, scope: GrayScope, walk: GrayWalk): { r
   const seen = new Set<string>();
   let replaced = false;
   let height = 0;
-  for (const operation of readContentByteSpans(bytes, scan.internals.maxNesting)) {
+  for (const operation of readContentByteSpans(bytes, scan.internals.maxNesting, undefined, spaceComponents(scan, resources.entries))) {
     if (operation.operator !== 'Do') {
       continue;
     }
@@ -848,7 +857,7 @@ const visitContent = (scan: MaskScan, { kind, owner, resources, content }: Carri
   scan.draws.set(owner.objectNumber, draws);
   // A state that the content selects again selects the same mask.
   const selected = new Set<string>();
-  for (const { operator, operands } of readContentByteSpans(content, scan.internals.maxNesting)) {
+  for (const { operator, operands } of readContentByteSpans(content, scan.internals.maxNesting, undefined, spaceComponents(scan, resources.entries))) {
     const [operand] = operands;
     if (operand?.kind !== 'name') {
       continue;

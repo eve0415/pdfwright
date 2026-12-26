@@ -1,4 +1,5 @@
 import type { ContentOperand } from '../content/contentOperations.ts';
+import type { SpaceComponents } from '../content/inlineImageData.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PageEntry } from '../document/pageTree.ts';
@@ -16,6 +17,7 @@ import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
+import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { requireInternals } from '../document/documentInternals.ts';
@@ -488,7 +490,7 @@ const decoded = (
 const BLANK_CONTENT = new Uint8Array(4096).fill(0x20);
 
 // Page discovery reads inline-image parameters under the document's limit; the colour rewrite uses its own limit for the operations that remain.
-const pageDiscoveryContent = (data: StreamBytes, maxNesting: number): StreamBytes => {
+const pageDiscoveryContent = (data: StreamBytes, maxNesting: number, components: SpaceComponents): StreamBytes => {
   if (maxNesting === REWRITE_MAX_NESTING) {
     return data;
   }
@@ -503,7 +505,7 @@ const pageDiscoveryContent = (data: StreamBytes, maxNesting: number): StreamByte
   }
   const parts: Array<Uint8Array> = [];
   let start = 0;
-  for (const operation of readContentByteSpans(data, maxNesting)) {
+  for (const operation of readContentByteSpans(data, maxNesting, undefined, components)) {
     if (maxNesting < REWRITE_MAX_NESTING || operation.inlineImage === undefined) {
       continue;
     }
@@ -1479,7 +1481,14 @@ class PaintScan {
         names = this.overprintNamesIn(invocation.scope).names;
       }
       const { scope } = invocation;
-      const content = invocation.kind === 'page' ? pageDiscoveryContent(bytes, this.internals.maxNesting) : bytes;
+      const content =
+        invocation.kind === 'page'
+          ? pageDiscoveryContent(
+              bytes,
+              this.internals.maxNesting,
+              inlineSpaceComponents(lookUp, () => scope.entries),
+            )
+          : bytes;
       const rewritten = rewriteContentColors(this.document, memoryStreamBytes(content), {
         skipInlineImages: invocation.kind === 'page',
         resources: scope.entries,
