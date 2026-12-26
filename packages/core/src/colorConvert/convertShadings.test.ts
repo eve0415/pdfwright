@@ -159,3 +159,11 @@ describe('the function of a shading that several pages and names reach', () => {
     expect(document.get(pdfReference(5, 0)).kind).toBe('null');
   });
 });
+
+// The step lies between two of the 65 samples along x, so the colours of the cells it crosses are blends of red and blue.
+it('reports a function-based shading whose function has a step between its samples', () => {
+  const step = { number: 6, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]', '{ pop .5003 lt { 1 0 0 } { 0 0 1 } ifelse }') };
+  const resources = '<</Shading<</A<</ShadingType 1/ColorSpace/DeviceRGB/Function 6 0 R>>>>>>';
+  const { approximations } = inOperation(() => convertShadings(pages(1, resources, '/A sh', [step]), OPTIONS));
+  expect(approximations.map(({ maxDeltaE2000 }) => maxDeltaE2000 > 10)).toStrictEqual([true]);
+});

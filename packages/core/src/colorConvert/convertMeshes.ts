@@ -29,13 +29,14 @@ import { subdivideMesh } from './meshSubdivision.ts';
 import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
 import { DEFAULT_GRID, sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
-import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
+import { isStitchingFunction, sampledFunctions, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
 export interface MeshConversionReport {
   readonly meshes: number;
   readonly approximations: ReadonlyArray<{
     readonly shading: PdfReference;
     readonly kind: 'mesh-interpolation' | 'function-sampling';
+    /** The triangles still above the colour error at the deepest split; absent for a calibrated gray mesh, whose vertices alone are converted and between which no error is measured. */
     readonly cappedTriangles?: number;
   }>;
 }
@@ -458,9 +459,13 @@ export const convertMeshShadings = (document: LoadedDocument, options: RewriteCo
   const approximations: Array<{ shading: PdfReference; kind: 'mesh-interpolation' | 'function-sampling'; cappedTriangles?: number }> = [];
   for (const plan of scan.plans.values()) {
     const capped = plan.cappedTriangles;
-    if (plan.function === undefined && capped !== undefined && capped > 0) {
-      approximations.push({ shading: plan.reference, kind: 'mesh-interpolation', cappedTriangles: capped });
-    } else if (plan.function?.kind === 'sampled' && plan.function.maxDeltaE2000 > 0.1) {
+    if (plan.function === undefined) {
+      if (capped === undefined) {
+        approximations.push({ shading: plan.reference, kind: 'mesh-interpolation' });
+      } else if (capped > 0) {
+        approximations.push({ shading: plan.reference, kind: 'mesh-interpolation', cappedTriangles: capped });
+      }
+    } else if (sampledFunctions(plan.function).some(item => item.maxDeltaE2000 > 0.1)) {
       approximations.push({ shading: plan.reference, kind: 'function-sampling' });
     }
   }

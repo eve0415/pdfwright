@@ -65,18 +65,36 @@ const gridValues = (config: CmykFunctionConfig, grid: number): Float64Array => {
   return values;
 };
 
-const midpointError = (config: CmykFunctionConfig, values: Float64Array, grid: number): number => {
-  const { domain, destination } = config;
+/** The largest error, in ΔE2000, of the colour that interpolating the samples gives at the centre of a cell between them (ISO 32000-1:2008, 7.10.2), measured in every cell, or in `MAXIMUM_GRID` of them spread evenly over a grid with more. */
+const centreError = (config: CmykFunctionConfig, values: Float64Array, grid: number): number => {
+  const { dimensions, domain, destination } = config;
   const toPcs = sourceEvaluator(destination, 'relativeColorimetric', 'icc');
   const lab = (cmyk: Float64Array): ReadonlyArray<number> => {
     const pcs = toPcs(cmyk);
     return pcs.space === 'Lab' ? pcs.values : xyzToLab(pcs.values);
   };
+  const cells = grid - 1;
+  let measured = cells;
+  while (measured ** dimensions > MAXIMUM_GRID) {
+    measured--;
+  }
+  const corners = 2 ** dimensions;
+  const strides = Array.from({ length: dimensions }, (_, axis) => grid ** axis);
   let maximum = 0;
-  for (let index = 0; index < grid - 1; index++) {
-    const input = (domain[0] ?? 0) + ((index + 0.5) / (grid - 1)) * ((domain[1] ?? 1) - (domain[0] ?? 0));
-    const exact = evaluated(config, [input]);
-    const interpolated = Float64Array.from({ length: 4 }, (_, channel) => ((values[index * 4 + channel] ?? 0) + (values[(index + 1) * 4 + channel] ?? 0)) / 2);
+  for (let index = 0; index < measured ** dimensions; index++) {
+    const cell = strides.map((_, axis) => Math.floor(((Math.floor(index / measured ** axis) % measured) * cells) / measured));
+    const input = cell.map((position, axis) => {
+      const low = domain[axis * 2] ?? 0;
+      return low + ((position + 0.5) / cells) * ((domain[axis * 2 + 1] ?? 1) - low);
+    });
+    const exact = evaluated(config, input);
+    const interpolated = new Float64Array(4);
+    for (let corner = 0; corner < corners; corner++) {
+      const sample = strides.reduce((sum, stride, axis) => sum + ((cell[axis] ?? 0) + (Math.floor(corner / 2 ** axis) % 2)) * stride, 0);
+      for (let channel = 0; channel < 4; channel++) {
+        interpolated[channel] = (interpolated[channel] ?? 0) + (values[sample * 4 + channel] ?? 0) / corners;
+      }
+    }
     maximum = Math.max(maximum, deltaE2000(lab(exact), lab(interpolated)));
   }
   return maximum;
@@ -85,18 +103,19 @@ const midpointError = (config: CmykFunctionConfig, values: Float64Array, grid: n
 const samples = (config: CmykFunctionConfig): TintSamples => {
   if (config.dimensions > 1) {
     const grid = config.grid ?? 17;
-    return { grid, values: gridValues(config, grid), maxDeltaE2000: 0 };
+    const values = gridValues(config, grid);
+    return { grid, values, maxDeltaE2000: centreError(config, values, grid) };
   }
   for (let grid = Math.min(config.minimumGrid ?? DEFAULT_GRID, MAXIMUM_GRID); ; grid = Math.min(grid * 2, MAXIMUM_GRID)) {
     const values = gridValues(config, grid);
-    const maxDeltaE2000 = midpointError(config, values, grid);
+    const maxDeltaE2000 = centreError(config, values, grid);
     if (maxDeltaE2000 <= (config.midpointTolerance ?? 0.1) || grid >= MAXIMUM_GRID) {
       return { grid, values, maxDeltaE2000 };
     }
   }
 };
 
-/** Writes a Type 0 CMYK function after measuring midpoint error for one-input functions. */
+/** Writes a Type 0 CMYK function and measures its error between the samples, which are doubled for a function of one input until it is within the tolerance. */
 export const sampleCmykFunction = (config: CmykFunctionConfig): SampledCmykFunction => {
   const sampled = samples(config);
   const writer = new ByteWriter();
