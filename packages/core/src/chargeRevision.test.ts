@@ -68,6 +68,7 @@ const expectedInputs = {
   sharedCategoriesSource: '3a5dffe53b82b3b0bdfb0f870c47d07a63c7e230f8833e4d0edba362677de1d1',
   matteSource: 'c6cc966fec570d5e23b88cc3742a36d64bffac69b506bb987b378e5300828307',
   sharedConversionSource: '6afcd800f5cf8bc253d3c14d62a62f6336f59a836f7f244195a54582af409205',
+  conversionFunctionsSource: '9c29278a5eb8e9db97ea9c0a5b49f7132c15bd1bdb31f9594190a53dbf86f3d9',
   inlineLzwAppearancesSource: 'fefb54981be20157cfe88ccec15d0312c1c1a6da8db0e6ee9772b4e533afb646',
   javascriptNameTreeSource: 'c0bb8e72b255c1685e7934745149e87ff127ef2a6f65ea231a754200c004e962',
   lzwFilterFoundSource: 'e5d3e88fe5e8b581dd945c65c0a767c5950df2769b0ba2a1978fce61fb733fae',
@@ -367,6 +368,34 @@ const categorySpot = (name: string): string => `[/Separation/${name}/DeviceCMYK<
 const categoryResources = (spaces: number): string => `/Font 20 0 R/XObject 21 0 R/ColorSpace ${String(spaces)} 0 R/ExtGState<</M 23 0 R>>`;
 const categoryPage = (resources: string, annotation: number): string =>
   `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources ${resources}/Contents 4 0 R/Annots[${String(annotation)} 0 R]>>`;
+
+// A page whose functions and meshes conversion samples and refines: a DeviceN space of two colorants in a calculator function, an axial shading in a stitching function that names one step twice, a Coons patch in DeviceRGB whose first side bulges, a triangle in calibrated gray and, in a luminosity mask, an axial shading in the calculator function of a stitching function.
+const conversionFunctionsSource = (): Uint8Array<ArrayBuffer> => {
+  const patch = [0, 100, 100, 60, 133, 60, 166, 100, 199, 133, 199, 166, 199, 199, 199, 199, 166, 199, 133, 199, 100, 166, 100, 133, 100];
+  const colors = [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
+  const stitching = '<</FunctionType 3/Domain[0 1]/Functions[7 0 R 7 0 R]/Bounds[.5]/Encode[0 1 1 0]>>';
+  const mesh = '/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1';
+  const group = '/Type/XObject/Subtype/Form/BBox[0 0 200 200]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</Shading<</S 6 0 R>>>>';
+  const axial = `<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 200 0]/Function ${stitching}>>`;
+  return onePage(
+    '/ColorSpace<</N[/DeviceN[/A/B]/DeviceRGB 5 0 R]>>/Shading<</S 6 0 R/P 8 0 R/G 9 0 R>>/ExtGState<</M<</SMask<</S/Luminosity/G 10 0 R>>>>>>',
+    '/N cs .5 .5 scn 0 0 10 10 re f /S sh /P sh /G sh /M gs 0 0 10 10 re f',
+    [
+      { number: 5, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]', '{ 2 copy mul }') },
+      { number: 6, body: axial },
+      { number: 7, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]', '{ .3 lt { 1 .5 0 } { 0 .5 1 } ifelse }') },
+      { number: 8, body: streamBody(`/ShadingType 6/ColorSpace/DeviceRGB${mesh} 0 1 0 1]`, String.fromCodePoint(...patch, ...colors)) },
+      {
+        number: 9,
+        body: streamBody(
+          `/ShadingType 4/ColorSpace[/CalGray<</WhitePoint[0.9505 1 1.089]>>]${mesh}]`,
+          String.fromCodePoint(0, 0, 0, 0, 0, 200, 0, 128, 0, 0, 200, 255),
+        ),
+      },
+      { number: 10, body: streamBody(group, '/S sh') },
+    ],
+  );
+};
 
 // Three pages, two that name one Resources object and one whose own Resources name the same font and XObject categories beside colour spaces of its own, each with an annotation, two of which name one appearance subdictionary. Their graphics state sets a luminosity mask whose group draws an RGB image, whose soft mask has the entries `softMask`, and a form that draws it again.
 const sharedCategoriesSource = (softMask = ''): Uint8Array<ArrayBuffer> => {
@@ -3829,6 +3858,7 @@ const inputs = {
   convertedImageSource: convertedImageSource(),
   convertedImageFallbackSource: convertedImageFallbackSource(),
   sharedConversionSource: sharedConversionPage(),
+  conversionFunctionsSource: conversionFunctionsSource(),
   sharedCategoriesSource: sharedCategoriesSource(),
   matteSource: sharedCategoriesSource('/Matte[0 0 0]'),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
@@ -5414,6 +5444,8 @@ const chargeMeasurements = () => {
       }),
     // Two names for one DeviceN space sample its tint transform once, and the forms and appearances that take the same new Resources copy their entries once; the Separation space and the shading in Resources that two pages share are sampled once too.
     'convertToCmyk.shared': () => charged(inputs.sharedConversionSource, document => convertToCmyk(document, conversionOptions)),
+    // The functions and meshes of a page, in which each function is sampled once however often it is named.
+    'convertToCmyk.functions': () => charged(inputs.conversionFunctionsSource, document => convertToCmyk(document, conversionOptions)),
     // Pages that share Resources, categories and appearances, under a luminosity mask whose group and form are copied with gray images.
     'convertToCmyk.sharedCategories': () => charged(inputs.sharedCategoriesSource, document => convertToCmyk(document, conversionOptions)),
     'convertToCmyk.maskImageBytes': () => {
