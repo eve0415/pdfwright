@@ -1,5 +1,8 @@
+import type { PdfObject } from '../../object/pdfObject.ts';
+
 import { allocateBytes } from '../../error/allocation.ts';
 import { md5 } from '../../hash/md5.ts';
+import { latin1 } from '../../object/objectValues.ts';
 
 // The longest base name kept; the subset tag and its plus sign come before it.
 const MAX_NAME_BYTES = 63;
@@ -25,6 +28,20 @@ export const baseFontName = (postScriptName: string | undefined, familyName: str
     }
   }
   return 'Font';
+};
+
+/** The subset tag of a font name, "a tag followed by a plus sign" of "exactly six uppercase letters" (ISO 32000-1:2008, 9.6.4), or undefined. */
+export const subsetTagOf = (name: PdfObject | undefined): string | undefined => {
+  if (name?.kind !== 'name' || name.bytes.length < 7 || name.bytes[6] !== 0x2b) {
+    return undefined;
+  }
+  for (let index = 0; index < 6; index++) {
+    const byte = name.bytes[index] ?? 0;
+    if (byte < 0x41 || byte > 0x5a) {
+      return undefined;
+    }
+  }
+  return latin1(name.bytes.subarray(0, 6));
 };
 
 /** The tag after this one in base-26 order of its six uppercase letters, ZZZZZZ wrapping to AAAAAA. */

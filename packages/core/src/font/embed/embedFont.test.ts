@@ -769,6 +769,36 @@ describe('embedFont', () => {
       expect(new Set(fonts.map(font => (font.subset.state === 'subset' ? font.subset.tag : ''))).size).toBe(2);
     });
 
+    it('steps over a tag one of many fonts of the file holds, under a document cap on held bytes that listing those fonts would pass', () => {
+      const tag = baseFont(drawn('A')).slice(0, 6);
+      const fonts = Array.from({ length: 400 }, (_, at) => 10 + at);
+      const bytes = buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            {
+              number: 3,
+              body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<<${fonts.map(number => `/T${String(number)} ${String(number)} 0 R`).join('')}>>>>>>`,
+            },
+            ...fonts.map((number, at) => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/${at === 399 ? tag : 'OTHERS'}+Test>>` })),
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes;
+      const document = loadDocument(bytes, { maxHeldBytes: 200_000, maxLoadHeldBytes: Number.POSITIVE_INFINITY });
+      expect(() => listFonts(document, { shownOn: false })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+      const handle = embedFont(document, FONT);
+      document.page(0).appendContent(content => {
+        content.text(writer => {
+          writer.font(handle, 10);
+          writer.show('A');
+        });
+      });
+      expect(baseFont(loadDocument(document.save().toBytes()))).toBe(`${nextTag(tag)}+EmbedTest-Regular`);
+    });
+
     it('reuses the name an earlier append gave the font on the same page', () => {
       const document = loadDocument(sourcePdf());
       const handle = embedFont(document, FONT);

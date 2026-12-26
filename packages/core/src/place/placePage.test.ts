@@ -28,7 +28,7 @@ import {
   rect,
   rgb,
 } from '../index.ts';
-import { walkPaints } from '../inspect.ts';
+import { listFonts, walkPaints } from '../inspect.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { dictionaryOf, nameOf } from '../object/objectValues.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
@@ -219,6 +219,25 @@ describe('placePage', () => {
     const input = loadDocument(makePdf('/CropBox[-5 9 100 88]/BleedBox[3 7 109 90]/TrimBox[10 15 91 76]/ArtBox[11 19 81 69]'));
     const form = placePage(createDocument(), input, 0, { box });
     expect([form.placement.box, form.placement.bbox, numbers(formEntry(drawn(input, { box }), 'BBox'))]).toStrictEqual([box, bbox, bbox]);
+  });
+
+  it('moves a tag one of many fonts of a loaded target holds, under a document cap on held bytes that listing those fonts would pass', () => {
+    const fonts = Array.from({ length: 400 }, (_, at) => 10 + at);
+    const target = loadDocument(
+      makePdf(
+        `/Resources<</Font<<${fonts.map(number => `/T${String(number)} ${String(number)} 0 R`).join('')}>>>>`,
+        fonts.map((number, at) => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/${at === 399 ? 'ABCDEF' : 'OTHERS'}+Held>>` })),
+      ),
+      { maxHeldBytes: 200_000, maxLoadHeldBytes: Number.POSITIVE_INFINITY },
+    );
+    expect(() => listFonts(target, { shownOn: false })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+    const placed = loadDocument(makePdf('/Resources<</Font<</F 5 0 R>>>>', [{ number: 5, body: '<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+Placed>>' }]));
+    const form = placePage(target, placed, 0);
+    target.page(0).appendContent(content => {
+      content.form(form, [...identity]);
+    });
+    const names = listFonts(loadDocument(target.save().toBytes())).fonts.map(({ name }) => latin1Text(name ?? new Uint8Array()));
+    expect(names.filter(name => !name.endsWith('+Held'))).toStrictEqual(['ABCDEG+Placed']);
   });
 
   describe('page boxes that are not read', () => {
