@@ -11,6 +11,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
 import { pieceDifference } from './pieceInfo.ts';
+import { untilEdited } from './untilEdited.ts';
 import { belowPlace, linkPlace, rootPlace, withPath } from './valuePlace.ts';
 
 const XOBJECT = pdfName('XObject').bytes;
@@ -24,6 +25,8 @@ type Values = readonly [PdfDirectObject | undefined, PdfDirectObject | undefined
 /** A pair of Resources, or a pair of XObject entries, that many pages can lead to. */
 interface Node {
   readonly kind: 'resources' | 'form';
+  /** What names the pair in the documents. */
+  readonly key: string;
   /** The values, until they are compared. */
   values: Values | undefined;
   /** What differs in the page-piece data of a form, or cannot be parsed on the way to one. */
@@ -45,7 +48,8 @@ const placeBelow = (place: Place, path: ValuePath): Place => {
   return at;
 };
 
-const differs = ({ found, leads }: Node): boolean => found.length > 0 || leads.length > 0;
+// Whether something differs in a compared node or among those it leads to. One not compared, as an edit leaves the pair of one the page compared before it, may differ.
+const differs = ({ values, found, leads }: Node): boolean => values !== undefined || found.length > 0 || leads.length > 0;
 
 // Keeps of the leads of nodes compared together those among which something differs: to a node with findings of its own, or that leads to one.
 const settle = (compared: ReadonlyArray<Node>): void => {
@@ -91,20 +95,23 @@ export class FormPieces {
   private readonly sides: GraphContext;
   private readonly pieces: PieceInfos;
   private readonly report: (difference: PdfDifference) => void;
-  private readonly nodes = new Map<string, Node>();
+  /** The nodes read since either document was last edited. */
+  private readonly nodes: () => Map<string, Node>;
 
   constructor(sides: GraphContext, pieces: PieceInfos, report: (difference: PdfDifference) => void) {
     this.sides = sides;
     this.pieces = pieces;
     this.report = report;
+    this.nodes = untilEdited([sides.a.objects, sides.b.objects], () => new Map<string, Node>());
   }
 
   compare(page: number, resources: Values): void {
     const onPage = rootPlace(['page', page]);
-    const visited = new Set<Node>();
+    // By what names them, so that a form is compared once for the page also when an edit makes its node anew.
+    const visited = new Set<string>();
     const compared: Array<Node> = [];
     const visit = (node: Node, place: Place): void => {
-      visited.add(node);
+      visited.add(node.key);
       let owner: Parameters<typeof pieceDifference>[1] | undefined;
       const report: ReportFinding = found => {
         owner ??= { owner: withPath({ kind: 'form', page }, place), place: belowPlace(onPage, place) };
@@ -124,12 +131,12 @@ export class FormPieces {
     const pending: Array<{ readonly node: Node; readonly place: Place }> = [{ node: this.node('resources', resources), place: rootPlace(['Resources']) }];
     for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
       const { node, place } = next;
-      if (visited.has(node)) {
+      if (visited.has(node.key)) {
         continue;
       }
       visit(node, place);
       for (const form of node.leads) {
-        if (!visited.has(form.to)) {
+        if (!visited.has(form.to.key)) {
           const at = placeBelow(place, form.path);
           visit(form.to, at);
           pending.push(...form.to.leads.map(({ path, to }) => ({ node: to, place: placeBelow(at, path) })));
@@ -149,10 +156,11 @@ export class FormPieces {
 
   private node(kind: Node['kind'], values: Values): Node {
     const key = `${kind} ${this.name(values[0])}|${this.name(values[1])}`;
-    let node = this.nodes.get(key);
+    const nodes = this.nodes();
+    let node = nodes.get(key);
     if (node === undefined) {
-      node = { kind, values, found: [], leads: [] };
-      this.nodes.set(key, node);
+      node = { kind, key, values, found: [], leads: [] };
+      nodes.set(key, node);
     }
     return node;
   }

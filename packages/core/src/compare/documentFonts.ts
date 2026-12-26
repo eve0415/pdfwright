@@ -13,6 +13,7 @@ import { chargeItems, operationMemo } from '../operation/itemWork.ts';
 
 import { decodeForComparison } from './decodedStream.ts';
 import { followReferences } from './followReferences.ts';
+import { untilEdited } from './untilEdited.ts';
 
 const SUBTYPE = pdfName('Subtype').bytes;
 const BASE_FONT = pdfName('BaseFont').bytes;
@@ -34,11 +35,12 @@ const encodingDigests = operationMemo<string>(digest => digest.length * 2);
 export class DocumentFonts {
   readonly document: DocumentInternals;
   private readonly storedBytes: StoredBytes;
-  private readonly identities = new Map<string, FontIdentity>();
+  private readonly identities: () => Map<string, FontIdentity>;
 
   constructor(document: DocumentInternals, storedBytes: StoredBytes) {
     this.document = document;
     this.storedBytes = storedBytes;
+    this.identities = untilEdited([document.objects], () => new Map<string, FontIdentity>());
   }
 
   private resolve(value: PdfDirectObject | undefined): PdfObject | undefined {
@@ -105,7 +107,8 @@ export class DocumentFonts {
 
   identity(font: PdfDictionaryEntries, value: PdfDirectObject): FontIdentity {
     const key = value.kind === 'reference' ? referenceKey(value) : undefined;
-    const known = key === undefined ? undefined : this.identities.get(key);
+    const identities = this.identities();
+    const known = key === undefined ? undefined : identities.get(key);
     if (known !== undefined) {
       return known;
     }
@@ -116,7 +119,7 @@ export class DocumentFonts {
       program: this.program(font),
     };
     if (key !== undefined) {
-      this.identities.set(key, identity);
+      identities.set(key, identity);
     }
     return identity;
   }

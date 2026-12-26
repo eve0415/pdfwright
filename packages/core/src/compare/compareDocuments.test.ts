@@ -1,6 +1,6 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { PdfDifference } from './pdfDifference.ts';
+import type { DifferenceArea, PdfDifference } from './pdfDifference.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -14,6 +14,7 @@ import { ObjectStore } from '../document/objectStore.ts';
 import { rect } from '../document/rect.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { pt } from '../length/length.ts';
+import { pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { streamResolutionChain } from '../testing/streamResolutionChain.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
@@ -729,5 +730,84 @@ describe('properties', () => {
         ]);
       }),
     );
+  });
+});
+
+// Two pages that share content 5, Resources 10 and what object 2 holds for both. Form 13 leads back to the Resources that name it.
+const shared: ReadonlyMap<number, string> = new Map([
+  [2, '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 10 10]/CropBox[0 0 9 9]>>'],
+  [3, '<</Type/Page/Parent 2 0 R/Contents 5 0 R/Resources 10 0 R>>'],
+  [4, '<</Type/Page/Parent 2 0 R/Contents 5 0 R/Resources 10 0 R>>'],
+  [5, streamBody('', '0 0 5 5 re f')],
+  [10, '<</Font<</F 11 0 R>>/XObject<</X 13 0 R/Y 14 0 R>>>>'],
+  [11, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'],
+  [13, streamBody('/Subtype/Form/BBox[0 0 1 1]/PieceInfo 15 0 R/Resources 10 0 R', '')],
+  [14, streamBody('/Subtype/Form/BBox[0 0 2 2]', '')],
+  [15, '<</App 16 0 R>>'],
+  [16, '<</LastModified(D:20260101)/Private 1>>'],
+]);
+
+const sharedWith = (changed: number, body: string | undefined): Uint8Array =>
+  pdf(Array.from(shared, ([number, unchanged]) => ({ number, body: number === changed ? (body ?? unchanged) : unchanged })));
+
+// The page a difference is on, from the kinds the areas below report.
+const pageOf = (difference: PdfDifference): string | number | undefined => {
+  if ('page' in difference) {
+    return difference.page;
+  }
+  if ('owner' in difference) {
+    return 'page' in difference.owner ? difference.owner.page : undefined;
+  }
+  return 'where' in difference ? difference.where[1] : undefined;
+};
+
+describe('edits made during a comparison', () => {
+  // `trigger` is read again for the second page, or while the first page's graph of values is walked, after the object that changes.
+  it.each<{
+    readonly name: string;
+    readonly area: DifferenceArea;
+    readonly trigger: number;
+    readonly changed: number;
+    readonly from?: string;
+    readonly to: string;
+  }>([
+    { name: 'a shared value', area: 'resources', trigger: 4, changed: 11, to: '<</Type/Font/Subtype/Type1/BaseFont/Courier>>' },
+    { name: 'a value within one still being compared', area: 'resources', trigger: 14, changed: 11, to: '<</Type/Font/Subtype/Type1/BaseFont/Courier>>' },
+    { name: 'a shared font', area: 'fonts', trigger: 4, changed: 11, to: '<</Type/Font/Subtype/Type1/BaseFont/Courier>>' },
+    { name: 'the data of a shared form', area: 'pieceInfo', trigger: 4, changed: 16, to: '<</LastModified(D:20260101)/Private 2>>' },
+    { name: 'the data of a form read before another', area: 'pieceInfo', trigger: 14, changed: 16, to: '<</LastModified(D:20260101)/Private 2>>' },
+    { name: 'a date in the data of a shared form', area: 'lastModified', trigger: 4, changed: 16, to: '<</LastModified(D:20260102)/Private 1>>' },
+    { name: 'an inherited box', area: 'boxes', trigger: 4, changed: 2, to: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 10 10]/CropBox[0 0 8 8]>>' },
+    {
+      name: 'an inherited entry with a repeated key',
+      area: 'pageAttributes',
+      trigger: 4,
+      changed: 2,
+      from: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 10 10]/CropBox[0 0 9 9]/CropBox[0 0 9 9]>>',
+      to: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 10 10]/CropBox[0 0 9 9]>>',
+    },
+    { name: 'a shared content stream', area: 'content', trigger: 4, changed: 5, to: streamBody('', '0 0 6 5 re f') },
+  ])('compares $name again for the second page', ({ area, trigger, changed, from, to }) => {
+    const [unedited, edited] = [sharedWith(changed, from), sharedWith(changed, to)];
+    const second = loadDocument(unedited);
+    const value = loadDocument(edited).get(pdfReference(changed, 0));
+    let armed = false;
+    // The first document keeps no parsed object, so that it reads `trigger` again in the comparison, and the second is edited then.
+    const first = loadDocument(unedited, {
+      parsedObjectCacheBytes: 0,
+      beforeRead: ({ kind, objectNumber }) => {
+        if (armed && kind === 'object' && objectNumber === trigger) {
+          armed = false;
+          second.set(pdfReference(changed, 0), value);
+        }
+      },
+    });
+    armed = true;
+    const { differences } = compareDocuments(first, second, { include: [area] });
+    const fresh = compareDocuments(loadDocument(unedited), loadDocument(edited), { include: [area] }).differences;
+    const onSecond = fresh.filter(difference => pageOf(difference) === 1);
+    expect([armed, onSecond.length > 0]).toStrictEqual([false, true]);
+    // The first page was compared before the edit; a document's font set covers both pages.
+    expect(differences.filter(difference => pageOf(difference) !== 'document')).toStrictEqual(onSecond);
   });
 });
