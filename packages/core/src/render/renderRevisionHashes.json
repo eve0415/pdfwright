@@ -1,5 +1,5 @@
 {
-  "revision": 29,
+  "revision": 30,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -82,6 +82,10 @@
       "png": "21bb4432e0517a0848a0d7c44d40afb435bc4a2c34e4b79528781f69057dc6f4"
     },
     "jpegImage": {
+      "rgba": "9b6a5a8f518d571de9af19492b9904b6033576d7c0b81f0c79fc1071a90cca09",
+      "png": "92892d11d4bc1f548b57785853fe11b5d2459025be44be8d13aa8c5be88dd8f3"
+    },
+    "unendedJpeg": {
       "rgba": "9b6a5a8f518d571de9af19492b9904b6033576d7c0b81f0c79fc1071a90cca09",
       "png": "92892d11d4bc1f548b57785853fe11b5d2459025be44be8d13aa8c5be88dd8f3"
     },

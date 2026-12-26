@@ -1,5 +1,5 @@
 {
-  "revision": 95,
+  "revision": 96,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -287,6 +287,7 @@
     "renderPage.rgbSoftMaskEntries": 6646,
     "renderPage.d1ColourImage": 9088,
     "renderPage.cutJpeg": 12356,
+    "renderPage.cutProgressiveJpeg": 13991,
     "renderPage.colorTransformJpeg": 3686,
     "renderPage.reducedSubsampledJpeg": 7367,
     "renderPage.eighthJpegSoftMask": 14491,

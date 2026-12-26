@@ -183,6 +183,7 @@ const expectedInputs = {
   rgbSoftMaskEntriesSource: '2e7a43ae5420f28296c4a7fd66ebb0e89a3942e81115eae58b21f21eb7b90d2c',
   d1ColourImageSource: 'fa910bba35cd305a91334829130efc4a4e2db5f36c6f279cbf9e10683853f79a',
   cutJpegSource: '66a08917a9571cb8d986c4e3472bd54731e5f5d2abac8d34f0623fa727ddf99b',
+  cutProgressiveJpegSource: 'c859ddb80b4b1cf8d7c9332433d47cf84855c0e319f2ba23a1ddd773f09d3216',
   colorTransformJpegSource: 'c5769c13217cc88d1233e356f755a3a679b36576ecc80df71d26bcf837c68d41',
   reducedSubsampledJpegSource: 'af2ea5858bf65f7693410a479cb1da42b3bee75c32aab2159e780d70d9104617',
   eighthJpegSoftMaskSource: '46571194b659994f786af28758d62bfe26de37f403576681875ed6070f4373b5',
@@ -2557,6 +2558,25 @@ const cutJpegSource = (): Uint8Array<ArrayBuffer> =>
     ),
   ]);
 
+// The same data units as a progressive JPEG in a DC scan and an AC scan whose blocks each hold only an end of block, whose data ends after the AC scan's header: the coefficients of its 6 data units, 128 bytes each, are charged for both scans, and its 24 rows of 16 bytes, which the DC scan gives, are charged and drawn (ITU-T T.81 (1992), G.1.2.1 and G.1.2.2).
+const cutProgressiveJpegSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 16 0 0 24 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode',
+      Uint8Array.of(
+        0xff,
+        0xd8,
+        ...Q_EIGHT,
+        ...DC_CATEGORIES,
+        ...AC_EOB,
+        ...sof({ height: 24, width: 16, components: [[1, 0x11, 0]], marker: 0xc2 }),
+        ...sos([[1, 0x00]], [0, 0, 0]),
+        ...entropyBytes([20, -35, 50, -12, 9, 30].map(dcBits).join('')),
+        ...sos([[1, 0x00]], [1, 63, 0]),
+      ),
+    ),
+  ]);
+
 // The same JPEG whole, under a DecodeParms ColorTransform of -1, which ISO 32000-1:2008, 7.4.8, Table 13 does not define: the image is charged its data and refused before its headers are read.
 const colorTransformJpegSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 16 0 0 24 4 7 cm /Im Do Q', [
@@ -3957,6 +3977,7 @@ const inputs = {
   ),
   d1ColourImageSource: d1ColourImageSource(),
   cutJpegSource: cutJpegSource(),
+  cutProgressiveJpegSource: cutProgressiveJpegSource(),
   colorTransformJpegSource: colorTransformJpegSource(),
   reducedSubsampledJpegSource: reducedSubsampledJpegSource(),
   eighthJpegSoftMaskSource: eighthJpegSoftMaskSource(),
@@ -5645,6 +5666,7 @@ const chargeMeasurements = () => {
     'renderPage.rgbSoftMaskEntries': () => rendered(inputs.rgbSoftMaskEntriesSource),
     'renderPage.d1ColourImage': () => rendered(inputs.d1ColourImageSource),
     'renderPage.cutJpeg': () => rendered(inputs.cutJpegSource),
+    'renderPage.cutProgressiveJpeg': () => rendered(inputs.cutProgressiveJpegSource),
     'renderPage.colorTransformJpeg': () => rendered(inputs.colorTransformJpegSource),
     'renderPage.reducedSubsampledJpeg': () => drawn(inputs.reducedSubsampledJpegSource),
     'renderPage.eighthJpegSoftMask': () => drawn(inputs.eighthJpegSoftMaskSource),
