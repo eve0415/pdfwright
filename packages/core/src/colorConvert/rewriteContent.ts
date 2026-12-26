@@ -298,7 +298,8 @@ const setSpace = (context: RewriteContext, stroke: boolean, space: SourceSpace):
 };
 
 const setConvertedZero = (context: RewriteContext, stroke: boolean, values: ReadonlyArray<number>): void => {
-  const zero = values.some(value => value === 0);
+  // Overprint mode 1 goes by the number the file holds, which is the converted one rounded.
+  const zero = values.some(value => formatNumber(value, DEFAULT_FRACTION_DIGITS) === '0');
   context.state = stroke ? { ...context.state, strokeConvertedZero: zero } : { ...context.state, fillConvertedZero: zero };
 };
 

@@ -133,6 +133,16 @@ describe('image masks under overprint mode 1', () => {
   });
 });
 
+// ISO 32000-1:2008, 8.6.7: overprint mode 1 leaves the ink below a component written as 0.
+describe('paths under overprint mode 1', () => {
+  const resources = '/ExtGState<</On<</OP true/op true/OPM 1>>>>';
+
+  it('brackets a colour with a component that converts to less than half of the last digit written, which the content holds as 0', () => {
+    const result = rewrite('/On gs 0 0.675 0.975 rg 0 0 10 10 re f', resources);
+    expect(latin1Text(result.bytes)).toMatch(/^\/On gs 0\.68001 0\.18777 0 0\.0001 k \/PWOPM0 gs\n0 0 10 10 re f\n\/PWOPM1 gs$/u);
+  });
+});
+
 // ISO 32000-1:2008, 8.9.7: an inline image can name a colour space of the ColorSpace resources.
 describe('inline images in a colour space of the resources', () => {
   const WHITE_POINT = '/WhitePoint[0.9505 1 1.089]';
