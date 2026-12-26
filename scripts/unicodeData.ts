@@ -1,12 +1,12 @@
 // What the scripts that generate tables from the Unicode Character Database share: the one version they read, its files and their hashes, the checked read, the parsers, the range joiner and the header of a generated file.
-// To move to another version, change VERSION, COPYRIGHT and the hashes here, and run every script that imports this module.
+// To move to another version, change VERSION, COPYRIGHT and the hashes here, run every script that imports this module, and update packages/core/THIRD-PARTY-NOTICES.md and every README, guide and source comment that names the version: unicodeData.node.test.ts fails while one names another.
 
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-const VERSION = '18.0.0';
-const COPYRIGHT = '© 2026 Unicode®, Inc.';
+export const VERSION = '18.0.0';
+export const COPYRIGHT = '© 2026 Unicode®, Inc.';
 
 /** A file of the Unicode Character Database, pinned by its hash. */
 export interface UnicodeSource {

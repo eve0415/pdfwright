@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { SOURCES, dataLines, header, joined, perCodePoint, readSource } from './unicodeData.ts';
+import { COPYRIGHT, SOURCES, VERSION, dataLines, header, joined, perCodePoint, readSource } from './unicodeData.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
 
@@ -88,5 +88,37 @@ describe('generated tables', () => {
       ],
       [],
     ]);
+  });
+});
+
+describe('documentation', () => {
+  it('gives in the notices of core the address, version and hash of every pinned file, and its copyright line', async () => {
+    const lines = (await readFile(path.join(ROOT, 'packages/core/THIRD-PARTY-NOTICES.md'), 'utf8')).split('\n');
+    const sources = lines.filter(line => line.startsWith('- Source: <https://www.unicode.org/Public/'));
+    expect(sources.toSorted()).toStrictEqual(
+      Object.values(SOURCES)
+        .map(({ url, sha256 }) => `- Source: <${url}>, Unicode ${VERSION} (sha256 \`${sha256}\`).`)
+        .toSorted(),
+    );
+    expect(lines).toContain(`- Copyright: "${COPYRIGHT}".`);
+  });
+
+  it('names no other Unicode version in full in the Markdown files or in library source', async () => {
+    const naming: Array<string> = [];
+    const stale: Array<string> = [];
+    for await (const file of glob(['README.md', 'docs/**/*.md', 'packages/*/*.md', 'packages/*/src/**/*.ts'], { cwd: ROOT })) {
+      if (file.endsWith('.test.ts')) {
+        continue;
+      }
+      const versions = [...(await readFile(path.join(ROOT, file), 'utf8')).matchAll(/\bUnicode (\d+\.\d+\.\d+)/gu)].map(([, version]) => version);
+      if (versions.length > 0) {
+        naming.push(file);
+      }
+      if (versions.some(version => version !== VERSION)) {
+        stale.push(file);
+      }
+    }
+    expect(naming).toStrictEqual(expect.arrayContaining(['README.md', 'packages/core/README.md', 'packages/core/src/font/lineBreak/lineBreaks.ts']));
+    expect(stale).toStrictEqual([]);
   });
 });
