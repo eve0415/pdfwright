@@ -8,10 +8,10 @@ pnpm add @pdfwright/core
 
 ## Packages
 
-| Package                                          | Role                                                         |
-| ------------------------------------------------ | ------------------------------------------------------------ |
-| [`@pdfwright/core`](packages/core)               | The core package                                             |
-| [`@pdfwright/illustrator`](packages/illustrator) | Write Illustrator-layered PDFs from print-production artwork |
+| Package                                          | Role                                                                 |
+| ------------------------------------------------ | -------------------------------------------------------------------- |
+| [`@pdfwright/core`](packages/core)               | The core package                                                     |
+| [`@pdfwright/illustrator`](packages/illustrator) | Write and read Illustrator-layered PDFs and convert PDF page artwork |
 
 Type-checking against either package’s declarations requires TypeScript 5.7 or newer.
 
