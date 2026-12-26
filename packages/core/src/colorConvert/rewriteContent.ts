@@ -1,6 +1,7 @@
 import type { ColorSource } from '../color/createColorTransform.ts';
 import type { Lut8LabEncoding } from '../color/pcs.ts';
 import type { ContentOperand, SpannedContentOperation } from '../content/contentOperations.ts';
+import type { SpaceComponents } from '../content/inlineImageData.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
@@ -13,6 +14,7 @@ import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { directValues, PATH_CONSTRUCTION, readContentByteSpans } from '../content/contentOperations.ts';
+import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { isTextRenderingMode } from '../content/operands.ts';
 import { requireInternals } from '../document/documentInternals.ts';
@@ -853,6 +855,8 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: Pi
   stack: [],
 });
 
+const spaceComponents = ({ lookUp, resources }: RewriteContext): SpaceComponents => inlineSpaceComponents(lookUp, () => resources);
+
 /**
  * The uses that `rewriteContentColors` records for `bytes`, from the same graphics state, found without resolving colour spaces or converting colours and inline images, so that the cost of reading content for its uses alone is that of parsing it.
  * Graphics states that gs selects are looked up through `lookUp`.
@@ -863,7 +867,7 @@ export const contentUses = (
   config: Omit<ContextConfig, 'overprintNames'> & { readonly lookUp: LookUp },
 ): ContentUses => {
   const context = newContext(document, config, { internals: requireInternals(document), mode: 'uses', lookUp: config.lookUp });
-  for (const operation of readContentByteSpans(bytes, REWRITE_MAX_NESTING)) {
+  for (const operation of readContentByteSpans(bytes, REWRITE_MAX_NESTING, undefined, spaceComponents(context))) {
     rewriteOperation(context, operation);
   }
   return {
@@ -885,7 +889,7 @@ export const rewriteContentColors = <Data extends MemoryStreamBytes>(
   const lookUp: LookUp = config.lookUp ?? (value => internals.objects.deref(value));
   const context = newContext(document, config, { internals, mode: 'convert', lookUp });
   let operators = 0;
-  for (const operation of readContentByteSpans(bytes, REWRITE_MAX_NESTING)) {
+  for (const operation of readContentByteSpans(bytes, REWRITE_MAX_NESTING, undefined, spaceComponents(context))) {
     if (config.skipInlineImages === true && operation.inlineImage !== undefined) {
       continue;
     }

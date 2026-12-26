@@ -602,16 +602,60 @@ describe('the items of Filter and DecodeParms', () => {
     });
     return { result, follows, used: meter.used };
   };
-  const refused = outcome(() => {
-    throw new ResourceLimitError('render-filter-stages', '');
+
+  // Table 5 sets no limit on the filters of a chain, and 32 filters that decode and the identity Crypt filter are the most that decode as a stream.
+  it.each(readers)('are read in each array by %s however many there are, each charged 128', (_name, data, read) => {
+    expect([reading(read, runs(33, 33)), reading(read, runs(34, 400))]).toStrictEqual([
+      { result: outcome(() => undefined), follows: 33, used: data + 66 * 128 },
+      { result: outcome(() => undefined), follows: 34, used: data + 434 * 128 },
+    ]);
   });
 
-  it.each(readers)('are read up to 33 in each array by %s, each charged 128, and refused past them before any is read', (_name, data, read) => {
-    const read33 = reading(read, runs(33, 33));
-    expect(read33).toStrictEqual({ result: outcome(() => undefined), follows: 33, used: data + 66 * 128 });
-    expect(reading(read, runs(34, 0))).toStrictEqual({ result: refused, follows: 0, used: data });
-    // Filter is read first, so its 2 items are followed and charged before DecodeParms is refused.
-    expect(reading(read, runs(2, 34))).toStrictEqual({ result: refused, follows: 2, used: data + 2 * 128 });
+  it('are charged before any is read, so that a chain ends where the budget does', () => {
+    let follows = 0;
+    const meter = processedBytesBudget(1 + 34 * 128 - 1);
+    const read = (): Uint8Array =>
+      decodeStream(
+        runs(34, 0),
+        contextOf(meter, value => {
+          follows += value?.kind === 'reference' ? 1 : 0;
+          return value;
+        }),
+      );
+    expect(read).toThrow(exhausted);
+    expect(follows).toBe(0);
+  });
+
+  it('decode data through 40 filters, each charged what it gives', () => {
+    // Each layer is one literal run of the layer inside it and the end-of-data byte (ISO 32000-1:2008, 7.4.5), 2 bytes longer.
+    const data = Array.from({ length: 40 }).reduce<Uint8Array>(inner => Uint8Array.of(inner.length - 1, ...inner, 128), Uint8Array.of(65));
+    const input = stream(data, [['Filter', pdfArray(Array.from({ length: 40 }, () => pdfName('RL')))]]);
+    const meter = unlimited();
+    expect(decodeStream(input, contextOf(meter, deref))).toStrictEqual(Uint8Array.of(65));
+    // The 81 bytes of the outermost layer, and 79, 77 down to 1 of those inside it.
+    expect(meter.used).toBe(81 + 40 * 128 + 40 * 40);
+  });
+
+  // An array of 2 numbers and a dictionary of 1, 5 values with the dictionary's own 2, which two filters share, and another of one value.
+  it('are followed by parameter dictionaries that a result copies once each, charged 128 for each value in them', () => {
+    const shared = dictionary([
+      ['Predictor', pdfInteger(1)],
+      ['Private', pdfArray([pdfInteger(1), dictionary([['K', pdfInteger(2)]])])],
+    ]);
+    const input = stream(Uint8Array.of(128), [
+      ['Filter', pdfArray(['DCT', 'Fl', 'LZW'].map(name => pdfName(name)))],
+      ['DecodeParms', pdfArray([shared, shared, dictionary([['EarlyChange', pdfInteger(0)]])])],
+    ]);
+    const meter = unlimited();
+    const filters = readStreamFilters(input, deref, meter);
+    expect(meter.used).toBe(6 * 128 + (5 + 1) * 128);
+    expect(filters.map(({ parameters }) => parameters?.size)).toStrictEqual([2, 2, 1]);
+    expect([filters[0]?.parameters === filters[1]?.parameters, shared.kind === 'dictionary' && filters[0]?.parameters === shared.entries]).toStrictEqual([
+      true,
+      false,
+    ]);
+    const short = processedBytesBudget(6 * 128 + 5 * 128);
+    expect(() => readStreamFilters(input, deref, short)).toThrow(exhausted);
   });
 
   it('are not charged when Filter is a name and DecodeParms a dictionary', () => {

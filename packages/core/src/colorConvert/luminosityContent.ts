@@ -1,4 +1,5 @@
 import type { ContentOperand, InlineImage, SpannedContentOperation } from '../content/contentOperations.ts';
+import type { SpaceComponents } from '../content/inlineImageData.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -41,6 +42,8 @@ interface LuminosityConfig {
   readonly gray: (values: ReadonlyArray<number>) => number;
   /** The inline image that replaces one, or null for one that stays as it is. */
   readonly inline: (image: InlineImage<MemoryStreamBytes>) => Uint8Array | null;
+  /** The number of components of the space an inline image names in the resources of the content. */
+  readonly components?: SpaceComponents;
 }
 
 interface OperationRewrite {
@@ -124,7 +127,7 @@ export const rewriteDeviceRgbLuminosity = <Data extends MemoryStreamBytes>(bytes
   let state: ColourState = { fillRgb: false, strokeRgb: false };
   const stack: Array<ColourState> = [];
   const edits: Array<{ start: number; end: number; replacement: string | Uint8Array }> = [];
-  for (const operation of readContentByteSpans(bytes, 256)) {
+  for (const operation of readContentByteSpans(bytes, 256, undefined, config.components)) {
     if (operation.operator === 'q') {
       stack.push(state);
       continue;

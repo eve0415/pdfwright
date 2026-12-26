@@ -319,5 +319,5 @@ const decodeResolved = (
     held,
   };
   const { data, remainingFilters } = decodeOwnedStream(stream, context, imageFilters === 'stop', generated);
-  return { data, filterOutputBytes: outputMeter.used, remainingFilters: copyFilters(remainingFilters), warnings };
+  return { data, filterOutputBytes: outputMeter.used, remainingFilters: copyFilters(remainingFilters, meter), warnings };
 };

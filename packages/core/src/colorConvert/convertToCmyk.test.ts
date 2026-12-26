@@ -959,6 +959,24 @@ describe('forms drawn from converted pages', () => {
     ]);
   });
 
+  it('converts an inline image in a space the resources name whose last sample is a line feed right before EI, in a page and a form', () => {
+    const [named, device] = ['/C1', '/RGB'].map(space => {
+      const image = `BI /W 1 /H 1 /BPC 8 /CS ${space} ID \u00FD@\nEI 1 0 0 rg`;
+      const spaces = '/ColorSpace<</C1/DeviceRGB>>';
+      const document = loadDocument(
+        documentBytes(
+          [{ resources: `${spaces}/XObject<</Fm 5 0 R>>`, content: `${image} /Fm Do` }],
+          [{ number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<${spaces}>>`, image) }],
+        ),
+      );
+      convertToCmyk(document, cmykOptions);
+      const page = document.get(document.page(0).reference);
+      const contents = page.kind === 'dictionary' ? page.entries.get(pdfName('Contents').bytes) : undefined;
+      return [contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : undefined, streamText(document, 5)];
+    });
+    expect(named).toStrictEqual(device);
+  });
+
   it('gives forms without Resources that paint one copy of a form one Resources object that names it', () => {
     const form = '/Type/XObject/Subtype/Form/BBox[0 0 10 10]';
     const document = loadDocument(

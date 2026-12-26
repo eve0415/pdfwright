@@ -94,11 +94,36 @@ interface FunctionEntries {
   readonly optionalArray: (name: string, fallback: Array<number>) => Array<number>;
 }
 
-/** The most inputs a sampled function can have for one evaluation to be charged beforehand for all 2^m samples of its m inputs (`functionEvaluationCost`); one of more inputs, whose 2^m can be millions, charges as it is evaluated for the samples that evaluation weighs. */
+/** The most inputs a sampled function can have for one evaluation to be charged beforehand for all the samples its inputs can weigh, 2 or 4 for each (`functionEvaluationCost`); one of more inputs, whose samples can be millions, charges as it is evaluated for the samples that evaluation weighs. */
 export const PRECHARGED_INPUTS = 8;
 
 /** The processed bytes each of the samples an output interpolates charges for each of its bits and of the inputs it is weighed by. */
 export const SAMPLE_BYTES = 3;
+
+/** The bits that number the samples an evaluation weighs on an axis of `size` samples where the input lies between two: 1 for the 2 samples of linear interpolation, 2 for the 4 of cubic interpolation, which Order 3 asks for and an axis of fewer than 4 samples ignores (ISO 32000-1:2008, 7.10.2). */
+export const interpolationBits = (order: number, size: number): 1 | 2 => (order === 3 && size >= 4 ? 2 : 1);
+
+/** An axis on which an input lies between two samples: which bits of a corner's number pick its sample, how far each sample is from the one at or below the input, and its weight. */
+interface WeighedAxis {
+  readonly shift: number;
+  readonly mask: number;
+  readonly offsets: ReadonlyArray<number>;
+  readonly weights: ReadonlyArray<number>;
+}
+
+// The samples and weights at `t` of the way from sample `floor` of an axis to the next, `stride` samples of the table on.
+// ISO 32000-1:2008, 7.10.2, Table 39: Order is 1 for linear or 3 for cubic spline interpolation, which spline it does not say: this is the one Ghostscript 10.05.1 draws, the Catmull-Rom spline, whose slope at a sample is half the difference of the samples beside it, an end sample standing for the one past it. MuPDF 1.25.1 and Poppler 25.03 interpolate linearly for either.
+const weighedAxis = (order: number, size: number, floor: number, t: number, stride: number, shift: number): WeighedAxis => {
+  if (interpolationBits(order, size) === 1) {
+    return { shift, mask: 1, offsets: [0, stride], weights: [1 - t, t] };
+  }
+  return {
+    shift,
+    mask: 3,
+    offsets: [floor === 0 ? 0 : -stride, 0, stride, floor + 2 < size ? 2 * stride : stride],
+    weights: [(t * (t * (2 - t) - 1)) / 2, (t * t * (3 * t - 5) + 2) / 2, (t * (t * (4 - 3 * t) + 1)) / 2, (t * t * (t - 1)) / 2],
+  };
+};
 
 const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { domain: Array<number>; range: Array<number> }): Evaluate => {
   // ISO 32000-1:2008, 7.10.2 and Table 39: samples are a high-bit-first continuous stream, with the first input varying fastest.
@@ -107,7 +132,7 @@ const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { d
   const bits = numeric(entry('BitsPerSample'), 'BitsPerSample');
   const orderValue = entry('Order');
   const order = orderValue === undefined ? 1 : numeric(orderValue, 'Order');
-  // ISO 32000-1:2008, 7.10.2, Table 39: Order is 1 for linear or 3 for cubic spline interpolation. Both give the sample itself at each sample point, and between two this interpolates linearly for either, as Poppler 25.03 does; Ghostscript 10.05.1 fits a cubic.
+  // ISO 32000-1:2008, 7.10.2, Table 39: "Valid values shall be 1 and 3".
   if (order !== 1 && order !== 3) {
     throw new ParseError('sampled function Order must be 1 or 3', 0);
   }
@@ -140,10 +165,11 @@ const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { d
   const sample = (index: number): number => readBits(data, index * bits, bits);
   const maximum = largestValue(bits);
   return input => {
-    // The sample at or below the input on every axis, and the axes on which the input lies between two samples: only their upper samples have a weight, so that 2^between samples are read, not 2^m. Their product of sizes, and so 2^between, is within the table's limit.
+    // The sample at or below the input on every axis, and the axes on which the input lies between two samples: only their other samples have a weight, so that 2 or 4 samples are read for each of them, not for each of the m inputs. Each has at least so many samples, so that the corners, one for each choice of a sample on every such axis, are within the table's limit.
     let origin = 0;
     let stride = 1;
-    const between: Array<{ readonly stride: number; readonly weight: number }> = [];
+    let cornerBits = 0;
+    const between: Array<WeighedAxis> = [];
     for (const [axis, size] of sizes.entries()) {
       const base = axis * 2;
       const source: [number, number] = [limits.domain[base] ?? 0, limits.domain[base + 1] ?? 0];
@@ -152,11 +178,12 @@ const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { d
       const floor = Math.floor(position);
       origin += floor * stride;
       if (position > floor) {
-        between.push({ stride, weight: position - floor });
+        between.push(weighedAxis(order, size, floor, position - floor, stride, cornerBits));
+        cornerBits += interpolationBits(order, size);
       }
       stride *= size;
     }
-    const corners = 1 << between.length;
+    const corners = 1 << cornerBits;
     if (sizes.length > PRECHARGED_INPUTS) {
       optionalCurrentMeter()?.charge(SAMPLE_BYTES * outputs * corners * (bits + between.length));
     }
@@ -165,13 +192,10 @@ const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { d
     for (let corner = 0; corner < corners; corner++) {
       let offset = origin;
       let weight = 1;
-      for (const [bit, axis] of between.entries()) {
-        if (((corner >> bit) & 1) === 1) {
-          offset += axis.stride;
-          weight *= axis.weight;
-        } else {
-          weight *= 1 - axis.weight;
-        }
+      for (const { shift, mask, offsets, weights } of between) {
+        const choice = (corner >> shift) & mask;
+        offset += offsets[choice] ?? 0;
+        weight *= weights[choice] ?? 0;
       }
       for (let channel = 0; channel < outputs; channel++) {
         weighted[channel] = (weighted[channel] ?? 0) + sample(offset * outputs + channel) * weight;

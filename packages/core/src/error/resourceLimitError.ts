@@ -100,7 +100,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `source-read-failed` — The `read` of a loaded document's RandomAccessSource threw; the thrown value is the error's `cause`, and `offset` and `length` say what was asked for.
  * - `source-read-allocation-failed` — The array for a read of a loaded document's RandomAccessSource could not be allocated, so the source was not asked; the engine's RangeError is the error's `cause`, and `offset` and `length` say what was asked for.
  * - `render-dash-steps` — Entries in a dash array or dash steps across a stroke, at most 65,536.
- * - `render-filter-stages` — Items of one stream's Filter or DecodeParms array, at most 33, or filters one stream's data passes through when it is decoded as a sequence of chunks, at most 32.
+ * - `render-filter-stages` — Items of the Filter or DecodeParms array of an image that renderPage draws, at most 33, or filters one stream's data passes through when it is decoded as a sequence of chunks, at most 32.
  * - `render-image-weights` — Weights the box filter of one image or mask drawn by renderPage sums: its samples times 65,025, or along either axis a count of samples times cells, at most 2^53 − 1 so that they stay exact.
  * - `render-path-segments` — Line and close segments in a flattened path or stroke outline, at most 65,536.
  * - `repeated-values` — Values copied or written again because an array or dictionary occurs more than once in one value, at most 16,777,216 for a write once the value has passed 4,194,304 values, or 65,536 for a copy once it has passed 1,000,000.

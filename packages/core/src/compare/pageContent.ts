@@ -1,3 +1,4 @@
+import type { SpaceComponents } from '../content/inlineImageData.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
@@ -8,10 +9,12 @@ import type { Decoded } from './decodedStream.ts';
 import type { Differences } from './differenceList.ts';
 import type { GraphContext } from './valueGraph.ts';
 
+import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.ts';
+import { inherited } from '../document/loadedPage.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, SpanView } from '../object/spanView.ts';
 import { sameStreamBytes, streamSpans } from '../object/streamBytes.ts';
@@ -26,6 +29,7 @@ import { sameEncoding, sameValues } from './valueGraph.ts';
 import { rootPlace } from './valuePlace.ts';
 
 const CONTENTS = pdfName('Contents').bytes;
+const RESOURCES = pdfName('Resources').bytes;
 const STREAM_BREAK = Uint8Array.of(0x0a);
 
 type Side = 'a' | 'b';
@@ -186,9 +190,9 @@ const withBreakLength = ({ streams, length }: ContentSequence): number => length
 
 // ISO 32000-1:2008, 7.7.3.3, Table 30, Contents: read the streams in order, with divisions only at lexical token boundaries.
 // A line feed at each division keeps tokens separate and ends comments. Repeated streams share their span index.
-const contentView = (sequence: ContentSequence): ContentTokenReader => {
+const contentView = (sequence: ContentSequence, components: SpaceComponents): ContentTokenReader => {
   if (sequence.streams.length < 2) {
-    return { bytes: byteView(sequence.streams[0] ?? new Uint8Array()) };
+    return { bytes: byteView(sequence.streams[0] ?? new Uint8Array()), components };
   }
   const views = new Map<StreamBytes, ByteView>();
   let offset = 0;
@@ -256,7 +260,7 @@ const contentView = (sequence: ContentSequence): ContentTokenReader => {
         ends = new InlineImageEnds(view);
         imageEnds.set(view, ends);
       }
-      const { start, end } = inlineImageExtent(local, parameters, ends);
+      const { start, end } = inlineImageExtent(local, parameters, ends, components);
       lexer.seek(local.position + base);
       return { start: start + base, end: end + base };
     },
@@ -309,14 +313,18 @@ const sharedTail = (a: OperationWalk, b: OperationWalk, offset: number, comparab
   return suffix;
 };
 
-const reportOperations = (
-  page: number,
-  sequences: readonly [ContentSequence, ContentSequence],
-  [nestingA, nestingB]: readonly [number, number],
-  differences: Differences,
-): void => {
-  const viewA = contentView(sequences[0]);
-  const viewB = contentView(sequences[1]);
+// The page's Resources are read only at an inline image that names a space in them (ISO 32000-1:2008, 7.7.3.4 and 8.9.7).
+const pageSpaceComponents = ({ objects }: DocumentInternals, page: PageEntry): SpaceComponents =>
+  inlineSpaceComponents(
+    value => objects.deref(value),
+    () => dictionaryOf(objects.deref(inherited(objects, page, { key: RESOURCES })?.value)),
+  );
+
+const reportOperations = (page: number, sequences: readonly [ContentSequence, ContentSequence], sides: PageSides, differences: Differences): void => {
+  const nestingA = sides.a.maxNesting;
+  const nestingB = sides.b.maxNesting;
+  const viewA = contentView(sequences[0], pageSpaceComponents(sides.a, sides.pageA));
+  const viewB = contentView(sequences[1], pageSpaceComponents(sides.b, sides.pageB));
   const a = new OperationWalk(viewA, nestingA);
   const b = new OperationWalk(viewB, nestingB);
   let prefix = 0;
@@ -431,5 +439,5 @@ export const comparePageContent = (page: number, sides: PageSides, differences: 
   ) {
     return;
   }
-  reportOperations(page, [a, b], [sides.a.maxNesting, sides.b.maxNesting], differences);
+  reportOperations(page, [a, b], sides, differences);
 };

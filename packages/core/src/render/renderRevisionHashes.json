@@ -1,5 +1,5 @@
 {
-  "revision": 43,
+  "revision": 44,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -206,8 +206,8 @@
       "png": "bdfb8327e2611f06517e1620b0cea55cfc0132c77ad78099c581545ecc10ce3e"
     },
     "tintFunctions": {
-      "rgba": "097a0c52ac37ff6a5ad63392248ff53892a44ade1421e2f63041892f9424b276",
-      "png": "a55ad28f318e6984a2e3e017cadbca792a8544b86f1547a917eac3a5544a27db"
+      "rgba": "544173fdb12f6bb42c026153afa921bd2844abc66f3705768b74f451e1acf04f",
+      "png": "aad418511526e1d7256f79eb7f3c9b5378df67b314cedf6107be2588c6691471"
     },
     "inlineImageEnds": {
       "rgba": "582a5bf2dcd9af37c04a7a8b0771bb8871163ae80f1664745213094b5563a209",

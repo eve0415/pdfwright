@@ -4,10 +4,11 @@ import type { RenderWarning } from '../page/renderWarnings.ts';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { CLEAR, grey, imageObject, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
-import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
 
@@ -604,5 +605,31 @@ describe('an image whose loaded segment is detached', () => {
         reason: 'detached-input',
       },
     ]);
+  });
+});
+
+describe('where the data of an inline image ends', () => {
+  const RED: Rgba = [255, 0, 0, 255];
+  // 7.4.3 to 7.4.5, 7.2.2 and 8.9.7: each image holds the EI that ends it only after its last sample, and Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 paint the pixel after it.
+  it.each([
+    [
+      'Flate data that stores EI and printable samples',
+      '/W 21 /CS /G /F /Fl',
+      `${latin1Text(deflateZlib(latin1Bytes('AEI ABCDEFGHIJKLMNOPQ'), { level: 0 }))}\nEI Q`,
+      grey(0x41),
+    ],
+    ['run-length data that holds EI and printable samples', '/W 21 /CS /G /F /RL', '\u0014AEI ABCDEFGHIJKLMNOPQ\u0080\nEI Q', grey(0x41)],
+    ['ASCII base-85 data with a line that is EI', '/W 4 /CS /G /F /A85', '!!! EI ~>\nEI Q', grey(0)],
+    ['samples before an EI that a name follows', '/W 1 /CS /RGB', '\u0011\u0022\u0033\nEI/AbsoluteColorimetric ri Q', [0x11, 0x22, 0x33, 255] as const],
+    ['samples in a space the resources name, the last a line feed', '/W 1 /CS /Z', '\u00FD\u0040\nEI Q', [0xfd, 0x40, 0x0a, 255] as const],
+  ])('draws %s and the paint after it', (_, parameters, rest, first) => {
+    const page = renderImagePage({
+      width: 2,
+      height: 1,
+      resources: '/ColorSpace<</Z/DeviceRGB>>',
+      // One unit for each sample of the row, the second and later of which the red pixel covers.
+      content: `q ${/\d+/u.exec(parameters)?.[0] ?? ''} 0 0 1 0 0 cm BI ${parameters} /H 1 /BPC 8 ID ${rest} 1 0 0 rg 1 0 1 1 re f`,
+    });
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({ rgba: rgbaRows([first, RED]), warnings: [] });
   });
 });

@@ -1,7 +1,9 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { SpaceComponents } from './inlineImageData.ts';
 
+import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { dictionaryOf, latin1, numberOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -126,6 +128,27 @@ export const componentCount = (read: ObjectReader, space: PdfObject | undefined)
     return hival !== undefined && Number.isInteger(hival) && hival >= 0 ? 1 : undefined;
   }
   return undefined;
+};
+
+/**
+ * The number of components of a colour space an inline image gives without describing it, a name being that of a space in the ColorSpace subdictionary of the resources (ISO 32000-1:2008, 8.9.7); undefined for one that cannot be read.
+ * `resources` gives the resources of the content, and is asked at each such space only.
+ */
+export const inlineSpaceComponents = (
+  deref: (value: PdfDirectObject | undefined) => PdfObject | undefined,
+  resources: () => PdfDictionaryEntries | undefined,
+): SpaceComponents => {
+  const read: ObjectReader = value => (value?.kind === 'stream' ? value : deref(value));
+  return space => {
+    try {
+      return componentCount(read, read(space.kind === 'name' ? dictionaryOf(read(resources()?.get(COLOR_SPACE)))?.get(space.bytes) : space));
+    } catch (error: unknown) {
+      if (isUnreadableObject(error)) {
+        return undefined;
+      }
+      throw error;
+    }
+  };
 };
 
 /**

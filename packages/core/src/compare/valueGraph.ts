@@ -1,3 +1,4 @@
+import type { SpaceComponents } from '../content/inlineImageData.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { StreamProducer } from '../document/editedObjects.ts';
 import type { StreamFilter } from '../filter/decodeStream.ts';
@@ -8,13 +9,14 @@ import type { ValuePath, ValueSummary } from './pdfDifference.ts';
 import type { Found, GraphFinding, LinkPlace, PairPlace, Place } from './valuePlace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
+import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { unsupportedFilter } from '../filter/filterPlan.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { holdsName, LongNameKeys } from '../object/longNameKeys.ts';
-import { latin1, nameEquals, numberOf, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameEquals, numberOf, referenceKey } from '../object/objectValues.ts';
 import { forEachEntry, nullEntriesOf, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView } from '../object/spanView.ts';
@@ -57,6 +59,7 @@ const LENGTH_KEY = new Set(['Length']);
 const DATA_COMPARED_ELSEWHERE = new Set(['LastModified']);
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
+const RESOURCES = pdfName('Resources').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const CHAR_PROCS = 'CharProcs';
@@ -281,6 +284,13 @@ export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphC
 });
 
 type StreamObject = Extract<PdfObject, { kind: 'stream' }>;
+
+// The components of the spaces that inline images of a form or tiling pattern name in its own Resources (ISO 32000-1:2008, 7.8.3 and 8.9.7).
+const ownSpaceComponents = ({ objects }: DocumentInternals, stream: StreamObject): SpaceComponents =>
+  inlineSpaceComponents(
+    value => objects.deref(value),
+    () => dictionaryOf(objects.deref(stream.dictionary.get(RESOURCES))),
+  );
 
 interface EntryPair {
   readonly left: PdfDictionaryEntries;
@@ -747,8 +757,8 @@ export class ValueGraph {
       return;
     }
     if (imageA === undefined && this.isContent('a', left, role) && this.isContent('b', right, role)) {
-      const walkA = new OperationWalk({ bytes: byteView(decodedA.data) }, a.maxNesting);
-      const walkB = new OperationWalk({ bytes: byteView(decodedB.data) }, b.maxNesting);
+      const walkA = new OperationWalk({ bytes: byteView(decodedA.data), components: ownSpaceComponents(a, left) }, a.maxNesting);
+      const walkB = new OperationWalk({ bytes: byteView(decodedB.data), components: ownSpaceComponents(b, right) }, b.maxNesting);
       const same = sameOperations(walkA, walkB);
       if (walkA.error !== undefined) {
         undecodable('a', walkA.error);
