@@ -18,7 +18,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { MAX_FONT_CACHE_BYTES } from '../../font/boundedFonts.ts';
 import { pt } from '../../length/length.ts';
-import { pdfDictionary, pdfReference } from '../../object/pdfObject.ts';
+import { pdfDictionary, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { currentMeter, withOperation } from '../../operation/operation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -2043,6 +2043,25 @@ describe('colours selected again', () => {
     expect([spent(2, 100) - spent(1, 100), spent(3, 100) - spent(2, 100)]).toStrictEqual([charge, charge]);
     // 200 more bytes in the name, charged as object 101 is parsed, for each component that names it, and as its spelling is read when the walk ends.
     expect(spent(1, 300) - spent(1, 100)).toBe(200 * (count + 2));
+  });
+
+  it.each([
+    ['a Separation space', '/Separation 120 0 R', '1', 'Separation(Gold) 1', 'Separation(Silver) 1'],
+    ['a DeviceN space', '/DeviceN[/Foil 120 0 R]', '1 0', 'DeviceN(Foil,Gold) 1 0', 'DeviceN(Foil,Silver) 1 0'],
+  ])('reads the names of %s again after a callback edits one, while the space object stays the same', (_, named, tints, before, after) => {
+    const page = {
+      content: `/S cs ${tints} scn ${FILL} ${tints} scn ${FILL} /S cs ${tints} scn ${FILL}`,
+      resources: `/ColorSpace<</S[${named}/DeviceGray 102 0 R]>>`,
+    };
+    // The tint transform cannot be read, so a paint gives its colour in the space alone.
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 102, body: '<</FunctionType 4>>' },
+      { number: 120, body: '/Gold' },
+    ];
+    const { paints } = resolved(textPdfBytes({ pages: [page], objects }), {}, (_paint, document) => {
+      document.set(pdfReference(120, 0), pdfName('Silver'));
+    });
+    expect(paints).toStrictEqual([before, after, after].map(colour => `fill unknown colour-unresolved [${colour}]`));
   });
 
   it('resolves a colour again after a callback repairs its tint transform', () => {
