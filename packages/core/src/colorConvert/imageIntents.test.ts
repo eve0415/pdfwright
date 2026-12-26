@@ -234,8 +234,117 @@ describe.each([
   });
 });
 
+const INDEXED = { space: '[/Indexed/DeviceRGB 0<E6E6FF>]', other: '[/Indexed/DeviceRGB 0<33E64D>]' };
+const SPOT = { space: SEPARATION, other: SEPARATION.replace('.9 .9 1', '.2 .9 .3') };
+
+const fontObject = (resources: string): TestObject => ({
+  number: 101,
+  body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A 100 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]${resources}>>`,
+});
+const SHOWN = 'BT /F 4 Tf (A) Tj ET';
+const PATTERNED = '/Pattern cs /P scn 0 0 4 4 re f';
+/** Two pages with `content`, painted with the intent of a definition on the first and another on the second. */
+const underBoth = (resources: string, content: string): ReadonlyArray<SpacePage> => [
+  { resources, content },
+  { resources, content: `${ABSOLUTE} ${content}` },
+];
+
+// Conversion writes one version of a glyph, pattern or appearance, and of a form that a glyph draws, whose names it cannot change either (ISO 32000-1:2008, 9.6.5, Table 112).
+describe('an inline image that names a space in content that several places share', () => {
+  /** What pages paint for their content and the space of their Resources, with `objects`. */
+  type Shared = (space: string, other: string) => { readonly pages: ReadonlyArray<SpacePage>; readonly objects: ReadonlyArray<TestObject> };
+  it.each<{ readonly name: string; readonly kinds: ReadonlyArray<typeof INDEXED>; readonly shared: Shared; readonly spaces: ReadonlyArray<'space' | 'other'> }>(
+    [
+      {
+        name: 'a glyph that is shown under two intents',
+        kinds: [INDEXED],
+        shared: space => ({
+          pages: underBoth('/Font<</F 101 0 R>>', SHOWN),
+          objects: [fontObject(`/Resources<<${spaceResource(space)}>>`), { number: 100, body: streamBody('', `1 0 d0 ${inlineImage('/C')}`) }],
+        }),
+        spaces: ['space', 'space'],
+      },
+      {
+        name: 'a glyph that takes the spaces of two pages',
+        kinds: [INDEXED],
+        shared: (space, other) => ({
+          pages: [space, other].map(own => ({ resources: `/Font<</F 101 0 R>>${spaceResource(own)}`, content: `${ABSOLUTE} ${SHOWN}` })),
+          objects: [fontObject(''), { number: 100, body: streamBody('', `1 0 d0 ${inlineImage('/C')}`) }],
+        }),
+        spaces: ['space', 'other'],
+      },
+      {
+        name: 'a form drawn by a glyph that is shown under two intents',
+        kinds: [INDEXED, SPOT],
+        shared: space => ({
+          pages: underBoth('/Font<</F 101 0 R>>', SHOWN),
+          objects: [
+            fontObject('/Resources<</XObject<</Fm 102 0 R>>>>'),
+            { number: 100, body: streamBody('', '1 0 d0 /Fm Do') },
+            { number: 102, body: streamBody(`${FORM}/Resources<<${spaceResource(space)}>>`, inlineImage('/C')) },
+          ],
+        }),
+        spaces: ['space', 'space'],
+      },
+      {
+        name: 'an appearance that takes the spaces of two pages',
+        kinds: [INDEXED, SPOT],
+        shared: (space, other) => ({
+          pages: [space, other].map(own => ({ ...STAMP, resources: spaceResource(own) })),
+          objects: [{ number: 100, body: streamBody(FORM, `${ABSOLUTE} ${FULL_PAGE} ${inlineImage('/C')}`) }],
+        }),
+        spaces: ['space', 'other'],
+      },
+      {
+        name: 'a pattern defined in a form that is drawn under two intents',
+        kinds: [INDEXED, SPOT],
+        shared: space => ({
+          pages: underBoth('/XObject<</Fm 102 0 R>>', '/Fm Do'),
+          objects: [
+            { number: 100, body: streamBody(`${TILE}/Resources<<${spaceResource(space)}>>`, `${FULL_PAGE} ${inlineImage('/C')}`) },
+            { number: 102, body: streamBody(`${FORM}/Resources<</Pattern<</P 100 0 R>>>>`, PATTERNED) },
+          ],
+        }),
+        spaces: ['space', 'space'],
+      },
+      {
+        name: 'a pattern without Resources that names an image of each page too',
+        kinds: [SPOT],
+        shared: space => ({
+          pages: [103, 104].map(image => ({
+            resources: `/Pattern<</P 100 0 R>>/XObject<</Im ${String(image)} 0 R>>${spaceResource(space)}`,
+            content: PATTERNED,
+          })),
+          objects: [
+            { number: 100, body: streamBody(TILE, `/Im Do ${ABSOLUTE} ${FULL_PAGE} ${inlineImage('/C')}`) },
+            ...[103, 104].map((number, index) => ({
+              number,
+              body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', String(index)),
+            })),
+          ],
+        }),
+        spaces: ['space', 'space'],
+      },
+    ],
+  )('keeps the space of the resources in $name', ({ kinds, shared, spaces }) => {
+    for (const kind of kinds) {
+      const { pages, objects } = shared(kind.space, kind.other);
+      expect(convertedPages(pages, objects)).toStrictEqual(spaces.map(space => paintedColor(kind[space])));
+    }
+  });
+
+  it('takes its own intent beside another that keeps the space, where every place gives it that intent', () => {
+    const own = ' /Intent /AbsoluteColorimetric';
+    const glyph = { number: 100, body: streamBody('', `1 0 d0 ${inlineImage('/C')} ${inlineImage('/C', own)}`) };
+    const pages = underBoth('/Font<</F 101 0 R>>', SHOWN);
+    const colors = convertedPages(pages, [fontObject(`/Resources<<${spaceResource(INDEXED.space)}>>`), glyph]);
+    const absolute = paintedColor(INDEXED.space, ABSOLUTE);
+    expect(colors).toStrictEqual([absolute, absolute]);
+  });
+});
+
 it('takes the tint transform that each page gives the named spot space of an inline image in a form without Resources that pages draw', () => {
-  const spaces = [SEPARATION, SEPARATION.replace('.9 .9 1', '.2 .9 .3')];
+  const spaces = [SEPARATION, SPOT.other];
   const form = { number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]', `${ABSOLUTE} ${inlineImage('/C')}`) };
   const colors = convertedPages(
     spaces.map(space => ({ resources: `${spaceResource(space)}/XObject<</Fm 100 0 R>>`, content: `${FULL_PAGE} /Fm Do` })),

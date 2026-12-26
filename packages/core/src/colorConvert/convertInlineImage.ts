@@ -29,6 +29,7 @@ import { serializeValue } from '../serialize/serializeObject.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { chargedRows, drainRows } from './drainRows.ts';
+import { asReadText } from './functionText.ts';
 import { convertImageRow, imageByteRows } from './imageRows.ts';
 import { convertedIndexedSpace } from './indexedSpace.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
@@ -61,6 +62,8 @@ export interface ConvertedInlineImage {
   readonly produce?: StreamProducer;
   /** What `produce` writes depends on beyond the content and the conversion options: the rendering intent and the source colour space. */
   readonly produced?: string;
+  /** For an image that could also keep the name of its space, whose conversion among the resources has another intent, text that two conversions of the image share when they write it alike. */
+  readonly own?: string;
 }
 
 interface InlineConfig {
@@ -123,7 +126,11 @@ const geometry = (entries: InlineEntries, channels: number, ceiling: number): In
   return { width, height, bits, inputRow, outputBits };
 };
 
-const indexedImage = (config: InlineConfig, entries: InlineEntries, space: Extract<SourceSpace, { kind: 'indexed' }>): ConvertedInlineImage | undefined => {
+const indexedImage = (
+  config: InlineConfig,
+  entries: InlineEntries,
+  { space, named }: { readonly space: Extract<SourceSpace, { kind: 'indexed' }>; readonly named: boolean },
+): ConvertedInlineImage | undefined => {
   const converted = convertedIndexedSpace(config.options, space, imageIntent(config, entries));
   if (converted === undefined) {
     return undefined;
@@ -144,6 +151,7 @@ const indexedImage = (config: InlineConfig, entries: InlineEntries, space: Extra
     height,
     bits,
     data: config.image.data,
+    ...(named ? { own: asReadText(converted) } : null),
   };
 };
 
@@ -267,13 +275,15 @@ const definedImage = (config: InlineConfig, entries: InlineEntries, color: PdfDi
   const { options } = config;
   const definition = options.intent === undefined || options.intent === 'document' ? DEFINITION_INTENT : options.intent;
   if (space.kind === 'indexed' && convertsSamples(space.base)) {
-    return color.kind === 'array' || intent !== definition ? indexedImage(config, entries, space) : undefined;
+    const named = color.kind !== 'array';
+    return !named || intent !== definition ? indexedImage(config, entries, { space, named }) : undefined;
   }
   if (!config.moves || intent === definition || !convertsDefinition(space)) {
     return undefined;
   }
-  const named = pdfName(`${intent.slice(0, 1).toUpperCase()}${intent.slice(1)}`);
-  return { ...movedImage(config, entries, { filters: filterItems(entries), intent: named }), keptSpace: config.writtenOut(color) };
+  const own = pdfName(`${intent.slice(0, 1).toUpperCase()}${intent.slice(1)}`);
+  const keptSpace = config.writtenOut(color);
+  return { ...movedImage(config, entries, { filters: filterItems(entries), intent: own }), keptSpace, own: `${intent} ${asReadText(keptSpace)}` };
 };
 
 /** Keeps, transcodes or refuses an image that `compressed`, one of its `filters`, encodes, as the options ask; undefined for one left as it is. */

@@ -83,6 +83,8 @@ export interface RewrittenContent<Data extends MemoryStreamBytes = Uint8Array> {
   /** The bytes of samples that converting the inline images decoded. */
   readonly inlineImageBytes: number;
   readonly newInlineImages: ReadonlyArray<ConvertedInlineImage & { readonly name: string }>;
+  /** The images converted with an intent of their own that could keep the space they name, by their place among the inline images of the content, with the text that `ConvertedInlineImage.own` gives each. */
+  readonly ownImages: ReadonlyMap<number, string>;
 }
 
 export interface OverprintNames {
@@ -302,6 +304,10 @@ interface RewriteContext {
   kOnly: number;
   inlineImages: number;
   inlineImageBytes: number;
+  /** How many inline images the content has shown, converted or not. */
+  shownImages: number;
+  readonly keptImages: ReadonlySet<number> | undefined;
+  readonly ownImages: Map<number, string>;
   overprintAdjustments: number;
   pathStart: number | undefined;
   state: ColorEntryState;
@@ -740,6 +746,7 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
   }
   // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space, and paints with the current colour; an image in a glyph that is read for its needs of the overprint mode has none.
   if (operator === 'BI' && operation.inlineImage !== undefined && context.mode === 'convert' && context.glyphNesting === 0 && !isImageMask(operation)) {
+    const place = context.shownImages++;
     const converted = convertInlineImage({
       document: context.document,
       internals: context.internals,
@@ -750,8 +757,11 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
       options: context.options,
       intent: context.state.intent,
     });
-    if (converted === undefined) {
+    if (converted === undefined || (converted.own !== undefined && context.keptImages?.has(place) === true)) {
       return undefined;
+    }
+    if (converted.own !== undefined) {
+      context.ownImages.set(place, converted.own);
     }
     // Named before this image counts as converted, and only when it moves: one that stays inline takes no name.
     const index = converted.replacement === undefined ? nextImageIndex(context) : undefined;
@@ -1125,6 +1135,8 @@ interface ContextConfig {
   readonly inlineNames?: InlineNames | undefined;
   /** Whether an inline image that only an image XObject could paint as it is painted moves to one, as it does by default, or stays as it is, for a glyph, whose font cannot name one. */
   readonly movesImages?: boolean;
+  /** The inline images, by their place among those of the content, that keep the space they name, whatever intent they are painted with. */
+  readonly keptImages?: ReadonlySet<number> | undefined;
   readonly initialState?: ColorEntryState | undefined;
   /** Looks up the objects that content names; the document's own lookup when absent. */
   readonly lookUp?: LookUp | undefined;
@@ -1161,6 +1173,9 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: Pi
     kOnly: 0,
     inlineImages: 0,
     inlineImageBytes: 0,
+    shownImages: 0,
+    keptImages: config.keptImages,
+    ownImages: new Map(),
     overprintAdjustments: 0,
     pathStart: undefined,
     state: config.initialState ?? DEFAULT_STATE,
@@ -1235,6 +1250,7 @@ export const rewriteContentColors = <Data extends MemoryStreamBytes>(
       inlineImages: context.inlineImages,
       inlineImageBytes: context.inlineImageBytes,
       newInlineImages: context.newInlineImages,
+      ownImages: context.ownImages,
     };
   }
   const writer = new ByteWriter();
@@ -1262,5 +1278,6 @@ export const rewriteContentColors = <Data extends MemoryStreamBytes>(
     inlineImages: context.inlineImages,
     inlineImageBytes: context.inlineImageBytes,
     newInlineImages: context.newInlineImages,
+    ownImages: context.ownImages,
   };
 };

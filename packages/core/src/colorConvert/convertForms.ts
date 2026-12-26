@@ -280,6 +280,7 @@ class FormWriter {
         options: this.options,
         initialState: planned.start,
         overprintNames: planned.output.overprintNames,
+        keptImages: planned.output.keptImages,
         patternSpace,
         cache,
       });
