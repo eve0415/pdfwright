@@ -103,7 +103,7 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
           checkProfiles();
           const indexed = survey.colorSpaces ? convertIndexedSpaces(document, conversion, intents) : { indexed: 0 };
           const shared = spotSpaces(document);
-          const spots = survey.colorSpaces ? convertSpotSpaces(document, conversion, shared) : { separations: 0, deviceN: 0, approximations: [] };
+          const spots = survey.colorSpaces ? convertSpotSpaces(document, conversion, shared, intents) : { separations: 0, deviceN: 0, approximations: [] };
           // The shading plans key direct shadings by the carriers the form, Indexed and spot passes wrote, so the content is scanned for shading intents as those passes left it, within the same budget.
           const usage = survey.shadings ? shadingIntents(document, conversion, budget, plan.inherited) : undefined;
           const shadings = usage === undefined ? { shadings: 0, approximations: [] } : convertShadings(document, conversion, usage, shared);

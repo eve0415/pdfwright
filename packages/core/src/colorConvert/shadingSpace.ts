@@ -30,7 +30,7 @@ interface ShadingSpaceContext {
 export const planShadingSpace = (
   { document, resources, options, spots }: ShadingSpaceContext,
   value: PdfDirectObject,
-  { resolved, intent }: { readonly resolved: SourceSpace; readonly intent: RenderingIntent | undefined },
+  { resolved, intent }: { readonly resolved: SourceSpace; readonly intent: RenderingIntent },
 ): PlannedSpace | undefined => {
   if (resolved.kind !== 'indexed' && resolved.kind !== 'separation' && resolved.kind !== 'deviceN') {
     return undefined;
@@ -39,7 +39,7 @@ export const planShadingSpace = (
   if (indexed !== undefined) {
     return { write: () => indexed, discarded: value.kind === 'reference' ? [value] : [], functions: [] };
   }
-  const spot = planSpot({ document, resources, options, memo: spots.memo }, new Uint8Array(), value);
+  const spot = planSpot({ document, resources, options, memo: spots.memo, painted: () => intent }, new Uint8Array(), value);
   if (spot === undefined) {
     return undefined;
   }

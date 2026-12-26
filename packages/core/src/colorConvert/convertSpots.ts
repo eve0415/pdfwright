@@ -1,10 +1,12 @@
 import type { ColorSource } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { FunctionSource, FunctionSources } from './functionSource.ts';
+import type { ImageIntents } from './imageIntents.ts';
 import type { PageResources } from './pageResources.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
@@ -27,6 +29,7 @@ import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { functionSources } from './functionSource.ts';
 import { functionText } from './functionText.ts';
+import { imageIntents } from './imageIntents.ts';
 import { CategoriesSeen, pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { DEFAULT_GRID, sampleCmykFunction } from './sampleCmykFunction.ts';
@@ -45,12 +48,14 @@ export interface SpotContext {
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly memo: SpotMemo;
+  /** The intent that what alone uses a planned space is painted with, asked for only when its tint transform is converted; absent for a space that any content can use. */
+  readonly painted?: () => RenderingIntent;
 }
 
 /** What planning keeps, so that a colour space costs its sampling once however many names, pages and images reach it. No pass writes a function or colour space in the place of another, so what a reference names stays the same. */
 interface SpotMemo {
   readonly spaces: SpaceCache;
-  /** The converted tint transforms, by the text of the function, the alternate space it gives colours in and the number of its inputs. */
+  /** The converted tint transforms, by the text of the function, the alternate space it gives colours in, the number of its inputs and the intent. */
   readonly tints: Map<string, PlannedTint>;
   readonly children: StitchedChildren;
 }
@@ -145,6 +150,10 @@ const checkedDimensions = (source: FunctionSource, dimensions: number): Function
 
 const alternateSource = (space: SourceSpace): ColorSource | undefined => (space.kind === 'rgb' || space.kind === 'gray' ? space.source : undefined);
 
+/** The intent that the tint transform of a space planned with `context` is converted with; with the `document` intent that of a colour space definition where nothing alone uses the space. */
+const tintIntent = ({ options, painted }: SpotContext): RenderingIntent =>
+  options.intent === undefined || options.intent === 'document' ? (painted?.() ?? 'relativeColorimetric') : options.intent;
+
 const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }, read: FunctionSources): SampledFunction => {
   const dimensions = space.kind === 'separation' ? 1 : space.names.length;
   if (dimensions > 4) {
@@ -155,8 +164,7 @@ const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'sepa
     return invalid('spot alternate is not a convertible RGB or gray space');
   }
   const original = checkedDimensions(read(space.tint), dimensions);
-  const intent = context.options.intent === undefined || context.options.intent === 'document' ? 'relativeColorimetric' : context.options.intent;
-  const transform = conversionTransform(context.options, source, intent);
+  const transform = conversionTransform(context.options, source, tintIntent(context));
   const evaluate = (tints: ReadonlyArray<number>): Float64Array => {
     const output = new Float64Array(4);
     transform.convert(Float64Array.from(original.evaluate(tints)), output);
@@ -181,7 +189,7 @@ const stitchedFunction = (context: SpotContext, space: SourceSpace & { kind: 'se
     }
     throw new UnsupportedFeatureError('DeviceN stitching functions are unsupported', 'device-n-stitching');
   }
-  const known = { children: context.memo.children, key: spaceKey(space.alternate, context.memo.spaces) };
+  const known = { children: context.memo.children, key: `${tintIntent(context)}|${spaceKey(space.alternate, context.memo.spaces)}` };
   return stitchCmykFunction(context.document, space.tint, known, child => sampleFunction(context, { ...space, tint: child }, read));
 };
 
@@ -201,7 +209,7 @@ const plannedTint = (
 ): PlannedTint => {
   const { memo } = context;
   const { functionValue, internals } = held;
-  const key = `${functionText(functionValue)}|${space.kind}|${String(space.names.length)}|${spaceKey(space.alternate, memo.spaces)}`;
+  const key = `${functionText(functionValue)}|${space.kind}|${String(space.names.length)}|${tintIntent(context)}|${spaceKey(space.alternate, memo.spaces)}`;
   let planned = memo.tints.get(key);
   if (planned === undefined) {
     planned = { id: memo.tints.size, converted: convertedTint(context, space), discarded: discardedFunctionObjects(internals, functionValue) };
@@ -334,7 +342,9 @@ export const planSpot = (context: SpotContext, name: Uint8Array, value: PdfDirec
 };
 
 // ISO 32000-1:2008, 8.6.6.5, Table 71: the Colorants entry of a DeviceN attributes dictionary maps colorant names to Separation colour spaces.
-const colorantPlans = (context: SpotContext, original: Extract<PdfDirectObject, { kind: 'array' }>): ColorantPlans => {
+// The entries describe each colorant by itself and the DeviceN space paints through its own alternate, so they are converted as definitions whatever paints it.
+const colorantPlans = ({ document, resources, options, memo }: SpotContext, original: Extract<PdfDirectObject, { kind: 'array' }>): ColorantPlans => {
+  const context: SpotContext = { document, resources, options, memo };
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -451,7 +461,11 @@ const sameSpot = (left: SpotPlan, right: SpotPlan): boolean =>
     return other !== undefined && sameBytes(colorant.name, other.name) && sameSpot(colorant, other);
   });
 
-const scanImages = (context: SpotContext, categories: CategoriesSeen, plans: Map<number, ImagePlan>): void => {
+const scanImages = (
+  context: SpotContext,
+  { categories, intents }: { readonly categories: CategoriesSeen; readonly intents: ImageIntents },
+  plans: Map<number, ImagePlan>,
+): void => {
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -472,7 +486,7 @@ const scanImages = (context: SpotContext, categories: CategoriesSeen, plans: Map
     if (color === undefined) {
       continue;
     }
-    const spot = planSpot(context, new Uint8Array(), color);
+    const spot = planSpot({ ...context, painted: () => intents(value, image) }, new Uint8Array(), color);
     if (spot === undefined) {
       continue;
     }
@@ -569,11 +583,12 @@ const applyImage = (writer: SpotWriter, plan: ImagePlan): Array<PdfReference> =>
   return [...plan.spot.discarded];
 };
 
-/** Converts RGB or calibrated-gray alternates while preserving every colorant name object, in page and image colour spaces, also those that underlie Pattern spaces and are the base of Indexed ones, and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches; the ColorSpace resources of a soft-mask group, and of carriers only it reaches, keep theirs. ISO 32000-1:2008, 8.6.6.4–5 defines Separation and DeviceN names, alternates and tint transforms. */
+/** Converts RGB or calibrated-gray alternates while preserving every colorant name object, in page and image colour spaces, also those that underlie Pattern spaces and are the base of Indexed ones, and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches; the ColorSpace resources of a soft-mask group, and of carriers only it reaches, keep theirs. The tint transform of an image is converted with the intent that `intents` gives it, and those of the resources, which any content can select, and of Colorants with that of a colour space definition. ISO 32000-1:2008, 8.6.6.4–5 defines Separation and DeviceN names, alternates and tint transforms. */
 export const convertSpotSpaces = (
   document: LoadedDocument,
   options: RewriteColorOptions,
   { memo, writer }: SpotSpaces = spotSpaces(document),
+  intents: ImageIntents = imageIntents(document, options),
 ): SpotConversionReport => {
   const internals = internalsOf(document);
   if (internals === undefined) {
@@ -586,7 +601,7 @@ export const convertSpotSpaces = (
   const shared = { document, options, memo };
   const categories = new CategoriesSeen(internals);
   const visit = ({ resources }: ResourceVisit): void => {
-    scanImages({ ...shared, resources }, categories, images);
+    scanImages({ ...shared, resources }, { categories, intents }, images);
   };
   const walk = pagesWalk(internals, visit, 'spot resources cannot be read');
   for (const page of pageResources(internals)) {

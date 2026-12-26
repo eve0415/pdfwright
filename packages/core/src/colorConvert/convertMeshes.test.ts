@@ -83,12 +83,13 @@ describe('the approximations that a report lists for meshes', () => {
   });
 });
 
-/** The data of converted mesh 5, and that of the function it names. */
+/** The data of converted mesh 5, and that of the function and tint transform it names. */
 const converted = (document: LoadedDocument, intent: 'document' | RenderingIntent): ReadonlyArray<PdfObject | undefined> => {
   convertToCmyk(document, { ...OPTIONS, intent });
   const mesh = document.get(pdfReference(5, 0));
-  const reference = mesh.kind === 'stream' ? mesh.dictionary.get(pdfName('Function').bytes) : undefined;
-  return [mesh, reference?.kind === 'reference' ? document.get(reference) : reference];
+  const space = mesh.kind === 'stream' ? mesh.dictionary.get(pdfName('ColorSpace').bytes) : undefined;
+  const named = [mesh.kind === 'stream' ? mesh.dictionary.get(pdfName('Function').bytes) : undefined, space?.kind === 'array' ? space.items[3] : undefined];
+  return [mesh, ...named.map(value => (value?.kind === 'reference' ? document.get(value) : value))];
 };
 
 // ISO 32000-1:2008, 8.6.5.8: the rendering intent is that in force where the shading is painted, and 11.6.7 gives a shading pattern that of its ExtGState.
@@ -97,6 +98,11 @@ describe('the intent that a mesh is converted with', () => {
   const spaces = [
     { colors: 'its vertices', space: CAL_GRAY, entries: '/Decode[0 1 0 1 0 1]' },
     { colors: 'its function', space: '/DeviceRGB', entries: '/Decode[0 1 0 1 0 1]/Function<</FunctionType 2/Domain[0 1]/C0[1 .9 .8]/C1[.2 .4 .6]/N 1>>' },
+    {
+      colors: 'its tint transform',
+      space: '[/Separation/Ink/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 .9 .8]/C1[.2 .4 .6]/N 1>>]',
+      entries: '/Decode[0 1 0 1 0 1]',
+    },
   ];
 
   it.each(

@@ -1,5 +1,5 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PdfDictionaryEntries, PdfDirectObject } from '../object/pdfObject.ts';
+import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -167,6 +167,47 @@ describe('a shading in a space other than RGB and gray', () => {
   it('is left as it is when its alternate is DeviceCMYK', () => {
     const { before, after, report } = convertedShading(gradient('[/Separation/Ink/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>]'), []);
     expect([after, report]).toStrictEqual([before, { shadings: 0, approximations: [] }]);
+  });
+});
+
+/** A gradient in `space`, of one component. */
+const spaced = (space: string): string => `<</ShadingType 2/ColorSpace ${space}/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>`;
+
+/** The streams that `value` holds or refers to, at any depth. */
+const streamsIn = (document: LoadedDocument, value: PdfDirectObject | undefined): ReadonlyArray<PdfObject> => {
+  const found = value?.kind === 'reference' ? document.get(value) : value;
+  if (found?.kind === 'array') {
+    return found.items.flatMap(item => streamsIn(document, item));
+  }
+  if (found?.kind === 'dictionary') {
+    return [...found.entries.entries()].flatMap(([, item]) => streamsIn(document, item));
+  }
+  return found?.kind === 'stream' ? [found] : [];
+};
+
+// ISO 32000-1:2008, 8.6.5.8: the rendering intent applies to the colours of the alternate space as to any other.
+describe('the intent that the tint transform of a shading is converted with', () => {
+  const children = '<</FunctionType 3/Domain[0 1]/Functions[7 0 R 7 0 R]/Bounds[.5]/Encode[0 1 1 0]>>';
+  const child = { number: 7, body: '<</FunctionType 2/Domain[0 1]/C0[1 .9 .8]/C1[.2 .4 .6]/N 1>>' };
+
+  it.each([
+    { name: 'a direct Separation', space: '[/Separation/Ink/DeviceRGB 7 0 R]' },
+    { name: 'an indirect Separation', space: '6 0 R' },
+    { name: 'a Separation in a stitching function', space: `[/Separation/Ink/DeviceRGB ${children}]` },
+    { name: 'an Indexed space over a Separation', space: '[/Indexed[/Separation/Ink/DeviceRGB 7 0 R]1<00FF>]' },
+  ])('is the one each shading in $name is painted with', ({ space }) => {
+    const resources = `<</Shading<</A ${spaced(space)}/B ${spaced(space)}>>>>`;
+    const objects = [child, { number: 6, body: '[/Separation/Ink/DeviceRGB 7 0 R]' }];
+    const convertedWith = (content: string, intent: 'document' | 'relativeColorimetric' | 'absoluteColorimetric') => {
+      const document = pages(1, resources, content, objects);
+      inOperation(() => convertShadings(document, { ...OPTIONS, intent }));
+      const shadings = document.page(0).resources().get(pdfName('Shading').bytes);
+      return ['A', 'B'].map(name => streamsIn(document, shadings?.kind === 'dictionary' ? shadings.entries.get(pdfName(name).bytes) : undefined));
+    };
+    const [relative] = convertedWith('/A sh /B sh', 'relativeColorimetric');
+    const [absolute] = convertedWith('/A sh /B sh', 'absoluteColorimetric');
+    expect(absolute).not.toStrictEqual(relative);
+    expect(convertedWith('/A sh /AbsoluteColorimetric ri /B sh', 'document')).toStrictEqual([relative, absolute]);
   });
 });
 

@@ -763,6 +763,14 @@ const compositeParts = (
 
 const isConvertible = ({ kind }: SourceSpace): boolean => kind === 'rgb' || kind === 'gray';
 
+/** Whether conversion gives an image in `space` another lookup or tint transform, which takes the intent that the image is painted with. */
+const convertsDefinition = (space: SourceSpace): boolean => {
+  if (space.kind === 'indexed') {
+    return isConvertible(space.base) || convertsDefinition(space.base);
+  }
+  return (space.kind === 'separation' || space.kind === 'deviceN') && isConvertible(space.alternate);
+};
+
 class PaintScan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
@@ -1013,10 +1021,9 @@ class PaintScan {
         cache: this.cache,
         lookUp: value => this.lookUp(value),
       });
-      // The image pass converts the samples of an RGB or calibrated gray image, and keeps those of one in any other space and of a DCT or JPX image unless it transcodes them, and the Indexed pass converts the lookup of an image over RGB or calibrated gray.
+      // The image pass converts the samples of an RGB or calibrated gray image, and keeps those of one in any other space and of a DCT or JPX image unless it transcodes them, while the Indexed and spot passes convert the lookup or tint transform of an image over either.
       const compressed = this.filterNames(image.dictionary.get(FILTER)).some(name => name === 'DCTDecode' || name === 'JPXDecode');
-      const converted =
-        space.kind === 'indexed' ? isConvertible(space.base) : isConvertible(space) && (!compressed || this.options.compressedRgbImages === 'transcode');
+      const converted = convertsDefinition(space) || (isConvertible(space) && (!compressed || this.options.compressedRgbImages === 'transcode'));
       return { space: spaceKey(space, this.cache), steps: spaceSteps(space), intent: intent && converted };
     } catch (error) {
       // The image pass raises the same error for the image in this dictionary.

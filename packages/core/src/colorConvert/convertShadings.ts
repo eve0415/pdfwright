@@ -214,7 +214,7 @@ const planShading = (
     cache: context.spots.memo.spaces,
   });
   if (space.kind !== 'rgb' && space.kind !== 'gray') {
-    const planned = planShadingSpace(context, color, { resolved: space, intent: context.intent });
+    const planned = planShadingSpace(context, color, { resolved: space, intent: intentOf(context) });
     return planned === undefined ? undefined : { reference, shading, conversion: planned, background: undefined };
   }
   const channels = space.kind === 'rgb' ? 3 : 1;
