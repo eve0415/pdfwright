@@ -236,28 +236,53 @@ describe('native tokenizer', () => {
 });
 
 const literalOf = (length: number): string => `(${'a'.repeat(length - 2)})`;
-const lineUnder = (line: string, maxHeldBytes: number) => (): string => {
-  const work = new NativeWork({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxHeldBytes, stop: undefined });
-  const scanner = new NativeScanner(encoder.encode(`${line}\r`), work);
-  scanner.advance();
-  return scanner.text;
-};
+const lineUnder =
+  (line: string, { maxProcessedBytes = Number.POSITIVE_INFINITY, maxHeldBytes = Number.POSITIVE_INFINITY }) =>
+  (): string => {
+    const work = new NativeWork({ maxProcessedBytes, maxHeldBytes, stop: undefined });
+    const scanner = new NativeScanner(encoder.encode(`${line}\r`), work);
+    scanner.advance();
+    return scanner.text;
+  };
 
-describe('room for a long line', () => {
-  // A line without a backslash is decoded as it is, one with a backslash is rewritten, and the length of one that runs on past its first CR is known only at its end.
-  it.each([
-    { name: 'without a backslash', line: literalOf(65_537), text: literalOf(65_537) },
-    { name: 'with a backslash', line: String.raw`(\(` + literalOf(65_535).slice(1), text: String.raw`(\(` + literalOf(65_535).slice(1) },
-    { name: 'continued past a CR', line: `(\\\r${literalOf(65_535).slice(1)}`, text: literalOf(65_535) },
-  ])('takes 18 bytes for each byte of a line $name longer than 65,536', ({ line, text }) => {
-    expect(encoder.encode(line)).toHaveLength(65_537);
-    expect(lineUnder(line, 18 * 65_537)()).toBe(text);
-    expect(lineUnder(line, 18 * 65_537 - 1)).toThrow(ResourceLimitError);
-    expect(lineUnder(line, 18 * 65_537 - 1)).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+describe('the limits of one line', () => {
+  // A line without a backslash is decoded as it is, for two bytes a character, one with a backslash is rewritten through buffers of 64 bytes and more, and the length of one that runs on past its first CR is known only at its end.
+  it.each(
+    [10, 65_536, 65_537].flatMap(length => [
+      { name: 'without a backslash', length, line: literalOf(length), text: literalOf(length), room: 2 * length },
+      {
+        name: 'with a backslash',
+        length,
+        line: String.raw`(\(` + literalOf(length - 2).slice(1),
+        text: String.raw`(\(` + literalOf(length - 2).slice(1),
+        room: 18 * length + 192,
+      },
+      { name: 'continued past a CR', length, line: `(\\\r${literalOf(length - 2).slice(1)}`, text: literalOf(length - 2), room: 18 * length + 192 },
+    ]),
+  )('needs room for the copies of a line $name of $length bytes', ({ line, length, text, room }) => {
+    expect(encoder.encode(line)).toHaveLength(length);
+    expect(lineUnder(line, { maxHeldBytes: room })()).toBe(text);
+    expect(lineUnder(line, { maxHeldBytes: room - 1 })).toThrow(ResourceLimitError);
+    expect(lineUnder(line, { maxHeldBytes: room - 1 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
   });
 
-  it('takes none for a line of 65,536 bytes', () => {
-    expect(lineUnder(literalOf(65_536), 0)()).toBe(literalOf(65_536));
+  it('counts each byte of a line and 16 more', () => {
+    for (const line of [literalOf(10), '(\\\r\nabc\\\rd)']) {
+      const bytes = line.length + 17;
+      expect(lineUnder(line, { maxProcessedBytes: bytes })()).toBe(line.replaceAll(/\\\r\n?/gu, ''));
+      expect(lineUnder(line, { maxProcessedBytes: bytes - 1 })).toThrow(
+        expect.objectContaining({ constructor: ResourceLimitError, reason: 'max-processed-bytes' }),
+      );
+    }
+  });
+
+  it('counts the bytes of a line that runs on past its first CR up to each CR before it reads them', () => {
+    // The string is continued past its last CR and never closes, which only reading its bytes shows: 3 before the first CR and 105 before the second.
+    const unclosed = `(a\\\r${'b'.repeat(100)}\\`;
+    expect(lineUnder(unclosed, { maxProcessedBytes: 16 + 104 })).toThrow(
+      expect.objectContaining({ constructor: ResourceLimitError, reason: 'max-processed-bytes' }),
+    );
+    expect(lineUnder(unclosed, { maxProcessedBytes: 16 + 105 })).toThrow(expect.objectContaining({ constructor: ParseError, offset: 0 }));
   });
 });
 

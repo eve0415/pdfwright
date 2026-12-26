@@ -32,9 +32,12 @@ export const NATIVE_LINE_LIMIT = 33_554_432;
 
 // The charge of finding one line, beside its bytes.
 const LINE_WEIGHT = 16;
-// A line longer than this is checked against what the read may hold before it is decoded, at the most bytes its copies can take at once for each byte it spans: 2 for the text decoded first, 4 for the runs continuedLine compares, and 12 for the line it writes, with four bytes for one and the buffer copied into one of twice its size.
-const LONG_LINE = 65_536;
-const LONG_LINE_WEIGHT = 18;
+// A line is checked against what the read may hold before it is decoded, at the most bytes its copies can take at once for each byte it spans: 2 for its text, and in continuedLine, which text decoded first may precede, 4 more for the runs it compares and 12 for the line it writes, with four bytes for one and the buffer copied into one of twice its size.
+const TEXT_WEIGHT = 2;
+const REWRITTEN_WEIGHT = 18;
+// The bytes each ByteSink starts with, and the three of them continuedLine makes, however short the line.
+const SINK_BYTES = 64;
+const SINKS = 3;
 const BACKSLASH_WINDOW = 4096;
 
 const decoder = new TextDecoder();
@@ -47,7 +50,7 @@ const octalDigit = (code: number | undefined): number | undefined => (code !== u
 
 // Bytes appended to one buffer, which doubles as it fills.
 class ByteSink {
-  private buffer: Uint8Array<ArrayBuffer> = new Uint8Array(64);
+  private buffer: Uint8Array<ArrayBuffer> = new Uint8Array(SINK_BYTES);
   private used = 0;
 
   get length(): number {
@@ -93,12 +96,6 @@ const checkLineLength = (length: number, start: number): void => {
   }
 };
 
-const checkLineRoom = (length: number, work: NativeWork): void => {
-  if (length > LONG_LINE) {
-    work.checkRoom(length * LONG_LINE_WEIGHT);
-  }
-};
-
 const unclosedLine = (start: number): ParseError => new ParseError('native line is missing its closing CR', start);
 
 interface Line {
@@ -109,12 +106,18 @@ interface Line {
 
 // PostScript Language Reference, 3.2.2: inside a literal string, a backslash before an end-of-line marker (CR, LF or CR LF) is dropped with it, so a string may run on past the CR that would end a native line.
 // Inside a string, keep UTF-8 runs and octal runs as written. Express mixed runs and invalid raw UTF-8 as octal so the literal parser can recover their bytes.
-const continuedLine = (bytes: Uint8Array, start: number, work: NativeWork): Line => {
-  // Where a continued line ends is known only once it is read, so its length is checked as it grows.
-  const checkLength = (length: number): void => {
-    checkLineLength(length, start);
-    checkLineRoom(length, work);
+// Where a continued line ends is known only once it is read, but it runs at least to the next CR, so its length and the room it needs are checked up to each CR, and `reach` told of that CR, before the bytes ahead of it are read.
+const continuedLine = (bytes: Uint8Array, start: number, work: NativeWork, reach?: (cr: number) => void): Line => {
+  const readTo = (from: number): void => {
+    const cr = bytes.indexOf(13, from);
+    if (cr === -1) {
+      throw unclosedLine(start);
+    }
+    checkLineLength(cr - start, start);
+    work.checkRoom((cr - start) * REWRITTEN_WEIGHT + SINKS * SINK_BYTES);
+    reach?.(cr);
   };
+  readTo(start);
   const kept = new ByteSink();
   const run = new ByteSink();
   const written = new ByteSink();
@@ -143,7 +146,6 @@ const continuedLine = (bytes: Uint8Array, start: number, work: NativeWork): Line
   let position = start;
   let byte = bytes[position];
   while (byte !== undefined && byte !== 13) {
-    checkLength(position - start);
     if (depth > 0 && byte === 92) {
       const next = bytes[position + 1];
       let code = 0;
@@ -156,6 +158,9 @@ const continuedLine = (bytes: Uint8Array, start: number, work: NativeWork): Line
       }
       if (next === 13 || next === 10) {
         position += next === 13 && bytes[position + 2] === 10 ? 3 : 2;
+        if (next === 13) {
+          readTo(position);
+        }
       } else if (code % 256 > 127) {
         run.put(code % 256);
         written.append(bytes.subarray(position, position + 1 + digits));
@@ -187,7 +192,6 @@ const continuedLine = (bytes: Uint8Array, start: number, work: NativeWork): Line
       if (cr === -1) {
         throw unclosedLine(start);
       }
-      checkLength(cr - start);
       kept.append(bytes.subarray(position, cr));
       position = cr;
     } else {
@@ -205,7 +209,6 @@ const continuedLine = (bytes: Uint8Array, start: number, work: NativeWork): Line
   if (byte === undefined) {
     throw unclosedLine(start);
   }
-  checkLength(position - start);
   flush();
   return { text: decoder.decode(kept.view()), end: position };
 };
@@ -277,7 +280,7 @@ export class NativeScanner {
 
   // Text whose bytes are not UTF-8 is read again as continuedLine writes it.
   private textOf(start: number, end: number): string {
-    checkLineRoom(end - start, this.work);
+    this.work.checkRoom((end - start) * TEXT_WEIGHT);
     const text = decoder.decode(this.bytes.subarray(start, end));
     return text.includes('\\') || text.includes('\uFFFD') ? continuedLine(this.bytes, start, this.work).text : text;
   }
@@ -317,10 +320,16 @@ export class NativeScanner {
       throw unclosedLine(start);
     }
     checkLineLength(cr - start, start);
+    // Each byte is counted before it is decoded, those past a continuation as the line is found to run on to the next CR.
+    this.work.charge(cr - start + LINE_WEIGHT);
+    let counted = cr;
     let end = cr;
     this.decoded = undefined;
     if (this.holdsBackslash(start, cr)) {
-      const line = continuedLine(bytes, start, this.work);
+      const line = continuedLine(bytes, start, this.work, reached => {
+        this.work.charge(reached - counted);
+        counted = reached;
+      });
       end = line.end;
       this.decoded = line.text;
     }
@@ -329,7 +338,7 @@ export class NativeScanner {
     // Files saved by Illustrator on Windows end most lines with CR LF and some with CR alone.
     const afterCr = end + 1;
     this.position = bytes[afterCr] === 10 ? afterCr + 1 : afterCr;
-    this.work.charge(this.position - start + LINE_WEIGHT);
+    this.work.charge(this.position - counted);
     // Only a line that starts with %%B can be %%BeginData.
     const data = bytes[start] === PERCENT && bytes[start + 1] === PERCENT && bytes[start + 2] === 66 ? this.planesAfter(start, afterCr) : undefined;
     this.previous = start;
