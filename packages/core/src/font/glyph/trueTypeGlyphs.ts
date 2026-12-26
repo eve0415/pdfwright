@@ -32,9 +32,10 @@ const SYMBOL_RANGES = [0x00_00, 0xf0_00, 0xf1_00, 0xf2_00] as const;
 /** A cmap subtable lookup, or undefined when the program has no such subtable. */
 export type CmapLookup = ((code: number) => number | undefined) | undefined;
 
-/** What glyph selection in a simple TrueType font reads: the program's (3, 1), (1, 0) and (3, 0) subtables, its post names, the descriptor's flags, the font's Encoding entry, and the code with the glyph name the encoding gives it. */
+/** What glyph selection in a simple TrueType font reads: the program's (3, 1), (1, 0) and (3, 0) subtables, its other Unicode subtable, (3, 10) or of platform 0, where it has no (3, 1) one, its post names, the descriptor's flags, the font's Encoding entry, and the code with the glyph name the encoding gives it. */
 export interface SimpleTrueTypeInput {
   readonly windowsUnicode: CmapLookup;
+  readonly otherUnicode: CmapLookup;
   readonly macRoman: CmapLookup;
   readonly windowsSymbol: CmapLookup;
   readonly postNames: () => ReadonlyMap<string, number> | undefined;
@@ -45,18 +46,28 @@ export interface SimpleTrueTypeInput {
   readonly name: string | undefined;
 }
 
-// The glyph a glyph name selects (9.6.6.4): through the Adobe Glyph List and the (3, 1) subtable when the program has one, else through Mac OS Roman and the (1, 0) subtable, and then through the post names. A name with a suffix after a period, such as `a.sc`, has no entry in the Adobe Glyph List.
+// The name the font's encoding gives the code, StandardEncoding filling a code the encoding leaves undefined.
+const nameOfCode = (input: SimpleTrueTypeInput): string | undefined => input.name ?? STANDARD_ENCODING[input.code];
+
+// The glyph a Unicode subtable maps the value the Adobe Glyph List gives a name to. A name with a suffix after a period, such as `a.sc`, has no entry in the list.
+const glyphByUnicodeName = (unicode: CmapLookup, name: string | undefined): number | undefined => {
+  if (unicode === undefined || name === undefined || name.includes('.')) {
+    return undefined;
+  }
+  const text = glyphNameText(name);
+  const codePoint = text?.codePointAt(0);
+  return codePoint !== undefined && text?.length === (codePoint > 0xff_ff ? 2 : 1) ? unicode(codePoint) : undefined;
+};
+
+// The glyph a glyph name selects (9.6.6.4): through the Adobe Glyph List and the (3, 1) subtable when the program has one, else through Mac OS Roman and the (1, 0) subtable, and then through the post names.
 const glyphByName = (input: SimpleTrueTypeInput): number | undefined => {
-  const name = input.name ?? STANDARD_ENCODING[input.code];
+  const name = nameOfCode(input);
   if (name === undefined) {
     return undefined;
   }
   let glyph: number | undefined;
   if (input.windowsUnicode !== undefined) {
-    const text = name.includes('.') ? undefined : glyphNameText(name);
-    const codePoint = text?.codePointAt(0);
-    const single = codePoint !== undefined && text?.length === (codePoint > 0xff_ff ? 2 : 1);
-    glyph = single ? input.windowsUnicode(codePoint) : undefined;
+    glyph = glyphByUnicodeName(input.windowsUnicode, name);
   } else if (input.macRoman !== undefined) {
     const code = MAC_OS_ROMAN_CODES.get(name);
     glyph = code === undefined ? undefined : input.macRoman(code);
@@ -82,10 +93,11 @@ const glyphByCode = (input: SimpleTrueTypeInput): number | undefined => {
 /**
  * The glyph a code selects in a simple TrueType font, by ISO 32000-1:2008, 9.6.6.4, or 0, .notdef, when none does.
  * A font whose descriptor sets Symbolic, its Encoding then ignored, or that has neither an Encoding nor the Nonsymbolic flag, selects by the code; a font with the MacRomanEncoding or WinAnsiEncoding name, an encoding dictionary or the Nonsymbolic flag selects by the glyph name its encoding gives the code, StandardEncoding filling a code the encoding leaves undefined.
- * Where that finds no glyph, the clause lets a reader supply a mapping of its choosing: the other of the two ways is tried, then the (3, 1) subtable with the code as a Unicode value.
+ * Where that finds no glyph, the clause lets a reader supply a mapping of its choosing: the other of the two ways is tried, then the program's other Unicode subtable with the value the Adobe Glyph List gives the name, then the (3, 1) subtable or that other one with the code as a Unicode value.
  */
 export const simpleTrueTypeGlyph = (input: SimpleTrueTypeInput): number => {
   const byName = !input.symbolic && (input.encoding === 'mac-roman' || input.encoding === 'win-ansi' || input.encoding === 'dictionary' || input.nonsymbolic);
   const [first, second] = byName ? [glyphByName, glyphByCode] : [glyphByCode, glyphByName];
-  return first(input) ?? second(input) ?? input.windowsUnicode?.(input.code) ?? 0;
+  const { windowsUnicode, otherUnicode } = input;
+  return first(input) ?? second(input) ?? glyphByUnicodeName(otherUnicode, nameOfCode(input)) ?? (windowsUnicode ?? otherUnicode)?.(input.code) ?? 0;
 };

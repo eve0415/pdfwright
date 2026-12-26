@@ -196,7 +196,7 @@ const REFUSAL_ERROR_BYTES = 4096;
 const REUSED_UNIT_BYTES = 56;
 
 /**
- * What a FontPrograms store keeps for one program, shared by every font that reads it: the program, with the component glyphs a TrueType program keeps for reuse, the (3, 1), (1, 0) and (3, 0) cmap subtable lookups and the post names that simple TrueType fonts select glyphs through, parsed on demand, or the detail of why they are not kept, and the glyphs the program refused for a glyph-outline limit, a code for each glyph, with the error of the first glyph refused for each limit.
+ * What a FontPrograms store keeps for one program, shared by every font that reads it: the program, with the component glyphs a TrueType program keeps for reuse, the (3, 1), (1, 0) and (3, 0) cmap subtable lookups, another Unicode one in place of a (3, 1) one that cannot be read, and the post names that simple TrueType fonts select glyphs through, parsed on demand, or the detail of why they are not kept, and the glyphs the program refused for a glyph-outline limit, a code for each glyph, with the error of the first glyph refused for each limit.
  * `key` is the key the store keeps it under, undefined for a program kept by one font alone because it cannot be drawn or kept.
  */
 export interface KeptProgram {
@@ -208,8 +208,20 @@ export interface KeptProgram {
   readonly firstRefusals: Map<ResourceLimitReason, ResourceLimitError>;
 }
 
+// The Unicode subtables read in place of a (3, 1) one, by platform and encoding, in order of preference: Windows before the Unicode platform, a full repertoire before the Basic Multilingual Plane (OpenType 1.9.1, cmap).
+const OTHER_UNICODE_SUBTABLES = [
+  [3, 10],
+  [0, 6],
+  [0, 4],
+  [0, 3],
+  [0, 2],
+  [0, 1],
+  [0, 0],
+] as const;
+
 interface CmapLookups {
   readonly windowsUnicode: CmapLookup;
+  readonly otherUnicode: CmapLookup;
   readonly macRoman: CmapLookup;
   readonly windowsSymbol: CmapLookup;
 }
@@ -678,15 +690,20 @@ export const fontOutlines = (
           throw error;
         }
       })();
-      const bytes = cmap === undefined ? 0 : RANGE_BYTES * (cmapRanges(cmap, 3, 1) + cmapRanges(cmap, 1, 0) + cmapRanges(cmap, 3, 0));
-      if (bytes > 0 && !grow(kept, bytes)) {
-        kept.lookups = doesNotFit('the font program with its cmap subtable lookups', countOf(kept) + bytes, programs);
-        return { reason: 'not-kept', detail: kept.lookups, offset: undefined };
-      }
+      // Set once the ranges of a subtable do not fit, after which none is read.
+      let unkept: string | undefined;
       // A damaged subtable maps nothing, so that selection goes on with the others.
       const subtable = (platform: number, encoding: number): CmapLookup => {
+        if (cmap === undefined || unkept !== undefined) {
+          return undefined;
+        }
+        const bytes = RANGE_BYTES * cmapRanges(cmap, platform, encoding);
+        if (bytes > 0 && !grow(kept, bytes)) {
+          unkept = doesNotFit('the font program with its cmap subtable lookups', countOf(kept) + bytes, programs);
+          return undefined;
+        }
         try {
-          return cmap === undefined ? undefined : readCmapSubtable(cmap, platform, encoding);
+          return readCmapSubtable(cmap, platform, encoding);
         } catch (error) {
           if (error instanceof ParseError) {
             return undefined;
@@ -694,7 +711,15 @@ export const fontOutlines = (
           throw error;
         }
       };
-      kept.lookups = { windowsUnicode: subtable(3, 1), macRoman: subtable(1, 0), windowsSymbol: subtable(3, 0) };
+      const windowsUnicode = subtable(3, 1);
+      let otherUnicode: CmapLookup;
+      if (windowsUnicode === undefined) {
+        for (const [platform, encoding] of OTHER_UNICODE_SUBTABLES) {
+          otherUnicode ??= subtable(platform, encoding);
+        }
+      }
+      const lookups = { windowsUnicode, otherUnicode, macRoman: subtable(1, 0), windowsSymbol: subtable(3, 0) };
+      kept.lookups = unkept ?? lookups;
     }
     return typeof kept.lookups === 'string' ? { reason: 'not-kept', detail: kept.lookups, offset: undefined } : kept.lookups;
   };

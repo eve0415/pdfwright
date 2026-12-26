@@ -22,6 +22,7 @@ const names = (entries: ReadonlyArray<readonly [string, number]>): SimpleTrueTyp
 // A font with no subtables, no post names and no flags, for the code 0x41.
 const NOTHING = {
   windowsUnicode: undefined,
+  otherUnicode: undefined,
   macRoman: undefined,
   windowsSymbol: undefined,
   postNames: () => undefined,
@@ -290,6 +291,22 @@ describe('where the first way finds no glyph', () => {
       [0x42, 118],
     ]);
     expect(select({ symbolic: true, name: 'A', code: 0x42, windowsSymbol: lookup([]), windowsUnicode })).toBe(117);
+  });
+
+  it('takes the name, then the code, through the other Unicode subtable of a program with no (3, 1) subtable, after both ways and the post names', () => {
+    const otherUnicode = lookup([
+      [0x20_ac, 121],
+      [0x80, 122],
+      [0x81, 123],
+    ]);
+    const euro = { nonsymbolic: true, name: 'Euro', code: 0x80, otherUnicode } as const;
+    expect(select(euro)).toBe(121);
+    expect(select({ ...euro, symbolic: true })).toBe(121);
+    expect(select({ ...euro, name: 'nosuch' })).toBe(122);
+    expect(select({ ...euro, macRoman: lookup([[0xdb, 124]]) })).toBe(124);
+    expect(select({ ...euro, macRoman: lookup([]) })).toBe(121);
+    expect(select({ ...euro, postNames: names([['Euro', 125]]) })).toBe(125);
+    expect(select({ symbolic: true, code: 0x81, otherUnicode })).toBe(123);
   });
 
   it('selects glyph 0, .notdef, when no way finds a glyph', () => {

@@ -386,6 +386,55 @@ describe('a FontFile2 TrueType simple font', () => {
     expect(outlinesOf(simpleFont('TrueType'), fontFile2(4, bytes), 'ABC')).toStrictEqual([TRUE_TYPE_OUTLINES[2], TRUE_TYPE_OUTLINES[3], TRUE_TYPE_OUTLINES[0]]);
   });
 
+  it.each([
+    [3, 10, 12],
+    [0, 6, 12],
+    [0, 4, 12],
+    [0, 3, 4],
+    [0, 2, 6],
+    [0, 1, 4],
+    [0, 0, 4],
+  ] as const)('selects through a (%i, %i) Unicode subtable alone, in a nonsymbolic font by name and in a symbolic one by code', (platform, encoding, format) => {
+    // WinAnsiEncoding names code 0x82 quotesinglbase, U+201A, which the subtable maps; the symbolic font takes 0x82 itself.
+    const bytes = syntheticTrueType({
+      name: 'Test',
+      glyphs: TRUE_TYPE_GLYPHS,
+      characters: [],
+      cmapSubtables: [
+        {
+          platform,
+          encoding,
+          format,
+          mappings:
+            format === 6
+              ? [[0x82, 1]]
+              : [
+                  [0x82, 1],
+                  [0x20_1a, 2],
+                ],
+        },
+      ],
+    });
+    const nonsymbolic = outlinesOf(simpleFont('TrueType', '/Encoding/WinAnsiEncoding'), fontFile2(32, bytes), Uint8Array.of(0x82));
+    expect(nonsymbolic).toStrictEqual([TRUE_TYPE_OUTLINES[format === 6 ? 1 : 2]]);
+    expect(outlinesOf(simpleFont('TrueType'), fontFile2(4, bytes), Uint8Array.of(0x82))).toStrictEqual([TRUE_TYPE_OUTLINES[1]]);
+  });
+
+  it('prefers the (3, 1) subtable to the other Unicode subtables, and among those (3, 10), then (0, 4) and (0, 3)', () => {
+    const subtables = [
+      { platform: 0, encoding: 3, format: 4, mappings: [[0x41, 1]] },
+      { platform: 0, encoding: 4, format: 12, mappings: [[0x41, 2]] },
+      { platform: 3, encoding: 10, format: 12, mappings: [[0x41, 3]] },
+      // It maps B alone, so that a font with it gives A nothing.
+      { platform: 3, encoding: 1, format: 4, mappings: [[0x42, 1]] },
+    ] as const;
+    const drawn = [1, 2, 3, 4].map(count => {
+      const bytes = syntheticTrueType({ name: 'Test', glyphs: TRUE_TYPE_GLYPHS, characters: [], cmapSubtables: subtables.slice(0, count) });
+      return outlinesOf(simpleFont('TrueType', '/Encoding/WinAnsiEncoding'), fontFile2(32, bytes), 'A')[0];
+    });
+    expect(drawn).toStrictEqual([TRUE_TYPE_OUTLINES[1], TRUE_TYPE_OUTLINES[2], TRUE_TYPE_OUTLINES[3], TRUE_TYPE_OUTLINES[0]]);
+  });
+
   it('selects by the post names when no cmap subtable maps the glyph name', () => {
     const bytes = syntheticTrueType({ name: 'Test', glyphs: TRUE_TYPE_GLYPHS, characters: [], cmapSubtables: [], post: { names: [0, 'bar', 'foo', 'baz'] } });
     expect(outlinesOf(simpleFont('TrueType', '/Encoding<</Differences[65/foo/bar/qux]>>'), fontFile2(32, bytes), 'ABC')).toStrictEqual([
