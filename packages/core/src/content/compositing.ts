@@ -3,6 +3,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
 import { nameEquals, numberOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 
 const BLEND_MODE = pdfName('BM').bytes;
 const FILL_ALPHA = pdfName('ca').bytes;
@@ -26,7 +27,12 @@ const isBlend = (name: PdfObject | undefined): boolean => name?.kind === 'name' 
 // ISO 32000-1:2008, Table 58, BM: a name or an array of names.
 const blends = (state: PdfDictionaryEntries, deref: Deref): boolean => {
   const mode = deref(state.get(BLEND_MODE));
-  return mode?.kind === 'array' ? mode.items.some(item => isBlend(deref(item))) : isBlend(mode);
+  if (mode?.kind !== 'array') {
+    return isBlend(mode);
+  }
+  // Content can select one state any number of times.
+  chargeItems(mode.items.length);
+  return mode.items.some(item => isBlend(deref(item)));
 };
 
 const translucent = (state: PdfDictionaryEntries, deref: Deref): boolean =>
@@ -37,7 +43,7 @@ const masked = (state: PdfDictionaryEntries, deref: Deref): boolean => {
   return mask !== undefined && mask.kind !== 'null' && !nameEquals(mask, 'None');
 };
 
-/** What a graphics state parameter dictionary sets that composites (ISO 32000-1:2008, Table 58): a blend mode other than Normal and Compatible, alone or among the names of an array, a constant alpha below 1, or a soft mask other than None. */
+/** What a graphics state parameter dictionary sets that composites (ISO 32000-1:2008, Table 58): a blend mode other than Normal and Compatible, alone or among the names of an array, a constant alpha below 1, or a soft mask other than None. Charges the running operation for each item of a BM array. */
 export const stateCompositing = (state: PdfDictionaryEntries, deref: Deref): Compositing => ({
   blendMode: blends(state, deref),
   alpha: translucent(state, deref),

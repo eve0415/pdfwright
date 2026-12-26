@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
+import { inOperation } from '../testing/inOperation.ts';
 
 import { isSoftMaskedImage, isTransparentState, stateCompositing } from './compositing.ts';
 
@@ -32,7 +33,7 @@ describe('the compositing of a graphics state', () => {
     ['a soft mask dictionary', { SMask: pdfDictionary() }, 'softMask'],
     ['a soft mask that names the null object', { SMask: pdfReference(3, 0) }, undefined],
   ])('is read from %s', (_, state, flag) => {
-    expect([stateCompositing(entries(state), deref), isTransparentState(entries(state), deref)]).toStrictEqual([
+    expect(inOperation(() => [stateCompositing(entries(state), deref), isTransparentState(entries(state), deref)])).toStrictEqual([
       { blendMode: flag === 'blendMode', alpha: flag === 'alpha', softMask: flag === 'softMask' },
       flag !== undefined,
     ]);

@@ -225,6 +225,30 @@ const otherGenerationFonts = (content: string) =>
     { number: 8, body: '<</T 5 0 R>>' },
   ]);
 
+/** One page for each graphics state GS given, all naming one Annots array of `count` references to annotation 6, whose appearance dictionary is object 7, whose 200 states name the form in object 8, which selects GS. */
+const sharing = (states: ReadonlyArray<string>, count: number, form: string, options: LoadOptions = {}) =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: `<</Type/Pages/Kids[${states.map((_, index) => `${String(10 + index)} 0 R`).join(' ')}]/Count ${String(states.length)}>>` },
+          { number: 5, body: `[${Array.from({ length: count }, () => '6 0 R').join(' ')}]` },
+          { number: 6, body: '<</Type/Annot/Subtype/Stamp/Rect[0 0 10 10]/AP 7 0 R>>' },
+          { number: 7, body: `<</N<<${Array.from({ length: 200 }, (_, index) => `/S${String(index)} 8 0 R`).join('')}>>>>` },
+          { number: 8, body: streamBody(`/Subtype/Form/BBox[0 0 10 10]${form}`, '/GS gs 0 0 10 10 re f') },
+          ...states.map((state, index) => ({
+            number: 10 + index,
+            body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/TrimBox[0 0 100 100]/Resources<</ExtGState<</GS<<${state}>>>>>>/Annots 5 0 R>>`,
+          })),
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+    options,
+  );
+
 const grow = ([left, bottom, right, top]: readonly [number, number, number, number], [dl, db, dr, dt]: readonly [number, number, number, number]) =>
   [left - dl, bottom - db, right + dr, top + dt] as const;
 
@@ -1155,6 +1179,46 @@ describe('pdfx page preparation', () => {
       '/Annots[5 0 R]',
     );
     expect(addedGroups(document)).toStrictEqual(groups);
+  });
+
+  describe('annotations that pages share', () => {
+    const opaque = Array.from({ length: 20 }, () => '/ca 1');
+    const ownResources = '/Resources<</ExtGState<</GS<</ca 1>>>>>>';
+
+    it('are read for the first page only when their appearances take no resources from it', () => {
+      // 500 annotations on each of 20 pages, or 200 appearance states for each of 500 annotations, would be charged more than the budget.
+      const document = sharing(opaque, 500, ownResources, { maxProcessedBytes: 500_000 });
+      const parts = internalsOf(document);
+      if (parts === undefined) {
+        throw new Error('document internals are unavailable');
+      }
+      const resolve = vi.spyOn(parts.objects, 'resolve');
+      expect(addedGroups(document)).toStrictEqual([]);
+      expect(resolve.mock.calls.filter(([objectNumber]) => objectNumber === 6)).toHaveLength(500);
+    });
+
+    it('are read for each page, and charged, when an appearance without Resources takes the resources of the page', () => {
+      // ISO 32000-1:2008, 7.8.3: a form without Resources uses "the resource dictionary of the page on which they are used".
+      expect(addedGroups(sharing(['/ca 1', '/ca 0.5', '/ca 1'], 2, ''))).toStrictEqual([1]);
+      const document = sharing(opaque, 500, '', { maxProcessedBytes: 500_000 });
+      const prepare = () => preparePdfX4Pages(document);
+      expect(prepare).toThrow(ResourceLimitError);
+      expect(prepare).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    });
+  });
+
+  it('charges the names of a blend mode array each time content selects its state', () => {
+    // 1,000 names at 128 bytes for each of 10 selections.
+    const document = single(
+      '<</ExtGState<</GS 5 0 R>>>>',
+      streamBody('', '/GS gs '.repeat(10)),
+      [{ number: 5, body: `<</BM[${'/Normal'.repeat(1000)}]>>` }],
+      '',
+      { maxProcessedBytes: 1_000_000 },
+    );
+    const prepare = () => preparePdfX4Pages(document);
+    expect(prepare).toThrow(ResourceLimitError);
+    expect(prepare).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   it('refuses an appearance stream without Subtype whose content cannot be decoded', () => {

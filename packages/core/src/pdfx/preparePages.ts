@@ -16,6 +16,7 @@ import { pt } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { dictionaryOf, latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries, pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 
 /** Adds the default TrimBox when a page has neither TrimBox nor ArtBox by default; `refuse` instead raises ValidationError without a reason under ISO 32000-1:2008, 14.11.2 and Table 30. */
 export interface PdfX4PageOptions {
@@ -183,12 +184,25 @@ class TransparencyScan {
   private readonly charProcsUses = new Map<string, ReadonlyArray<Use>>();
   private readonly reading = new Set<string>();
   private readonly deref = (value: PdfDirectObject | undefined): PdfObject | undefined => this.internals.objects.deref(value);
+  // The appearance subdictionaries read, by their entries, which several annotations can name through one AP dictionary.
+  private readonly subdictionaries = new Set<PdfDictionaryEntries>();
+  private pageUsed = false;
   private steps = 0;
   private depth = 0;
 
   constructor(internals: DocumentInternals, page: PdfDictionaryEntries) {
     this.internals = internals;
     this.page = page;
+  }
+
+  /** Whether anything read so far took its resources from the page, so that another page could give it other ones. */
+  get usedPageResources(): boolean {
+    return this.pageUsed;
+  }
+
+  private pageResources(): PdfDictionaryEntries {
+    this.pageUsed = true;
+    return this.page;
   }
 
   private enter(): void {
@@ -335,7 +349,7 @@ class TransparencyScan {
       return true;
     }
     // ISO 32000-1:2008, 7.8.3: a form written without Resources takes its resources from "the resource dictionary of the page on which they are used".
-    const resources = entriesOf(this.internals, object.dictionary.get(key('Resources'))) ?? this.page;
+    const resources = entriesOf(this.internals, object.dictionary.get(key('Resources'))) ?? this.pageResources();
     const bytes = decodedBytes(this.internals, object);
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be read: ${bytes}`, 'unreadable-resource');
@@ -365,7 +379,7 @@ class TransparencyScan {
       return false;
     }
     // A tiling pattern written without Resources is read with the page's, as a form is, so that what it finds does not depend on which content stream paints it first.
-    const resources = entriesOf(this.internals, entries.get(key('Resources'))) ?? this.page;
+    const resources = entriesOf(this.internals, entries.get(key('Resources'))) ?? this.pageResources();
     const bytes = decodedBytes(this.internals, pattern);
     if (typeof bytes === 'string') {
       throw new ValidationError(`pattern content cannot be read: ${bytes}`, 'unreadable-resource');
@@ -407,7 +421,7 @@ class TransparencyScan {
     // ISO 32000-1:2008, 9.6.5: each CharProcs entry is a glyph procedure, a content stream; Table 112, Resources: "If any glyph descriptions refer to named resources but this dictionary is absent, the names shall be looked up in the resource dictionary of the page on which the font is used."
     const ownValue = font.get(key('Resources'));
     const own = entriesOf(this.internals, ownValue);
-    const resources = own ?? this.page;
+    const resources = own ?? this.pageResources();
     // A glyph procedure that fonts with different Resources share is read once with each; a direct Resources or CharProcs dictionary is known by its entries, so that one parsed again, as when a glyph selects its own font, is not read again.
     // A reference that names no dictionary, such as one to another generation read as null, leaves the page's Resources in use, so it is keyed as the page.
     let scope = 'page';
@@ -499,9 +513,11 @@ class TransparencyScan {
       this.seen.add(text);
     }
     const object = this.internals.objects.deref(value);
-    if (object?.kind !== 'dictionary') {
+    if (object?.kind !== 'dictionary' || this.subdictionaries.has(object.entries)) {
       return false;
     }
+    this.subdictionaries.add(object.entries);
+    chargeItems(object.entries.size);
     this.enter();
     this.stack.push({ kind: 'appearance', children: object.entries.entries(), nests: true, done: undefined });
     return false;
@@ -512,6 +528,7 @@ class TransparencyScan {
     if (annots?.kind !== 'array') {
       return false;
     }
+    chargeItems(annots.items.length);
     for (const item of annots.items) {
       const annotation = entriesOf(this.internals, item);
       const appearances = entriesOf(this.internals, annotation?.get(key('AP')));
@@ -562,7 +579,14 @@ class TransparencyScan {
   }
 }
 
-const pageUsesTransparency = (document: LoadedDocument, internals: DocumentInternals, pageIndex: number): boolean => {
+interface PageScan {
+  readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
+  /** The indirect Annots arrays, by reference, that are opaque on every page, since nothing they show took its resources from the page. */
+  readonly opaqueAnnots: Set<string>;
+}
+
+const pageUsesTransparency = ({ document, internals, opaqueAnnots }: PageScan, pageIndex: number): boolean => {
   const page = document.page(pageIndex);
   const object = document.get(page.reference);
   if (object.kind !== 'dictionary') {
@@ -583,7 +607,21 @@ const pageUsesTransparency = (document: LoadedDocument, internals: DocumentInter
   }
   const resources = page.resources();
   const scan = new TransparencyScan(internals, resources);
-  return scan.operations(content.streams, resources) || scan.annotations(object.entries.get(key('Annots')));
+  if (scan.operations(content.streams, resources)) {
+    return true;
+  }
+  const annots = object.entries.get(key('Annots'));
+  const shared = annots?.kind === 'reference' ? referenceKey(annots) : undefined;
+  if (shared !== undefined && opaqueAnnots.has(shared)) {
+    return false;
+  }
+  if (scan.annotations(annots)) {
+    return true;
+  }
+  if (shared !== undefined && !scan.usedPageResources) {
+    opaqueAnnots.add(shared);
+  }
+  return false;
 };
 
 const scale = 10 ** DEFAULT_FRACTION_DIGITS;
@@ -635,6 +673,8 @@ export const preparePdfX4Pages = (document: LoadedDocument, options: PdfX4PageOp
 const preparePages = (document: LoadedDocument, internals: DocumentInternals, options: PdfX4PageOptions): PdfX4PageChange => {
   const trim = new Map<number, readonly [number, number, number, number]>();
   const groups: Array<number> = [];
+  // Every page is read before the first edit, so what one page finds of a shared Annots array holds for the next.
+  const scan: PageScan = { document, internals, opaqueAnnots: new Set() };
   for (let index = 0; index < document.pageCount; index++) {
     const page = document.page(index);
     const boxes = page.boxes();
@@ -648,7 +688,7 @@ const preparePages = (document: LoadedDocument, internals: DocumentInternals, op
     if (owner.kind !== 'dictionary') {
       throw new ValidationError('page is not a dictionary', 'unreadable-resource');
     }
-    if (!owner.entries.has(key('Group')) && pageUsesTransparency(document, internals, index)) {
+    if (!owner.entries.has(key('Group')) && pageUsesTransparency(scan, index)) {
       groups.push(index);
     }
   }
