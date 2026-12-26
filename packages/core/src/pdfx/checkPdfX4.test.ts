@@ -606,7 +606,17 @@ describe('pdfx structural checker', () => {
       ['holds a number that names another generation', '/TrimBox[0 0 7 1 R 3]', 'not-checked', /could not be read: reference 7 1 R/],
       ['names an object that does not parse', '/TrimBox 8 0 R', 'not-checked', /could not be read: unterminated/],
       ['is right beside a UserUnit that names another generation', '/TrimBox[0 0 3 3]/UserUnit 7 1 R', 'passed', /inside/],
-    ])('checks a box that %s', (_, page, status, detail) => {
+      ['holds a string beside a number that names another generation', '/TrimBox[7 1 R 0 (a) 3]', 'violation', /malformed: the TrimBox of page 3 0 R\[2\]/],
+      ['is malformed beside a box that names another generation', '/TrimBox[0 0 (a) 3]/ArtBox 7 1 R', 'violation', /malformed: the TrimBox of page 3 0 R\[2\]/],
+      ['is missing beside a CropBox that names another generation', '/CropBox 7 1 R', 'violation', /either TrimBox or ArtBox/],
+      ['stands beside an ArtBox and a BleedBox that names another generation', '/TrimBox[0 0 3 3]/ArtBox[0 0 3 3]/BleedBox 7 1 R', 'violation', /not both/],
+      ['stands beside an ArtBox whose number names another generation', '/TrimBox[0 0 3 3]/ArtBox[0 0 7 1 R 3]', 'violation', /not both/],
+      ['leaves MediaBox beside a BleedBox that names another generation', '/TrimBox[0 0 200 200]/BleedBox 7 1 R', 'violation', /beyond MediaBox/],
+      ['leaves BleedBox beside a MediaBox that names another generation', '/MediaBox 7 1 R/BleedBox[0 0 3 3]/TrimBox[0 0 3 4]', 'violation', /beyond BleedBox/],
+      ['leaves CropBox beside a TrimBox that names another generation', '/CropBox[0 0 3 3]/ArtBox[0 0 3 4]/TrimBox 7 1 R', 'violation', /beyond CropBox/],
+      ['is right beside an ArtBox that names another generation', '/TrimBox[0 0 3 3]/ArtBox 7 1 R', 'not-checked', /could not be read: reference 7 1 R/],
+      ['is right beside a BleedBox that names another generation', '/TrimBox[0 0 3 3]/BleedBox 7 1 R', 'not-checked', /could not be read: reference 7 1 R/],
+    ])('checks a page whose box %s', (_, page, status, detail) => {
       const document = raw({
         page: `${page}/Resources<<>>`,
         extra: [

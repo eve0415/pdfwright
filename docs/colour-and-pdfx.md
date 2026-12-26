@@ -347,7 +347,7 @@ The checker reports `not-checked` for:
 
 ISO 15930-7:2010, clause 6 sets these requirements, and the checker does not implement them.
 
-An entry that cannot be read, such as a reference to another generation or an object that does not parse, leaves only the rules that need it `not-checked`, and a violation found elsewhere is still reported. A page box that is read but is not an array of four numbers is an `X4-BOXES` violation.
+An entry that cannot be read, such as a reference to another generation or an object that does not parse, leaves only the rules that need it `not-checked`, and a violation found elsewhere is still reported. A page box that is read but is not an array of four numbers is an `X4-BOXES` violation. Each box of a page is read by itself, so one that cannot be read leaves the rule `not-checked` only when the others show no violation.
 
 These rules also report `not-checked` in the following cases:
 

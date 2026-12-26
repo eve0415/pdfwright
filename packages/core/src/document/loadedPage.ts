@@ -147,7 +147,7 @@ export const numberValue = (value: PdfObject | undefined, where: string): number
 };
 
 // ISO 32000-1:2008, 7.9.5: "A rectangle shall be written as an array of four numbers giving the coordinates of a pair of diagonally opposite corners." Rectangles are normalised, as its NOTE says readers should be prepared to do.
-export const readPageRectangle = (resolver: ObjectResolver, value: PdfDirectObject, where: string): EffectiveBox['rect'] => {
+export const readPageRectangle = (resolver: Pick<ObjectResolver, 'deref'>, value: PdfDirectObject, where: string): EffectiveBox['rect'] => {
   const array = resolver.deref(value);
   if (array?.kind !== 'array' || array.items.length !== 4) {
     throw new ParseError(`${where} is not an array of four numbers`, 0);
@@ -279,6 +279,16 @@ export const inherited = (
   return settle(inheritance);
 };
 
+/** The box a page sets, or for a MediaBox or CropBox the one it inherits, as written; undefined when it sets none, so that the Table 30 default applies. BleedBox, TrimBox and ArtBox are not inheritable. */
+export const statedBox = (resolver: ObjectResolver, entry: PageEntry, name: BoxName): Found | undefined => {
+  const key = pdfName(name).bytes;
+  if (name === 'MediaBox' || name === 'CropBox') {
+    return inherited(resolver, entry, { key });
+  }
+  const value = dictionaryOf(resolver, entry.reference).get(key);
+  return present(resolver, value) ? { value } : undefined;
+};
+
 const effectiveBox = (resolver: ObjectResolver, found: Found, where: string): EffectiveBox => {
   const corners = readPageRectangle(resolver, found.value, where);
   return found.from === undefined ? { rect: corners, explicit: true } : { rect: corners, explicit: true, inheritedFrom: { ...found.from } };
@@ -302,10 +312,8 @@ const cropBoxOf = (resolver: ObjectResolver, entry: PageEntry, mediaBox: Effecti
 
 // Table 30, BleedBox, TrimBox and ArtBox: "Default value: the value of CropBox". Those three are not inheritable.
 const productionBoxOf = (resolver: ObjectResolver, entry: PageEntry, name: 'BleedBox' | 'TrimBox' | 'ArtBox', cropBox: EffectiveBox): EffectiveBox => {
-  const value = dictionaryOf(resolver, entry.reference).get(pdfName(name).bytes);
-  return present(resolver, value)
-    ? effectiveBox(resolver, { value }, `the ${name} of page ${label(entry.reference)}`)
-    : { rect: [...cropBox.rect], explicit: false };
+  const own = statedBox(resolver, entry, name);
+  return own === undefined ? { rect: [...cropBox.rect], explicit: false } : effectiveBox(resolver, own, `the ${name} of page ${label(entry.reference)}`);
 };
 
 const userUnitOf = (resolver: ObjectResolver, entry: PageEntry): number => {
@@ -317,9 +325,9 @@ const userUnitOf = (resolver: ObjectResolver, entry: PageEntry): number => {
 export const effectivePageBox = (resolver: ObjectResolver, entry: PageEntry, name: BoxName, knownMediaBox?: EffectiveBox): EffectiveBox => {
   // A BleedBox, TrimBox or ArtBox of the page's own needs neither the CropBox nor the MediaBox.
   if (name !== 'MediaBox' && name !== 'CropBox') {
-    const value = dictionaryOf(resolver, entry.reference).get(pdfName(name).bytes);
-    if (present(resolver, value)) {
-      return effectiveBox(resolver, { value }, `the ${name} of page ${label(entry.reference)}`);
+    const own = statedBox(resolver, entry, name);
+    if (own !== undefined) {
+      return effectiveBox(resolver, own, `the ${name} of page ${label(entry.reference)}`);
     }
   }
   const mediaBox = knownMediaBox ?? mediaBoxOf(resolver, entry);

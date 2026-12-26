@@ -1,6 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { BoxName, EffectiveBox, ObjectResolver } from '../document/loadedPage.ts';
+import type { BoxName, EffectiveBox, Found, ObjectResolver } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { DocumentMetadata } from '../metadata/readMetadata.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -12,7 +12,7 @@ import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
-import { effectiveBoxes, effectivePageBox, inherited } from '../document/loadedPage.ts';
+import { readPageRectangle, statedBox } from '../document/loadedPage.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -97,6 +97,8 @@ const resolvedText = (context: Context, entries: PdfDictionaryEntries, name: str
   return textOf(context.internals.objects.deref(stored), context.version);
 };
 
+const unreadObject = (error: Error): Outcome => unchecked(`an object this rule needs could not be read: ${error.message}`);
+
 // What `run` decides, or not-checked when an object it needs cannot be read, such as one a reference names by another generation; a budget running out ends the check.
 const unlessUnreadable = (run: () => Outcome): Outcome => {
   try {
@@ -105,7 +107,7 @@ const unlessUnreadable = (run: () => Outcome): Outcome => {
     if (!isUnreadableObject(error)) {
       throw error;
     }
-    return unchecked(`an object this rule needs could not be read: ${error.message}`);
+    return unreadObject(error);
   }
 };
 
@@ -221,71 +223,95 @@ const within = (inner: ReadonlyArray<number>, outer: ReadonlyArray<number>): boo
 
 const boxesPassed = passed('each page has one print-area box inside its media, bleed and crop boxes');
 
-// The boxes of a page, read by themselves when a Rotate or UserUnit that cannot be read would hide them.
-const boxesOf = (objects: ObjectResolver, page: PageEntry): Readonly<Record<BoxName, EffectiveBox>> => {
+type Rectangle = EffectiveBox['rect'];
+
+/** One box of a page, read by itself: a rectangle only when all of it could be read. */
+interface PageBox {
+  readonly name: BoxName;
+  /** Whether the page has the box, undefined when that cannot be read. */
+  readonly stated: boolean | undefined;
+  readonly rect?: Rectangle;
+  /** Why the box is wrong, whatever the objects it names that cannot be read hold. */
+  readonly malformed?: string;
+  /** What reading an object the box needs threw. */
+  readonly unread?: Error;
+}
+
+const readPageBox = (objects: ObjectResolver, page: PageEntry, name: BoxName): PageBox => {
+  const where = `page ${String(page.reference.objectNumber)} ${String(page.reference.generation)} R`;
+  let found: Found | undefined;
   try {
-    return effectiveBoxes(objects, page);
+    found = statedBox(objects, page, name);
   } catch (error: unknown) {
     if (!isUnreadableObject(error)) {
       throw error;
     }
+    return { name, stated: undefined, unread: error };
   }
-  const media = effectivePageBox(objects, page, 'MediaBox');
-  const box = (name: BoxName): EffectiveBox => effectivePageBox(objects, page, name, media);
-  return { MediaBox: media, CropBox: box('CropBox'), BleedBox: box('BleedBox'), TrimBox: box('TrimBox'), ArtBox: box('ArtBox') };
+  if (found === undefined) {
+    // ISO 32000-1:2008, 7.7.3.3, Table 30, MediaBox: "(Required; inheritable)".
+    return name === 'MediaBox' ? { name, stated: false, malformed: `${where} has no MediaBox, on itself or on an ancestor` } : { name, stated: false };
+  }
+  let unread: Error | undefined;
+  // A number that cannot be read stands as 0, so that an item after it that is no number is still found.
+  const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => {
+    try {
+      return objects.deref(value);
+    } catch (error: unknown) {
+      if (!isUnreadableObject(error)) {
+        throw error;
+      }
+      unread ??= error;
+      return { kind: 'integer', value: 0 };
+    }
+  };
+  try {
+    const rect = readPageRectangle({ deref }, found.value, `the ${name} of ${where}`);
+    return unread === undefined ? { name, stated: true, rect } : { name, stated: true, unread };
+  } catch (error: unknown) {
+    if (!isUnreadableObject(error)) {
+      throw error;
+    }
+    return { name, stated: true, malformed: error.message };
+  }
 };
 
-// Throws what reading an object that a box of the page names throws, so that a box whose value is wrong is told from one whose value is unknown.
-const readBoxObjects = (objects: ObjectResolver, page: PageEntry): void => {
-  for (const name of ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox']) {
-    const box = objects.deref(inherited(objects, page, { key: key(name) })?.value);
-    // ISO 32000-1:2008, 7.9.5: a rectangle is an array of four numbers, so no item of a longer array is read.
-    if (box?.kind === 'array' && box.items.length === 4) {
-      for (const item of box.items) {
-        objects.deref(item);
+// What the boxes that can be read decide, and not-checked when they decide nothing and another cannot be read.
+const pageBoxes = (objects: ObjectResolver, page: PageEntry, location: string): Outcome => {
+  const media = readPageBox(objects, page, 'MediaBox');
+  const crop = readPageBox(objects, page, 'CropBox');
+  const bleed = readPageBox(objects, page, 'BleedBox');
+  const trim = readPageBox(objects, page, 'TrimBox');
+  const art = readPageBox(objects, page, 'ArtBox');
+  const boxes = [media, crop, bleed, trim, art];
+  const malformed = boxes.find(box => box.malformed !== undefined)?.malformed;
+  if (malformed !== undefined) {
+    return violation(`a page box is missing or malformed: ${malformed}`, location);
+  }
+  if (trim.stated !== undefined && trim.stated === art.stated) {
+    return violation('page needs either TrimBox or ArtBox, but not both', location);
+  }
+  for (const outer of [media, bleed, crop]) {
+    for (const { rect } of [trim, art]) {
+      if (rect !== undefined && outer.rect !== undefined && !within(rect, outer.rect)) {
+        return violation(`print-area box extends beyond ${outer.name}`, location);
       }
     }
   }
-};
-
-const pageBoxes = (objects: ObjectResolver, page: PageEntry, location: string): Outcome => {
-  let boxes: Readonly<Record<BoxName, EffectiveBox>>;
-  try {
-    boxes = boxesOf(objects, page);
-  } catch (error: unknown) {
-    if (!isUnreadableObject(error)) {
-      throw error;
-    }
-    readBoxObjects(objects, page);
-    return violation(`a page box is missing or malformed: ${error.message}`, location);
-  }
-  const print = boxes.TrimBox.explicit ? boxes.TrimBox : boxes.ArtBox;
-  if (boxes.TrimBox.explicit === boxes.ArtBox.explicit) {
-    return violation('page needs either TrimBox or ArtBox, but not both', location);
-  }
-  if (!within(print.rect, boxes.MediaBox.rect)) {
-    return violation('print-area box extends beyond MediaBox', location);
-  }
-  if (boxes.BleedBox.explicit && !within(print.rect, boxes.BleedBox.rect)) {
-    return violation('print-area box extends beyond BleedBox', location);
-  }
-  if (boxes.CropBox.explicit && !within(print.rect, boxes.CropBox.rect)) {
-    return violation('print-area box extends beyond CropBox', location);
-  }
-  return boxesPassed;
+  const unread = boxes.find(box => box.unread !== undefined)?.unread;
+  return unread === undefined ? boxesPassed : { ...unreadObject(unread), location };
 };
 
 // The first page that violates the rule decides it, else the first whose boxes cannot be read.
 const checkBoxes: Check = context => {
   let result = boxesPassed;
   for (const [index, page] of context.internals.pages.entries()) {
-    const location = `page ${String(index)}`;
-    const outcome = unlessUnreadable(() => pageBoxes(context.internals.objects, page, location));
+    const outcome = pageBoxes(context.internals.objects, page, `page ${String(index)}`);
     if (outcome.status === 'violation') {
       return outcome;
     }
     if (outcome.status === 'not-checked' && result.status === 'passed') {
-      result = { ...outcome, location };
+      result = outcome;
     }
   }
   return result;
