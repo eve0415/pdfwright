@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { loadDocument } from '../document/loadDocument.ts';
-import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { textPdfBytes } from '../testing/textPdf.ts';
+import { loadDocument } from '../../document/loadDocument.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { renderPage } from '../renderPage.ts';
 
-import { renderPage } from './renderPage.ts';
 import { renderInLittleMemory } from './smallMemoryExample.ts';
 
 const PAPER = [255, 255, 255, 255];

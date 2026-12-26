@@ -1,11 +1,11 @@
-import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { TestPage } from '../testing/textPdf.ts';
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { TestPage } from '../../testing/textPdf.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
-import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
-import { textPdfBytes } from '../testing/textPdf.ts';
+import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { checkProof } from './proofExample.ts';
 

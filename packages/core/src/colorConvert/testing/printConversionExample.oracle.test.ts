@@ -4,12 +4,12 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { runTool } from '../../../../scripts/readerOracle.ts';
-import { pdfDate } from '../date/pdfDate.ts';
-import { loadDocument } from '../document/loadDocument.ts';
-import { pdfName, pdfReference } from '../object/pdfObject.ts';
-import { checkPdfX4 } from '../pdfx/checkPdfX4.ts';
-import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { runTool } from '../../../../../scripts/readerOracle.ts';
+import { pdfDate } from '../../date/pdfDate.ts';
+import { loadDocument } from '../../document/loadDocument.ts';
+import { pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { checkPdfX4 } from '../../pdfx/checkPdfX4.ts';
+import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 
 import { preparePrintPdf } from './printConversionExample.ts';
 
@@ -50,8 +50,8 @@ const printPdf = (jpeg: Uint8Array): Uint8Array =>
 describe('print conversion example', () => {
   it('transcodes a JPEG and streams a PDF/X-marked save', async () => {
     const jpeg = await generatedJpeg();
-    const sourceRgbProfile = Uint8Array.from(await readFile(new URL('../../../../tests/fixtures/icc/sRGB.icm', import.meta.url)));
-    const outputProfile = Uint8Array.from(await readFile(new URL('../../../../tests/fixtures/icc/fogra28l.icc', import.meta.url)));
+    const sourceRgbProfile = Uint8Array.from(await readFile(new URL('../../../../../tests/fixtures/icc/sRGB.icm', import.meta.url)));
+    const outputProfile = Uint8Array.from(await readFile(new URL('../../../../../tests/fixtures/icc/fogra28l.icc', import.meta.url)));
     const result = preparePrintPdf({
       input: printPdf(jpeg),
       sourceRgbProfile,

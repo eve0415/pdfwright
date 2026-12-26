@@ -1,13 +1,13 @@
-import type { RenderedPage } from './renderPage.ts';
+import type { RenderedPage } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { loadDocument } from '../document/loadDocument.ts';
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
+import { loadDocument } from '../../document/loadDocument.ts';
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
+import { renderPage } from '../renderPage.ts';
 
 import { renderFromFile } from './randomAccessExample.ts';
-import { renderPage } from './renderPage.ts';
 
 // A 20 by 10 point page, blue on the left half and red on the right, whose content runs past the first MiB of the file.
 const { bytes } = buildPdf([

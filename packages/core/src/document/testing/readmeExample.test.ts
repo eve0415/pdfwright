@@ -1,16 +1,16 @@
-import type { PdfObject } from '../object/pdfObject.ts';
-import type { LoadedDocument } from './loadDocument.ts';
+import type { PdfObject } from '../../object/pdfObject.ts';
+import type { LoadedDocument } from '../loadDocument.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { inflateZlib } from '../flate/inflate.ts';
-import { listColorants } from '../inspect/colorants/listColorants.ts';
-import { formatLength, mm } from '../length/length.ts';
-import { pdfName } from '../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
-import { latin1Text } from '../testing/pdfBuilder.ts';
+import { inflateZlib } from '../../flate/inflate.ts';
+import { listColorants } from '../../inspect/colorants/listColorants.ts';
+import { formatLength, mm } from '../../length/length.ts';
+import { pdfName } from '../../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../../object/streamBytes.ts';
+import { latin1Text } from '../../testing/pdfBuilder.ts';
+import { loadDocument } from '../loadDocument.ts';
 
-import { loadDocument } from './loadDocument.ts';
 import { writePrintPage } from './readmeExample.ts';
 
 const corners = (values: ReadonlyArray<number>): Array<number> => values.map(value => Number(formatLength(mm(value), 5)));

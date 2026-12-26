@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 
 import { smallMemoryLoadOptions, smallMemoryRenderOptions } from './smallMemoryExample.ts';
 
-const REPO = path.join(import.meta.dirname, '../../../..');
+const REPO = path.join(import.meta.dirname, '../../../../..');
 
 /** What drawing one page under one option set gave: its size, a digest of its pixels and its warnings, or the error it threw. */
 type PageOutcome =

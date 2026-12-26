@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { decodePng, pngToRgba8 } from '../png/decodePng.ts';
-import { textPdfBytes } from '../testing/textPdf.ts';
+import { decodePng, pngToRgba8 } from '../../png/decodePng.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { previewPage } from './renderExample.ts';
 

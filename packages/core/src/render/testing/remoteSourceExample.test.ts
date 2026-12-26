@@ -1,14 +1,14 @@
-import type { RandomAccessSource } from '../parse/sourcePages.ts';
-import type { RenderWarning } from './renderWarnings.ts';
+import type { RandomAccessSource } from '../../parse/sourcePages.ts';
+import type { RenderWarning } from '../renderWarnings.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { loadDocument } from '../document/loadDocument.ts';
-import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
+import { loadDocument } from '../../document/loadDocument.ts';
+import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
+import { renderPage } from '../renderPage.ts';
 
 import { CacheFullError, renderRemotePage } from './remoteSourceExample.ts';
-import { renderPage } from './renderPage.ts';
 
 const CHUNK = 4096;
 const SIZE = { size: { kind: 'resolution', pixelsPerInch: 72 } } as const;
