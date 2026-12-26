@@ -107,6 +107,7 @@
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
  * They include loading a file in which three sections name one cross-reference stream with XRefStm, which is read once, each entry it lists charged the 17 bytes it is held in.
  * They include `listFonts` and `listColorants` of a page whose forms share its XObject and Font dictionaries and whose annotations share one dictionary of appearance states, each shared category walked once and each state charged for each annotation.
+ * They include `convertToCmyk` of a page whose forms share its resource categories, each gone through once in each pass, and its image and shading read again beside another ColorSpace dictionary.
  * They include a full save, read with `toBytes`, of a file of classic tables that leaves 4,996 object numbers unused, each charged for its entry.
  */
-export const CHARGE_REVISION: number = 96;
+export const CHARGE_REVISION: number = 97;

@@ -108,6 +108,7 @@ const expectedInputs = {
   sharedHybridSource: '175ca9e402c463b9aafb0ca0169b19e37e38d09ddcbcb0055090a67b1f323338',
   unusedTableSource: '0f11283c3ea64c8b55a1a996abc96d9a94f25cf8f6db13ee6dc1ad275b9ddb34',
   sharedCategoriesSource: 'ec8f4f8c95646320b4513202e883d19f7ba98ee4e45488560074abac14bbd1d1',
+  conversionCategoriesSource: '142d3bcc8ee8c9c0cb0f64db63024a78de24b3be695452f56a12e874984e1d5f',
   xrefLengthSource: '45894e69bc9e85aa05b56c3ff8ca5c7e08c0bbee4a3aa98fa57d4a338210d335',
   longStringSource: '97659a6bac6736dbd0d45fee2df67c1b758734a2212d949e7ef448fe718eef97',
   heldLoadSource: 'd70a38d0ec9ebb569c54be675b10b83578cdcc9e9ae5b4525ccbc04ec09dfaa9',
@@ -1581,6 +1582,38 @@ const sharedCategoriesSource = (): Uint8Array<ArrayBuffer> => {
         { number: 9, body: '<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' },
         ...forms,
         { number: 13, body: '<</A 10 0 R/B 11 0 R/C 12 0 R>>' },
+      ],
+    },
+  ]).bytes;
+};
+
+const formNaming = (number: number, resources: string): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<${resources}>>`, ''),
+});
+
+// A page and two forms that share their XObject, Pattern, Font and ColorSpace dictionaries, and a third form that shares the first beside a ColorSpace and a Shading dictionary of its own; the shared ones name an RGB image and a shading pattern.
+const conversionCategoriesSource = (): Uint8Array<ArrayBuffer> => {
+  const shared = '/XObject 8 0 R/Pattern 9 0 R/Font 14 0 R/ColorSpace 15 0 R';
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        ...PLAIN_PAGE.slice(0, 2),
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/Resources<<${shared}>>>>` },
+        { number: 8, body: '<</A 10 0 R/B 11 0 R/C 12 0 R/I 13 0 R>>' },
+        { number: 9, body: '<</P 16 0 R>>' },
+        formNaming(10, shared),
+        formNaming(11, shared),
+        formNaming(12, '/XObject 8 0 R/ColorSpace 18 0 R/Shading 19 0 R'),
+        { number: 13, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB', 'abc') },
+        { number: 14, body: '<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' },
+        { number: 15, body: '<</K/DeviceCMYK>>' },
+        { number: 16, body: '<</PatternType 2/Shading 17 0 R>>' },
+        { number: 17, body: '<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>>>>' },
+        { number: 18, body: '<</K/DeviceCMYK>>' },
+        { number: 19, body: '<</S 17 0 R>>' },
       ],
     },
   ]).bytes;
@@ -3857,6 +3890,7 @@ const inputs = {
   sharedHybridSource: sharedHybridSource(),
   unusedTableSource: unusedTableSource(),
   sharedCategoriesSource: sharedCategoriesSource(),
+  conversionCategoriesSource: conversionCategoriesSource(),
   xrefLengthSource: xrefLengthSource(),
   longStringSource: longStringSource(),
   heldLoadSource: heldLoadSource(),
@@ -5398,6 +5432,7 @@ const chargeMeasurements = () => {
         expect(placePage(document, document, 0).placement.optionalContent.groups.map(group => group.name)).toStrictEqual(['A']);
       }),
     'convertToCmyk.paints': () => charged(paints, document => convertToCmyk(document, conversionOptions)),
+    'convertToCmyk.sharedCategories': () => charged(inputs.conversionCategoriesSource, document => convertToCmyk(document, conversionOptions)),
     // A second conversion of the same document reads the profiles the first one read, so whether those reads are charged again is pinned here.
     'convertToCmyk.secondCall': () =>
       chargedOn(() => {
