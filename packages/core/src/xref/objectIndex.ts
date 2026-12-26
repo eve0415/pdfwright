@@ -7,7 +7,7 @@ import { currentMeter } from '../operation/operation.ts';
 import { DEFAULT_LEX_LIMITS, Lexer, isTokenLimit } from '../parse/lexer.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
 
-import { loadHolders, XREF_ENTRY_BYTES } from './loadHeld.ts';
+import { loadHolders } from './loadHeld.ts';
 import { MAX_GENERATION } from './xrefSection.ts';
 
 export const ABSENT = 0;
@@ -120,6 +120,12 @@ export class XrefEntries {
 // The layout the index takes: numbering that is dense enough is indexed directly by object number.
 const isDense = (size: number, entries: number): boolean => size <= 4 * entries + 1024;
 
+// The bytes an object number takes in the lists a sparse index is built from and searched by.
+const NUMBER_BYTES = 4;
+
+// The bytes each slot of an index is counted at: 13 for its type, location and generation, 1 more once header checks are deferred, rounded up (docs/rendering.md, Limits), and its object number where numbering is sparse.
+const slotBytes = (dense: boolean): number => (dense ? 16 : 16 + NUMBER_BYTES);
+
 /**
  * The merged cross-reference information, one entry per object number, in typed arrays.
  * Numbering that is dense enough is indexed directly by object number; sparse numbering keeps sorted arrays searched by binary search, so one object numbered 50,000,000 does not allocate for every number below it.
@@ -154,8 +160,9 @@ export class ObjectIndex {
     }
     const size = highest + 1;
     // A bounded load counts the index before it is allocated, at the figure every later call counts it at.
-    loadHolders()?.index.reserve(XREF_ENTRY_BYTES * size);
+    const held = loadHolders()?.index;
     if (isDense(size, total)) {
+      held?.reserve(slotBytes(true) * size);
       const index = new ObjectIndex(size, undefined, size);
       for (const table of tables) {
         for (let row = 0; row < table.count; row++) {
@@ -165,6 +172,7 @@ export class ObjectIndex {
       return index;
     }
     // The distinct object numbers, sorted, are the slots; each entry then fills its number's slot unless an earlier entry did.
+    held?.reserve(NUMBER_BYTES * total);
     const all = allocate(Uint32Array, total, 'the object numbers of the cross-reference entries');
     let position = 0;
     for (const table of tables) {
@@ -179,6 +187,7 @@ export class ObjectIndex {
         all[distinct++] = number;
       }
     }
+    held?.reserve(slotBytes(false) * distinct);
     const numbers = allocate(Uint32Array, distinct, 'the object numbers of the cross-reference index');
     numbers.set(all.subarray(0, distinct));
     const index = new ObjectIndex(size, numbers, distinct);
@@ -187,6 +196,7 @@ export class ObjectIndex {
         index.fill(index.slot(table.objectNumber(row)), table.type(row), table.location(row), table.generation(row), shift);
       }
     }
+    held?.release(NUMBER_BYTES * total);
     return index;
   }
 
@@ -200,8 +210,9 @@ export class ObjectIndex {
 
   /** An empty index for `count` entries whose object numbers are below `size`, which `append` fills in increasing order of object number. */
   static ascending(size: number, count: number): ObjectIndex {
-    loadHolders()?.index.reserve(XREF_ENTRY_BYTES * size);
-    return isDense(size, count)
+    const dense = isDense(size, count);
+    loadHolders()?.index.reserve(slotBytes(dense) * (dense ? size : count));
+    return dense
       ? new ObjectIndex(size, undefined, size)
       : new ObjectIndex(size, allocate(Uint32Array, count, 'the object numbers of the cross-reference index'), count);
   }
@@ -218,6 +229,11 @@ export class ObjectIndex {
 
   get dense(): boolean {
     return this.numbers === undefined;
+  }
+
+  /** The bytes a bounded load and every bounded call count the index at: 16 for each object number below `size` where numbering is dense, and 20 for each number with an entry where it is sparse. */
+  get heldBytes(): number {
+    return slotBytes(this.dense) * this.types.length;
   }
 
   private fill(slot: number, type: EntryType, location: number, generation: number, shift: number): void {

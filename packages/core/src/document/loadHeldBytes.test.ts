@@ -7,8 +7,10 @@ import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
-import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
+import { documentHolders } from './documentHeld.ts';
+import { internalsOf } from './documentInternals.ts';
 import { loadDocument, loadDocumentHeld } from './loadDocument.ts';
 
 // A bound no load here comes near, so that the ledger refuses nothing and its holders take through it.
@@ -23,6 +25,15 @@ const objects = (count: number): Array<TestObject> => [
 
 // A classic table of 259 entries, objects 0 to 258 (ISO 32000-1:2008, 7.5.4), so that its columns grow from room for 256 entries to room for 512 for the last three, holding both until the copy ends, which is more than the 512 entries' room beside the index of 259 numbers.
 const entries = buildPdf([{ xref: 'classic', trailer: '/Root 1 0 R', objects: objects(256) }]).bytes;
+
+// A file of 6 entries, one of them for object 10,000,000, so that its index keeps a slot for each entry rather than for each object number.
+const sparse = buildPdf([
+  { xref: 'classic', trailer: '/Root 1 0 R', objects: objects(1) },
+  { xref: 'classic', trailer: '/Root 1 0 R', objects: [{ number: 10_000_000, body: 'null' }, ...objects(0).slice(1)] },
+]).bytes;
+
+// The same file with no startxref, so that a reconstruction builds the index of the 4 objects it finds.
+const damagedSparse = latin1Bytes(latin1Text(sparse).replaceAll('startxref', 'startxrex'));
 
 // A classic table of 303 entries whose last in-use entry's offset is moved by 2, so that the reading of the chain builds its index and then throws at that entry's header, and the load reconstructs.
 const misplaced = (() => {
@@ -116,6 +127,9 @@ const refusal = (input: Uint8Array | RandomAccessSource, options: LoadOptions): 
   }
 };
 
+// The peak and the final count of the cross-reference index in a load of `input`.
+const indexPeak = (input: Uint8Array): readonly [number, number] | undefined => counted(input).holders['The cross-reference index'];
+
 describe('a load under a held-bytes ledger', () => {
   it('counts the entries of a classic table as they are packed, the old columns beside the new while they grow, and the index, giving everything back', () => {
     expect(counted(entries)).toStrictEqual({
@@ -170,6 +184,16 @@ describe('a load under a held-bytes ledger', () => {
       undefined,
       [true, 'max-held-bytes', 'The cross-reference index'],
     ]);
+  });
+
+  it('counts an index of sparse numbering for the entries it keeps, in the load and in later calls', () => {
+    // Objects 0 to 3 and 10,000,000 at 20 bytes each, beside 4 bytes for each of the 6 entries of both sections while the index is built.
+    expect([indexPeak(sparse), indexPeak(damagedSparse)]).toStrictEqual([
+      [5 * 20 + 6 * 4, 0],
+      [4 * 20, 0],
+    ]);
+    const parts = internalsOf(loadDocument(sparse, { maxHeldBytes: 1000 }));
+    expect(parts === undefined ? undefined : documentHolders(parts)[0]).toStrictEqual(['The cross-reference index', 5 * 20]);
   });
 
   it('counts the index of endstream keywords a reconstruction keeps for its scan, giving it back', () => {

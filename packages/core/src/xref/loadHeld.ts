@@ -5,9 +5,6 @@ import type { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { countParseStrings } from '../error/heldCount.ts';
 import { operationKey } from '../operation/operation.ts';
 
-/** The bytes the cross-reference index holds for each object number it has an entry for (docs/rendering.md, A document read from a random-access source). */
-export const XREF_ENTRY_BYTES = 16;
-
 /** The bytes each warning the document kept when loading returned is counted at: 1,280, the 1.25 MiB measured for the 1,024 warnings a document keeps at most, divided among them (docs/rendering.md, Memory). */
 export const LOAD_WARNING_BYTES = 1280;
 
@@ -15,7 +12,7 @@ export const LOAD_WARNING_BYTES = 1280;
 export interface LoadHolders {
   /** The cross-reference entries of the sections read, as they are packed (ISO 32000-1:2008, 7.5.4 and 7.5.8). */
   readonly entries: HeldAccount;
-  /** The cross-reference index built from them or from a reconstruction, at XREF_ENTRY_BYTES for each object number. */
+  /** The cross-reference index built from them or from a reconstruction, at what its `heldBytes` gives, and while a sparse one is built the list of its entries' numbers. */
   readonly index: HeldAccount;
   /** The rows of the copies a reconstruction of a damaged file found. */
   readonly copies: HeldAccount;
