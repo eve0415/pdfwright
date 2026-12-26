@@ -1,27 +1,26 @@
 import type { AffineMatrix } from '../geometry/transform.ts';
-import type { ClipGroup, Item, PathGeometry, PathItem, RasterItem } from '../model/illustratorDocument.ts';
-import type { Container, Surroundings } from './clipChains.ts';
+import type { ClipGroup, PathGeometry } from '../model/illustratorDocument.ts';
 import type { ConvertSettings } from './convertOptions.ts';
 import type { PageFill, PageRaster, PageStroke } from './pageDraws.ts';
 import type { BoxName, InspectWarning, LoadedDocument } from '@pdfwright/core';
-import type { AnnotationSelection, CMapProvider, FontProvider, PaintClip, PaintGlyphOutline, WalkGeometryOptions } from '@pdfwright/core/inspect';
+import type { AnnotationSelection, CMapProvider, FontProvider, PaintGlyphOutline, WalkGeometryOptions } from '@pdfwright/core/inspect';
 
 import { createBudget } from '@pdfwright/core';
 import { walkGeometry } from '@pdfwright/core/inspect';
 
 import { requireLoaded, requirePageIndex } from '../error/optionChecks.ts';
 import { ItemPoints } from '../geometry/itemPoints.ts';
-import { areaOf, strokeGeometryOf } from '../geometry/pathGeometry.ts';
+import { strokeGeometryOf } from '../geometry/pathGeometry.ts';
 import { compose } from '../geometry/transform.ts';
-import { PAGE_NESTING } from '../page/drawPage.ts';
 
 import { convertSettings } from './convertOptions.ts';
-import { glyphClip, glyphPoints } from './convertText.ts';
-import { leavesBox, onCanvas } from './outlineBounds.ts';
+import { glyphPoints } from './convertText.ts';
+import { leavesBox } from './outlineBounds.ts';
 import { geometriesOf } from './pageDraws.ts';
 import { ImageReads } from './pageImages.ts';
 import { PageReader } from './pageReader.ts';
 import { boundsOutline, rasterOf } from './placedRaster.ts';
+import { PlacedTree } from './placedTree.ts';
 import { penUnder, strokeOf } from './strokePen.ts';
 
 /** One placement of the page: where its artwork goes in model coordinates and the outline that clips it there. */
@@ -175,17 +174,6 @@ export interface PageItems {
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-// The area of a clip node, which a chain holds only with a path or glyphs enclosing some area.
-const clipArea = (node: PaintClip, matrix: AffineMatrix): PathGeometry =>
-  (node.glyphs !== undefined ? glyphClip(node.glyphs, matrix) : node.path === undefined ? undefined : areaOf(node.path, matrix)) ?? { subpaths: [] };
-
-// What one paint adds to a placement, built in steps so that nothing is mapped, scaled or permuted for a paint that is then refused.
-interface Paints {
-  readonly outlines: () => ReadonlyArray<PathGeometry>;
-  readonly dashLengths: number;
-  readonly itemsOf: (outlines: ReadonlyArray<PathGeometry>) => ReadonlyArray<PathItem | RasterItem>;
-}
-
 // The items of one placement, built from the page's draws by mapping their coordinates with `matrix`, the page's space to model coordinates, inside a clipping group of the box where `box` is given.
 const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix, box: PathGeometry | undefined, points: ItemPoints): PlacedItems => {
   const { draws, refusals } = page;
@@ -201,85 +189,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       }
     }
   };
-  const root: Array<Item> = [];
-  const inner: Array<Item> = box === undefined ? root : [];
-  const open: Array<{ readonly container: Container; readonly items: Array<Item> }> = [];
-  // The levels the placement's own clip and the box spend.
-  const base = PAGE_NESTING.clipGroup * (box === undefined ? 1 : 2);
-  // Each clip node's area under the placement, mapped once, whether it lies on the canvas, and the points a text clip's area holds until the result counts them.
-  const areas = new Map<PaintClip, { readonly clip: PathGeometry; readonly onCanvas: boolean; held: number }>();
-  const areaOfNode = (node: PaintClip): { readonly clip: PathGeometry; readonly onCanvas: boolean; held: number } => {
-    let known = areas.get(node);
-    if (known === undefined) {
-      // A text clip maps an outline again for each glyph, so its points are held before it is mapped, until the result counts its area or the placement ends, whether or not its paints are refused.
-      const held = node.glyphs === undefined ? 0 : glyphPoints(node.glyphs);
-      points.hold(held);
-      const clip = clipArea(node, matrix);
-      known = { clip, onCanvas: onCanvas(clip), held };
-      areas.set(node, known);
-    }
-    return known;
-  };
-  const placedOnCanvas = onCanvas(placement.clip) && (box === undefined || onCanvas(box));
-  // Adds the items of one paint, all of `kind`, inside their containers, or gives the construct that keeps the writer from writing one of them there and adds none. Their outlines, a raster's being its rectangle, are built once they are known to nest, and the items from them, with the dash of `dashLengths` lengths their stroke shares, once they are known to be on the canvas and their points are counted.
-  const emit = (
-    chain: Surroundings,
-    kind: 'path' | 'raster',
-    { outlines: outlinesOf, dashLengths, itemsOf }: Paints,
-    alpha: number,
-  ): 'nesting-depth' | 'off-canvas' | undefined => {
-    const { containers, levels } = page.containers(chain);
-    // A path is drawn inside one q of its own, and a raster inside two, its own and the image operator's.
-    if (base + levels + PAGE_NESTING[kind] + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
-      return 'nesting-depth';
-    }
-    const outlines = outlinesOf();
-    if (
-      !placedOnCanvas ||
-      !outlines.every(outline => onCanvas(outline)) ||
-      containers.some(container => 'id' in container && !areaOfNode(container).onCanvas)
-    ) {
-      return 'off-canvas';
-    }
-    let depth = 0;
-    while (depth < open.length && depth < containers.length && open[depth]?.container === containers[depth]) {
-      depth++;
-    }
-    // The points the items add to the result, counted before they are added: their own, a raster's four corners, the dash lengths of the one stroke a paint's items share, those of each clipping group opened for them, and with the placement's first item those of its clip and box.
-    for (const outline of outlines) {
-      points.countGeometry(outline);
-    }
-    points.count(dashLengths);
-    for (const container of containers.slice(depth)) {
-      if ('id' in container) {
-        const area = areaOfNode(container);
-        points.release(area.held);
-        area.held = 0;
-        points.countGeometry(area.clip);
-      }
-    }
-    if (root.length === 0) {
-      points.countGeometry(placement.clip);
-      if (box !== undefined) {
-        points.countGeometry(box);
-        root.push({ kind: 'clipGroup', clip: box, items: inner });
-      }
-    }
-    open.length = depth;
-    for (const container of containers.slice(depth)) {
-      const items: Array<Item> = [];
-      const parent = open.at(-1)?.items ?? inner;
-      parent.push(
-        'id' in container
-          ? { kind: 'clipGroup', clip: areaOfNode(container).clip, items }
-          : { kind: 'group', opacity: Math.min(1, container.alpha), isolated: container.isolated, items },
-      );
-      open.push({ container, items });
-    }
-    // ISO 32000-1:2008, 11.4 and 11.6.6: an object at alpha a composites as a group holding it alone at opacity a.
-    (open.at(-1)?.items ?? inner).push(...itemsOf(outlines).map((item): Item => (alpha < 1 ? { kind: 'group', opacity: alpha, items: [item] } : item)));
-    return undefined;
-  };
+  const tree = new PlacedTree(placement.clip, matrix, box, points);
   for (let at = 0; at < draws.length; at++) {
     const draw = draws[at];
     if (draw === undefined) {
@@ -294,7 +204,12 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       const outcome =
         typeof raster === 'string'
           ? raster
-          : emit(draw.chain, 'raster', { outlines: () => [boundsOutline(raster.bounds)], dashLengths: 0, itemsOf: () => [raster.item()] }, draw.alpha);
+          : tree.emit(
+              page.containers(draw.chain),
+              'raster',
+              { outlines: () => [boundsOutline(raster.bounds)], dashLengths: 0, itemsOf: () => [raster.item()] },
+              draw.alpha,
+            );
       if (outcome === undefined) {
         approximate(draw);
       } else {
@@ -324,8 +239,8 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       const outcome =
         typeof pen === 'string'
           ? pen
-          : emit(
-              draw.chain,
+          : tree.emit(
+              page.containers(draw.chain),
               'path',
               {
                 outlines: geometries,
@@ -355,8 +270,8 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       }
     }
     const stroked = pair === undefined || pen === undefined || typeof pen === 'string' ? undefined : { draw: pair, pen };
-    const outcome = emit(
-      draw.chain,
+    const outcome = tree.emit(
+      page.containers(draw.chain),
       'path',
       {
         outlines: geometries,
@@ -379,11 +294,8 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       approximate(draw, stroked?.draw);
     }
   }
-  for (const { held } of areas.values()) {
-    points.release(held);
-  }
   return {
-    item: root.length === 0 ? undefined : { kind: 'clipGroup', clip: placement.clip, items: root },
+    item: tree.finish(),
     refused: Array.from(refused, ([construct, count]) => ({ construct, count })),
     approximated: Array.from(approximated, ([approximation, count]) => ({ approximation, count })),
   };
