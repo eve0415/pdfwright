@@ -71,8 +71,8 @@ export type TextDifference =
   | { readonly kind: 'encoding-disagrees'; readonly toUnicode: string; readonly encodingText: string; readonly glyphs: ReadonlyArray<number> }
   /**
    * A glyph of an embedded TrueType font whose cmap maps the glyph's text to another glyph than the one drawn, `expectedGid`.
-   * `expectedGid` is undefined when the cmap does not list the glyph's folded text but maps its own text, before folds, to the glyph drawn: the font tells the two characters apart.
-   * The glyph also disagrees when the cmap cannot confirm it and its width is half an em while its ToUnicode character is full-width or wide, the width of a half-width form such as a half-width form.
+   * `expectedGid` is undefined when the cmap does not list the glyph's one folded character and so names no glyph for it.
+   * The glyph then disagrees when the cmap maps other characters to the glyph drawn, such as the glyph's text before folds, since the font tells them apart, or when it is half an em wide while its ToUnicode character is full-width or wide, as a half-width form is, in a font that does not show such characters at proportional widths.
    */
   | {
       readonly kind: 'glyph-disagrees';
@@ -387,21 +387,20 @@ class FoundText {
         this.notes.push({ kind: 'glyph-disagrees', text, expectedGid: evidence.expected, drawnGid: glyph.gid, glyphs: [glyph.index] });
       }
     } else if (single !== undefined && !alternate) {
-      this.unlisted(glyph, { text, cmap, character: single });
+      this.unlisted(glyph, { text, cmap });
     }
   }
 
   /**
-   * Checks a glyph whose one folded character the cmap does not list. When the cmap maps the glyph's own character, before folds, to the glyph drawn, the font tells the two apart, since Chromium's subset cmap lists every character of a retained glyph, so the glyph is not the folded character.
+   * Checks a glyph whose one folded character the cmap does not list. When the cmap maps another character to the glyph drawn, such as the glyph's own before folds, the font tells the two apart, since Chromium's subset cmap lists every character of a retained glyph, so the glyph is not the folded character.
    * When the glyph is half an em wide while its ToUnicode character is full-width or wide, it is a half-width form, as Chromium's hwid draws without a span, unless its font shows such characters at proportional widths.
    */
-  private unlisted(glyph: PageGlyph, { text, cmap, character }: { text: string; cmap: EmbeddedCmap; character: number }): void {
+  private unlisted(glyph: PageGlyph, { text, cmap }: { text: string; cmap: EmbeddedCmap }): void {
     if (glyph.gid === undefined) {
       return;
     }
-    const own = glyph.text !== null && glyph.text !== text && cmapEvidence(cmap, glyph.gid, glyph.text).kind === 'confirmed';
-    if (own || cmap.mapsGlyph(glyph.gid) || (halfWidthOfWide(glyph) && !this.settings.proportional.has(glyph.font))) {
-      this.notes.push({ kind: 'glyph-disagrees', text, expectedGid: own ? undefined : cmap.glyph(character), drawnGid: glyph.gid, glyphs: [glyph.index] });
+    if (cmap.mapsGlyph(glyph.gid) || (halfWidthOfWide(glyph) && !this.settings.proportional.has(glyph.font))) {
+      this.notes.push({ kind: 'glyph-disagrees', text, expectedGid: undefined, drawnGid: glyph.gid, glyphs: [glyph.index] });
     }
   }
 
