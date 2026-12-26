@@ -245,6 +245,20 @@ describe('warnings forwarded from the interpreter', () => {
       ]);
     });
 
+    it('is one warning for each resource of the wrong type and each operator given wrong operands, however often', () => {
+      // X is an XObject that is not a stream, G a graphics state that is not a dictionary and F one whose Font entry has no size.
+      const page = render({
+        content: '/X Do /X Do /G gs /G gs /F gs /F gs BT [/N] TJ [/N] TJ ET',
+        resources: '/XObject<</X 7>>/ExtGState<</G 7/F<</Font[1]>>>>',
+      });
+      expect(page.warnings.map(({ detail }) => detail)).toStrictEqual([
+        'Do at offset 3 of content stream 0: the XObject resource X is not a stream',
+        'gs at offset 15 of content stream 0: the ExtGState resource G is not a dictionary',
+        'gs at offset 27 of content stream 0: the Font entry is not [font size]',
+        'TJ at offset 44 of content stream 0: a TJ element is neither a string nor a number',
+      ]);
+    });
+
     it('is one warning for text shown with no font set, however often', () => {
       const page = render({ content: 'BT (A) Tj (B) Tj ET' });
       expect(page.warnings).toStrictEqual([{ kind: 'content-unreadable', detail: 'Tj at offset 7 of content stream 0: no font is set' }]);

@@ -898,7 +898,7 @@ const unicodeMapOf = (context: LoadContext, name: string, toUnicode: FontModel['
     return map.cmap;
   }
   if (toUnicode !== 'present') {
-    context.warnings.push({ code: 'cmap-unavailable', detail: `the CID-to-Unicode map ${name} is not available` });
+    context.warnings.push({ code: 'cmap-unavailable', detail: `the CID-to-Unicode map ${name} is not available`, textOnly: true });
   }
   return undefined;
 };
