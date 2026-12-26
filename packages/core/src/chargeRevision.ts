@@ -106,7 +106,8 @@
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
  * They include `encodedStream` of a stream whose Filter and DecodeParms are arrays and which names a filter no reader knows, which charges each item of the arrays and the bytes of that name.
+ * They include `decodeStream` of a FlateDecode stream with a TIFF predictor whose parameters ISO 32000-1:2008, 7.4.4.3, Table 8 does not allow, refused before it inflates.
  * They include `get` of a member of an object stream whose Filter is an array, taken from the spare streams a document keeps, which reads and charges the item of that array without decoding the stream again.
  * They include a glyph outline reader whose `maxFontBytes` is below the document's `maxDecodedBytes`, for a font whose program's Filter is an array, whose items are charged when they are read under the document's limits and again by the decode.
  */
-export const CHARGE_REVISION: number = 96;
+export const CHARGE_REVISION: number = 97;
