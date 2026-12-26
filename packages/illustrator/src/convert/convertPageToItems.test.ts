@@ -514,9 +514,9 @@ const SQUARED = (number = 5): TestObject => ({
 });
 const BLACK = { name: 'Black ink', alternate: { space: 'cmyk', components: [0, 0, 0, 1] } } as const satisfies SpotColor;
 
-const overprintingIcc = (mode: number): SourcePage => ({
+const overprintingIcc = (mode: number, components = '0 0.25 0.75 0.125'): SourcePage => ({
   ...ICC_FILL,
-  content: `/G gs ${ICC_FILL.content}`,
+  content: `/G gs ${spotFill('', components).content}`,
   resources: `${ICC_FILL.resources ?? ''}/ExtGState<</G<</op true/OPM ${String(mode)}>>>>`,
 });
 // The bits of the double after `value`, towards positive infinity.
@@ -1311,7 +1311,17 @@ describe('convertPageToItems', () => {
         { item: undefined, refused: [{ construct: 'overprint-mode', count: 1 }], approximated: [] },
       ]);
       expect(convert(overprintingIcc(1)).placements).toStrictEqual(
-        placed([paintedSquare({ kind: 'process', cmyk: [0, 0.25, 0.75, 0.125] }, true)], [{ approximation: 'icc-profile-dropped', count: 1 }]),
+        placed(
+          [paintedSquare({ kind: 'process', cmyk: [0, 0.25, 0.75, 0.125] }, true)],
+          [
+            { approximation: 'icc-profile-dropped', count: 1 },
+            { approximation: 'icc-overprint-assumed', count: 1 },
+          ],
+        ),
+      );
+      // ISO 32000-1:2008, 8.6.7: mode 1 leaves the plates of components of 0 alone, so that a colour without one paints every plate in any reader.
+      expect(convert(overprintingIcc(1, '0.5 0.25 0.75 0.125')).placements).toStrictEqual(
+        placed([paintedSquare({ kind: 'process', cmyk: [0.5, 0.25, 0.75, 0.125] }, true)], [{ approximation: 'icc-profile-dropped', count: 1 }]),
       );
     });
 

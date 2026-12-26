@@ -160,12 +160,13 @@ export type RefusedConstruct =
   | 'nesting-depth';
 
 /**
- * A conversion that keeps every plate but changes a colour definition.
+ * A conversion that keeps a colour's components but changes what defines them or how they meet the plates below; a paint can be counted under several.
  *
  * - `icc-profile-dropped`: a colour, or an image's samples, in a four-component ICCBased space, an Indexed space over one, or DeviceCMYK where a four-component ICCBased DefaultCMYK replaces it (8.6.5.6), written as the process colour of its components without the profile (ISO 32000-1:2008, 8.6.5.5).
+ * - `icc-overprint-assumed`: one of those colours that overprints under mode 1 with a component of 0, which the written DeviceCMYK paint leaves on the plates below. The source leaves it too in a reader that converts the profile's space implicitly to its CMYK device, because the profile is the press's (8.6.5.7, 8.6.7), and in any other the source paints every plate and knocks out what lies below.
  * - `tint-transform-linearized`: a Separation colour written as a spot whose alternate is linear in the tint from no ink to the alternate at tint 1.0, as the writer writes every spot, where a component of the alternate the paint's tint transform gives differs from the tint times that component at tint 1.0 by more than half a unit in the last decimal place `DEFAULT_FRACTION_DIGITS` keeps (8.6.6.4); for a Separation image, where that holds at the tint any code of its samples decodes to (8.9.5.2).
  */
-export type Approximation = 'icc-profile-dropped' | 'tint-transform-linearized';
+export type Approximation = 'icc-profile-dropped' | 'icc-overprint-assumed' | 'tint-transform-linearized';
 
 /** The items of one placement. */
 export interface PlacedItems {
@@ -216,7 +217,7 @@ interface PageFill {
   readonly chain: Surroundings;
   readonly shape: Shape;
   readonly paint: Paint;
-  readonly approximation: Approximation | undefined;
+  readonly approximations: ReadonlyArray<Approximation>;
   readonly overprint: boolean;
   readonly alpha: number;
 }
@@ -226,7 +227,7 @@ interface PageStroke {
   readonly chain: Surroundings;
   readonly shape: Shape;
   readonly paint: Paint;
-  readonly approximation: Approximation | undefined;
+  readonly approximations: ReadonlyArray<Approximation>;
   readonly overprint: boolean;
   readonly alpha: number;
   readonly line: PaintLine;
@@ -246,7 +247,7 @@ interface PageRaster {
   readonly chain: Surroundings;
   readonly image: PageImage;
   readonly mask: MaskColour | undefined;
-  readonly approximation: Approximation | undefined;
+  readonly approximations: ReadonlyArray<Approximation>;
   readonly alpha: number;
   readonly transform: AffineMatrix;
 }
@@ -297,8 +298,8 @@ const sampleOf = (component: number): number | undefined => {
 // The paints a page colour converts to: the converter refuses a Separation of All, which registration would paint, as an unsupported colour space.
 type ConvertedPaint = Extract<Paint, { readonly kind: 'process' | 'spot' }>;
 
-// A paint's colour as the model holds it, with the approximation made, or the construct that refuses it.
-type Converted = { readonly paint: ConvertedPaint; readonly approximation: Approximation | undefined } | { readonly construct: RefusedConstruct };
+// A paint's colour as the model holds it, with the approximations made, or the construct that refuses it.
+type Converted = { readonly paint: ConvertedPaint; readonly approximations: ReadonlyArray<Approximation> } | { readonly construct: RefusedConstruct };
 
 const convertColour = (paint: GeometryPaint & { readonly mark: 'colour' }): Converted => {
   const { colour, overprint, overprintMode } = paint;
@@ -315,7 +316,12 @@ const convertColour = (paint: GeometryPaint & { readonly mark: 'colour' }): Conv
       return { construct: 'overprint-mode' };
     }
     const [c = 0, m = 0, y = 0, k = 0] = process;
-    return { paint: { kind: 'process', cmyk: [c, m, y, k] }, approximation: icc ? 'icc-profile-dropped' : undefined };
+    // ISO 32000-1:2008, 8.6.5.7 and 8.6.7: overprint mode 1 leaves the plate of a component of 0 where the ICCBased space is converted implicitly to the device's CMYK, which the reader decides, and always where the paint is in DeviceCMYK.
+    const doubted = icc && overprint && process.includes(0);
+    return {
+      paint: { kind: 'process', cmyk: [c, m, y, k] },
+      approximations: [...(icc ? (['icc-profile-dropped'] as const) : []), ...(doubted ? (['icc-overprint-assumed'] as const) : [])],
+    };
   }
   if (space.family !== 'Separation') {
     return { construct: 'colour-space' };
@@ -332,7 +338,7 @@ const convertColour = (paint: GeometryPaint & { readonly mark: 'colour' }): Conv
   }
   const [tint = 1] = colour.components;
   // ISO 32000-1:2008, 8.6.6.4: the writer's tint transform gives tint × the alternate at 1.0, compared in the process colour the model holds.
-  return { paint: { kind: 'spot', spot, tint }, approximation: linearTint(painted, full, tint) ? undefined : 'tint-transform-linearized' };
+  return { paint: { kind: 'spot', spot, tint }, approximations: linearTint(painted, full, tint) ? [] : ['tint-transform-linearized'] };
 };
 
 // The fill and stroke of text in render modes 2 and 6 share their glyphs.
@@ -542,7 +548,7 @@ class PageReader {
     if ('construct' in converted) {
       return { kind: 'refused', construct: converted.construct };
     }
-    const { paint: colour, approximation } = converted;
+    const { paint: colour, approximations } = converted;
     if (paint.operation === 'fill' || paint.operation === 'text-fill') {
       // A path without a segment, or glyphs without a contour, fill nothing (8.5.3.1), under any placement, so their colorant is not checked against the others.
       if (!shapeEnclosesArea(shape)) {
@@ -551,7 +557,7 @@ class PageReader {
       if (chain === 'deep') {
         return DEEP_REFUSAL;
       }
-      return this.identified(colour) ? { kind: 'fill', chain, shape, paint: colour, approximation, overprint: paint.overprint, alpha } : SPOT_IDENTITY;
+      return this.identified(colour) ? { kind: 'fill', chain, shape, paint: colour, approximations, overprint: paint.overprint, alpha } : SPOT_IDENTITY;
     }
     const { line } = paint;
     if (line === undefined) {
@@ -577,7 +583,7 @@ class PageReader {
     }
     // At alpha constants of 1, two operators painting one path in turn give what one gives.
     const paired = fill?.alpha === alpha && (oneOperator || (alpha === 1 && sameShape(fill.shape, shape)));
-    const stroke: PageStroke = { kind: 'stroke', chain, shape, paint: colour, approximation, overprint: paint.overprint, alpha, line, transform, paired };
+    const stroke: PageStroke = { kind: 'stroke', chain, shape, paint: colour, approximations, overprint: paint.overprint, alpha, line, transform, paired };
     // A stroke whose pen every placement refuses is written nowhere, so its colorant is not checked against the others. One left out as off the canvas or nested too deep still is, as a fill is, since that is known only once its placement is built.
     const written = colour.kind === 'process' || this.matrices.some(matrix => typeof penUnder(stroke, matrix) !== 'string');
     return !written || this.identified(colour) ? stroke : SPOT_IDENTITY;
@@ -635,24 +641,25 @@ class PageReader {
     if (substitute !== undefined && !icc) {
       return { kind: 'refused', construct: 'colour-space' };
     }
-    const colour = this.colourOf(paint, image, icc ? 'icc-profile-dropped' : image.approximation);
+    const { approximation } = image;
+    const colour = this.colourOf(paint, image, icc ? ['icc-profile-dropped'] : approximation === undefined ? [] : [approximation]);
     if ('construct' in colour) {
       return { kind: 'refused', construct: colour.construct };
     }
     const spot = image.colour.kind === 'spot' ? image.colour.spot : colour.mask?.space === 'spot' ? colour.mask.spot : undefined;
     return spot === undefined || this.identified({ kind: 'spot', spot })
-      ? { kind: 'image', chain, image, mask: colour.mask, approximation: colour.approximation, alpha: Math.min(1, paint.alphaConstant), transform }
+      ? { kind: 'image', chain, image, mask: colour.mask, approximations: colour.approximations, alpha: Math.min(1, paint.alphaConstant), transform }
       : SPOT_IDENTITY;
   }
 
-  // The colour of an image mask's paint as constant samples, made once for each mask and colour, with the approximation made in the raster's colour.
+  // The colour of an image mask's paint as constant samples, made once for each mask and colour, with the approximations made in the raster's colour.
   private colourOf(
     paint: GeometryPaint,
     image: PageImage,
-    approximation: Approximation | undefined,
-  ): { readonly mask: MaskColour | undefined; readonly approximation: Approximation | undefined } | { readonly construct: RefusedConstruct } {
+    approximations: ReadonlyArray<Approximation>,
+  ): { readonly mask: MaskColour | undefined; readonly approximations: ReadonlyArray<Approximation> } | { readonly construct: RefusedConstruct } {
     if (image.colour.kind !== 'mask') {
-      return { mask: undefined, approximation };
+      return { mask: undefined, approximations };
     }
     if (paint.mark !== 'colour') {
       return { construct: 'colour-unresolved' };
@@ -672,10 +679,10 @@ class PageReader {
     }
     // A spot at full tint is a raster with no samples, which the writer draws at full tint.
     if (fill.kind === 'spot' && levels[0] === 255) {
-      return { mask: { space: 'spot', spot: fill.spot, samples: undefined }, approximation: converted.approximation };
+      return { mask: { space: 'spot', spot: fill.spot, samples: undefined }, approximations: converted.approximations };
     }
     const samples = this.constantSamples(image, `${fill.kind} ${levels.join(' ')}`, levels);
-    return { mask: fill.kind === 'spot' ? { space: 'spot', spot: fill.spot, samples } : { space: 'cmyk', samples }, approximation: converted.approximation };
+    return { mask: fill.kind === 'spot' ? { space: 'spot', spot: fill.spot, samples } : { space: 'cmyk', samples }, approximations: converted.approximations };
   }
 
   // A plane of the image's size repeating `levels`, made once for each image mask and colour.
@@ -959,8 +966,8 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
   const approximated = new Map<Approximation, number>();
   const approximate = (...draws: ReadonlyArray<PageFill | PageStroke | PageRaster | undefined>): void => {
     for (const draw of draws) {
-      if (draw?.approximation !== undefined) {
-        approximated.set(draw.approximation, (approximated.get(draw.approximation) ?? 0) + 1);
+      for (const approximation of draw?.approximations ?? []) {
+        approximated.set(approximation, (approximated.get(approximation) ?? 0) + 1);
       }
     }
   };
@@ -1151,7 +1158,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
  * Converts the paths, text, clips and images of a zero-based page to Illustrator items, once for each placement, reading the page once with `walkGeometry`.
  * Each placement gives one clipping group of its `clip` holding the page's converted paints, with the page box as a clipping group inside it where the outline leaves the box; clipping paths become nested clipping groups outermost first, a transparency group drawn at an alpha below 1, or isolated around a paint that overprints, a group, and a paint at an alpha constant below 1 a group holding it alone, or a fill and the stroke its operator paints at the same constant in one group (11.7.4.4).
  * Text is converted to outlines, read with `walkGeometry`'s `glyphOutlines: 'read'` from the program `renderPage` draws each glyph from: each glyph with a contour becomes one path, in content order, among the items of the container its paint is in, its outline mapped to the page by the glyph's matrix, every subpath closed, filled by the nonzero winding number rule (ISO 32000-1:2008, 9.2.3) with its quadratic curves kept. Text in render modes 0, 2, 4 and 6 is filled and in modes 1, 2, 5 and 6 stroked (9.3.6, Table 106), modes 2 and 6 giving one path with both for each glyph, under the rules for the colour and the stroke of a path, the pen in user space (8.4.3.2). The clip text in modes 4 to 7 adds becomes a clipping group of every glyph's outline as one path clipped by the nonzero rule, as `renderPage` reads it, written as a compound clip where it has several subpaths. A Type 3 glyph's procedure gives paints of its own (9.6.5), which convert as any other.
- * Colours in DeviceCMYK and four-component ICCBased spaces become process colours of their components, DeviceGray the process colour `0 0 0 1−g` (ISO 32000-1:2008, 10.3.3), and Separation spaces whose alternate is DeviceCMYK or DeviceGray spots named by `readColorantName`, with the colorant's bytes as `nameBytes` where they are not the name in UTF-8, and the alternate at tint 1.0 as the spot's alternate. A colour that keeps every plate but changes its definition is converted and counted in `approximated`; whatever else cannot be written exactly is left out and counted in `refused`, never approximated silently.
+ * Colours in DeviceCMYK and four-component ICCBased spaces become process colours of their components, DeviceGray the process colour `0 0 0 1−g` (ISO 32000-1:2008, 10.3.3), and Separation spaces whose alternate is DeviceCMYK or DeviceGray spots named by `readColorantName`, with the colorant's bytes as `nameBytes` where they are not the name in UTF-8, and the alternate at tint 1.0 as the spot's alternate. A colour that keeps its components but changes what defines them is converted and counted in `approximated`; whatever else cannot be written exactly is left out and counted in `refused`, never approximated silently.
  * Each image XObject an image or image mask paint draws is read once with `LoadedDocument.imageRows`, with its soft mask, and unpacked once to 8-bit planes, however many paints and placements draw it: 1, 2, 4 and 8-bit samples through their Decode array (8.9.5.2), Indexed codes through their lookup table (8.6.6.3), and an image mask as the alpha of a raster of its paint's colour (8.9.6.2). It becomes a raster wherever the paint's matrix and the placement draw it upright, turned by a quarter turn or mirrored, with its samples permuted once for each of those eight ways and each placement drawing it one way sharing the same arrays. A DeviceCMYK image gives CMYK samples, a four-component ICCBased image its components, and a Separation image, whose tint transform is read through one `createPdfFunctionReader` for the call, once for each object it is read from or each colour space object it is a direct value in, and evaluated once at each level the samples of the images using it hold, the ink amounts of a spot. Data that is damaged or that the reader does not decode is refused as `image-data`, not thrown.
  * Throws what `walkGeometry` and the reads of an image throw for a limit, ResourceLimitError `max-processed-bytes` past `maxProcessedBytes`, IllustratorResourceLimitError `max-item-points` for points past `maxItemPoints`, `max-raster-bytes` for raster planes past `maxRasterBytes`, `max-tint-evaluation-bytes` for tint transform evaluations and the decoded function streams the call holds for them past `maxTintEvaluationBytes`, what the function reader the images' tint transforms share throws for a limit, ResourceLimitError `function-objects` past 65,536 function objects in the call among them, what `walkGeometry` throws for a page it cannot read, what `fontProvider` throws, ValidationError for a box with no area inside the MediaBox, and InvalidArgumentError, naming the option, before the document is read, for `placements` that is not an array of objects, a placement matrix that is not six finite numbers with a finite determinant other than 0, a clip that is not a path geometry the writer accepts, a `box` or `annotations` that names none of their values, a limit that is not a positive safe integer, a `maxFontBytes` that is not a non-negative safe integer, a `predictorRows` other than `within-image-row` and `any`, a `cmapProvider` without a `cmap` function, or a `fontProvider` that is not a function.
  */
