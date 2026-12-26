@@ -136,6 +136,11 @@ const serializedText = (value: PdfDirectObject): string => {
   }
 };
 
+const shortened = (text: string): string => (text.length > SUMMARY_LENGTH ? `${text.slice(0, SUMMARY_CUT)}...` : text);
+
+/** A short description of a value by the bytes it was written with. */
+export const summarizeSource = (bytes: Uint8Array): ValueSummary => ({ kind: 'bytes', text: shortened(latin1(bytes.subarray(0, SUMMARY_LENGTH + 1))) });
+
 /** A short description of a value for a difference report. */
 export const summarize = (value: Value): ValueSummary => {
   if (value === undefined) {
@@ -144,8 +149,7 @@ export const summarize = (value: Value): ValueSummary => {
   if (value.kind === 'stream') {
     return { kind: 'stream', text: `stream of ${String(value.data.byteLength)} bytes` };
   }
-  const text = serializedText(value);
-  return { kind: value.kind, text: text.length > SUMMARY_LENGTH ? `${text.slice(0, SUMMARY_CUT)}...` : text };
+  return { kind: value.kind, text: shortened(serializedText(value)) };
 };
 
 const isNull = (value: Value): value is Extract<Value, { kind: 'null' }> | undefined => value === undefined || value.kind === 'null';

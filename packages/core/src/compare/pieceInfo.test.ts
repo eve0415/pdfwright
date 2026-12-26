@@ -79,6 +79,12 @@ const catalogData = (data: string, date = 'D:2020'): LoadedDocument =>
 
 const indirect = (number: number, body: string): LoadedDocument => load(objects([page(` ${String(number)} 0 R`), { number, body }]));
 
+// The summaries of the source-bytes difference between a page whose PieceInfo is as written and one whose PieceInfo is empty.
+const sourceOf = (written: string) =>
+  compareDocuments(load(objects([page(written)])), load(objects([page('<<>>')])), { include: ['pieceInfo'] }).differences.flatMap(each =>
+    each.kind === 'piece-info' && each.aspect === 'source-bytes' ? [each.a, each.b] : [],
+  );
+
 describe('page-piece data, LastModified and attribute comparison', () => {
   it('compares non-ASCII application names by their original name bytes', () => {
     expect(compareDocuments(named('#E9'), named('#E9')).differences).toStrictEqual([]);
@@ -242,6 +248,16 @@ describe('page-piece data, LastModified and attribute comparison', () => {
     expect(compareDocuments(load(objects([page(' 5')])), load(objects([page('<<>>')]))).differences).toMatchObject([
       { kind: 'piece-info', aspect: 'value', path: ['PieceInfo'], a: { kind: 'integer', text: '5' }, b: { kind: 'dictionary', text: '<<>>' } },
       { kind: 'piece-info', aspect: 'source-bytes', path: ['PieceInfo'], a: { text: '5' }, b: { text: '<<>>' } },
+    ]);
+  });
+
+  it('summarizes source bytes of 120 characters whole and longer ones by their start', () => {
+    const [whole, longer] = [`<</App(${'a'.repeat(110)})>>`, `<</App(${'a'.repeat(111)})>>`];
+    const empty = { kind: 'bytes', text: '<<>>' };
+    expect(whole).toHaveLength(120);
+    expect([sourceOf(whole), sourceOf(longer)]).toStrictEqual([
+      [{ kind: 'bytes', text: whole }, empty],
+      [{ kind: 'bytes', text: `${longer.slice(0, 117)}...` }, empty],
     ]);
   });
 

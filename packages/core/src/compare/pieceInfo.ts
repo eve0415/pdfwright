@@ -14,7 +14,7 @@ import { chargeItems } from '../operation/itemWork.ts';
 import { originalValue } from '../save/originalValue.ts';
 
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
-import { ValueGraph } from './valueGraph.ts';
+import { summarizeSource, ValueGraph } from './valueGraph.ts';
 import { belowPlace, linkPlace, withPath, withWhere } from './valuePlace.ts';
 
 const PIECE_INFO = pdfName('PieceInfo').bytes;
@@ -121,8 +121,8 @@ export const comparePieceInfo = (sides: GraphContext, owner: Owner, differences:
       owner: owner.owner,
       path,
       aspect: 'source-bytes',
-      a: { kind: 'bytes', text: latin1(sourceA) },
-      b: { kind: 'bytes', text: latin1(sourceB) },
+      a: summarizeSource(sourceA),
+      b: summarizeSource(sourceB),
     });
   }
   const dateA = dateBytes(sides.a, owner.a?.get(LAST_MODIFIED));
