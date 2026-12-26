@@ -4,7 +4,7 @@ import type { CffLayout, CffOperator } from './cffTable.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { syntheticCffTable } from '../../testing/syntheticCff.ts';
+import { dictNumber, syntheticCffTable } from '../../testing/syntheticCff.ts';
 
 import { hasUnitsPerEmScale } from './cffFontMatrix.ts';
 import { cffSubset } from './cffSubset.ts';
@@ -155,6 +155,28 @@ describe('cffSubset', () => {
       one?.privateDict.subrs?.start,
       shared.subset.bytes.length,
     ]);
+  });
+
+  // Adobe Technical Note #5176, 5: the offsets of an INDEX count from 1, so data of n bytes needs offsets that reach n + 1.
+  it.each([
+    [254, 1],
+    [255, 2],
+    [65_534, 2],
+    [65_535, 3],
+  ])('writes a CharStrings INDEX of %i bytes of data with offsets of %i bytes', (length, offSize) => {
+    // A .notdef of one byte and a glyph of the rest, both ending in endchar.
+    const glyph = [...Array.from<number>({ length: length - 2 }).fill(139), 14];
+    const table = syntheticCffTable({
+      ...SOURCE,
+      keying: { kind: 'name' },
+      glyphs: [
+        { advance: 500, data: [14] },
+        { advance: 500, data: glyph },
+      ],
+      characters: [],
+    }).bytes;
+    const { subset, layout } = written([1], table, checkCffTable(table, 2));
+    expect([layout.charStrings.offSize, charstring(subset.bytes, layout, 0), charstring(subset.bytes, layout, 1)]).toStrictEqual([offSize, [14], glyph]);
   });
 
   it('writes .notdef alone when no CID is shown', () => {
