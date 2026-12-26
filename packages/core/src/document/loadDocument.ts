@@ -245,7 +245,7 @@ export interface SaveOptions {
   invalidateSignatures?: boolean;
   /** 'derive' (the default) keeps the source identifier and derives a new second string; a pair is written as given. */
   fileIdentifier?: 'derive' | [Uint8Array, Uint8Array];
-  /** Fraction digits for new reals, an integer from 0 to 10, rounded with ties to even; default 5. Changed page boxes are validated as written; zero area or a changed box outside MediaBox raises ValidationError, while unchanged input boxes are preserved. */
+  /** Fraction digits for new reals, an integer from 0 to 10, rounded with ties to even; default 5. Changed page boxes are validated as written; zero area or a changed box outside MediaBox raises ValidationError, while unchanged input boxes are preserved, with the warning `page-box-outside-media-box` for a page whose changed MediaBox leaves one outside it that lay inside. */
   fractionDigits?: number;
   /** Most entries a full rewrite's classic cross-reference table may hold for object numbers the file does not use; default 100,000. */
   maxTableGapEntries?: number;
@@ -1051,7 +1051,7 @@ class LoadedPdf implements LoadedDocument {
     this.versionChange(changes, warnings);
     const fractionDigits = options.fractionDigits ?? DEFAULT_FRACTION_DIGITS;
     this.objects.saveHook?.(changes, { fractionDigits });
-    validateSavedPageBoxes(this.objects.store, this.pages, { changes, fractionDigits });
+    validateSavedPageBoxes(this.objects.store, this.pages, { changes, fractionDigits }, warnings);
     const produced = numberStreams(this.objects.producedStreams, this.objects.size);
     chargeProducedImages(produced);
     const input = {
