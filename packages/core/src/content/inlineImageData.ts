@@ -3,8 +3,7 @@ import type { ByteView } from '../object/spanView.ts';
 import type { Lexer } from '../parse/lexer.ts';
 
 import { latin1, nameOf } from '../object/objectValues.ts';
-import { byteAt, byteRange } from '../object/spanView.ts';
-import { heldContiguousBytes } from '../object/streamBytes.ts';
+import { byteAt } from '../object/spanView.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 import { inlineImageParameters } from './inlineImageParameters.ts';
@@ -406,11 +405,6 @@ interface InlineImageExtent {
   readonly start: number;
   readonly end: number;
 }
-
-export const inlineImageData = (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>, ends: InlineImageEnds): Uint8Array => {
-  const { start, end } = inlineImageExtent(lexer, parameters, ends);
-  return heldContiguousBytes(byteRange(lexer.source, start, end));
-};
 
 export const inlineImageExtent = (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>, ends: InlineImageEnds): InlineImageExtent => {
   const { source: bytes } = lexer;

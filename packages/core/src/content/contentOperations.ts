@@ -514,21 +514,12 @@ class OperationReader<Data extends MemoryStreamBytes> {
   }
 }
 
-/**
- * Reads content operations with their parsed operands (ISO 32000-1:2008, 7.8.2), from one stream or from the streams of a page's Contents array.
- * Streams are lexed one at a time with one operand stack across them: Table 30 says "The division between streams may occur only at the boundaries between lexical tokens", so no token spans two streams but an operation, or an array or dictionary operand, may.
- * Operands left after the last operator are the generator's return value. Iterating throws ParseError for an operand that cannot be read, such as an unterminated string, and ResourceLimitError for nesting deeper than maxNesting.
- */
-export const readContentSpans = (
-  content: StreamBytes | ReadonlyArray<StreamBytes>,
-  maxNesting: number,
-): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> =>
-  spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh', heldContiguousBytes);
-
 const borrowedImage = (data: MemoryStreamBytes): MemoryStreamBytes => data;
 
 /**
- * Reads operations with offsets and inline image views in their original spans.
+ * Reads content operations with their parsed operands (ISO 32000-1:2008, 7.8.2), offsets and inline image views in their original spans, from one stream or from the streams of a page's Contents array.
+ * Streams are lexed one at a time with one operand stack across them: Table 30 says "The division between streams may occur only at the boundaries between lexical tokens", so no token spans two streams but an operation, or an array or dictionary operand, may.
+ * Operands left after the last operator are the generator's return value. Iterating throws ParseError for an operand that cannot be read, such as an unterminated string, and ResourceLimitError for nesting deeper than maxNesting.
  * Equal names of one stream share one array for at most 128 names of at most 127 bytes, as with `bounded`.
  * `held`, where given, is used as readTransientContent uses it.
  */
@@ -543,7 +534,7 @@ const isStreamList = (content: StreamBytes | ReadonlyArray<StreamBytes>): conten
 
 const streamList = (content: StreamBytes | ReadonlyArray<StreamBytes>): ReadonlyArray<StreamBytes> => (isStreamList(content) ? content : [content]);
 
-// Content the interpreter reads is bounded by its maxOperations and maxContentBytes, so readContent and readContentSpans charge no meter.
+// Content the interpreter reads is bounded by its maxOperations and maxContentBytes, so readContent, readContentByteSpans and readTransientContent charge no meter.
 const spannedOperations = function* <Data extends MemoryStreamBytes>(
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,

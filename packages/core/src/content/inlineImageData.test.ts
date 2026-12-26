@@ -9,7 +9,7 @@ import { DEFAULT_MAX_TOKEN_BYTES, Lexer, lexerForView } from '../parse/lexer.ts'
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';
 
-import { endsAtFirstEi, InlineImageEnds, inlineImageData, inlineImageExtent } from './inlineImageData.ts';
+import { endsAtFirstEi, InlineImageEnds, inlineImageExtent } from './inlineImageData.ts';
 
 const integer = (value: number): PdfDirectObject => ({ kind: 'integer', value });
 
@@ -27,8 +27,8 @@ const readWith = (bytes: Uint8Array, ends: InlineImageEnds, parameters: Readonly
     names: new Map(),
   });
   lexer.seek(latin1Text(bytes).indexOf('ID', from) + 2);
-  const data = inlineImageData(lexer, parameters, ends);
-  return [latin1Text(data), latin1Text(bytes.subarray(lexer.position))];
+  const { start, end } = inlineImageExtent(lexer, parameters, ends);
+  return [latin1Text(bytes.subarray(start, end)), latin1Text(bytes.subarray(lexer.position))];
 };
 
 const read = (text: string, parameters: ReadonlyArray<PdfDirectObject>): readonly [string, string] => {
