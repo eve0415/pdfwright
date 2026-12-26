@@ -30,7 +30,7 @@ import { WorkBudget } from '../error/workBudget.ts';
 import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
-import { dictionaryOf, dottedReferenceKey, latin1, nameEquals, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, dottedReferenceKey, latin1, latin1Bytes, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteRange, byteView, SpanView } from '../object/spanView.ts';
@@ -1861,7 +1861,7 @@ class PaintScan {
       let procedure = procedures[code];
       if (procedure === undefined) {
         const name = names[code];
-        const value = name === undefined ? undefined : charProcs.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
+        const value = name === undefined ? undefined : charProcs.get(latin1Bytes(name));
         // ISO 32000-1:2008, 9.6.5 b): a code whose glyph name is not a key in CharProcs paints nothing.
         procedure = value?.kind === 'reference' ? value : null;
         procedures[code] = procedure;

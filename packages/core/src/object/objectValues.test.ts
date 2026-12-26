@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { mm } from '../length/length.ts';
 
-import { finiteNumbersOf, latin1, leadingNumbersOf, nameEquals, nameOf, numberOf, referenceKey } from './objectValues.ts';
+import { finiteNumbersOf, latin1, latin1Bytes, leadingNumbersOf, nameEquals, nameOf, numberOf, referenceKey, referenceLabel } from './objectValues.ts';
 import { pdfArray, pdfInteger, pdfName, pdfNameFromBytes, pdfReal, pdfReference, pdfString } from './pdfObject.ts';
 
 // `length` bytes counting up from 0 and wrapping after 250, so that a byte out of place changes the text.
@@ -44,6 +44,11 @@ describe('object values', () => {
     ]);
   });
 
+  it('writes the text of any bytes back as those bytes', () => {
+    const bytes = Uint8Array.from({ length: 256 }, (_, index) => 255 - index);
+    expect([latin1Bytes(latin1(bytes)), latin1Bytes('')]).toStrictEqual([bytes, new Uint8Array()]);
+  });
+
   it('compares a value with a name by its kind and every byte', () => {
     expect([
       nameEquals(pdfName('Form'), 'Form'),
@@ -56,7 +61,11 @@ describe('object values', () => {
   });
 
   it('gives references a key that keeps the object number and generation apart', () => {
-    expect([referenceKey(pdfReference(12, 0)), referenceKey(pdfReference(1, 20))]).toStrictEqual(['12 0', '1 20']);
+    expect([referenceKey(pdfReference(12, 0)), referenceKey(pdfReference(1, 20)), referenceLabel(pdfReference(1, 20))]).toStrictEqual([
+      '12 0',
+      '1 20',
+      '1 20 R',
+    ]);
   });
 });
 

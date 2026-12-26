@@ -9,6 +9,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { STOP_POLL_BYTES, VALUE_WEIGHT } from '../error/workBudget.ts';
 import { HASHED_CHARACTERS } from '../object/longNameKeys.ts';
+import { latin1Bytes } from '../object/objectValues.ts';
 import { byteAt, SpanView } from '../object/spanView.ts';
 
 import { hexValue, isRegular, isWhitespace } from './characterClass.ts';
@@ -107,7 +108,7 @@ const KEYWORDS: ReadonlyMap<string, Keyword> = new Map(KEYWORD_LIST.map(keyword 
 
 const KEYWORD_BYTES: ReadonlyArray<readonly [Keyword, Uint8Array]> = KEYWORD_LIST.map((keyword): readonly [Keyword, Uint8Array] => [
   keyword,
-  Uint8Array.from(keyword, character => character.codePointAt(0) ?? 0),
+  latin1Bytes(keyword),
 ]);
 
 // The keyword whose bytes are bytes[from, to), compared byte by byte so that no string is built; 'other' when there is none.

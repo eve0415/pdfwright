@@ -37,7 +37,7 @@ import { FontCache } from '../font/fontCache.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { holdsName } from '../object/longNameKeys.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { dictionaryOf, dottedReferenceKey, latin1, nameEquals, numberOf, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, dottedReferenceKey, latin1, latin1Bytes, nameEquals, numberOf, numbersOf } from '../object/objectValues.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
@@ -3856,7 +3856,7 @@ class Interpreter {
     }
     const { key, reference, glyphMatrix, type3 } = model;
     const font: ProcedureFont = { key, reference, glyphMatrix, charProcs: type3?.charProcs, resources: type3?.resources };
-    const value = name === undefined ? undefined : font.charProcs?.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
+    const value = name === undefined ? undefined : font.charProcs?.get(latin1Bytes(name));
     const stream = this.deref(value);
     const data =
       name === undefined || stream?.kind !== 'stream'

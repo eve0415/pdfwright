@@ -2,6 +2,8 @@ import type { Length } from '../length/length.ts';
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from './pdfObject.ts';
 
+import { allocateBytes } from '../error/allocation.ts';
+
 import { nameIs } from './nameBytes.ts';
 
 export type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
@@ -30,6 +32,15 @@ export const latin1 = (bytes: Uint8Array): string => {
     chunks.push(String.fromCharCode(...bytes.subarray(start, start + LATIN1_CHUNK)));
   }
   return chunks.join('');
+};
+
+/** The bytes of a text of characters up to U+00FF, one each, such as a name `latin1` read: the inverse of `latin1`. */
+export const latin1Bytes = (text: string): Uint8Array<ArrayBuffer> => {
+  const bytes = allocateBytes(text.length, 'the bytes of a text');
+  for (let index = 0; index < bytes.length; index++) {
+    bytes[index] = text.charCodeAt(index);
+  }
+  return bytes;
 };
 
 /** The entries of a dictionary or of a stream's dictionary. */

@@ -96,10 +96,6 @@ const ALLOWED = {
     why: 'A: the four channels of a CMYK mesh (meshParameters in colorConvert/convertMeshes.ts)',
   },
   'colorConvert/meshSubdivision.ts: Float64Array.from(rgb)': { sites: 1, why: 'D: the components of one RGB colour, a JS array already held' },
-  'colorConvert/paintScan.ts: Uint8Array.from(name, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: "D: one byte for each code point of a JS string already held, a glyph name from the font's encoding",
-  },
   'colorConvert/rewriteContent.ts: Float64Array.from(values)': { sites: 1, why: 'D: the operands of one colour operator, a JS array already held' },
   'colorConvert/sampleCmykFunction.ts: new Float64Array(count * 4)': {
     sites: 1,
@@ -119,10 +115,6 @@ const ALLOWED = {
   'content/clip.ts: new Int32Array(edges)': { sites: 1, why: 'D: one entry for each edge of a clipping path already held and charged' },
   'content/inlineImageData.ts: new Int32Array(Math.ceil(bytes.length / BLOCK))': { sites: 1, why: 'D: one entry for each 64 bytes of content already held' },
   'content/inlineImageData.ts: new Uint8Array(Math.ceil(this.bytes.length / 8) + 1)': { sites: 1, why: 'D: one bit for each byte of content already held' },
-  'content/interpreter.ts: Uint8Array.from(name, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: "D: one byte for each code point of a JS string already held, a glyph name from the font's encoding",
-  },
   'content/rawPath.ts: new Float64Array(Math.max(needed, this.points.length * 2))': {
     sites: 1,
     why: 'A: at most twice the coordinates of MAX_PATH_POINTS (1,048,576) points, since the interpreter holds a path to InterpretOptions.maxPathPoints, MAX_PATH_POINTS of content/rawPath.ts by default, which no caller of interpretPage passes and no public option reaches',
@@ -169,11 +161,6 @@ const ALLOWED = {
   'font/cmap/codeMappings.ts: Float64Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
   'font/cmap/codeMappings.ts: Uint16Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
   'font/cmap/codeMappings.ts: Uint32Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
-  "font/cmap/identityCMap.ts: Uint8Array.from('Adobe', character => character.codePointAt(0) ?? 0)": { sites: 1, why: 'A: the five bytes of a fixed string' },
-  "font/cmap/identityCMap.ts: Uint8Array.from('Identity', character => character.codePointAt(0) ?? 0)": {
-    sites: 1,
-    why: 'A: the eight bytes of a fixed string',
-  },
   'font/cmap/mappingTable.ts: Float64Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
   'font/cmap/mappingTable.ts: Uint16Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
   'font/cmap/mappingTable.ts: Uint32Array.from(order)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
@@ -223,10 +210,6 @@ const ALLOWED = {
     sites: 1,
     why: 'D: the place of each string a post index names, at most 65,278, since an index is a uint16 past the 258 standard names',
   },
-  'font/loadFont.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: 'D: one byte for each code point of a JS string already held',
-  },
   'font/loadFont.ts: new Uint8Array(code.length)': { sites: 1, why: 'D: a CMap code of at most four bytes (ISO 32000-1:2008, 9.7.6.2)' },
   'hash/md5.ts: new Uint8Array(pendingLength < 56 ? 64 : 128)': { sites: 1, why: 'A: the 64- or 128-byte tail of the padded message (RFC 1321, 3.1)' },
   'inspect/paints/glyphOutlineReader.ts: new Uint8Array(length)': { sites: 1, why: 'D: a code of at most four bytes (ISO 32000-1:2008, 9.7.6.2)' },
@@ -268,10 +251,6 @@ const ALLOWED = {
   'parse/endstreamIndex.ts: Uint16Array.from(entries)': {
     sites: 1,
     why: 'D: one offset for each endstream keyword in a block of at most BLOCK_BYTES, a JS array already held',
-  },
-  'parse/lexer.ts: Uint8Array.from(keyword, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: 'A: the bytes of a keyword from the fixed keyword list',
   },
   'parse/sourcePages.ts: new Uint8Array(length)': {
     sites: 1,
@@ -328,10 +307,6 @@ const ALLOWED = {
   'render/shading/meshTriangles.ts: new Float64Array(slot(4))': { sites: 4, why: 'A: four vertices' },
   'render/shading/meshTriangles.ts: new Float64Array(slot(count))': { sites: 1, why: 'A: the 12 or 16 control points of a patch' },
   'render/transparency/transfer.ts: Uint8Array.from({ length: 256 }, (_, index) => index)': { sites: 1, why: 'A: a table of 256 entries' },
-  'save/objectStreamWriter.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: 'D: one byte for each code point of a JS string already held, the header of an object stream of at most MAX_MEMBERS members',
-  },
   'save/objectStreamWriter.ts: new Uint8Array(header.length + offset - 1)': {
     sites: 1,
     why: 'A: at most MAX_MEMBER_BYTES (65,536) bytes of at most MAX_MEMBERS members in all, checked by StreamBuilder.add in save/objectStreamWriter.ts, with their header',

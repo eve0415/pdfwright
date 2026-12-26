@@ -37,7 +37,7 @@ import { TakenCount } from '../error/heldCount.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { decodedData } from '../filter/readStream.ts';
-import { dictionaryOf, dottedReferenceKey, latin1, nameOf, numbersOf, presentValue } from '../object/objectValues.ts';
+import { dictionaryOf, dottedReferenceKey, latin1, latin1Bytes, nameOf, numbersOf, presentValue } from '../object/objectValues.ts';
 import { forEachEntry, nullEntriesOf, parsedDictionaryEntries, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems, operationMemo } from '../operation/itemWork.ts';
@@ -79,8 +79,6 @@ const THOUSANDTH = [0.001, 0, 0, 0.001, 0, 0] as const satisfies Matrix;
 
 // 9.10.2 names the character collections whose registry–ordering–UCS2 maps give text: "Adobe-GB1, Adobe-CNS1, Adobe-Japan1, or Adobe-Korea1".
 const STANDARD_ORDERINGS = new Set(['GB1', 'CNS1', 'Japan1', 'Korea1']);
-
-const latin1Bytes = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 
 const codeBytes = (code: CMapCode): Uint8Array => {
   const bytes = new Uint8Array(code.length);

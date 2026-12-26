@@ -4,6 +4,7 @@ import type { Entry } from './xrefWriter.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { latin1Bytes } from '../object/objectValues.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { DEFAULT_WALK_LIMITS } from '../object/valueWalk.ts';
@@ -177,8 +178,6 @@ interface Member {
   readonly bytes: Uint8Array;
 }
 
-const ascii = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
-
 // ISO 32000-1:2008, 7.5.7, Table 16: N pairs of integers, the object number and the offset relative to First, then the objects.
 // The header ends with a line feed that First counts, so a first member that is a number cannot be read as part of the header, and members are separated by line feeds.
 const objectStream = (members: ReadonlyArray<Member>): Extract<PdfObject, { kind: 'stream' }> => {
@@ -188,7 +187,7 @@ const objectStream = (members: ReadonlyArray<Member>): Extract<PdfObject, { kind
     pairs.push(`${String(member.objectNumber)} ${String(offset)}`);
     offset += member.bytes.length + 1;
   }
-  const header = ascii(`${pairs.join(' ')}\n`);
+  const header = latin1Bytes(`${pairs.join(' ')}\n`);
   const data = new Uint8Array(header.length + offset - 1);
   data.set(header);
   let position = header.length;
