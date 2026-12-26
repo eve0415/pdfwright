@@ -282,7 +282,7 @@ Placing optional content requires PDF 1.5, or PDF 1.6 when it writes visibility 
 
 ### Page boxes
 
-On a page with neither TrimBox nor ArtBox, the default adds a TrimBox equal to the CropBox, which itself defaults to the MediaBox, reduced to the MediaBox and to an explicit BleedBox, and reports its page index. An existing ArtBox is kept.
+On a page with neither TrimBox nor ArtBox, the default adds a TrimBox equal to the CropBox, which itself defaults to the MediaBox, reduced to the MediaBox and to an explicit BleedBox, and reports its page index in `addedTrimBoxes`. On a page that sets both boxes, of which PDF/X allows one, such as a page `writeIllustratorPdf` draws, the ArtBox is removed and its page index reported in `removedArtBoxes`. An ArtBox without a TrimBox is kept.
 
 ### Transparency
 

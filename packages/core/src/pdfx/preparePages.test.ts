@@ -235,7 +235,7 @@ describe('pdfx page preparation', () => {
       { number: 6, body: streamBody('', '0 0 d0 /GS gs 0 0 1 1 re f') },
     ]);
     expect([preparePdfX4Pages(document), pageGroup(document, 0)]).toStrictEqual([
-      { addedTrimBoxes: [], addedPageGroups: [0] },
+      { addedTrimBoxes: [], removedArtBoxes: [], addedPageGroups: [0] },
       { S: pdfName('Transparency'), CS: pdfName('DeviceCMYK'), I: { kind: 'boolean', value: true } },
     ]);
   });
@@ -256,7 +256,7 @@ describe('pdfx page preparation', () => {
     preparePdfX4Pages(document);
     expect([hasGroup(document, 0)]).toStrictEqual([false]);
     expect(pageGroup(document, 1)).toStrictEqual({ S: pdfName('Transparency'), CS: pdfName('DeviceCMYK'), I: { kind: 'boolean', value: true } });
-    expect(preparePdfX4Pages(document)).toStrictEqual({ addedTrimBoxes: [], addedPageGroups: [] });
+    expect(preparePdfX4Pages(document)).toStrictEqual({ addedTrimBoxes: [], removedArtBoxes: [], addedPageGroups: [] });
   });
 
   it.each<[string, string, 'incremental' | 'full']>([
@@ -330,6 +330,29 @@ describe('pdfx page preparation', () => {
     document.page(0).setBox('ArtBox', [pt(0), pt(0), pt(90), pt(90)]);
     expect(preparePdfX4Pages(document).addedTrimBoxes).toStrictEqual([1]);
     expect([document.page(0).boxes().TrimBox.explicit]).toStrictEqual([false]);
+  });
+
+  // CGATS Application Notes (2006), 2.10: a page has a TrimBox or an ArtBox, not both.
+  it.each([undefined, 'trim-from-crop', 'refuse'] as const)('removes the ArtBox of a page that also has a TrimBox, with pageBoxes %s', pageBoxes => {
+    const document = boxed('/TrimBox[10 10 90 90]', '/TrimBox[10 10 90 90]/ArtBox[20 20 80 80]', '/ArtBox[20 20 80 80]');
+    expect(preparePdfX4Pages(document, pageBoxes === undefined ? {} : { pageBoxes })).toStrictEqual({
+      addedTrimBoxes: [],
+      removedArtBoxes: [1],
+      addedPageGroups: [],
+    });
+    const saved = reloaded(document);
+    expect(
+      [0, 1, 2].map(index => {
+        const { TrimBox, ArtBox } = saved.page(index).boxes();
+        return [TrimBox.explicit ? TrimBox.rect : undefined, ArtBox.explicit ? ArtBox.rect : undefined];
+      }),
+    ).toStrictEqual([
+      [[10, 10, 90, 90], undefined],
+      [[10, 10, 90, 90], undefined],
+      [undefined, [20, 20, 80, 80]],
+    ]);
+    expect(boxFinding(saved)).toBe('passed');
+    expect(document.save().mode).toBe('full');
   });
 
   it.each<[string, Array<number>]>([
@@ -1285,10 +1308,10 @@ describe('pdfx page preparation', () => {
             Math.floor(Math.min(...limits.map(box => box[2])) / step) / 100_000,
             Math.floor(Math.min(...limits.map(box => box[3])) / step) / 100_000,
           ];
-          expect(preparePdfX4Pages(document)).toStrictEqual({ addedTrimBoxes: [0], addedPageGroups: [] });
+          expect(preparePdfX4Pages(document)).toStrictEqual({ addedTrimBoxes: [0], removedArtBoxes: [], addedPageGroups: [] });
           expect(document.page(0).boxes().TrimBox.rect).toStrictEqual(expected);
           expect([boxFinding(document), boxFinding(reloaded(document))]).toStrictEqual(['passed', 'passed']);
-          expect(preparePdfX4Pages(document)).toStrictEqual({ addedTrimBoxes: [], addedPageGroups: [] });
+          expect(preparePdfX4Pages(document)).toStrictEqual({ addedTrimBoxes: [], removedArtBoxes: [], addedPageGroups: [] });
         }),
       );
     });
