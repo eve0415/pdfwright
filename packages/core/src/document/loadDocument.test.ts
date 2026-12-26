@@ -2,12 +2,14 @@ import type { PdfDirectObject, PdfReference, ReadonlyPdfDictionary, ReadonlyPdfD
 import type { PdfObject, ReadonlyPdfObject, ReadonlyPdfObjectWithoutData } from '../object/publicObject.ts';
 import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
+import type { ContentBuilder } from './contentBuilder.ts';
 import type { DocumentLimits, LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { compareDocuments } from '../compare/compareDocuments.ts';
+import { pdfDate } from '../date/pdfDate.ts';
 import { EncryptedDocumentError } from '../error/encryptedDocumentError.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -31,8 +33,9 @@ import { seededBytes } from '../testing/seededBytes.ts';
 import { segmentReads } from '../testing/segmentReads.ts';
 
 import { createBudget } from './budget.ts';
+import { gray } from './color.ts';
 import { internalsOf } from './documentInternals.ts';
-import { objectText } from './inspectSaved.ts';
+import { entry, objectText, pageResource, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { rect } from './rect.ts';
 
@@ -1497,6 +1500,64 @@ describe('save modes', () => {
     });
     const saved = document.save();
     expect([saved.warnings, loadDocument(saved.chunks).catalog().get(pdfName('Version').bytes)]).toStrictEqual([[], expected]);
+  });
+});
+
+describe('an append that fails', () => {
+  // The failed append's own nested append has written an image, a group and a transparent state, and its callback a locked layer, before it throws.
+  it('forgets the image and group objects, the group being written and the versions that only the append needed', () => {
+    const file = buildPdf(
+      [
+        {
+          xref: 'classic',
+          objects: [
+            catalog,
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<<>>>>' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ],
+      { header: '%PDF-1.3' },
+    );
+    const document = loadDocument(file.bytes);
+    const image = document.image({ width: 1, height: 1, colorSpace: 'DeviceGray', bitsPerComponent: 8, samples: Uint8Array.of(128) });
+    const group = document.group({ bbox: rect(pt(0), pt(0), pt(9), pt(9)) }, content => {
+      content.fillColor(gray(0.5));
+      content.path(path => path.rect(0, 0, 9, 9));
+      content.fill('nonzero');
+    });
+    const draw = (content: ContentBuilder): void => {
+      content.image(image, [9, 0, 0, 9, 0, 0]);
+      content.group(group, [1, 0, 0, 1, 0, 0]);
+    };
+    const failure = new RangeError('stop');
+    expect(() => {
+      document.page(0).appendContent(() => {
+        document.page(0).appendContent(content => {
+          content.graphicsState({ fillAlpha: 0.5 });
+          draw(content);
+        });
+        document.optionalContentGroup('Undone', { locked: true });
+        throw failure;
+      });
+    }).toThrow(failure);
+    const untouched = document.save();
+    expect([untouched.warnings, reload(untouched).catalog().get(pdfName('Version').bytes)]).toStrictEqual([[], undefined]);
+    group.pieceInfo({
+      lastModified: pdfDate({ year: 2026, month: 1, day: 2, hour: 0, minute: 0, second: 0, offset: 'Z' }),
+      data: { Example: { private: { kind: 'null' } } },
+    });
+    document.page(0).appendContent(draw);
+    const saved = reload(document.save());
+    const drawn = ['Im1', 'Fm1'].map(name => pageResource(saved, 0, 'XObject', name));
+    expect([
+      drawn.map(object => entry(saved, object, 'Subtype')),
+      drawn.map(object => object.kind === 'stream' && object.dictionary.has(pdfName('PieceInfo').bytes)),
+    ]).toStrictEqual([
+      [pdfName('Image'), pdfName('Form')],
+      [false, true],
+    ]);
   });
 });
 
