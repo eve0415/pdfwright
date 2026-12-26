@@ -1,5 +1,5 @@
 {
-  "revision": 97,
+  "revision": 98,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -196,6 +196,9 @@
     "checkPdfX4.paintsWithoutCache": 169985,
     "checkPdfX4.inlineLzwAppearancesWithoutCache": 228337,
     "checkPdfX4.sharedAppearancesWithoutCache": 52143,
+    "checkPdfX4.severalIntentsWithoutCache": 25845,
+    "preparePdfX4Pages.sharedAnnots": 7088,
+    "preparePdfX4Pages.pageDependentAnnots": 7470,
     "checkPdfX4.javascriptNameTreeWithoutCache": 40859,
     "checkPdfX4.lzwFilterFoundWithoutCache": 39855,
     "readMetadata.xmpPacket": 7719,
@@ -209,6 +212,7 @@
     "listOptionalContent.pages": 11018,
     "writeGtsPdfxOutputIntent.pageProfile": 818781,
     "writeGtsPdfxOutputIntent.sharedColorSpace": 424518,
+    "writeGtsPdfxOutputIntent.utf8Text": 17347,
     "page.geometry": 9545,
     "page.resourcesEntry": 4964,
     "prepareFlateImage.png": 50,
