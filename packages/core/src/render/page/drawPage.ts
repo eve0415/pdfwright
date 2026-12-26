@@ -247,6 +247,35 @@ const compositeStrips = (
 // The pattern a part is painted in, if any.
 const patternOf = (part: Part): ShadingPaint | TilingPaint | undefined => part.shading ?? part.tiling;
 
+// `surface`, with every coverage a paint composites there in one colour composited by `composite`, which makes the colour of each pixel itself, and everything else done by its target. A knockout takes the two colours as they are: `oneObject` draws a pattern flat where a paint both fills and strokes, so no pattern is painted through one.
+const paintedSurface = (surface: FillSurface, composite: CompositeTarget['composite']): FillSurface => {
+  const { target } = surface;
+  return {
+    ...surface,
+    target: {
+      get width() {
+        return target.width;
+      },
+      get height() {
+        return target.height;
+      },
+      get box() {
+        return target.box;
+      },
+      get partialPage() {
+        return target.partialPage;
+      },
+      composite,
+      knockout: (fill, stroke) => {
+        target.knockout(fill, stroke);
+      },
+      compositeColours: (band, coverage, colours, alpha) => {
+        target.compositeColours(band, coverage, colours, alpha);
+      },
+    },
+  };
+};
+
 // A paint whose part in a tiling pattern waits for the pattern's cell, which the content interpreter draws after the paint (ISO 32000-1:2008, 8.7.3.1): the paint's draw event sequence, the index of the space the pattern is in, the pattern, and the clip, soft mask and blend mode it is drawn under, with what draws it into a surface.
 interface HeldPaint {
   readonly sequence: number;
@@ -1042,34 +1071,13 @@ export class PageDrawer {
    * The colours are made for a strip of the band at a time (compositeStrips), and the band's pixels are charged as composited.
    */
   private tiled(surface: FillSurface, tile: Tile): FillSurface {
-    const { target, charges } = surface;
-    const tiledTarget: CompositeTarget = {
-      get width() {
-        return target.width;
-      },
-      get height() {
-        return target.height;
-      },
-      get box() {
-        return target.box;
-      },
-      get partialPage() {
-        return target.partialPage;
-      },
-      composite: (band, coverage, colour) => {
-        compositeStrips(surface, band, coverage, colour[3], (strip, colours) => {
-          charges.cells(bandPixels(strip));
-          sampleTile(tile, strip, colours);
-        });
-      },
-      knockout: (fill, stroke) => {
-        target.knockout(fill, stroke);
-      },
-      compositeColours: (band, coverage, colours, alpha) => {
-        target.compositeColours(band, coverage, colours, alpha);
-      },
-    };
-    return { ...surface, target: tiledTarget };
+    const { charges } = surface;
+    return paintedSurface(surface, (band, coverage, colour) => {
+      compositeStrips(surface, band, coverage, colour[3], (strip, colours) => {
+        charges.cells(bandPixels(strip));
+        sampleTile(tile, strip, colours);
+      });
+    });
   }
 
   // The alpha a paint's space at an index is drawn at: its own alpha constant, clamped to 0 to 1 (ISO 32000-1:2008, 11.3.7.2), times the alpha folded since the innermost frame with a buffer (11.6.4.4).
@@ -1262,41 +1270,20 @@ export class PageDrawer {
       },
       withBytes: <T>(bytes: number, use: () => T): T => memory.withBytes(bytes, use),
     };
-    const shadedTarget: CompositeTarget = {
-      get width() {
-        return target.width;
-      },
-      get height() {
-        return target.height;
-      },
-      get box() {
-        return target.box;
-      },
-      get partialPage() {
-        return target.partialPage;
-      },
-      composite: (band, coverage, colour) => {
-        if (plan.kind !== 'mesh') {
-          compositeStrips(surface, band, coverage, colour[3], (strip, colours) => {
-            shadeBand(plan, toDevice, strip, colours, options, work);
-          });
-          return;
-        }
-        const pixels = bandPixels(band);
-        memory.withBytes(pixels * 4, () => {
-          const colours = allocate(Uint8Array, pixels * 4, 'the colours of a shaded band');
-          meshes.shade(plan, toDevice, band, target.box, colours, options, work);
-          target.compositeColours(band, coverage, colours, colour[3]);
+    return paintedSurface(surface, (band, coverage, colour) => {
+      if (plan.kind !== 'mesh') {
+        compositeStrips(surface, band, coverage, colour[3], (strip, colours) => {
+          shadeBand(plan, toDevice, strip, colours, options, work);
         });
-      },
-      knockout: (fill, stroke) => {
-        target.knockout(fill, stroke);
-      },
-      compositeColours: (band, coverage, colours, alpha) => {
-        target.compositeColours(band, coverage, colours, alpha);
-      },
-    };
-    return { ...surface, target: shadedTarget };
+        return;
+      }
+      const pixels = bandPixels(band);
+      memory.withBytes(pixels * 4, () => {
+        const colours = allocate(Uint8Array, pixels * 4, 'the colours of a shaded band');
+        meshes.shade(plan, toDevice, band, target.box, colours, options, work);
+        target.compositeColours(band, coverage, colours, colour[3]);
+      });
+    });
   }
 
   // The colour a shading pattern is drawn in where it cannot be drawn point by point, or a tiling pattern where its cell cannot be repeated, warned of with `shading-approximated` or `pattern-approximated` under the pattern's subject, `where` saying what it paints there.
