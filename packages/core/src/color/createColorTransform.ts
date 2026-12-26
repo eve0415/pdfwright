@@ -55,6 +55,18 @@ const absolute = (input: PcsValue, sourceWhite: Xyz, destinationWhite: Xyz): Pcs
   };
 };
 
+// The largest distance on each XYZ axis at which a CalRGB space's (1, 1, 1) counts as its white: about one 8-bit step below white at gamma 2.2, which takes in a Matrix and a WhitePoint written with two or three decimals.
+const WHITE_TOLERANCE = 0.01;
+
+// Whether (1, 1, 1) of an RGB source is its white. An ICC profile's device maximum is taken as its white, as LittleCMS 2.16 cmsopt.c, FixWhiteMisalignment, takes it; a CalRGB space's is the sum of its Matrix columns (ISO 32000-1:2008, 8.6.5.3), which need not be its WhitePoint.
+const maximumIsWhite = (source: ColorSource, { colorants }: IccProfile): boolean => {
+  if (source.kind !== 'calRGB' || colorants === undefined) {
+    return true;
+  }
+  const { red, green, blue } = colorants;
+  return (['x', 'y', 'z'] as const).every(axis => Math.abs(red[axis] + green[axis] + blue[axis] - D50[axis]) <= WHITE_TOLERANCE);
+};
+
 /** Creates a colour transform from a supported source space to an ICC destination profile. */
 export const createColorTransform = (source: ColorSource, destination: IccProfile, options: ColorTransformOptions): ColorTransform => {
   const encoding = options.lut8LabEncoding ?? 'icc';
@@ -77,7 +89,8 @@ export const createColorTransform = (source: ColorSource, destination: IccProfil
   const device = new Float64Array(outputChannels);
   const absoluteIntent = options.intent === 'absoluteColorimetric';
   // ICC.1:2022, 6.2.2 maps media white to PCS white; keep the no-ink endpoint exact across non-absolute intents.
-  const whiteToNoInk = sourceProfile.header.colorSpace === 'RGB' && destination.header.colorSpace === 'CMYK' && !absoluteIntent;
+  const whiteToNoInk =
+    sourceProfile.header.colorSpace === 'RGB' && destination.header.colorSpace === 'CMYK' && !absoluteIntent && maximumIsWhite(source, sourceProfile);
   const converter =
     (source: CompiledSource) =>
     (input: Float64Array, output: Float64Array): void => {
