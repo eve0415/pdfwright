@@ -167,7 +167,7 @@ export interface PathBuilder {
   arc: (...shape: [cx: ContentNumber, cy: ContentNumber, r: ContentNumber, startAngle: number, sweepAngle: number]) => PathBuilder;
 }
 
-/** Writes page or form graphics operators, including paths, colour, images, and groups; invalid numeric or paint states raise ValidationError, including reason `invisible-overprint`, under ISO 32000-1:2008, 8.4–8.7. */
+/** Writes page or form graphics operators, including paths, colour, images, and groups; invalid numeric or paint states raise ValidationError, including reason `invisible-overprint`, under ISO 32000-1:2008, 8.4–8.7. Between building a path and painting or clipping it, only `path` may be used, as Figure 9 of 8.2 allows; any other operation throws ValidationError with reason `text-object`, or `optional-content-scope` for `optionalContent`, and writes nothing. */
 export interface ContentBuilder {
   save: () => void;
   restore: () => void;
@@ -442,13 +442,18 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       throw new ValidationError('inside a text object only text operations, fillColor, strokeColor and graphicsState may be used', 'text-object');
     }
   };
-  // ISO 32000-1:2008, 8.2, Figure 9 places external objects between path objects.
-  const outsidePath = (): void => {
-    outsideText();
+  // ISO 32000-1:2008, 8.2, Figure 9: only path construction, painting and clipping operators may stand in a path object, so external objects, shadings, text objects and every change of the graphics state stand between path objects.
+  const afterPath = (refusal: string): void => {
+    ensureOpen();
     if (pathOpen) {
-      throw new ValidationError('an XObject cannot be drawn while a path is being constructed; paint or clip it first', 'text-object');
+      throw new ValidationError(`${refusal} while a path is being constructed; paint or clip it first`, 'text-object');
     }
   };
+  const outsidePath = (refusal: string): void => {
+    outsideText();
+    afterPath(refusal);
+  };
+  const STATE_CHANGE = 'the graphics state cannot be saved, restored or changed';
   const betweenPaths = (): void => {
     if (pathOpen) {
       throw new ValidationError('finish the path before crossing an optional content boundary', 'optional-content-scope');
@@ -659,14 +664,14 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   };
   const content: ContentBuilder = {
     save: (): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       reach(depth + 1);
       depth++;
       stack.push({ ...state });
       emit('q');
     },
     restore: (): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       if (depth === optionalContentSaveDepth) {
         throw new ValidationError('a graphics state save must be restored in the scope that made it', 'optional-content-scope');
       }
@@ -682,7 +687,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
     // ISO 32000-1:2008, 8.4.4, Table 57 writes cm with six separate numeric operands.
     transform: (...matrix): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       emit('cm', matrix);
     },
     path: (draw): void => {
@@ -721,22 +726,22 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       pathOpen = false;
     },
     lineWidth: (width): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       // ISO 32000-1:2008, 8.4.3.2 allows width 0 for the thinnest device line but says device-dependent hairlines should not be used.
       nonnegative(width, 'line width');
       emit('w', [width]);
     },
     // ISO 32000-1:2008, 8.4.4, Table 57 defines j, J, M, and d as graphics state operators.
     lineJoin: (join): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       emit('j', [{ miter: 0, round: 1, bevel: 2 }[join]]);
     },
     lineCap: (cap): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       emit('J', [{ butt: 0, round: 1, square: 2 }[cap]]);
     },
     miterLimit: (limit): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       // ISO 32000-1:2008, 8.4.3.5: "The miter limit shall impose a maximum on the ratio of the miter length to the line width"; that ratio is 1 / sin(φ / 2), never below 1.
       if (Number(number(limit)) < 1) {
         throw new ValidationError('miter limit must be at least 1');
@@ -744,7 +749,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       emit('M', [limit]);
     },
     dash: (array, phase): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       // ISO 32000-1:2008, 8.4.3.6 permits an empty array for a solid line, but a nonempty dash array shall not be all zero.
       for (const value of array) {
         nonnegative(value, 'dash length');
@@ -756,15 +761,15 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       push(`[${array.map(value => number(value)).join(' ')}] ${number(phase)} d\n`);
     },
     fillColor: (color, tint): void => {
-      ensureOpen();
+      afterPath(STATE_CHANGE);
       state.fillColor = paintColor(color, tint, false);
     },
     strokeColor: (color, tint): void => {
-      ensureOpen();
+      afterPath(STATE_CHANGE);
       state.strokeColor = paintColor(color, tint, true);
     },
     graphicsState: (options): void => {
-      ensureOpen();
+      afterPath(STATE_CHANGE);
       const normalized = normalizeGraphicsState(options, state, mask => {
         if (hooks.softMask === undefined) {
           throw new ValidationError('a soft mask needs content of the document that created its group', 'soft-mask');
@@ -791,7 +796,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       push(`/${name} gs\n`);
     },
     shading: (shading): void => {
-      outsidePath();
+      outsidePath('a shading cannot be painted');
       const name = hooks.registerShading?.(shading);
       if (name === undefined) {
         throw new ValidationError('a shading needs content of the document that created it', 'foreign-shading');
@@ -799,7 +804,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       push(`/${name} sh\n`);
     },
     image: (image, matrix, options): void => {
-      outsidePath();
+      outsidePath('an image cannot be drawn');
       const record = hooks.imageMask?.(image) === true ? assessPaint(false, options) : undefined;
       reach(depth + 1);
       let name = localImages.get(image);
@@ -815,7 +820,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       record?.();
     },
     form: (form, matrix): void => {
-      outsidePath();
+      outsidePath('a form cannot be drawn');
       if (matrix.some(value => (typeof value === 'number' ? !Number.isFinite(value) : value.denominator <= 0n))) {
         throw new InvalidArgumentError('form matrix must consist of finite numbers', 'invalid-form-matrix');
       }
@@ -843,7 +848,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       push(`q\n${transform} cm\n/${resource.reset} gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/${resource.name} Do\nn\nQ\n`);
     },
     group: (group, matrix, options): void => {
-      outsidePath();
+      outsidePath('a group cannot be drawn');
       const summary = hooks.groupSummary?.(group) ?? EMPTY_SUMMARY;
       // The placement's own q, then Do, which ISO 32000-1:2008, 8.10.1 says "Saves the current graphics state", then the form's own nesting.
       reach(depth + 2 + summary.depth);
@@ -887,10 +892,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       }
     },
     text: (draw): void => {
-      outsideText();
-      if (pathOpen) {
-        throw new ValidationError('a text object cannot start while a path is being constructed; paint or clip it first', 'text-object');
-      }
+      outsidePath('a text object cannot start');
       inText = true;
       try {
         writeTextObject(

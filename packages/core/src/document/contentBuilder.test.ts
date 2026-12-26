@@ -345,6 +345,87 @@ describe('content builder', () => {
     }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
   });
 
+  // ISO 32000-1:2008, 8.2, Figure 9: a path object holds path construction operators, then clipping and painting ones, and no other operator.
+  it.each<[string, (content: ContentBuilder) => void]>([
+    [
+      'save',
+      content => {
+        content.save();
+      },
+    ],
+    [
+      'restore',
+      content => {
+        content.restore();
+      },
+    ],
+    [
+      'transform',
+      content => {
+        content.transform(1, 0, 0, 1, 5, 5);
+      },
+    ],
+    [
+      'lineWidth',
+      content => {
+        content.lineWidth(2);
+      },
+    ],
+    [
+      'lineJoin',
+      content => {
+        content.lineJoin('round');
+      },
+    ],
+    [
+      'lineCap',
+      content => {
+        content.lineCap('round');
+      },
+    ],
+    [
+      'miterLimit',
+      content => {
+        content.miterLimit(4);
+      },
+    ],
+    [
+      'dash',
+      content => {
+        content.dash([1], 0);
+      },
+    ],
+    [
+      'fillColor',
+      content => {
+        content.fillColor(gray(0.5));
+      },
+    ],
+    [
+      'strokeColor',
+      content => {
+        content.strokeColor(gray(0.5));
+      },
+    ],
+    [
+      'graphicsState',
+      content => {
+        content.graphicsState({ fillAlpha: 0.5 });
+      },
+    ],
+  ])('refuses %s while a path is being constructed, writing nothing', (_, operation) => {
+    const { content, finish } = createContentBuilder(5);
+    content.save();
+    content.path(path => path.rect(0, 0, 5, 5));
+    const refused = (): void => {
+      operation(content);
+    };
+    expect(refused).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'text-object' }));
+    content.fill('nonzero');
+    content.restore();
+    expect(ascii(finish().data)).toBe('q\n0 0 5 5 re\nf\nQ\n');
+  });
+
   // ISO 32000-1:2008, 8.4.3.2 allows width 0; the check runs on the value as written, so a width that rounds to zero is accepted.
   it.each([
     [-1, 'ValidationError'],
