@@ -60,7 +60,7 @@ const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const DEFAULT_RGB = pdfName('DefaultRGB').bytes;
 const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1] as const;
 /** ISO 32000-1:2008, 8.6.8, Table 74: the spaces that cs and CS take by name, not as a ColorSpace resource. */
-const NAMED_FAMILIES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
+export const NAMED_FAMILIES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
 /** ISO 32000-1:2008, 8.9.7, Table 94: what inline images call the device spaces, instead of a ColorSpace resource. */
 const ABBREVIATIONS: ReadonlyMap<string, string> = new Map([
   ['G', 'DeviceGray'],

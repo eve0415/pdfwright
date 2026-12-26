@@ -25,7 +25,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
-import { dictionaryOf, nameEquals, nameOf, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameEquals, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
@@ -46,7 +46,7 @@ import { addOverprintStates, chooseOverprintNames } from './overprintResources.t
 import { addPatternSpace, patternSpaceIn } from './patternSpaces.ts';
 import { dictionaryAt, placeKey, placeOf, PlaceEdits } from './resourcePlace.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
-import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+import { NAMED_FAMILIES, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
 type ToGray = (values: ReadonlyArray<number>) => number;
 
@@ -212,6 +212,20 @@ const isDeviceRgb = (value: PdfObject | undefined): boolean => nameEquals(value,
 
 const spaceOf = (scan: MaskScan, color: PdfDirectObject, resources: PdfDictionaryEntries): SourceSpace =>
   resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile, cache: scan.spaces });
+
+/** The device space that cs or CS selects by `name`, or undefined for any other space. */
+const operandDeviceSpace = (scan: MaskScan, resources: PdfDictionaryEntries, name: Uint8Array): 'DeviceRGB' | 'DeviceGray' | undefined => {
+  const { objects } = scan.internals;
+  // ISO 32000-1:2008, 8.6.8, Table 74: any name but those of these families is one of a ColorSpace resource, and one that no resource defines is read as the device space it abbreviates.
+  const spaces = NAMED_FAMILIES.has(latin1(name)) ? undefined : dictionaryOf(objects.deref(resources.get(COLOR_SPACE_ENTRY)));
+  const resource = objects.deref(spaces?.get(name)) ?? { kind: 'name', bytes: name };
+  // 8.6.3: a space without parameters is its name alone or an array that holds it.
+  const space = resource.kind === 'array' && resource.items.length === 1 ? objects.deref(resource.items[0]) : resource;
+  if (isDeviceRgb(space)) {
+    return 'DeviceRGB';
+  }
+  return nameEquals(space, 'DeviceGray') || nameEquals(space, 'G') ? 'DeviceGray' : undefined;
+};
 
 const filterName = (value: PdfObject | undefined): string | undefined => {
   if (value?.kind === 'name') {
@@ -618,9 +632,11 @@ const planGrayContent = (scan: MaskScan, walk: GrayWalk, planForms: typeof planG
   const scope = scopeFor(scan, resources, gray);
   const drawn = planForms(scan, scope, walk);
   const shaded = planGrayShadings(scan, scope, walk);
-  const rewritten = rewriteDeviceRgbLuminosity(memoryStreamBytes(bytes), gray.convert, image =>
-    grayInlineImage(image, gray.convert, scan.internals.maxDecodedBytes),
-  );
+  const rewritten = rewriteDeviceRgbLuminosity(memoryStreamBytes(bytes), {
+    deviceSpace: name => operandDeviceSpace(scan, resources.entries, name),
+    gray: gray.convert,
+    inline: image => grayInlineImage(image, gray.convert, scan.internals.maxDecodedBytes),
+  });
   if (rewritten.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'converted luminosity content exceeds maxDecodedBytes');
   }
