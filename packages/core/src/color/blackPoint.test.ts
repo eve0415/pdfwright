@@ -182,6 +182,54 @@ describe('the destination black of a LUT profile', () => {
   });
 });
 
+// A gray output profile with its own BToA curve for the perceptual and the relative intent, and an evaluation count: each gray curve value read adds one.
+const countedDestination = () => {
+  let evaluations = 0;
+  const curve = (gamma: number): Curve => ({
+    kind: 'gamma',
+    get gamma() {
+      evaluations++;
+      return gamma;
+    },
+  });
+  // The CLUT takes L* and a, whose neutral the icc and adobe encodings write apart.
+  const toGray = (gamma: number) => ({ ...lut8(3, 1, ([l = 0, a = 0]) => [l * 200 + a * 55]), output: [curve(gamma)] });
+  const profile = iccProfile({
+    header: { version: { major: 2, minor: 1, bugfix: 0 }, profileClass: 'output', colorSpace: 'Gray', pcs: 'Lab' },
+    colorants: undefined,
+    trc: undefined,
+    // Gray 0 is L* 20 and gray 1 is L* 100.
+    deviceToPcs: { 0: lut8(1, 3, ([gray = 0]) => [51 + 204 * gray, 128, 128]) },
+    pcsToDevice: { 0: toGray(1.5), 1: toGray(2.5) },
+  });
+  return { profile, evaluations: () => evaluations };
+};
+const convertedGray = (destination: IccProfile, source: IccProfile, transformOptions: ColorTransformOptions): Array<number> =>
+  [0, 0.25, 0.5].flatMap(value => converted(source, destination, transformOptions, [value, value, value]));
+
+describe('the black points a destination keeps', () => {
+  it('makes the round trip of a destination once for the sources converted into it', () => {
+    const { profile, evaluations } = countedDestination();
+    const build = (lift: number): number => {
+      const before = evaluations();
+      createColorTransform({ kind: 'icc', profile: liftedProfile(lift) }, profile, options('relativeColorimetric', true));
+      return evaluations() - before;
+    };
+    expect(build(0.05)).toBeGreaterThanOrEqual(256);
+    expect([build(0.05), build(0.1)]).toStrictEqual([0, 0]);
+  });
+
+  it('keeps the black of each intent and lut8 encoding apart', () => {
+    const { profile } = countedDestination();
+    const cases = (['perceptual', 'relativeColorimetric'] as const).flatMap(intent =>
+      (['icc', 'adobe'] as const).map(lut8LabEncoding => ({ ...options(intent, true), lut8LabEncoding })),
+    );
+    const shared = cases.map(item => convertedGray(profile, liftedProfile(0.05), item));
+    expect(shared).toStrictEqual(cases.map(item => convertedGray(countedDestination().profile, liftedProfile(0.05), item)));
+    expect(new Set(shared.map(values => values.join(' '))).size).toBe(cases.length);
+  });
+});
+
 describe('an output profile that converts only from device values', () => {
   // An output-class CMYK profile with an AToB0 table and no BToA table, whose lightness falls by L* 20 for each ink, so that 400 % ink is L* 20, not zero, and neutral throughout.
   const inkOnly = iccProfile({
