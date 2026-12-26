@@ -2,6 +2,8 @@ import type { Fill, GradientPaint, GradientStopColor, IllustratorDocument, Item,
 
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 
+import { visitPaints } from './visitPaints.ts';
+
 const encoder = new TextEncoder();
 
 // Illustrator on a Japanese system writes a page colorant name in Shift_JIS while the native copy holds it in UTF-8; a runtime without the decoder pairs no such name.
@@ -34,28 +36,24 @@ type Stops = GradientPaint['gradient']['stops'];
 
 // Many paths can share the stops of one gradient, so `walked` keeps the stops already read.
 const spotsOf = (items: ReadonlyArray<Item<Uint8Array>>, found: Map<string, SpotColor>, walked: Set<Stops>): void => {
-  const paint = (value: Paint | GradientPaint | undefined): void => {
-    if (value?.kind === 'spot') {
+  const paint = (value: Paint | GradientPaint): void => {
+    if (value.kind === 'spot') {
       found.set(value.spot.name, value.spot);
-    } else if (value?.kind === 'gradient' && !walked.has(value.gradient.stops)) {
+    } else if (value.kind === 'gradient' && !walked.has(value.gradient.stops)) {
       walked.add(value.gradient.stops);
       for (const stop of value.gradient.stops) {
         paint(stop.color);
       }
     }
   };
-  for (const item of items) {
-    if (item.kind === 'path') {
-      paint(item.fill?.paint);
-      paint(item.stroke?.paint);
-    } else if (item.kind === 'raster') {
-      if (item.color.space === 'spot') {
-        found.set(item.color.spot.name, item.color.spot);
+  visitPaints(items, {
+    path: paint,
+    raster: color => {
+      if (color.space === 'spot') {
+        found.set(color.spot.name, color.spot);
       }
-    } else {
-      spotsOf(item.items, found, walked);
-    }
-  }
+    },
+  });
 };
 
 // `rewritten` keeps the stops already given their bytes, so that the paths that shared a gradient's stops still share them.

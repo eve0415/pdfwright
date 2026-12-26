@@ -235,7 +235,7 @@ describe('local Illustrator structure comparison', () => {
     const facts = readIllustratorContainer(await localSource(sample.file));
     const records = tokenizeNative(facts.native);
     const lines = textLines(records);
-    expect([facts.frameHeaderDescriptor, facts.windowDescriptor]).toStrictEqual([0, 0x58]);
+    expect(facts.compression).toStrictEqual({ kind: 'zstandard', frameHeaderDescriptor: 0, windowDescriptor: 0x58 });
     expect(facts.versions()).toStrictEqual({ containerVersion: 9, creatorVersion: 30, roundtripStreamType: 2, roundtripVersion: 30 });
     expect(facts.blockLengths).toStrictEqual([...Array.from({ length: sample.blocks - 1 }, () => 65_536), sample.lastLength]);
     expect(facts.pageDate).toStrictEqual(facts.applicationDate);
@@ -284,7 +284,7 @@ describe('local Illustrator structure comparison', () => {
     expect(reproduced.document).toStrictEqual(normalizeModel(observed.document));
     expect(stableKeys(reproduced)).toStrictEqual(stableKeys(observed));
     expect(reproduced.versions()).toStrictEqual({ containerVersion: 9, creatorVersion: 30, roundtripStreamType: 2, roundtripVersion: 30 });
-    expect([reproduced.frameHeaderDescriptor, reproduced.windowDescriptor]).toStrictEqual([observed.frameHeaderDescriptor, observed.windowDescriptor]);
+    expect(reproduced.compression).toStrictEqual(observed.compression);
     expect(reproduced.pageDate).toStrictEqual(reproduced.applicationDate);
   });
 });

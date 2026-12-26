@@ -356,10 +356,14 @@ const ILLUSTRATOR_ALLOWED = {
     sites: 1,
     why: 'D: a copy of a JS array already held, the escaped bytes of one string the model holds',
   },
-  'zstd/fseEncoder.ts: new Int16Array(size)': { sites: 1, why: 'A: at most 2^20 cells, Accuracy_Log being at most 20, checked just before (RFC 8878, 4.1.1)' },
+  'zstd/frame.ts: Uint8Array.of(...FRAME_MAGIC, 0, WINDOW_DESCRIPTOR)': { sites: 1, why: 'A: the six bytes of a frame header, its magic number being four' },
+  'zstd/fseEncoder.ts: new Int16Array(size)': {
+    sites: 1,
+    why: 'A: at most 64 cells, the predefined tables having an accuracy of at most 6 (RFC 8878, 3.1.1.3.2.2)',
+  },
   'zstd/fseEncoder.ts: new Uint32Array(distribution.length)': {
     sites: 1,
-    why: 'A: one entry for each of at most 256 symbols, checked just before (RFC 8878, 4.1.1)',
+    why: 'A: one entry for each symbol of a predefined distribution, of at most 53 (RFC 8878, 3.1.1.3.2.2)',
   },
   'zstd/matchFinder.ts: new Int32Array(Math.min(input.length, RING_MASK + 1))': {
     sites: 1,
