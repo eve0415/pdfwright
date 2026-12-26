@@ -143,11 +143,56 @@ describe('colorants of colour spaces', () => {
     expect([direct === referenced, direct === other]).toStrictEqual([true, false]);
   });
 
-  it('compares the component values of a tint transform inside three stitching functions', () => {
-    const [first, same, different] = [TINT, TINT.replace('/N 1', '/N 1.0'), TINT.replace('0 1 0 0', '0 0 1 0')].map(leaf =>
-      definition(`[/Separation/Gold/DeviceCMYK ${stitch(stitch(stitch(leaf)))}]`),
-    );
-    expect([first === same, first === different]).toStrictEqual([true, false]);
+  // The function reader follows functions 16 deep.
+  it.each([3, 4, 16])('compares the component values of a tint transform inside %i stitching functions', depth => {
+    const results = [TINT, TINT.replace('/N 1', '/N 1.0'), TINT.replace('0 1 0 0', '0 0 1 0')].map(leaf => {
+      let tint = leaf;
+      for (let level = 0; level < depth; level++) {
+        tint = stitch(tint);
+      }
+      return colorants(`[/Separation/Gold/DeviceCMYK ${tint}]`);
+    });
+    const [first, same, different] = results.map(result => result.colorants[0]?.alternate?.definition);
+    expect([first === same, first === different, results.flatMap(result => result.warnings)]).toStrictEqual([true, false, []]);
+  });
+
+  // 64 levels, more than any tint transform that can be evaluated holds; past them two definitions compare as they are written.
+  it.each([
+    ['64 levels', 64, []],
+    ['65 levels, which it reports', 65, ['colorspace-unreadable']],
+  ])('tells apart tint transforms that differ at the bottom of %s', (_, levels, codes) => {
+    const [first, second] = [1, 2].map(leaf => colorants(`[/Separation/Gold/DeviceCMYK ${'['.repeat(levels)}${String(leaf)}${']'.repeat(levels)}]`));
+    expect(first?.warnings.map(warning => warning.code)).toStrictEqual(codes);
+    expect(first?.colorants[0]?.alternate?.definition).not.toBe(second?.colorants[0]?.alternate?.definition);
+  });
+
+  it('refuses the same nesting whether or not the inner levels were read before', () => {
+    // Object 101 holds 40 levels, and object 102 holds 25 levels above it.
+    const objects = [
+      { number: 100, body: '[/Separation/Inner/DeviceCMYK 101 0 R]' },
+      { number: 101, body: `${'['.repeat(40)}1${']'.repeat(40)}` },
+      { number: 102, body: `${'['.repeat(25)}101 0 R${']'.repeat(25)}` },
+      { number: 103, body: '[/Separation/Outer/DeviceCMYK 102 0 R]' },
+    ];
+    const read = (order: ReadonlyArray<number>): Array<SpaceColorants> => {
+      const document = textPdf({ pages: [{}], objects });
+      return inOperation(() => order.map(number => colorSpaceColorants(document.objects, pdfReference(number, 0))));
+    };
+    const [inner, outer] = read([100, 103]);
+    expect([inner?.warnings.length, outer?.warnings.length]).toStrictEqual([0, 1]);
+    expect(read([103, 100])).toStrictEqual([outer, inner]);
+  });
+
+  it('tells apart two unreadable tint transforms, and gives one definition to those written alike', () => {
+    const damaged = [101, 102].map(number => ({ number, body: '<</FunctionType 2/Domain[0 1' }));
+    const [first, second, third] = [
+      '<</FunctionType 3/Functions[101 0 R]>>',
+      '<</FunctionType 3/Functions[102 0 R]>>',
+      '<</Functions[101 0 R]/FunctionType 3>>',
+    ].map(tint => colorants(`[/Separation/Gold/DeviceCMYK ${tint}]`, damaged));
+    const definitions = [first, second, third].map(result => result?.colorants[0]?.alternate?.definition);
+    expect([definitions[0] === definitions[1], definitions[0] === definitions[2]]).toStrictEqual([false, true]);
+    expect(first?.warnings.map(warning => warning.code)).toStrictEqual(['colorspace-unreadable']);
   });
 
   it('reads the last entry within the Colorants budget and refuses one more', () => {
@@ -176,8 +221,13 @@ describe('colorants of colour spaces', () => {
 
   it('gives a definition to a stitching tint transform whose Functions refer to itself', () => {
     const space = '[/Separation/Gold/DeviceCMYK 101 0 R]';
-    const [first, second] = [definition(space, selfStitching('[0 1]')), definition(space, selfStitching('[0 2]'))];
-    expect([first, first === second]).toStrictEqual([expect.stringMatching(/^[0-9a-f]{32}$/u), false]);
+    const [first, second] = [colorants(space, selfStitching('[0 1]')), colorants(space, selfStitching('[0 2]'))];
+    const [left, right] = [first, second].map(result => result.colorants[0]?.alternate?.definition);
+    expect([left, left === right, first.warnings.map(warning => warning.code)]).toStrictEqual([
+      expect.stringMatching(/^[0-9a-f]{32}$/u),
+      false,
+      ['colorspace-unreadable'],
+    ]);
   });
 
   it('reads a space given as a reference as the space it refers to', () => {

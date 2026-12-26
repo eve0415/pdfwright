@@ -789,6 +789,71 @@ describe('the Colorants entries a page reads', () => {
   });
 });
 
+// The numbers from 0 to `count` - 1.
+const upTo = (count: number): ReadonlyArray<number> => [...Array.from({ length: count }).keys()];
+
+// 40 references to the object after `number`.
+const fortyToNext = (number: number): string => `${String(number + 1)} 0 R `.repeat(40);
+
+// A page of as many Separation spaces as asked, S0, S1 and so on, whose tint transforms are written as `tint` gives them.
+const spotPage = (count: number, tint: (index: number) => string): TestPage => ({
+  resources: `/ColorSpace<<${upTo(count)
+    .map(index => `/S${String(index)}[/Separation/S${String(index)}/DeviceCMYK ${tint(index)}]`)
+    .join('')}>>`,
+});
+
+// How many colorants each page lists, or that the call was refused at `maxProcessedBytes`.
+const countsWithin = (maxProcessedBytes: number, pages: ReadonlyArray<TestPage>, objects: ReadonlyArray<TestObject>): Array<number> | 'refused' => {
+  try {
+    return pagesOf(pages, objects, { maxProcessedBytes }).map(page => page.colorants.length);
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError && error.reason === 'max-processed-bytes') {
+      return 'refused';
+    }
+    throw error;
+  }
+};
+
+// CWE-770: comparing definitions reads what a tint transform refers to, which any number of spaces and references can share.
+describe('the work of reading shared colour spaces', () => {
+  it('reads an object once in a call, however many spaces, references and pages share it', () => {
+    // A stitching function whose Functions refer 40 times to an array that refers 40 times to the next, five deep: 40^5 paths through 6 objects.
+    const fanned: ReadonlyArray<TestObject> = [
+      { number: 200, body: `<</FunctionType 3/Functions[${fortyToNext(200)}]>>` },
+      ...[201, 202, 203, 204].map(number => ({ number, body: `[${fortyToNext(number)}]` })),
+      { number: 205, body: '[1 2 3]' },
+    ];
+    // 100,000 bytes of samples that 100 spaces of each of 3 pages share.
+    const sampled: ReadonlyArray<TestObject> = [{ number: 200, body: streamBody('/FunctionType 0/Domain[0 1]', 'a'.repeat(100_000)) }];
+    const [one, hundred] = [1, 100].map(count => upTo(3).map(() => spotPage(count, () => '200 0 R')));
+    expect(countsWithin(100_000, one ?? [], fanned)).toStrictEqual([1, 1, 1]);
+    expect(countsWithin(1_000_000, hundred ?? [], sampled)).toStrictEqual([100, 100, 100]);
+  });
+
+  it('charges the bytes of a string for each value that refers to it', () => {
+    // Each space's tint transform is a dictionary of its own that refers to one string of 100,000 bytes.
+    const string: ReadonlyArray<TestObject> = [{ number: 200, body: `(${'a'.repeat(100_000)})` }];
+    const pages = [spotPage(30, index => `<</N ${String(index)}/C0 200 0 R>>`)];
+    expect([countsWithin(4_000_000, pages, string), countsWithin(3_000_000, pages, string)]).toStrictEqual([[30], 'refused']);
+  });
+
+  // 30 pages or spaces share 1,000 names or entries, each read at 128 bytes: 3,840,000 bytes.
+  it.each([
+    ['a ColorSpace dictionary, for each page that lists it', '200 0 R', 1000],
+    ['the names of a DeviceN space', `<</N[/DeviceN 201 0 R/DeviceCMYK ${TINT}]>>`, 1000],
+    ['the process components of an NChannel space', `<</N[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Subtype/NChannel/Process<</Components 201 0 R>>>>]>>`, 1],
+    ['a Colorants dictionary', `<</N[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Colorants 200 0 R>>]>>`, 1001],
+  ])('charges %s', (_, spaces, listed) => {
+    const names = upTo(1000).map(index => `/C${String(index)}`);
+    const objects = [
+      { number: 200, body: `<<${names.map(name => `${name}[/Separation${name}/DeviceCMYK ${TINT}]`).join('')}>>` },
+      { number: 201, body: `[${names.join('')}]` },
+    ];
+    const pages = upTo(30).map(() => ({ resources: `/ColorSpace ${spaces}` }));
+    expect([countsWithin(100_000_000, pages, objects), countsWithin(3_800_000, pages, objects)]).toStrictEqual([pages.map(() => listed), 'refused']);
+  });
+});
+
 describe('damaged colour spaces', () => {
   const DAMAGED: TestObject = { number: 150, body: '<</A [ 1 2' };
 

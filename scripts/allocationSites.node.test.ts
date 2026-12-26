@@ -274,10 +274,6 @@ const ALLOWED = {
     sites: 1,
     why: 'D: at most 16,777,216 CLUT entries, checked against icc-clut-entries first (ICC.1:2022, 10.10 to 10.13)',
   },
-  'inspect/colorants/colorSpaceColorants.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: 'D: one byte for each code point of a JS string already held',
-  },
   'inspect/paints/glyphOutlineReader.ts: new Uint8Array(length)': { sites: 1, why: 'D: a code of at most four bytes (ISO 32000-1:2008, 9.7.6.2)' },
   'inspect/text/alignment.ts: new Int32Array(2 * most)': {
     sites: 2,

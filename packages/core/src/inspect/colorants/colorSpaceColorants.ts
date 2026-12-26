@@ -1,15 +1,16 @@
 import type { InspectWarning, InspectWarningReason } from '../../content/inspectWarning.ts';
-import type { ObjectResolver } from '../../document/loadedPage.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
+import type { DefinitionObjects } from './alternateDefinition.ts';
 
 import { inspectWarning } from '../../content/inspectWarning.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
-import { md5 } from '../../hash/md5.ts';
-import { streamMd5 } from '../../hash/streamMd5.ts';
-import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, latin1 } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { chargeItems } from '../../operation/itemWork.ts';
+
+import { alternateDefinition, writtenDefinition } from './alternateDefinition.ts';
 
 const SUBTYPE = pdfName('Subtype').bytes;
 const PROCESS = pdfName('Process').bytes;
@@ -52,7 +53,7 @@ export type ColorantKind = 'spot' | 'process' | 'all' | 'none';
 export interface AlternateSummary {
   /** The alternate space's family name, such as DeviceCMYK or ICCBased. */
   readonly family: string;
-  /** Equal for two definitions whose alternate spaces and tint transforms are equal in value, references resolved and stream data compared. */
+  /** Equal for two definitions whose alternate spaces and tint transforms are equal in value, references resolved and stream data compared as it is encoded. Where one cannot be read, refers to itself or nests more than 64 levels deep, which a `colorspace-unreadable` warning reports, it is equal only for two written alike. */
   readonly definition: string;
 }
 
@@ -74,43 +75,6 @@ export interface SpaceColorants {
 // 8.6.6.4 describes a Separation space for "individual colour components of a device colour space for a subtractive device" without reserving names; these are taken as process colorants, the names 8.6.6.5 reserves for NChannel spaces.
 const PROCESS_NAMES = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
 
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
-const numberText = (object: PdfObject): string => String(numberOf(object) ?? 0);
-
-const entriesText = (entries: PdfDictionaryEntries, item: (value: PdfObject) => string): string => {
-  const pairs = [...entries.entries()].map(([key, value]) => `${hex(key)}=${item(value)}`);
-  return `<<${pairs.toSorted().join(' ')}>>`;
-};
-
-// A text form of a value that is equal for equal values: references resolved, dictionary keys sorted, stream data digested.
-const canonical = (resolver: ObjectResolver, value: PdfObject | undefined, depth: number): string => {
-  const item = (inner: PdfObject): string => canonical(resolver, inner, depth + 1);
-  const object = value?.kind === 'reference' ? resolver.deref(value) : value;
-  if (object === undefined || depth > MAX_DEPTH) {
-    return '?';
-  }
-  if (object.kind === 'name' || object.kind === 'string' || object.kind === 'invalid') {
-    return `${object.kind}:${hex(object.bytes)}`;
-  }
-  if (object.kind === 'integer' || object.kind === 'real') {
-    return `n:${numberText(object)}`;
-  }
-  if (object.kind === 'boolean') {
-    return String(object.value);
-  }
-  if (object.kind === 'array') {
-    return `[${object.items.map(item).join(' ')}]`;
-  }
-  if (object.kind === 'dictionary') {
-    return entriesText(object.entries, item);
-  }
-  if (object.kind === 'stream') {
-    return `${entriesText(object.dictionary, item)}stream:${hex(streamMd5(object.data))}`;
-  }
-  return object.kind;
-};
-
 // What the attributes dictionary of a DeviceN space says about its colorants.
 interface DeviceNAttributes {
   /** The names an NChannel space's Process dictionary gives its process components; empty for any other Subtype. */
@@ -118,8 +82,6 @@ interface DeviceNAttributes {
   /** The Colorants dictionary, whatever the Subtype. */
   readonly colorants: ColorantsView | undefined;
 }
-
-const latin1Bytes = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 
 // 8.6.6.4: "The special colorant name All shall refer collectively to all colorants available on an output device"; "The special colorant name None shall not produce any visible output".
 const separationKind = (text: string): ColorantKind => {
@@ -133,12 +95,12 @@ const separationKind = (text: string): ColorantKind => {
 };
 
 class Reader {
-  private readonly resolver: ObjectResolver;
+  private readonly resolver: DefinitionObjects;
   private readonly budget: ColorantsBudget;
   readonly colorants: Array<SpaceColorant> = [];
   readonly warnings: Array<InspectWarning> = [];
 
-  constructor(resolver: ObjectResolver, budget: ColorantsBudget) {
+  constructor(resolver: DefinitionObjects, budget: ColorantsBudget) {
     this.resolver = resolver;
     this.budget = budget;
   }
@@ -163,16 +125,17 @@ class Reader {
   alternate(space: PdfObject | undefined, tint: PdfObject | undefined): AlternateSummary {
     const resolved = this.deref(space);
     const family = resolved?.kind === 'array' ? this.deref(resolved.items[0]) : resolved;
-    let text = 'unreadable';
+    let definition: string;
     try {
-      text = canonical(this.resolver, space, 0) + canonical(this.resolver, tint, 0);
+      definition = alternateDefinition(this.resolver, space, tint);
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
       }
       this.unreadable(`the alternate space or tint transform of a colorant cannot be read: ${error.message}`, error.reason);
+      definition = writtenDefinition(this.resolver, space, tint);
     }
-    return { family: family?.kind === 'name' ? latin1(family.bytes) : 'unknown', definition: hex(md5(latin1Bytes(text))) };
+    return { family: family?.kind === 'name' ? latin1(family.bytes) : 'unknown', definition };
   }
 
   read(value: PdfObject | undefined, depth: number): void {
@@ -210,7 +173,9 @@ class Reader {
     if (subtype?.kind === 'name' && latin1(subtype.bytes) === 'NChannel') {
       const process = dictionaryOf(this.deref(dictionary?.get(PROCESS)));
       const components = this.deref(process?.get(COMPONENTS));
-      for (const item of components?.kind === 'array' ? components.items : []) {
+      const items = components?.kind === 'array' ? components.items : [];
+      chargeItems(items.length);
+      for (const item of items) {
         const component = this.deref(item);
         if (component?.kind === 'name') {
           names.add(latin1(component.bytes));
@@ -228,6 +193,7 @@ class Reader {
     if (known !== undefined) {
       return known;
     }
+    chargeItems(Math.min(colorants.size, MAX_COLORANTS_ENTRIES));
     const view: ColorantsView = { entries: new Map(), unlisted: new Set() };
     for (const [key, value] of colorants.entries()) {
       if (++this.budget.entries > MAX_COLORANTS_ENTRIES) {
@@ -267,6 +233,7 @@ class Reader {
     }
     const { process, colorants } = this.attributes(attributes);
     const listed = new Set<string>();
+    chargeItems(names.items.length);
     for (const item of names.items) {
       const name = this.deref(item);
       if (name?.kind !== 'name') {
@@ -318,7 +285,7 @@ class Reader {
  * The entries of a Colorants dictionary are counted in `budget` once for each parsed copy of the dictionary, and reading throws ResourceLimitError once the count passes 65,536. An extra colorant a dictionary lists is listed once for each `budget`, for the first space read that does not name it as a component or a process colorant.
  */
 export const colorSpaceColorants = (
-  resolver: ObjectResolver,
+  resolver: DefinitionObjects,
   space: PdfObject | undefined,
   budget: ColorantsBudget = { entries: 0, views: new WeakMap() },
 ): SpaceColorants => {

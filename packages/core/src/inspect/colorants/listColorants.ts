@@ -36,6 +36,7 @@ import { pageResourcesOwner } from '../../font/loadFont.ts';
 import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
+import { chargeItems } from '../../operation/itemWork.ts';
 import { walkResources } from '../../resourceGraph/walkResources.ts';
 
 import { colorSpaceColorants } from './colorSpaceColorants.ts';
@@ -456,11 +457,14 @@ class PageScan {
   // 7.8.3: the colour spaces a resource dictionary names: ColorSpace resources, image XObjects' spaces, shadings' spaces and shading patterns' spaces.
   resources(resources: PdfDictionaryEntries): void {
     // Each entry is read apart, so that one that cannot be read hides no other.
-    const values = (category: Uint8Array): Array<PdfObject> =>
-      [...(dictionaryOf(this.read(resources.get(category)))?.entries() ?? [])].flatMap(([, value]) => {
+    const values = (category: Uint8Array): Array<PdfObject> => {
+      const entries = dictionaryOf(this.read(resources.get(category)));
+      chargeItems(entries?.size ?? 0);
+      return [...(entries?.entries() ?? [])].flatMap(([, value]) => {
         const object = this.read(value);
         return object === undefined ? [] : [object];
       });
+    };
     const declare = (space: PdfObject | undefined): void => {
       this.each(space, use => {
         use.inResources = true;
