@@ -116,7 +116,8 @@ export interface DuplicateRuns {
 export interface TextMatch {
   /**
    * `match` when every compared glyph is a real, painting glyph of its font whose text, after the folds listed, equals the intended text in the chosen order.
-   * `mismatch` when a glyph is missing or unmapped, the texts differ, or font evidence contradicts a glyph's text; `unverified` when they agree only through ActualText a glyph does not confirm, with glyphs a clip, a rectangle or the edge of the page hides in part, beside visible glyphs whose clip is unknown, or on a page whose content could not all be read, which a person must check.
+   * `mismatch` when a glyph is missing or unmapped, the texts differ, or font evidence contradicts a glyph's text.
+   * `unverified`, which a person must check, when none of those holds but `differences` lists some other: ActualText a glyph does not confirm, a glyph no cmap can check, a span none of whose glyphs is compared, glyphs a clip, a rectangle or the edge of the page hides in part, visible glyphs of unknown clip beside the text, or a page whose content could not all be read.
    */
   readonly status: 'match' | 'mismatch' | 'unverified';
   readonly intended: string;

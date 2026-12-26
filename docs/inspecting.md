@@ -111,6 +111,7 @@ A clip of more than 10,000 vertices is not tested: the glyphs under it are class
 
 `listFonts(document)` returns one entry per font dictionary the pages reach through their resources, with its subtype, name, descendant CIDFont, embedding, subset tag, encoding, ToUnicode state and problems, the pages whose resources reach it (`pages`) and the pages whose content shows text with it (`shownOn`).
 The inventory follows a shading pattern's own `ExtGState` to its `Font` and to fonts reachable through its soft-mask group.
+It also lists the fonts the AcroForm's default resources name, with empty `pages` for one no page reaches.
 Filling `shownOn` interprets every page; `shownOn: false` gives an inventory of resources alone.
 
 A Type 3 font's embedding is `not-applicable`, since its glyphs are content streams in the font dictionary, and its `type3.glyphs` says whether they paint `vector` shapes, `image`s, both (`mixed`), or cannot be read.

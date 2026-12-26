@@ -49,7 +49,7 @@ const FONT_FILES = ['FontFile', 'FontFile2', 'FontFile3'] as const;
 export type FontEmbedding =
   | {
       readonly state: 'embedded';
-      /** The font descriptor entry that holds the program (ISO 32000-1:2008, ISO 32000-1:2008, Table 126). */
+      /** The font descriptor entry that holds the program (ISO 32000-1:2008, Table 126). */
       readonly file: 'FontFile' | 'FontFile2' | 'FontFile3';
       /** The Subtype of a FontFile3 stream: Type1C, CIDFontType0C or OpenType; undefined for the other entries. */
       readonly fileSubtype: Uint8Array | undefined;
@@ -153,7 +153,7 @@ export interface ListFontsOptions {
   readonly maxHeldBytes?: number;
 }
 
-// ISO 32000-1:2008, ISO 32000-1:2008, Table 126: the programs each font type's descriptor may hold.
+// ISO 32000-1:2008, Table 126: the programs each font type's descriptor may hold.
 const ACCEPTED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   ['Type1', ['FontFile', 'FontFile3/Type1C', 'FontFile3/OpenType']],
   ['MMType1', ['FontFile', 'FontFile3/Type1C']],
@@ -674,7 +674,8 @@ const showPage = (listing: Listing, index: number): void => {
 };
 
 /**
- * Lists every font dictionary the document's pages reach through their resources, one entry per font dictionary object, with its type, embedding, subset tag, encoding, ToUnicode state, the pages that reach it and the pages that show text with it.
+ * Lists every font dictionary the document's pages reach through their resources, and every one the AcroForm's default resources name, one entry per font dictionary object, with its type, embedding, subset tag, encoding, ToUnicode state, the pages that reach it and the pages that show text with it.
+ * A font only the AcroForm names has empty `pages`.
  * When it interprets content, each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
  * Damaged fonts and objects never throw: they become problems and unreadable entries. A value that loadDocument did not return, a `shownOn` that is not a boolean, or a `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` that is not a non-negative safe integer throws InvalidArgumentError; decoded data past the document's limits or `maxProcessedBytes` and content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits, among them 1,000,000 glyphs shown per page, text inside Type 3 glyph procedures included, throw ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches and the call's fonts have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
  */
