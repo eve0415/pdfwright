@@ -4680,11 +4680,12 @@ describe('what the native read holds at its end', () => {
   });
 });
 
-// Recorded from the implementation: the least each limit may be for the read of the document above, with its spots, groups and rasters, and of the shaded artwork, a gradient of spots and an opaque path. They move when a charge or a held size of the native read, or a byte the writer writes for these models, does.
+// Recorded from the implementation: the least each limit may be for the read of the document above, with its spots, groups and rasters, of the shaded artwork, a gradient of spots and an opaque path, and of a spot raster of 200 by 200 samples whose colour plane the read inverts. They move when a charge or a held size of the native read, or a byte the writer writes for these models, does.
 describe('the limits of the native read', () => {
   it.each([
     { name: 'the document', native: nativeBytes, processed: 31_142, held: 27_655 },
     { name: 'a gradient path', native: encoder.encode(shadedText), processed: 15_300, held: 19_119 },
+    { name: 'an inverted raster', native: asKindTwo(planeNative(200)), processed: 53_324, held: 54_515 },
   ])('reads $name under $processed processed and $held held bytes and refuses one less of either', ({ native, processed, held }) => {
     expect(readUnder(native, { maxProcessedBytes: processed, maxHeldBytes: held })()).toStrictEqual(readNative(native, date));
     for (const [limits, reason] of [
